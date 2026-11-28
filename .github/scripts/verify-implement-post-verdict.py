@@ -15,14 +15,27 @@ WHAT IT CHECKS (implement.yml, parsed)
      post-agent input appears there (SC-007);
   5. the non-convergence reason names the post-agent full suite, the
      stall-hand-off note carries its marker, the two reasons are distinct,
-     and the first failure is rendered inside a fence (FR-010, FR-014).
+     and the first failure is rendered inside a fence (FR-010, FR-014);
+  6. the "Decide convergence" script, RUN under bash, gives data-model.md's
+     "Cycle decision" table for every row (DECIDE_SCENARIOS), including a
+     repository with no suite whose post job never reached the prepare
+     composite (FR-013) and a marker note on every converged=false hand-off
+     to finalize, so finalize never renders an older cycle's note;
+  7. a failed implement-dispatch reaches the `stalled` job's abnormal arm,
+     named as the failed post-agent step, and fold-turn-release waits for
+     implement-dispatch -- the dispatch's old home, the implement job, had
+     both;
+  8. the lifecycle-issue note is continue-on-error, so a comment that fails
+     to post cannot strand "Dispatch next step" (FR-014).
 
 Usage: python3 .github/scripts/verify-implement-post-verdict.py [--self-test]
 """
 import copy
 import os
 import re
+import subprocess
 import sys
+import tempfile
 
 import yaml
 
@@ -113,7 +126,137 @@ def check(impl, finalize_doc, claude_text=""):
         if len(fences) < 2:
             problems.append("the first failure is not rendered inside a fence in both the "
                             "non-convergence and hand-off notes (FR-010, FR-014)")
+    if decide is not None:
+        problems += check_decide(script)
+    problems += check_graph(jobs)
     problems += check_guidance(impl, claude_text)
+    return problems
+
+
+# 6. data-model.md "Cycle decision", one row per scenario. Each env starts
+# from DECIDE_BASE; `suite_file` puts .github/scripts/run-local-gates.py in
+# the step's working directory (the job's checkout of the trusted commit).
+DECIDE_BASE = {
+    "TASKS_CONVERGED": "true", "HANDOFF": "false", "ROUTED": "false",
+    "ITERATION": "2", "MAX": "5", "HEAD_SHA": "a" * 40, "POST_RESULT": "success",
+    "SCRIPT_EXISTS": "true", "READY": "true", "MISSING": "", "VERDICT_OUTCOME": "",
+    "VERDICT_REASON": "", "FIRST_FAILURE": "",
+}
+DECIDE_SCENARIOS = (
+    # (label, env overrides, suite_file, converged, kind, note must contain)
+    ("tasks unchecked: no suite run, no note", {"TASKS_CONVERGED": "false",
+     "POST_RESULT": "skipped", "SCRIPT_EXISTS": "", "READY": ""}, True, "false", "", ()),
+    ("no suite: tasks alone converge", {"SCRIPT_EXISTS": "false", "READY": "false"},
+     False, "true", "", ()),
+    ("missing prerequisite: held, named", {"READY": "false", "MISSING": "actionlint"},
+     True, "false", "non-convergence", ("actionlint", HANDOFF_MARKER)),
+    ("pass bound to the head converges", {"VERDICT_OUTCOME": "pass"}, True, "true", "", ()),
+    ("red verdict: held, failure fenced", {"VERDICT_OUTCOME": "fail",
+     "VERDICT_REASON": "gate suite failed", "FIRST_FAILURE": "Gate 7 failed"}, True,
+     "false", "non-convergence", (NON_CONVERGED, HANDOFF_MARKER, "```markdown\nGate 7 failed\n```")),
+    ("post job died before prepare, no suite in the repository: tasks alone converge "
+     "(FR-013)", {"POST_RESULT": "failure", "SCRIPT_EXISTS": "", "READY": "false",
+                  "MISSING": "the pipeline checkout"}, False, "true", "", ()),
+    ("post job died before prepare, suite in the repository: held", {
+     "POST_RESULT": "failure", "SCRIPT_EXISTS": "", "READY": "false",
+     "MISSING": "the pipeline checkout"}, True, "false", "non-convergence",
+     ("the pipeline checkout",)),
+    ("stall hand-off: informational verdict", {"TASKS_CONVERGED": "false",
+     "HANDOFF": "true", "VERDICT_OUTCOME": "fail", "FIRST_FAILURE": "Gate 9 failed"},
+     True, "false", "handoff-verdict", (HANDOFF_MARKER, "```markdown\nGate 9 failed\n```")),
+    ("cap reached with tasks unchecked: a fresh marker note says no verdict", {
+     "TASKS_CONVERGED": "false", "ITERATION": "5", "POST_RESULT": "skipped",
+     "SCRIPT_EXISTS": "", "READY": ""}, True, "false", "handoff-verdict",
+     (HANDOFF_MARKER, "no verdict produced")),
+    ("red verdict at the cap: the note finalize reads is this cycle's", {
+     "ITERATION": "5", "VERDICT_OUTCOME": "fail", "FIRST_FAILURE": "Gate 3 failed"},
+     True, "false", "non-convergence", (HANDOFF_MARKER, "Gate 3 failed")),
+)
+
+
+def run_decide(script, env_over, suite_file):
+    """Run the decide step's script under bash -e; returns (outputs, note)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        work = os.path.join(tmp, "work")
+        temp = os.path.join(tmp, "runner-temp")
+        os.makedirs(os.path.join(work, ".github", "scripts"))
+        os.makedirs(temp)
+        if suite_file:
+            open(os.path.join(work, ".github", "scripts", "run-local-gates.py"), "w").close()
+        path = os.path.join(tmp, "decide.sh")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(script)
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "RUNNER_TEMP": temp,
+               "GITHUB_OUTPUT": os.path.join(tmp, "out"),
+               "GITHUB_STEP_SUMMARY": os.path.join(tmp, "summary")}
+        env.update(DECIDE_BASE)
+        env.update(env_over)
+        proc = subprocess.run(["bash", "-e", path], cwd=work, env=env,
+                              capture_output=True, text=True, timeout=30)
+        if proc.returncode != 0:
+            return None, proc.stderr.strip()
+        outputs = {}
+        if os.path.exists(env["GITHUB_OUTPUT"]):
+            with open(env["GITHUB_OUTPUT"], encoding="utf-8") as fh:
+                for line in fh:
+                    k, _, v = line.rstrip("\n").partition("=")
+                    outputs[k] = v
+        note = ""
+        if os.path.exists(os.path.join(temp, "suite-note.md")):
+            with open(os.path.join(temp, "suite-note.md"), encoding="utf-8") as fh:
+                note = fh.read()
+        return outputs, note
+
+
+def check_decide(script):
+    problems = []
+    for label, over, suite_file, want_conv, want_kind, needles in DECIDE_SCENARIOS:
+        outputs, note = run_decide(script, over, suite_file)
+        if outputs is None:
+            problems.append("decide scenario {0!r}: the script failed: {1}".format(label, note))
+            continue
+        got_conv, got_kind = outputs.get("converged", ""), outputs.get("kind", "")
+        if got_conv != want_conv or got_kind != want_kind:
+            problems.append("decide scenario {0!r}: converged={1!r} kind={2!r}, expected "
+                            "converged={3!r} kind={4!r}".format(label, got_conv, got_kind,
+                                                              want_conv, want_kind))
+        for needle in needles:
+            if needle not in note:
+                problems.append("decide scenario {0!r}: the issue note lacks {1!r}"
+                                .format(label, needle))
+        if needles and not note.startswith(HANDOFF_MARKER):
+            problems.append("decide scenario {0!r}: the issue note does not start with the "
+                            "marker finalize reads".format(label))
+    return problems
+
+
+REPORT_STEP = "Report post-agent suite outcome on the lifecycle issue"
+
+
+def check_graph(jobs):
+    """7./8.: who watches implement-dispatch, and the note cannot block it."""
+    problems = []
+    stalled = jobs.get("stalled") or {}
+    if READER_JOB not in (stalled.get("needs") or []):
+        problems.append("stalled: needs does not name {0} -- a failed hand-off goes "
+                        "unreported".format(READER_JOB))
+    if "needs.{0}.result == 'failure'".format(READER_JOB) not in str(stalled.get("if", "")):
+        problems.append("stalled: `if:` does not admit a failed {0}".format(READER_JOB))
+    named = [s for s in _steps(stalled)
+             if "needs.{0}.result".format(READER_JOB)
+             in str((s.get("with") or {}).get("failed-post-agent-step", ""))]
+    if not named:
+        problems.append("stalled: no failed-post-agent-step names a failed {0}"
+                        .format(READER_JOB))
+    release = jobs.get("fold-turn-release") or {}
+    if READER_JOB not in (release.get("needs") or []):
+        problems.append("fold-turn-release: needs does not name {0} -- the fold turn is "
+                        "released before the hand-off".format(READER_JOB))
+    report = next((s for s in _steps(jobs.get(READER_JOB)) if s.get("name") == REPORT_STEP),
+                  None)
+    if report is None or report.get("continue-on-error") is not True:
+        problems.append("{0}: {1!r} is not continue-on-error -- a failed comment strands "
+                        "the dispatch (FR-014)".format(READER_JOB, REPORT_STEP))
     return problems
 
 
@@ -215,8 +358,58 @@ def _mutations():
                 st["run"] = st["run"].replace('printf \'\\n%smarkdown\\n%s\\n%s\\n\' "$fence" "$ff" "$fence"',
                                               'echo "$ff"')
 
+    def _decide(impl, old, new, count=1):
+        for st in impl["jobs"][READER_JOB]["steps"]:
+            if st.get("id") == DECIDE_ID:
+                st["run"] = st["run"].replace(old, new, count)
+
+    def no_suite_fallback_dropped(impl, fin):
+        _decide(impl, "[ ! -f .github/scripts/run-local-gates.py ]; then SCRIPT_EXISTS=false; fi",
+                "false; then :; fi")
+
+    def red_note_unmarked(impl, fin):
+        _decide(impl, 'echo "{0}"\n'.format(HANDOFF_MARKER), "")
+
+    def cap_note_dropped(impl, fin):
+        _decide(impl, ' || ! [ "$ITERATION" -lt "$MAX" ] 2>/dev/null', "")
+
+    def stalled_unwatched(impl, fin):
+        impl["jobs"]["stalled"]["needs"].remove(READER_JOB)
+
+    def stalled_if_narrowed(impl, fin):
+        st = impl["jobs"]["stalled"]
+        st["if"] = st["if"].replace("needs.{0}.result == 'failure' ||".format(READER_JOB), "")
+
+    def stalled_reason_unnamed(impl, fin):
+        for st in impl["jobs"]["stalled"]["steps"]:
+            w = st.get("with") or {}
+            if "failed-post-agent-step" in w:
+                w["failed-post-agent-step"] = "${{ needs.implement.outputs.failed-post-agent-step }}"
+
+    def release_early(impl, fin):
+        impl["jobs"]["fold-turn-release"]["needs"].remove(READER_JOB)
+
+    def report_blocks(impl, fin):
+        for st in impl["jobs"][READER_JOB]["steps"]:
+            if st.get("name") == REPORT_STEP:
+                st.pop("continue-on-error", None)
+
     return (
         ("a second dispatch step in the implement job", second_dispatch, "exactly once"),
+        ("the no-suite fallback dropped (FR-013)", no_suite_fallback_dropped,
+         "no suite in the repository: tasks alone converge"),
+        ("the red note loses the marker", red_note_unmarked, "red verdict at the cap"),
+        ("the cap hand-off note dropped", cap_note_dropped,
+         "cap reached with tasks unchecked"),
+        ("stalled no longer needs implement-dispatch", stalled_unwatched,
+         "a failed hand-off goes unreported"),
+        ("stalled's if: drops a failed implement-dispatch", stalled_if_narrowed,
+         "does not admit a failed"),
+        ("the stall reason no longer names implement-dispatch", stalled_reason_unnamed,
+         "no failed-post-agent-step names"),
+        ("fold-turn-release stops waiting for implement-dispatch", release_early,
+         "released before the hand-off"),
+        ("the issue note can fail the dispatch job", report_blocks, "strands the dispatch"),
         ("the dispatch step removed", no_dispatch, "exactly once"),
         ("the post job's if: loses handoff", cond_loses_handoff, "does not name handoff"),
         ("suite budget equal to the step timeout", budget_equal, "not below"),

@@ -5225,11 +5225,14 @@ jobs:
       # its suite budget sits below its step timeout, the dispatch lives once
       # in implement-dispatch, `converged` comes from there, and the
       # non-convergence reason names the post-agent full suite with the first
-      # failure fenced. Path trigger: .github/scripts/** above.
-      - name: Gate 193 — the post-agent verdict job runs only when due, keeps its budget, owns the dispatch and the converged output, and names its reasons
+      # failure fenced. It also runs the decide step under bash against every
+      # row of the cycle-decision table, and pins that a failed
+      # implement-dispatch reaches the stalled job and holds the fold turn.
+      # Path trigger: .github/scripts/** above.
+      - name: Gate 193 — the post-agent verdict job runs only when due, keeps its budget, owns the dispatch and the converged output, decides by the cycle-decision table, names its reasons, and a failed hand-off is reported
         if: "!cancelled()"
         run: python3 .github/scripts/verify-implement-post-verdict.py
-      - name: Gate 193 self-test — a second dispatch, a lost hand-off condition, an equal budget, a converged output from the wrong job, a new finalize input, a reworded reason, a lost marker and an unfenced failure each fail
+      - name: Gate 193 self-test — a second dispatch, a lost hand-off condition, an equal budget, a converged output from the wrong job, a new finalize input, a reworded reason, a lost marker, an unfenced failure, a dropped no-suite fallback, an unmarked red note, a dropped cap note, an unwatched or early-released hand-off and a blocking issue note each fail
         if: "!cancelled()"
         run: python3 .github/scripts/verify-implement-post-verdict.py --self-test
       # Gate 165 — specs/116-review-convergence-analyze. It keeps the review

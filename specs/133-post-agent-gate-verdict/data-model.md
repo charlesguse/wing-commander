@@ -29,6 +29,7 @@ Inputs: `tasks-converged`, `handoff`, `routed`, `truncated`, `head-sha`,
 | true | true | false | not read | false, reason names `missing` |
 | true | true | true | pass | true |
 | true | true | true | fail / absent / other head | false, reason names post-agent suite + first failure |
+| true | empty (post job never reached prepare) | n/a | not read | read off the dispatch job's checkout of the same trusted commit: no suite → true; suite → false, reason names `missing` |
 
 State transitions: `not converged` below the iteration cap → next implement
 cycle; at the cap → finalize with `converged=false`; `converged` → finalize
@@ -37,7 +38,11 @@ with `converged=true`.
 ## Stall hand-off verdict (informational)
 
 `handoff=true` cycles also run the suite; verdict never changes the
-hand-off. Carried to finalize as a marker issue comment:
+hand-off. Carried to finalize as a marker issue comment. Every other
+hand-off to finalize with `converged=false` (the iteration cap) posts the
+same note ("no verdict produced" when the job did not run), and the
+non-convergence note starts with the same marker, so finalize always reads
+the handing-off cycle's own note:
 
 | Field | Meaning |
 |-------|---------|

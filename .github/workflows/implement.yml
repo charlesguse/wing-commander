@@ -706,6 +706,10 @@ jobs:
       handoff: ${{ steps.final.outputs.handoff }}
       routed: ${{ steps.final.outputs.routed }}
       truncated: ${{ steps.final.outputs.truncated }}
+      # The validated iteration cap ("Resolve iteration cap"), a bare
+      # integer: implement-dispatch's decide step reads it here, never off
+      # the prose-carrying dispatch context.
+      max: ${{ steps.cap.outputs.max }}
       # The exact head this cycle left on the spec branch (branch-advance's
       # own after-SHA); empty when that step could not read it, which the
       # verdict reader then fails closed on.
@@ -4308,6 +4312,8 @@ jobs:
           TASKS_CONVERGED: ${{ needs.implement.outputs.tasks-converged }}
           HANDOFF: ${{ needs.implement.outputs.handoff }}
           ROUTED: ${{ needs.implement.outputs.routed }}
+          ITERATION: ${{ inputs.iteration }}
+          MAX: ${{ needs.implement.outputs.max }}
           HEAD_SHA: ${{ needs.implement.outputs.head-sha }}
           POST_RESULT: ${{ needs.gate-suite-implement-post.result }}
           SCRIPT_EXISTS: ${{ needs.gate-suite-implement-post.outputs.script-exists }}
@@ -4317,6 +4323,13 @@ jobs:
           VERDICT_REASON: ${{ steps.verdict.outputs.reason }}
           FIRST_FAILURE: ${{ steps.verdict.outputs.first-failure }}
         run: |
+          # The prepare composite never ran in the post job (its pipeline
+          # checkout failed, or the job died first): whether a suite exists
+          # at all is read off this job's own checkout of the same trusted
+          # commit, so a repository with no suite still converges on tasks
+          # alone (FR-013) -- the one-line fallback for a composite that
+          # never ran.
+          if [ -z "$SCRIPT_EXISTS" ] && [ "$POST_RESULT" != "skipped" ] && [ ! -f .github/scripts/run-local-gates.py ]; then SCRIPT_EXISTS=false; fi
           # What the suite said, whichever way the cycle ended.
           if [ "$POST_RESULT" = "skipped" ]; then
             outcome=none; detail="the post-agent gate job did not run"
@@ -4342,10 +4355,14 @@ jobs:
           head_text="${HEAD_SHA:-none}"
           note="$RUNNER_TEMP/suite-note.md"
           : > "$note"
+          # Both notes start with the marker finalize reads, so a hand-off
+          # with converged=false always finds THIS cycle's note, never an
+          # older cycle's: a red verdict at the cap included (FR-005).
           if [ "$TASKS_CONVERGED" = "true" ] && [ "$converged" != "true" ]; then
             # FR-010: the reason names the post-agent full suite and quotes
             # the first failing gate, distinct from the unchecked-tasks reason.
             {
+              echo "<!-- wing-commander:post-agent-verdict -->"
               echo "❌ **Not converged — the post-agent full suite did not pass.** Every task is checked, but the full gate suite on head \`$head_text\` is not green: $detail."
               if [ -n "$ff" ]; then
                 printf '\n%smarkdown\n%s\n%s\n' "$fence" "$ff" "$fence"
@@ -4353,8 +4370,11 @@ jobs:
             } > "$note"
             echo "Not converged: post-agent full suite ($outcome) — $detail" >> "$GITHUB_STEP_SUMMARY"
             echo "kind=non-convergence" >> "$GITHUB_OUTPUT"
-          elif [ "$TASKS_CONVERGED" != "true" ] && { [ "$HANDOFF" = "true" ] || [ "$ROUTED" = "true" ]; }; then
+          elif [ "$TASKS_CONVERGED" != "true" ] && { [ "$HANDOFF" = "true" ] || [ "$ROUTED" = "true" ] || ! [ "$ITERATION" -lt "$MAX" ] 2>/dev/null; }; then
             # FR-014: informational on a stall hand-off; finalize renders it.
+            # Also on every other hand-off to finalize with converged=false
+            # (the cap, "Dispatch next step"'s `-lt "$MAX"` test negated),
+            # where the job did not run and the note says so.
             {
               echo "<!-- wing-commander:post-agent-verdict -->"
               echo "**Post-agent full suite (informational):** outcome \`$outcome\` on head \`$head_text\`."
@@ -4367,8 +4387,12 @@ jobs:
             echo "kind=handoff-verdict" >> "$GITHUB_OUTPUT"
           fi
 
+      # continue-on-error: the note is information, never a gate on the
+      # hand-off below (FR-014) -- a comment that fails to post must not
+      # strand "Dispatch next step". The step summary still has the reason.
       - name: Report post-agent suite outcome on the lifecycle issue
         if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.decide.outputs.kind != ''
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.ctx.outputs.token }}
           ISSUE: ${{ inputs.issue-number }}
@@ -4647,13 +4671,18 @@ jobs:
   # (FR-006). A failed verify-image-prerequisites reaches neither arm: the
   # leading `!= 'failure'` conjunct excludes it, since this job would run
   # inside the very image that failed validation (spec 041 D11).
+  # specs/133-post-agent-gate-verdict: "Dispatch next step" moved to
+  # implement-dispatch, so a failed implement-dispatch reaches the
+  # abnormal-termination arm too, named as the failed post-agent step --
+  # as a failed dispatch inside the implement job always did.
   stalled:
-    needs: [verify-image-prerequisites, implement]
+    needs: [verify-image-prerequisites, implement, implement-dispatch]
     if: |
       needs.verify-image-prerequisites.result != 'failure' &&
       !cancelled() &&
       ( needs.implement.result == 'failure' ||
         needs.implement.result == 'skipped' ||
+        needs.implement-dispatch.result == 'failure' ||
         needs.implement.outputs.final-ok == 'false' ) &&
       needs.implement.outputs.refusal-reason == ''
     runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
@@ -5065,7 +5094,7 @@ jobs:
           agent-conclusion: ${{ needs.implement.outputs.agent-conclusion }}
           agent-started: ${{ needs.implement.outputs.agent-started }}
           credential-refresh-ok: ${{ needs.implement.outputs.credential-refresh-ok }}
-          failed-post-agent-step: ${{ needs.implement.outputs.failed-post-agent-step }}
+          failed-post-agent-step: ${{ needs.implement.outputs.failed-post-agent-step || (needs.implement-dispatch.result == 'failure' && 'Dispatch next step (implement-dispatch job)') || '' }}
 
       - name: Report the stage did not start
         if: needs.implement.outputs.final-ok != 'false' && needs.implement.outputs.refusal-reason == ''
@@ -5090,9 +5119,11 @@ jobs:
   # standalone dispatch never held one, and the release composite's own
   # empty-token no-op covers it) once BOTH `implement` and `stalled` have
   # concluded, rather than duplicating the release call into both jobs
-  # (contracts/workflow-changes.md).
+  # (contracts/workflow-changes.md). It also waits for implement-dispatch
+  # (spec 133), which now owns the cycle's hand-off and its spec-branch
+  # writes, so the turn is held until the hand-off is done, as before.
   fold-turn-release:
-    needs: [verify-image-prerequisites, implement, stalled, fold-turn-implement]
+    needs: [verify-image-prerequisites, implement, implement-dispatch, stalled, fold-turn-implement]
     if: always() && needs.verify-image-prerequisites.result != 'failure'
     runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
     container:

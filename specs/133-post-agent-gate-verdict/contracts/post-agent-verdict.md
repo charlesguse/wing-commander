@@ -17,7 +17,18 @@
   `if: !cancelled() && needs.implement.result == 'success'`; holds the App
   token; reads the verdict with `wing-commander-gate-verdict`
   (`site: implement-post`, `expected-head-sha: needs.implement.outputs.head-sha`,
-  `gate-job-result`). Publishes the final `converged`.
+  `gate-job-result`). Publishes the final `converged`. When the post job
+  never reached the prepare composite (`script-exists` empty), whether the
+  repository has a suite is read off this job's own checkout of the same
+  trusted commit, so a repository with no suite still converges on tasks
+  alone (FR-013). Its lifecycle-issue note is `continue-on-error`: a
+  comment that fails to post never strands the dispatch (FR-014).
+- `stalled` — also `needs: implement-dispatch`; a failed `implement-dispatch`
+  reaches its abnormal-termination arm, named as the failed post-agent step
+  (`Dispatch next step (implement-dispatch job)`), as a failed dispatch in
+  the implement job did before.
+- `fold-turn-release` — also `needs: implement-dispatch`, so the fold turn
+  is held until the cycle's hand-off is done.
 
 ## workflow_call outputs
 
@@ -34,9 +45,12 @@ repository has a suite and the cycle would converge.
 Before dispatching finalize with `converged=false` on a `handoff=true` cycle,
 `implement-dispatch` posts one comment on the lifecycle issue starting
 `<!-- wing-commander:post-agent-verdict -->` carrying outcome, head and the
-fenced first failing gate (or "no verdict produced: <reason>"). Finalize reads
-the newest such comment and includes it in the final PR body. Finalize's
-`workflow_dispatch` inputs are unchanged.
+fenced first failing gate (or "no verdict produced: <reason>"). The same note
+is posted on every other hand-off to finalize with `converged=false` (the
+iteration cap, where the post job did not run), and the non-convergence note
+below starts with the same marker, so the newest marker comment is always the
+handing-off cycle's own. Finalize reads the newest such comment and includes
+it in the final PR body. Finalize's `workflow_dispatch` inputs are unchanged.
 
 ## Non-convergence rendering
 
@@ -62,4 +76,7 @@ partial, by decision).
 - The dispatch step exists exactly once in `implement.yml`, in
   `implement-dispatch` (`verify-implement-post-verdict.py`, Gate 193, which
   also pins the post job's `if:` and budget, the `converged` output's
-  source, finalize's inputs, the reason strings and the by-name guidance).
+  source, finalize's inputs, the reason strings and the by-name guidance,
+  runs the "Decide convergence" script under bash against every row of
+  data-model.md's "Cycle decision" table, and pins the `stalled` and
+  `fold-turn-release` edges and the tolerated issue note).
