@@ -37,7 +37,8 @@ WHAT IT CHECKS (watchdog.yml unless named)
    shadow agent (spec 114 MF-46). Being continue-on-error, that pair's
    failure skips nothing by itself, so every later family step with no
    status function tests that neither pair step failed, directly or
-   through a family step that does. The re-checkout's token is exactly
+   through the success (`.outcome == 'success'`) of a family step that
+   does. The re-checkout's token is exactly
    `${{ github.token }}` and it leaves no credential behind
    (`persist-credentials: false`).
 4. The agent step: `timeout-minutes` <= 5, and the Diagnose step's own
@@ -246,8 +247,9 @@ def check(watchdog, wrapper):
     # 3b. The shadow's pipeline removal/re-checkout pair (spec 114 MF-46) is
     # continue-on-error like every family step, so a failure of it no longer
     # skips the steps that carry no status function: each of those after the
-    # pair must test that neither pair step failed, directly or through a
-    # family step that does.
+    # pair must test that neither pair step failed, directly or through the
+    # success of a family step that does (a bare mention of that step, such
+    # as `!= 'success'`, would run exactly when the pair failed).
     rm_at = next((k for k, s in enumerate(family) if is_pipeline_removal(s)), None)
     co_at = next((k for k, s in enumerate(family) if is_pipeline_recheckout(s)), None)
     if rm_at is None or co_at is None:
@@ -268,14 +270,16 @@ def check(watchdog, wrapper):
             cond = str(s.get("if") or "")
             if STATUS_IF.search(cond):
                 continue
-            if all(n in cond for n in needs) or (step_ids_referenced(cond) & closed):
+            if all(n in cond for n in needs) or any(
+                    f"steps.{c}.outcome == 'success'" in cond for c in closed):
                 if s.get("id"):
                     closed.add(s["id"])
             else:
                 fail(f"shadow step {s.get('name')!r} can run after the shadow's "
                      "pipeline re-checkout failed: its if: must test "
                      + " and ".join(needs)
-                     + ", directly or through a family step that does")
+                     + ", directly or through the success of a family step "
+                     "that does")
 
     # 4/5. The agent step.
     if agents:
@@ -546,6 +550,10 @@ def _findings_step(wd):
     return next(s for s in _family(wd) if s.get("id") == "diagnose-shadow-findings")
 
 
+def _metrics_step(wd):
+    return next(s for s in _family(wd) if s.get("id") == "diagnose-shadow-metrics")
+
+
 def _move_family_before_upload(wd):
     steps = _job(wd)["steps"]
     fam = _family(wd)
@@ -702,6 +710,9 @@ MUTATIONS = [
     ("a shadow record step runs after a failed pipeline re-checkout",
      lambda wd, w: _findings_step(wd).__setitem__(
          "if", "steps.diagnose-shadow-prep.outcome == 'success'")),
+    ("a shadow record step runs when the step guarding the pair did not",
+     lambda wd, w: _metrics_step(wd).__setitem__(
+         "if", "steps.diagnose-shadow-findings.outcome != 'success'")),
     ("the shadow's pipeline re-checkout is not tolerated",
      lambda wd, w: _recheckout_step(wd).pop("continue-on-error")),
     ("the shadow's pipeline re-checkout leaves its token behind",
