@@ -128,10 +128,20 @@ TERMINAL_STEPS = frozenset({"closed", "stalled", "proven", DUPLICATE_STEP})
 # loop's own (no board:owned label, or its head in another repository) as
 # this state instead of "OPEN". Such a marker never makes its issue
 # in-flight, and select()'s fallback passes the issue over until the PR is
-# CLOSED (_unowned_open_pr_holds(); a MERGED one stays held by
-# _merged_fix_holds() instead), so the resume step's no-op
+# CLOSED or merged (_unowned_open_pr_holds(); once merged it is
+# UNOWNED_MERGED_PR_STATE below, never held), so the resume step's no-op
 # hold for it is never re-selected every run.
 UNOWNED_OPEN_PR_STATE = "OPEN_UNOWNED"
+# Issue #1211: the same lookup records a MERGED PR that is not this loop's
+# own as this state instead of "MERGED". Nothing would ever release such a
+# hold: the displacement scan lists only board:owned merges and prove-gate
+# refuses a PR that fails BOARD_PR_OWNED_JQ, so no prove marker is ever
+# written for it. It is never held -- like a CLOSED PR, the item is
+# admitted and the resume step's foreign-PR clause sends it to a fresh
+# triage, which reads current main with the merge already on it.
+UNOWNED_MERGED_PR_STATE = "MERGED_UNOWNED"
+# States select's holds treat as "this PR can no longer move".
+_SETTLED_PR_STATES = ("CLOSED", "MERGED", UNOWNED_MERGED_PR_STATE)
 
 # specs/093-not-ready-board-release, contracts/not-ready-hold.md,
 # spec.md Assumptions -- "Threshold value: 3 not-ready outcomes per PR", a
@@ -494,14 +504,16 @@ def not_ready_hold_reason(marker, pr_state_by_number, pr_head_sha_by_number):
     rule; the rules beside it decide as they did before this feature (a
     MERGED one is passed over by _merged_fix_holds() and recovered by the
     displacement scan; a closed or gone one resumes at triage, or fix on a
-    recorded branch)."""
+    recorded branch). A merge that is not the loop's own
+    (UNOWNED_MERGED_PR_STATE, #1211) is not held either, and resumes at
+    triage."""
     if marker is None or marker.get("step") != "readiness":
         return None
     try:
         pr = int(marker.get("pr"))
     except (TypeError, ValueError):
         pr = None
-    if pr is not None and (pr_state_by_number or {}).get(pr) in ("CLOSED", "MERGED"):
+    if pr is not None and (pr_state_by_number or {}).get(pr) in _SETTLED_PR_STATES:
         return None
     # select's lookup leaves no state only for a PR that 404s (any other
     # failure stops the run): a PR that no longer exists can never close
@@ -556,8 +568,9 @@ def _awaiting_merge_holds(marker, pr_state_by_number):
     awaiting-merge PR to a no-op, so an oldest-eligible item would be
     re-selected and do nothing on every run. Skipping costs at most a
     delay for this one item (it is re-admitted on the first run whose
-    lookup returns CLOSED; a MERGED one stays held by _merged_fix_holds()
-    for the displacement recovery path), and a human merge still reaches
+    lookup returns CLOSED or UNOWNED_MERGED_PR_STATE; a MERGED one, the
+    loop's own, stays held by _merged_fix_holds() for the displacement
+    recovery path), and a human merge still reaches
     prove-gate/prove through pull_request: closed, which never consults
     this."""
     if (marker or {}).get("step") not in (AWAITING_MERGE_STEP, HANDED_OVER_STEP):
@@ -566,7 +579,7 @@ def _awaiting_merge_holds(marker, pr_state_by_number):
         pr = int(marker.get("pr"))
     except (TypeError, ValueError):
         return True
-    return pr_state_by_number.get(pr) not in ("CLOSED", "MERGED")
+    return pr_state_by_number.get(pr) not in _SETTLED_PR_STATES
 
 
 def _unowned_open_pr_holds(marker, pr_state_by_number):
@@ -596,7 +609,9 @@ def _merged_fix_holds(marker, pr_state_by_number):
     (research.md D8/FR-010b, `board_prove_displacement.find_undetected_merges()`),
     which already treats "no later prove/proven marker" as undetected
     regardless of select()'s own picks, and writes the `step=prove`
-    marker FR-011's recovery mechanism then acts on."""
+    marker FR-011's recovery mechanism then acts on. A merge that is not
+    the loop's own (UNOWNED_MERGED_PR_STATE) is never held: that scan
+    never sees it, so the hold would be forever (#1211)."""
     if (marker or {}).get("step") not in FIX_OR_LATER_STEPS:
         return False
     try:
@@ -625,7 +640,9 @@ def select(open_issues, labeled_events_by_issue, comments_by_issue, pr_state_by_
     to `step = "prove"` with no durable write and no consumer in select's
     own job graph, so re-admitting it here would just re-resolve it to the
     same dead end every tick; the displacement step's own independent scan
-    is what actually recovers it instead. It also passes over an issue whose
+    is what actually recovers it instead. A merge that is not the loop's
+    own (UNOWNED_MERGED_PR_STATE, #1211) is admitted, never held: resume
+    sends it to a fresh triage. It also passes over an issue whose
     marker is a durable, unmoved-head not-ready hold (_not_ready_holds(),
     specs/093-not-ready-board-release FR-003/FR-004)."""
     in_flight, _multiple_found = in_flight_candidate(
