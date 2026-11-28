@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gate 185 -- the implement stage's post-agent verdict keeps its shape
+"""Gate 193 -- the implement stage's post-agent verdict keeps its shape
 (specs/133-post-agent-gate-verdict FR-005..FR-007, FR-010, FR-014).
 
 WHAT IT CHECKS (implement.yml, parsed)
@@ -166,10 +166,10 @@ def run():
     impl, fin = load(WORKFLOWS)
     problems = check(impl, fin, load_claude())
     for p in problems:
-        print("::error::Gate 185: " + p)
+        print("::error::Gate 193: " + p)
     if problems:
         return 1
-    print("Gate 185: the post-agent verdict job graph, budget, output and reasons hold.")
+    print("Gate 193: the post-agent verdict job graph, budget, output and reasons hold.")
     return 0
 
 
@@ -264,10 +264,10 @@ def self_test():
     if UNCHECKED_REASON_RE.search(NON_CONVERGED):
         failures.append("the post-agent reason matches the unchecked-tasks reason")
     for f in failures:
-        print("::error::Gate 185 self-test: " + f)
+        print("::error::Gate 193 self-test: " + f)
     if failures:
         return 1
-    print("Gate 185 self-test: {0} mutation(s), each caught for its own reason."
+    print("Gate 193 self-test: {0} mutation(s), each caught for its own reason."
           .format(len(_mutations())))
     return 0
 
