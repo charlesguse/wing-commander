@@ -213,7 +213,8 @@ step summary, from `board_eligibility.py`'s own `not_ready_held` output
 gone (404, no state), is never held by this rule; the rules beside it
 decide as before this feature: a readiness marker's merged PR is passed
 over by `_merged_fix_holds()` and recovered by the displacement scan
-(#532); a closed or gone one resumes at a fresh triage, or fix on the
+(#532), unless the merge is not the loop's own (`MERGED_UNOWNED`, #1211:
+never held, a fresh triage); a closed or gone one resumes at a fresh triage, or fix on the
 marker's branch when one is still recorded. A merged not-ready handover
 goes to triage (resume-recovery.md clause 0.5a).
 

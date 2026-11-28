@@ -71,7 +71,9 @@ step's no-op hold for it is not re-selected every run. unowned-merged-pr
 (#1211): an awaiting-merge marker whose PR the lookup reported as
 UNOWNED_MERGED_PR_STATE (merged, not the loop's own) is not held -- no
 displacement scan or prove ever reaches it -- so select() admits its
-issue, the oldest, for resume to send to a fresh triage. AUTHOR_MUTATIONS swap weaker
+issue, the oldest, for resume to send to a fresh triage;
+not-ready-durable-pr-merged-unowned-not-held is the same release for a
+readiness marker's durable not-ready record. AUTHOR_MUTATIONS swap weaker
 predicates into board_item_marker and must each fail a case, and
 board_eligibility.py's main() must refuse a payload with no bot_login.
 
@@ -174,6 +176,10 @@ IN_FLIGHT_CASES = {
     # Code review of #1010: a durable record on a PR closed since is not a
     # hold -- the item falls through to resume's fresh triage, as before.
     "not-ready-durable-pr-closed-not-held",
+    # #1211: nor is one on a PR merged that is not the loop's own
+    # (UNOWNED_MERGED_PR_STATE). A merged head never moves and no
+    # displacement scan or prove reaches it, so the hold would be forever.
+    "not-ready-durable-pr-merged-unowned-not-held",
     # specs/093 D7 (code review of #1010): a not-ready handover whose PR a
     # human took over (board:owned removed, board:stalled removed) is held
     # as an unowned open PR, not re-selected every run; and the FR-011

@@ -95,6 +95,16 @@ fallback passes over an issue whose fix-or-later marker names such a PR
 that item as a no-op (resume-recovery.md), so without this skip the item
 would be re-selected and do nothing every run (cf. #532).
 
+`UNOWNED_MERGED_PR_STATE = "MERGED_UNOWNED"` (#1211): the same lookup
+records a MERGED PR that fails `BOARD_PR_OWNED_JQ` as this state instead
+of `MERGED`. No rule holds it (`_awaiting_merge_holds()`,
+`_merged_fix_holds()` and `_not_ready_holds()` all release it): the
+displacement scan lists only `board:owned` merges and prove-gate refuses a
+PR that fails `BOARD_PR_OWNED_JQ`, so a hold would never end. `select()`
+admits the issue and resume sends it to a fresh triage (resume-recovery.md,
+the foreign-PR clause). A MERGED PR that is the loop's own keeps the rule
+above.
+
 `classify_issue()` and `is_excluded()` keep their existing signatures and
 behavior verbatim (Out of Scope: "the exclusion rule... is reused
 unchanged"). The oldest-first ordering and its `classify_issue`/
@@ -131,7 +141,8 @@ network).
    (`FIX_OR_LATER_STEPS`, which includes `awaiting-merge`) and a
    `pr` number, resolve exactly those PR numbers' `state` via `gh api
    repos/:owner/:repo/pulls/:number` (`BOARD_PR_STATE_JQ`; an OPEN PR that
-   fails `BOARD_PR_OWNED_JQ` is recorded as `UNOWNED_OPEN_PR_STATE`, #555).
+   fails `BOARD_PR_OWNED_JQ` is recorded as `UNOWNED_OPEN_PR_STATE`, #555,
+   and a MERGED one as `UNOWNED_MERGED_PR_STATE`, #1211).
    Never a `gh pr list` call, never a body/text search (FR-001).
    (#564) A 404 leaves that PR's state absent; any other lookup error
    fails the select step with an `::error::` annotation, as step 1 does.
@@ -203,7 +214,10 @@ expressed as a single `issue.json` the way Gate 81's existing
     and requires `main()` to refuse a payload without `bot_login` or
     with a bare `[bot]`. `unowned-open-pr`: the oldest eligible issue's
     `review` marker names a PR recorded as `OPEN_UNOWNED` → `(null,
-    false)`, and `select()` returns the newer issue.
+    false)`, and `select()` returns the newer issue. `unowned-merged-pr`
+    (#1211): the oldest eligible issue's `awaiting-merge` marker names a
+    PR recorded as `MERGED_UNOWNED` → `(null, false)`, and `select()`
+    returns that issue itself.
 14. `breach-pr-open`, `breach-pr-closed` (#530). A `breach` marker (fix's
     post-push breach, spec-request not yet filed) naming a PR is in
     flight like any other fix-or-later marker: `OPEN` → that issue,
