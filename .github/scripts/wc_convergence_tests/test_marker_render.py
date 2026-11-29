@@ -2,6 +2,8 @@
 `<!-- name: {json} -->` wrapper. Each expected string below is the output
 the hand-built writer it replaced produced (captured from the code before
 the move), so a drift in the wrapper's bytes fails here."""
+import contextlib
+import io
 import os
 import sys
 import unittest
@@ -107,7 +109,10 @@ class MarkerScanNeedsItsFixtures(unittest.TestCase):
             if keep(name):
                 shutil.copyfile(os.path.join(gate.FIXTURES, name), os.path.join(tmp, name))
         gate.FIXTURES = tmp
-        gate.case_marker_wrapper_has_one_home()
+        # The gate prints its failures as ::error:: workflow commands; on a
+        # passing run they would become false error annotations in CI.
+        with contextlib.redirect_stdout(io.StringIO()):
+            gate.case_marker_wrapper_has_one_home()
         return gate.failures
 
     def test_all_fixtures_present_passes(self):
