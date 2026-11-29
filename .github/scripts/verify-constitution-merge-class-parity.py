@@ -32,6 +32,11 @@ a board-loop merge call with no switch, and a constitution that names the
 switch while board-loop.yml never gates on it, each fail. Constitution
 2.6.0 (#1064) names the switch in Principle X.
 
+A third check keeps the principle reader in one home (#889): every
+`.py`, `.yml`, `.yaml`, `.sh` and `.jq` file under .github/ (`tests/`
+directories skipped) is scanned for a hand-written principle-heading
+regex, and any hit outside .github/scripts/wc_constitution.py fails.
+
 Only Principles V and X's own text counts. The Sync Impact Report comments
 stacked at the top of the file are amendment *history* (CLAUDE.md keeps
 them deliberately); a past report's prose must never be what satisfies a
@@ -67,13 +72,20 @@ sys.path.insert(0, HERE)
 import wc_constitution  # noqa: E402
 
 # The single-home check (#889): a hand-written principle-heading regex
-# anywhere under .github/ other than wc_constitution.py -- a `^###` anchor
-# followed by a numeral class or an escaped roman numeral. Built from parts
-# so this file's own pattern does not match itself.
+# anywhere under .github/ other than wc_constitution.py -- a `^###` (or
+# `^#{3}`) anchor followed by a numeral class (`[IVX]`), a roman-numeral
+# token (`X\.`, `\sX\.`, `(V|X)`, `X\b`), or a numeral spliced in by
+# concatenation or an f-string and followed by an escaped dot (the home's
+# own regex, pasted). Built from parts so this file's own pattern does not
+# match itself.
 SCAN_ROOT = ".github"
 PRINCIPLE_READER_HOME = os.path.join(".github", "scripts", "wc_constitution.py")
 HAND_PRINCIPLE_RE = re.compile(
-    r"\^" + "###" + r"[^\n]{0,24}?(?:\[IVX\]|\b[IVX]+\\\.)")
+    r"\^" + "(?:###|#\\{3\\})" + r"[^\n]{0,24}?(?:"
+    r"\[IVX"
+    r"|(?:(?<=[^A-Za-z0-9_])|(?<=\\s)|(?<=\\t))[IVX]+(?:\)?\\\.|\\b|\|)"
+    r"|[\"']\s*\+[^\n]{0,40}?\+\s*[rbuf]*[\"']\\\."
+    r"|\{[^}\n]*\}\\\.)")
 SCAN_SUFFIXES = (".py", ".yml", ".yaml", ".sh", ".jq")
 
 # The amendment's own three-class language (contracts/constitution-
@@ -381,13 +393,27 @@ def self_test():
     hand = [("a.py", 'm = re.search(r"' + anchor + ' X\\..*?", text)\n'),
             ("b.py", 'R = re.compile(r"' + anchor
              + '\\s+(?P<numeral>[IVX]+)\\.\\s")\n'),
-            ("c.yml", "run: grep -n '" + anchor + " V\\.' constitution.md\n")]
+            ("c.yml", "run: grep -n '" + anchor + " V\\.' constitution.md\n"),
+            ("f.py", 'm = re.search(r"' + anchor + '\\sX\\.(.*)", t)\n'),
+            ("g.py", 'm = re.search(r"' + anchor + '\\s+(V|X)\\.(.*?)", t)\n'),
+            ("h.py", 'm = re.search(r"' + "^" + "#{3}" + ' X\\.", t)\n'),
+            ("i.py", 'm = re.search(r"' + anchor + ' X\\b", t)\n'),
+            ("j.py", 'm = re.search("' + anchor + ' " + n + r"\\.", t)\n'),
+            ("k.py", 'm = re.search(r"' + anchor + '[ \\t]+" + re.escape('
+             'numeral) + r"\\..*?(?=^#{1,3} |\\Z)", t)\n'),
+            ("l.py", 'm = re.search(rf"' + anchor + '\\s+{numeral}\\.", t)\n')]
     clean = [(PRINCIPLE_READER_HOME,
               'r"' + anchor + ' X\\." + re.escape(n)\n'),
              ("d.py", 'R = re.compile(r"' + anchor + '\\s+(\\S+)\\s*$")\n'),
-             ("e.py", 'lines.append("### Proposed")\n')]
+             ("e.py", 'lines.append("### Proposed")\n'),
+             ("m.py", 'm = re.search(r"' + anchor + ' " + re.escape(stage)'
+              ' + r"\\s*$", t)\n'),
+             ("n.py", 'm = re.search(r"' + anchor + ' (Queued|Parked)\\b", t)\n'),
+             ("o.py", 'm = re.search(r"' + anchor + '\\s+Step\\s+\\d+\\.", t)\n')]
     got = hand_principle_readers(hand + clean)
-    if got == ["a.py:1", "b.py:1", "c.yml:1"]:
+    want = ["a.py:1", "b.py:1", "c.yml:1", "f.py:1", "g.py:1", "h.py:1",
+            "i.py:1", "j.py:1", "k.py:1", "l.py:1"]
+    if got == want:
         print("PASS single-home-principle-reader")
     else:
         failures += 1
