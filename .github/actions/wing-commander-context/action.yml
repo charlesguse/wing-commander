@@ -7,7 +7,7 @@
 # subdirectory. Verified self-checkout snippet:
 #
 #   - name: Checkout pipeline repository (shared composite actions)
-#     uses: actions/checkout@v5
+#     uses: actions/checkout@v7
 #     with:
 #       repository: ${{ inputs.pipeline-repo }}   # default: the publishing repo
 #       ref: ${{ github.job_workflow_sha }}

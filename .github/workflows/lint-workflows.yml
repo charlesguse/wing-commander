@@ -205,7 +205,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -1538,7 +1538,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -2977,7 +2977,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -3282,7 +3282,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -3387,10 +3387,12 @@ jobs:
       # them correct. This feature's own T046 code review found the remote
       # refresh, as first shipped, only rewrote the remote URL and never
       # cleared the stale http.https://github.com/.extraheader entry
-      # actions/checkout@v5 leaves behind — a no-op that would have
+      # actions/checkout leaves behind — a no-op that would have
       # silently reproduced the exact 401 this feature exists to eliminate.
       # This drives both shipped `run:` blocks against a real $GITHUB_ENV
-      # file and a real git repository with that exact stale extraheader.
+      # file and a real git repository with that exact stale extraheader,
+      # both in .git/config (checkout v5) and in the includeIf'd
+      # $RUNNER_TEMP credentials file (checkout v6+).
       - name: Gate 69 — the credential relay's env-var precedence and the post-agent remote refresh both behave as designed
         if: "!cancelled()"
         run: python3 .github/scripts/verify-credential-relay-shell.py
@@ -3758,7 +3760,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -4089,7 +4091,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -4547,7 +4549,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -4968,7 +4970,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -5428,7 +5430,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -5510,7 +5512,7 @@ jobs:
       # Gate 124's online half reads each cited issue's state.
       issues: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 

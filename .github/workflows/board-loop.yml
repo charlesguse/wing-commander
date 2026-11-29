@@ -187,13 +187,13 @@ jobs:
       nr-count: ${{ steps.resume.outputs.nr-count }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       # see this file's header for why every job does this
       - name: Checkout board-loop's own trusted copy (composites)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           path: .wc-pristine-repo
@@ -1807,7 +1807,7 @@ jobs:
       - name: Upload metrics record (select)
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: metrics-record-select
           path: ${{ runner.temp }}/wing-commander-metrics-record-select.json
@@ -1930,14 +1930,14 @@ jobs:
       BOARD_LINE_ID: ${{ needs.select.outputs.line-id }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 0
 
       # see this file's header for why every job does this
       - name: Checkout board-loop's own trusted copy (composites)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           path: .wc-pristine-repo
@@ -2459,7 +2459,7 @@ jobs:
       - name: Upload metrics record (triage outcome)
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: metrics-record-triage-outcome
           path: ${{ runner.temp }}/wing-commander-metrics-record-triage-outcome.json
@@ -2508,13 +2508,13 @@ jobs:
       BOARD_LINE_ID: ${{ needs.select.outputs.line-id }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       # see this file's header for why every job does this
       - name: Checkout board-loop's own trusted copy (composites)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           path: .wc-pristine-repo
@@ -3054,7 +3054,7 @@ jobs:
       - name: Upload metrics record (route outcome)
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: metrics-record-route-outcome
           path: ${{ runner.temp }}/wing-commander-metrics-record-route-outcome.json
@@ -3140,7 +3140,7 @@ jobs:
       #    of needs.select.outputs.step. (This job's `if` above already
       #    excludes this case.)
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -3188,7 +3188,7 @@ jobs:
 
       # see this file's header for why every job does this
       - name: Checkout board-loop's own trusted copy (composites)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           path: .wc-pristine-repo
@@ -3414,7 +3414,7 @@ jobs:
       - name: Upload metrics record (fixer)
         if: always() && steps.fixer.outcome != 'skipped'
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: metrics-record-fixer
           path: ${{ runner.temp }}/wing-commander-metrics-record-fixer.json
@@ -3483,7 +3483,7 @@ jobs:
       - name: Upload metrics record (fix outcome, fixer job failed)
         if: failure()
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: metrics-record-fix-outcome
           path: ${{ runner.temp }}/wing-commander-metrics-record-fix-outcome.json
@@ -3522,13 +3522,13 @@ jobs:
       # it: the bundle's prerequisite commits come from here, and nothing
       # in this job can push with it.
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 0
       # see this file's header for why every job does this
       - name: Checkout board-loop's own trusted copy (composites)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           path: .wc-pristine-repo
@@ -3598,7 +3598,7 @@ jobs:
       BOARD_LINE_ID: ${{ needs.select.outputs.line-id }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -3619,7 +3619,7 @@ jobs:
 
       # see this file's header for why every job does this
       - name: Checkout board-loop's own trusted copy (composites)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           path: .wc-pristine-repo
@@ -4157,7 +4157,7 @@ jobs:
       - name: Upload metrics record (fix outcome)
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: metrics-record-fix-outcome
           path: ${{ runner.temp }}/wing-commander-metrics-record-fix-outcome.json
@@ -4230,7 +4230,7 @@ jobs:
       # after "Checkout the PR branch" as the ordinary trigger's flow used
       # to. #583: see the fix-agent job's "Snapshot helper scripts" step.
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -4248,7 +4248,7 @@ jobs:
 
       # see this file's header for why every job does this
       - name: Checkout board-loop's own trusted copy (composites)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           path: .wc-pristine-repo
@@ -5379,7 +5379,7 @@ jobs:
       - name: Upload metrics record (review-fixup)
         if: always() && steps.review-fixup.outcome != 'skipped'
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: metrics-record-review-fixup
           path: ${{ runner.temp }}/wing-commander-metrics-record-review-fixup.json
@@ -5442,7 +5442,7 @@ jobs:
       - name: Upload metrics record (review outcome)
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: metrics-record-review-outcome
           path: ${{ runner.temp }}/wing-commander-metrics-record-review-outcome.json
@@ -5469,13 +5469,13 @@ jobs:
     steps:
       # The checkout -- see gate-suite-fix above in this file.
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 0
       # see this file's header for why every job does this
       - name: Checkout board-loop's own trusted copy (composites)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           path: .wc-pristine-repo
@@ -5521,7 +5521,7 @@ jobs:
       BOARD_LINE_ID: ${{ needs.select.outputs.line-id }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -5542,7 +5542,7 @@ jobs:
 
       # see this file's header for why every job does this
       - name: Checkout board-loop's own trusted copy (composites)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           path: .wc-pristine-repo
@@ -5729,7 +5729,7 @@ jobs:
       # after the PR branch checkout as the ordinary trigger's flow used to.
       # #583: see the fix-agent job's "Snapshot helper scripts" step.
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -5747,7 +5747,7 @@ jobs:
 
       # see this file's header for why every job does this
       - name: Checkout board-loop's own trusted copy (composites)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           path: .wc-pristine-repo
@@ -6370,7 +6370,7 @@ jobs:
       - name: Upload metrics record (readiness)
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: metrics-record-readiness
           path: ${{ runner.temp }}/wing-commander-metrics-record-readiness.json
@@ -6423,7 +6423,7 @@ jobs:
       BOARD_LINE_ID: ${{ needs.select.outputs.line-id }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -6441,7 +6441,7 @@ jobs:
 
       # see this file's header for why every job does this
       - name: Checkout board-loop's own trusted copy (composites)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           path: .wc-pristine-repo
@@ -6827,7 +6827,7 @@ jobs:
       - name: Upload metrics record (merge)
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: metrics-record-merge
           path: ${{ runner.temp }}/wing-commander-metrics-record-merge.json
@@ -6874,14 +6874,14 @@ jobs:
       # this file's header (prove-gate and prove) for why both checkouts
       # in this job name the default branch instead.
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
       # see this file's header for why every job does this
       - name: Checkout board-loop's own trusted copy (composites)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.repository.default_branch }}
           path: .wc-pristine-repo
@@ -7089,7 +7089,7 @@ jobs:
       - name: Upload metrics record (prove-gate)
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: metrics-record-prove-gate
           path: ${{ runner.temp }}/wing-commander-metrics-record-prove-gate.json
@@ -7143,14 +7143,14 @@ jobs:
       # this file's header (prove-gate and prove) for why both checkouts
       # in this job name the default branch instead.
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
       # see this file's header for why every job does this
       - name: Checkout board-loop's own trusted copy (composites)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.repository.default_branch }}
           path: .wc-pristine-repo
@@ -7630,7 +7630,7 @@ jobs:
       - name: Upload metrics record (prove)
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: metrics-record-prove
           path: ${{ runner.temp }}/wing-commander-metrics-record-prove.json

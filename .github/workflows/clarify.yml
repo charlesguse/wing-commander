@@ -371,7 +371,7 @@ jobs:
       failed-post-agent-step: ${{ steps.failed-step.outputs.step }}
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -395,7 +395,7 @@ jobs:
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
       - name: Checkout pipeline repository (shared composite actions)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: ${{ inputs.pipeline-repo }}
           ref: ${{ steps.pipeline-ref.outputs.ref }}
@@ -488,7 +488,8 @@ jobs:
       # (continue-on-error: true — overwrites env.WC_BOT_TOKEN with a fresh
       # mint); `wing-commander-refresh-remote` (continue-on-error: true —
       # clears the stale http.https://github.com/.extraheader entry
-      # actions/checkout@v5 wrote, since that header, not the remote URL, is
+      # actions/checkout wrote (and, from v6, the includeIf that pulls it
+      # in from $RUNNER_TEMP), since that header, not the remote URL, is
       # what git's http transport actually authenticates with, then
       # `git remote set-url`s the fresh token in — not a second checkout, so
       # an agent's possibly-uncommitted working tree is never disturbed);
@@ -601,7 +602,7 @@ jobs:
       # .wing-commander-pipeline checkout the composite steps below still need.
       - name: Checkout draft spec branch as wing-commander-bot
         if: steps.lifecycle-gate.outputs.is-open == 'true'
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.spec-draft-prefix }}${{ steps.ctx.outputs.spec-slug }}
           token: ${{ env.WC_BOT_TOKEN }}
@@ -889,7 +890,7 @@ jobs:
       - name: Re-checkout pipeline repository (post-agent)
         id: pipeline-recheckout
         if: always() && steps.agent.outcome != 'skipped'
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: ${{ inputs.pipeline-repo }}
           ref: ${{ steps.pipeline-ref.outputs.ref }}
@@ -978,7 +979,7 @@ jobs:
       # by reading/uploading it this early.
       - name: Upload Claude execution log
         if: steps.lifecycle-gate.outputs.is-open == 'true' && always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: claude-execution-output
           path: ${{ runner.temp }}/claude-execution-output.json
@@ -1007,7 +1008,7 @@ jobs:
       # feature persists past the transcript's own retention window.
       - name: Upload metrics record
         if: steps.lifecycle-gate.outputs.is-open == 'true' && always() && steps.agent.outcome != 'skipped'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: metrics-record
           path: ${{ runner.temp }}/wing-commander-metrics-record.json
@@ -1508,7 +1509,7 @@ jobs:
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
         if: needs.clarify.outputs.refusal-reason == ''
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -1533,7 +1534,7 @@ jobs:
 
       - name: Checkout pipeline repository (shared composite actions)
         if: needs.clarify.outputs.refusal-reason == ''
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: ${{ inputs.pipeline-repo }}
           ref: ${{ steps.pipeline-ref.outputs.ref }}
