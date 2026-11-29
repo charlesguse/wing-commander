@@ -105,6 +105,18 @@ def read_pin(root):
     return None
 
 
+def _on_path(name):
+    """True when some PATH directory holds an entry called `name`, runnable
+    or not. A directory this user cannot read counts as holding none."""
+    for d in (os.environ.get("PATH") or "").split(os.pathsep):
+        try:
+            if os.path.lexists(os.path.join(d or ".", name)):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def run_zizmor(root, files):
     """-> (version_text, json_text); version_text None when not installed,
     json_text None when the installed analyser failed during the scan."""
@@ -114,6 +126,12 @@ def run_zizmor(root, files):
     except FileNotFoundError:
         return None, ""
     except (OSError, subprocess.SubprocessError) as e:
+        # The PATH search raises PermissionError, not FileNotFoundError,
+        # when any PATH directory is closed to this user (the contained
+        # suite's sandbox user under the runner's PATH), zizmor or no
+        # zizmor. With no `zizmor` entry on PATH it is not installed.
+        if isinstance(e, PermissionError) and not _on_path("zizmor"):
+            return None, ""
         # Installed but unrunnable (no exec bit, a hung --version): a wrong
         # version, which fails everywhere -- not "not installed", which the
         # opt-in may skip.
@@ -578,28 +596,61 @@ def _scan_timeout_case():
     return 1
 
 
-def _unrunnable_version_case():
-    """An installed zizmor whose --version cannot run (PermissionError) is a
-    failure even without the opt-in, never the 'not installed' skip."""
-    real = subprocess.run
+def _version_under_denied_path(with_entry):
+    """run_zizmor's (version, json) when `zizmor --version` raises
+    PermissionError and PATH is one directory, holding a non-runnable
+    `zizmor` entry or nothing."""
+    real, real_path = subprocess.run, os.environ.get("PATH")
+    bindir = tempfile.mkdtemp(prefix="zizmor-selftest-path-")
+    if with_entry:
+        with io.open(os.path.join(bindir, "zizmor"), "w") as fh:
+            fh.write("")
 
     def fake(cmd, **kw):
         raise PermissionError(13, "Permission denied")
     subprocess.run = fake
+    os.environ["PATH"] = bindir
     try:
-        ver, out = run_zizmor(".", ["x"])
+        return run_zizmor(".", ["x"])
     finally:
         subprocess.run = real
+        if real_path is None:
+            os.environ.pop("PATH", None)
+        else:
+            os.environ["PATH"] = real_path
+        shutil.rmtree(bindir, ignore_errors=True)
+
+
+def _unrunnable_version_case():
+    """An installed zizmor whose --version cannot run (PermissionError) is a
+    failure even without the opt-in, never the 'not installed' skip; the
+    same PermissionError with no zizmor on PATH (a PATH directory closed to
+    this user) is 'not installed', which skips without the opt-in."""
+    bad = 0
+    ver, out = _version_under_denied_path(with_entry=True)
     d = _tree({})
     try:
         got = evaluate(d, lambda root, files: (ver, out), environ={})
     finally:
         shutil.rmtree(d, ignore_errors=True)
-    if ver is not None and any("wrong version" in g for g in got):
-        return 0
-    print("SELF-TEST FAIL: an installed zizmor whose --version cannot run must fail "
-          "without the opt-in; got version {0!r}, failures {1}".format(ver, got))
-    return 1
+    if ver is None or not any("wrong version" in g for g in got):
+        bad += 1
+        print("SELF-TEST FAIL: an installed zizmor whose --version cannot run must "
+              "fail without the opt-in; got version {0!r}, failures {1}".format(ver, got))
+    ver, out = _version_under_denied_path(with_entry=False)
+    d = _tree({})
+    try:
+        notes = []
+        got = evaluate(d, lambda root, files: (ver, out), environ={}, notes=notes)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    if ver is not None or got or not notes:
+        bad += 1
+        print("SELF-TEST FAIL: a PermissionError from a PATH directory closed to "
+              "this user, with no zizmor on PATH, must read as not installed and "
+              "skip without the opt-in; got version {0!r}, failures {1}, notes {2}"
+              .format(ver, got, notes))
+    return bad
 
 
 def _tree(files):
