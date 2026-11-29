@@ -864,13 +864,21 @@ READER_EXCEPTIONS = {}
 PENDING_SHELL_READERS = ()
 # Raw relays of a switch to a reader one_rule_problems() runs (or to the
 # registered exception): workflow file -> the relay lines it may carry, each
-# once. None: any switch, each once, as the env line `NAME: ${{ vars.X }}`
-# whose NAME is X less `WING_COMMANDER_` (the env names the reader reads).
-# A `switch-value:` hand-off to the watch-guard composite is checked by
-# READER_SITES' guard shape instead.
+# once. A frozenset: the switches its reader reads, each once, as the env
+# line `NAME: ${{ vars.X }}` whose NAME is X less `WING_COMMANDER_` (the env
+# names the reader reads). A `switch-value:` hand-off to the watch-guard
+# composite must have SITE_SHAPES' guard shape.
+def _feature_health_switches():
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "feature-health-registry.json"),
+              encoding="utf-8") as fh:
+        registry = json.load(fh)
+    names = {n for e in registry for n in (e.get("kill_switch"), e.get("requires_var")) if n}
+    return frozenset(n if n.startswith("WING_COMMANDER_") else "WING_COMMANDER_" + n for n in names)
+
+
 ONE_RULE_RELAYS = {
-    "board-status.yml": None,  # wc_board_status.SWITCH_ENV
-    "wing-commander-feature-health.yml": None,  # wc_feature_health.collect
+    "board-status.yml": frozenset("WING_COMMANDER_" + v for v in bs.SWITCH_ENV.values()),
+    "wing-commander-feature-health.yml": _feature_health_switches(),  # wc_feature_health.collect
     "board-loop.yml": (  # selection_gate
         "BACKLOG_LINES_SWITCH: ${{ vars.WING_COMMANDER_BOARD_BACKLOG_LINES }}",
         "LOOP_PAUSED: ${{ vars.WING_COMMANDER_BOARD_LOOP_PAUSED }}",
@@ -887,7 +895,9 @@ RAW_RELAY_RE = re.compile(r"\$\{\{\s*vars\.(WING_COMMANDER_[A-Z0-9_]+)\s*(?:\|\|
 # Any read of a variable, and the one comparison the rule allows (#889, code
 # review of #1362): a read that is neither that nor a raw relay, such as
 # `vars.X || 'false'` or `vars.X != ''`, is a reader no check runs.
-VAR_READ_RE = re.compile(r"vars\.(WING_COMMANDER_[A-Z0-9_]+)")
+# GitHub reads a context's keys case-blind and by index too, so
+# `vars.wing_commander_x` and `vars['WING_COMMANDER_X']` are reads as well.
+VAR_READ_RE = re.compile(r"vars(?:\.|\[\s*['\"])(WING_COMMANDER_[A-Z0-9_]+)(?:['\"]\s*\])?", re.I)
 TRUE_COMPARE_RE = re.compile(r"\s*[!=]=\s*'true'")
 
 
@@ -938,15 +948,22 @@ def relay_problems(root, switch_vars, pending, conforming):
             continue
         seen = {}
         for n, line in enumerate(_file_lines(root, os.path.join(".github", "workflows", name)), 1):
-            if line.startswith("#") or line.startswith("switch-value:"):
+            if line.startswith("#"):
+                continue
+            if line.startswith("switch-value:"):
+                if any(m.group(1).upper() in switch_vars for m in VAR_READ_RE.finditer(line)) \
+                        and not SITE_SHAPES["guard"].match(line):
+                    problems.append("{0}:{1} hands a switch to the watch guard in a shape other than "
+                                    "`switch-value: ${{{{ vars.X }}}}`: {2}".format(name, n, line))
                 continue
             relays = [(m.start(), m.end(), m.group(1)) for m in RAW_RELAY_RE.finditer(line)]
             for m in VAR_READ_RE.finditer(line):
-                if m.group(1) not in switch_vars or TRUE_COMPARE_RE.match(line, m.end()):
+                var = m.group(1).upper()
+                if var not in switch_vars or TRUE_COMPARE_RE.match(line, m.end()):
                     continue
                 if not any(a <= m.start() < b for a, b, _v in relays):
                     problems.append("{0}:{1} reads {2} neither as == 'true'/!= 'true' nor as a raw "
-                                    "relay: {3}".format(name, n, m.group(1), line))
+                                    "relay: {3}".format(name, n, var, line))
             for _a, _b, var in relays:
                 if var not in switch_vars:
                     continue
@@ -954,12 +971,16 @@ def relay_problems(root, switch_vars, pending, conforming):
                 if (name, var) in {(relay, v) for relay, v, _reader in pending} or name not in conforming:
                     continue
                 allowed = conforming[name]
-                key = line if allowed is not None else var
-                if allowed is None and line != "{0}: ${{{{ vars.{1} }}}}".format(var[len("WING_COMMANDER_"):], var):
+                env_lines = isinstance(allowed, frozenset)
+                key = var if env_lines else line
+                if env_lines and var not in allowed:
+                    problems.append("{0}:{1} relays {2} raw, a switch its reader does not read: "
+                                    "{3}".format(name, n, var, line))
+                elif env_lines and line != "{0}: ${{{{ vars.{1} }}}}".format(var[len("WING_COMMANDER_"):], var):
                     problems.append("{0}:{1} relays {2} raw on a line that is not its env line "
                                     "`{3}: ${{{{ vars.{2} }}}}`: {4}".format(
                                         name, n, var, var[len("WING_COMMANDER_"):], line))
-                elif allowed is not None and line not in allowed:
+                elif not env_lines and line not in allowed:
                     problems.append("{0}:{1} relays {2} raw on a line ONE_RULE_RELAYS does not pin: "
                                     "{3}".format(name, n, var, line))
                 elif key in seen:
@@ -1461,7 +1482,14 @@ def reader_half():
         "board-loop.yml": ["PAUSED_AGAIN: ${{ vars.WING_COMMANDER_BOARD_LOOP_PAUSED }}",
                            "BACKLOG_LINES_SWITCH: ${{ vars.WING_COMMANDER_BOARD_BACKLOG_LINES }}"],
         "board-status.yml": ["LOOP: ${{ vars.WING_COMMANDER_BOARD_LOOP_PAUSED }}",
-                             "BOARD_LOOP_PAUSED: ${{ vars.WING_COMMANDER_BOARD_LOOP_PAUSED }}"],
+                             "BOARD_LOOP_PAUSED: ${{ vars.WING_COMMANDER_BOARD_LOOP_PAUSED }}",
+                             # Pass 1 of #1379's review: a switch wc_board_status never reads.
+                             "WATCHDOG_PAUSED: ${{ vars.WING_COMMANDER_WATCHDOG_PAUSED }}"],
+        # Pass 1 of #1379's review: a watch-guard hand-off that is not the
+        # guard shape, and a switch read case-blind or by index.
+        "wing-commander-proof-list.yml": ["switch-value: ${{ vars.WING_COMMANDER_PROOF_LIST_PAUSED || 'false' }}",
+                                          "if: vars.wing_commander_proof_list_paused != ''",
+                                          "PAUSED: ${{ vars['WING_COMMANDER_PROOF_LIST_PAUSED'] || 'false' }}"],
     }
     for wf, lines in sorted(seeded.items()):
         for extra in lines:
@@ -1471,6 +1499,12 @@ def reader_half():
                     fh.write("\n          {0}\n".format(extra))
                 check("{0} gaining `{1}` fails the relay check".format(wf, extra),
                       relay_problems(tmp, switch_vars, PENDING_SHELL_READERS, ONE_RULE_RELAYS))
+    with tempfile.TemporaryDirectory() as tmp:
+        shutil.copytree(os.path.join(root, ".github", "workflows"), os.path.join(tmp, ".github", "workflows"))
+        with open(os.path.join(tmp, ".github", "workflows", "new-reader.yml"), "a", encoding="utf-8") as fh:
+            fh.write("\n    if: vars['WING_COMMANDER_PROOF_LIST_PAUSED'] != 'true'\n")
+        problems = relay_problems(tmp, switch_vars, PENDING_SHELL_READERS, ONE_RULE_RELAYS)
+        check("a by-index read that is `!= 'true'` passes the relay check", not problems, problems)
     check("an unregistered raw relay fails the relay check",
           relay_problems(root, switch_vars, PENDING_SHELL_READERS,
                          {k: v for k, v in ONE_RULE_RELAYS.items() if k != "board-status.yml"}))
