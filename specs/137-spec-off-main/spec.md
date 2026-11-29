@@ -159,7 +159,7 @@ Approved specs that live on branches for weeks do not collide on numbers, can st
 
 **One merge into main**
 
-- **FR-010**: Under the new behaviour, the final PR MUST carry the feature's spec directory together with its plan, tasks and code, and MUST be the only pull request of the lifecycle whose base is `main`.
+- **FR-010**: Under the new behaviour, the final PR MUST carry the feature's spec directory together with its plan, tasks and code, and MUST be the only pull request of the lifecycle whose base is `main`. Here and in User Story 2 and SC-001, a lifecycle's pull requests are its stage pull requests (the draft spec, plan, tasks, implement and final PRs); a spin-off PR that a PR-conversation command opens to the default branch for an unrelated change is not one of them.
 
 **Choice per repository and lifecycles in flight**
 
@@ -211,3 +211,7 @@ Approved specs that live on branches for weeks do not collide on numbers, can st
 - The "one place" that lists approved-but-unbuilt specs can be an existing tracking surface (such as the Roadmap or Board status report) rather than a new one; the choice is a plan-stage decision.
 - Work starts only after #1143, #1142 and #1137 are through, per the owner's decision of 2026-11-22.
 - The issue's list of touch points (intake, the plan wrapper's trigger, plan's lookup of the spec, the constitution, the wrapper copy on the merged-into branch, the nightly end-to-end run, and the 15 workflow files and 11 gates that name the draft branch prefix) is a pointer for the plan stage, not a requirement of this spec.
+
+[NEEDS CLARIFICATION: Once this repository switches on, which layout or layouts must the daily auto-release end-to-end run (in its test repository) drive?]
+[NEEDS CLARIFICATION: Under FR-008, who may give the justification that clears a post-approval spec change, and where is it recorded so later review rounds stop raising it again?]
+[NEEDS CLARIFICATION: What event makes a feature 'abandoned after its spec was approved' for FR-018?]
