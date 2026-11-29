@@ -794,7 +794,7 @@ def run():
             failures += 1
             print("::error::verify-board-prove: {0} scan of the import fixture referenced {1}; "
                   "expected {2} (no stdlib/third-party name, no unrun module).".format(
-                      scan, sorted(refs), sorted(expected)))
+                      scan, sorted(refs), sorted(expected[scan])))
         else:
             print("[ok] {0} scan: stdlib/third-party imports are no path, the cycle "
                   "terminates".format(scan))
