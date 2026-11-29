@@ -71,17 +71,17 @@ def callable_problems(wf):
     if not any((s.get("with") or {}).get("permission-pull-requests") == "write" for s in mints):
         problems.append("record's App token lacks pull-requests: write, so its PR comment is refused")
     # That scope can also approve, request changes, retitle or close the PR
-    # (FR-023 forbids each), so the token is held to issues and pull
-    # requests (no contents: no merge, no push), to this repository (no
+    # (FR-023 forbids each), so the token is held to pull requests alone
+    # (no issues, no contents: no merge, no push), to this repository (no
     # owner or repositories input) and to the one comment call. Only those
     # inputs are checked: the action's other inputs may change with its
     # versions.
     for s in mints:
         extra = sorted(k for k in (s.get("with") or {})
-                       if k in ("owner", "repositories") or (k.startswith("permission-") and k not in (
-                           "permission-issues", "permission-pull-requests")))
+                       if k in ("owner", "repositories") or (k.startswith("permission-")
+                                                             and k != "permission-pull-requests"))
         if extra:
-            problems.append("record's App token asks for more than issues and pull requests "
+            problems.append("record's App token asks for more than pull requests "
                             "on this repository: " + ", ".join(extra))
     record_text = yaml.safe_dump(jobs["record"])
     if len(mints) != 1 or record_text.count("secrets.app-private-key") != 1:
@@ -477,6 +477,8 @@ def main():
                 s for s in c["jobs"]["record"]["steps"]
                 if "create-github-app-token" in str(s.get("uses", "")))["with"].update(
                 {"permission-contents": "write"}),
+            "record's token regains issues: write": lambda c: _record_mint(c)["with"].update(
+                {"permission-issues": "write"}),
             "record approves the pull request": lambda c: _record_post_step(c).update(
                 {"run": _record_post_step(c)["run"] + 'gh pr review "$PR" --approve\n'}),
             "record mints a second write token": lambda c: c["jobs"]["record"]["steps"].insert(
@@ -533,7 +535,6 @@ def main():
             "the post step is renamed": lambda c: _record_post_step(c).update({"name": "Post the round"}),
             "the mint gets a new action input": lambda c: _record_mint(c)["with"].update(
                 {"skip-token-revoke": "false"}),
-            "the mint drops issues: write": lambda c: _record_mint(c)["with"].pop("permission-issues"),
         }
         for label, edit in legal.items():
             clone = copy.deepcopy(cal)
