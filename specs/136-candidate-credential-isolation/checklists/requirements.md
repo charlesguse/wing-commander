@@ -13,7 +13,7 @@
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain
+- [x] No [NEEDS CLARIFICATION] markers remain
 - [x] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
@@ -31,6 +31,6 @@
 
 ## Notes
 
-- Three [NEEDS CLARIFICATION] markers remain (FR-007 scratch push placement, FR-010 scope, FR-011 Actions-minutes budget); they go to the clarify stage.
+- All three clarifications were resolved on 2026-11-29 (lifecycle issue #1350): FR-007 moves the scratch push to a separate credentialed job fed by an artifact, FR-010 covers every workflow that can run an unadopted Spec Kit release, and FR-011 accepts any number of extra jobs on candidate runs.
 - The feature is about CI job boundaries and credentials, so job, artifact and token vocabulary is the domain language here, not an implementation choice. Which gate holds the rule and how jobs are classified is left to the plan.
 - Items marked incomplete require spec updates before `/speckit-clarify` or `/speckit-plan`
