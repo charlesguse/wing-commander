@@ -54,6 +54,7 @@ import tempfile
 
 import yaml
 
+import wc_shell_harness as harness
 from wc_gha_expr import evaluate_if, interpolate
 from wc_published_stages import published_stages
 
@@ -127,8 +128,58 @@ def write_exec(path, body):
     os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
+def step_argv(script, script_file):
+    """The argv that runs shipped step body `script`, saved at `script_file`,
+    under the shell the runner gives that step: wc_shell_harness traces the
+    body to its shipped step and derives the shell from the YAML (`bash -e`
+    for intake.yml's steps, `bash --noprofile --norc -eo pipefail` for a
+    composite's `shell: bash` ones), so no argv is written here (#889, found
+    by the code review of #1378). A body that traces to no step, or to steps
+    under different shells, is refused rather than run under a guess. An
+    empty body (a `uses:` step's missing `run:`) runs nothing under any
+    shell, so it takes the default one instead of stopping the gate."""
+    if not script.strip():
+        return shell_argv(harness.UNSPECIFIED_SHELL_HOSTED, script_file)
+    template, where = harness.shell_for_script(script)
+    if template is None:
+        sys.exit(f"::error::verify-intake-routing: cannot tell which shell runs this step body: {where}\n"
+                 f"  body begins: {script[:120]!r}")
+    return shell_argv(template, script_file)
+
+
+def shell_argv(template, script_file):
+    """`template` (a production shell, {0} = the script file) as an argv."""
+    return [harness.resolve_bash() if a == "bash" else a.replace("{0}", script_file) for a in template]
+
+
+def check_shell_probe(errors):
+    """The shell a step body runs under is the template it was traced to,
+    errexit and (for `shell: bash`) pipefail included: a failing command, or
+    a pipeline's failing first stage under pipefail, stops the step before
+    it prints `survived`."""
+    for label, template, body, stops in (
+            ("bash -e: a failing command", harness.UNSPECIFIED_SHELL_HOSTED, "false\necho survived\n", True),
+            ("bash -e: no pipefail", harness.UNSPECIFIED_SHELL_HOSTED, "false | true\necho survived\n", False),
+            ("shell: bash: pipefail", harness.NAMED_SHELLS["bash"], "false | true\necho survived\n", True)):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "step.sh")
+            with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(body)
+            r = subprocess.run(shell_argv(template, path), capture_output=True, text=True, check=False)
+        survived = "survived" in r.stdout.split()
+        if survived == stops or (stops and r.returncode == 0):
+            errors.append(f"shell probe ({label}): rc={r.returncode} survived={survived}, "
+                          f"want the step {'stopped' if stops else 'to go on'}")
+    # A `uses:` step handed to run_step has no `run:` (release-claim's step
+    # loop passes ""): it is a no-op, never a gate-wide exit.
+    with tempfile.TemporaryDirectory() as bindir:
+        r, _outputs, _log = run_step("", {}, ROOT, bindir)
+    if r.returncode != 0:
+        errors.append(f"shell probe (empty step body): rc={r.returncode}, want a no-op")
+
+
 def run_step(script, env, cwd, bindir, action_path=""):
-    """Run a step's shell as the runner would (bash -e) and return (proc, outputs, gh-log)."""
+    """Run a step's shell as the runner would (its production shell, see step_argv) and return (proc, outputs, gh-log)."""
     with tempfile.TemporaryDirectory() as tmp:
         out = os.path.join(tmp, "output")
         summary = os.path.join(tmp, "summary")
@@ -144,7 +195,10 @@ def run_step(script, env, cwd, bindir, action_path=""):
             GITHUB_ACTION_PATH=action_path,
             FAKE_GH_LOG=log,
         )
-        r = subprocess.run(["bash", "-e", "-c", script], capture_output=True, text=True, cwd=cwd, env=full, check=False)
+        script_file = os.path.join(tmp, "step.sh")
+        with open(script_file, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(script)
+        r = subprocess.run(step_argv(script, script_file), capture_output=True, text=True, cwd=cwd, env=full, check=False)
         with open(out, encoding="utf-8") as fh:
             outputs = fh.read()
         with open(log, encoding="utf-8") as fh:
@@ -1136,6 +1190,7 @@ def main():
         data = json.load(fh)
     env = data["env"]
     errors = []
+    check_shell_probe(errors)
     for pfx in data["prefix_accept"]:
         r = run(env, "validate-prefix", pfx)
         if r.returncode != 0:

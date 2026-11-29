@@ -55,8 +55,10 @@ Requires: bash. See wc_shell_harness.py for running this on Windows.
 import glob
 import os
 import re
+import subprocess
 import sys
 import tempfile
+import time
 
 import yaml
 
@@ -737,6 +739,47 @@ def case_kept_paths_use_scratch_dir():
                            "removed; use wc_shell_harness.scratch_dir()")
 
 
+def case_timeout_kills_process_tree(bash):
+    """run_step(timeout=) kills the step's whole process group: a hung
+    grandchild must not outlive the gate that reported the timeout."""
+    case = "run_step(timeout=) kills a hung step's children, not only its shell"
+    script = ('sleep 30 &\n'
+              'echo "$!" > "$RUNNER_TEMP/child.pid"\n'
+              'wait\n')
+    with tempfile.TemporaryDirectory() as work:
+        started = time.monotonic()
+        try:
+            harness.run_step(bash, script, work, {}, work,
+                             shell=("bash", "-e", "{0}"), timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+        else:
+            fail(case, "a step that sleeps 30s returned before its 1s timeout")
+            return
+        if time.monotonic() - started > 15:
+            fail(case, "the timeout took more than 15s to return")
+        with open(os.path.join(work, "child.pid"), encoding="utf-8") as fh:
+            pid = int(fh.read().strip())
+    if os.name == "nt":
+        return  # taskkill /T; the pid file holds an MSYS pid, not a Windows one
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        try:
+            with open(f"/proc/{pid}/stat", encoding="utf-8") as fh:
+                if fh.read().rsplit(")", 1)[1].split()[0] == "Z":
+                    return  # killed; only its reaping by init is pending
+        except OSError:
+            pass
+        time.sleep(0.1)
+    os.kill(pid, 9)
+    fail(case, f"the step's child (pid {pid}) is still running after the "
+               "timeout killed the step")
+
+
 def main():
     harness.use_utf8_stdout()
     bash = harness.resolve_bash()
@@ -748,6 +791,7 @@ def main():
     case_unrunnable_shells(bash)
     case_placeholder_inside_argument(bash)
     case_absolute_program_path(bash)
+    case_timeout_kills_process_tree(bash)
     case_shipped_step(bash, steps, "composite-bash", must_survive=False)
     case_shipped_step(bash, steps, "workflow-bash-over-default",
                       must_survive=False)
