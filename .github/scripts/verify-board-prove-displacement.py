@@ -21,9 +21,18 @@ REPO = "owner/repo"
 # The displacement step's listing and per-issue reduction end where its
 # per-issue comment reads begin; the harness runs the shipped text up to here.
 SCAN_END = 'echo \'{}\' > "$RUNNER_TEMP/board-displacement-comments-by-issue.json"'
+# `pr list` answers like gh does: each row carries only the fields its
+# --json names, so a listing that stops asking for one is seen to lose it.
 GH_STUB = """#!/usr/bin/env bash
 case "$1 $2" in
-  "pr list") cat "$GH_PR_LIST_JSON" ;;
+  "pr list")
+    fields=""
+    while [ "$#" -gt 0 ]; do
+      [ "$1" = "--json" ] && fields="$2"
+      shift
+    done
+    jq --arg f "$fields" '($f | split(",")) as $k | map(with_entries(select(.key as $x | $k | index($x))))' \\
+      "$GH_PR_LIST_JSON" ;;
   "run list") echo '[]' ;;
   *) echo "gh stub: unexpected call: $*" >&2; exit 1 ;;
 esac
@@ -174,9 +183,13 @@ def displacement_scan_fixture_cases():
         if st.get("id") == "displacement":
             st["run"] = st["run"].replace(' | select(\'"$BOARD_PR_OWNED_JQ"\')', "", 1)
     regressed = yaml.safe_dump(doc, allow_unicode=True)
+    # Found by review pass 2 of #1404: a listing that stops asking gh for
+    # isCrossRepository reads every merge as a fork's and scans nothing.
+    unasked = real.replace("headRefName,labels,isCrossRepository", "headRefName,labels", 1)
     problems = []
     for label, text, want in (("the real board-loop.yml", real, False),
-                              ("a scan that keeps every board:owned merge", regressed, True)):
+                              ("a scan that keeps every board:owned merge", regressed, True),
+                              ("a listing that does not ask for isCrossRepository", unasked, True)):
         got = bool(displacement_scan_problems(text))
         if got != want:
             problems.append("displacement-scan fixture {0!r}: problems={1}, expected {2}".format(label, got, want))
