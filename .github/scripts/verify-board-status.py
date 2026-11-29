@@ -228,6 +228,7 @@ if [ "$method" != GET ]; then
 fi
 key="$(printf '%s' "$path" | tr '/?&=:' '_____')"
 page="$dir/pages/$key.json"
+[ -f "$page.fail" ] && { cat "$page.fail" >&2; exit 1; }
 [ -f "$page" ] || { echo "HTTP 404: no stub page for $path" >&2; exit 1; }
 count="$(jq '.pages | length' "$page")"
 [ "$paginate" = 1 ] || count=1
@@ -353,6 +354,33 @@ def runtime_half():
         check("publish opens the status issue the first time, labelled so the board loop skips it",
               writes == ["POST repos/o/r/issues"] and payload.get("labels") == [bs.TRACKING_LABEL]
               and payload.get("title") == bs.TITLE, (writes, payload))
+
+        # #889: a failed read of main's CI or the latest release fails the
+        # snapshot; only the latest release's 404 (no release yet) is "none".
+        import subprocess
+
+        def snapshot_error():
+            try:
+                bs.snapshot(repo, {})
+            except subprocess.CalledProcessError as err:
+                return err
+            return None
+        release_key = os.path.join(pages, "repos_o_r_releases_latest.json")
+        os.rename(release_key, release_key + ".gone")
+        check("a repository with no release yet (a 404) reads as no release",
+              snapshot_error() is None and bs.snapshot(repo, {})["release"] is None)
+        with open(release_key + ".fail", "w") as fh:
+            fh.write("HTTP 502: Bad Gateway\n")
+        check("a failed read of the latest release fails the snapshot, not \"none\"",
+              snapshot_error() is not None)
+        os.remove(release_key + ".fail")
+        os.rename(release_key + ".gone", release_key)
+        runs_key = os.path.join(pages, "repos_o_r_actions_workflows_lint-workflows.yml_runs_branch_main_per_page_20.json")
+        with open(runs_key + ".fail", "w") as fh:
+            fh.write("HTTP 404: Not Found\n")
+        check("a failed read of main's CI runs fails the snapshot, not \"unknown\"",
+              snapshot_error() is not None)
+        os.remove(runs_key + ".fail")
     finally:
         os.environ["PATH"] = old_path
 
@@ -835,20 +863,32 @@ READER_EXCEPTIONS = {}
 # lifecycle-review-gate's live re-checks) moved to `vars.X == 'true'`.
 PENDING_SHELL_READERS = ()
 # Raw relays of a switch to a reader one_rule_problems() runs (or to the
-# registered exception): workflow file -> the switches it relays that way
-# (None: every switch). A `switch-value:` hand-off to the watch-guard
-# composite is checked by READER_SITES' guard shape instead.
+# registered exception): workflow file -> the relay lines it may carry, each
+# once. None: any switch, each once, as the env line `NAME: ${{ vars.X }}`
+# whose NAME is X less `WING_COMMANDER_` (the env names the reader reads).
+# A `switch-value:` hand-off to the watch-guard composite is checked by
+# READER_SITES' guard shape instead.
 ONE_RULE_RELAYS = {
-    "board-status.yml": None,  # wc_board_status
+    "board-status.yml": None,  # wc_board_status.SWITCH_ENV
     "wing-commander-feature-health.yml": None,  # wc_feature_health.collect
-    "board-loop.yml": {"WING_COMMANDER_BOARD_BACKLOG_LINES", "WING_COMMANDER_BOARD_LOOP_PAUSED"},  # selection_gate
+    "board-loop.yml": (  # selection_gate
+        "BACKLOG_LINES_SWITCH: ${{ vars.WING_COMMANDER_BOARD_BACKLOG_LINES }}",
+        "LOOP_PAUSED: ${{ vars.WING_COMMANDER_BOARD_LOOP_PAUSED }}",
+    ),
     # shared-pr-reviewer.yml's `paused` input, which its guard and prepare
     # jobs read as `inputs.paused == 'true'` (shell_pause_readers()).
-    "wing-commander-shared-pr-reviewer.yml": {"WING_COMMANDER_SHARED_REVIEWER_PAUSED"},
+    "wing-commander-shared-pr-reviewer.yml": (
+        "paused: ${{ vars.WING_COMMANDER_SHARED_REVIEWER_PAUSED || '' }}",
+    ),
 }
 # A value handed out of GitHub's expression untouched (with or without an
 # empty-string default), for some later reader to compare.
 RAW_RELAY_RE = re.compile(r"\$\{\{\s*vars\.(WING_COMMANDER_[A-Z0-9_]+)\s*(?:\|\|\s*''\s*)?\}\}")
+# Any read of a variable, and the one comparison the rule allows (#889, code
+# review of #1362): a read that is neither that nor a raw relay, such as
+# `vars.X || 'false'` or `vars.X != ''`, is a reader no check runs.
+VAR_READ_RE = re.compile(r"vars\.(WING_COMMANDER_[A-Z0-9_]+)")
+TRUE_COMPARE_RE = re.compile(r"\s*[!=]=\s*'true'")
 
 
 def kill_switch_vars(reference):
@@ -886,25 +926,50 @@ def pending_docs_problems(kill_flat, pending):
 
 
 def relay_problems(root, switch_vars, pending, conforming):
-    """Every raw relay of a switch in .github/workflows goes to a reader the
-    one-rule check runs, or is a registered pending reader; every pending
-    reader still has its relay, so it is dropped with its fix."""
+    """Every read of a switch in .github/workflows is `== 'true'`,
+    `!= 'true'` or a raw relay; every raw relay is a line ONE_RULE_RELAYS
+    pins (each once) or a registered pending reader; every pending reader
+    still has its relay, so it is dropped with its fix."""
     wf_dir = os.path.join(root, ".github", "workflows")
     found = set()
+    problems = []
     for name in sorted(os.listdir(wf_dir)):
         if not name.endswith((".yml", ".yaml")):
             continue
-        for line in _file_lines(root, os.path.join(".github", "workflows", name)):
+        seen = {}
+        for n, line in enumerate(_file_lines(root, os.path.join(".github", "workflows", name)), 1):
             if line.startswith("#") or line.startswith("switch-value:"):
                 continue
-            for var in RAW_RELAY_RE.findall(line):
-                if var in switch_vars:
-                    found.add((name, var))
-    problems = []
+            relays = [(m.start(), m.end(), m.group(1)) for m in RAW_RELAY_RE.finditer(line)]
+            for m in VAR_READ_RE.finditer(line):
+                if m.group(1) not in switch_vars or TRUE_COMPARE_RE.match(line, m.end()):
+                    continue
+                if not any(a <= m.start() < b for a, b, _v in relays):
+                    problems.append("{0}:{1} reads {2} neither as == 'true'/!= 'true' nor as a raw "
+                                    "relay: {3}".format(name, n, m.group(1), line))
+            for _a, _b, var in relays:
+                if var not in switch_vars:
+                    continue
+                found.add((name, var))
+                if (name, var) in {(relay, v) for relay, v, _reader in pending} or name not in conforming:
+                    continue
+                allowed = conforming[name]
+                key = line if allowed is not None else var
+                if allowed is None and line != "{0}: ${{{{ vars.{1} }}}}".format(var[len("WING_COMMANDER_"):], var):
+                    problems.append("{0}:{1} relays {2} raw on a line that is not its env line "
+                                    "`{3}: ${{{{ vars.{2} }}}}`: {4}".format(
+                                        name, n, var, var[len("WING_COMMANDER_"):], line))
+                elif allowed is not None and line not in allowed:
+                    problems.append("{0}:{1} relays {2} raw on a line ONE_RULE_RELAYS does not pin: "
+                                    "{3}".format(name, n, var, line))
+                elif key in seen:
+                    problems.append("{0}:{1} relays {2} raw a second time (first at :{3}); a relay "
+                                    "is pinned once".format(name, n, var, seen[key]))
+                else:
+                    seen[key] = n
     registered = {(relay, var) for relay, var, _reader in pending}
     for name, var in sorted(found):
-        allowed = conforming.get(name, set())
-        if (allowed is None or var in allowed) or (name, var) in registered:
+        if name in conforming or (name, var) in registered:
             continue
         problems.append("{0} relays {1} raw to a reader this check does not run; bring it under "
                         "the one switch rule or register it in PENDING_SHELL_READERS".format(name, var))
@@ -912,6 +977,8 @@ def relay_problems(root, switch_vars, pending, conforming):
         problems.append("{0} no longer relays {1} raw; drop its PENDING_SHELL_READERS entry and "
                         "its docs/reference.md mention".format(relay, var))
     return problems
+
+
 # Where each switch Board status reports is read, as the literal statement
 # in its file. Every statement must have one of SITE_SHAPES' shapes (or be
 # an exception's line), so a switch cannot pick up a reader of its own that
@@ -1383,7 +1450,27 @@ def reader_half():
         check("a new workflow handing a switch raw to an exact shell test fails the relay check",
               relay_problems(tmp, switch_vars, PENDING_SHELL_READERS, ONE_RULE_RELAYS))
     check("board-loop.yml handing WING_COMMANDER_BOARD_AUTO_MERGE raw fails the relay check",
-          "WING_COMMANDER_BOARD_AUTO_MERGE" not in ONE_RULE_RELAYS["board-loop.yml"], ONE_RULE_RELAYS)
+          not any("WING_COMMANDER_BOARD_AUTO_MERGE" in l for l in ONE_RULE_RELAYS["board-loop.yml"]),
+          ONE_RULE_RELAYS)
+    # #889 (code review of #1362): a read that is not `== 'true'`/`!= 'true'`
+    # or a raw relay, and a raw relay on a line no entry pins (or pinned
+    # once and repeated), fail the check, in each kind of relay file.
+    seeded = {
+        "new-reader.yml": ["PAUSED: ${{ vars.WING_COMMANDER_BOARD_LOOP_PAUSED || 'false' }}",
+                           "if: vars.WING_COMMANDER_BOARD_LOOP_PAUSED != ''"],
+        "board-loop.yml": ["PAUSED_AGAIN: ${{ vars.WING_COMMANDER_BOARD_LOOP_PAUSED }}",
+                           "BACKLOG_LINES_SWITCH: ${{ vars.WING_COMMANDER_BOARD_BACKLOG_LINES }}"],
+        "board-status.yml": ["LOOP: ${{ vars.WING_COMMANDER_BOARD_LOOP_PAUSED }}",
+                             "BOARD_LOOP_PAUSED: ${{ vars.WING_COMMANDER_BOARD_LOOP_PAUSED }}"],
+    }
+    for wf, lines in sorted(seeded.items()):
+        for extra in lines:
+            with tempfile.TemporaryDirectory() as tmp:
+                shutil.copytree(os.path.join(root, ".github", "workflows"), os.path.join(tmp, ".github", "workflows"))
+                with open(os.path.join(tmp, ".github", "workflows", wf), "a", encoding="utf-8") as fh:
+                    fh.write("\n          {0}\n".format(extra))
+                check("{0} gaining `{1}` fails the relay check".format(wf, extra),
+                      relay_problems(tmp, switch_vars, PENDING_SHELL_READERS, ONE_RULE_RELAYS))
     check("an unregistered raw relay fails the relay check",
           relay_problems(root, switch_vars, PENDING_SHELL_READERS,
                          {k: v for k, v in ONE_RULE_RELAYS.items() if k != "board-status.yml"}))
