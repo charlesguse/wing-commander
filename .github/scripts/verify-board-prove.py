@@ -694,6 +694,33 @@ def run():
         else:
             print("[ok] {0} scan skips a composite's git-ignored files".format(scan))
 
+    # #889 (found by the code review of #1387): the prove scan reaches every
+    # first-party module board_prove.py imports, wherever in the file it is
+    # imported -- _script_import_graph() reads top-level imports only, so a
+    # module imported inside a function would be a change no proof reaches.
+    with open(os.path.join(REPO_ROOT, ".github", "scripts", "board_prove.py"), encoding="utf-8") as fh:
+        tree = ast.parse(fh.read())
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            imported.add(node.module.split(".")[0])
+        elif isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+    first_party = {".github/scripts/{0}.py".format(m) for m in imported
+                   if os.path.isfile(os.path.join(REPO_ROOT, ".github", "scripts", m + ".py"))}
+    os.chdir(REPO_ROOT)
+    try:
+        _d, live_graph = scan_dispatchable_and_uses_graph(".github/workflows")
+    finally:
+        os.chdir(previous_cwd)
+    unreached = sorted(first_party - set(live_graph.get(".github/workflows/board-loop.yml", [])))
+    if not first_party or unreached:
+        failures += 1
+        print("::error::verify-board-prove: board-loop.yml's scan does not reach {0}, which "
+              "board_prove.py imports; import it at board_prove.py's top level.".format(unreached))
+    else:
+        print("[ok] board-loop.yml's scan reaches board_prove.py's own imports {0}".format(sorted(first_party)))
+
     # #889: a rename away from a path changes that path too. The prove
     # decide step reads REST pulls/N/files, whose `previous_filename`
     # `gh pr view --json files` does not carry.

@@ -21,6 +21,10 @@ import json
 import yaml
 from collections import namedtuple
 
+# Top level, not inside _composite_files(): _script_import_graph() reads only
+# a module's top-level imports, and the prove scan must reach this module.
+from wc_repo_files import repo_files
+
 # One definition of a waiver row, shared by verify-board-prove.py and
 # verify-proof-list.py (tables are passed to checks as parameters, Gate 124).
 Exemption = namedtuple("Exemption", "reason issue permanent permanent_reason decided_by",
@@ -337,7 +341,6 @@ def _composite_files(directory):
     archive` extract, a synthetic fixture) there is nothing ignored to
     skip, and the walk stands."""
     if os.path.exists(".git"):
-        from wc_repo_files import repo_files
         return repo_files(".", untracked=True, pathspecs=[directory])
     return [os.path.join(dirpath, fname).replace(os.sep, "/")
             for dirpath, _dirs, names in os.walk(directory) for fname in names]
