@@ -407,9 +407,10 @@ tables above. No kill switch is set except spec PR review's.
   it could have written. That report blocks nothing.
   Its 30-day watching period ends on the date its section's header names.
 - The proof list's scan under-reads: a literal mention counts only for
-  `.github/` paths in non-comment text, script imports are followed only
-  through `.github/scripts/board_*.py`, and no composite-calls-composite edge
-  exists. A change only to `.claude/skills/speckit-implement/SKILL.md` lands in
+  `.github/` paths in non-comment text, a script resolves only as a
+  top-level `.github/scripts/*.py` or `.sh` (not a hyphenated `.py`, not a
+  subdirectory), a `.sh` is not read for what it runs, and no
+  composite-calls-composite edge exists. A change only to `.claude/skills/speckit-implement/SKILL.md` lands in
   state 3 although `implement.yml` hands that file to its agent. State 3 means
   the scan found no edge, not that nothing runs the change.
 - A session's proof posted on an issue shared by several merges counts for a
