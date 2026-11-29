@@ -540,6 +540,47 @@ def shell_for_script(script):
     return match_shell(script, shipped_step_shells())
 
 
+def _run_with_group_timeout(argv, workdir, env, timeout):
+    """subprocess.run(argv, capture_output=True, timeout=timeout), except
+    that a timeout kills the step's whole process tree, not only its shell.
+
+    subprocess.run's own timeout kills just the shell: a hung grandchild
+    (a stub gh, a sleep, jq reading stdin) is orphaned and outlives the
+    gate, and on Windows the communicate() that follows the kill blocks
+    until that grandchild closes the pipes, so the timeout never returns.
+    The step starts as a process-group leader (a new console process
+    group on Windows), and a timeout kills the group (taskkill /T, the
+    tree, on Windows) before raising subprocess.TimeoutExpired."""
+    if os.name == "nt":
+        kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    else:
+        kw = {"start_new_session": True}
+    with subprocess.Popen(argv, cwd=workdir, env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, encoding="utf-8", errors="replace",
+                          **kw) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                               capture_output=True)
+            else:
+                import signal
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            try:
+                # A child that left the group (its own setsid) can still
+                # hold the pipes; don't let it turn the timeout into a hang.
+                proc.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            raise
+    return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+
+
 def run_step(bash, script, workdir, env_extra, runner_temp, path_prepend=None,
              shell=None, timeout=None):
     """Run one extracted `run:` block; return (rc, output, outputs, summary).
@@ -579,9 +620,11 @@ def run_step(bash, script, workdir, env_extra, runner_temp, path_prepend=None,
     cannot be traced to one shipped step raises RuntimeError rather than
     guess -- pass shell=step_shell(path, name) for the step it stands in for.
 
-    `timeout` (seconds) is handed to subprocess.run: a step that runs past
-    it raises subprocess.TimeoutExpired instead of hanging the gate until
-    the CI job's own limit cancels it.
+    `timeout` (seconds): a step that runs past it has its whole process
+    group killed (_run_with_group_timeout) and raises
+    subprocess.TimeoutExpired instead of hanging the gate until the CI
+    job's own limit cancels it. Omitted, the step runs exactly as before,
+    in the gate's own process group, with no limit.
     """
     if shell is None:
         shell_template, where = shell_for_script(script)
@@ -681,10 +724,12 @@ def run_step(bash, script, workdir, env_extra, runner_temp, path_prepend=None,
     argv[0] = resolved[_shell_program(shell_template)]
     argv = [arg.replace("{0}", script_file.replace("\\", "/"))
             for arg in argv]
-    proc = subprocess.run(argv,
-                          cwd=workdir, env=env, capture_output=True,
-                          text=True, encoding="utf-8", errors="replace",
-                          timeout=timeout)
+    if timeout is None:
+        proc = subprocess.run(argv,
+                              cwd=workdir, env=env, capture_output=True,
+                              text=True, encoding="utf-8", errors="replace")
+    else:
+        proc = _run_with_group_timeout(argv, workdir, env, timeout)
 
     outputs = parse_github_output(out_file)
     with open(sum_file, encoding="utf-8") as fh:
