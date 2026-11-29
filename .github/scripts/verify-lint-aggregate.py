@@ -40,6 +40,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -120,6 +121,12 @@ def _combos(needs):
     yield {n: RESULTS[i % len(RESULTS)] for i, n in enumerate(needs)}
 
 
+# Seconds the aggregate step may run before the gate fails it: the step is
+# one jq call, so anything longer is a hang, reported as a Gate 173 failure
+# rather than a cancelled CI job.
+STEP_TIMEOUT = 60
+
+
 def _run_step(step, results, bash, job=None, workflow=None):
     """(exit code, log, summary) of the aggregate step under `results`.
 
@@ -136,7 +143,7 @@ def _run_step(step, results, bash, job=None, workflow=None):
             indent=2)
         code, log, _outputs, summary = harness.run_step(
             bash, str(step.get("run") or ""), tmp, {"NEEDS": needs}, tmp,
-            shell=shell)
+            shell=shell, timeout=STEP_TIMEOUT)
         return code, log, summary
 
 
@@ -250,6 +257,9 @@ def check(doc, bash=None):
         except (ValueError, RuntimeError) as exc:
             return fails + ["the aggregate step's shell cannot be run by "
                             "this gate: {0}".format(exc)]
+        except subprocess.TimeoutExpired:
+            return fails + ["the aggregate step did not finish within "
+                            "{0}s".format(STEP_TIMEOUT)]
         bad = [k for k, v in results.items() if v != "success"]
         if not bad and code != 0:
             fails.append("the aggregate step fails when every unit "
@@ -388,6 +398,17 @@ def self_test():
          lambda d: j(d).update({"timeout-minutes": "${{ vars.T }}"}), "timeout-minutes")
     case("a missing aggregate fails",
          lambda d: d["jobs"].pop("lint"), "exactly one job")
+    # A hung step is a Gate 173 failure within STEP_TIMEOUT, not a gate
+    # that blocks until the CI job is cancelled (bound lowered here so the
+    # case is quick; the sleep outlasts it).
+    global STEP_TIMEOUT
+    saved, STEP_TIMEOUT = STEP_TIMEOUT, 1
+    try:
+        case("a step that hangs fails within the step timeout",
+             lambda d: s(d).update({"run": "sleep 5\n" + s(d)["run"]}),
+             "did not finish within 1s")
+    finally:
+        STEP_TIMEOUT = saved
     bad = cases.count(False)
     print("verify-lint-aggregate self-test: {0}/{1} passed".format(
         len(cases) - bad, len(cases)))

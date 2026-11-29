@@ -83,6 +83,7 @@ import glob
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 
@@ -474,22 +475,44 @@ def flip_step_runs(root="."):
                 doc = yaml.safe_load(fh) or {}
         except (OSError, yaml.YAMLError) as exc:
             raise GateParseError(f"{path}: could not be read ({exc})") from exc
-        found = None
-        for steps in _step_lists(doc):
-            for step in steps:
-                if (step or {}).get("name") == FLIP_STEP:
-                    found = str(step.get("run") or "")
-        out[name] = found
+        found = _flip_step(doc)
+        out[name] = None if found is None else str(found[0].get("run") or "")
     return out
+
+
+def _flip_step(doc):
+    """(step, job) of the FLIP_STEP in workflow `doc`, the last one when the
+    name repeats, else None. flip_step_runs and flip_step_shell both read it
+    here, so the text a scenario runs and the shell it runs under come from
+    one step."""
+    found = None
+    for job in ((doc or {}).get("jobs") or {}).values():
+        for step in (job or {}).get("steps") or []:
+            if (step or {}).get("name") == FLIP_STEP:
+                found = (step, job or {})
+    return found
 
 
 def flip_step_shell(name, root="."):
     """The shell template the runner gives workflow `name`'s FLIP_STEP:
-    wc_shell_harness.step_shell reads it from the shipped YAML (the step's
-    `shell:`, the job's and the workflow's defaults), so no argv is written
-    here (#889, found by the code review of #1378)."""
-    return harness.step_shell(os.path.join(root, WORKFLOWS_DIR, name),
-                              FLIP_STEP)
+    wc_shell_harness.production_shell reads it from the shipped YAML (the
+    step's `shell:`, the job's and the workflow's defaults), so no argv is
+    written here (#889, found by the code review of #1378)."""
+    path = os.path.join(root, WORKFLOWS_DIR, name)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = yaml.safe_load(fh) or {}
+    except (OSError, yaml.YAMLError) as exc:
+        raise GateParseError(f"{path}: could not be read ({exc})") from exc
+    found = _flip_step(doc)
+    if found is None:
+        raise GateParseError(f"{path}: no `{FLIP_STEP}` step")
+    return harness.production_shell(found[0], found[1], doc)
+
+
+# Seconds a flip step may run under the stub gh before the scenario fails:
+# a hang is a Gate 105 failure, not a CI job cancelled at its own limit.
+STEP_TIMEOUT = 60
 
 
 def _gh_calls(run_text, env_extra, shell):
@@ -507,8 +530,12 @@ def _gh_calls(run_text, env_extra, shell):
         env = {"PATH": bindir + os.pathsep + os.environ.get("PATH", ""),
                "GH_LOG": log, "ISSUE": "7"}
         env.update(env_extra)
-        rc, out, _outputs, _summary = harness.run_step(
-            harness.resolve_bash(), run_text, tmp, env, tmp, shell=shell)
+        try:
+            rc, out, _outputs, _summary = harness.run_step(
+                harness.resolve_bash(), run_text, tmp, env, tmp, shell=shell,
+                timeout=STEP_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return 124, [], f"did not finish within {STEP_TIMEOUT}s"
         with open(log, encoding="utf-8") as fh:
             calls = [tuple(x for x in line.rstrip("\n").split("\x1f") if x)
                      for line in fh if line.strip()]
@@ -837,13 +864,48 @@ def self_test():
                   stalled_always("clarify.yml"), expect_fail=True,
                   name_fragment="blocked")
 
+    # 14. A flip step that hangs is a Gate 105 failure within STEP_TIMEOUT
+    #     (lowered here so the case is quick; the sleep outlasts it), not a
+    #     gate blocked until the CI job is cancelled.
+    global STEP_TIMEOUT
+    saved_timeout, STEP_TIMEOUT = STEP_TIMEOUT, 1
+    try:
+        def hang(runs):
+            runs["clarify.yml"] = "sleep 5\n" + runs["clarify.yml"]
+            return runs
+        stalled_check("(14) a flip step that hangs fails within the step timeout",
+                      hang, expect_fail=True, name_fragment="did not finish within 1s")
+    finally:
+        STEP_TIMEOUT = saved_timeout
+
+    # 15. A workflow naming FLIP_STEP twice: the scenarios run the last
+    #     one's text, so they must run it under the last one's shell, not
+    #     the first one's.
+    with tempfile.TemporaryDirectory() as root:
+        for wf in sorted({sc[0] for sc in STALLED_SCENARIOS}):
+            _write(root, f"{WORKFLOWS_DIR}/{wf}", (
+                "on: push\njobs:\n"
+                "  first:\n    runs-on: ubuntu-latest\n"
+                "    defaults:\n      run:\n        shell: bash\n"
+                f"    steps:\n      - name: {FLIP_STEP}\n        run: echo first\n"
+                "  second:\n    runs-on: ubuntu-latest\n"
+                f"    steps:\n      - name: {FLIP_STEP}\n        run: echo second\n"))
+        text = flip_step_runs(root)["clarify.yml"]
+        shell = tuple(flip_step_shell("clarify.yml", root))
+        if text != "echo second" or shell != harness.UNSPECIFIED_SHELL_HOSTED:
+            failed.append(f"(15) a repeated flip step: ran {text!r} under "
+                          f"{' '.join(shell)!r}, want 'echo second' under "
+                          f"{' '.join(harness.UNSPECIFIED_SHELL_HOSTED)!r}")
+        else:
+            print("ok    (15) a repeated flip step runs under its own shell")
+
     if failed:
         print(f"::error::Gate 105 self-test: {len(failed)} check(s) behaved "
               f"wrongly: {'; '.join(failed)}. Gate 105's detection logic does "
               f"not do what its name claims, so a green Gate 105 on the real "
               f"fleet means nothing.")
         return 1
-    print("Gate 105 self-test: all 13 checks behaved as expected.")
+    print("Gate 105 self-test: all 15 checks behaved as expected.")
     return 0
 
 

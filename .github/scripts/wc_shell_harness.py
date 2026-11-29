@@ -541,7 +541,7 @@ def shell_for_script(script):
 
 
 def run_step(bash, script, workdir, env_extra, runner_temp, path_prepend=None,
-             shell=None):
+             shell=None, timeout=None):
     """Run one extracted `run:` block; return (rc, output, outputs, summary).
 
     `outputs` is the parsed $GITHUB_OUTPUT, `summary` the raw
@@ -578,6 +578,10 @@ def run_step(bash, script, workdir, env_extra, runner_temp, path_prepend=None,
     runner, a workflow step with no `shell:` without it. A script that
     cannot be traced to one shipped step raises RuntimeError rather than
     guess -- pass shell=step_shell(path, name) for the step it stands in for.
+
+    `timeout` (seconds) is handed to subprocess.run: a step that runs past
+    it raises subprocess.TimeoutExpired instead of hanging the gate until
+    the CI job's own limit cancels it.
     """
     if shell is None:
         shell_template, where = shell_for_script(script)
@@ -679,7 +683,8 @@ def run_step(bash, script, workdir, env_extra, runner_temp, path_prepend=None,
             for arg in argv]
     proc = subprocess.run(argv,
                           cwd=workdir, env=env, capture_output=True,
-                          text=True, encoding="utf-8", errors="replace")
+                          text=True, encoding="utf-8", errors="replace",
+                          timeout=timeout)
 
     outputs = parse_github_output(out_file)
     with open(sum_file, encoding="utf-8") as fh:

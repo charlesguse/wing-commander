@@ -135,7 +135,11 @@ def step_argv(script, script_file):
     for intake.yml's steps, `bash --noprofile --norc -eo pipefail` for a
     composite's `shell: bash` ones), so no argv is written here (#889, found
     by the code review of #1378). A body that traces to no step, or to steps
-    under different shells, is refused rather than run under a guess."""
+    under different shells, is refused rather than run under a guess. An
+    empty body (a `uses:` step's missing `run:`) runs nothing under any
+    shell, so it takes the default one instead of stopping the gate."""
+    if not script.strip():
+        return shell_argv(harness.UNSPECIFIED_SHELL_HOSTED, script_file)
     template, where = harness.shell_for_script(script)
     if template is None:
         sys.exit(f"::error::verify-intake-routing: cannot tell which shell runs this step body: {where}\n"
@@ -166,6 +170,12 @@ def check_shell_probe(errors):
         if survived == stops or (stops and r.returncode == 0):
             errors.append(f"shell probe ({label}): rc={r.returncode} survived={survived}, "
                           f"want the step {'stopped' if stops else 'to go on'}")
+    # A `uses:` step handed to run_step has no `run:` (release-claim's step
+    # loop passes ""): it is a no-op, never a gate-wide exit.
+    with tempfile.TemporaryDirectory() as bindir:
+        r, _outputs, _log = run_step("", {}, ROOT, bindir)
+    if r.returncode != 0:
+        errors.append(f"shell probe (empty step body): rc={r.returncode}, want a no-op")
 
 
 def run_step(script, env, cwd, bindir, action_path=""):
