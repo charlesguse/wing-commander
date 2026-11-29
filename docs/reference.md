@@ -261,8 +261,9 @@ needs its confirmed verification record, a board loop fix PR the App's
 converged review verdict at the head, a final PR the review gate's clean
 round at the head, a maintainer PR the shared reviewer's newest round at
 the head, clean and confirmed by its run; a spec PR has no round record
-counted, so it reads unmet. A pass report or decision record posted
-under a maintainer's account is listed, never counted. Every kind also needs
+counted, so it reads unmet. A pass report or decision record (a
+session's or the owner's) posted under a maintainer's account is listed, never
+counted; the audit links a decision record on the merge entry. Every kind also needs
 green checks with the gate suite among them, so a pull request with no checks
 reads unmet.
 

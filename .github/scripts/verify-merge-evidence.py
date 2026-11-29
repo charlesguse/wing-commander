@@ -1017,7 +1017,11 @@ PASS_REPORT_TITLES = (
      "pass 5, PR #7\n\nCLEAN.", "pass-report"),
     ("pre-merge run report", "**Pre-merge run of this branch's wrapper:** [run 123](https://github.com/o/r/actions/"
      "runs/123) on `abc`.\n\nThe change does what it says.", "pass-report"),
-    ("bold lead naming no review", "**Owner decision (2026-10-21):** post-split pass 2 stands.", None),
+    ("owner decision naming a review", "**Owner decision (2026-10-21):** post-split pass 2 stands.",
+     "decision-record"),
+    ("session decision naming a review", "**Session decision (2026-10-21):** post-split pass 2 stands.",
+     "decision-record"),
+    ("bold lead naming no review", "**Note (2026-10-21):** post-split pass 2 stands.", None),
     ("prose that mentions a review", "Please finish this PR before review; lint is red.", None),
     ("heading naming no review", "## Local finish: lint made green", None),
 )
