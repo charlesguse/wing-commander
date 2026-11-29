@@ -32,7 +32,7 @@ sufficient for both CI and the local pre-push command to pick it up.
 
 ## No amendment to an existing gate
 
-Gates 22/23 (`verify-agent-verdict.py`, `verify-gate-23.py`) already
+Gates 185/23 (`verify-agent-verdict.py`, `verify-gate-23.py`) already
 prove every agent call site — clarify's included — carries the
 ceiling/verdict/fail-loud wiring; their fixtures encode the *shape* of
 that wiring, not clarify's specific budget literal, so raising `40` to
