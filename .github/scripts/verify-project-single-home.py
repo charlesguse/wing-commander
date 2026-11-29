@@ -202,10 +202,14 @@ def _parser(kind, name):
 
 
 def _site_shell(texts, rel, job, step):
-    """The production shell argv of `step` in job `job` of workflow `rel`."""
+    """The production shell argv of `step` in job `job` of workflow `rel`;
+    for a composite action (no jobs:, steps under runs:) the step's own
+    `shell:` -- the runner has no job or workflow default there."""
     import yaml
 
     doc = yaml.safe_load(texts[rel])
+    if "jobs" not in doc and "runs" in doc:
+        return production_shell(step)
     return production_shell(step, doc["jobs"][job], doc)
 
 
@@ -357,6 +361,18 @@ def check_split_parity_catches_mutations(texts):
         mutated[rel] = texts[rel].replace(old, new, 1)
         if not check_split_parity(mutated, only=rel):
             errors.append(f"split-parity check missed {what} in {rel}")
+    # A composite site resolves to its step's own shell: (it has no jobs:).
+    steps, _ = _load_steps(texts)
+    for (rel, job, sid), step in steps.items():
+        if rel != PREPARE_COMPOSITE:
+            continue
+        try:
+            got = _site_shell(texts, rel, job, step)
+        except (KeyError, ValueError) as exc:
+            got = f"{type(exc).__name__}: {exc}"
+        if got != production_shell(step):
+            errors.append(f"{rel} {job}/{sid}: composite shell resolved to {got!r}, "
+                          f"not its step's shell: {step.get('shell')!r}")
     # A split added to a step the site list does not name is refused too.
     rel = ".github/workflows/plan.yml"
     extra = dict(texts)
