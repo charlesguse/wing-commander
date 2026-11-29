@@ -34,7 +34,7 @@ import urllib.parse
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from wc_shell_harness import production_shell, resolve_bash  # noqa: E402
+from wc_shell_harness import production_shell, resolve_bash, step_shell  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCRIPT = os.path.join(ROOT, ".github", "actions", "_shared", "project-name.sh")
@@ -251,8 +251,12 @@ def collision(case, script, env):
                 "RUN_CONCLUSION": "failure", "SLUG": case["slug"],
                 "OWN_PROJECT": names.get("project", ""), "LIFECYCLE_SLUG": names.get("slug", ""),
                 "RUNNER_TEMP": temp, "GITHUB_STEP_SUMMARY": summary}
-        r = subprocess.run(["bash", "-e", "-c", script], cwd=work, capture_output=True,
-                           text=True, env=full, check=False)
+        path = os.path.join(tmp, "collect.sh")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(script)
+        argv = [resolve_bash() if a == "bash" else a.replace("{0}", path)
+                for a in step_shell(WATCHDOG, "Collect: spec collision")]
+        r = subprocess.run(argv, cwd=work, capture_output=True, text=True, env=full, check=False)
         with open(os.path.join(temp, "signals.json"), encoding="utf-8") as fh:
             signals = json.load(fh)
         return r, signals
