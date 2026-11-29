@@ -1251,7 +1251,7 @@ jobs:
           # first-failure text is already fenced; this rendering only drops
           # the marker line), or says none was produced. Informational.
           if [ "$CONVERGED" = "false" ]; then
-            verdict_body="$(gh issue view "$ISSUE" --json comments --jq '[.comments[].body | select(startswith("<!-- wing-commander:post-agent-verdict -->"))] | last // ""' 2>/dev/null || true)"
+            verdict_body="$(gh issue view "$ISSUE" --json comments --jq '[.comments[] | select(.author.login | endswith("[bot]")) | .body | select(startswith("<!-- wing-commander:post-agent-verdict -->"))] | last // ""' 2>/dev/null || true)"
             {
               echo ""
               echo "## Post-agent full suite"

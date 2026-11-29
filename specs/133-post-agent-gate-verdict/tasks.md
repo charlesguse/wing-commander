@@ -106,7 +106,7 @@ MVP is Phase 1–3 (US1): the post-agent verdict deciding convergence and the st
 
 ## Review Gate Round 1 Findings
 
-- [ ] Review finding: Concurrency group is free while the post-agent suite runs
+- [X] Review finding: Concurrency group is free while the post-agent suite runs
 
   gate-suite-implement-post has no concurrency group, so the spec's group is open between the implement job and implement-dispatch. A competing run can push to the spec branch, or a third queued run can cancel the pending implement-dispatch.
 
@@ -114,7 +114,7 @@ MVP is Phase 1–3 (US1): the post-agent verdict deciding convergence and the st
 
   Detail: A cancelled implement-dispatch is not covered by the stalled job, which only watches a failed one.
 
-- [ ] Review finding: Cycle-start prepare step downgrades an invalid spec-dir to a skip
+- [X] Review finding: Cycle-start prepare step downgrades an invalid spec-dir to a skip
 
   The 'Prepare the gate suite (cycle)' step is now continue-on-error. An invalid spec-dir, or a project segment named specs, makes the composite refuse. The job then reports ready=false with an empty missing, where the old inline step hard-failed.
 
@@ -122,7 +122,7 @@ MVP is Phase 1–3 (US1): the post-agent verdict deciding convergence and the st
 
   Detail: spec-dir=specs/specs/001-x is refused by the composite, but the job still succeeds.
 
-- [ ] Review finding: Finalize trusts any lifecycle-issue comment that starts with the verdict marker
+- [X] Review finding: Finalize trusts any lifecycle-issue comment that starts with the verdict marker
 
   Finalize takes the newest comment that starts with the marker and does not check its author or which cycle posted it. The text is copied into the final PR body.
 
@@ -130,19 +130,19 @@ MVP is Phase 1–3 (US1): the post-agent verdict deciding convergence and the st
 
   Detail: Filter on the bot author (.author.login). Ideally also bind the marker to the head SHA.
 
-- [ ] Review finding: Unescaped verdict reason and missing list in the issue comment
+- [X] Review finding: Unescaped verdict reason and missing list in the issue comment
 
   detail is built from VERDICT_REASON and MISSING and posted as bare markdown. Only first_failure is stripped and fenced. VERDICT_REASON comes from an artifact written by the credential-free job that ran agent-authored code.
 
   - .github/workflows/implement.yml
 
-- [ ] Review finding: Watchdog cycle-outcome record keeps the tasks-only converged value
+- [X] Review finding: Watchdog cycle-outcome record keeps the tasks-only converged value
 
   The watchdog artifact and the converged job output carry the tasks-only reading. The final decision is made later in implement-dispatch, so a cycle held back by a red post-agent suite is recorded as converged: true.
 
   - .github/workflows/implement.yml
 
-- [ ] Review finding: Dispatch next step no longer checks the guard and final.ok
+- [X] Review finding: Dispatch next step no longer checks the guard and final.ok
 
   The step's if: is now only is-open. The guard is enforced only by the job-level final-ok and the dispatch-context step's own gate. If final-ok is true but the context was not written, Download dispatch context fails.
 

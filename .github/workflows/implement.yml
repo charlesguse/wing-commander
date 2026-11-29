@@ -532,7 +532,7 @@ jobs:
     outputs:
       script-exists: ${{ steps.prepare.outputs.script-exists }}
       ready: ${{ steps.pipeline-checkout.outcome == 'success' && steps.prepare.outputs.ready || 'false' }}
-      missing: ${{ steps.pipeline-ref.outcome == 'failure' && 'the pipeline checkout (github.job_workflow_sha is empty and this job holds no id-token; set the pipeline-ref input)' || steps.pipeline-checkout.outcome == 'failure' && 'the pipeline checkout (the pipeline repository could not be checked out from this job)' || steps.prepare.outputs.missing }}
+      missing: ${{ steps.pipeline-ref.outcome == 'failure' && 'the pipeline checkout (github.job_workflow_sha is empty and this job holds no id-token; set the pipeline-ref input)' || steps.pipeline-checkout.outcome == 'failure' && 'the pipeline checkout (the pipeline repository could not be checked out from this job)' || steps.prepare.outputs.missing || steps.prepare.outcome == 'failure' && 'the gate-suite prepare step (it refused its inputs, e.g. an invalid spec-dir; see its log)' || '' }}
     steps:
       # The trusted commit, full history (so origin/<spec branch> is here),
       # and no credential left in .git/config afterwards.
@@ -4090,6 +4090,11 @@ jobs:
         GIT_CONFIG_VALUE_0: "*"
         # No Docker in this container either (#989): Gate 62 reads this.
         WC_GATE_SUITE_DOCKERLESS: "true"
+    # Holds the spec's group while the suite runs, so a competing run cannot
+    # push to the spec branch between implement and implement-dispatch.
+    concurrency:
+      group: wing-commander-${{ inputs.spec-dir }}
+      cancel-in-progress: false
     permissions:
       contents: read
     # Same shape as gate-suite-implement-cycle's outputs: ready only with the
@@ -4098,7 +4103,7 @@ jobs:
     outputs:
       script-exists: ${{ steps.prepare.outputs.script-exists }}
       ready: ${{ steps.pipeline-checkout.outcome == 'success' && steps.prepare.outputs.ready || 'false' }}
-      missing: ${{ steps.pipeline-ref.outcome == 'failure' && 'the pipeline checkout (github.job_workflow_sha is empty and this job holds no id-token; set the pipeline-ref input)' || steps.pipeline-checkout.outcome == 'failure' && 'the pipeline checkout (the pipeline repository could not be checked out from this job)' || steps.prepare.outputs.missing }}
+      missing: ${{ steps.pipeline-ref.outcome == 'failure' && 'the pipeline checkout (github.job_workflow_sha is empty and this job holds no id-token; set the pipeline-ref input)' || steps.pipeline-checkout.outcome == 'failure' && 'the pipeline checkout (the pipeline repository could not be checked out from this job)' || steps.prepare.outputs.missing || steps.prepare.outcome == 'failure' && 'the gate-suite prepare step (it refused its inputs, e.g. an invalid spec-dir; see its log)' || '' }}
     steps:
       # The trusted commit, full history (so origin/<spec branch> is here),
       # and no credential left in .git/config afterwards.
@@ -4337,10 +4342,12 @@ jobs:
             outcome=none; detail="this repository has no gate suite"
           elif [ "$READY" != "true" ]; then
             outcome=none; detail="missing prerequisite(s): ${MISSING:-unknown}"
+            detail="$(printf '%s' "$detail" | tr -d '`\r' | tr '\n' ' ')"
           elif [ "$VERDICT_OUTCOME" = "pass" ]; then
             outcome=pass; detail="the suite passed on the pushed head"
           else
             outcome=fail; detail="${VERDICT_REASON:-no verdict produced}"
+            detail="$(printf '%s' "$detail" | tr -d '`\r' | tr '\n' ' ' | cut -c1-300)"
           fi
           converged=false
           if [ "$TASKS_CONVERGED" = "true" ]; then
@@ -4427,7 +4434,7 @@ jobs:
       # workflow (FR-002).
       - name: Dispatch next step
         id: dispatch-next
-        if: steps.lifecycle-gate.outputs.is-open == 'true'
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && needs.implement.outputs.final-ok == 'true' && steps.decide.outcome == 'success'
         env:
           APP_TOKEN: ${{ steps.ctx.outputs.token }}
           DISPATCH_TOKEN: ${{ github.token }}
