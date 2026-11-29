@@ -41,6 +41,7 @@ import re
 import sys
 
 from wc_published_stages import published_stages
+from wc_shell_harness import production_shell
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FIXTURES = os.path.join(ROOT, ".github", "scripts", "fixtures", "project-single-home")
@@ -194,9 +195,18 @@ def _parser(kind, name):
     return dict(line.split("=", 1) for line in out.stdout.splitlines() if "=" in line)
 
 
-def _run_step(step, env, tmp):
-    """Run a step's `run:` as the runner would (its shell), with `env` and
-    a `gh` stub; return its GITHUB_OUTPUT as a dict, or (None, reason)."""
+def _site_shell(texts, rel, job, step):
+    """The production shell argv of `step` in job `job` of workflow `rel`."""
+    import yaml
+
+    doc = yaml.safe_load(texts[rel])
+    return production_shell(step, doc["jobs"][job], doc)
+
+
+def _run_step(step, env, tmp, shell):
+    """Run a step's `run:` as the runner would (`shell`, its production
+    shell argv), with `env` and a `gh` stub; return its GITHUB_OUTPUT as a
+    dict, or (None, reason)."""
     import subprocess
 
     bindir = os.path.join(tmp, "bin")
@@ -223,8 +233,8 @@ def _run_step(step, env, tmp):
         "GITHUB_STEP_SUMMARY": os.path.join(tmp, "summary"),
         "GITHUB_REPOSITORY": "owner/repo", **env,
     }
-    flags = ["--noprofile", "--norc", "-eo", "pipefail"] if step.get("shell") == "bash" else ["-e"]
-    res = subprocess.run(["bash", *flags, script], capture_output=True, text=True,
+    res = subprocess.run([script if a == "{0}" else a for a in shell],
+                         capture_output=True, text=True,
                          env=full_env, cwd=tmp)
     if res.returncode != 0:
         return None, f"exited {res.returncode}: {(res.stdout + res.stderr).strip()[:300]}"
@@ -299,11 +309,12 @@ def check_split_parity(texts, only=None):
     for (rel, job, sid), step in steps.items():
         if only is not None and rel != only:
             continue
+        shell = _site_shell(texts, rel, job, step)
         for name in SPLIT_FIXTURE_NAMES:
             for label, env, want in _site_cases(rel, job, sid, name):
                 tmp = tempfile.mkdtemp(prefix="wc-split-parity-")
                 try:
-                    got, why = _run_step(step, env, tmp)
+                    got, why = _run_step(step, env, tmp, shell)
                 finally:
                     shutil.rmtree(tmp, ignore_errors=True)
                 where = f"{rel} {job}/{sid} ({name}, {label})"

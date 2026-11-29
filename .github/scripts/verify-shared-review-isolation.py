@@ -48,6 +48,7 @@ import yaml
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import wc_shared_review  # noqa: E402
+from wc_shell_harness import production_shell  # noqa: E402
 
 WORKFLOW = os.path.join(HERE, "..", "workflows", "shared-pr-reviewer.yml")
 LINT_WORKFLOW = os.path.join(HERE, "..", "workflows", "lint-workflows.yml")
@@ -510,7 +511,8 @@ def dynamic_problems(wf):
         script = os.path.join(work, "step.sh")
         with open(script, "w", encoding="utf-8") as fh:
             fh.write(str(step.get("run")))
-        proc = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", script], cwd=work,
+        shell = production_shell(step, wf["jobs"]["code-run"], wf)
+        proc = subprocess.run([script if a == "{0}" else a for a in shell], cwd=work,
                               env=env, capture_output=True, text=True, timeout=600)
         if proc.returncode != 0:
             problems.append("the code-run step failed ({0}): {1}".format(
