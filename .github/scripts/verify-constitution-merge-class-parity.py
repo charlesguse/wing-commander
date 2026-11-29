@@ -74,18 +74,21 @@ import wc_constitution  # noqa: E402
 # The single-home check (#889): a hand-written principle-heading regex
 # anywhere under .github/ other than wc_constitution.py -- a `^###` (or
 # `^#{3}`) anchor followed by a numeral class (`[IVX]`), a roman-numeral
-# token (`X\.`, `\sX\.`, `(V|X)`, `X\b`), or a numeral spliced in by
-# concatenation or an f-string and followed by an escaped dot (the home's
-# own regex, pasted). Built from parts so this file's own pattern does not
-# match itself.
+# token (`X\.`, `\sX\.`, `(V|X)`, `X\b`), or a value named `numeral` or
+# `principle` spliced in by concatenation or an f-string and followed by an
+# escaped dot (the home's own regex, pasted). A spliced value with any other
+# name (`str(n)`, `{step}`) is a numbered-heading reader such as one of
+# docs/adoption.md's `### 1. ` steps, not a principle reader. Built from
+# parts so this file's own pattern does not match itself.
 SCAN_ROOT = ".github"
 PRINCIPLE_READER_HOME = os.path.join(".github", "scripts", "wc_constitution.py")
+_SPLICED_NAME = r"(?:[Nn]umeral|[Pp]rinciple)"
 HAND_PRINCIPLE_RE = re.compile(
     r"\^" + "(?:###|#\\{3\\})" + r"[^\n]{0,24}?(?:"
     r"\[IVX"
     r"|(?:(?<=[^A-Za-z0-9_])|(?<=\\s)|(?<=\\t))[IVX]+(?:\)?\\\.|\\b|\|)"
-    r"|[\"']\s*\+[^\n]{0,40}?\+\s*[rbuf]*[\"']\\\."
-    r"|\{[^}\n]*\}\\\.)")
+    r"|[\"']\s*\+[^\n+]{0,40}?" + _SPLICED_NAME + r"[^\n+]{0,40}?\+\s*[rbuf]*[\"']\\\."
+    r"|\{[^}\n]*" + _SPLICED_NAME + r"[^}\n]*\}\\\.)")
 SCAN_SUFFIXES = (".py", ".yml", ".yaml", ".sh", ".jq")
 
 # The amendment's own three-class language (contracts/constitution-
@@ -398,7 +401,7 @@ def self_test():
             ("g.py", 'm = re.search(r"' + anchor + '\\s+(V|X)\\.(.*?)", t)\n'),
             ("h.py", 'm = re.search(r"' + "^" + "#{3}" + ' X\\.", t)\n'),
             ("i.py", 'm = re.search(r"' + anchor + ' X\\b", t)\n'),
-            ("j.py", 'm = re.search("' + anchor + ' " + n + r"\\.", t)\n'),
+            ("j.py", 'm = re.search("' + anchor + ' " + numeral + r"\\.", t)\n'),
             ("k.py", 'm = re.search(r"' + anchor + '[ \\t]+" + re.escape('
              'numeral) + r"\\..*?(?=^#{1,3} |\\Z)", t)\n'),
             ("l.py", 'm = re.search(rf"' + anchor + '\\s+{numeral}\\.", t)\n')]
@@ -409,7 +412,12 @@ def self_test():
              ("m.py", 'm = re.search(r"' + anchor + ' " + re.escape(stage)'
               ' + r"\\s*$", t)\n'),
              ("n.py", 'm = re.search(r"' + anchor + ' (Queued|Parked)\\b", t)\n'),
-             ("o.py", 'm = re.search(r"' + anchor + '\\s+Step\\s+\\d+\\.", t)\n')]
+             ("o.py", 'm = re.search(r"' + anchor + '\\s+Step\\s+\\d+\\.", t)\n'),
+             # Numbered-step readers (docs/adoption.md's `### 1. ` steps):
+             # the spliced value is a step number, not a numeral.
+             ("p.py", 'm = re.search(r"' + anchor + ' " + str(n) + r"\\.", t)\n'),
+             ("q.py", 'm = re.search(rf"' + anchor + ' {n}\\.", t)\n'),
+             ("r.py", 'm = re.search(rf"' + anchor + ' Gate {num}\\.", t)\n')]
     got = hand_principle_readers(hand + clean)
     want = ["a.py:1", "b.py:1", "c.yml:1", "f.py:1", "g.py:1", "h.py:1",
             "i.py:1", "j.py:1", "k.py:1", "l.py:1"]
