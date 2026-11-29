@@ -11,18 +11,17 @@ required checks already re-executed, proves nothing a fresh dispatch would
 add. This is a deterministic, path-based rule (Principle IX) -- never an
 agent's guess.
 """
+import ast
 import fnmatch
-import glob
 import os
 import re
 import sys
+import warnings
 
 import json
 import yaml
 from collections import namedtuple
 
-# Top level, not inside _composite_files(): _script_import_graph() reads only
-# a module's top-level imports, and the prove scan must reach this module.
 from wc_repo_files import repo_files
 
 # One definition of a waiver row, shared by verify-board-prove.py and
@@ -71,9 +70,13 @@ SCRIPT_IMPORT_RE = re.compile(r"^\s*(?:from (\w+) import|import (\w+))\b", re.MU
 # (`python3 -I "$GITHUB_ACTION_PATH/../../scripts/board_stop_check.py"`),
 # equally unambiguous and equally needing no sys.path.insert guard -- each
 # alternative matches that path shape regardless of quoting.
+# A `.sh` under `.github/scripts/` a step runs by path resolves the same way
+# (#889, bl-6f2d7904); its name may carry hyphens (`verify-watchdog-run.sh`).
+# Each group holds the file name with its extension.
+_SCRIPT_FILE = r"(\w+\.py|[\w-]+\.sh)"
 SCRIPT_PATH_RE = re.compile(
-    r"(?:(?<![\w-])\.github/scripts/(\w+)\.py|(?<![\w-])wc-pristine/scripts/(\w+)\.py"
-    r"|GITHUB_ACTION_PATH/\.\./\.\./scripts/(\w+)\.py)(?![\w-]|\.\w)")
+    r"(?:(?<![\w-])\.github/scripts/" + _SCRIPT_FILE + r"|(?<![\w-])wc-pristine/scripts/" + _SCRIPT_FILE
+    + r"|GITHUB_ACTION_PATH/\.\./\.\./scripts/" + _SCRIPT_FILE + r")(?![\w-]|\.\w)")
 DIRECTED_GROUP = "wing-commander-board-loop-directed-proof"
 ORDINARY_GROUP = "wing-commander-board-loop"
 
@@ -193,7 +196,7 @@ def _resolve_script_imports(text):
     # leg-0).
     for match in SCRIPT_PATH_RE.finditer(text):
         name = match.group(1) or match.group(2) or match.group(3)
-        candidate = "{0}/{1}.py".format(SCRIPTS_DIR, name)
+        candidate = "{0}/{1}".format(SCRIPTS_DIR, name)
         if os.path.isfile(candidate):
             resolved.add(candidate)
     # The sys.path.insert(0, ".github/scripts") + `from X import Y`/
@@ -226,26 +229,65 @@ def _yaml_doc(text):
     return _YAML_DOCS[text]
 
 
-def _script_import_graph():
-    """research.md D5, T046: `{module_path: set(imported_module_paths)}`
-    for every `.github/scripts/board_*.py` file's own top-level imports --
-    a helper can import another helper (a future `board_prove.py`
-    importing `board_item_marker`, say), so a job's own resolved set (from
-    `_resolve_script_imports()`) needs closing over this graph, not just a
-    one-level lookup. A static regex pass is sufficient here: first-party
-    files, uniform import style, no AST needed."""
-    graph = {}
-    for path in sorted(glob.glob("{0}/board_*.py".format(SCRIPTS_DIR))):
-        with open(path, encoding="utf-8") as fh:
-            text = fh.read()
+# One AST pass per distinct module text per process, as _YAML_DOCS does for
+# workflow text: the proof list scans one tree per merge in its window and
+# most modules are unchanged between them. Holds the top-level names of every
+# absolute import, module-level or nested in a function.
+_IMPORTED_NAMES = {}
+
+
+def _imported_names(text):
+    """{name} for every `import name[.x]` / `from name[.x] import y` in TEXT,
+    wherever it sits; a module that does not parse falls back to the line
+    regex, so it still reaches what it reached before."""
+    if text not in _IMPORTED_NAMES:
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")  # a module's own escape-sequence warnings
+                tree = ast.parse(text)
+        except (SyntaxError, ValueError):
+            names = {m.group(1) or m.group(2) for m in SCRIPT_IMPORT_RE.finditer(text)}
+        else:
+            names = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                    names.add(node.module.split(".")[0])
+                elif isinstance(node, ast.Import):
+                    names.update(alias.name.split(".")[0] for alias in node.names)
+        _IMPORTED_NAMES[text] = frozenset(names)
+    return _IMPORTED_NAMES[text]
+
+
+class _ScriptImportGraph(dict):
+    """`{module_path: set(imported_module_paths)}`, filled on first lookup of
+    a path against the working directory's `.github/scripts/`: a first-party
+    import is a name that exists there as `<name>.py`. A `.sh` or a missing
+    file imports nothing."""
+
+    def __missing__(self, path):
         imported = set()
-        for match in re.finditer(r"^(?:from (\w+) import|import (\w+))\b", text, re.MULTILINE):
-            name = match.group(1) or match.group(2)
-            candidate = "{0}/{1}.py".format(SCRIPTS_DIR, name)
-            if os.path.isfile(candidate) and candidate != path:
-                imported.add(candidate)
-        graph[path] = imported
-    return graph
+        if path.endswith(".py") and os.path.isfile(path):
+            with open(path, encoding="utf-8") as fh:
+                names = _imported_names(fh.read())
+            for name in names:
+                candidate = "{0}/{1}.py".format(SCRIPTS_DIR, name)
+                if candidate != path and os.path.isfile(candidate):
+                    imported.add(candidate)
+        self[path] = imported
+        return imported
+
+    def get(self, path, default=None):
+        return self[path]
+
+
+def _script_import_graph():
+    """research.md D5, T046: the helper-imports-helper graph a job's own
+    resolved set (from `_resolve_script_imports()`) is closed over. Every
+    `.github/scripts/*.py` the closure reaches is read, not only
+    `board_*.py`, and every first-party import in it counts, module-level
+    or inside a function (#889, found by the code review of #1387). Lazy:
+    only modules a scan reaches are read, once per scan."""
+    return _ScriptImportGraph()
 
 
 def _close_script_imports(paths, graph):
