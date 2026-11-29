@@ -26,7 +26,7 @@ import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from board_item_marker import (  # noqa: E402
-    is_loop_branch, is_loop_marker_author, last_marker_match, marker_json, marker_regexes)
+    is_loop_branch, is_loop_marker_author, marker_regexes, read_marker_payload, render_marker)
 from wc_review_finding_fingerprint import fingerprint as finding_fingerprint  # noqa: E402
 from board_backlog_lines import closing_keyword_refs  # noqa: E402
 from wc_board_status import _switch_on  # noqa: E402 -- the one switch rule's home
@@ -85,7 +85,7 @@ def header_line(record):
 
 
 def _marker(payload):
-    return "<!-- {0}: {1} -->".format(MARKER, marker_json(payload))
+    return render_marker(MARKER, payload)
 
 
 def build_record(record, handoff=False):
@@ -160,14 +160,7 @@ def parse_records(comments, bot_login, kind="round"):
 
 def _last_payload(body):
     """The JSON object after the LAST marker opener in `body`, or None."""
-    match = last_marker_match(body or "", MARKER_RE, MARKER_OPEN_RE)
-    if not match:
-        return None
-    try:
-        rec = json.loads(match.group(1))
-    except ValueError:
-        return None
-    return rec if isinstance(rec, dict) else None
+    return read_marker_payload(body or "", MARKER_RE, MARKER_OPEN_RE)
 
 
 def artifact_verdict(zip_bytes, artifact_name):

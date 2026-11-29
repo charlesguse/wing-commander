@@ -32,8 +32,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from board_item_marker import (BUMP_VERIFICATION_MARKER, is_loop_marker_author,  # noqa: E402
-                               last_converged_review_head, last_marker_match, marker_regexes,
-                               render_bump_verification)
+                               last_converged_review_head, marker_regexes, read_marker_payload,
+                               render_bump_verification, render_marker)
 from board_prove import actions_only  # noqa: E402
 from board_readiness import _checks_green, _gate_suite_green  # noqa: E402
 
@@ -250,14 +250,8 @@ def _bot_marker_records(comments, bot_login, name, whole_body=None):
         if not is_loop_marker_author(comment or {}, bot_login):
             continue
         body = comment.get("body") or ""
-        match = last_marker_match(body, marker_re, open_re)
-        if not match:
-            continue
-        try:
-            record = json.loads(match.group(1))
-        except ValueError:
-            continue
-        if not isinstance(record, dict):
+        record = read_marker_payload(body, marker_re, open_re)
+        if record is None:
             continue
         if whole_body is not None and body.replace("\r\n", "\n").strip() != whole_body(record):
             continue
@@ -533,8 +527,8 @@ def render_announcement(decision, outcome, snapshot=None, merge_sha=None, refusa
     else:
         text = ("Not merged ({0} class) at head_sha {1}: unmet condition `{2}`.\n\nConditions: {3}.".format(
             klass, head, _not_merged_reason(decision), results))
-    record = json.dumps(outcome_record(decision, outcome, refusal_class), sort_keys=True)
-    return "{0}\n\n<!-- {1}: {2} -->".format(_defang(text), MERGE_OUTCOME_MARKER, record)
+    marker = render_marker(MERGE_OUTCOME_MARKER, outcome_record(decision, outcome, refusal_class))
+    return "{0}\n\n{1}".format(_defang(text), marker)
 
 
 def bump_tracking_issue(body):

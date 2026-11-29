@@ -24,6 +24,13 @@ lint-workflows.yml's pull_request paths must cover every scanned skill
 script; otherwise a copy pasted into thrash_signals.py merges green and
 turns main red on the next push.
 
+The HTML-comment marker wrapper has one home too: board_item_marker.py's
+marker_regexes() and render_marker(). A script, workflow, composite or
+skill script that builds a marker regex or a `<!-- {name}: {json} -->`
+format by hand fails (MARKER_COPY_RE: a tripwire for an honest copy, not
+every spelling). Gates (verify-*) and tests are not scanned: they forge
+markers on purpose.
+
 Each failure branch has a checked-in fixture in
 verify-convergence-single-home-fixtures/ (Constitution VIII): `bad-*` files
 must be rejected, `ok-*` files must pass. A scan that rejects no `bad-*`
@@ -49,6 +56,11 @@ ARITHMETIC_RE = re.compile(
 # the module so a new threshold is covered the day it is added.
 THRESHOLD_RE = re.compile(
     "|".join(r"\b{0}\b".format(re.escape(k)) for k in sorted(THRESHOLDS)))
+
+# A hand-built marker regex (`r"<!--\s*" + re.escape(name)`) or a
+# hand-built marker format (`"<!-- {0}: {1} -->"`, `{{}}`, an f-string).
+MARKER_COPY_RE = re.compile(r"""<!--\\s\*["']\s*\+\s*re\.escape\(|<!-- \{\w*\}: \{""")
+MARKER_HOME = ".github/scripts/board_item_marker.py"
 
 SKILL_CALLER = ".claude/skills/review-until-clean/scripts/thrash_signals.py"
 IMPORT_RE = re.compile(r"^\s*(?:import\s+wc_convergence\b|from\s+wc_convergence\s+import\b)",
@@ -103,6 +115,39 @@ def case_real_tree_has_no_copy():
     else:
         print("note: {0} file(s) scanned; none carries a copy of the "
               "convergence arithmetic or thresholds".format(scanned))
+
+
+def marker_copy_files():
+    paths = tree_files() + glob.glob(os.path.join(ROOT, ".github", "scripts", "*.py"))
+    rels = sorted(set(os.path.relpath(p, ROOT).replace(os.sep, "/") for p in paths))
+    return [r for r in rels if r != MARKER_HOME and "/_tests/" not in r and "-tests/" not in r
+            and not os.path.basename(r).startswith(("verify-", "test_"))]
+
+
+def case_marker_wrapper_has_one_home():
+    files = marker_copy_files()
+    if MARKER_HOME not in [os.path.relpath(p, ROOT).replace(os.sep, "/") for p in
+                           glob.glob(os.path.join(ROOT, ".github", "scripts", "*.py"))] or not files:
+        fail("the marker scan cannot see {0} or scanned zero files".format(MARKER_HOME))
+        return
+    for rel in files:
+        try:
+            with open(os.path.join(ROOT, rel), encoding="utf-8") as fh:
+                lines = fh.read().splitlines()
+        except UnicodeDecodeError:
+            continue
+        for number, line in enumerate(lines, 1):
+            if MARKER_COPY_RE.search(line):
+                fail("{0}:{1} builds a comment marker by hand; the only home is {2} "
+                     "-- call marker_regexes()/render_marker()".format(rel, number, MARKER_HOME))
+    for name in sorted(os.listdir(FIXTURES)):
+        if not name.startswith(("marker-bad-", "marker-ok-")):
+            continue
+        with open(os.path.join(FIXTURES, name), encoding="utf-8") as fh:
+            hits = [ln for ln in fh.read().splitlines() if MARKER_COPY_RE.search(ln)]
+        if bool(hits) != name.startswith("marker-bad-"):
+            fail("fixture {0} was judged {1} by the marker scan".format(
+                name, "a copy" if hits else "clean"))
 
 
 def calls_module(text):
@@ -185,6 +230,7 @@ def main():
     case_pr_trigger_covers_the_skill_scripts()
     case_fixtures_are_judged_correctly()
     case_skill_calls_the_module()
+    case_marker_wrapper_has_one_home()
     if failures:
         print("verify-convergence-single-home: {0} failure(s)".format(len(failures)))
         return 1

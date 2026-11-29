@@ -51,6 +51,12 @@ def marker_json(payload):
     return json.dumps(payload, sort_keys=True).replace("<", "\\u003c").replace(">", "\\u003e")
 
 
+def render_marker(name, payload):
+    """The marker `<!-- <name>: <marker_json(payload)> -->` that
+    marker_regexes(name) reads back: the one writer of the wrapper."""
+    return "<!-- {0}: {1} -->".format(name, marker_json(payload))
+
+
 def last_marker_match(body, marker_re=MARKER_RE, open_re=MARKER_OPEN_RE):
     """The marker_re match that starts at the LAST marker opener in `body`,
     or None (issue #580). The one rule every marker reader uses.
@@ -67,6 +73,19 @@ def last_marker_match(body, marker_re=MARKER_RE, open_re=MARKER_OPEN_RE):
     if start is None:
         return None
     return marker_re.match(body, start)
+
+
+def read_marker_payload(body, marker_re=MARKER_RE, open_re=MARKER_OPEN_RE):
+    """The dict last_marker_match() finds in `body`, or None when there is
+    no marker, its JSON does not parse, or it is not an object."""
+    match = last_marker_match(body, marker_re, open_re)
+    if not match:
+        return None
+    try:
+        payload = json.loads(match.group(1))
+    except ValueError:
+        return None
+    return payload if isinstance(payload, dict) else None
 
 
 def is_loop_marker_author(comment, bot_login):
@@ -197,15 +216,8 @@ def find_markers_matching(issue_comments, bot_login, predicate,
     for comment in issue_comments or []:
         if not is_loop_marker_author(comment, bot_login):
             continue
-        body = comment.get("body") or ""
-        match = last_marker_match(body, marker_re, open_re)
-        if not match:
-            continue
-        try:
-            marker = json.loads(match.group(1))
-        except ValueError:
-            continue
-        if not isinstance(marker, dict) or not predicate(marker):
+        marker = read_marker_payload(comment.get("body") or "", marker_re, open_re)
+        if marker is None or not predicate(marker):
             continue
         if not _keep_marker(marker, include_line):
             continue  # a backlog-line marker is not an issue marker (specs/121)

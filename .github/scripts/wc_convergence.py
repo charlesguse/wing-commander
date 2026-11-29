@@ -38,6 +38,10 @@ import re
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from board_item_marker import (is_loop_marker_author, marker_regexes,  # noqa: E402
+                               read_marker_payload, render_marker)
+
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@")
 
 # The only place these numbers live (FR-010).
@@ -537,9 +541,7 @@ def decide(history, thresholds=THRESHOLDS, budget=None):
 
 
 ROUND_MARKER = "wing-commander-convergence-round"
-ROUND_MARKER_RE = re.compile(
-    r"<!--\s*" + re.escape(ROUND_MARKER) + r":\s*(\{.*?\})\s*-->", re.DOTALL)
-ROUND_MARKER_OPEN_RE = re.compile(r"<!--\s*" + re.escape(ROUND_MARKER) + r":")
+ROUND_MARKER_RE, ROUND_MARKER_OPEN_RE = marker_regexes(ROUND_MARKER)
 MAX_RECORDED_FINDINGS = 50
 # The reviewer's file_path has no schema bound (its title has 120): the
 # record keeps at most this many characters of it, so the round record --
@@ -596,14 +598,12 @@ def round_record_marker(round_, head_sha, entries, diff_lines=None, diff_fp=None
         payload["diff_lines"] = diff_lines
     if stored_diff_fingerprint({"diff_fp": diff_fp}):
         payload["diff_fp"] = diff_fp
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from board_item_marker import marker_json
     # The file path is the reviewer's: marker_json keeps a `-->` in it
     # from ending the marker early.
-    marker = "<!-- {0}: {1} -->".format(ROUND_MARKER, marker_json(payload))
+    marker = render_marker(ROUND_MARKER, payload)
     while len(marker) > MAX_RECORD_CHARS and payload["findings"]:
         payload["findings"].pop()
-        marker = "<!-- {0}: {1} -->".format(ROUND_MARKER, marker_json(payload))
+        marker = render_marker(ROUND_MARKER, payload)
     return marker
 
 
@@ -612,7 +612,7 @@ def void_round_record_marker():
     round has none (a parse-failed round): read_round_records skips it, and
     as the body's last opener it keeps a record forged in the reviewer text
     shown above it from being read as this App's own."""
-    return "<!-- {0}: {{}} -->".format(ROUND_MARKER)
+    return render_marker(ROUND_MARKER, {})
 
 
 def read_round_records(comments, bot_login):
@@ -623,19 +623,11 @@ def read_round_records(comments, bot_login):
     and only the LAST marker opener in a body (agent text quoted earlier in
     the same body cannot forge one) -- board_item_marker's rules, reused.
     """
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from board_item_marker import is_loop_marker_author, last_marker_match
     by_round = {}
     for c in comments or []:
         if not isinstance(c, dict) or not is_loop_marker_author(c, bot_login):
             continue
-        match = last_marker_match(c.get("body") or "", ROUND_MARKER_RE, ROUND_MARKER_OPEN_RE)
-        if not match:
-            continue
-        try:
-            rec = json.loads(match.group(1))
-        except ValueError:
-            continue
+        rec = read_marker_payload(c.get("body") or "", ROUND_MARKER_RE, ROUND_MARKER_OPEN_RE)
         # A record that fails any check is skipped whole: compute_history
         # reads round as a number and each finding as a mapping, so one
         # malformed record would otherwise fail every later run.
