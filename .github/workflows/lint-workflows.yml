@@ -5095,7 +5095,9 @@ jobs:
       # .github/scripts/zizmor-findings-waivers.json does not record. This
       # step installs that version and verifies the release checksum from
       # the pin file before extracting it; on any failure the gate step
-      # below still runs and fails with "analyser missing", never a pass.
+      # below still runs and fails with "analyser missing", never a pass:
+      # its WING_COMMANDER_REQUIRE_ZIZMOR opt-in is what makes a missing
+      # analyser a failure here and a skip note elsewhere (#1235's pattern).
       - name: Install the pinned zizmor for Gate 179 (checksum-verified)
         if: "!cancelled()"
         run: |
@@ -5115,6 +5117,8 @@ jobs:
           echo "$RUNNER_TEMP/zizmor-bin" >> "$GITHUB_PATH"
       - name: Gate 179 — the pinned zizmor finds nothing the accepted-findings register does not record
         if: "!cancelled()"
+        env:
+          WING_COMMANDER_REQUIRE_ZIZMOR: "true"
         run: python3 .github/scripts/verify-zizmor.py
       - name: Gate 179 self-test — an unwaived finding, a stale or duplicate record, a missing or wrong analyser, an empty file set, unparsable output, a removed self-repository reason, a second trusted-publisher list and a differing policy each fail
         if: "!cancelled()"

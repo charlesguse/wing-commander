@@ -15,6 +15,16 @@ over every workflow and composite action and fails on any finding that
 THE RULE
 --------
 1. `zizmor --version` equals the pin in .github/scripts/zizmor-pin.txt.
+   A zizmor that is not installed at all fails only where the caller opts
+   in with WING_COMMANDER_REQUIRE_ZIZMOR=true, which lint-workflows.yml's
+   Gate 179 step sets (the same lint-only opt-in as Gate 171's isolation
+   proof, #1235). Everywhere else -- a local sweep, or the board loop's
+   and implement's contained gate suite, which install no analyser -- the
+   scan is skipped with a note naming why, and every other check below
+   still runs. A wrong version, or an analyser that fails mid-scan, fails
+   everywhere. Every run also checks that lint-workflows.yml's Gate 179
+   step still sets the opt-in, so dropping it fails here instead of
+   quietly skipping the scan in CI.
 2. The file set is found by glob (workflows and composites, nested ones
    under `_shared/` included); an empty set fails, so a moved directory
    cannot turn the gate into a pass.
@@ -45,6 +55,9 @@ import tempfile
 
 import yaml
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import wc_lint_gate_source  # noqa: E402
+
 PIN_PATH = ".github/scripts/zizmor-pin.txt"
 CONFIG_PATH = ".github/zizmor.yml"
 REGISTER_PATH = ".github/scripts/zizmor-findings-waivers.json"
@@ -55,6 +68,9 @@ APPROVED_PUBLISHERS = frozenset(("actions", "github", "anthropics"))
 IGNORE_COMMENT_RE = re.compile(r"#\s*zizmor\s*:\s*ignore", re.IGNORECASE)
 LOCATION_RE = re.compile(r"^(workflow|step:.+|job:[^/]+(/step:.+)?)$")
 REQUIRED_FIELDS = ("file", "audit", "location", "reason", "control", "issue")
+# The analyser is required only where the caller opts in (rule 1).
+OPT_IN = "WING_COMMANDER_REQUIRE_ZIZMOR"
+LINT_WORKFLOW = ".github/workflows/lint-workflows.yml"
 # The only home of the trusted-publisher policy is CONFIG_PATH; these are
 # the places a second copy would plausibly appear.
 HOME_SCAN_GLOBS = (".github/**/*.yml", ".github/**/*.yaml", ".github/**/*.json",
@@ -90,7 +106,8 @@ def read_pin(root):
 
 
 def run_zizmor(root, files):
-    """-> (version_text, json_text); version_text None when not installed."""
+    """-> (version_text, json_text); version_text None when not installed,
+    json_text None when the installed analyser failed during the scan."""
     try:
         v = subprocess.run(["zizmor", "--version"], capture_output=True,
                            text=True, cwd=root, timeout=60)
@@ -103,9 +120,9 @@ def run_zizmor(root, files):
             ["zizmor", "--offline", "--format", "json", "--config", cfg] + files,
             capture_output=True, text=True, cwd=root, timeout=600)
     except (OSError, subprocess.SubprocessError):
-        # A timeout or a vanished binary mid-scan is the same failure as a
-        # missing analyser, not a traceback.
-        return None, ""
+        # A timeout or a vanished binary mid-scan is a failure, not a
+        # traceback -- and not "not installed", which the opt-in may skip.
+        return ver, None
     # zizmor exits non-zero when it has findings; the JSON is what counts.
     return ver, p.stdout
 
@@ -410,7 +427,34 @@ def check_dependabot_coverage(root):
     return failures
 
 
-def evaluate(root, runner=run_zizmor):
+def proof_required(environ):
+    """The analyser is required only where the caller opts in (rule 1)."""
+    return environ.get(OPT_IN) == "true"
+
+
+def opt_in_problems(lint_wf):
+    """Every lint-workflows.yml step that runs this gate without --self-test
+    must set the opt-in, or the lint run would turn a failed install into
+    a skip note with nothing failing."""
+    return wc_lint_gate_source.opt_in_problems(
+        lint_wf, "verify-zizmor.py", OPT_IN, "skip the analyser when it is not installed")
+
+
+def lint_opt_in_problems(root):
+    try:
+        lint_wf = yaml.safe_load(_read(root, LINT_WORKFLOW)) or {}
+    except OSError:
+        return ["{0}: missing, so the Gate 179 opt-in cannot be checked."
+                .format(LINT_WORKFLOW)]
+    except yaml.YAMLError as e:
+        return ["{0}: not valid YAML ({1}).".format(LINT_WORKFLOW, e)]
+    return opt_in_problems(lint_wf)
+
+
+def evaluate(root, runner=run_zizmor, environ=None, notes=None):
+    """-> failures. A skipped scan (rule 1) appends its reason to `notes`."""
+    environ = os.environ if environ is None else environ
+    notes = [] if notes is None else notes
     failures = []
     pin = read_pin(root)
     if pin is None:
@@ -428,12 +472,19 @@ def evaluate(root, runner=run_zizmor):
     failures += reg_failures
     if files and pin is not None:
         ver, out = runner(root, files)
-        if ver is None:
+        if ver is None and proof_required(environ):
             failures.append("analyser missing or wrong version: zizmor is not "
                             "installed (need {0}).".format(pin))
+        elif ver is None:
+            notes.append("note: zizmor {0} is not installed; {1} is not set, so "
+                         "the analyser scan is skipped (it is required on the "
+                         "lint runner). Every other check ran.".format(pin, OPT_IN))
         elif ver.split()[-1:] != [pin]:
             failures.append("analyser missing or wrong version: found `{0}`, "
                             "need {1}.".format(ver, pin))
+        elif out is None:
+            failures.append("zizmor {0} failed during the scan (timeout or "
+                            "crash); refusing to read it as clean.".format(pin))
         else:
             try:
                 payload = json.loads(out)
@@ -499,7 +550,7 @@ COMPOSITE = ("name: c\ndescription: d\nruns:\n  using: composite\n  steps:\n"
 
 
 def _scan_timeout_case():
-    """run_zizmor must turn a scan-time failure into 'analyser missing'."""
+    """run_zizmor must report a scan-time failure as a failed scan."""
     real = subprocess.run
     calls = []
 
@@ -510,12 +561,13 @@ def _scan_timeout_case():
         raise subprocess.TimeoutExpired(cmd, 600)
     subprocess.run = fake
     try:
-        ver, _ = run_zizmor(".", ["x"])
+        ver, out = run_zizmor(".", ["x"])
     finally:
         subprocess.run = real
-    if ver is None and len(calls) == 2:
+    if ver == "zizmor 1.33.1" and out is None and len(calls) == 2:
         return 0
-    print("SELF-TEST FAIL: a scan timeout must report the analyser missing.")
+    print("SELF-TEST FAIL: a scan timeout must report a failed scan, not a "
+          "missing analyser the opt-in could skip.")
     return 1
 
 
@@ -536,10 +588,12 @@ def _tree(files):
     return d
 
 
-def _runner(version="1.33.1", payload=None, raw=None):
+def _runner(version="1.33.1", payload=None, raw=None, scan_failed=False):
     def run(root, files):
         if version is None:
             return None, ""
+        if scan_failed:
+            return version, None
         return version, raw if raw is not None else json.dumps(payload or [])
     return run
 
@@ -574,7 +628,7 @@ def _real_analyser_policy_case():
     d = _tree({".github/workflows/a.yml": wf,
                CONFIG_PATH: _read(".", CONFIG_PATH)})
     try:
-        got = evaluate(d)
+        got = evaluate(d, environ={OPT_IN: "true"})
     finally:
         shutil.rmtree(d, ignore_errors=True)
     unpinned = [g for g in got if "unpinned-uses" in g]
@@ -583,6 +637,65 @@ def _real_analyser_policy_case():
     print("SELF-TEST FAIL: tag-pinned action outside the trusted set: wanted "
           "one unpinned-uses finding on a.yml:10 only, got {0}".format(got))
     return 1
+
+
+def _opt_in_cases():
+    """Rule 1: a missing analyser fails exactly under the opt-in, a failed
+    scan fails without it, and lint-workflows.yml losing the opt-in on its
+    Gate 179 step is caught."""
+    bad = 0
+
+    def fail(msg):
+        print("SELF-TEST FAIL: " + msg)
+        return 1
+    if (not proof_required({OPT_IN: "true"}) or proof_required({})
+            or proof_required({OPT_IN: "false"})
+            or proof_required({"GITHUB_ACTIONS": "true"})):
+        bad += fail("the analyser is not required exactly under " + OPT_IN)
+    d = _tree({})
+    try:
+        notes = []
+        got = evaluate(d, _runner(version=None), environ={}, notes=notes)
+        if got or not any(OPT_IN in n and "not installed" in n for n in notes):
+            bad += fail("opt-in unset + analyser missing must skip with a note "
+                        "naming {0}; got failures {1}, notes {2}".format(OPT_IN, got, notes))
+        notes = []
+        got = evaluate(d, _runner(version=None), environ={OPT_IN: "true"}, notes=notes)
+        if not any("zizmor is not installed" in g for g in got) or notes:
+            bad += fail("opt-in set + analyser missing must fail; got {0}".format(got))
+        got = evaluate(d, _runner(scan_failed=True), environ={})
+        if not any("failed during the scan" in g for g in got):
+            bad += fail("a failed scan must fail without the opt-in; got {0}".format(got))
+        # The skip leaves every other check running.
+        with io.open(os.path.join(d, CONFIG_PATH), "w", encoding="utf-8") as fh:
+            fh.write(CFG.replace("# reason: because", "# reason:"))
+        got = evaluate(d, _runner(version=None), environ={})
+        if not any("non-empty `reason`" in g for g in got):
+            bad += fail("a skipped scan must still run the config checks; got {0}".format(got))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    here = os.path.dirname(os.path.abspath(__file__))
+    real_root = os.path.normpath(os.path.join(here, "..", ".."))
+    got = lint_opt_in_problems(real_root)
+    if got:
+        bad += fail("the real lint-workflows.yml fails the opt-in check: {0}".format(got))
+    else:
+        lint_wf = yaml.safe_load(_read(real_root, LINT_WORKFLOW))
+        for label, drop in (("env removed", lambda s: s.pop("env", None)),
+                            ("value false", lambda s: s.setdefault("env", {}).update(
+                                {OPT_IN: "false"}))):
+            clone = yaml.safe_load(yaml.safe_dump(lint_wf))
+            for job in (clone.get("jobs") or {}).values():
+                for step in (job or {}).get("steps") or []:
+                    run = str((step or {}).get("run") or "")
+                    if "verify-zizmor.py" in run and "--self-test" not in run:
+                        drop(step)
+            if not opt_in_problems(clone):
+                bad += fail("lint-workflows.yml losing the {0} opt-in ({1}) is not "
+                            "caught".format(OPT_IN, label))
+        if not opt_in_problems({"jobs": {}}):
+            bad += fail("a lint-workflows.yml that no longer runs the gate is not caught")
+    return bad
 
 
 def self_test():
@@ -670,8 +783,8 @@ def self_test():
           DEPENDABOT_PATH: DEPENDABOT.replace("/.github/actions/**/*",
                                               "/.github/actions/*")},
          _runner(payload=[]), "matches no github-actions `directories`"),
-        ("scan timeout is analyser missing", {},
-         _runner(version=None), "analyser missing"),
+        ("scan timeout fails", {},
+         _runner(scan_failed=True), "failed during the scan"),
         ("two findings under one record",
          {REGISTER_PATH: json.dumps({"waivers": [_entry(
              audit="dangerous-triggers", location="workflow")]})},
@@ -702,11 +815,11 @@ def self_test():
              {k: v for k, v in _entry().items() if k != "control"}]})},
          _runner(payload=inj), "missing `control`"),
     ]
-    bad = _real_analyser_policy_case() + _scan_timeout_case()
+    bad = _real_analyser_policy_case() + _scan_timeout_case() + _opt_in_cases()
     for name, files, runner, want in cases:
         d = _tree(files)
         try:
-            got = evaluate(d, runner)
+            got = evaluate(d, runner, environ={OPT_IN: "true"})
         finally:
             shutil.rmtree(d, ignore_errors=True)
         ok = (not got) if want is None else any(want in g for g in got)
@@ -727,12 +840,17 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.self_test:
         return self_test()
-    failures = evaluate(args.root)
+    notes = []
+    failures = evaluate(args.root, notes=notes) + lint_opt_in_problems(args.root)
+    for n in notes:
+        print(n)
     for f in failures:
         print("::error::verify-zizmor: {0}".format(f))
     if failures:
         return 1
-    print("verify-zizmor: no unwaived findings, no stale records.")
+    print("verify-zizmor: {0}".format(
+        "the analyser scan was skipped; every other check holds." if notes
+        else "no unwaived findings, no stale records."))
     return 0
 
 
