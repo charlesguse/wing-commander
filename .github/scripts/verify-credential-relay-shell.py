@@ -45,7 +45,11 @@ WHAT THIS CHECKS
    (research.md D2's corrected mechanism) AND, as actions/checkout v6+
    writes it, a stale extraheader in an includeIf'd credentials file:
    afterward, the remote URL carries the fresh token, no extraheader is
-   in effect (not merely shadowed), an unrelated includeIf survives, and
+   in effect (not merely shadowed), no includeIf of any gitdir (host,
+   worktree, container) still points at a credentials file, the
+   $RUNNER_TEMP credentials file is deleted (checkout's post step finds it
+   only through those includes) while one outside $RUNNER_TEMP is kept,
+   an unrelated includeIf survives, and
    an untracked file present before the step ran is
    untouched (research.md D2's "cannot discard a commit or a staged
    change" claim, proven rather than merely asserted).
@@ -67,7 +71,9 @@ mint sticks instead of the LAST), and check 2 against the pre-T046
 remote-refresh form (`git remote set-url` alone, the extraheader-clearing
 line removed) that this feature's own T046 code review found shipped as
 a no-op (FR-023, tasks.md T048) -- and against the v5-only form (the
-local extraheader cleared, the v6+ includeIf entries left in place).
+local extraheader cleared, the v6+ includeIf entries left in place), the
+sweep narrowed to wildcard-free keys (worktree includes left), and the
+$RUNNER_TEMP credentials file kept.
 
 Usage: python3 .github/scripts/verify-credential-relay-shell.py [--self-test]
 Requires: bash, git (both present on ubuntu-latest runners).
@@ -180,6 +186,16 @@ def check_remote_refresh_clears_stale_extraheader(root, script=None):
             ("includeIf.gitdir:/github/workspace/repo/.git.path",
              "/github/runner_temp/" + os.path.basename(creds))):
         _run_git(repo, "config", "--local", key, value)
+    # A credentials file outside $RUNNER_TEMP: its include goes, the file
+    # stays (checkout's own post step deletes only under $RUNNER_TEMP).
+    outside_dir = os.path.join(workdir, "outside")
+    os.makedirs(outside_dir, exist_ok=True)
+    outside = os.path.join(outside_dir,
+                           "git-credentials-1c2d3e4f-harness.config")
+    subprocess.run(["git", "config", "--file", outside, "harness.outside",
+                    "yes"], check=True, capture_output=True, text=True)
+    _run_git(repo, "config", "--local",
+             "includeIf.gitdir:/elsewhere/repo/.git.path", outside)
     unrelated = os.path.join(workdir, "unrelated.config")
     subprocess.run(["git", "config", "--file", unrelated, "harness.kept",
                     "yes"], check=True, capture_output=True, text=True)
@@ -224,6 +240,33 @@ def check_remote_refresh_clears_stale_extraheader(root, script=None):
             f"token regardless of the remote URL refresh (research.md D2's "
             f"correction)")
 
+    # Every credentials include is gone, not only the one this harness's
+    # gitdir happens to match: the container (/github/workspace) and
+    # worktree keys never apply here, so the effective read above cannot
+    # see them (code review of #1397, pass 2).
+    left = subprocess.run(
+        ["git", "config", "--local", "-z", "--get-regexp",
+         r"^includeif\..*\.path$"], cwd=repo, capture_output=True,
+        text=True).stdout
+    stale = [e.split("\n", 1)[0] for e in left.split("\0")
+             if "\n" in e and "/git-credentials-" in e.split("\n", 1)[1]]
+    if stale:
+        failures.append(
+            "the refresh step left includeIf entries pointing at an "
+            "actions/checkout git-credentials-*.config file: "
+            + ", ".join(stale))
+
+    if os.path.exists(creds):
+        failures.append(
+            "the refresh step removed the includes but left the "
+            "$RUNNER_TEMP git-credentials-*.config file behind -- "
+            "actions/checkout's post step finds that file only through "
+            "those includes, so nothing else deletes it")
+    if not os.path.isfile(outside):
+        failures.append(
+            "the refresh step deleted a git-credentials-*.config file "
+            "outside $RUNNER_TEMP")
+
     kept = subprocess.run(
         ["git", "config", "--get", "harness.kept"], cwd=repo,
         capture_output=True, text=True, env=probe_env)
@@ -265,10 +308,12 @@ def mut_relay_first_write_wins():
 def mut_refresh_remote_no_extraheader_clear():
     """Regression: the pre-T046 form -- `git remote set-url` alone, with
     the extraheader-clearing line removed. This is the exact bug this
-    feature's own T046 code review found shipping as a silent no-op."""
+    feature's own T046 code review found shipping as a silent no-op. Only
+    that line goes: the includeIf loop's own unset stays, so this proves
+    the check's .git/config (checkout v5) plant still matters."""
     script = refresh_script()
     mutated_lines = [line for line in script.splitlines()
-                      if "unset-all" not in line]
+                      if f'unset-all "{EXTRAHEADER_KEY}"' not in line]
     mutated = "\n".join(mutated_lines)
     if script.endswith("\n"):
         mutated += "\n"
@@ -297,6 +342,40 @@ def mut_refresh_remote_v5_only_clear():
                  "-- the refresh step's shipped text was rewritten; update "
                  "the mutation to match.")
     mutated = "\n".join(lines[:start] + lines[end + 1:])
+    if script.endswith("\n"):
+        mutated += "\n"
+    return mutated
+
+
+def mut_refresh_remote_host_gitdir_only():
+    """Regression: the includeIf sweep narrowed to keys with no wildcard,
+    so the worktree (`<gitdir>/worktrees/*`) includes survive -- invisible
+    to an effective read from the main gitdir (code review of #1397,
+    pass 2)."""
+    script = refresh_script()
+    mutated = script.replace("'^includeif\\..*\\.path$'",
+                             "'^includeif\\.gitdir:[^*]*\\.path$'")
+    if mutated == script:
+        sys.exit("::error::Gate 69 self-test: "
+                 "mut_refresh_remote_host_gitdir_only changed nothing -- "
+                 "the refresh step's shipped text was rewritten; update "
+                 "the mutation to match.")
+    return mutated
+
+
+def mut_refresh_remote_keeps_credentials_file():
+    """Regression: the includes removed but the $RUNNER_TEMP credentials
+    file left for a post step that can no longer find it (code review of
+    #1397, pass 2)."""
+    script = refresh_script()
+    lines = script.splitlines()
+    mutated_lines = [l for l in lines if "rm -f" not in l]
+    if len(mutated_lines) == len(lines):
+        sys.exit("::error::Gate 69 self-test: "
+                 "mut_refresh_remote_keeps_credentials_file changed nothing "
+                 "-- the refresh step's shipped text was rewritten; update "
+                 "the mutation to match.")
+    mutated = "\n".join(mutated_lines)
     if script.endswith("\n"):
         mutated += "\n"
     return mutated
@@ -343,6 +422,20 @@ def self_test():
         else:
             print(f"Mutation OK -- v5-only remote refresh (includeIf "
                   f"credentials kept): {len(broke)} assertion(s) fail.")
+
+        for label, mutated in (
+                ("worktree includes left (host gitdir only)",
+                 mut_refresh_remote_host_gitdir_only()),
+                ("$RUNNER_TEMP credentials file kept",
+                 mut_refresh_remote_keeps_credentials_file())):
+            broke = check_remote_refresh_clears_stale_extraheader(
+                tmproot, mutated)
+            if not broke:
+                problems.append(f"MUTATION SURVIVED -- {label}: broke "
+                                f"nothing in check 2.")
+            else:
+                print(f"Mutation OK -- {label}: "
+                      f"{len(broke)} assertion(s) fail.")
     finally:
         import shutil
         shutil.rmtree(tmproot, ignore_errors=True)

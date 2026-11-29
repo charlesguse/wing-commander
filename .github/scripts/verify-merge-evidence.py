@@ -896,7 +896,8 @@ def check_negatives(text):
     broken = {
         "write permission": text.replace("contents: read", "contents: write", 1),
         "always()": text.replace("if: steps.pause.outputs.paused != 'true'", "if: always()", 1),
-        "agent step": text.replace("actions/checkout@v7", "anthropics/claude-code-action@v1", 1),
+        # Any checkout ref: a hard-coded @vN went red on every major bump.
+        "agent step": re.sub(r"actions/checkout@[^\s#]+", "anthropics/claude-code-action@v1", text, count=1),
         "merge verb": text + "\n        run: gh pr merge 1\n",
         "no pause step": text.replace("WING_COMMANDER_MERGE_EVIDENCE_PAUSED", "SOMETHING_ELSE"),
         "no refusal first": text.replace("uses: " + GUARD_USES, "uses: ./.github/actions/something-else", 1),
@@ -1549,6 +1550,11 @@ def main():
     if os.path.exists(wf):
         text = read(WORKFLOW)
         problems += check_workflow(text) + check_shape(text) + check_no_reader() + check_negatives(text)
+        # A checkout major bump alone must not trip the negatives (code
+        # review of #1397, pass 2).
+        bumped = re.sub(r"actions/checkout@v\d+", "actions/checkout@v99", text)
+        if bumped == text or check_negatives(bumped):
+            problems.append("self-check: a checkout version bump alone trips the shape negatives")
         action = read(GUARD_ACTION) if os.path.exists(os.path.join(REPO, GUARD_ACTION)) else ""
         problems += check_guard_single_home(text, action)
         if action:

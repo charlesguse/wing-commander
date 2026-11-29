@@ -33,10 +33,16 @@ runs:
       run: |
         git config --local --unset-all "http.https://github.com/.extraheader" 2>/dev/null || true
         # actions/checkout v6+: drop every includeIf that pulls in its
-        # git-credentials-*.config (host, container and worktree gitdirs).
+        # git-credentials-*.config (host, container and worktree gitdirs),
+        # and delete the file itself when it is under $RUNNER_TEMP, as
+        # checkout's own post step would: that step finds the file only
+        # through these entries, so once they are gone it never would.
         while IFS= read -r -d '' entry; do
-          case "${entry#*$'\n'}" in
-            */git-credentials-*.config) git config --local --unset-all "${entry%%$'\n'*}" ;;
+          value="${entry#*$'\n'}"
+          case "$value" in
+            */git-credentials-*.config)
+              git config --local --unset-all "${entry%%$'\n'*}"
+              case "$value" in "${RUNNER_TEMP:-/nonexistent}"/*) rm -f -- "$value" ;; esac ;;
           esac
         done < <(git config --local -z --get-regexp '^includeif\..*\.path$' || true)
         git remote set-url origin "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.git"
