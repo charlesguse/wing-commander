@@ -63,7 +63,7 @@ later waiver)
 
 | Workflow | Job | Group | Why excluded |
 |---|---|---|---|
-| `intake.yml` | `intake` | `wing-commander-intake` | No specification slug exists yet (FR-005) |
+| `intake.yml` | `intake` | `wing-commander-intake-run/${{ inputs.issue-number }}` | No specification slug exists yet (FR-005); one intake per issue at a time, and the feature number is reserved by a `spec-number:` label rather than by the group (#889) |
 | `clarify.yml` | `clarify` | `wing-commander-${{ inputs.issue-number }}` | Keyed to the lifecycle issue, not a `spec/NNN-slug` branch (FR-005) |
 
 ## `resolve-spec` job contract (new, `plan.yml` and `tasks.yml` only)

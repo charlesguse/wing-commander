@@ -18,8 +18,9 @@ fixtures/project-intake-routing/cases.json:
     issue routed twice shares both; feature numbers are reserved by
     wing-commander-project's allocate step, released by an always() step after
     every push;
-  * the live contract (specs/114 contracts/routing-and-intake.md): its
-    "Concurrency groups" table names exactly the groups intake.yml holds;
+  * the live contracts: specs/114's routing-and-intake.md "Concurrency
+    groups" table names exactly the groups intake.yml holds, and specs/013's
+    concurrency-groups.md Non-members row names the intake job's group;
   * intake.yml's project guidance (`project-guidance`): the pipeline labels
     before it publishes, the agent hands over the push, label and PR, and the
     root prompt gains nothing;
@@ -64,6 +65,7 @@ CASES = os.path.join(ROOT, ".github", "scripts", "fixtures", "project-intake-rou
 ROOT_COMPAT = os.path.join(ROOT, ".github", "scripts", "fixtures", "project-root-compat", "cases.json")
 INTERFACE = os.path.join(ROOT, ".github", "scripts", "fixtures", "project-root-compat", "interface.json")
 ROUTING_CONTRACT = os.path.join(ROOT, "specs", "114-subfolder-project-lifecycles", "contracts", "routing-and-intake.md")
+SERIALIZE_CONTRACT = os.path.join(ROOT, "specs", "013-serialize-rebase-stages", "contracts", "concurrency-groups.md")
 
 # With FAKE_LABEL_STATE set, the issue's labels live in that file (a JSON
 # array of names) and `issue edit --add-label/--remove-label` change them, so
@@ -915,6 +917,14 @@ def check_contract_groups(doc, errors):
     if listed != shipped:
         errors.append(f"contract: routing-and-intake.md lists concurrency groups {sorted(listed)!r}, "
                       f"intake.yml holds {sorted(shipped)!r}")
+    # specs/013's live contract lists intake's job among the Non-members of
+    # the spec-branch push group, naming the group it holds instead.
+    held = str(jobs["intake"]["concurrency"]["group"])
+    with open(SERIALIZE_CONTRACT, encoding="utf-8") as fh:
+        rows = re.findall(r"^\| `intake\.yml` \| `intake` \| `([^`]+)` \|", fh.read(), re.M)
+    if rows != [held]:
+        errors.append(f"contract: concurrency-groups.md (specs/013) names intake's group as {rows!r}, "
+                      f"intake.yml holds {held!r}")
 
 
 def check_number_reservation(doc, errors):
