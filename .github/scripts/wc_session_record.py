@@ -81,6 +81,9 @@ OPENINGS = {
     "decision": "**Session decision (YYYY-MM-DD):**",
     "owner-decision": "**Owner decision (YYYY-MM-DD):**",
 }
+# What a session decision record starts with, up to its date: the one home
+# of the opener wc_merge_evidence.py looks for (owner decisions excluded).
+SESSION_DECISION_PREFIX = OPENINGS["decision"].split("YYYY-MM-DD")[0]
 VERDICTS = {"clean": "CLEAN", "not-clean": "NOT CLEAN"}
 OUTCOMES = {
     "proven": "proven",

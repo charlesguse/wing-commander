@@ -45,7 +45,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import board_roadmap  # noqa: E402  (#1209: the Roadmap's Proposed line)
 from board_eligibility import DISPOSITION_LABEL, DUPLICATE_STEP  # noqa: E402
 from board_item_marker import (  # noqa: E402
-    current_line_id, is_loop_marker_author, last_marker_match, write_marker)
+    current_line_id, is_loop_marker_author, read_marker_payload, write_marker)
 
 RECIPROCAL_PHRASE = "Filed for the routed original"
 
@@ -109,14 +109,8 @@ def _has_own_duplicate_comment(comments, bot_login, spec_request_issue):
     for comment in comments or []:
         if not is_loop_marker_author(comment, bot_login):
             continue
-        match = last_marker_match(comment.get("body") or "")
-        if not match:
-            continue
-        try:
-            marker = json.loads(match.group(1))
-        except ValueError:
-            continue
-        if (isinstance(marker, dict) and marker.get("step") == DUPLICATE_STEP
+        marker = read_marker_payload(comment.get("body") or "")
+        if (marker is not None and marker.get("step") == DUPLICATE_STEP
                 and marker.get("spec_request") == spec_request_issue):
             return True
     return False

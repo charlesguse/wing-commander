@@ -48,7 +48,7 @@ BOARD_LOOP = ".github/workflows/board-loop.yml"
 BOT = "wing-commander-bot[bot]"
 MARKER_READERS = ("read_marker_with_timestamp(", "find_latest_marker_matching(",
                   "find_markers_matching(", "find_latest_marker(", "read_marker(",
-                  "last_marker_match(", "MARKER_RE")
+                  "last_marker_match(", "read_marker_payload(", "MARKER_RE")
 DUPLICATE_SIGNS = ("DUPLICATE_STEP", '"duplicate"', "'duplicate'")
 HEREDOC_RE = re.compile(r"<<-?\s*'?(\w+)'?[^\n]*\n(.*?)\n\s*\1\b", re.S)
 # A multi-line `python3 -c "..."` program is checked the same way.
@@ -275,6 +275,16 @@ for number_str, comments in disposed_comments.items():
 PYEOF
 '''
 JQ_INLINED = '''jq '[.[] | select(.step == "duplicate")]' markers.json'''
+# The same scan through read_marker_payload() (#1386), which defaults to
+# MARKER_RE and so names no other reader.
+PAYLOAD_INLINED = '''python3 - <<'PYEOF'
+from board_item_marker import read_marker_payload
+for comment in comments:
+    marker = read_marker_payload(comment.get("body") or "")
+    if marker and marker.get("step") == "duplicate":
+        print(marker["spec_request"])
+PYEOF
+'''
 PYTHON_C_INLINED = '''spec="$(python3 -c "
 from board_item_marker import read_marker_with_timestamp
 pair = read_marker_with_timestamp(comments, bot)
@@ -301,6 +311,10 @@ def main():
          board_eligibility.originating_issues_by_spec_request,
          board_eligibility.spec_request_numbers_to_resolve,
          blocks + [("mutated / inline scan", REINLINED)]),
+        ("a board-loop heredoc scans duplicate markers through read_marker_payload()",
+         board_eligibility.originating_issues_by_spec_request,
+         board_eligibility.spec_request_numbers_to_resolve,
+         blocks + [("mutated / payload scan", PAYLOAD_INLINED)]),
         ("a jq program selects on the duplicate step inline",
          board_eligibility.originating_issues_by_spec_request,
          board_eligibility.spec_request_numbers_to_resolve,

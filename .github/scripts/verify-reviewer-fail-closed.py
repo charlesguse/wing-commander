@@ -1374,8 +1374,9 @@ def _lifecycle_partition_workdir(tmproot):
     runner_temp = tempfile.mkdtemp(dir=tmproot)
     scripts_dir = os.path.join(workdir, ".wc-pristine-repo", ".github", "scripts")
     os.makedirs(scripts_dir, exist_ok=True)
+    # board_item_marker.py: wc_convergence.py imports its marker wrapper.
     for helper in ("wc_review_finding_fingerprint.py", "wc_convergence.py",
-                   "wc_finding_triage.py"):
+                   "wc_finding_triage.py", "board_item_marker.py"):
         shutil.copyfile(os.path.join(".github", "scripts", helper),
                         os.path.join(scripts_dir, helper))
     return workdir, runner_temp
