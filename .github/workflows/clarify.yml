@@ -488,7 +488,8 @@ jobs:
       # (continue-on-error: true — overwrites env.WC_BOT_TOKEN with a fresh
       # mint); `wing-commander-refresh-remote` (continue-on-error: true —
       # clears the stale http.https://github.com/.extraheader entry
-      # actions/checkout@v5 wrote, since that header, not the remote URL, is
+      # actions/checkout wrote (and, from v6, the includeIf that pulls it
+      # in from $RUNNER_TEMP), since that header, not the remote URL, is
       # what git's http transport actually authenticates with, then
       # `git remote set-url`s the fresh token in — not a second checkout, so
       # an agent's possibly-uncommitted working tree is never disturbed);

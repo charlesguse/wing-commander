@@ -557,7 +557,7 @@ jobs:
       # the exact commit `select` decided to review, and (before select's
       # own same-repo/default-base filter existed) a forked branch sharing
       # this repository's branch name would have resolved to the wrong
-      # commit entirely. `actions/checkout@v5`'s `ref:` accepts a raw SHA;
+      # commit entirely. `actions/checkout@v7`'s `ref:` accepts a raw SHA;
       # the checkout itself is the verification -- it fails outright if
       # that exact commit is not reachable, rather than silently resolving
       # a moved branch tip.

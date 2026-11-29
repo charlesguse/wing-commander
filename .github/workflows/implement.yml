@@ -2085,7 +2085,7 @@ jobs:
       # Gate Round 1): "Read back cycle outcome" runs on every active job
       # run and "Read back retry outcome" runs additionally whenever a
       # retry fires, so both this step and its (retry) counterpart below
-      # can upload within the same job run, and upload-artifact@v6 refuses
+      # can upload within the same job run, and upload-artifact@v7 refuses
       # a name that already exists once per run.
       # Never gates or fails this job — an upload failure here is simply a
       # future collect-cycle-outcome empty contribution.

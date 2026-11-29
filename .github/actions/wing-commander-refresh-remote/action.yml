@@ -6,13 +6,16 @@
 name: wing-commander-refresh-remote
 description: >
   Refreshes origin's authenticated remote with a freshly minted token,
-  clearing the stale `http.https://github.com/.extraheader` config entry
-  `actions/checkout@v5` (default persist-credentials: true) actually
+  clearing the stale `http.https://github.com/.extraheader` that
+  actions/checkout (default persist-credentials: true) actually
   authenticates with first -- a bare `git remote set-url` alone leaves every
   subsequent git operation authenticating with the OLD credential
   (research.md D2's correction, found in this feature's own T046 code
-  review). Runs inside the caller's existing checkout directory -- no new
-  checkout, no working-tree change.
+  review). Since actions/checkout v6 that header no longer sits in
+  .git/config itself: it lives in a $RUNNER_TEMP/git-credentials-<uuid>.config
+  file that .git/config pulls in through `includeIf.gitdir:` entries, so
+  those entries are removed too. Runs inside the caller's existing checkout
+  directory -- no new checkout, no working-tree change.
 
 inputs:
   token:
@@ -29,4 +32,11 @@ runs:
         TOKEN: ${{ inputs.token }}
       run: |
         git config --local --unset-all "http.https://github.com/.extraheader" 2>/dev/null || true
+        # actions/checkout v6+: drop every includeIf that pulls in its
+        # git-credentials-*.config (host, container and worktree gitdirs).
+        while IFS= read -r -d '' entry; do
+          case "${entry#*$'\n'}" in
+            */git-credentials-*.config) git config --local --unset-all "${entry%%$'\n'*}" ;;
+          esac
+        done < <(git config --local -z --get-regexp '^includeif\..*\.path$' || true)
         git remote set-url origin "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.git"
