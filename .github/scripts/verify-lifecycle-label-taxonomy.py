@@ -88,6 +88,9 @@ import tempfile
 
 import yaml
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import wc_shell_harness as harness  # noqa: E402
+
 DOC_PATH = "docs/setup.md"
 WORKFLOWS_DIR = ".github/workflows"
 ACTIONS_DIR = ".github/actions"
@@ -480,11 +483,19 @@ def flip_step_runs(root="."):
     return out
 
 
-def _gh_calls(run_text, env_extra):
-    import shutil
-    import subprocess
-    tmp = tempfile.mkdtemp(prefix="verify_gate105_stalled_")
-    try:
+def flip_step_shell(name, root="."):
+    """The shell template the runner gives workflow `name`'s FLIP_STEP:
+    wc_shell_harness.step_shell reads it from the shipped YAML (the step's
+    `shell:`, the job's and the workflow's defaults), so no argv is written
+    here (#889, found by the code review of #1378)."""
+    return harness.step_shell(os.path.join(root, WORKFLOWS_DIR, name),
+                              FLIP_STEP)
+
+
+def _gh_calls(run_text, env_extra, shell):
+    """Run `run_text` under the production shell template `shell` against a
+    stub gh; -> (exit code, gh calls, output)."""
+    with tempfile.TemporaryDirectory(prefix="verify_gate105_stalled_") as tmp:
         bindir = os.path.join(tmp, "bin")
         os.makedirs(bindir)
         stub = os.path.join(bindir, "gh")
@@ -494,20 +505,17 @@ def _gh_calls(run_text, env_extra):
         log = os.path.join(tmp, "gh.log")
         open(log, "w").close()
         env = {"PATH": bindir + os.pathsep + os.environ.get("PATH", ""),
-               "GH_LOG": log, "ISSUE": "7",
-               "GITHUB_STEP_SUMMARY": os.path.join(tmp, "summary.md")}
+               "GH_LOG": log, "ISSUE": "7"}
         env.update(env_extra)
-        proc = subprocess.run(["bash", "-e", "-c", run_text], env=env,
-                              capture_output=True, text=True, timeout=60)
+        rc, out, _outputs, _summary = harness.run_step(
+            harness.resolve_bash(), run_text, tmp, env, tmp, shell=shell)
         with open(log, encoding="utf-8") as fh:
             calls = [tuple(x for x in line.rstrip("\n").split("\x1f") if x)
                      for line in fh if line.strip()]
-        return proc.returncode, calls, proc.stderr
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        return rc, calls, out
 
 
-def stalled_clear_failures(runs):
+def stalled_clear_failures(runs, root="."):
     """runs: {workflow basename: flip-step run text or None} -> failures."""
     failures = []
     for name, scenario, env, expect in STALLED_SCENARIOS:
@@ -516,7 +524,7 @@ def stalled_clear_failures(runs):
             failures.append(f"{name}: no `{FLIP_STEP}` step found -- the "
                             f"stalled-clear scenarios have nothing to run.")
             continue
-        rc, calls, err = _gh_calls(run_text, env)
+        rc, calls, err = _gh_calls(run_text, env, flip_step_shell(name, root))
         if rc != 0:
             failures.append(f"{name} `{FLIP_STEP}` ({scenario}): the step "
                             f"exited {rc} under a stub gh ({err.strip()!r}).")
@@ -792,7 +800,7 @@ def self_test():
     def stalled_check(label, mutate, expect_fail, name_fragment=None):
         runs = flip_step_runs(_REPO_ROOT)
         runs = mutate(dict(runs))
-        fs = stalled_clear_failures(runs)
+        fs = stalled_clear_failures(runs, _REPO_ROOT)
         fired = len(fs) > 0
         if fired != expect_fail:
             failed.append(f"{label}: expected "
