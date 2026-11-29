@@ -86,6 +86,30 @@ def check(name, cond, detail=""):
         print("::error::verify-implement-gate-suite-preflight: {0} -- {1}".format(name, detail))
 
 
+POST_GATE_JOB = "gate-suite-implement-post"
+PIPED = "steps.pipeline-checkout.outcome == 'success' && steps.prepare.outputs."
+MISSING_HEAD = "steps.pipeline-ref.outcome == 'failure' && "
+# A prepare step that refuses its inputs (continue-on-error) writes no
+# missing list; this arm names it, so the job never reports ready=false with
+# an empty missing (review round 1 of spec 133).
+PREPARE_FAILED = ("steps.prepare.outcome == 'failure' && 'the gate-suite prepare step "
+                  "(it refused its inputs, e.g. an invalid spec-dir; see its log)'")
+MISSING_TAIL = "steps.prepare.outputs.missing || " + PREPARE_FAILED + " || ''"
+
+
+def gate_outputs_ok(outs):
+    """A gate job's outputs: script-exists straight from the preflight,
+    ready only with the pipeline checked out, and missing naming the
+    pipeline-ref, pipeline-checkout, the preflight's own list and then a
+    refused prepare step, in that order."""
+    missing = str(outs.get("missing", ""))
+    return (outs.get("script-exists") == OPEN + "steps.prepare.outputs.script-exists" + CLOSE
+            and str(outs.get("ready", "")).startswith(OPEN + PIPED + "ready || 'false'")
+            and missing.startswith(OPEN + MISSING_HEAD + "'")
+            and "steps.pipeline-checkout.outcome == 'failure' && '" in missing
+            and missing.endswith(" || " + MISSING_TAIL + CLOSE))
+
+
 def budget_fits(step_min, budget):
     """The composite's suite budget leaves its step timeout room for
     timeout's 60-second kill grace plus the checkout and upload around it."""
@@ -382,18 +406,38 @@ def main():
                       or "refusing to guess" in str((s or {}).get("run", ""))
                       for s in gate_job.get("steps") or []),
           "steps={0}".format([(s or {}).get("name") for s in gate_job.get("steps") or []]))
-    outs = gate_job.get("outputs") or {}
-    piped = "steps.pipeline-checkout.outcome == 'success' && steps.prepare.outputs."
-    check("(cycle) {0} exports the preflight's script-exists, and ready/missing only "
-          "with the pipeline checked out".format(GATE_JOB),
-          outs.get("script-exists") == OPEN + "steps.prepare.outputs.script-exists" + CLOSE
-          and str(outs.get("ready", "")).startswith(OPEN + piped + "ready || 'false'")
-          and str(outs.get("missing", "")).startswith(
-              OPEN + "steps.pipeline-ref.outcome == 'failure' && '")
-          and "steps.pipeline-checkout.outcome == 'failure' && '" in str(outs.get("missing", ""))
-          and str(outs.get("missing", "")).endswith(
-              "|| steps.prepare.outputs.missing" + CLOSE),
-          "outputs={0}".format(outs))
+    # The cycle job and the post-agent job export the same output shape
+    # (implement.yml: "Same shape as gate-suite-implement-cycle's outputs").
+    for gj_name, gj in ((GATE_JOB, gate_job), (POST_GATE_JOB, find_job(WORKFLOW, POST_GATE_JOB))):
+        outs = gj.get("outputs") or {}
+        check("(cycle) {0} exports the preflight's script-exists, and ready/missing only "
+              "with the pipeline checked out, a refused prepare named".format(gj_name),
+              gate_outputs_ok(outs), "outputs={0}".format(outs))
+        prep = {(s or {}).get("id"): s for s in gj.get("steps") or []}.get("prepare") or {}
+        check("(cycle) {0}'s prepare step is tolerated, so its missing output names it".format(
+                  gj_name),
+              prep.get("continue-on-error") is True, "step={0}".format(prep))
+    # The predicate's own self-test: each shape a past fix removed is refused.
+    good = {"script-exists": OPEN + "steps.prepare.outputs.script-exists" + CLOSE,
+            "ready": OPEN + PIPED + "ready || 'false'" + CLOSE,
+            "missing": OPEN + MISSING_HEAD + "'x' || steps.pipeline-checkout.outcome == 'failure'"
+            " && 'y' || " + MISSING_TAIL + CLOSE}
+    check("(gate) the gate-job output predicate accepts the pinned shape", gate_outputs_ok(good), "")
+    for name, key, old, new in (
+            ("a refused prepare step leaves missing empty (round-1 review)", "missing",
+             MISSING_TAIL, "steps.prepare.outputs.missing"),
+            ("the prepare step's own missing list dropped", "missing",
+             MISSING_TAIL, PREPARE_FAILED + " || ''"),
+            ("the refused-prepare arm ahead of the prepare's own list", "missing",
+             MISSING_TAIL, PREPARE_FAILED + " || steps.prepare.outputs.missing || ''"),
+            ("the pipeline-checkout arm dropped", "missing",
+             " || steps.pipeline-checkout.outcome == 'failure' && 'y'", ""),
+            ("ready no longer gated on the pipeline checkout", "ready",
+             PIPED + "ready || 'false'", "steps.prepare.outputs.ready || 'false'")):
+        bad = dict(good)
+        bad[key] = bad[key].replace(old, new)
+        check("(gate) mutation caught: {0}".format(name),
+              bad[key] != good[key] and not gate_outputs_ok(bad), "")
     contained = [s for s in gate_job.get("steps") or []
                  if "wing-commander-contained-gate-suite" in str((s or {}).get("uses", ""))]
     check("(cycle) {0} runs the suite through the contained composite, only when ready".format(
