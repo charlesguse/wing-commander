@@ -584,21 +584,28 @@ class _HostlessSandbox(wc_shared_review.UidSandbox):
         return None
 
 
-def private_tmpdir_problems():
+def private_tmpdir_problems(host=None):
     """run-local-gates.py runs every gate with TMPDIR pointed at a private
     0700 directory and WC_OS_TMPDIR naming the OS temp dir (#1338). The
     sandbox work directory must not land under that private directory,
     which the sandbox user cannot enter, and a parent it cannot enter is
-    refused by name instead of failing every copy. Returns a failure count."""
+    refused by name instead of failing every copy. `host` (default: the
+    sandbox temp root) holds the case; when a directory above it is itself
+    one other users cannot enter -- a 0700 home as the code-run job's
+    TMPDIR, macOS's per-user temp dir -- the refusal must name that
+    directory instead, so the result never depends on the host's temp dir.
+    Returns a failure count."""
     if os.name != "posix":
         return 0
     bad = 0
     saved = {k: os.environ.get(k) for k in ("TMPDIR", "WC_OS_TMPDIR")}
     saved_tempdir = tempfile.tempdir
     # Under run-local-gates.py the default temp dir is itself private.
-    base = tempfile.mkdtemp(prefix="wc-isolation-tmp-", dir=wc_shared_review.sandbox_tmp_root())
+    base = tempfile.mkdtemp(prefix="wc-isolation-tmp-",
+                            dir=host or wc_shared_review.sandbox_tmp_root())
     try:
         os.chmod(base, 0o755)
+        host_blocked = wc_shared_review.untraversable_ancestor(os.path.join(base, "x"))
         private = os.path.join(base, "private")
         os.mkdir(private, 0o700)
         os.chmod(private, 0o700)
@@ -618,7 +625,15 @@ def private_tmpdir_problems():
             except wc_shared_review.SandboxUnavailable as exc:
                 err = str(exc)
             work = box.work or ""
-            if os_tmp is not None:
+            if os_tmp is not None and host_blocked:
+                inside = bool(work) and os.path.commonpath(
+                    [os.path.abspath(work), private]) == private
+                if inside or not (err and host_blocked in err):
+                    print("::error::self-test: with {0} under {1}, which other users cannot "
+                          "enter, the sandbox did not refuse by naming it (work {2}, got "
+                          "{3!r})".format(label, host_blocked, work, err))
+                    bad += 1
+            elif os_tmp is not None:
                 inside = os.path.commonpath([os.path.abspath(work), private]) == private
                 if err or inside or wc_shared_review.untraversable_ancestor(work):
                     print("::error::self-test: under a private 0700 TMPDIR with {0}, the sandbox "
@@ -721,6 +736,15 @@ def main():
                       + " opt-in (" + label + ") is not caught")
                 bad += 1
         bad += private_tmpdir_problems()
+        # The same case under a host temp dir other users cannot enter (the
+        # code-run job's 0700 home TMPDIR, macOS's per-user temp dir).
+        closed = tempfile.mkdtemp(prefix="wc-isolation-closed-",
+                                  dir=wc_shared_review.sandbox_tmp_root())
+        try:
+            os.chmod(closed, 0o700)
+            bad += private_tmpdir_problems(host=closed)
+        finally:
+            shutil.rmtree(closed, ignore_errors=True)
         root = "needs a non-root POSIX runner user"
         got, notes = unproven_outcome({OPT_IN: "true", "GITHUB_ACTIONS": "true"}, root)
         if not got or notes:

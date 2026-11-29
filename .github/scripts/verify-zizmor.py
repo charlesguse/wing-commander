@@ -111,8 +111,13 @@ def run_zizmor(root, files):
     try:
         v = subprocess.run(["zizmor", "--version"], capture_output=True,
                            text=True, cwd=root, timeout=60)
-    except (OSError, subprocess.SubprocessError):
+    except FileNotFoundError:
         return None, ""
+    except (OSError, subprocess.SubprocessError) as e:
+        # Installed but unrunnable (no exec bit, a hung --version): a wrong
+        # version, which fails everywhere -- not "not installed", which the
+        # opt-in may skip.
+        return "unrunnable ({0})".format(type(e).__name__), None
     ver = (v.stdout or "").strip()
     cfg = os.path.join(root, CONFIG_PATH)
     try:
@@ -470,6 +475,13 @@ def evaluate(root, runner=run_zizmor, environ=None, notes=None):
     failures += check_dependabot_coverage(root)
     entries, reg_failures = load_register(root)
     failures += reg_failures
+    # Duplicate records need no analyser, so a skipped scan still finds them.
+    keys = {}
+    for e in entries:
+        k = (e.get("file"), e.get("audit"), e.get("location"))
+        if k in keys:
+            failures.append("duplicate record for {0} {1} {2}.".format(*k))
+        keys[k] = e
     if files and pin is not None:
         ver, out = runner(root, files)
         if ver is None and proof_required(environ):
@@ -478,7 +490,8 @@ def evaluate(root, runner=run_zizmor, environ=None, notes=None):
         elif ver is None:
             notes.append("note: zizmor {0} is not installed; {1} is not set, so "
                          "the analyser scan is skipped (it is required on the "
-                         "lint runner). Every other check ran.".format(pin, OPT_IN))
+                         "lint runner), and with it the unwaived-finding and "
+                         "stale-record checks. Every other check ran.".format(pin, OPT_IN))
         elif ver.split()[-1:] != [pin]:
             failures.append("analyser missing or wrong version: found `{0}`, "
                             "need {1}.".format(ver, pin))
@@ -496,13 +509,7 @@ def evaluate(root, runner=run_zizmor, environ=None, notes=None):
                 payload = None
             if payload is not None:
                 findings = map_findings(root, payload)
-                keys, seen = {}, set()
-                for e in entries:
-                    k = (e.get("file"), e.get("audit"), e.get("location"))
-                    if k in keys:
-                        failures.append("duplicate record for {0} {1} {2}."
-                                        .format(*k))
-                    keys[k] = e
+                seen = set()
                 counts = {}
                 for f, audit, loc, line in findings:
                     k = (f, audit, loc)
@@ -571,6 +578,30 @@ def _scan_timeout_case():
     return 1
 
 
+def _unrunnable_version_case():
+    """An installed zizmor whose --version cannot run (PermissionError) is a
+    failure even without the opt-in, never the 'not installed' skip."""
+    real = subprocess.run
+
+    def fake(cmd, **kw):
+        raise PermissionError(13, "Permission denied")
+    subprocess.run = fake
+    try:
+        ver, out = run_zizmor(".", ["x"])
+    finally:
+        subprocess.run = real
+    d = _tree({})
+    try:
+        got = evaluate(d, lambda root, files: (ver, out), environ={})
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    if ver is not None and any("wrong version" in g for g in got):
+        return 0
+    print("SELF-TEST FAIL: an installed zizmor whose --version cannot run must fail "
+          "without the opt-in; got version {0!r}, failures {1}".format(ver, got))
+    return 1
+
+
 def _tree(files):
     d = tempfile.mkdtemp(prefix="zizmor-selftest-")
     base = {".github/workflows/a.yml": WF, CONFIG_PATH: CFG,
@@ -610,7 +641,8 @@ def _real_analyser_policy_case():
     """FR-006/FR-009: with the shipped .github/zizmor.yml, the real analyser
     fails a tag-pinned action outside the trusted set and accepts a tag on a
     trusted publisher. Runs only when the pinned zizmor is installed; without
-    it the gate itself already fails with "analyser missing"."""
+    it the gate fails with "analyser missing" where the opt-in is set (lint),
+    and skips the scan with a note elsewhere (rule 1)."""
     pin = read_pin(".")
     try:
         ver = subprocess.run(["zizmor", "--version"], capture_output=True,
@@ -672,6 +704,11 @@ def _opt_in_cases():
         got = evaluate(d, _runner(version=None), environ={})
         if not any("non-empty `reason`" in g for g in got):
             bad += fail("a skipped scan must still run the config checks; got {0}".format(got))
+        with io.open(os.path.join(d, REGISTER_PATH), "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"waivers": [_entry(), _entry()]}))
+        got = evaluate(d, _runner(version=None), environ={})
+        if not any("duplicate record" in g for g in got):
+            bad += fail("a skipped scan must still find a duplicate record; got {0}".format(got))
     finally:
         shutil.rmtree(d, ignore_errors=True)
     here = os.path.dirname(os.path.abspath(__file__))
@@ -815,7 +852,8 @@ def self_test():
              {k: v for k, v in _entry().items() if k != "control"}]})},
          _runner(payload=inj), "missing `control`"),
     ]
-    bad = _real_analyser_policy_case() + _scan_timeout_case() + _opt_in_cases()
+    bad = (_real_analyser_policy_case() + _scan_timeout_case() + _opt_in_cases()
+           + _unrunnable_version_case())
     for name, files, runner, want in cases:
         d = _tree(files)
         try:
