@@ -89,5 +89,36 @@ class SessionDecisionPrefix(unittest.TestCase):
             wc_merge_evidence.DECISION_RECORD_PREFIX))
 
 
+class MarkerScanNeedsItsFixtures(unittest.TestCase):
+    """Gate 165's marker scan fails when its marker-bad-*/marker-ok-*
+    fixtures are gone: a scan that judges no fixture proves nothing."""
+
+    def _run_with(self, keep):
+        import importlib.util
+        import shutil
+        import tempfile
+        path = os.path.join(os.path.dirname(HERE), "verify-convergence-single-home.py")
+        spec = importlib.util.spec_from_file_location("gate165_marker", path)
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        for name in os.listdir(gate.FIXTURES):
+            if keep(name):
+                shutil.copyfile(os.path.join(gate.FIXTURES, name), os.path.join(tmp, name))
+        gate.FIXTURES = tmp
+        gate.case_marker_wrapper_has_one_home()
+        return gate.failures
+
+    def test_all_fixtures_present_passes(self):
+        self.assertEqual(self._run_with(lambda n: True), [])
+
+    def test_no_bad_fixture_fails(self):
+        self.assertTrue(self._run_with(lambda n: not n.startswith("marker-bad-")))
+
+    def test_no_ok_fixture_fails(self):
+        self.assertTrue(self._run_with(lambda n: not n.startswith("marker-ok-")))
+
+
 if __name__ == "__main__":
     unittest.main()

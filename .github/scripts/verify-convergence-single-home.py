@@ -140,9 +140,16 @@ def case_marker_wrapper_has_one_home():
             if MARKER_COPY_RE.search(line):
                 fail("{0}:{1} builds a comment marker by hand; the only home is {2} "
                      "-- call marker_regexes()/render_marker()".format(rel, number, MARKER_HOME))
-    for name in sorted(os.listdir(FIXTURES)):
-        if not name.startswith(("marker-bad-", "marker-ok-")):
-            continue
+    names = [n for n in (sorted(os.listdir(FIXTURES)) if os.path.isdir(FIXTURES) else [])
+             if n.startswith(("marker-bad-", "marker-ok-"))]
+    bad = [n for n in names if n.startswith("marker-bad-")]
+    if not bad or len(bad) == len(names):
+        fail("fixtures directory must hold at least one marker-bad-* and one "
+             "marker-ok-* file: {0}".format(FIXTURES))
+        return
+    print("note: {0} marker-bad and {1} marker-ok fixture(s) judged".format(
+        len(bad), len(names) - len(bad)))
+    for name in names:
         with open(os.path.join(FIXTURES, name), encoding="utf-8") as fh:
             hits = [ln for ln in fh.read().splitlines() if MARKER_COPY_RE.search(ln)]
         if bool(hits) != name.startswith("marker-bad-"):
