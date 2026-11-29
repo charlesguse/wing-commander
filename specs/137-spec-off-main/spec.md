@@ -19,6 +19,14 @@ Decisions already made by the owner, which this spec does not reopen:
 - **Series layout** (2026-11-22): the draft spec PR merges into the feature's own branch, `spec/NNN-slug`. It is not a single branch with no draft PR.
 - **Approval is unchanged** (2026-11-22): a maintainer merging the draft spec PR still approves the spec and still starts plan.
 
+## Clarifications
+
+### Session 2026-11-29
+
+- Q: What does the final review do when the spec changed after approval? → A: It raises the change as a finding the review round must clear, by a fix or a justification, before the PR can merge. No maintainer re-approval step. (User Story 3, FR-008)
+- Q: What happens to an approved spec whose feature is abandoned? → A: The feature branch is kept as the record, marked or listed as abandoned. Nothing is deleted, in line with cleanup's "mark stalled, never destroy" rule. (User Story 6, FR-018)
+- Q: Does this repository switch on ship, and is today's behaviour ever removed? → A: This repository switches to the new behaviour on ship, by the owner setting the switch. Today's behaviour stays indefinitely as the default for adopters; nothing is removed. (FR-014)
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Approving a spec without touching main (Priority: P1)
@@ -66,7 +74,7 @@ A reviewer of the final PR can see what the spec said when it was approved and w
 
 1. **Given** a draft spec PR is merged into the feature's branch, **When** the merge completes, **Then** the pipeline records the approval point: which commit of the spec was approved, by whom and when, in a place later stages and the final review can read without the lifecycle issue's comments.
 2. **Given** an approved spec whose `spec.md` is unchanged since approval, **When** the final review runs, **Then** it reports that the spec matches the approved version.
-3. **Given** an approved spec whose `spec.md` changed after approval, **When** the final review runs, **Then** it shows the difference between the approved version and the current one, and [NEEDS CLARIFICATION: what does the final review do when the spec changed after approval — only show the difference, raise it as a finding the review must clear, or hold the merge until a maintainer re-approves the spec?]
+3. **Given** an approved spec whose `spec.md` changed after approval, **When** the final review runs, **Then** it shows the difference between the approved version and the current one, and raises the change as a finding the review round must clear, by a fix or a justification, before the PR can merge; no maintainer re-approval of the spec is required.
 4. **Given** the approval point cannot be read (missing or unreadable), **When** the final review runs, **Then** it says so on the lifecycle issue and does not report the spec as unchanged.
 
 ---
@@ -116,7 +124,7 @@ Approved specs that live on branches for weeks do not collide on numbers, can st
 1. **Given** approved specs that exist only on feature branches, **When** intake allocates the next feature number, **Then** the number is not one any of those specs uses.
 2. **Given** an approved spec whose feature has not merged, **When** a maintainer, a session or another lifecycle looks for the specs that exist, **Then** it can find that spec and the branch it lives on from one place the pipeline keeps current.
 3. **Given** a draft spec PR closed without merging, **When** cleanup runs, **Then** the draft branch and any feature branch created for it are removed, and the lifecycle issue says so.
-4. **Given** a feature abandoned after its spec was approved, **When** cleanup runs, **Then** [NEEDS CLARIFICATION: what happens to an approved spec whose feature is abandoned — delete the feature branch and keep the spec only in history, keep the branch as the record, or land the approved spec on `main` as a record of the decision, as happens today?]
+4. **Given** a feature abandoned after its spec was approved, **When** cleanup runs, **Then** the feature branch is kept as the record of the approved spec and is marked or listed as abandoned; nothing is deleted, in line with cleanup's "mark stalled, never destroy" rule, and the lifecycle issue says so.
 
 ---
 
@@ -146,7 +154,7 @@ Approved specs that live on branches for weeks do not collide on numbers, can st
 
 - **FR-006**: When a draft spec PR merges into the feature's branch, the pipeline MUST record the approval point: the commit of the approved spec, the approving maintainer and the time, readable by later stages and by the final review from the repository itself.
 - **FR-007**: The final review MUST compare the feature's current spec against the recorded approval point and report whether it changed, showing the difference when it did.
-- **FR-008**: The final review's response to a spec changed after approval MUST follow the owner's answer to the clarification in User Story 3.
+- **FR-008**: When the spec changed after approval, the final review MUST raise the change as a finding the review round has to clear, by a fix or a justification, before the final PR can merge. It MUST NOT require a maintainer to re-approve the spec.
 - **FR-009**: When the approval point is missing or cannot be read, the final review MUST say so on the lifecycle issue and MUST NOT report the spec as unchanged.
 
 **One merge into main**
@@ -158,14 +166,14 @@ Approved specs that live on branches for weeks do not collide on numbers, can st
 - **FR-011**: The behaviour MUST be a per-repository choice, and the default MUST be today's behaviour, so a repository that pins the stages sees no change until it opts in.
 - **FR-012**: A lifecycle MUST keep the layout it started with until it ends, whatever the setting says later; the layout MUST be recorded with the lifecycle so each stage can read it.
 - **FR-013**: A lifecycle whose spec is already on `main`, or whose draft spec PR is open against `main`, MUST finish under today's behaviour without manual steps.
-- **FR-014**: Whether this repository switches to the new behaviour when the feature ships, and whether today's behaviour is ever removed, MUST follow the owner's answer to this question: [NEEDS CLARIFICATION: does this repository switch to the new behaviour as soon as it ships, and is today's behaviour ever removed (a breaking change for repositories that pin the stages)?]
+- **FR-014**: This repository MUST switch to the new behaviour when the feature ships, by the owner setting the repository switch. Today's behaviour MUST stay, indefinitely, as the default for adopters; it is not removed.
 
 **Numbering, visibility, clean-up**
 
 - **FR-015**: Feature-number allocation MUST count specs that exist only on feature branches, for as long as those branches exist, so no two lifecycles share a number.
 - **FR-016**: The pipeline MUST keep one place current, readable by maintainers, sessions and other lifecycles, that lists every approved spec whose feature has not merged and the branch it lives on.
 - **FR-017**: Cleanup MUST remove both the draft branch and the feature branch when a draft spec PR is closed unmerged under the new behaviour, and MUST report what it removed on the lifecycle issue.
-- **FR-018**: Cleanup of a feature abandoned after its spec was approved MUST follow the owner's answer to the clarification in User Story 6.
+- **FR-018**: Cleanup of a feature abandoned after its spec was approved MUST keep the feature branch as the record, mark or list it as abandoned, delete nothing, and report this on the lifecycle issue.
 
 **Governance and verification**
 
@@ -197,7 +205,7 @@ Approved specs that live on branches for weeks do not collide on numbers, can st
 ## Assumptions
 
 - The series layout and unchanged approval are settled by the owner (2026-11-22) and are not questions for clarify.
-- The per-repository choice with today's behaviour as default was proposed by the session that filed #1141 and is taken here as the reasonable default, because the stages are a published contract adopters pin; the owner can still change it in clarify.
+- The per-repository choice with today's behaviour as default was proposed by the session that filed #1141 and was confirmed by the owner in clarify (2026-11-29): today's behaviour stays the default for adopters indefinitely, and this repository opts in when the feature ships (FR-014).
 - Plan, tasks and implement already work on the feature's branch; the change is mostly about where the draft spec PR merges, when the feature branch is created, and where later stages look for the spec.
 - The approval point is recorded in the repository (for example alongside the spec's existing lifecycle metadata) rather than only in an issue comment, so deterministic code can read it; the exact form is a plan-stage decision.
 - The "one place" that lists approved-but-unbuilt specs can be an existing tracking surface (such as the Roadmap or Board status report) rather than a new one; the choice is a plan-stage decision.

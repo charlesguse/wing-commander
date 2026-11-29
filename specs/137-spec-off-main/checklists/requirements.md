@@ -13,7 +13,7 @@
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain
+- [x] No [NEEDS CLARIFICATION] markers remain
 - [x] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
@@ -31,6 +31,6 @@
 
 ## Notes
 
-- Three [NEEDS CLARIFICATION] markers remain, posted to lifecycle issue #1141 for the clarify stage: the final review's response to a spec changed after approval (User Story 3 / FR-008), the fate of an approved spec whose feature is abandoned (User Story 6 / FR-018), and whether this repository switches on ship and whether today's behaviour is ever removed (FR-014).
+- All three clarifications posted to lifecycle issue #1141 were answered on 2026-11-29 and folded in (see the spec's Clarifications section): a spec changed after approval is a finding the final review round must clear (User Story 3 / FR-008); an abandoned feature's branch is kept and marked abandoned, nothing deleted (User Story 6 / FR-018); this repository switches on ship and today's behaviour stays as the adopters' default indefinitely (FR-014).
 - The branch names, "pull request", "gate suite" and "release" are the domain this feature is about, not implementation choices; which files, workflows and gates change is left to the plan stage.
 - The series layout and unchanged approval were decided by the owner on 2026-11-22 and are recorded as context, not reopened.
