@@ -42,7 +42,7 @@ import wc_lifecycle_review_marker  # noqa: E402
 import wc_shared_review  # noqa: E402
 from board_item_marker import last_converged_review_head  # noqa: E402
 from board_triage import any_run_url_pattern  # noqa: E402
-from wc_session_record import SESSION_DECISION_PREFIX  # noqa: E402
+from wc_session_record import DECISION_RECORD_PREFIXES  # noqa: E402
 
 # The one home of both artifact names (T007); verify-merge-evidence.py checks
 # them against the workflow's upload steps and wc_board_status.py reads the
@@ -61,7 +61,6 @@ CLOSED_KEEP_DAYS = 7
 RATE_LIMIT_FLOOR = 600
 # Spec 119 (parked 2026-11-22) defines the hold label; nothing applies it yet.
 HOLD_LABEL = "hold"
-DECISION_RECORD_PREFIX = SESSION_DECISION_PREFIX
 RULE_ALL = "all-statuses"
 RULE_NO_GATE = "without-gate-status"
 UNREAD_STATE = "whether the pull request is still open (its state could not be read)"
@@ -180,11 +179,11 @@ def _checks_condition(rollup, rule):
 
 def reported_kind(comment, bot_login):
     """FR-009/FR-015: a record under a maintainer's account is listed, never
-    counted. None for a comment that is no record of evidence at all."""
+    counted; a decision record is a session's or the owner's. None for a comment that is no record of evidence at all."""
     if board_merge.is_app_user(comment.get("user"), bot_login):
         return None
     body = (comment.get("body") or "").lstrip()
-    if body.startswith(DECISION_RECORD_PREFIX):
+    if body.startswith(DECISION_RECORD_PREFIXES):
         return "decision-record"
     if _PASS_REPORT_RE.search(body) or _titled_pass_report(body):
         return "pass-report"

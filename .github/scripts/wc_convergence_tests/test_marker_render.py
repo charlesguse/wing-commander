@@ -81,14 +81,20 @@ class ReadMarkerPayload(unittest.TestCase):
 
 
 class SessionDecisionPrefix(unittest.TestCase):
-    def test_merge_evidence_reads_the_session_opener_only(self):
+    def test_merge_evidence_reads_both_decision_openers(self):
         self.assertEqual(wc_session_record.SESSION_DECISION_PREFIX, "**Session decision (")
-        self.assertIs(wc_merge_evidence.DECISION_RECORD_PREFIX,
-                      wc_session_record.SESSION_DECISION_PREFIX)
-        self.assertTrue(wc_session_record.OPENINGS["decision"].startswith(
-            wc_merge_evidence.DECISION_RECORD_PREFIX))
-        self.assertFalse(wc_session_record.OPENINGS["owner-decision"].startswith(
-            wc_merge_evidence.DECISION_RECORD_PREFIX))
+        self.assertIs(wc_merge_evidence.DECISION_RECORD_PREFIXES,
+                      wc_session_record.DECISION_RECORD_PREFIXES)
+        self.assertEqual(
+            wc_merge_evidence.DECISION_RECORD_PREFIXES,
+            (wc_session_record.SESSION_DECISION_PREFIX, "**Owner decision ("))
+        for kind in ("decision", "owner-decision"):
+            self.assertTrue(wc_session_record.OPENINGS[kind].startswith(
+                wc_merge_evidence.DECISION_RECORD_PREFIXES))
+        self.assertFalse(wc_session_record.OPENINGS["review"].startswith(
+            wc_merge_evidence.DECISION_RECORD_PREFIXES))
+        self.assertFalse(wc_session_record.OPENINGS["proof"].startswith(
+            wc_merge_evidence.DECISION_RECORD_PREFIXES))
 
 
 class MarkerScanNeedsItsFixtures(unittest.TestCase):
