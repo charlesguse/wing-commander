@@ -23,6 +23,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 spec = importlib.util.spec_from_file_location(
     "vbc", os.path.join(HERE, "verify-buildable-classification.py"))
@@ -55,10 +56,35 @@ SKIP_BLOCK_RE = re.compile(
     r"count-tasks-checkboxes\.sh .*?^\1fi$", re.S | re.M)
 
 
+REVIEW_GATE = os.path.join(ROOT, ".github", "workflows", "lifecycle-review-gate.yml")
+SKIP_BLOCK_STEP = "Fetch open PRs and select the next lifecycle review candidate"
+
+
 def review_gate_skip_block():
-    gate = open(os.path.join(ROOT, ".github", "workflows", "lifecycle-review-gate.yml")).read()
+    gate = open(REVIEW_GATE).read()
     m = SKIP_BLOCK_RE.search(gate)
     return m.group(0) if m else None
+
+
+def run_skip_block(script, workdir, env):
+    """Run `script` under the shell the runner gives the skip block's step
+    (`bash -e`, via wc_shell_harness.run_step); a bare `bash -c` has no
+    errexit, so a command failing mid-block passed here that fails on the
+    runner (#889, found by the code review of #1378)."""
+    import wc_shell_harness as harness
+    return harness.run_step(
+        harness.resolve_bash(), script, workdir, env, workdir,
+        shell=harness.step_shell(REVIEW_GATE, SKIP_BLOCK_STEP))
+
+
+def check_skip_block_errexit(failures):
+    """The harness runs with errexit, as the runner does: a command that
+    fails ahead of the block stops it before it can print `selected`."""
+    with tempfile.TemporaryDirectory() as tmp:
+        rc, output, _o, _s = run_skip_block("false\necho selected\n", tmp, dict(os.environ))
+    if rc == 0 or "selected" in output.split():
+        failures.append("review-gate-skip: the harness ignored a failing command "
+                        f"(rc={rc}); it does not run the block under the runner's errexit shell")
 
 
 def check_review_gate_skip(failures):
@@ -104,13 +130,12 @@ def check_review_gate_skip(failures):
                 vbc.git(tmp, "add", "specs")
             vbc.git(tmp, "commit", "-q", "--allow-empty", "-m", "x")
             vbc.git(tmp, "update-ref", "refs/remotes/origin/spec/999-x", "HEAD")
-            proc = subprocess.run(["bash", "-c", script], cwd=tmp, env=env,
-                                  capture_output=True, text=True)
+            rc, output, _outputs, _summary = run_skip_block(script, tmp, env)
             summary_text = open(summary).read() if os.path.exists(summary) else ""
-        if proc.returncode != 0:
-            failures.append(f"review-gate-skip/{name}: skip block exited {proc.returncode}: {proc.stderr.strip()}")
+        if rc != 0:
+            failures.append(f"review-gate-skip/{name}: skip block exited {rc}: {output.strip()}")
             continue
-        got = {"skip": "false" if "selected" in proc.stdout.split() else "true"}
+        got = {"skip": "false" if "selected" in output.split() else "true"}
         if "summary-has" in expected:
             want = expected["summary-has"]
             got["summary-has"] = want if want in summary_text else summary_text
@@ -312,6 +337,7 @@ def main():
     failures = []
     check_watchdog_handoff(failures)
     check_fixtures(failures)
+    check_skip_block_errexit(failures)
     check_review_gate_skip(failures)
     check_wiring(failures)
     check_refusal_paths(failures)

@@ -663,6 +663,64 @@ def run():
         else:
             print("[ok] mention_edges over {0!r}: edge={1}".format(text, got))
 
+    # #889 (found while fixing the verify-proof-list flake in #1322): a
+    # composite directory's files come from git in a working tree, so the
+    # ignored `__pycache__/*.pyc` a live checkout holds after importing a
+    # `_shared` script is no edge, in either scan.
+    root = tempfile.mkdtemp(prefix="verify_board_prove_ignored_")
+    try:
+        tree = {".gitignore": "__pycache__/\n",
+                ".github/workflows/w.yml": "on: push\njobs:\n  j:\n    steps:\n"
+                                           "      - uses: ./.github/actions/c\n",
+                ".github/actions/c/action.yml": "runs: {}\n",
+                ".github/actions/c/__pycache__/m.cpython-313.pyc": "pyc"}
+        for rel, text in tree.items():
+            os.makedirs(os.path.dirname(os.path.join(root, rel)) or root, exist_ok=True)
+            with open(os.path.join(root, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        subprocess.run(["git", "init", "-q", root], check=True)
+        os.chdir(root)
+        _d, graph = scan_dispatchable_and_uses_graph(".github/workflows")
+        got = {"whole-workflow": graph.get(".github/workflows/w.yml", []),
+               "per-job": scan_job_uses_graph(".github/workflows/w.yml").get("j", [])}
+    finally:
+        os.chdir(previous_cwd)
+        shutil.rmtree(root, ignore_errors=True)
+    for scan, refs in got.items():
+        if refs != [".github/actions/c/action.yml"]:
+            failures += 1
+            print("::error::verify-board-prove: {0} scan of a composite holding a git-ignored "
+                  "__pycache__ file referenced {1}; expected only its action.yml.".format(scan, refs))
+        else:
+            print("[ok] {0} scan skips a composite's git-ignored files".format(scan))
+
+    # #889 (found by the code review of #1387): the prove scan reaches every
+    # first-party module board_prove.py imports, wherever in the file it is
+    # imported -- _script_import_graph() reads top-level imports only, so a
+    # module imported inside a function would be a change no proof reaches.
+    with open(os.path.join(REPO_ROOT, ".github", "scripts", "board_prove.py"), encoding="utf-8") as fh:
+        tree = ast.parse(fh.read())
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            imported.add(node.module.split(".")[0])
+        elif isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+    first_party = {".github/scripts/{0}.py".format(m) for m in imported
+                   if os.path.isfile(os.path.join(REPO_ROOT, ".github", "scripts", m + ".py"))}
+    os.chdir(REPO_ROOT)
+    try:
+        _d, live_graph = scan_dispatchable_and_uses_graph(".github/workflows")
+    finally:
+        os.chdir(previous_cwd)
+    unreached = sorted(first_party - set(live_graph.get(".github/workflows/board-loop.yml", [])))
+    if not first_party or unreached:
+        failures += 1
+        print("::error::verify-board-prove: board-loop.yml's scan does not reach {0}, which "
+              "board_prove.py imports; import it at board_prove.py's top level.".format(unreached))
+    else:
+        print("[ok] board-loop.yml's scan reaches board_prove.py's own imports {0}".format(sorted(first_party)))
+
     # #889: a rename away from a path changes that path too. The prove
     # decide step reads REST pulls/N/files, whose `previous_filename`
     # `gh pr view --json files` does not carry.
