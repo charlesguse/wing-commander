@@ -1333,7 +1333,7 @@ Common to every stage below:
 | Inputs | `issue-number` (number, required); `model` (string, `claude-opus-5-5`); `max-turns` (number, `50`) |
 | Secrets | credentials + App (all stages; omitted below) |
 | Preconditions | spec-kit present in your checkout |
-| Side effects | `spec-draft/NNN-slug` branch (prefix configurable via `WING_COMMANDER_SPEC_DRAFT_PREFIX`, default `spec-draft/`) + draft spec PR to your default branch; `specs/NNN-slug/` with `spec.md`, `spec-meta.json`; `spec:NNN-slug` + `stage:spec` labels; clarification-questions or ready-for-review comment, flipped to `stage:clarify` while clarification questions are open |
+| Side effects | `spec-draft/NNN-slug` branch (prefix configurable via `WING_COMMANDER_SPEC_DRAFT_PREFIX`, default `spec-draft/`) + draft spec PR to your default branch; `specs/NNN-slug/` with `spec.md`, `spec-meta.json`; `spec:NNN-slug` + `stage:spec` labels; a `spec-number:NNN` repository label (on no issue) that reserves the feature number while the run lasts and is deleted at its end (one a failed run leaves behind only skips that number); clarification-questions or ready-for-review comment, flipped to `stage:clarify` while clarification questions are open |
 | Outputs | `spec-dir`, `feature-num` |
 
 Findings filing: `findings-filing-enabled` (boolean, default `false`;

@@ -33,6 +33,9 @@ import urllib.parse
 
 import yaml
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from wc_shell_harness import production_shell, resolve_bash  # noqa: E402
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCRIPT = os.path.join(ROOT, ".github", "actions", "_shared", "project-name.sh")
 WATCHDOG = os.path.join(ROOT, ".github", "workflows", "watchdog.yml")
@@ -133,17 +136,22 @@ def composite_step(sid):
     with open(os.path.join(PROJECT_ACTION, "action.yml"), encoding="utf-8") as fh:
         doc = yaml.safe_load(fh)
     step = next((s for s in doc["runs"]["steps"] if s.get("id") == sid), None)
-    return step["run"] if step else f"echo 'no composite step {sid}'; exit 1"
+    return step or {"shell": "bash", "run": f"echo 'no composite step {sid}'; exit 1"}
 
 
 def run_composite(sid, cwd, env, tmp, tag):
-    """Start one composite step's run block the way a `shell: bash` step runs."""
+    """Start one composite step's run block under the step's own production
+    shell (wc_shell_harness.production_shell, the mapping's single home)."""
     out = os.path.join(tmp, f"out-{tag}")
     open(out, "w", encoding="utf-8").close()
+    step = composite_step(sid)
+    script = os.path.join(tmp, f"step-{tag}.sh")
+    with open(script, "w", encoding="utf-8") as fh:
+        fh.write(step["run"])
+    argv = [resolve_bash() if a == "bash" else a.replace("{0}", script) for a in production_shell(step)]
     full = {**env, "GITHUB_ACTION_PATH": PROJECT_ACTION, "GITHUB_OUTPUT": out,
             "GITHUB_STEP_SUMMARY": os.path.join(tmp, f"summary-{tag}")}
-    proc = subprocess.Popen(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", composite_step(sid)],
-                            cwd=cwd, env=full, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    proc = subprocess.Popen(argv, cwd=cwd, env=full, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     return proc, out
 
 

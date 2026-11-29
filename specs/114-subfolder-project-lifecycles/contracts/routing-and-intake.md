@@ -30,7 +30,7 @@ All label reads use `gh issue view <issue-number> --json labels`, live, never th
 2. Validate the prefix.
 3. Count labels; validate `P` and its folder on the default branch.
 4. Refuse if the issue already has a `spec:` label.
-5. Allocate the number from `P` (`project-name.sh next-number`).
+5. Allocate the number from `P` (`project-name.sh next-number`) and reserve it with a `spec-number:[P/]NNN` label (see Concurrency groups).
 6. Compute and pass the slug budget to the agent.
 7. Agent runs with working directory `P`.
 8. Check the slug against the budget.
@@ -42,9 +42,10 @@ All label reads use `gh issue view <issue-number> --json labels`, live, never th
 
 | Group | When |
 |---|---|
-| `wing-commander-intake` | Root numbering sequence |
-| `wing-commander-intake/P` | Project `P` numbering sequence |
+| `wing-commander-intake-run/<issue-number>` | Every intake, at the root or in project `P`; held by the intake and stalled jobs, so one intake per issue runs at a time and intakes for different issues run in parallel |
 | `wing-commander-intake-issue/<issue-number>` | Only when the routing prefix is set; held by the gate job that runs steps 1–4 |
+
+No group serializes a numbering sequence (owner decision 2026-11-28, #889): GitHub keeps one pending run per group, so a shared group cancelled the third of three near-simultaneous intakes. Step 5 reserves its number with a `spec-number:[P/]NNN` repository label instead, which GitHub creates atomically, and intake deletes the label at the end of the run.
 
 `cancel-in-progress` stays `false` as today.
 

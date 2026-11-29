@@ -18,6 +18,8 @@ fixtures/project-intake-routing/cases.json:
     issue routed twice shares both; feature numbers are reserved by
     wing-commander-project's allocate step, released by an always() step after
     every push;
+  * the live contract (specs/114 contracts/routing-and-intake.md): its
+    "Concurrency groups" table names exactly the groups intake.yml holds;
   * intake.yml's project guidance (`project-guidance`): the pipeline labels
     before it publishes, the agent hands over the push, label and PR, and the
     root prompt gains nothing;
@@ -43,6 +45,7 @@ Exit 0 when every case behaves; 1 otherwise.
 """
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -60,6 +63,7 @@ INTAKE = os.path.join(ROOT, ".github", "workflows", "intake.yml")
 CASES = os.path.join(ROOT, ".github", "scripts", "fixtures", "project-intake-routing", "cases.json")
 ROOT_COMPAT = os.path.join(ROOT, ".github", "scripts", "fixtures", "project-root-compat", "cases.json")
 INTERFACE = os.path.join(ROOT, ".github", "scripts", "fixtures", "project-root-compat", "interface.json")
+ROUTING_CONTRACT = os.path.join(ROOT, "specs", "114-subfolder-project-lifecycles", "contracts", "routing-and-intake.md")
 
 # With FAKE_LABEL_STATE set, the issue's labels live in that file (a JSON
 # array of names) and `issue edit --add-label/--remove-label` change them, so
@@ -292,7 +296,7 @@ def check_rerun_race(doc, bindir, errors):
     if doc["jobs"]["intake"]["steps"][-1] is not release:
         errors.append("race: the claim release is not the intake job's last step")
     # MF-23: an intake job that never started (cancelled while pending in its
-    # numbering group) releases the claim from a job of its own.
+    # per-issue group) releases the claim from a job of its own.
     rc_job = doc["jobs"].get("release-claim")
     if not isinstance(rc_job, dict):
         errors.append("race: no release-claim job releases the claim when the intake job never runs")
@@ -895,6 +899,24 @@ def check_concurrency(doc, bindir, errors):
         errors.append("concurrency: a routing gate that died unrefused is not reported as a stall")
 
 
+def check_contract_groups(doc, errors):
+    """The live contract's "Concurrency groups" table (specs/114's
+    routing-and-intake.md, live like code) names exactly the groups intake.yml
+    holds, with `${{ inputs.issue-number }}` read as `<issue-number>`: a
+    stale row would have a spec cross-reference "restore" a group the
+    workflow dropped on purpose (#889)."""
+    jobs = doc["jobs"]
+    shipped = {str(jobs[j]["concurrency"]["group"]).replace("${{ inputs.issue-number }}", "<issue-number>")
+               for j in ("routing-gate", "intake", "stalled")}
+    with open(ROUTING_CONTRACT, encoding="utf-8") as fh:
+        text = fh.read()
+    section = text.split("## Concurrency groups", 1)[-1].split("\n## ", 1)[0]
+    listed = set(re.findall(r"^\| `([^`]+)` \|", section, re.M))
+    if listed != shipped:
+        errors.append(f"contract: routing-and-intake.md lists concurrency groups {sorted(listed)!r}, "
+                      f"intake.yml holds {sorted(shipped)!r}")
+
+
 def check_number_reservation(doc, errors):
     """With no numbering group, the number intake allocates is reserved: the
     composite's allocate step reserves it with a `spec-number:` label (whose
@@ -1129,6 +1151,7 @@ def main():
         check_spec_pr_lookup(steps, bindir, errors)
         check_concurrency(doc, bindir, errors)
         check_number_reservation(doc, errors)
+        check_contract_groups(doc, errors)
         check_root_compat(bindir, errors)
         with tempfile.TemporaryDirectory() as gitbin:
             write_exec(os.path.join(gitbin, "git"), FAKE_GIT)
