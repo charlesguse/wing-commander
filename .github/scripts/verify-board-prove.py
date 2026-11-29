@@ -663,6 +663,37 @@ def run():
         else:
             print("[ok] mention_edges over {0!r}: edge={1}".format(text, got))
 
+    # #889 (found while fixing the verify-proof-list flake in #1322): a
+    # composite directory's files come from git in a working tree, so the
+    # ignored `__pycache__/*.pyc` a live checkout holds after importing a
+    # `_shared` script is no edge, in either scan.
+    root = tempfile.mkdtemp(prefix="verify_board_prove_ignored_")
+    try:
+        tree = {".gitignore": "__pycache__/\n",
+                ".github/workflows/w.yml": "on: push\njobs:\n  j:\n    steps:\n"
+                                           "      - uses: ./.github/actions/c\n",
+                ".github/actions/c/action.yml": "runs: {}\n",
+                ".github/actions/c/__pycache__/m.cpython-313.pyc": "pyc"}
+        for rel, text in tree.items():
+            os.makedirs(os.path.dirname(os.path.join(root, rel)) or root, exist_ok=True)
+            with open(os.path.join(root, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        subprocess.run(["git", "init", "-q", root], check=True)
+        os.chdir(root)
+        _d, graph = scan_dispatchable_and_uses_graph(".github/workflows")
+        got = {"whole-workflow": graph.get(".github/workflows/w.yml", []),
+               "per-job": scan_job_uses_graph(".github/workflows/w.yml").get("j", [])}
+    finally:
+        os.chdir(previous_cwd)
+        shutil.rmtree(root, ignore_errors=True)
+    for scan, refs in got.items():
+        if refs != [".github/actions/c/action.yml"]:
+            failures += 1
+            print("::error::verify-board-prove: {0} scan of a composite holding a git-ignored "
+                  "__pycache__ file referenced {1}; expected only its action.yml.".format(scan, refs))
+        else:
+            print("[ok] {0} scan skips a composite's git-ignored files".format(scan))
+
     # #889: a rename away from a path changes that path too. The prove
     # decide step reads REST pulls/N/files, whose `previous_filename`
     # `gh pr view --json files` does not carry.

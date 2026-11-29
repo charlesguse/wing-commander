@@ -309,9 +309,7 @@ def scan_dispatchable_and_uses_graph(workflows_dir):
                 referenced.add(match)
         composite_dirs = set(COMPOSITE_REF_RE.findall(text))
         for directory in composite_dirs:
-            for dirpath, _dirs, names in os.walk(directory):
-                for fname in names:
-                    referenced.add(os.path.join(dirpath, fname).replace(os.sep, "/"))
+            referenced.update(_composite_files(directory))
 
         # research.md D5 (T045/T047): script imports the workflow's own
         # text loads directly, plus (its third clause) any a referenced
@@ -327,6 +325,22 @@ def scan_dispatchable_and_uses_graph(workflows_dir):
         uses_graph[path] = sorted(referenced)
 
     return sorted(dispatchable), uses_graph
+
+
+def _composite_files(directory):
+    """The files a composite directory carries, read relative to the
+    working directory. In a git working tree, git's own listing (tracked
+    plus untracked-but-not-ignored, what verify-proof-list.py's
+    _tree_snapshot() copies): a live checkout that imported a `_shared`
+    script holds `__pycache__/*.pyc` the walk would count (#889, found
+    while fixing the verify-proof-list flake in #1322). Elsewhere (a `git
+    archive` extract, a synthetic fixture) there is nothing ignored to
+    skip, and the walk stands."""
+    if os.path.exists(".git"):
+        from wc_repo_files import repo_files
+        return repo_files(".", untracked=True, pathspecs=[directory])
+    return [os.path.join(dirpath, fname).replace(os.sep, "/")
+            for dirpath, _dirs, names in os.walk(directory) for fname in names]
 
 
 def scan_job_uses_graph(workflow_path):
@@ -366,9 +380,7 @@ def scan_job_uses_graph(workflow_path):
         referenced.discard(workflow_path)
         composite_dirs = set(COMPOSITE_REF_RE.findall(job_text))
         for directory in composite_dirs:
-            for dirpath, _dirs, names in os.walk(directory):
-                for fname in names:
-                    referenced.add(os.path.join(dirpath, fname).replace(os.sep, "/"))
+            referenced.update(_composite_files(directory))
 
         # research.md D5 (T045/T047), the same pass
         # scan_dispatchable_and_uses_graph() applies: this job's own script
