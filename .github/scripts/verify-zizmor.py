@@ -106,9 +106,10 @@ def read_pin(root):
 
 
 def _on_path(name):
-    """True when some PATH directory holds an entry called `name`, runnable
-    or not. A directory this user cannot read counts as holding none."""
-    for d in (os.environ.get("PATH") or "").split(os.pathsep):
+    """True when some directory of the PATH subprocess searches holds an
+    entry called `name`, runnable or not (a dangling link included). A
+    directory this user cannot read counts as holding none."""
+    for d in os.get_exec_path():
         try:
             if os.path.lexists(os.path.join(d or ".", name)):
                 return True
@@ -123,18 +124,18 @@ def run_zizmor(root, files):
     try:
         v = subprocess.run(["zizmor", "--version"], capture_output=True,
                            text=True, cwd=root, timeout=60)
-    except FileNotFoundError:
-        return None, ""
     except (OSError, subprocess.SubprocessError) as e:
         # The PATH search raises PermissionError, not FileNotFoundError,
         # when any PATH directory is closed to this user (the contained
         # suite's sandbox user under the runner's PATH), zizmor or no
-        # zizmor. With no `zizmor` entry on PATH it is not installed.
-        if isinstance(e, PermissionError) and not _on_path("zizmor"):
+        # zizmor; and FileNotFoundError when a `zizmor` entry exists but
+        # cannot start (a dangling link, a missing shebang interpreter or
+        # loader). Only with no `zizmor` entry on PATH is it not installed.
+        if isinstance(e, (FileNotFoundError, PermissionError)) and not _on_path("zizmor"):
             return None, ""
-        # Installed but unrunnable (no exec bit, a hung --version): a wrong
-        # version, which fails everywhere -- not "not installed", which the
-        # opt-in may skip.
+        # Installed but unrunnable (no exec bit, a broken entry, a hung
+        # --version): a wrong version, which fails everywhere -- not "not
+        # installed", which the opt-in may skip.
         return "unrunnable ({0})".format(type(e).__name__), None
     ver = (v.stdout or "").strip()
     cfg = os.path.join(root, CONFIG_PATH)
@@ -653,6 +654,52 @@ def _unrunnable_version_case():
     return bad
 
 
+def _version_on_real_path(entry):
+    """run_zizmor's (version, json), with the real subprocess, when PATH is
+    one directory holding `entry`: "dangling" (a `zizmor` link to nothing,
+    so the exec raises FileNotFoundError) or None (no `zizmor` at all)."""
+    real_path = os.environ.get("PATH")
+    bindir = tempfile.mkdtemp(prefix="zizmor-selftest-path-")
+    if entry == "dangling":
+        os.symlink(os.path.join(bindir, "gone", "zizmor"), os.path.join(bindir, "zizmor"))
+    os.environ["PATH"] = bindir
+    try:
+        return run_zizmor(".", ["x"])
+    finally:
+        if real_path is None:
+            os.environ.pop("PATH", None)
+        else:
+            os.environ["PATH"] = real_path
+        shutil.rmtree(bindir, ignore_errors=True)
+
+
+def _broken_entry_case():
+    """A `zizmor` entry on PATH that cannot start with FileNotFoundError (a
+    dangling link; a missing shebang interpreter or loader is the same
+    errno) is installed but unrunnable, so it fails without the opt-in;
+    an empty PATH directory is still 'not installed'."""
+    if os.name != "posix":
+        return 0
+    bad = 0
+    ver, out = _version_on_real_path("dangling")
+    d = _tree({})
+    try:
+        got = evaluate(d, lambda root, files: (ver, out), environ={})
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    if ver is None or not any("wrong version" in g for g in got):
+        bad += 1
+        print("SELF-TEST FAIL: a broken zizmor entry on PATH (exec raises "
+              "FileNotFoundError) must fail without the opt-in, not read as not "
+              "installed; got version {0!r}, failures {1}".format(ver, got))
+    ver, _ = _version_on_real_path(None)
+    if ver is not None:
+        bad += 1
+        print("SELF-TEST FAIL: no zizmor on PATH must read as not installed; got "
+              "version {0!r}".format(ver))
+    return bad
+
+
 def _tree(files):
     d = tempfile.mkdtemp(prefix="zizmor-selftest-")
     base = {".github/workflows/a.yml": WF, CONFIG_PATH: CFG,
@@ -904,7 +951,7 @@ def self_test():
          _runner(payload=inj), "missing `control`"),
     ]
     bad = (_real_analyser_policy_case() + _scan_timeout_case() + _opt_in_cases()
-           + _unrunnable_version_case())
+           + _unrunnable_version_case() + _broken_entry_case())
     for name, files, runner, want in cases:
         d = _tree(files)
         try:
