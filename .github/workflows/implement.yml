@@ -3983,7 +3983,7 @@ jobs:
       - name: Upload dispatch context
         id: upload-dispatch-context
         if: steps.dispatch-context.outcome == 'success'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: implement-dispatch-context
           path: ${{ runner.temp }}/implement-dispatch-context.json
@@ -4108,7 +4108,7 @@ jobs:
       # The trusted commit, full history (so origin/<spec branch> is here),
       # and no credential left in .git/config afterwards.
       - name: Checkout consumer repository (trusted commit, no credential kept)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -4132,7 +4132,7 @@ jobs:
         id: pipeline-checkout
         if: steps.pipeline-ref.outcome == 'success'
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: ${{ inputs.pipeline-repo }}
           ref: ${{ steps.pipeline-ref.outputs.ref }}
@@ -4219,7 +4219,7 @@ jobs:
       converged: ${{ steps.decide.outputs.converged }}
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -4242,7 +4242,7 @@ jobs:
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
       - name: Checkout pipeline repository (shared composite actions)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: ${{ inputs.pipeline-repo }}
           ref: ${{ steps.pipeline-ref.outputs.ref }}
@@ -4270,7 +4270,7 @@ jobs:
       # that cannot say what remains must not guess a hand-off.
       - name: Download dispatch context
         if: steps.lifecycle-gate.outputs.is-open == 'true'
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: implement-dispatch-context
           path: ${{ runner.temp }}/dispatch-context
@@ -4409,7 +4409,7 @@ jobs:
       # clean: false — preserve .wing-commander-pipeline (see the implement job).
       - name: Checkout spec branch as wing-commander-bot
         if: steps.lifecycle-gate.outputs.is-open == 'true'
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.spec-prefix }}${{ needs.implement.outputs.slug }}
           token: ${{ steps.ctx.outputs.token }}
