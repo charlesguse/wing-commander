@@ -896,7 +896,7 @@ def check_negatives(text):
     broken = {
         "write permission": text.replace("contents: read", "contents: write", 1),
         "always()": text.replace("if: steps.pause.outputs.paused != 'true'", "if: always()", 1),
-        "agent step": text.replace("actions/checkout@v5", "anthropics/claude-code-action@v1", 1),
+        "agent step": text.replace("actions/checkout@v7", "anthropics/claude-code-action@v1", 1),
         "merge verb": text + "\n        run: gh pr merge 1\n",
         "no pause step": text.replace("WING_COMMANDER_MERGE_EVIDENCE_PAUSED", "SOMETHING_ELSE"),
         "no refusal first": text.replace("uses: " + GUARD_USES, "uses: ./.github/actions/something-else", 1),
