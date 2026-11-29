@@ -132,8 +132,8 @@ env:
   BOARD_PR_STATE_JQ: 'if .merged then "MERGED" elif .state == "open" then "OPEN" else "CLOSED" end'
   # Issue #555: true when a pulls/N payload is this loop's own PR --
   # labelled board:owned, head in this repository (jq --arg repo). The
-  # select job's PR lookup and the resume step's marker-PR resolution both
-  # point at this one filter.
+  # select job's PR lookup, the resume step's marker-PR resolution, the
+  # displacement scan and prove-gate all point at this one filter.
   BOARD_PR_OWNED_JQ: 'any(.labels[]?; .name == "board:owned") and ((.head.repo.full_name // "") == $repo)'
 
 jobs:
@@ -266,8 +266,21 @@ jobs:
         run: |
           set -uo pipefail
           if ! gh pr list -R "$GITHUB_REPOSITORY" --state merged --label board:owned \
-            --json number,body,mergedAt,headRefName -L 20 > "$RUNNER_TEMP/board-recent-merges.json"; then
+            --json number,body,mergedAt,headRefName,labels,isCrossRepository -L 20 > "$RUNNER_TEMP/board-recent-merges-listed.json"; then
             echo "::error::board-loop: could not list recent board:owned merges -- displacement detection skipped this tick (FR-010b)."
+            exit 1
+          fi
+          # #889 (found by the code review of #1228): the label alone is not
+          # ownership -- a fork-headed merge carrying board:owned would get a
+          # step=prove marker that prove-gate then refuses, and select would
+          # skip the issue on every tick. Kept by BOARD_PR_OWNED_JQ -- see
+          # this workflow's top-level env: -- with gh's isCrossRepository
+          # mapped onto the head.repo.full_name it reads (a missing field
+          # reads as not this repository's).
+          if ! jq --arg repo "$GITHUB_REPOSITORY" \
+            'map(. + {head: {repo: {full_name: (if .isCrossRepository == false then $repo else "" end)}}} | select('"$BOARD_PR_OWNED_JQ"'))' \
+            "$RUNNER_TEMP/board-recent-merges-listed.json" > "$RUNNER_TEMP/board-recent-merges.json"; then
+            echo "::error::board-loop: could not filter recent board:owned merges to this repository's own -- displacement detection skipped this tick (FR-010b)."
             exit 1
           fi
 
@@ -7297,6 +7310,7 @@ jobs:
       # merged PR's own required checks did not already prove -- the issue
       # closes on the merge evidence alone, with the reason recorded.
       - name: Close the issue on the merge evidence alone
+        id: close
         if: steps.decide.outputs.actions-only != 'true' && steps.killswitch-recheck.outputs.paused != 'true'
         env:
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
@@ -7566,6 +7580,7 @@ jobs:
           RECOVERY: ${{ inputs.directed-recovery }}
           RECHECK_PAUSED: ${{ steps.killswitch-recheck.outputs.paused }}
           ACTIONS_ONLY: ${{ steps.decide.outputs.actions-only }}
+          CLOSE_OUTCOME: ${{ steps.close.outcome }}
         run: |
           set -uo pipefail
           # specs/097-recorded-stop-point FR-014/FR-015: name the cause
@@ -7577,7 +7592,18 @@ jobs:
           if [ "$RECHECK_PAUSED" = "true" ]; then
             label="prove: $STOP_CAUSE_RUN_LABEL"
           elif [ "$ACTIONS_ONLY" != "true" ]; then
-            if [ "$RECOVERY" = "true" ]; then
+            # #889 (found by the code review of #1294): keyed on the close
+            # step's own outcome, never on actions-only alone -- a
+            # killswitch-recheck that failed before writing `paused` skips
+            # the close under its implicit success(), and a close that
+            # failed (marker render, gh comment/close) closed nothing.
+            if [ "$CLOSE_OUTCOME" != "success" ]; then
+              if [ "$RECOVERY" = "true" ]; then
+                label="prove (recovered): close not done"
+              else
+                label="prove: close not done"
+              fi
+            elif [ "$RECOVERY" = "true" ]; then
               label="closed on merge evidence alone (recovered)"
             else
               label="closed on merge evidence alone"
@@ -7602,7 +7628,7 @@ jobs:
           fi
           # #889 (found by the code review of #1260): a `decide` that did not
           # succeed leaves actions-only empty and skips the close step, so
-          # the chain above lands on "closed on merge evidence alone"; such a
+          # the chain above lands on the close-not-done arm; such a
           # run never closed anything and reads as could-not-decide, keeping
           # that arm's recovered suffix. (A paused stand-down needs a decide
           # that succeeded: killswitch-recheck runs only after it.)

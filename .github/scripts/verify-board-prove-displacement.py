@@ -2,11 +2,32 @@
 """Gate 103 — board_prove_displacement.find_undetected_merges() resolves
 FR-010b correctly (specs/060-self-redrive-concurrency research.md D8).
 """
+import json
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import yaml
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 from board_prove_displacement import find_undetected_merges  # noqa: E402
+
+REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
+BOARD_LOOP = os.path.join(REPO_ROOT, ".github", "workflows", "board-loop.yml")
+REPO = "owner/repo"
+# The displacement step's listing and per-issue reduction end where its
+# per-issue comment reads begin; the harness runs the shipped text up to here.
+SCAN_END = 'echo \'{}\' > "$RUNNER_TEMP/board-displacement-comments-by-issue.json"'
+GH_STUB = """#!/usr/bin/env bash
+case "$1 $2" in
+  "pr list") cat "$GH_PR_LIST_JSON" ;;
+  "run list") echo '[]' ;;
+  *) echo "gh stub: unexpected call: $*" >&2; exit 1 ;;
+esac
+"""
 
 MARKER = '<!-- wing-commander-board-item: {{"step": "{step}", "round": 0, "pr": null, "branch": null, "base_sha": null}} -->'
 
@@ -83,8 +104,93 @@ CASES = [
 ]
 
 
+def scanned_merges(workflow_text, listed):
+    """#889 (found by the code review of #1228): run board-loop.yml's own
+    displacement step, up to its per-issue reduction, on a `gh pr list`
+    reply `listed`, and return the issues it would go on to read (the
+    board-recent-merges-by-issue.json rows), or None when the step is
+    missing or its script fails."""
+    doc = yaml.safe_load(workflow_text) or {}
+    steps = (((doc.get("jobs") or {}).get("select") or {}).get("steps")) or []
+    step = next((st for st in steps if st.get("id") == "displacement"), None)
+    if step is None or SCAN_END not in (step.get("run") or ""):
+        return None
+    script = step["run"].split(SCAN_END, 1)[0]
+    with tempfile.TemporaryDirectory() as work:
+        shutil.copytree(os.path.join(REPO_ROOT, ".github", "scripts"),
+                        os.path.join(work, ".github", "scripts"),
+                        ignore=shutil.ignore_patterns("tests", "fixtures", "__pycache__"))
+        bindir = os.path.join(work, "bin")
+        os.makedirs(bindir)
+        with open(os.path.join(bindir, "gh"), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(GH_STUB)
+        os.chmod(os.path.join(bindir, "gh"), 0o755)
+        listed_path = os.path.join(work, "listed.json")
+        with open(listed_path, "w", encoding="utf-8") as fh:
+            json.dump(listed, fh)
+        runner_temp = os.path.join(work, "runner_temp")
+        os.makedirs(runner_temp)
+        env = {"PATH": bindir + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
+               "RUNNER_TEMP": runner_temp, "GITHUB_REPOSITORY": REPO,
+               "GH_PR_LIST_JSON": listed_path, "GH_TOKEN": "x", "ACTIONS_TOKEN": "x",
+               "BOARD_PR_OWNED_JQ": (doc.get("env") or {}).get("BOARD_PR_OWNED_JQ") or ""}
+        proc = subprocess.run(["bash", "-c", script], env=env, cwd=work,
+                              capture_output=True, text=True, timeout=60)
+        if proc.returncode != 0:
+            print(proc.stdout + proc.stderr)
+            return None
+        with open(os.path.join(runner_temp, "board-recent-merges-by-issue.json"), encoding="utf-8") as fh:
+            return sorted(row["issue"] for row in json.load(fh))
+
+
+def _listed(number, issue, cross):
+    row = {"number": number, "body": "Board item: #{0}".format(issue),
+           "mergedAt": "2026-01-01T00:00:00Z", "headRefName": "fix/issue-{0}".format(issue),
+           "labels": [{"name": "board:owned"}]}
+    if cross is not None:
+        row["isCrossRepository"] = cross
+    return row
+
+
+def displacement_scan_problems(workflow_text):
+    """A labelled merge headed in a fork, or one whose listing carries no
+    head-repository field, is never the loop's own; a same-repository one is."""
+    listed = [_listed(801, 81, False), _listed(802, 82, True), _listed(803, 83, None)]
+    got = scanned_merges(workflow_text, listed)
+    if got != [81]:
+        return ["displacement scan: a board:owned listing of a same-repository merge (#81), a "
+                "fork-headed one (#82) and one with no isCrossRepository (#83) scans issues {0!r}, "
+                "not [81]".format(got)]
+    return []
+
+
+def displacement_scan_fixture_cases():
+    """Fails on the label-only listing (the pre-fix shape), passes on the
+    real board-loop.yml."""
+    with open(BOARD_LOOP, encoding="utf-8") as fh:
+        real = fh.read()
+    doc = yaml.safe_load(real)
+    for st in doc["jobs"]["select"]["steps"]:
+        if st.get("id") == "displacement":
+            st["run"] = st["run"].replace(' | select(\'"$BOARD_PR_OWNED_JQ"\')', "", 1)
+    regressed = yaml.safe_dump(doc, allow_unicode=True)
+    problems = []
+    for label, text, want in (("the real board-loop.yml", real, False),
+                              ("a scan that keeps every board:owned merge", regressed, True)):
+        got = bool(displacement_scan_problems(text))
+        if got != want:
+            problems.append("displacement-scan fixture {0!r}: problems={1}, expected {2}".format(label, got, want))
+        else:
+            print("[ok] displacement-scan fixture: {0}".format(label))
+    return problems
+
+
 def run():
     failures = 0
+    for problem in displacement_scan_problems(open(BOARD_LOOP, encoding="utf-8").read()) + \
+            displacement_scan_fixture_cases():
+        failures += 1
+        print("::error::verify-board-prove-displacement: {0}".format(problem))
     for name, merged_prs, issues_by_number, in_progress_head_refs, expected in CASES:
         got = find_undetected_merges(
             merged_prs, issues_by_number, BOT_LOGIN, in_progress_head_refs)

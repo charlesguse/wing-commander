@@ -454,7 +454,8 @@ def decide_step_fixture_cases():
     return problems
 
 
-def outcome_step_label(workflow_text, decide_outcome, actions_only="", directed_recovery="false", paused=""):
+def outcome_step_label(workflow_text, decide_outcome, actions_only="", directed_recovery="false", paused="",
+                       close_outcome=""):
     """#889 (found by the code review of #1260): run board-loop.yml's prove
     `outcome` step's own script with the step outputs it reads filled in and
     return the run_label it writes, or None when the step is missing or its
@@ -470,6 +471,7 @@ def outcome_step_label(workflow_text, decide_outcome, actions_only="", directed_
     values = {"steps.killswitch-recheck.outputs.paused": paused,
               "steps.decide.outputs.actions-only": actions_only,
               "steps.decide.outcome": decide_outcome,
+              "steps.close.outcome": close_outcome,
               "inputs.directed-recovery": directed_recovery}
     script = re.sub(r"\$\{\{\s*([^}]+?)\s*\}\}", lambda m: values.get(m.group(1), ""), step.get("run") or "")
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
@@ -502,16 +504,30 @@ def outcome_label_problems(workflow_text):
                 problems.append("prove outcome: a decide step with outcome {0!r} (directed-recovery {1}) "
                                 "is labelled {2!r}, not as could-not-decide with the run's recovered "
                                 "suffix".format(outcome, recovery, label))
-    label = outcome_step_label(workflow_text, "success", actions_only="false")
-    if label != "closed on merge evidence alone":
-        problems.append("prove outcome: a successful decide with no Actions-only change is labelled "
-                        "{0!r}".format(label))
+    for recovery, want in (("false", "closed on merge evidence alone"),
+                           ("true", "closed on merge evidence alone (recovered)")):
+        label = outcome_step_label(workflow_text, "success", actions_only="false",
+                                   directed_recovery=recovery, close_outcome="success")
+        if label != want:
+            problems.append("prove outcome: a successful decide and close with no Actions-only change "
+                            "(directed-recovery {0}) is labelled {1!r}, not {2!r}".format(recovery, label, want))
+    # #889 (found by the code review of #1294): a close step that was skipped
+    # (a killswitch-recheck that failed before writing `paused`) or that
+    # failed closed nothing, so its run is never labelled closed.
+    for close in ("skipped", "failure"):
+        for recovery, want in (("false", "prove: close not done"),
+                               ("true", "prove (recovered): close not done")):
+            label = outcome_step_label(workflow_text, "success", actions_only="false",
+                                       directed_recovery=recovery, close_outcome=close)
+            if label != want:
+                problems.append("prove outcome: a close step with outcome {0!r} (directed-recovery {1}) "
+                                "is labelled {2!r}, not {3!r}".format(close, recovery, label, want))
     return problems
 
 
 def outcome_label_fixture_cases():
-    """The check fails on a step that reads only actions-only (the pre-fix
-    shape), and passes on the real board-loop.yml."""
+    """The check fails on a step that ignores decide's outcome or the close
+    step's (the pre-fix shapes), and passes on the real board-loop.yml."""
     with open(REPO_BOARD_LOOP, encoding="utf-8") as fh:
         real = fh.read()
     doc = yaml.safe_load(real)
@@ -519,9 +535,15 @@ def outcome_label_fixture_cases():
         if st.get("id") == "outcome":
             st["run"] = st["run"].replace('[ "$DECIDE_OUTCOME" != "success" ]', "false", 1)
     regressed = yaml.safe_dump(doc, allow_unicode=True)
+    doc = yaml.safe_load(real)
+    for st in doc["jobs"]["prove"]["steps"]:
+        if st.get("id") == "outcome":
+            st["run"] = st["run"].replace('[ "$CLOSE_OUTCOME" != "success" ]', "false", 1)
+    no_close = yaml.safe_dump(doc, allow_unicode=True)
     problems = []
     for label, text, want in (("the real board-loop.yml", real, False),
-                              ("an outcome step that ignores decide's outcome", regressed, True)):
+                              ("an outcome step that ignores decide's outcome", regressed, True),
+                              ("an outcome step that ignores the close step's outcome", no_close, True)):
         got = bool(outcome_label_problems(text))
         if got != want:
             problems.append("outcome-label fixture {0!r}: problems={1}, expected {2}".format(label, got, want))
