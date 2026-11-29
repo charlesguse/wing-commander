@@ -7337,12 +7337,15 @@ jobs:
             # specs/121 FR-021: the line was ticked at merge; the backlog
             # issue is never closed (FR-017).
             gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" \
-              --body "$(printf 'Backlog line `%s` stays ticked on the merge of PR #%s alone: %s -- no Actions-only behaviour changed, so a re-driven run would prove nothing this merge did not.\n\n%s' "$BOARD_LINE_ID" "$PR_NUMBER" "$REASON" "$marker")$recovery_suffix"
+              --body "$(printf 'Backlog line `%s` stays ticked on the merge of PR #%s alone: %s -- no Actions-only behaviour changed, so a re-driven run would prove nothing this merge did not.\n\n%s' "$BOARD_LINE_ID" "$PR_NUMBER" "$REASON" "$marker")$recovery_suffix" \
+              || { echo "::error::board-loop prove: the proven comment could not be posted on issue #$ISSUE_NUMBER -- the run is labelled close not done (#889)."; exit 1; }
             exit 0
           fi
           gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" \
-            --body "$(printf 'Closed on the merge of PR #%s alone: %s -- no Actions-only behaviour changed, so a re-driven run would prove nothing this merge did not.\n\n%s' "$PR_NUMBER" "$REASON" "$marker")$recovery_suffix"
-          gh issue close "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY"
+            --body "$(printf 'Closed on the merge of PR #%s alone: %s -- no Actions-only behaviour changed, so a re-driven run would prove nothing this merge did not.\n\n%s' "$PR_NUMBER" "$REASON" "$marker")$recovery_suffix" \
+            || { echo "::error::board-loop prove: the proven comment could not be posted on issue #$ISSUE_NUMBER -- the issue is left open and the run is labelled close not done (#889)."; exit 1; }
+          gh issue close "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" \
+            || { echo "::error::board-loop prove: issue #$ISSUE_NUMBER could not be closed -- the run is labelled close not done (#889)."; exit 1; }
 
       # FR-042: the re-drive itself. `conclusion` is read from the
       # composite's own output -- this step never decides the outcome, and

@@ -525,6 +525,82 @@ def outcome_label_problems(workflow_text):
     return problems
 
 
+def close_step_run(workflow_text, comment_fails, line_id=""):
+    """#889 (found by the code review of #1404): run board-loop.yml's prove
+    `close` step's own script with `gh` stubbed (`issue comment` fails when
+    comment_fails) and return (exit status, the gh subcommands it called),
+    or None when the step is missing."""
+    doc = yaml.safe_load(workflow_text) or {}
+    steps = (((doc.get("jobs") or {}).get("prove") or {}).get("steps")) or []
+    step = next((st for st in steps if st.get("id") == "close"), None)
+    if step is None:
+        return None
+    script = re.sub(r"\$\{\{\s*([^}]+?)\s*\}\}", "", step.get("run") or "")
+    with tempfile.TemporaryDirectory() as work:
+        log = os.path.join(work, "gh.log")
+        stub = os.path.join(work, "gh")
+        with open(stub, "w", encoding="utf-8") as fh:
+            fh.write('#!/usr/bin/env bash\necho "$1 $2" >> "$GH_LOG"\n'
+                     'if [ "$1 $2" = "issue comment" ] && [ "$COMMENT_FAILS" = "1" ]; then exit 1; fi\nexit 0\n')
+        os.chmod(stub, 0o755)
+        env = {"PATH": work + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
+               "GH_LOG": log, "COMMENT_FAILS": "1" if comment_fails else "0",
+               "ISSUE_NUMBER": "7", "PR_NUMBER": "8", "REASON": "r", "RECOVERY": "false",
+               "RECOVERY_NOTICE": "", "GITHUB_REPOSITORY": "o/r"}
+        if line_id:
+            env["BOARD_LINE_ID"] = line_id
+        proc = subprocess.run(["bash", "-c", script], env=env, cwd=REPO_ROOT,
+                              capture_output=True, text=True, timeout=60)
+        calls = open(log, encoding="utf-8").read().splitlines() if os.path.exists(log) else []
+    return proc.returncode, calls
+
+
+def close_step_problems(workflow_text):
+    """A close step whose proven comment could not be posted must fail (the
+    outcome label reads its outcome) and must not close the issue without
+    that comment; one whose gh calls succeed must succeed."""
+    problems = []
+    for line_id in ("", "bl-0000"):
+        arm = "backlog-line" if line_id else "issue"
+        got = close_step_run(workflow_text, comment_fails=True, line_id=line_id)
+        if got is None:
+            return ["prove close: no step with id: close in the prove job"]
+        status, calls = got
+        if status == 0:
+            problems.append("prove close ({0} arm): a failed proven comment leaves the step "
+                            "successful, so the run is labelled closed on merge evidence alone".format(arm))
+        if "issue close" in calls:
+            problems.append("prove close ({0} arm): the issue is closed although its proven comment "
+                            "could not be posted".format(arm))
+        status, calls = close_step_run(workflow_text, comment_fails=False, line_id=line_id)
+        if status != 0:
+            problems.append("prove close ({0} arm): the step fails although every gh call "
+                            "succeeded".format(arm))
+    return problems
+
+
+def close_step_fixture_cases():
+    """The check fails on a close step whose gh calls are unguarded (the
+    pre-fix shape), and passes on the real board-loop.yml."""
+    with open(REPO_BOARD_LOOP, encoding="utf-8") as fh:
+        real = fh.read()
+    doc = yaml.safe_load(real)
+    for st in doc["jobs"]["prove"]["steps"]:
+        if st.get("id") == "close":
+            st["run"] = re.sub(r" \\\n\s*\|\| \{ echo \"::error::board-loop prove: [^\n]*\(#889\)\.\"; exit 1; \}",
+                               "", st["run"])
+    unguarded = yaml.safe_dump(doc, allow_unicode=True)
+    problems = []
+    if unguarded == yaml.safe_dump(yaml.safe_load(real), allow_unicode=True):
+        problems.append("close-step fixture: the unguarded mutation changed nothing")
+    for label, text, want in (("the real board-loop.yml", real, False),
+                              ("a close step with unguarded gh calls", unguarded, True)):
+        got = bool(close_step_problems(text))
+        if got != want:
+            problems.append("close-step fixture {0!r}: problems={1}, expected {2}".format(label, got, want))
+    return problems
+
+
 def outcome_label_fixture_cases():
     """The check fails on a step that ignores decide's outcome or the close
     step's (the pre-fix shapes), and passes on the real board-loop.yml."""
@@ -1170,6 +1246,14 @@ def run():
         print("::error::verify-board-prove: {0}".format(problem))
     with open(REPO_BOARD_LOOP, encoding="utf-8") as fh:
         for problem in outcome_label_problems(fh.read()):
+            failures += 1
+            print("::error::verify-board-prove: {0}".format(problem))
+
+    for problem in close_step_fixture_cases():
+        failures += 1
+        print("::error::verify-board-prove: {0}".format(problem))
+    with open(REPO_BOARD_LOOP, encoding="utf-8") as fh:
+        for problem in close_step_problems(fh.read()):
             failures += 1
             print("::error::verify-board-prove: {0}".format(problem))
 
