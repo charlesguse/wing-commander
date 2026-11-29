@@ -1,13 +1,13 @@
-# Contract: Gate 22 (verdict self-test) and Gate 23 (coverage enumeration)
+# Contract: Gate 185 (verdict self-test) and Gate 23 (coverage enumeration)
 
 Both land in `.github/workflows/lint-workflows.yml`'s existing `lint`
 job, alongside Gates 1-21 (research.md R10). Both follow this
 repository's two established gate disciplines rather than inventing a
-third: Gate 22 is a shipped-script-extraction-plus-mutation gate (Gate
+third: Gate 185 is a shipped-script-extraction-plus-mutation gate (Gate
 11's shape); Gate 23 is a dynamic-enumeration-plus-self-test gate (Gate
 6/7/12's shape).
 
-## Gate 22 — the agent verdict composite classifies transcripts correctly
+## Gate 185 — the agent verdict composite classifies transcripts correctly
 
 **Script**: `.github/scripts/verify-agent-verdict.py`
 
@@ -150,7 +150,7 @@ arm still returned 0.
 ## Doc/registry updates required alongside both gates
 
 - `docs/architecture.md` (research.md R12): extends the existing
-  turns-divergence paragraph, names Gates 22/23.
+  turns-divergence paragraph, names Gates 185/23.
 - Gate 10's wiring registry (`wc_gate_registry.py`) picks up both new
   `verify-*.py` scripts automatically (its rule is structural — any
   `verify-*.py` under `.github/scripts/` must be invoked by some

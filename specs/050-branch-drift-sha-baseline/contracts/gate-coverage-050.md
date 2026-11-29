@@ -61,7 +61,7 @@ a record carrying a populated `branch_advance` group; append, dedup (by
 `record_key`, unaffected by any other field), and the concurrent-writer
 retry path all behave identically to a batch without it (FR-009).
 
-## `verify-branch-drift-sha-baseline.py` (new — provisional Gate 53)
+## `verify-branch-drift-sha-baseline.py` (new — Gate 65; the plan-time provisional number was 53)
 
 **Subject**: the real, shipped `collect-branch-drift` step's bash text
 (`watchdog.yml`), run via a `wc_shell_harness.py`-style harness against
