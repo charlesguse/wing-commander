@@ -273,11 +273,11 @@ def selection_gate(env):
     text = env.get("constitution_text")
     if text is None:
         return False, "constitution unreadable"
-    # Principle X ends at the next heading of its level or above: it is the
-    # last `### ` principle, so stopping only at `### ` would read on into
-    # `## Operational Constraints` and `## Governance` (#889).
-    match = re.search(r"^### X\..*?(?=^#{1,3} |\Z)", text, re.S | re.M)
-    if not match or "Maintenance backlog line" not in match.group(0):
+    # Principle X ends at the next heading of its level or above (#889) --
+    # see wc_constitution.py.
+    import wc_constitution
+    section = wc_constitution.principle_section(text, "X")
+    if section is None or "Maintenance backlog line" not in section:
         return False, "constitution Principle X does not authorise backlog lines"
     return True, None
 
