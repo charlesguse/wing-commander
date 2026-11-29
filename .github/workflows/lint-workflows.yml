@@ -154,6 +154,7 @@ on:
       - "specs/063-stage-clarify-label/contracts/e2e-clarification-label-assertion.md"
       - "specs/115-board-loop-self-merge/contracts/board-merge.md"
       - "specs/134-maintainer-only-comments/contracts/comment-author-rule.md"
+      - "specs/114-subfolder-project-lifecycles/contracts/routing-and-intake.md"
       - ".claude/skills/spec-cross-reference/SKILL.md"
       # Gate 169 compares these three skills, and CLAUDE.md (covered by *.md
       # above), with wc_session_record.py: each tells a session to write a
