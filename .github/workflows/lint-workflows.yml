@@ -154,7 +154,7 @@ on:
       - "specs/063-stage-clarify-label/contracts/e2e-clarification-label-assertion.md"
       - "specs/115-board-loop-self-merge/contracts/board-merge.md"
       - "specs/134-maintainer-only-comments/contracts/comment-author-rule.md"
-      # verify-intake-routing.py (Gates 157-164) reads these live contracts:
+      # verify-intake-routing.py (Gate 162) reads these live contracts:
       # each must name the concurrency group intake.yml's intake job holds.
       - "specs/114-subfolder-project-lifecycles/contracts/routing-and-intake.md"
       - "specs/013-serialize-rebase-stages/contracts/concurrency-groups.md"
