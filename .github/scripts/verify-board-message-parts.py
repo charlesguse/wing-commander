@@ -445,7 +445,7 @@ def readiness_next_step_problems(registry, note=None):
                                 .format(len(hits), cfg))
                 continue
             said = note(auto, kill)
-            if hits[0].get("text") not in said:
+            if said != "Next: {0}.".format(hits[0].get("text")):
                 problems.append(
                     "readiness-next-step: under {0} next_step_note() says "
                     "{1!r}, but the registry's variant for it is {2!r}"
@@ -493,6 +493,10 @@ def readiness_next_step_self_test():
         return board_readiness.next_step_note(auto_on, kill_paused)
     if not readiness_next_step_problems(registry, auto_first):
         failed.append("a note that tests auto-merge before the kill switch")
+    def padded(auto_on, kill_paused):
+        return board_readiness.next_step_note(auto_on, kill_paused) + " Extra."
+    if not readiness_next_step_problems(registry, padded):
+        failed.append("a note with text appended to its registered variant")
     return failed
 
 
