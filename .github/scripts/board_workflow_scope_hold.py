@@ -2,8 +2,9 @@
 """The board loop's workflow-scope hold, in one home (found by the code
 review of #921, on #889).
 
-The wing-commander App holds no Workflows permission (docs/setup.md), so
-GitHub refuses a push that changes any file under `.github/workflows/`.
+This loop is not set to push workflow files (`WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS`
+off; a push also needs the App's Workflows permission), so it does not push
+a change to any file under `.github/workflows/`.
 Three board-loop.yml sites meet that refusal before it happens and hold
 the item for a maintainer instead: route on the drafted diff (its `hold`
 verdict), the fix job's pre-push check on the fixer's real diff, and
@@ -79,17 +80,21 @@ def hold_comment(site, paths, pr=None, contract_unknown=None, contract_changed=N
     named = render_paths(paths)
     if site == "route":
         lead = ("Route found this fix-shaped, but its change edits {0}, and this loop cannot "
-                "push a workflow file (the App holds no Workflows permission).").format(named)
+                "push a workflow file (this loop is not set to push workflow files: "
+                "`WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS` off; a push also needs the App's "
+                "Workflows permission).").format(named)
         action = "fix it"
     elif site == "fix":
-        lead = ("The fix for this issue changes {0}, which this loop cannot push (the App holds "
-                "no Workflows permission). Nothing was pushed; the work is on no "
-                "branch.").format(named)
+        lead = ("The fix for this issue changes {0}, which this loop cannot push (this loop is not "
+                "set to push workflow files: `WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS` off; a push "
+                "also needs the App's Workflows permission). Nothing was pushed; the work is on "
+                "no branch.").format(named)
         action = "fix it"
     else:
         lead = ("The review follow-up commit for PR #{0} changes {1}, which this loop cannot "
-                "push (the App holds no Workflows permission). Nothing was pushed; the PR is "
-                "unchanged.").format(pr, named)
+                "push (this loop is not set to push workflow files: "
+                "`WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS` off; a push also needs the App's "
+                "Workflows permission). Nothing was pushed; the PR is unchanged.").format(pr, named)
         action = "address the review"
     contract = ""
     if contract_unknown:
@@ -107,8 +112,8 @@ def hold_comment(site, paths, pr=None, contract_unknown=None, contract_changed=N
     elif contract_changed is not None:
         contract = (" Its real diff changes no published contract ({0}).").format(CONTRACT_BLOCKS)
     return ("{0}{1} Held for a maintainer: {2} from a session whose token has the `workflow` "
-            "scope, or grant the App Workflows (read and write) and set "
-            "`WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS` to `true`. Removing board:stalled is "
+            "scope, or set `WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS` to `true` "
+            "(the App needs Workflows read and write too). Removing board:stalled is "
             "the sole re-eligibility condition.").format(lead, contract, action)
 
 

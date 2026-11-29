@@ -388,8 +388,8 @@ change to the tiering above.
   applies; anything else gets a read-only triage proposal. Spec-shaped
   work the loop finds is filed as a `spec-proposal`, which never starts
   intake: only the owner's own `spec-request` does. A fix-shaped change
-  the loop cannot push (a workflow file, while the App holds no Workflows
-  permission) is held under `board:stalled` for a maintainer, never filed
+  the loop cannot push (a workflow file, while
+  `WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS` is off) is held under `board:stalled` for a maintainer, never filed
   as a spec.
 - Comment triggers: commenter must be OWNER/MEMBER/COLLABORATOR; `Bot`-type
   users never trigger, and the issue's own author gets no exception

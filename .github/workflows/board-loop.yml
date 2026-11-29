@@ -2978,8 +2978,9 @@ jobs:
             || { echo "::error::board-loop route (spec verdict): spec-request $spec_url was filed but disposing of issue #$ISSUE_NUMBER as a duplicate failed. Whether a later run finishes it depends on this site and on the step that failed (specs/108-routed-original-disposition/contracts/duplicate-disposition.md, failure semantics)."; exit 1; }
 
       # A fix-shaped item whose drafted diff edits a workflow file, while
-      # the App holds no Workflows permission (docs/setup.md): this loop
-      # cannot push it, so it is held for a maintainer as the one issue it
+      # this loop is not set to push workflow files
+      # (`WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS` off; a push also needs the
+      # App's Workflows permission): this loop cannot push it, so it is held for a maintainer as the one issue it
       # already is. It is never filed as a spec -- the spec lifecycle is
       # for design trade-offs, and sending push-permission cases there
       # turned one-line comment fixes into specs with owner questions (the
@@ -3748,8 +3749,9 @@ jobs:
         run: |
           set -euo pipefail
           # Route's hold covers only the paths the drafted diff named; the
-          # fixer's real change is checked here, before the push GitHub
-          # would refuse (the App holds no Workflows permission) -- held the
+          # fixer's real change is checked here, before the push this loop is
+          # not set to make (`WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS` off; a
+          # push also needs the App's Workflows permission) -- held the
           # same way, never left to fail and be resumed into the same
           # refusal on every later run.
           # The check and the hold: board_workflow_scope_hold.py (route's
@@ -5603,8 +5605,9 @@ jobs:
           # The fix job's pre-push hold, for review-fixup's own commit
           # (found by the code review of #901) -- see fix's "Hold a
           # workflow-file fix for a maintainer (fix)". Only the commits this
-          # push adds are checked: GitHub refuses them when they change a
-          # workflow file and the App holds no Workflows permission.
+          # push adds are checked: this loop is not set to push them when they
+          # change a workflow file (`WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS`
+          # off; a push also needs the App's Workflows permission).
           held="$(python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_workflow_scope_hold.py" --site review-fixup --issue "$ISSUE_NUMBER" --add-label "board:stalled" --can-push-workflows "$CAN_PUSH_WORKFLOWS" --diff-base "$REVIEWED_SHA" --pr "$PR_NUMBER")" \
             || exit 1
           if [ "$held" = "held" ]; then
@@ -6383,9 +6386,9 @@ jobs:
   # reported ready). Two classes may merge, both decided by board_merge.py
   # from a snapshot of the exact head SHA fetched fresh below, never by this
   # shell: the fix PR readiness just reported ready, and a Spec Kit upgrade
-  # PR the auto-update stage opened and verified. A refusal from GitHub (the
-  # App has no Workflows permission, so a workflow-touching PR ends here) is
-  # handed to a maintainer and nothing else is tried.
+  # PR the auto-update stage opened and verified. A refusal from GitHub (a
+  # workflow-touching PR needs the merging token's Workflows permission, so
+  # a refusal ends here) is handed to a maintainer and nothing else is tried.
   # `github.event_name != 'pull_request'` keeps this off the closed-PR
   # trigger, and directed proof runs never merge.
   merge:

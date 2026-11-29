@@ -11,7 +11,7 @@ outside this module -- see board-loop.yml's `route` job) with the board's
 own thresholds, ORs in `contract_widened()`'s structural verdict, and
 re-applies the same decision to the pushed branch's final diff
 (`route_final_diff()`, FR-021). A fix this loop cannot push (a workflow
-file, while the App holds no Workflows permission) is narrowed to "hold"
+file, while this loop is not set to push workflow files) is narrowed to "hold"
 rather than to "spec": see `workflow_push_blocked_paths()`.
 
 `contract_widened()` (research.md D6) is a structural check, not a size
@@ -299,12 +299,13 @@ def drafted_contract_widened(file_changes, read_text, unknown=None):
 
 def workflow_push_blocked_paths(diff_paths, can_push_workflows):
     """The paths in `diff_paths` under `.github/workflows/` (any file, not
-    only *.yml) this loop cannot push, or [] when it can. The wing-commander App holds no Workflows
-    permission (docs/setup.md), and GitHub refuses a push that changes a
-    workflow file without it, so a fix whose drafted diff edits one cannot
-    land from this loop however small it is. `can_push_workflows` is the
-    maintainer's statement that the App has been granted that permission
-    (`WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS`).
+    only *.yml) this loop cannot push, or [] when it can. This loop is not set to push
+    workflow files unless `WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS` is on (a
+    push also needs the App's Workflows permission, and GitHub refuses a push
+    that changes a workflow file without it), so a fix whose drafted diff
+    edits one cannot land from this loop however small it is.
+    `can_push_workflows` is the maintainer's statement that this loop may push
+    workflow files (`WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS`).
 
     This replaced the pre-push `touches_protected_file()` proxy, which
     counted every touched workflow or `wing-commander-*` composite as
