@@ -25,16 +25,21 @@ JOBS = ("fix", "review", "readiness") tuple is exactly the shape this gate
 must not inherit -- a per-job list is the same shape as the gap this
 feature closes):
   (a) no line anywhere in the file matches the raw, workspace-relative
-      form `uses: ./.github/actions/`;
+      form `uses: ./.github/actions/`, and no step's parsed `uses:` value
+      (quoted or folded alike) names that directory once its path is
+      normalised the way GitHub resolves it (`posixpath.normpath`, so
+      `./.wc-pristine-repo/../.github/actions/x` counts as raw);
   (b) every job that contains a `uses: ./.wc-pristine-repo/.github/actions/...`
       reference contains the canonical `Checkout board-loop's own trusted
       copy (composites)` step, at a step index lower than every such
       reference, every `wing-commander-context` call, and every
-      `anthropics/claude-code-action@` step in that same job;
+      `anthropics/claude-code-action@` step in that same job (the
+      action's name matched case-folded, as GitHub resolves it);
   (c) that step's `with.ref` is exactly `${{ github.sha }}` in every job
       that cannot run on a pull_request event (rule (h) sets the ref in
       every job that can);
-  (d) that step carries no `continue-on-error: true`, and its own `if:`
+  (d) that step carries no `continue-on-error` other than a literal
+      `false` (an expression counts as unsafe), and its own `if:`
       (if it has one at all) is not a condition that could skip it while a
       dependent reference still runs;
   (e) `.gitignore` contains an entry matching the sidecar path,
@@ -106,6 +111,7 @@ that the shipped file is clean first.
 Usage: python3 .github/scripts/verify-board-loop-composite-provenance.py [--self-test]
 """
 import os
+import posixpath
 import re
 import sys
 
@@ -125,6 +131,10 @@ CONTEXT_ACTION = "wing-commander-context"
 SIDECAR_PATH = ".wc-pristine-repo"
 EXPECTED_REF = "${{ github.sha }}"
 RAW_LINE_RE = re.compile(r"uses:\s*" + re.escape(RAW_PREFIX))
+# The same two prefixes as GitHub resolves a local path: normalised, so a
+# `..` or a doubled `/` cannot move a reference between them.
+RAW_DIR = posixpath.normpath(RAW_PREFIX)
+SIDECAR_DIR = posixpath.normpath(SIDECAR_PREFIX)
 TRUSTED_ROOT_REPOS = (None, "${{ github.repository }}")
 # Rule (h): the ref every checkout of this repository names in a job that
 # can run on a pull_request event.
@@ -468,6 +478,34 @@ def rule_h_problems(job_id, job):
     return problems
 
 
+def _uses(step):
+    """A step's parsed uses: value, so quoting and folding are already undone."""
+    return str((step or {}).get("uses", "") or "").strip()
+
+
+def _local_under(uses, directory):
+    """True when a local (`./`) uses: path, normalised, lies in directory."""
+    if not uses.startswith("./"):
+        return False
+    norm = posixpath.normpath(uses)
+    return norm == directory or norm.startswith(directory + "/")
+
+
+def rule_a_doc_problems(doc):
+    """(a) again, over each step's parsed uses: value: a quoted or folded
+    scalar, or a path GitHub normalises into the workspace, names the same
+    raw reference as the plain form the line scan sees."""
+    problems = []
+    for job_id, job in ((doc or {}).get("jobs") or {}).items():
+        for i, step in enumerate((job or {}).get("steps") or []):
+            uses = _uses(step)
+            if _local_under(uses, RAW_DIR):
+                problems.append("{0}: step {1} ({2!r}) uses {3!r}, a raw workspace "
+                                "reference once normalised -- rule (a)".format(
+                                    job_id, i, (step or {}).get("name"), uses))
+    return problems
+
+
 def rule_a_problems(text):
     """(a) no line anywhere in the file names the raw, workspace-relative
     form -- file-wide, unconditional, no per-job allowlist."""
@@ -485,10 +523,12 @@ def _dependent_indices(steps):
     call (whichever form it is spelled in), every claude-code-action step."""
     idx = []
     for i, step in enumerate(steps):
-        uses = str((step or {}).get("uses", ""))
+        uses = _uses(step)
         if not uses:
             continue
-        if uses.startswith(SIDECAR_PREFIX) or CONTEXT_ACTION in uses or AGENT_USES in uses:
+        # GitHub folds a remote action's owner and name, so match them folded.
+        low = uses.lower()
+        if _local_under(uses, SIDECAR_DIR) or CONTEXT_ACTION in low or AGENT_USES in low:
             idx.append(i)
     return idx
 
@@ -530,10 +570,12 @@ def job_problems(job_id, job, pr_reachable=False):
     if not pr_reachable and (ref != EXPECTED_REF or clashes):
         problems.append("{0}: trusted-copy checkout ref is {1!r}{3}, not {2!r} -- rule (c)".format(
             job_id, ref, EXPECTED_REF, " (with: keys collide once folded)" if clashes else ""))
-    if step.get("continue-on-error") is True:
+    # continue-on-error also takes an expression: anything but a literal
+    # false (or no key) can let a failed checkout pass.
+    if "continue-on-error" in step and step.get("continue-on-error") is not False:
         problems.append(
-            "{0}: trusted-copy checkout carries continue-on-error: true -- rule (d)".format(
-                job_id))
+            "{0}: trusted-copy checkout carries continue-on-error: {1!r}, not false "
+            "-- rule (d)".format(job_id, step.get("continue-on-error")))
     step_if = step.get("if")
     job_if = (job or {}).get("if")
     if step_if is not None and step_if != job_if and step_if not in ("!cancelled()", "success()"):
@@ -576,6 +618,7 @@ def gitignore_problems(text):
 def check(text, gitignore_text):
     problems = rule_a_problems(text)
     doc = yaml.safe_load(text)
+    problems += rule_a_doc_problems(doc)
     reachable = pr_reachable_jobs(doc)
     for job_id, job in (doc.get("jobs") or {}).items():
         problems += job_problems(job_id, job, job_id in reachable)
@@ -588,7 +631,7 @@ def check_doc(doc, gitignore_text):
     parsed document -- re-dumped once so rule (a)'s textual scan still sees
     it (a plain `uses: <value>` mapping always dumps as one line)."""
     dumped = yaml.dump(doc, default_flow_style=False, sort_keys=False)
-    problems = rule_a_problems(dumped)
+    problems = rule_a_problems(dumped) + rule_a_doc_problems(doc)
     reachable = pr_reachable_jobs(doc)
     for job_id, job in (doc.get("jobs") or {}).items():
         problems += job_problems(job_id, job, job_id in reachable)
@@ -860,8 +903,50 @@ def mut_ref_changed_capitalised(doc):
     return doc
 
 
+def mut_raw_uses_quoted(text):
+    """A raw reference reappears, at the file's first context call (in
+    select), as a quoted scalar: GitHub reads
+    the same path, and a line regex over `uses: ./` does not see it (found
+    by the validation of #1307, on #889)."""
+    old = "uses: " + SIDECAR_PREFIX + CONTEXT_ACTION + "\n"
+    if old not in text:
+        sys.exit("::error::Gate 104 self-test: no {0!r} line found; update the self-test "
+                 "alongside the workflow.".format(old.strip()))
+    return text.replace(old, 'uses: "' + RAW_PREFIX + CONTEXT_ACTION + '"\n', 1)
+
+
+def mut_raw_uses_unnormalised(doc):
+    """A reference that starts in the trusted copy and climbs back out of it
+    (`./.wc-pristine-repo/../.github/actions/...`) resolves in the workspace."""
+    steps = _job_steps(doc, "fix")
+    step = next(s for s in steps
+                if str((s or {}).get("uses", "")).startswith(SIDECAR_PREFIX + CONTEXT_ACTION))
+    step["uses"] = "./" + SIDECAR_PATH + "/../.github/actions/" + CONTEXT_ACTION
+    return doc
+
+
+def mut_agent_capitalised_before_checkout(doc):
+    """review's agent step is spelled Anthropics/Claude-Code-Action (GitHub
+    folds an action's owner and name) and moved ahead of the trusted copy."""
+    steps = _job_steps(doc, "review")
+    i = next(i for i, s in enumerate(steps)
+             if AGENT_USES in str((s or {}).get("uses", "")))
+    agent = steps.pop(i)
+    agent["uses"] = "Anthropics/Claude-Code-Action@" + agent["uses"].split("@", 1)[1]
+    steps.insert(0, agent)
+    return doc
+
+
+def mut_continue_on_error_expression(doc):
+    """continue-on-error takes an expression too: anything but a literal
+    false can let a failed trusted-copy checkout pass."""
+    steps = _job_steps(doc, "fix")
+    steps[_checkout_index(steps)]["continue-on-error"] = "${{ !cancelled() }}"
+    return doc
+
+
 # (label, "doc" mutates the parsed workflow / "gitignore" mutates .gitignore
-#  text, mutation function, substring the caught problem must contain)
+#  text / "text" mutates the workflow text, mutation function, substring the caught problem must contain)
 MUTATIONS = [
     ("a raw uses: ./.github/actions/ reappears in fix (already sidecar-relative)",
      "doc", mut_raw_uses_reintroduced, "rule (a)"),
@@ -904,6 +989,14 @@ MUTATIONS = [
      "doc", mut_prove_root_ref_twice_in_cases, "rule (h)"),
     ("fix's trusted-copy checkout adds Ref: main beside its github.sha ref",
      "doc", mut_ref_changed_capitalised, "rule (c)"),
+    ("a raw uses: reappears in select as a quoted scalar",
+     "text", mut_raw_uses_quoted, "rule (a)"),
+    ("a uses: in fix climbs out of the trusted copy with ..",
+     "doc", mut_raw_uses_unnormalised, "rule (a)"),
+    ("review's agent step is spelled Anthropics/Claude-Code-Action and moved before the trusted copy",
+     "doc", mut_agent_capitalised_before_checkout, "rule (b)"),
+    ("fix's trusted-copy checkout gets continue-on-error: ${{ !cancelled() }}",
+     "doc", mut_continue_on_error_expression, "rule (d)"),
 ]
 
 
@@ -924,6 +1017,8 @@ def main():
             if kind == "doc":
                 doc = mutate(yaml.safe_load(text))
                 caught = check_doc(doc, gitignore_text)
+            elif kind == "text":
+                caught = check(mutate(text), gitignore_text)
             else:
                 caught = check(text, mutate(gitignore_text))
             caught = [p for p in caught if expect in p]
