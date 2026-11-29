@@ -207,7 +207,6 @@ OUTCOME_REASON_CASES = [
 
 import ast  # noqa: E402
 import shutil  # noqa: E402
-import warnings  # noqa: E402
 
 from board_prove import Exemption  # noqa: E402
 
@@ -625,6 +624,8 @@ def run():
         (SCRIPT_PATH_RE, "bash .github/scripts/run-it.sh", [".github/scripts/run-it.sh"]),
         (SCRIPT_PATH_RE, "bash .github/scripts/run-it.sh.bak", []),
         (SCRIPT_PATH_RE, "python3 .github/scripts/run-it.py", []),
+        (SCRIPT_PATH_RE, 'bash "${GITHUB_ACTION_PATH:-}/../../scripts/run-it.sh"', [".github/scripts/run-it.sh"]),
+        (SCRIPT_PATH_RE, 'python3 -I "${GITHUB_ACTION_PATH}/../../scripts/foo.py"', [".github/scripts/foo.py"]),
     ]
     for regex, text, expected in mention_cases:
         got = [m.group(0) if regex is WORKFLOW_REF_RE else
@@ -699,20 +700,22 @@ def run():
             print("[ok] {0} scan skips a composite's git-ignored files".format(scan))
 
     # #889 (found by the code review of #1387): board-loop.yml's scan reaches
-    # every first-party module each board_*.py (and wc_proof_list.py)
-    # imports, wherever in the file it is imported -- a module imported only
-    # inside a function, or only by a wc_*.py helper, is otherwise a change
-    # no proof reaches. The imports are read here with this gate's own AST
-    # walk, not board_prove's.
+    # every first-party module each board_*.py imports, and the proof list's
+    # workflow every one wc_proof_list.py imports, wherever in the file it is
+    # imported -- a module imported only inside a function, or only by a
+    # wc_*.py helper, is otherwise a change no proof reaches. The imports are
+    # read here with this gate's own AST walk, not board_prove's.
     os.chdir(REPO_ROOT)
     try:
         _d, live_graph = scan_dispatchable_and_uses_graph(".github/workflows")
     finally:
         os.chdir(previous_cwd)
-    board_loop_reach = set(live_graph.get(".github/workflows/board-loop.yml", []))
-    importers = sorted(glob.glob(os.path.join(REPO_ROOT, ".github", "scripts", "board_*.py")))
-    importers.append(os.path.join(REPO_ROOT, ".github", "scripts", "wc_proof_list.py"))
-    for importer in importers:
+    importers = [(path, ".github/workflows/board-loop.yml") for path in
+                 sorted(glob.glob(os.path.join(REPO_ROOT, ".github", "scripts", "board_*.py")))]
+    importers.append((os.path.join(REPO_ROOT, ".github", "scripts", "wc_proof_list.py"),
+                      ".github/workflows/wing-commander-proof-list.yml"))
+    for importer, workflow in importers:
+        workflow_reach = set(live_graph.get(workflow, []))
         with open(importer, encoding="utf-8") as fh, warnings.catch_warnings():
             warnings.simplefilter("ignore")  # a module's own escape-sequence warnings
             tree = ast.parse(fh.read())
@@ -724,20 +727,26 @@ def run():
                 imported.update(alias.name.split(".")[0] for alias in node.names)
         first_party = {".github/scripts/{0}.py".format(m) for m in imported
                        if os.path.isfile(os.path.join(REPO_ROOT, ".github", "scripts", m + ".py"))}
-        unreached = sorted(first_party - board_loop_reach)
+        unreached = sorted(first_party - workflow_reach)
         if os.path.basename(importer) == "board_prove.py" and not first_party:
             unreached = ["<board_prove.py imports no first-party module>"]
+        if os.path.basename(importer) == "wc_proof_list.py" and (
+                ".github/scripts/wc_proof_list.py" not in workflow_reach):
+            unreached.append("<wc_proof_list.py itself>")
         if unreached:
             failures += 1
-            print("::error::verify-board-prove: board-loop.yml's scan does not reach {0}, which "
-                  "{1} imports.".format(unreached, os.path.basename(importer)))
+            print("::error::verify-board-prove: {0}'s scan does not reach {1}, which "
+                  "{2} imports.".format(os.path.basename(workflow), unreached,
+                                        os.path.basename(importer)))
         else:
-            print("[ok] board-loop.yml's scan reaches every first-party import of {0}".format(
-                os.path.basename(importer)))
+            print("[ok] {0}'s scan reaches every first-party import of {1}".format(
+                os.path.basename(workflow), os.path.basename(importer)))
 
     # #889: the uses-graph over a synthetic tree -- a function-level import,
     # a wc_*.py imported only by another wc_*.py, an import cycle, a `.sh`
-    # run by path, and stdlib/third-party imports that are no path.
+    # run by path, and stdlib/third-party imports that are no path. The
+    # per-job scan follows module-level imports only (_script_import_graph()),
+    # so it reaches neither function-level import (board_nested, wc_leaf).
     tree_files = {
         ".github/workflows/w.yml": (
             "on: push\njobs:\n  j:\n    steps:\n"
@@ -752,8 +761,11 @@ def run():
         ".github/scripts/do-thing.sh": "#!/bin/sh\n",
         ".github/scripts/wc_unrun.py": "",
     }
-    expected = {".github/scripts/" + n for n in (
-        "board_a.py", "board_nested.py", "wc_top.py", "wc_mid.py", "wc_leaf.py", "do-thing.sh")}
+    expected = {
+        "whole-workflow": {".github/scripts/" + n for n in (
+            "board_a.py", "board_nested.py", "wc_top.py", "wc_mid.py", "wc_leaf.py", "do-thing.sh")},
+        "per-job": {".github/scripts/" + n for n in ("board_a.py", "wc_top.py", "wc_mid.py", "do-thing.sh")},
+    }
     root = tempfile.mkdtemp(prefix="verify_board_prove_imports_")
     try:
         for rel, text in tree_files.items():
@@ -771,12 +783,14 @@ def run():
         for path, why in ((".github/scripts/board_nested.py", "a function-level import"),
                           (".github/scripts/wc_leaf.py", "a wc_*.py imported only by a wc_*.py"),
                           (".github/scripts/do-thing.sh", "a .sh run by path")):
+            if path not in expected[scan]:
+                continue
             if path not in refs:
                 failures += 1
                 print("::error::verify-board-prove: {0} scan misses {1} ({2}).".format(scan, path, why))
             else:
                 print("[ok] {0} scan reaches {1} ({2})".format(scan, path, why))
-        if refs != expected:
+        if refs != expected[scan]:
             failures += 1
             print("::error::verify-board-prove: {0} scan of the import fixture referenced {1}; "
                   "expected {2} (no stdlib/third-party name, no unrun module).".format(
@@ -784,6 +798,38 @@ def run():
         else:
             print("[ok] {0} scan: stdlib/third-party imports are no path, the cycle "
                   "terminates".format(scan))
+
+    # #889 (found by review-until-clean pass 1 of #1389): a function-level
+    # import in a module every job loads must not make a later job the
+    # directed stage for a helper only an earlier job runs. Here prove loads
+    # board_mux, which imports board_helper only inside a function; triage
+    # runs board_helper itself.
+    tree_files = {
+        ".github/workflows/board-loop.yml": (
+            "on: push\njobs:\n"
+            "  triage:\n    steps:\n      - run: python3 .github/scripts/board_helper.py\n"
+            "  prove:\n    steps:\n      - run: python3 .github/scripts/board_mux.py\n"),
+        ".github/scripts/board_helper.py": "",
+        ".github/scripts/board_mux.py": "import json\n\ndef decide():\n    import board_helper\n",
+    }
+    root = tempfile.mkdtemp(prefix="verify_board_prove_directed_")
+    try:
+        for rel, text in tree_files.items():
+            os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+            with open(os.path.join(root, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        os.chdir(root)
+        stage = directed_stage([".github/scripts/board_helper.py"],
+                               scan_job_uses_graph(".github/workflows/board-loop.yml"), aimable_jobs)
+    finally:
+        os.chdir(previous_cwd)
+        shutil.rmtree(root, ignore_errors=True)
+    if stage != "triage":
+        failures += 1
+        print("::error::verify-board-prove: directed_stage aimed a change to a helper only triage "
+              "runs at {0!r}; prove reaches it only through a function-level import.".format(stage))
+    else:
+        print("[ok] a function-level import does not make prove the directed stage")
     # #889: a rename away from a path changes that path too. The prove
     # decide step reads REST pulls/N/files, whose `previous_filename`
     # `gh pr view --json files` does not carry.

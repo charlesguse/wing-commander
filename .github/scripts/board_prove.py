@@ -72,11 +72,14 @@ SCRIPT_IMPORT_RE = re.compile(r"^\s*(?:from (\w+) import|import (\w+))\b", re.MU
 # alternative matches that path shape regardless of quoting.
 # A `.sh` under `.github/scripts/` a step runs by path resolves the same way
 # (#889, bl-6f2d7904); its name may carry hyphens (`verify-watchdog-run.sh`).
-# Each group holds the file name with its extension.
+# Each group holds the file name with its extension. The composite form
+# also takes the braced spellings `${GITHUB_ACTION_PATH}` and
+# `${GITHUB_ACTION_PATH:-}` (wing-commander-fetch-job-logs runs
+# gh-allows-escape-sequences.sh that way).
 _SCRIPT_FILE = r"(\w+\.py|[\w-]+\.sh)"
 SCRIPT_PATH_RE = re.compile(
     r"(?:(?<![\w-])\.github/scripts/" + _SCRIPT_FILE + r"|(?<![\w-])wc-pristine/scripts/" + _SCRIPT_FILE
-    + r"|GITHUB_ACTION_PATH/\.\./\.\./scripts/" + _SCRIPT_FILE + r")(?![\w-]|\.\w)")
+    + r"|GITHUB_ACTION_PATH(?:\}|:-\})?/\.\./\.\./scripts/" + _SCRIPT_FILE + r")(?![\w-]|\.\w)")
 DIRECTED_GROUP = "wing-commander-board-loop-directed-proof"
 ORDINARY_GROUP = "wing-commander-board-loop"
 
@@ -231,44 +234,63 @@ def _yaml_doc(text):
 
 # One AST pass per distinct module text per process, as _YAML_DOCS does for
 # workflow text: the proof list scans one tree per merge in its window and
-# most modules are unchanged between them. Holds the top-level names of every
-# absolute import, module-level or nested in a function.
+# most modules are unchanged between them. Holds, per text, the top-level
+# names of every absolute import (module-level or nested in a function) and
+# of the module-level ones alone.
 _IMPORTED_NAMES = {}
+_FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 
 
-def _imported_names(text):
-    """{name} for every `import name[.x]` / `from name[.x] import y` in TEXT,
-    wherever it sits; a module that does not parse falls back to the line
-    regex, so it still reaches what it reached before."""
+def _import_names(node):
+    if isinstance(node, ast.ImportFrom):
+        return {node.module.split(".")[0]} if node.module and not node.level else set()
+    if isinstance(node, ast.Import):
+        return {alias.name.split(".")[0] for alias in node.names}
+    return set()
+
+
+def _imported_names(text, nested=True):
+    """{name} for every `import name[.x]` / `from name[.x] import y` in TEXT:
+    wherever it sits when NESTED, else only those that run when the module
+    is imported (not inside a function). A module that does not parse falls
+    back to the line regex, so it still reaches what it reached before."""
     if text not in _IMPORTED_NAMES:
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")  # a module's own escape-sequence warnings
                 tree = ast.parse(text)
         except (SyntaxError, ValueError):
-            names = {m.group(1) or m.group(2) for m in SCRIPT_IMPORT_RE.finditer(text)}
+            names = frozenset(m.group(1) or m.group(2) for m in SCRIPT_IMPORT_RE.finditer(text))
+            _IMPORTED_NAMES[text] = (names, names)
         else:
-            names = set()
+            every, module_level = set(), set()
             for node in ast.walk(tree):
-                if isinstance(node, ast.ImportFrom) and node.module and not node.level:
-                    names.add(node.module.split(".")[0])
-                elif isinstance(node, ast.Import):
-                    names.update(alias.name.split(".")[0] for alias in node.names)
-        _IMPORTED_NAMES[text] = frozenset(names)
-    return _IMPORTED_NAMES[text]
+                every |= _import_names(node)
+            stack = [tree]
+            while stack:
+                node = stack.pop()
+                module_level |= _import_names(node)
+                stack.extend(child for child in ast.iter_child_nodes(node)
+                             if not isinstance(child, _FUNCTION_NODES))
+            _IMPORTED_NAMES[text] = (frozenset(every), frozenset(module_level))
+    return _IMPORTED_NAMES[text][0 if nested else 1]
 
 
 class _ScriptImportGraph(dict):
     """`{module_path: set(imported_module_paths)}`, filled on first lookup of
     a path against the working directory's `.github/scripts/`: a first-party
     import is a name that exists there as `<name>.py`. A `.sh` or a missing
-    file imports nothing."""
+    file imports nothing. NESTED as _imported_names() takes it."""
+
+    def __init__(self, nested=True):
+        super().__init__()
+        self.nested = nested
 
     def __missing__(self, path):
         imported = set()
         if path.endswith(".py") and os.path.isfile(path):
             with open(path, encoding="utf-8") as fh:
-                names = _imported_names(fh.read())
+                names = _imported_names(fh.read(), self.nested)
             for name in names:
                 candidate = "{0}/{1}.py".format(SCRIPTS_DIR, name)
                 if candidate != path and os.path.isfile(candidate):
@@ -280,14 +302,20 @@ class _ScriptImportGraph(dict):
         return self[path]
 
 
-def _script_import_graph():
+def _script_import_graph(nested=True):
     """research.md D5, T046: the helper-imports-helper graph a job's own
     resolved set (from `_resolve_script_imports()`) is closed over. Every
     `.github/scripts/*.py` the closure reaches is read, not only
-    `board_*.py`, and every first-party import in it counts, module-level
-    or inside a function (#889, found by the code review of #1387). Lazy:
-    only modules a scan reaches are read, once per scan."""
-    return _ScriptImportGraph()
+    `board_*.py`. Lazy: only modules a scan reaches are read, once per scan.
+
+    The whole-workflow scan (NESTED) counts every first-party import,
+    module-level or inside a function (#889, found by the code review of
+    #1387): it asks whether anything a workflow runs can reach a path. The
+    per-job scan counts module-level imports only: it picks which job a
+    directed proof runs, latest stage winning a tie, and a function-level
+    import in a module every job loads (board_backlog_lines.py's) would
+    otherwise make prove "reach" helpers only triage or readiness runs."""
+    return _ScriptImportGraph(nested)
 
 
 def _close_script_imports(paths, graph):
@@ -412,7 +440,8 @@ def scan_job_uses_graph(workflow_path):
         text = fh.read()
     doc = yaml.safe_load(text) or {}
     jobs = doc.get("jobs") or {}
-    script_graph = _script_import_graph()
+    # Module-level imports only -- see _script_import_graph().
+    script_graph = _script_import_graph(nested=False)
 
     graph = {}
     for job_name, job_body in jobs.items():
@@ -471,8 +500,9 @@ def reach(workflow, uses_graph):
 
 def mention_edges(changed_paths):
     """{changed_path: set(workflow/composite files that name it)}, read
-    relative to the working directory. The uses-graph resolves .py helpers
-    only, so a shell script a workflow runs by path reaches nothing; a
+    relative to the working directory. The uses-graph resolves only
+    top-level `.github/scripts/` `.py` and `.sh` files (no hyphenated `.py`,
+    nothing in a subdirectory), so a script it misses reaches nothing; a
     literal mention of a changed `.github/` path in non-comment text counts
     as an edge to it (#976). A full-line comment is not an edge."""
     mentioned_by = {path: set() for path in changed_paths}
