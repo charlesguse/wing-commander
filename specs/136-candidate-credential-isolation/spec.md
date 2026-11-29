@@ -1,0 +1,123 @@
+# Feature Specification: Run a candidate Spec Kit release only in jobs that hold no credential for this repository
+
+**Feature Branch**: `spec-draft/136-candidate-credential-isolation`
+
+**Created**: 2026-11-29
+
+**Status**: Draft
+
+**Input**: User description: "Spec Kit updater: run a candidate Spec Kit release only in jobs that hold no token for this repository" (lifecycle issue #1350). A Spec Kit release this repository has not yet adopted (a *candidate*) runs only in jobs that hold no credential for this repository — the candidate's CLI, its scripts, and the agent that drives a scaffold built from it. Work that needs this repository's App token (opening the version-bump PR, labelling and commenting on the issue, pushing branches) runs in separate jobs that run no candidate code and no agent, and that read the candidate jobs' results as artifacts. Today, in the updater workflow, `prepare` (runs the candidate's `specify init`), `verify` (runs the candidate's scripts in an isolated worktree) and `e2e-stage` (scaffolds the candidate into the scratch repository; its agent runs the scaffold's scripts) each begin with the Wing Commander context step, which puts the App token in the job's environment. In the 30 days to 2026-11-27, candidate code ran in 7 of 32 scheduled or dispatched updater runs, and `e2e-stage` ran in 2.
+
+## Definitions
+
+- **Candidate**: a Spec Kit release the updater has detected but this repository has not adopted (its version bump has not merged).
+- **Candidate code**: anything that comes from the candidate release and is executed: its CLI, its scripts, its templates when rendered by its own tooling, and any agent session that drives a scaffold built from it.
+- **Candidate job**: a job in which candidate code executes.
+- **Repository credential**: anything that grants write access to this repository or can be turned into such access: the App installation token, the App ID and private key that mint it, and any other token with write scope on this repository. The job's default `GITHUB_TOKEN` at write scope counts; at read-only scope it does not.
+- **Credentialed job**: a job that holds a repository credential and acts on this repository (opens or updates the version-bump PR, labels or comments on an issue, pushes a branch).
+- **Candidate result**: what a candidate job hands on — the version-bump diff, the verification outcome, the end-to-end outcome and their diagnostics — passed as an artifact.
+
+## User Scenarios & Testing *(mandatory)*
+
+### User Story 1 - A candidate never runs beside this repository's write credential (Priority: P1)
+
+As the repository owner, when the updater picks up a new Spec Kit release, I want the release's code — and any agent driving it — to run where it cannot write to this repository, so that a compromised or broken release cannot push to, comment on, or relabel anything here before I have reviewed its version bump.
+
+**Why this priority**: This is the rule the feature exists for. Everything else is how the results still reach the PR.
+
+**Independent Test**: Trigger an updater run against a candidate release and inspect every job that executed candidate code: none of them had a repository credential in its environment, secrets, inputs or files, and the job's default token was read-only.
+
+**Acceptance Scenarios**:
+
+1. **Given** a new candidate release, **When** the updater builds the version-bump diff, **Then** the candidate's CLI runs in a job with no repository credential, and the diff leaves that job only as an artifact.
+2. **Given** the diff from scenario 1, **When** the candidate's scripts are verified, **Then** the verification runs in a job with no repository credential.
+3. **Given** a candidate that triggers the end-to-end stage, **When** the candidate is scaffolded and its agent runs, **Then** that job holds no repository credential (the model-provider token the agent needs is not a repository credential).
+4. **Given** any candidate job, **When** it tries to write to this repository through any means it has, **Then** the write is refused for lack of credentials.
+
+---
+
+### User Story 2 - The updater still opens and reports on the version-bump PR (Priority: P1)
+
+As the repository owner, I want the updater to keep doing everything it does today — opening the version-bump PR, posting verification and end-to-end results, labelling and commenting on the issue — with the work that needs write access done by jobs that run no candidate code and no agent.
+
+**Why this priority**: Isolation that loses the updater's output is a regression; both stories are needed for the feature to ship.
+
+**Independent Test**: Run the updater against a candidate that passes verification and one that fails it; compare the PR, labels, comments and branches produced with those the current updater produces for the same inputs.
+
+**Acceptance Scenarios**:
+
+1. **Given** candidate results uploaded by the candidate jobs, **When** a credentialed job runs, **Then** it opens or updates the version-bump PR and posts outcomes equivalent to today's.
+2. **Given** a credentialed job, **When** it acts, **Then** it executes no candidate code and starts no agent session; it treats the candidate results as data only.
+3. **Given** a candidate result that is missing, malformed, from another run or run attempt, or larger than the expected bound, **When** a credentialed job reads it, **Then** it refuses to act on it and reports the refusal visibly (as a failed check or an issue comment) rather than silently proceeding or silently skipping.
+4. **Given** a diff artifact, **When** the credentialed job applies it, **Then** it confines the change to the paths a version bump is allowed to touch, and rejects a diff that touches anything else (for example, workflows, `.github/actions/`, `.claude/`, or `.specify/memory/`).
+
+---
+
+### User Story 3 - A later edit cannot reintroduce the credential (Priority: P2)
+
+As a maintainer, I want a gate that fails when a job that runs candidate code is given a repository credential, so the rule survives future edits to the updater.
+
+**Why this priority**: Without a gate the rule lasts until the next edit (CLAUDE.md, "Shared logic has exactly one home").
+
+**Independent Test**: In a scratch copy of the workflow, add the Wing Commander context step, an App secret, or a write-scoped permission to a candidate job; the gate fails and names the job. Remove it; the gate passes.
+
+**Acceptance Scenarios**:
+
+1. **Given** the updater workflow, **When** a candidate job gains a repository credential by any route (context step, secret reference, App-token action, write permission, credential-bearing input), **Then** the gate fails naming the job and the route.
+2. **Given** a credentialed job, **When** it gains a step that executes candidate code or starts an agent, **Then** the gate fails.
+3. **Given** a new job that runs candidate code but is not yet declared as a candidate job, **When** the gate runs, **Then** it fails rather than passing it unchecked.
+
+---
+
+### Edge Cases
+
+- A candidate job fails partway: the credentialed job must still report the failure on the issue/PR from what the candidate job uploaded (or from the absence of an upload), as today.
+- "Re-run failed jobs" carries a passed job's outputs and artifacts into the next attempt; a credentialed job must not act on a stale attempt's artifact as if it were current.
+- A patch release that skips the end-to-end stage: fewer candidate jobs run, and the credentialed jobs still act correctly.
+- No candidate is found: no candidate jobs run and no extra jobs are added to the run.
+- The candidate agent writes something into its artifact that looks like instructions: the credentialed job treats it only as data and never executes or interprets it.
+- An adopted release (after the version-bump PR merges) runs in stages with credentials as it does today; this feature applies only before adoption.
+
+## Requirements *(mandatory)*
+
+### Functional Requirements
+
+- **FR-001**: Every job that executes candidate code MUST hold no repository credential: no App token, no App ID or private key, no write-scoped default token, and no input or file that carries one.
+- **FR-002**: Every job that holds a repository credential MUST execute no candidate code and start no agent session.
+- **FR-003**: Candidate jobs MUST pass their results to credentialed jobs only as artifacts; job outputs from a candidate job MUST NOT be interpolated into a credentialed job's commands.
+- **FR-004**: A credentialed job MUST validate a candidate result before acting on it: present, well-formed against a declared shape, produced by the same run and run attempt it is acting for, and within a size bound. A result that fails validation MUST stop the action and be reported visibly.
+- **FR-005**: A credentialed job applying a candidate's version-bump diff MUST reject any diff that touches a path outside the set a version bump may change, and MUST report the rejection.
+- **FR-006**: The updater MUST continue to produce the same externally visible results as today for the same inputs: the version-bump PR, its verification and end-to-end outcomes, issue labels and comments, and pushed branches.
+- **FR-007**: The end-to-end stage's push to the scratch repository MUST follow the owner's choice of where it runs: [NEEDS CLARIFICATION: Does the push to the scratch repository stay in the candidate job, holding only the scratch-scoped token (which is not a repository credential for this repository), or move to a separate credentialed job that pushes the agent's result from an artifact?]
+- **FR-008**: A gate MUST fail when a candidate job holds a repository credential by any route, when a credentialed job executes candidate code or starts an agent, or when a job that executes candidate code is not classified as either; the gate MUST be one of the PR-time gates the local gate runner runs.
+- **FR-009**: Runs with no candidate MUST NOT gain any job compared with today.
+- **FR-010**: The rule MUST cover [NEEDS CLARIFICATION: only the Spec Kit updater workflow (`prepare`, `verify`, `e2e-stage`), or every workflow in this repository that can execute an unadopted Spec Kit release?]
+- **FR-011**: The extra Actions minutes from splitting jobs MUST stay within [NEEDS CLARIFICATION: what cost is acceptable — any number of extra jobs, at most one extra job per candidate run (merging the credentialed work into one job), or a stated minute budget per candidate run?]
+- **FR-012**: The reference documentation that lists the updater's jobs and switches MUST be updated in the same change to describe the candidate/credentialed split.
+
+### Key Entities
+
+- **Candidate job**: a job that executes candidate code; holds at most read-only access to this repository and, where needed, a model-provider token and a scratch-scoped token.
+- **Credentialed job**: a job that holds this repository's App token; runs only this repository's adopted code.
+- **Candidate result artifact**: diff, verification outcome, end-to-end outcome and diagnostics; stamped with run ID and run attempt; validated before use.
+- **Version-bump path allowlist**: the set of paths a version-bump diff may touch.
+- **Job classification**: the declaration the gate reads that marks each job as candidate or credentialed.
+
+## Success Criteria *(mandatory)*
+
+### Measurable Outcomes
+
+- **SC-001**: In every updater run that executes candidate code after the change, 0 candidate jobs hold a repository credential, verified from the run's job definitions and logs.
+- **SC-002**: For candidate runs replayed on the same inputs before and after the change, 100% of the PRs, labels, comments and branches produced match in content.
+- **SC-003**: Introducing a repository credential into any candidate job, by each of the routes named in FR-008, makes the gate fail in 100% of attempts.
+- **SC-004**: A tampered, stale or oversized candidate result is refused and reported in 100% of test cases, and never silently applied.
+- **SC-005**: Runs with no candidate (25 of 32 in the 30-day sample) show no added jobs or Actions minutes.
+
+## Assumptions
+
+- The model-provider OAuth token the agent needs is not a repository credential: it grants no access to this repository.
+- The scratch-scoped App token, minted for the scratch repository only, is not a repository credential for this repository; whether a candidate job may hold it is FR-007's question.
+- A read-only default `GITHUB_TOKEN` (to check out this repository and the pipeline) is acceptable in a candidate job.
+- Artifacts are the only transfer channel; their contents are untrusted data to the credentialed job.
+- Once a release is adopted, its code runs in every stage with credentials as it does today; this feature does not change that.
+- Behaviour of the updater for consumers that call it as a reusable workflow stays compatible; the published contract does not change.
