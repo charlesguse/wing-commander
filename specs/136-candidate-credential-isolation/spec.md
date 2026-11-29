@@ -57,7 +57,7 @@ As the repository owner, I want the updater to keep doing everything it does tod
 1. **Given** candidate results uploaded by the candidate jobs, **When** a credentialed job runs, **Then** it opens or updates the version-bump PR and posts outcomes equivalent to today's.
 2. **Given** a credentialed job, **When** it acts, **Then** it executes no candidate code and starts no agent session; it treats the candidate results as data only.
 3. **Given** a candidate result that is missing, malformed, from another run or run attempt, or larger than the expected bound, **When** a credentialed job reads it, **Then** it refuses to act on it and reports the refusal visibly (as a failed check or an issue comment) rather than silently proceeding or silently skipping.
-4. **Given** a diff artifact, **When** the credentialed job applies it, **Then** it confines the change to the paths a version bump is allowed to touch, and rejects a diff that touches anything else (for example, workflows, `.github/actions/`, `.claude/`, or `.specify/memory/`).
+4. **Given** a diff artifact, **When** the credentialed job applies it, **Then** it confines the change to the paths a version bump is allowed to touch, and rejects a diff that touches anything else (for example, workflows, anything under `.github/actions/` other than the preflight action's `SPECKIT_SUPPORTED_VERSION` constant, anything under `.claude/` other than `.claude/skills/speckit-*`, or `.specify/memory/`).
 
 ---
 
@@ -117,7 +117,7 @@ As a maintainer, I want a gate that fails when a job that runs candidate code is
 
 - **SC-001**: In every updater run that executes candidate code after the change, 0 candidate jobs hold a repository credential, verified from the run's job definitions and logs.
 - **SC-002**: For candidate runs replayed on the same inputs before and after the change, 100% of the PRs, labels, comments and branches produced match in content.
-- **SC-003**: Introducing a repository credential into any candidate job, by each of the routes named in FR-008, makes the gate fail in 100% of attempts.
+- **SC-003**: Introducing a repository credential into any candidate job, by each of the routes named in User Story 3, acceptance scenario 1, makes the gate fail in 100% of attempts.
 - **SC-004**: A tampered, stale or oversized candidate result is refused and reported in 100% of test cases, and never silently applied.
 - **SC-005**: Runs with no candidate (25 of 32 in the 30-day sample) show no added jobs or Actions minutes.
 
@@ -129,3 +129,7 @@ As a maintainer, I want a gate that fails when a job that runs candidate code is
 - Artifacts are the only transfer channel; their contents are untrusted data to the credentialed job.
 - Once a release is adopted, its code runs in every stage with credentials as it does today; this feature does not change that.
 - Behaviour of the updater for consumers that call it as a reusable workflow stays compatible; the published contract does not change.
+
+[NEEDS CLARIFICATION: Does FR-002 forbid every agent session in a credentialed job (which also splits evaluate-path and comment-reply), or only agent sessions that drive candidate code or read candidate results?]
+[NEEDS CLARIFICATION: When a credentialed job is re-run after 'Re-run failed jobs' and the candidate job is carried over, should the candidate artifact's attempt stamp match the current attempt or the attempt the producing job reports?]
+[NEEDS CLARIFICATION: May a credentialed job read a candidate job's outputs in `if:` conditions and `env:` (never in run: text), or must every candidate result travel only as an artifact?]
