@@ -830,6 +830,46 @@ def run():
               "runs at {0!r}; prove reaches it only through a function-level import.".format(stage))
     else:
         print("[ok] a function-level import does not make prove the directed stage")
+
+    # #889 (found by review-until-clean pass 2 of #1389): a module that does
+    # not parse falls back to line regexes, and the module-level reading
+    # keeps the old graph's column-0 rule -- an indented import there is a
+    # function-level one the per-job scan must not gain.
+    from board_prove import _imported_names  # noqa: E402
+    unparsable = "import board_top\n\ndef f(:\n    import board_inner\n"
+    for nested, want in ((True, {"board_top", "board_inner"}), (False, {"board_top"})):
+        got_names = set(_imported_names(unparsable, nested))
+        if got_names != want:
+            failures += 1
+            print("::error::verify-board-prove: an unparsable module's {0} imports read as {1}; "
+                  "expected {2}.".format("nested" if nested else "module-level",
+                                         sorted(got_names), sorted(want)))
+        else:
+            print("[ok] an unparsable module's {0} imports fall back to the right regex".format(
+                "nested" if nested else "module-level"))
+
+    # #889 (found by review-until-clean pass 2 of #1389): board-loop's prove
+    # job, through the per-job scan (module-level imports only), reaches
+    # every first-party module board_prove.py imports at module level -- so
+    # the decide step's directed stage covers a change to one, and moving
+    # such an import into a function shows up here.
+    with open(os.path.join(REPO_ROOT, ".github", "scripts", "board_prove.py"), encoding="utf-8") as fh:
+        module_level = {".github/scripts/{0}.py".format(m)
+                        for m in _imported_names(fh.read(), nested=False)
+                        if os.path.isfile(os.path.join(REPO_ROOT, ".github", "scripts", m + ".py"))}
+    os.chdir(REPO_ROOT)
+    try:
+        prove_reach = set(scan_job_uses_graph(".github/workflows/board-loop.yml").get("prove", []))
+    finally:
+        os.chdir(previous_cwd)
+    missing = sorted((module_level | {".github/scripts/wc_repo_files.py"}) - prove_reach)
+    if missing:
+        failures += 1
+        print("::error::verify-board-prove: board-loop's prove job (per-job scan) does not reach "
+              "{0}, which board_prove.py must import at module level.".format(missing))
+    else:
+        print("[ok] board-loop's prove job reaches board_prove.py's module-level imports {0}".format(
+            sorted(module_level)))
     # #889: a rename away from a path changes that path too. The prove
     # decide step reads REST pulls/N/files, whose `previous_filename`
     # `gh pr view --json files` does not carry.

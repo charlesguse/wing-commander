@@ -22,6 +22,9 @@ import json
 import yaml
 from collections import namedtuple
 
+# Top level, not inside _composite_files(): the per-job scan reads only a
+# module's module-level imports (_script_import_graph()), and board-loop's
+# prove job must reach this module.
 from wc_repo_files import repo_files
 
 # One definition of a waiver row, shared by verify-board-prove.py and
@@ -178,9 +181,10 @@ def is_safe_redrive_target(workflow_text, workflow_dispatch_inputs=None):
 
 def _resolve_script_imports(text):
     """research.md D5 (FR-013/FR-014/FR-015): resolves every
-    `.github/scripts/<module>.py` reference in TEXT to that file, whether
-    it is a bare script path (`python3 .github/scripts/board_stand_down.py`)
-    or, within text that also carries the
+    `.github/scripts/<module>.py` or `<name>.sh` reference in TEXT to that
+    file, whether it is a bare script path
+    (`python3 .github/scripts/board_stand_down.py`,
+    `bash .github/scripts/verify-watchdog-run.sh`) or, for a `.py` within text that also carries the
     `sys.path.insert(0, ".github/scripts")` idiom, a `from X import Y`/
     `import X` naming a module under that directory. Shared by
     scan_dispatchable_and_uses_graph() and scan_job_uses_graph() (T045) --
@@ -190,13 +194,13 @@ def _resolve_script_imports(text):
     a helper executed only inside a composite a workflow `uses:` is
     otherwise invisible to this scan."""
     resolved = set()
-    # A bare script path (`python3 .github/scripts/X.py`) -- unambiguous
+    # A bare script path (`python3 .github/scripts/X.py`, or a `.sh`) -- unambiguous
     # regardless of import style, e.g. board_stand_down.py's own call site --
     # or the pristine-snapshot equivalent (`$RUNNER_TEMP/wc-pristine/
     # scripts/X.py`, specs/097-recorded-stop-point T007/D8), or a
     # composite's own trusted-directory-relative equivalent
-    # (`$GITHUB_ACTION_PATH/../../scripts/X.py`, maintainer review fold
-    # leg-0).
+    # (`$GITHUB_ACTION_PATH/../../scripts/X.py`, braced or not, maintainer
+    # review fold leg-0).
     for match in SCRIPT_PATH_RE.finditer(text):
         name = match.group(1) or match.group(2) or match.group(3)
         candidate = "{0}/{1}".format(SCRIPTS_DIR, name)
@@ -238,6 +242,7 @@ def _yaml_doc(text):
 # names of every absolute import (module-level or nested in a function) and
 # of the module-level ones alone.
 _IMPORTED_NAMES = {}
+_TOP_LEVEL_IMPORT_RE = re.compile(r"^(?:from (\w+) import|import (\w+))\b", re.MULTILINE)
 _FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 
 
@@ -253,15 +258,18 @@ def _imported_names(text, nested=True):
     """{name} for every `import name[.x]` / `from name[.x] import y` in TEXT:
     wherever it sits when NESTED, else only those that run when the module
     is imported (not inside a function). A module that does not parse falls
-    back to the line regex, so it still reaches what it reached before."""
+    back to line regexes: any indentation when NESTED, column 0 (the old
+    graph's rule) when not, so the per-job scan never gains a
+    function-level import from a module it cannot parse."""
     if text not in _IMPORTED_NAMES:
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")  # a module's own escape-sequence warnings
                 tree = ast.parse(text)
         except (SyntaxError, ValueError):
-            names = frozenset(m.group(1) or m.group(2) for m in SCRIPT_IMPORT_RE.finditer(text))
-            _IMPORTED_NAMES[text] = (names, names)
+            _IMPORTED_NAMES[text] = tuple(
+                frozenset(m.group(1) or m.group(2) for m in regex.finditer(text))
+                for regex in (SCRIPT_IMPORT_RE, _TOP_LEVEL_IMPORT_RE))
         else:
             every, module_level = set(), set()
             for node in ast.walk(tree):
