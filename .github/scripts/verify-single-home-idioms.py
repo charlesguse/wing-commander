@@ -199,8 +199,12 @@ whose body ends `|| echo ...` / `|| printf ...` -- in a workflow or
 composite `run:`, or a `.github/actions/**/*.sh` script -- appends its
 fallback to whatever the command printed before failing (jq's `[]`
 then `[]` again). The one home for the fallback is the assignment:
-`x="$(cmd)" || x='[]'`. The `[ ... ] && echo a || echo b` test ternary
-is exempt; anything else safe is waived with its reason.
+`x="$(cmd)" || x='[]'`. The body is lexed to find its real end, so the
+fallback is still seen piped on (`|| echo 0 | tr ...`), before a trailing
+`;` or comment line, as `|| { echo 0; }`, at the end of a `case` arm, and
+in a backtick substitution (#889 bl-74f4fedf). The `[ ... ] && echo a ||
+echo b` test ternary -- also nested in a `{ ...; }` after a `[ ... ] ||`
+-- is exempt; anything else safe is waived with its reason.
 
 Waivers: `.github/scripts/single-home-waivers.json`, same shape as Gate
 31's `stage-invariant-waivers.json` -- `{file, check, pattern, count,
@@ -1470,7 +1474,10 @@ def check_shared_path_workdir(root="."):
 # Exempt without a waiver: the test ternary, `$([ "$a" = x ] && echo y ||
 # echo z)` -- every command left of the `||` but the last is a `[`/`[[`/
 # `test` that prints nothing, and the last is the `echo`/`printf` itself,
-# so at most one of the two echoes ever prints. Nothing else is guessed
+# so at most one of the two echoes ever prints. The same holds nested,
+# `$([ "$ok" != true ] || { [ "$t" = 0 ] && echo true || echo false; })`
+# (implement.yml): any other `echo` left of the fallback must be followed
+# directly by `||`, since an echo that succeeds stops that `||`. Nothing else is guessed
 # safe: a command that "cannot print on failure" is fixed or waived with
 # its reason, never inferred here.
 #
@@ -1478,124 +1485,707 @@ def check_shared_path_workdir(root="."):
 # literal outside any substitution: modelling the outer quoting would let
 # an apostrophe in a heredoc body desync it and hide every real site after
 # it. That errs toward a finding, which a waiver can name.
+#
+# Each body is lexed (_sh_lex below), not regex-matched, so the check finds
+# the substitution's true end and its last command list: the fallback is
+# still the tail when a `| tr ...` pipes it on, a `;` or comment line
+# follows it, it is a `{ echo 0; }` group, or it ends a `case` arm (whose
+# `pat)` no longer closes the substitution). Backtick substitutions are
+# found by lexing the whole text, since a backtick in a comment or a
+# quoted string is markdown, not a command (#889 bl-74f4fedf).
 # --------------------------------------------------------------------------
 SUBST_FALLBACK_HINT = ('x="$(cmd)" || x=\'fallback\' (an assignment-level '
                        'fallback replaces what cmd printed; one inside the '
                        '$( ) appends to it)')
-_SF_FALLBACK_RE = re.compile(r"(?:echo|printf)(?:\s|$)")
-_SF_TEST_RE = re.compile(r"(?:\[\[?|test)(?:\s|$)")
 _SF_BLOCK_KEY_RE = re.compile(r"\brun:\s*[|>][-+0-9]*\s*(?:#.*)?$")
 
 
-def _scan_substitution(text, start):
-    """Parse the `$( ... )` whose body begins at `start` (just past the
-    `$(`). Returns (end, ops): `end` is the index of the closing `)` (or
-    None if unbalanced), `ops` the (kind, index) of each `&&`/`||`/`|`/
-    `;`/newline at the body's own top level -- outside quotes and nested
-    substitutions/subshells. A newline is recorded only where it separates
-    commands: not at the body's start, after `&&`/`||`/`|`/`|&`/`;` (bash
-    continues the list across any blank or comment lines there) or after
-    another newline. Heredoc bodies are not modelled; a run block that
-    needs one inside a substitution is rare enough to waive."""
-    stack = ["sub"]
-    ops = []
-    cont = True  # no command since the body's start or the last operator
-    i, n = start, len(text)
+# A small shell lexer, enough to find where a `$( ... )` really ends and
+# what its body's lists are: quotes, `$'...'`, nested `$( )`, `$(( ))`,
+# `${ }`, backticks, here-doc bodies, `{ }`/`( )` groups, and `case ... in
+# pat) ... ;; esac` -- whose `pat)` is not a closing paren (#889
+# bl-74f4fedf). It is not a shell parser: `if`/`while`/`for` are not
+# modelled (their reserved words only split commands), so a fallback
+# inside one is not seen as the body's tail.
+_SH_META = " \t\n|&;<>()"
+_SH_SPLIT_WORDS = {"then", "do", "else", "elif", "if", "while", "until"}
+_SH_REDIR_RE = re.compile(r"&>>?|<<<|<<-?|<>|>&|<&|>>|>\||[<>]")
+_SH_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^]]*\])?\+?=")
+
+
+class _ShUnlexable(Exception):
+    """A quote, expansion, group or here-doc the lexer opened never
+    closed. In a block bash accepts, that is the lexer losing its place,
+    so the block is reported, not skipped (#1413 review). `at` is the
+    offset of what was opened; the message leaves it out, so a waiver
+    quoting the finding does not go stale when lines above it move."""
+
+    def __init__(self, msg, at=0):
+        super().__init__(msg)
+        self.at = at
+
+
+def _sh_skip_squote(text, i):
+    """`i` is on an opening `'`; return the index past its close."""
+    close = text.find("'", i + 1)
+    if close < 0:
+        raise _ShUnlexable("unterminated '", i)
+    return close + 1
+
+
+def _sh_skip_tick(text, i, ticks):
+    """`i` is on an opening backtick; return the index past its close and
+    record the (open, close) pair in `ticks`."""
+    j, n = i + 1, len(text)
+    while j < n and text[j] != "`":
+        j += 2 if text[j] == "\\" else 1
+    if j >= n:
+        raise _ShUnlexable("unterminated backtick", i)
+    if ticks is not None:
+        ticks.append((i, j))
+    return j + 1
+
+
+def _sh_skip_dq(text, i, ticks):
+    """`i` is on an opening `"`; return the index past its close. A `$'`
+    in double quotes is a `$` and an apostrophe, not an ANSI-C quote."""
+    at, i, n = i, i + 1, len(text)
     while i < n:
         c = text[i]
-        top = stack[-1]
-        if top == "dq":
+        if c == "\\":
+            i += 2
+        elif c == '"':
+            return i + 1
+        elif c == "`":
+            i = _sh_skip_tick(text, i, ticks)
+        elif c == "$" and not text.startswith("$'", i):
+            i = _sh_skip_dollar(text, i, ticks)
+        else:
+            i += 1
+    raise _ShUnlexable("unterminated \"", at)
+
+
+def _sh_skip_balanced(text, i, ticks, depth=0):
+    """Skip a run of parens starting at `i` (depth already `depth`) to the
+    index past the paren that brings it back to zero. A `#` that starts
+    a word (an array literal's or a `f() ( )` body's comment) runs to the
+    end of its line."""
+    at, n = i, len(text)
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "#" and i > 0 and text[i - 1] in " \t\n":
+            nl = text.find("\n", i)
+            i = n if nl < 0 else nl
+            continue
+        if c == "'":
+            i = _sh_skip_squote(text, i)
+            continue
+        if c == '"':
+            i = _sh_skip_dq(text, i, ticks)
+            continue
+        if c == "`":
+            i = _sh_skip_tick(text, i, ticks)
+            continue
+        if c == "$" and text.startswith("$(", i) and not text.startswith("$((", i):
+            i = _sh_skip_dollar(text, i, ticks)
+            continue
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth <= 0:
+                return i + 1
+        i += 1
+    raise _ShUnlexable("unbalanced (", at)
+
+
+def _sh_skip_dollar(text, i, ticks):
+    """`i` is on a `$`; return the index past the expansion it opens (or
+    past the `$` alone)."""
+    n = len(text)
+    if text.startswith("$((", i):
+        return _sh_skip_balanced(text, i + 3, ticks, depth=2)
+    if text.startswith("$(", i):
+        end, _toks = _sh_lex(text, i + 2, ticks=ticks)
+        if end is None:
+            raise _ShUnlexable("unterminated $(", i)
+        return end + 1
+    if text.startswith("${", i):
+        depth, j = 0, i + 1
+        while j < n:
+            c = text[j]
             if c == "\\":
-                i += 2
+                j += 2
+                continue
+            if c == "'":
+                j = _sh_skip_squote(text, j)
                 continue
             if c == '"':
-                stack.pop()
-            elif text.startswith("$(", i):
-                stack.append("sub")
-                i += 2
+                j = _sh_skip_dq(text, j, ticks)
                 continue
-            i += 1
-            continue
-        # top is "sub" (a `$(` or a bare `(` subshell)
-        comment = c == "#" and (i == start or text[i - 1] in " \t\n;")
-        if (len(stack) == 1 and c not in " \t\n" and not comment
-                and text[i:i + 2] != "\\\n"):
-            cont = False
+            if c == "$":
+                j = _sh_skip_dollar(text, j, ticks)
+                continue
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    return j + 1
+            j += 1
+        raise _ShUnlexable("unterminated ${", i)
+    if text.startswith("$'", i):
+        j = i + 2
+        while j < n and text[j] != "'":
+            j += 2 if text[j] == "\\" else 1
+        if j >= n:
+            raise _ShUnlexable("unterminated $'", i)
+        return j + 1
+    return i + 1
+
+
+def _sh_read_word(text, i, ticks):
+    """Read one word starting at `i`; return the index past it."""
+    n = len(text)
+    start = i
+    while i < n:
+        c = text[i]
         if c == "\\":
             i += 2
             continue
         if c == "'":
-            close = text.find("'", i + 1)
-            i = n if close < 0 else close + 1
+            i = _sh_skip_squote(text, i)
             continue
         if c == '"':
-            stack.append("dq")
+            i = _sh_skip_dq(text, i, ticks)
+            continue
+        if c == "`":
+            i = _sh_skip_tick(text, i, ticks)
+            continue
+        if c == "$":
+            i = _sh_skip_dollar(text, i, ticks)
+            continue
+        if c == "(" and i > start:
+            # `arr=(a b)`, an extglob `@(a|b)`, a `f()` definition.
+            i = _sh_skip_balanced(text, i, ticks)
+            continue
+        if c in _SH_META:
+            break
+        i += 1
+    return i
+
+
+def _sh_heredoc_delim(word):
+    """(delimiter, quoted) of a here-doc word such as `'EOF'` or `EOF`."""
+    quoted = any(q in word for q in "'\"\\")
+    return re.sub(r"[\"'\\]", "", word), quoted
+
+
+def _sh_skip_heredocs(text, i, pending, ticks):
+    """`i` is at the start of the line after a `<<WORD` line; skip each
+    pending body through its terminator line. An unquoted body expands
+    backticks, so they are recorded; one may span lines of the body."""
+    n = len(text)
+    for delim, strip_tabs, quoted in pending:
+        body = i
+        while i < n:
+            nl = text.find("\n", i)
+            line = text[i:n if nl < 0 else nl]
+            if (line.lstrip("\t") if strip_tabs else line) == delim:
+                body_end, i = i, (n if nl < 0 else nl + 1)
+                break
+            i = n if nl < 0 else nl + 1
+        else:
+            raise _ShUnlexable(f"here-doc {delim!r} has no terminator line",
+                               body)
+        if not quoted:
+            seg, j = text[:body_end], body
+            while j < body_end:
+                if seg[j] == "\\":
+                    j += 2
+                elif seg[j] == "`":
+                    j = _sh_skip_tick(seg, j, ticks)
+                else:
+                    j += 1
+    return i
+
+
+def _sh_lex(text, start, ticks=None, top=False):
+    """Lex the `$( ... )` body that begins at `start` (just past the `$(`).
+    Returns (end, toks): `end` is the index of the closing `)` (None if
+    unbalanced); with `top` the whole of `text` from `start` is lexed and
+    an unmatched `)` is ignored. Each token is (kind, index): a word `w`,
+    a redirection target `rw`, an operator (`&&`, `||`, `|`, `;`, `&`,
+    newline, `;;`, or `kw` for a reserved word that splits commands),
+    `{`/`}`/`(`/`)` for a group, and `case`, `arm` (a pattern's closing
+    paren) and `esac`."""
+    toks = []
+    stack = []        # "(" / "{" groups, or ["case", state]
+    cmdpos = True     # the next word starts a command
+    redir = False     # the next word is a redirection target
+    heredocs = []
+    i, n = start, len(text)
+    while i < n:
+        c = text[i]
+        case = stack[-1] if stack and isinstance(stack[-1], list) else None
+        if c in " \t":
             i += 1
             continue
-        if comment:
+        if c == "\\" and text.startswith("\\\n", i):
+            i += 2
+            continue
+        if c == "\n":
+            toks.append(("\n", i))
+            cmdpos = True
+            i += 1
+            if heredocs:
+                i = _sh_skip_heredocs(text, i, heredocs, ticks)
+                heredocs = []
+            continue
+        if c == "#":
             nl = text.find("\n", i)
             i = n if nl < 0 else nl
             continue
-        if text.startswith("$(", i) or c == "(":
-            stack.append("sub")
-            i += 2 if c == "$" else 1
-            continue
-        if c == ")":
-            stack.pop()
-            if not stack:
-                return i, ops
+        if case and case[1] == "pat":
+            j = _sh_read_word(text, i, ticks)
+            if text[i:j] == "esac":
+                stack.pop()
+                toks.append(("esac", i))
+                cmdpos = False
+                i = j
+                continue
+            if c == "(":
+                i += 1
+                continue
+            # The pattern runs to its unquoted, unnested `)`.
+            depth, i0 = 0, i
+            while i < n:
+                c = text[i]
+                if c == "\\":
+                    i += 2
+                    continue
+                if c == "'":
+                    i = _sh_skip_squote(text, i)
+                    continue
+                if c == '"':
+                    i = _sh_skip_dq(text, i, ticks)
+                    continue
+                if c == "`":
+                    i = _sh_skip_tick(text, i, ticks)
+                    continue
+                if c == "$":
+                    i = _sh_skip_dollar(text, i, ticks)
+                    continue
+                if c == "(":
+                    depth += 1
+                elif c == ")":
+                    if depth == 0:
+                        break
+                    depth -= 1
+                i += 1
+            if i >= n:
+                raise _ShUnlexable("a case pattern has no closing )", i0)
+            toks.append(("arm", i))
+            case[1] = "body"
+            cmdpos = True
             i += 1
             continue
-        if len(stack) == 1:
-            two = text[i:i + 2]
-            if two in ("&&", "||", "|&"):
-                ops.append((two if two != "|&" else "|", i))
-                cont = True
-                i += 2
+        if text.startswith(";;", i) or text.startswith(";&", i):
+            if case and case[1] == "body":
+                toks.append((";;", i))
+                case[1] = "pat"
+                cmdpos = True
+                i += 3 if text.startswith(";;&", i) else 2
                 continue
-            if c == "|" or c == ";":
-                ops.append((c, i))
-                cont = True
-            elif c == "\n" and not cont:
-                ops.append(("\n", i))
-                cont = True
-        i += 1
-    return None, ops
+        if text.startswith("&&", i) or text.startswith("||", i):
+            toks.append((text[i:i + 2], i))
+            cmdpos = True
+            i += 2
+            continue
+        if c in "<>" and text.startswith("(", i + 1):
+            # A process substitution `<( )`/`>( )` is a word, not a
+            # redirection: left as `<` it made the next word a redirection
+            # target and hid a `|| echo` after it (#1413 review).
+            end, _toks = _sh_lex(text, i + 2, ticks=ticks)
+            if end is None:
+                raise _ShUnlexable(f"unterminated {c}(", i)
+            toks.append(("rw" if redir else "w", i))
+            redir = False
+            cmdpos = False
+            i = end + 1
+            continue
+        if c in "<>" or text.startswith("&>", i):
+            m = _SH_REDIR_RE.match(text, i)
+            op = m.group(0)
+            i = m.end()
+            if op in ("<<", "<<-"):
+                while i < n and text[i] in " \t":
+                    i += 1
+                j = _sh_read_word(text, i, None)
+                delim, quoted = _sh_heredoc_delim(text[i:j])
+                heredocs.append((delim, op == "<<-", quoted))
+                i = j
+            else:
+                redir = True
+            continue
+        if text.startswith("|&", i):
+            toks.append(("|", i))
+            cmdpos = True
+            i += 2
+            continue
+        if c in "|;&":
+            toks.append((c, i))
+            cmdpos = True
+            i += 1
+            continue
+        if c == "(" and cmdpos and text.startswith("((", i):
+            # An arithmetic command: its `<<` is a shift, not a here-doc
+            # (#1413 review). It is one command, like a word.
+            toks.append(("w", i))
+            cmdpos = False
+            i = _sh_skip_balanced(text, i, ticks)
+            continue
+        if c == "(":
+            if cmdpos:
+                stack.append("(")
+                toks.append(("(", i))
+                i += 1
+                continue
+            i = _sh_skip_balanced(text, i, ticks)
+            continue
+        if c == ")":
+            if stack and stack[-1] == "(":
+                stack.pop()
+                toks.append((")", i))
+                cmdpos = False
+                i += 1
+                continue
+            if top:
+                i += 1
+                continue
+            return i, toks
+        j = _sh_read_word(text, i, ticks)
+        if j == i:
+            i += 1
+            continue
+        word = text[i:j]
+        if redir:
+            toks.append(("rw", i))
+            redir = False
+        elif case and case[1] == "subject":
+            case[1] = "in"
+        elif case and case[1] == "in" and word == "in":
+            case[1] = "pat"
+        elif cmdpos and word == "{":
+            stack.append("{")
+            toks.append(("{", i))
+        elif cmdpos and word == "}" and stack and stack[-1] == "{":
+            stack.pop()
+            toks.append(("}", i))
+            cmdpos = False
+        elif cmdpos and word == "case":
+            stack.append(["case", "subject"])
+            toks.append(("case", i))
+            cmdpos = False
+        elif cmdpos and word == "esac" and case and case[1] == "body":
+            stack.pop()
+            toks.append((";;", i))
+            toks.append(("esac", i))
+            cmdpos = False
+        elif cmdpos and word == "!":
+            pass
+        elif cmdpos and word in _SH_SPLIT_WORDS:
+            toks.append(("kw", i))
+        else:
+            toks.append(("w", i))
+            cmdpos = False
+        i = j
+    if heredocs:
+        raise _ShUnlexable("a here-doc body is missing", n)
+    if top and stack:
+        raise _ShUnlexable("a group or case is never closed", n)
+    return (n if top else None), toks
+
+
+def _sh_parse(toks):
+    """Parse lexer tokens into a list: a list is [and_or, ...], an and_or
+    [(op, pipeline), ...] with op None for the first, a pipeline
+    [command, ...], and a command ("simple", [word tok index, ...]),
+    ("group", list) or ("case", [arm list, ...])."""
+    pos = [0]
+
+    def parse_list(stops):
+        lst, ao, pipe, op = [], None, None, None
+        while pos[0] < len(toks):
+            kind, _at = toks[pos[0]]
+            if kind in stops:
+                break
+            pos[0] += 1
+            if kind in (";", "&", "\n", "kw", ";;", "}", ")", "esac"):
+                if kind in ("\n",) and (ao is None or pipe is None
+                                         or op == "|"):
+                    continue  # a newline after `&&`/`||`/`|` continues
+                if ao:
+                    lst.append(ao)
+                ao, pipe, op = None, None, None
+                continue
+            if kind in ("&&", "||"):
+                op, pipe = kind, None
+                continue
+            if kind == "|":
+                op = "|"
+                continue
+            if kind in ("w", "rw"):
+                if pipe is not None and op is None:
+                    cmd = pipe[-1]
+                    if cmd[0] == "simple":
+                        cmd[1].append(pos[0] - 1)
+                    continue  # a redirection after a group
+                cmd = ("simple", [pos[0] - 1])
+            elif kind in ("{", "("):
+                inner = parse_list({"}" if kind == "{" else ")"})
+                pos[0] += 1
+                cmd = ("group", inner)
+            elif kind == "case":
+                arms = []
+                while pos[0] < len(toks) and toks[pos[0]][0] not in ("esac",):
+                    k2 = toks[pos[0]][0]
+                    pos[0] += 1
+                    if k2 == "arm":
+                        arms.append(parse_list({";;", "esac"}))
+                        if pos[0] < len(toks) and toks[pos[0]][0] == ";;":
+                            pos[0] += 1
+                pos[0] += 1
+                cmd = ("case", arms)
+            else:
+                continue
+            if op in (None, "&&", "||") and (pipe is None or op != "|"):
+                pipe = [cmd]
+                if ao is None:
+                    ao = [(None, pipe)]
+                else:
+                    ao.append((op, pipe))
+            else:
+                pipe.append(cmd)
+            op = None
+        if ao:
+            lst.append(ao)
+        return lst
+
+    return parse_list(set())
+
+
+def _sh_cmd_name(text, toks, cmd):
+    """The command name of a simple command: its first word that is not
+    an assignment or a redirection target."""
+    for k in cmd[1]:
+        kind, at = toks[k]
+        if kind != "w":
+            continue
+        word = text[at:_sh_read_word(text, at, None)]
+        if not _SH_ASSIGN_RE.match(word):
+            return word
+    return ""
+
+
+def _sh_starts_with_echo(text, toks, pipe):
+    cmd = pipe[0]
+    if cmd[0] == "simple":
+        return _sh_cmd_name(text, toks, cmd) in ("echo", "printf")
+    if cmd[0] == "group" and cmd[1]:
+        return _sh_starts_with_echo(text, toks, cmd[1][0][0][1])
+    return False
+
+
+def _sh_tail_fallbacks(text, toks, lst):
+    """Token index of each `|| echo`/`|| printf` whose output ends a tail
+    of `lst`: the last and-or list's final `||`, then recursively the
+    groups and case arms of its last pipeline. A `||` followed by another
+    command (a loop body's `... || printf x; done`) is not a tail."""
+    if not lst:
+        return
+    ao = lst[-1]
+    op, pipe = ao[-1]
+    if op == "||" and _sh_starts_with_echo(text, toks, pipe):
+        # The `||` token sits just before the pipeline's first token.
+        first = _sh_first_tok(pipe[0])
+        k = first - 1
+        while k >= 0 and toks[k][0] != "||":
+            k -= 1
+        yield k
+    for cmd in pipe:
+        if cmd[0] == "group":
+            yield from _sh_tail_fallbacks(text, toks, cmd[1])
+        elif cmd[0] == "case":
+            for arm in cmd[1]:
+                yield from _sh_tail_fallbacks(text, toks, arm)
+
+
+def _sh_first_tok(cmd):
+    if cmd[0] == "simple":
+        return cmd[1][0]
+    lst = cmd[1] if cmd[0] == "group" else (cmd[1][0] if cmd[1] else [])
+    if not lst:
+        return 0
+    return _sh_first_tok(lst[0][0][1][0]) - (1 if cmd[0] == "group" else 0)
+
+
+def _sh_test_ternary(text, toks, k):
+    """True when the fallback `||` at token `k` ends a test ternary. The
+    exact boundary (#1413 review): the command just before it is an
+    `echo`/`printf`; every other command that can run before it is a
+    `[`/`[[`/`test` (which prints nothing) followed by `&&`, or a test or
+    `echo`/`printf` followed by `||` that opens a `{ }`/`( )` group (the
+    nested `[ a ] || { [ b ] && echo y || echo n; }` form, where the
+    group runs only when what precedes it printed nothing). Any `;`,
+    newline, `|`, or `||` into a bare command left of the fallback breaks
+    it, since two echoes could then both print. A sibling `case` arm
+    cannot run before the fallback, so its commands are set aside while
+    the case is open."""
+    cmds = []         # (name, next token kind, the kind after that)
+    arms = []         # per open case: (arm start in cmds, set-aside cmds)
+    run = None
+    for idx in range(k + 1):
+        kind = toks[idx][0] if idx < k else "||"
+        if kind in ("w", "rw"):
+            if run is None:
+                run = []
+            run.append(idx)
+            continue
+        if run is not None:
+            after = next((toks[a][0] for a in range(idx + 1, k)
+                          if toks[a][0] != "\n"), None)
+            cmds.append((_sh_cmd_name(text, toks, ("simple", run)), kind,
+                         after))
+            run = None
+        if kind == "case":
+            arms.append([len(cmds), []])
+        elif kind == "arm" and arms:
+            arms[-1][0] = len(cmds)
+        elif kind == ";;" and arms:
+            arms[-1][1].extend(cmds[arms[-1][0]:])
+            del cmds[arms[-1][0]:]
+        elif kind == "esac" and arms:
+            cmds.extend(arms.pop()[1])
+    if not cmds or cmds[-1][0] not in ("echo", "printf") or cmds[-1][1] != "||":
+        return False
+    tests = 0
+    for name, nxt, after in cmds[:-1]:
+        is_test = name in ("[", "[[", "test")
+        tests += is_test
+        if is_test and nxt == "&&":
+            continue
+        if ((is_test or name in ("echo", "printf")) and nxt == "||"
+                and after in ("{", "(")):
+            continue
+        return False
+    return tests > 0
+
+
+def _body_fallback(text, toks):
+    """True when the lexed body has a tail fallback that is not a test
+    ternary."""
+    lst = _sh_parse(toks)
+    return any(not _sh_test_ternary(text, toks, k)
+               for k in _sh_tail_fallbacks(text, toks, lst))
+
+
+def _scan_substitution(text, start):
+    """The index of the `)` closing the `$(` whose body begins at `start`
+    (None if unbalanced), and the body's tokens."""
+    return _sh_lex(text, start)
 
 
 def substitution_fallbacks(text):
-    """Every `$( ... )` in `text` whose body ends `|| echo ...` or
-    `|| printf ...`, minus the test ternary. Yields (offset, body)."""
+    """Every `$( ... )` in `text` whose body's output ends `|| echo ...`
+    or `|| printf ...` (also `| ...` after it, a trailing `;` or comment,
+    `|| { echo ...; }`, or the same at the end of a `case` arm), minus
+    the test ternary. Yields (offset, body)."""
     for m in re.finditer(r"\$\((?!\()", text):
         start = m.end()
-        end, ops = _scan_substitution(text, start)
-        if end is None:
-            continue
-        ors = [i for kind, i in ops if kind == "||"]
-        if not ors:
-            continue
-        last_or = ors[-1]
-        # The `||` must be the body's last list operator: one followed by
-        # another command (`... || printf x\n done`, a loop's body) is not
-        # a fallback for the whole substitution.
-        if any(i > last_or and (kind != "\n" or text[i:end].strip())
-               for kind, i in ops):
-            continue
-        # Past any comment lines bash skips after a line-ending `||`.
-        tail = re.sub(r"^(?:\s*#[^\n]*\n)*\s*", "", text[last_or + 2:end])
-        if not _SF_FALLBACK_RE.match(tail):
-            continue
-        # The test ternary: `[ ... ] && [ ... ] && echo a || echo b` --
-        # every command before the final `||` joined by `&&` alone (no
-        # earlier `||`, `|`, `;` or newline), each a test but the last.
-        cuts = [start] + [i + 2 for kind, i in ops
-                          if kind == "&&" and i < last_or] + [last_or]
-        segs = [text[a:b].strip() for a, b in zip(cuts, cuts[1:])]
-        if (len(segs) >= 2 and _SF_FALLBACK_RE.match(segs[-1])
-                and all(_SF_TEST_RE.match(s) for s in segs[:-1])
-                and all(kind == "&&" for kind, i in ops if i < last_or)):
+        try:
+            end, toks = _scan_substitution(text, start)
+        except _ShUnlexable:
+            end = None  # a `$(` in a comment or a quoted literal; a real
+            # one that cannot be lexed fails the whole-text lex instead
+        if end is None or not _body_fallback(text, toks):
             continue
         yield m.start(), " ".join(text[start:end].replace("\\\n", " ").split())
+
+
+def _unescape_backtick(body):
+    """Inside backticks `\\$`, `` \\` `` and `\\\\` stand for the bare
+    character."""
+    return re.sub(r"\\([$`\\])", r"\1", body)
+
+
+def backtick_fallbacks(text):
+    """Every backtick substitution in `text` whose body ends in a fallback,
+    by the same rule as substitution_fallbacks. Backticks are found by
+    lexing `text` (a backtick in a comment, a single-quoted string or a
+    quoted here-doc body is not a substitution). A backtick pair nested
+    in another (`` `a \\`b\\`` ``) is checked too, at its outer pair's
+    offset. Yields (offset, body)."""
+    ticks = []
+    try:
+        _sh_lex(text, 0, ticks=ticks, top=True)
+    except _ShUnlexable as e:
+        # The lexer lost its place, so neither the backticks after this
+        # point nor a `$( )` it could not close are seen: say so, loudly,
+        # instead of passing the block (#1413 review).
+        yield e.at, f"could not lex this block ({e}); the check cannot see its substitutions"
+        return
+    queue = [(a, text, a, b) for a, b in sorted(set(ticks))]
+    while queue:
+        off, src, a, b = queue.pop(0)
+        body = _unescape_backtick(src[a + 1:b])
+        inner = []
+        try:
+            _end, toks = _sh_lex(body, 0, ticks=inner, top=True)
+        except _ShUnlexable as e:
+            yield off, f"could not lex this backtick body ({e})"
+            continue
+        if _body_fallback(body, toks):
+            yield off, " ".join(body.replace("\\\n", " ").split())
+        queue.extend((off, body, c, d) for c, d in sorted(set(inner)))
+
+
+def all_substitution_fallbacks(text):
+    """`$( )` and backtick fallbacks together, in text order."""
+    return sorted(list(substitution_fallbacks(text))
+                  + list(backtick_fallbacks(text)))
+
+
+def _sf_bash_step(doc, ctx, step):
+    """True when the step's `run:` is bash or sh: its own `shell:`, else
+    the job's then the workflow's `defaults.run.shell`, else bash. A
+    `shell: pwsh` or `python` body is not shell text, and lexing it as
+    bash would report it as a block the lexer cannot read."""
+    shell = step.get("shell")
+    if shell is None and ctx != "runs":
+        job = (doc.get("jobs") or {}).get(ctx) or {}
+        for scope in (job, doc):
+            run_defaults = ((scope.get("defaults") or {}).get("run") or {})
+            if run_defaults.get("shell") is not None:
+                shell = run_defaults["shell"]
+                break
+    if shell is None:
+        return True
+    words = str(shell).split()
+    if not words:
+        return False
+    if words[0].startswith("${{"):
+        return True
+    # A custom shell names its program by path (`/usr/bin/bash -e {0}`),
+    # possibly through env; main's scanner checked those steps too (#1413
+    # review pass 3).
+    first = os.path.basename(words[0])
+    if first == "env" and len(words) > 1:
+        first = os.path.basename(words[1])
+    return first in ("bash", "sh")
 
 
 def check_substitution_fallback(root="."):
@@ -1603,7 +2193,7 @@ def check_substitution_fallback(root="."):
     for path in all_subject_files(root):
         if path.endswith(".sh"):
             text = read(root, path)
-            for off, body in substitution_fallbacks(text):
+            for off, body in all_substitution_fallbacks(text):
                 findings.append(Finding(path, "substitution-fallback",
                                         line_of(text, off), body))
             continue
@@ -1611,10 +2201,12 @@ def check_substitution_fallback(root="."):
         if doc is None:
             continue
         lines = read(root, path).split("\n")
-        for _ctx, steps in _step_lists(doc):
+        for ctx, steps in _step_lists(doc):
             for step in steps:
                 run = (step or {}).get("run")
                 if not isinstance(run, str) or not run:
+                    continue
+                if not _sf_bash_step(doc, ctx, step):
                     continue
                 base = step_run_line(step)
                 # A block scalar's first line sits under the `run:` key --
@@ -1622,7 +2214,7 @@ def check_substitution_fallback(root="."):
                 # body carries no inner newline to tell it from `run: x`.
                 if _SF_BLOCK_KEY_RE.search(lines[base - 1] if base <= len(lines) else ""):
                     base += 1
-                for off, body in substitution_fallbacks(run):
+                for off, body in all_substitution_fallbacks(run):
                     findings.append(Finding(
                         path, "substitution-fallback",
                         base + run.count("\n", 0, off), body))
@@ -2743,6 +3335,75 @@ def selftest_substitution_fallback_safe_shapes_pass():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def selftest_substitution_fallback_lexer_negatives_pass():
+    """#889 bl-74f4fedf: what the lexer must still pass -- a `case` with no
+    fallback, `||` in a quoted string, `||` in arithmetic, a here-doc
+    whose text holds `$(x || y)` and a `)`, the nested test ternary
+    implement.yml carries, and backticks that are only markdown in a
+    comment, a single-quoted string or a quoted here-doc body."""
+    case = ("substitution-fallback: a case with no fallback, a quoted or "
+            "arithmetic `||`, a here-doc, a nested ternary and markdown "
+            "backticks pass")
+    tmp = tempfile.mkdtemp(prefix="wc-single-home-")
+    try:
+        _clean_tree(tmp)
+        _write(tmp, ".github/workflows/safe-subst-lexer.yml", SUBST_FALLBACK_WF +
+               "          a=\"$(case \"$m\" in a) jq length \"$f\" ;; *) echo 1 ;; esac)\"\n"
+               "          b=\"$(printf '%s' 'x || echo y')\"\n"
+               "          c=\"$(printf '%s' \"x || echo y\")\"\n"
+               "          d=\"$(( a || b ))\"; e=\"$(echo $(( a || b )))\"\n"
+               "          g=\"$(cat <<'EOF'\n"
+               "          use $(x || y) here; a) b\n"
+               "          EOF\n"
+               "          )\"\n"
+               "          h=\"$([ \"$ok\" != true ] || { [ \"$t\" != true ] && "
+               "[ \"$u\" = 0 ] && echo true || echo false; })\"\n"
+               "          i=\"$([ -f a ] && echo x || { [ -f b ] && echo y "
+               "|| echo z; })\"\n"
+               "          j=\"$(cat <(echo a)); (( k = 1 << 2 ))\"\n"
+               "          # the `jq . f || echo 0` shape is not a substitution here\n"
+               "          gh pr comment 1 --body 'run `jq . f || echo 0` by hand'\n"
+               "          cat <<'EOF'\n"
+               "          `jq . f || echo 0`\n"
+               "          EOF\n"
+               # #1413 review pass 2: a comment holding an apostrophe in an
+               # array literal or a `f() ( )` body, and a backtick pair
+               # spanning lines of an unquoted here-doc, are valid bash. Each
+               # is its own step, so one cannot pair the other's apostrophe.
+               "      - shell: bash\n        run: |\n"
+               "          arr=(\n"
+               "            a  # it's\n"
+               "            b\n"
+               "          )\n"
+               "      - shell: bash\n        run: |\n"
+               "          f() (\n"
+               "            # it's\n"
+               "            true\n"
+               "          )\n"
+               "      - shell: bash\n        run: |\n"
+               "          cat <<EOF\n"
+               "          a `echo\n"
+               "          b` c\n"
+               "          EOF\n"
+               # A `shell: pwsh` or `python` body is not bash text.
+               "      - shell: pwsh\n        run: |\n"
+               "          Write-Host \"a`nb\"\n"
+               "      - shell: python\n        run: |\n"
+               "          match x:\n"
+               "              case 1:\n"
+               "                  print(\"it's\")\n")
+        findings, hard = evaluate(tmp)
+        hits = [f for f in findings if f.check == "substitution-fallback"]
+        if hard:
+            fail(f"[{case}] unexpected hard failure(s): {hard}")
+        elif hits:
+            fail(f"[{case}] unexpected finding(s): {hits}")
+        else:
+            note(f"[{case}] passed")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def selftest_substitution_fallback_waivable():
     case = "substitution-fallback: a waiver naming the check suppresses it"
     tmp = tempfile.mkdtemp(prefix="wc-single-home-")
@@ -2809,6 +3470,32 @@ def selftest_substitution_fallback_line_one_line_block():
             fail(f"[{case}] expected one finding at line {expected}, got {hits}")
         else:
             note(f"[{case}] passed ({path}:{expected})")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def selftest_substitution_fallback_unlexable_line():
+    """#1413 review pass 2: the could-not-lex finding sits on the line of
+    what was left open and carries no character offset, so a waiver that
+    quotes it does not go stale when a line is added above it."""
+    case = ("substitution-fallback: a block that cannot be lexed is "
+            "reported on the line of the open quote, with no offset")
+    tmp = tempfile.mkdtemp(prefix="wc-single-home-")
+    try:
+        _clean_tree(tmp)
+        path = ".github/actions/_shared/unlexable-line.sh"
+        _write(tmp, path, "#!/usr/bin/env bash\ntrue\necho 'open\n")
+        findings, hard = evaluate(tmp)
+        hits = [f for f in findings if f.check == "substitution-fallback"]
+        if hard:
+            fail(f"[{case}] unexpected hard failure(s): {hard}")
+        elif (len(hits) != 1 or hits[0].line != 3
+              or "could not lex" not in str(hits[0])
+              or "offset" in str(hits[0])):
+            fail(f"[{case}] expected one could-not-lex finding on line 3 "
+                 f"with no offset, got: {hits}")
+        else:
+            note(f"[{case}] passed")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -3258,6 +3945,85 @@ def run_selftest():
         "substitution-fallback", ".github/workflows/third-subst-fake-ternary.yml",
         SUBST_FALLBACK_WF + "          v=\"$([ -f a ] || jq . f && echo y "
         "|| echo n)\"\n")
+    # #889 bl-74f4fedf: six shapes the pre-lexer scanner missed -- the
+    # fallback piped on, a trailing `;`, a trailing comment line, a brace
+    # group, a `case` arm (its `a)` closed the substitution early), and a
+    # backtick substitution.
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/workflows/third-subst-pipe-after.yml",
+        SUBST_FALLBACK_WF + "          n=\"$(jq length \"$f\" || echo 0 "
+        "| tr -d ' ')\"\n")
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/workflows/third-subst-semicolon.yml",
+        SUBST_FALLBACK_WF + "          n=\"$(jq length \"$f\" || echo 0;)\"\n")
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/workflows/third-subst-trailing-comment.yml",
+        SUBST_FALLBACK_WF + "          n=\"$(\n"
+        "            jq length \"$f\" || echo 0\n"
+        "            # an empty file counts as none\n"
+        "          )\"\n")
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/workflows/third-subst-brace.yml",
+        SUBST_FALLBACK_WF + "          n=\"$(jq length \"$f\" || { echo 0; })\"\n")
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/workflows/third-subst-case.yml",
+        SUBST_FALLBACK_WF + "          n=\"$(case \"$m\" in a) jq length "
+        "\"$f\" || echo 0 ;; *) echo 1 ;; esac)\"\n")
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/actions/_shared/third-subst-tick.sh",
+        "#!/usr/bin/env bash\nn=`jq length \"$f\" || echo 0`\n")
+    # #1413 review: a `|` ending the line still pipes the fallback on; a
+    # `(( << ))` is a shift, not a here-doc; a `<( )` is a word, not a
+    # redirection that eats the `echo`; a `;` or an `echo ||` into a bare
+    # test is not a test ternary; a block the lexer cannot close is
+    # reported, not skipped.
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/workflows/third-subst-pipe-newline.yml",
+        SUBST_FALLBACK_WF + "          n=\"$(jq length \"$f\" || echo 0 |\n"
+        "            tr -d ' ')\"\n")
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/workflows/third-subst-arith-shift.yml",
+        SUBST_FALLBACK_WF + "          n=\"$(\n"
+        "            (( y << 2 ))\n"
+        "            jq length \"$f\" || echo 0\n"
+        "          )\"\n")
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/workflows/third-subst-procsub.yml",
+        SUBST_FALLBACK_WF + "          d=\"$(diff <(jq -S . a) <(jq -S . b) "
+        "|| echo 0)\"\n")
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/workflows/third-subst-semi-ternary.yml",
+        SUBST_FALLBACK_WF + "          v=\"$([ -f a ]; echo y || echo n)\"\n")
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/workflows/third-subst-echo-or-test.yml",
+        SUBST_FALLBACK_WF + "          v=\"$(echo a || [ -f b ] && echo y "
+        "|| echo n)\"\n")
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/actions/_shared/third-subst-unlexable.sh",
+        "#!/usr/bin/env bash\nn=\"$(jq length \"$f || echo 0)\"\n")
+    # #1413 review pass 2: a `$'` in double quotes is not an ANSI-C quote
+    # (read as one, it ran to the next apostrophe and hid the backtick
+    # between); a backtick pair nested in another is checked too.
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/actions/_shared/third-subst-dq-dollar-quote.sh",
+        "#!/usr/bin/env bash\necho \"cost: $'\"\n"
+        "n=`jq length \"$f\" || echo 0`\necho \"it's\"\n")
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/actions/_shared/third-subst-nested-tick.sh",
+        "#!/usr/bin/env bash\nx=`echo \\`jq length \"$f\" || echo 0\\``\n")
+    # #1413 review pass 3: a custom shell named by its path is still bash.
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/workflows/third-subst-shell-path.yml",
+        "on: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - shell: /usr/bin/bash -e {0}\n        run: |\n"
+        "          n=\"$(jq length \"$f\" || echo 0)\"\n")
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/workflows/third-subst-shell-env.yml",
+        "on: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - shell: /usr/bin/env bash -e {0}\n        run: |\n"
+        "          n=\"$(jq length \"$f\" || echo 0)\"\n")
+    selftest_substitution_fallback_unlexable_line()
+    selftest_substitution_fallback_lexer_negatives_pass()
     selftest_substitution_fallback_safe_shapes_pass()
     selftest_substitution_fallback_waivable()
     selftest_substitution_fallback_line()
