@@ -1516,14 +1516,20 @@ _SH_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^]]*\])?\+?=")
 class _ShUnlexable(Exception):
     """A quote, expansion, group or here-doc the lexer opened never
     closed. In a block bash accepts, that is the lexer losing its place,
-    so the block is reported, not skipped (#1413 review)."""
+    so the block is reported, not skipped (#1413 review). `at` is the
+    offset of what was opened; the message leaves it out, so a waiver
+    quoting the finding does not go stale when lines above it move."""
+
+    def __init__(self, msg, at=0):
+        super().__init__(msg)
+        self.at = at
 
 
 def _sh_skip_squote(text, i):
     """`i` is on an opening `'`; return the index past its close."""
     close = text.find("'", i + 1)
     if close < 0:
-        raise _ShUnlexable(f"unterminated ' at offset {i}")
+        raise _ShUnlexable("unterminated '", i)
     return close + 1
 
 
@@ -1534,15 +1540,16 @@ def _sh_skip_tick(text, i, ticks):
     while j < n and text[j] != "`":
         j += 2 if text[j] == "\\" else 1
     if j >= n:
-        raise _ShUnlexable(f"unterminated backtick at offset {i}")
+        raise _ShUnlexable("unterminated backtick", i)
     if ticks is not None:
         ticks.append((i, j))
     return j + 1
 
 
 def _sh_skip_dq(text, i, ticks):
-    """`i` is on an opening `"`; return the index past its close."""
-    i, n = i + 1, len(text)
+    """`i` is on an opening `"`; return the index past its close. A `$'`
+    in double quotes is a `$` and an apostrophe, not an ANSI-C quote."""
+    at, i, n = i, i + 1, len(text)
     while i < n:
         c = text[i]
         if c == "\\":
@@ -1551,21 +1558,27 @@ def _sh_skip_dq(text, i, ticks):
             return i + 1
         elif c == "`":
             i = _sh_skip_tick(text, i, ticks)
-        elif c == "$":
+        elif c == "$" and not text.startswith("$'", i):
             i = _sh_skip_dollar(text, i, ticks)
         else:
             i += 1
-    raise _ShUnlexable("unterminated \" in the text")
+    raise _ShUnlexable("unterminated \"", at)
 
 
 def _sh_skip_balanced(text, i, ticks, depth=0):
     """Skip a run of parens starting at `i` (depth already `depth`) to the
-    index past the paren that brings it back to zero."""
-    n = len(text)
+    index past the paren that brings it back to zero. A `#` that starts
+    a word (an array literal's or a `f() ( )` body's comment) runs to the
+    end of its line."""
+    at, n = i, len(text)
     while i < n:
         c = text[i]
         if c == "\\":
             i += 2
+            continue
+        if c == "#" and i > 0 and text[i - 1] in " \t\n":
+            nl = text.find("\n", i)
+            i = n if nl < 0 else nl
             continue
         if c == "'":
             i = _sh_skip_squote(text, i)
@@ -1586,7 +1599,7 @@ def _sh_skip_balanced(text, i, ticks, depth=0):
             if depth <= 0:
                 return i + 1
         i += 1
-    raise _ShUnlexable("unbalanced ( in the text")
+    raise _ShUnlexable("unbalanced (", at)
 
 
 def _sh_skip_dollar(text, i, ticks):
@@ -1598,7 +1611,7 @@ def _sh_skip_dollar(text, i, ticks):
     if text.startswith("$(", i):
         end, _toks = _sh_lex(text, i + 2, ticks=ticks)
         if end is None:
-            raise _ShUnlexable(f"unterminated $( at offset {i}")
+            raise _ShUnlexable("unterminated $(", i)
         return end + 1
     if text.startswith("${", i):
         depth, j = 0, i + 1
@@ -1623,13 +1636,13 @@ def _sh_skip_dollar(text, i, ticks):
                 if depth == 0:
                     return j + 1
             j += 1
-        raise _ShUnlexable(f"unterminated ${{ at offset {i}")
+        raise _ShUnlexable("unterminated ${", i)
     if text.startswith("$'", i):
         j = i + 2
         while j < n and text[j] != "'":
             j += 2 if text[j] == "\\" else 1
         if j >= n:
-            raise _ShUnlexable(f"unterminated $' at offset {i}")
+            raise _ShUnlexable("unterminated $'", i)
         return j + 1
     return i + 1
 
@@ -1674,29 +1687,29 @@ def _sh_heredoc_delim(word):
 def _sh_skip_heredocs(text, i, pending, ticks):
     """`i` is at the start of the line after a `<<WORD` line; skip each
     pending body through its terminator line. An unquoted body expands
-    backticks, so they are recorded."""
+    backticks, so they are recorded; one may span lines of the body."""
     n = len(text)
     for delim, strip_tabs, quoted in pending:
+        body = i
         while i < n:
             nl = text.find("\n", i)
             line = text[i:n if nl < 0 else nl]
-            if not quoted and ticks is not None:
-                j = 0
-                while j < len(line):
-                    if line[j] == "\\":
-                        j += 2
-                    elif line[j] == "`":
-                        k = _sh_skip_tick(line, j, None)
-                        if k <= len(line) and line[k - 1:k] == "`" and k - 1 > j:
-                            ticks.append((i + j, i + k - 1))
-                        j = k
-                    else:
-                        j += 1
-            i = n if nl < 0 else nl + 1
             if (line.lstrip("\t") if strip_tabs else line) == delim:
+                body_end, i = i, (n if nl < 0 else nl + 1)
                 break
+            i = n if nl < 0 else nl + 1
         else:
-            raise _ShUnlexable(f"here-doc {delim!r} has no terminator line")
+            raise _ShUnlexable(f"here-doc {delim!r} has no terminator line",
+                               body)
+        if not quoted:
+            seg, j = text[:body_end], body
+            while j < body_end:
+                if seg[j] == "\\":
+                    j += 2
+                elif seg[j] == "`":
+                    j = _sh_skip_tick(seg, j, ticks)
+                else:
+                    j += 1
     return i
 
 
@@ -1748,7 +1761,7 @@ def _sh_lex(text, start, ticks=None, top=False):
                 i += 1
                 continue
             # The pattern runs to its unquoted, unnested `)`.
-            depth = 0
+            depth, i0 = 0, i
             while i < n:
                 c = text[i]
                 if c == "\\":
@@ -1774,7 +1787,7 @@ def _sh_lex(text, start, ticks=None, top=False):
                     depth -= 1
                 i += 1
             if i >= n:
-                raise _ShUnlexable("a case pattern has no closing )")
+                raise _ShUnlexable("a case pattern has no closing )", i0)
             toks.append(("arm", i))
             case[1] = "body"
             cmdpos = True
@@ -1798,7 +1811,7 @@ def _sh_lex(text, start, ticks=None, top=False):
             # target and hid a `|| echo` after it (#1413 review).
             end, _toks = _sh_lex(text, i + 2, ticks=ticks)
             if end is None:
-                raise _ShUnlexable(f"unterminated {c}( at offset {i}")
+                raise _ShUnlexable(f"unterminated {c}(", i)
             toks.append(("rw" if redir else "w", i))
             redir = False
             cmdpos = False
@@ -1891,9 +1904,9 @@ def _sh_lex(text, start, ticks=None, top=False):
             cmdpos = False
         i = j
     if heredocs:
-        raise _ShUnlexable("a here-doc body is missing")
+        raise _ShUnlexable("a here-doc body is missing", n)
     if top and stack:
-        raise _ShUnlexable("a group or case is never closed")
+        raise _ShUnlexable("a group or case is never closed", n)
     return (n if top else None), toks
 
 
@@ -2113,7 +2126,9 @@ def backtick_fallbacks(text):
     """Every backtick substitution in `text` whose body ends in a fallback,
     by the same rule as substitution_fallbacks. Backticks are found by
     lexing `text` (a backtick in a comment, a single-quoted string or a
-    quoted here-doc body is not a substitution). Yields (offset, body)."""
+    quoted here-doc body is not a substitution). A backtick pair nested
+    in another (`` `a \\`b\\`` ``) is checked too, at its outer pair's
+    offset. Yields (offset, body)."""
     ticks = []
     try:
         _sh_lex(text, 0, ticks=ticks, top=True)
@@ -2121,23 +2136,46 @@ def backtick_fallbacks(text):
         # The lexer lost its place, so neither the backticks after this
         # point nor a `$( )` it could not close are seen: say so, loudly,
         # instead of passing the block (#1413 review).
-        yield 0, f"could not lex this block ({e}); the check cannot see its substitutions"
+        yield e.at, f"could not lex this block ({e}); the check cannot see its substitutions"
         return
-    for a, b in sorted(set(ticks)):
-        body = _unescape_backtick(text[a + 1:b])
+    queue = [(a, text, a, b) for a, b in sorted(set(ticks))]
+    while queue:
+        off, src, a, b = queue.pop(0)
+        body = _unescape_backtick(src[a + 1:b])
+        inner = []
         try:
-            _end, toks = _sh_lex(body, 0, top=True)
+            _end, toks = _sh_lex(body, 0, ticks=inner, top=True)
         except _ShUnlexable as e:
-            yield a, f"could not lex this backtick body ({e})"
+            yield off, f"could not lex this backtick body ({e})"
             continue
         if _body_fallback(body, toks):
-            yield a, " ".join(body.replace("\\\n", " ").split())
+            yield off, " ".join(body.replace("\\\n", " ").split())
+        queue.extend((off, body, c, d) for c, d in sorted(set(inner)))
 
 
 def all_substitution_fallbacks(text):
     """`$( )` and backtick fallbacks together, in text order."""
     return sorted(list(substitution_fallbacks(text))
                   + list(backtick_fallbacks(text)))
+
+
+def _sf_bash_step(doc, ctx, step):
+    """True when the step's `run:` is bash or sh: its own `shell:`, else
+    the job's then the workflow's `defaults.run.shell`, else bash. A
+    `shell: pwsh` or `python` body is not shell text, and lexing it as
+    bash would report it as a block the lexer cannot read."""
+    shell = step.get("shell")
+    if shell is None and ctx != "runs":
+        job = (doc.get("jobs") or {}).get(ctx) or {}
+        for scope in (job, doc):
+            run_defaults = ((scope.get("defaults") or {}).get("run") or {})
+            if run_defaults.get("shell") is not None:
+                shell = run_defaults["shell"]
+                break
+    if shell is None:
+        return True
+    first = str(shell).split()[0] if str(shell).split() else ""
+    return first in ("bash", "sh") or first.startswith("${{")
 
 
 def check_substitution_fallback(root="."):
@@ -2153,10 +2191,12 @@ def check_substitution_fallback(root="."):
         if doc is None:
             continue
         lines = read(root, path).split("\n")
-        for _ctx, steps in _step_lists(doc):
+        for ctx, steps in _step_lists(doc):
             for step in steps:
                 run = (step or {}).get("run")
                 if not isinstance(run, str) or not run:
+                    continue
+                if not _sf_bash_step(doc, ctx, step):
                     continue
                 base = step_run_line(step)
                 # A block scalar's first line sits under the `run:` key --
@@ -3315,7 +3355,29 @@ def selftest_substitution_fallback_lexer_negatives_pass():
                "          gh pr comment 1 --body 'run `jq . f || echo 0` by hand'\n"
                "          cat <<'EOF'\n"
                "          `jq . f || echo 0`\n"
-               "          EOF\n")
+               "          EOF\n"
+               # #1413 review pass 2: a comment holding an apostrophe in an
+               # array literal or a `f() ( )` body, and a backtick pair
+               # spanning lines of an unquoted here-doc, are valid bash.
+               "          arr=(\n"
+               "            a  # it's\n"
+               "            b\n"
+               "          )\n"
+               "          f() (\n"
+               "            # it's\n"
+               "            true\n"
+               "          )\n"
+               "          cat <<EOF\n"
+               "          a `echo\n"
+               "          b` c\n"
+               "          EOF\n"
+               # A `shell: pwsh` or `python` body is not bash text.
+               "      - shell: pwsh\n        run: |\n"
+               "          Write-Host \"a`nb\"\n"
+               "      - shell: python\n        run: |\n"
+               "          match x:\n"
+               "              case 1:\n"
+               "                  print(\"it's\")\n")
         findings, hard = evaluate(tmp)
         hits = [f for f in findings if f.check == "substitution-fallback"]
         if hard:
@@ -3394,6 +3456,32 @@ def selftest_substitution_fallback_line_one_line_block():
             fail(f"[{case}] expected one finding at line {expected}, got {hits}")
         else:
             note(f"[{case}] passed ({path}:{expected})")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def selftest_substitution_fallback_unlexable_line():
+    """#1413 review pass 2: the could-not-lex finding sits on the line of
+    what was left open and carries no character offset, so a waiver that
+    quotes it does not go stale when a line is added above it."""
+    case = ("substitution-fallback: a block that cannot be lexed is "
+            "reported on the line of the open quote, with no offset")
+    tmp = tempfile.mkdtemp(prefix="wc-single-home-")
+    try:
+        _clean_tree(tmp)
+        path = ".github/actions/_shared/unlexable-line.sh"
+        _write(tmp, path, "#!/usr/bin/env bash\ntrue\necho 'open\n")
+        findings, hard = evaluate(tmp)
+        hits = [f for f in findings if f.check == "substitution-fallback"]
+        if hard:
+            fail(f"[{case}] unexpected hard failure(s): {hard}")
+        elif (len(hits) != 1 or hits[0].line != 3
+              or "could not lex" not in str(hits[0])
+              or "offset" in str(hits[0])):
+            fail(f"[{case}] expected one could-not-lex finding on line 3 "
+                 f"with no offset, got: {hits}")
+        else:
+            note(f"[{case}] passed")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -3899,6 +3987,17 @@ def run_selftest():
     selftest_third_paste_fails(
         "substitution-fallback", ".github/actions/_shared/third-subst-unlexable.sh",
         "#!/usr/bin/env bash\nn=\"$(jq length \"$f || echo 0)\"\n")
+    # #1413 review pass 2: a `$'` in double quotes is not an ANSI-C quote
+    # (read as one, it ran to the next apostrophe and hid the backtick
+    # between); a backtick pair nested in another is checked too.
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/actions/_shared/third-subst-dq-dollar-quote.sh",
+        "#!/usr/bin/env bash\necho \"cost: $'\"\n"
+        "n=`jq length \"$f\" || echo 0`\necho \"it's\"\n")
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/actions/_shared/third-subst-nested-tick.sh",
+        "#!/usr/bin/env bash\nx=`echo \\`jq length \"$f\" || echo 0\\``\n")
+    selftest_substitution_fallback_unlexable_line()
     selftest_substitution_fallback_lexer_negatives_pass()
     selftest_substitution_fallback_safe_shapes_pass()
     selftest_substitution_fallback_waivable()
