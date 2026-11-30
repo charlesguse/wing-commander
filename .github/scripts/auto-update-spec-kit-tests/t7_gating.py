@@ -150,6 +150,7 @@ def act_steps(ifs_steps, ctx, arm):
             "Label the issue as failed (prepare failed)",
             "Comment the prepare failure on the issue",
             "Apply the failed label (prepare failed)",
+            "Record the failed version in the tracking marker",
         ],
         "verify failed": [
             "Download prepared branch bundle",
@@ -159,6 +160,7 @@ def act_steps(ifs_steps, ctx, arm):
             "Label the issue as failed",
             "Comment verification failure on the issue",
             "Apply the failed label",
+            "Record the failed version in the tracking marker",
         ],
         "verify passed": [
             "Download prepared branch bundle",
@@ -659,18 +661,25 @@ def main():
         FAILED.append("refusal does not say to close the stranded issue")
         print("    FAIL refusal body: %r" % refuse_body)
 
-    # ---- act's failure comments say the candidate is now held (#889) ----
-    # settle holds a candidate whose tracking issue carries
-    # auto-update:failed and posts nothing while it does, so the failure
-    # comment act posts is the issue's only record of the hold and of how to
-    # release it (SC-004: the outcome from the lifecycle issue alone).
-    print("\n--- act failure comments: say the candidate is held until the label is removed ---")
+    # ---- act's failure comments say the version is now held (#889) ----
+    # settle holds the version act recorded as `failed=` while it is the
+    # latest release and the issue carries auto-update:failed, and posts
+    # nothing while it does, so the failure comment act posts is the issue's
+    # only record of the hold and of how to release it (SC-004: the outcome
+    # from the lifecycle issue alone). Settle never removes the label, so the
+    # comment must not say a newer release goes ahead "without it".
+    print("\n--- act failure comments: say the version is held until the label is removed ---")
     act_by_name = {st.get("name"): st for st in stage_doc["jobs"]["act"]["steps"]}
     for name in ("Comment verification failure on the issue",
                  "Comment the prepare failure on the issue"):
         body = str(((act_by_name.get(name) or {}).get("with") or {}).get("body") or "")
         flat = " ".join(body.split())
-        if "hold this candidate" in flat and "`auto-update:failed` label is removed" in flat:
+        if ("hold this version while it is the latest release" in flat
+                and "`auto-update:failed` label is removed" in flat
+                and "Remove the label to retry this version" in flat
+                and "newer upstream release is not held" in flat
+                and "label stays on this issue until a maintainer removes it" in flat
+                and "without it" not in flat):
             PASS += 1
             print("    ok   %s" % name)
         else:

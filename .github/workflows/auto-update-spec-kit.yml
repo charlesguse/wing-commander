@@ -825,24 +825,34 @@ jobs:
             observed="$(printf '%s' "$marker_line" | sed -n 's/.*observed=\([0-9]*\).*/\1/p')"
             awaiting=false
             printf '%s' "$marker_line" | grep -q 'awaiting-decision=true' && awaiting=true
-            # The failed-candidate hold (#889). act labels THIS issue
-            # auto-update:failed when prepare or verify fails for the marker's
-            # candidate. Read from the same lookup's labels, never a second
-            # read: a failed lookup has already ended the cycle above, so an
-            # unknown label state can never reach the agent.
+            # The failed-candidate hold (#889). When prepare or verify fails,
+            # act labels THIS issue auto-update:failed and records the version
+            # that failed in this marker as `failed=<version>` ("Record the
+            # failed version in the tracking marker"). The label is read from
+            # the same lookup's labels, never a second read: a failed lookup
+            # has already ended the cycle above, so an unknown label state can
+            # never reach the agent. Settle never removes the label and never
+            # clears `failed=`: both rewrites below carry it forward.
             failed_label=auto-update:failed
             failed="$(printf '%s' "$open_json" | jq -r --arg l "$failed_label" '[.[0].labels[]?.name] | index($l) != null')"
+            failed_version="$(printf '%s' "$marker_line" | sed -n 's/.* failed=\([0-9.]*\).*/\1/p')"
+            failed_field=""
+            [ -n "$failed_version" ] && failed_field=" failed=$failed_version"
 
             if [ "$awaiting" = "true" ]; then
               echo "settle: #$issue_num is awaiting a maintainer decision — left untouched (FR-015)." >> "$GITHUB_STEP_SUMMARY"
               if [ "$candidate" != "$LATEST" ]; then
                 gh issue comment "$issue_num" --body "A newer candidate (v$LATEST) was detected upstream, but this issue is still awaiting a maintainer decision on the ambiguous options for v$candidate — left untouched until that's resolved."
               fi
-            elif [ "$candidate" = "$LATEST" ] && [ "$failed" = "true" ]; then
-              # Held: the candidate that failed is still the latest release.
-              # No write, no comment, no agent; a maintainer removing the
-              # label releases it on the next run.
-              echo "settle: HELD — v$LATEST failed its last attempt on #$issue_num, which carries '$failed_label'. No upgrade path is evaluated and no comment is posted. Remove the '$failed_label' label from #$issue_num to retry v$LATEST on the next run; a newer release goes ahead without it." >> "$GITHUB_STEP_SUMMARY"
+            elif [ "$failed" = "true" ] && [ -n "$failed_version" ] && [ "$failed_version" = "$LATEST" ]; then
+              # Held only when ALL three hold: the label is on, the marker
+              # records a failed version, and that version is the latest
+              # release. A label with no `failed=` (an issue that failed
+              # before the version was recorded) holds nothing, and neither
+              # does a release other than the one that failed. No write, no
+              # comment, no agent; a maintainer removing the label releases
+              # it on the next run.
+              echo "settle: HELD — v$failed_version failed its last attempt on #$issue_num (marker failed=$failed_version, label '$failed_label'). No upgrade path is evaluated and no comment is posted; remove the label to retry: removing '$failed_label' from #$issue_num retries v$failed_version on the next run. A newer release is not held." >> "$GITHUB_STEP_SUMMARY"
             elif [ "$candidate" = "$LATEST" ]; then
               if [ "$observed" -ge "$STABILIZATION_CHECKS" ]; then
                 settled=true
@@ -850,24 +860,17 @@ jobs:
                 echo "settle: v$LATEST settled on #$issue_num after $observed check(s) — proceeding to evaluate-path." >> "$GITHUB_STEP_SUMMARY"
               else
                 new_observed=$((observed + 1))
-                new_marker="<!-- wing-commander-auto-update-spec-kit: candidate=$candidate observed=$new_observed -->"
+                new_marker="<!-- wing-commander-auto-update-spec-kit: candidate=$candidate observed=$new_observed$failed_field -->"
                 printf '%s' "$issue_body" | sed "s|$marker_line|$new_marker|" > "$RUNNER_TEMP/settle-updated-body.md"
                 gh issue edit "$issue_num" --body-file "$RUNNER_TEMP/settle-updated-body.md"
                 echo "settle: v$LATEST observed again on #$issue_num ($new_observed/$STABILIZATION_CHECKS)." >> "$GITHUB_STEP_SUMMARY"
               fi
-            elif [ "$failed" = "true" ] && ! gh issue edit "$issue_num" --remove-label "$failed_label"; then
-              # The label marks the failed candidate, not its successor, so it
-              # is cleared before the reset. Left in place it would hold the
-              # newer release once it settles; when it cannot be cleared,
-              # nothing is reset and the next run retries.
-              echo "::warning::wing-commander auto-update-spec-kit: could not remove '$failed_label' from #$issue_num, so the newer v$LATEST is not tracked this cycle."
-              echo "settle: v$LATEST supersedes the failed v$candidate on #$issue_num, but '$failed_label' could not be removed — nothing reset; the next run retries." >> "$GITHUB_STEP_SUMMARY"
             else
-              new_marker="<!-- wing-commander-auto-update-spec-kit: candidate=$LATEST observed=1 -->"
+              new_marker="<!-- wing-commander-auto-update-spec-kit: candidate=$LATEST observed=1$failed_field -->"
               printf '%s' "$issue_body" | sed "s|$marker_line|$new_marker|" > "$RUNNER_TEMP/settle-updated-body.md"
               gh issue edit "$issue_num" --body-file "$RUNNER_TEMP/settle-updated-body.md"
-              if [ "$failed" = "true" ]; then
-                gh issue comment "$issue_num" --body "A newer candidate (v$LATEST) superseded v$candidate, whose upgrade failed — cleared the '$failed_label' label and restarted the settle count at 1."
+              if [ "$failed" = "true" ] && [ -n "$failed_version" ]; then
+                gh issue comment "$issue_num" --body "A newer candidate (v$LATEST) superseded the previously-watched v$candidate — restarting the settle count at 1. v$LATEST is not the version that failed (v$failed_version), so it is not held. The '$failed_label' label stays on this issue until a maintainer removes it; removing it while v$failed_version is the latest release retries that version."
               else
                 gh issue comment "$issue_num" --body "A newer candidate (v$LATEST) superseded the previously-watched v$candidate before it settled — restarting the settle count at 1."
               fi
@@ -1700,8 +1703,9 @@ jobs:
           # pin's: a CLI-only release, which is a clean bump. v1.2.3 (#1089)
           # and v1.3.2 (#1124) were both exactly that. Excluding the stamps
           # (proposed by the code review of #983) refuses every such release,
-          # and the tracking issue then holds it until a maintainer removes
-          # auto-update:failed (#889).
+          # and the tracking issue then holds that version, while it is the
+          # latest release, until a maintainer removes auto-update:failed
+          # (#889).
           speckit_changed="$(git status --porcelain -- \
             '.specify' ':(glob).claude/skills/speckit-*/**' \
             ':(exclude).specify/init-options.json')"
@@ -3312,7 +3316,7 @@ jobs:
           body: |-
             ${{ steps.verify-diagnostics.outputs.failure-detail }}
 
-            Later runs, scheduled or dispatched, hold this candidate: no upgrade path is evaluated and nothing is posted until the `auto-update:failed` label is removed from this issue. Remove the label to retry this version; a newer upstream release goes ahead without it.
+            Later runs, scheduled or dispatched, hold this version while it is the latest release: no upgrade path is evaluated and nothing is posted until the `auto-update:failed` label is removed from this issue. Remove the label to retry this version. A newer upstream release is not held and goes ahead normally; the label stays on this issue until a maintainer removes it.
 
       - name: Apply the failed label
         shell: bash
@@ -3365,11 +3369,12 @@ jobs:
             file. Job log:
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
-            Later runs, scheduled or dispatched, hold this candidate: no
-            upgrade path is evaluated and nothing is posted until the
-            `auto-update:failed` label is removed from this issue. Remove
-            the label to retry this version; a newer upstream release goes
-            ahead without it.
+            Later runs, scheduled or dispatched, hold this version while it
+            is the latest release: no upgrade path is evaluated and nothing
+            is posted until the `auto-update:failed` label is removed from
+            this issue. Remove the label to retry this version. A newer
+            upstream release is not held and goes ahead normally; the label
+            stays on this issue until a maintainer removes it.
 
       - name: Apply the failed label (prepare failed)
         shell: bash
@@ -3382,6 +3387,45 @@ jobs:
           set -euo pipefail
           gh issue edit "$ISSUE" --add-label "auto-update:failed"
           echo "act: prepare failed for v$CANDIDATE on #$ISSUE — flagged auto-update:failed, pin left unchanged." >> "$GITHUB_STEP_SUMMARY"
+
+      # #889: the one write site of the settle-tracking marker's `failed=`
+      # field, for both failure arms above (prepare failed; verify failed).
+      # settle holds a candidate only when the label is on AND `failed=`
+      # names the latest release, so a label with no recorded version (or
+      # one left from an older failure) holds nothing. A later failure
+      # overwrites the field; nothing else in this workflow clears it, and
+      # settle carries it through its own marker rewrites. issue-number and
+      # candidate-version come from evaluate-path for both arms: prepare
+      # only forwards them (see the prepare-failed note above).
+      - name: Record the failed version in the tracking marker
+        shell: bash
+        if: >-
+          needs.health-check.outputs.pinned-ok != 'false' &&
+          (needs.prepare.result == 'failure' ||
+           (needs.prepare.result == 'success' && needs.verify.outputs.passed != 'true'))
+        env:
+          GH_TOKEN: ${{ steps.ctx.outputs.token }}
+          ISSUE: ${{ needs.evaluate-path.outputs.issue-number }}
+          CANDIDATE: ${{ needs.evaluate-path.outputs.candidate-version }}
+        run: |
+          set -euo pipefail
+          # The version lands in the marker and in a sed pattern: a plain
+          # dotted number or nothing.
+          if ! printf '%s' "$CANDIDATE" | grep -qE '^[0-9]+(\.[0-9]+)*$'; then
+            echo "::error::act: candidate version '$CANDIDATE' is not a plain version, so the failed version was not recorded on #$ISSUE and later runs will not hold it."
+            exit 1
+          fi
+          body="$(gh issue view "$ISSUE" --json body --jq .body)"
+          # `|| true`: see the comment-reply guard's copy of this line.
+          marker_line="$(printf '%s' "$body" | grep -o '<!-- wing-commander-auto-update-spec-kit:[^>]*-->' | head -1 || true)"
+          if [ -z "$marker_line" ]; then
+            echo "::error::act: #$ISSUE carries no settle-tracking marker, so the failed version v$CANDIDATE was not recorded and later runs will not hold it."
+            exit 1
+          fi
+          new_marker="$(printf '%s' "$marker_line" | sed -E "s/ failed=[0-9.]*//; s/ *-->/ failed=$CANDIDATE -->/")"
+          printf '%s' "$body" | sed "s|$marker_line|$new_marker|" > "$RUNNER_TEMP/failed-issue-body.md"
+          gh issue edit "$ISSUE" --body-file "$RUNNER_TEMP/failed-issue-body.md"
+          echo "act: recorded failed=$CANDIDATE on #$ISSUE — later runs hold v$CANDIDATE while it is the latest release and the label is on." >> "$GITHUB_STEP_SUMMARY"
 
   # trigger == pr-merged entry point: posts a closing summary once a
   # version-bump/revert PR this feature opened is closed. Self-recognition
