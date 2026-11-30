@@ -111,6 +111,32 @@ issues` against the marker (research.md, data-model.md). Every branch
 except "settled" ends the run here (a comment is posted; nothing else
 happens this cycle). "Settled" continues to `evaluate-path`.
 
+**Failed-candidate hold** (Maintenance backlog #889). When the one open
+tracking issue carries `auto-update:failed` (which `act` adds after a
+failed `prepare` or `verify`) and its marker's candidate is still the
+latest eligible release, settle holds: no issue write, no comment,
+`settled=false`, so `evaluate-path`'s agent step never runs. The job ends
+green with a `settle: HELD` summary line naming the candidate, the issue
+and the release (remove the label). The label is read from the labels the
+tracking-issue lookup already returns, never a second read.
+
+- Label removed by a maintainer → the next run settles the same
+  candidate and retries it.
+- A newer release than the failed candidate → not held. Settle removes
+  `auto-update:failed` from the issue, then resets the marker to the
+  newer candidate (`observed=1`) and says so in its comment, so the newer
+  release settles and goes ahead normally. If the label cannot be
+  removed, nothing is reset this cycle (warning + summary) and the next
+  run retries; the newer release is never tracked under the old label.
+- Tracking issue closed → the lookup reads open issues only, so a closed
+  labelled issue holds nothing; a fresh tracking issue is opened.
+- Lookup failed → the existing "don't know, do nothing" branch ends the
+  cycle with `settled=false` before any label is read, so an unknown
+  label state never reaches the agent (a failed read cannot loop daily
+  agent spend). A failed label-only lookup falls back to the migration
+  scan, which returns labels too, so the hold still applies.
+- `awaiting-decision=true` still outranks the hold.
+
 ### `evaluate-path` (`needs: settle` when settled, OR the resume path from `comment-reply` after a verified maintainer picks an option)
 
 `claude-sonnet-5-5` (input `model`), `--max-turns` bounded,
@@ -172,7 +198,8 @@ validate against before anything is proposed.
 - **From `prepare`/`verify` failing** → leave the pin unchanged, comment
   the `failure_detail` on the issue (`wing-commander-callout`, `kind:
   info`), add the `auto-update:failed` label, issue stays open
-  (FR-006/FR-010). Workflow ends.
+  (FR-006/FR-010). Workflow ends. Later runs hold that candidate at
+  `settle` until the label is removed (see the failed-candidate hold).
 
 ### `pr-merged` job (`trigger == 'pr-merged'`, `pr-merged == 'true'`, PR body carries this feature's marker)
 

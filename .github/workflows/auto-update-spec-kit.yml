@@ -825,12 +825,24 @@ jobs:
             observed="$(printf '%s' "$marker_line" | sed -n 's/.*observed=\([0-9]*\).*/\1/p')"
             awaiting=false
             printf '%s' "$marker_line" | grep -q 'awaiting-decision=true' && awaiting=true
+            # The failed-candidate hold (#889). act labels THIS issue
+            # auto-update:failed when prepare or verify fails for the marker's
+            # candidate. Read from the same lookup's labels, never a second
+            # read: a failed lookup has already ended the cycle above, so an
+            # unknown label state can never reach the agent.
+            failed_label=auto-update:failed
+            failed="$(printf '%s' "$open_json" | jq -r --arg l "$failed_label" '[.[0].labels[]?.name] | index($l) != null')"
 
             if [ "$awaiting" = "true" ]; then
               echo "settle: #$issue_num is awaiting a maintainer decision — left untouched (FR-015)." >> "$GITHUB_STEP_SUMMARY"
               if [ "$candidate" != "$LATEST" ]; then
                 gh issue comment "$issue_num" --body "A newer candidate (v$LATEST) was detected upstream, but this issue is still awaiting a maintainer decision on the ambiguous options for v$candidate — left untouched until that's resolved."
               fi
+            elif [ "$candidate" = "$LATEST" ] && [ "$failed" = "true" ]; then
+              # Held: the candidate that failed is still the latest release.
+              # No write, no comment, no agent; a maintainer removing the
+              # label releases it on the next run.
+              echo "settle: HELD — v$LATEST failed its last attempt on #$issue_num, which carries '$failed_label'. No upgrade path is evaluated and no comment is posted. Remove the '$failed_label' label from #$issue_num to retry v$LATEST on the next run; a newer release goes ahead without it." >> "$GITHUB_STEP_SUMMARY"
             elif [ "$candidate" = "$LATEST" ]; then
               if [ "$observed" -ge "$STABILIZATION_CHECKS" ]; then
                 settled=true
@@ -843,11 +855,22 @@ jobs:
                 gh issue edit "$issue_num" --body-file "$RUNNER_TEMP/settle-updated-body.md"
                 echo "settle: v$LATEST observed again on #$issue_num ($new_observed/$STABILIZATION_CHECKS)." >> "$GITHUB_STEP_SUMMARY"
               fi
+            elif [ "$failed" = "true" ] && ! gh issue edit "$issue_num" --remove-label "$failed_label"; then
+              # The label marks the failed candidate, not its successor, so it
+              # is cleared before the reset. Left in place it would hold the
+              # newer release once it settles; when it cannot be cleared,
+              # nothing is reset and the next run retries.
+              echo "::warning::wing-commander auto-update-spec-kit: could not remove '$failed_label' from #$issue_num, so the newer v$LATEST is not tracked this cycle."
+              echo "settle: v$LATEST supersedes the failed v$candidate on #$issue_num, but '$failed_label' could not be removed — nothing reset; the next run retries." >> "$GITHUB_STEP_SUMMARY"
             else
               new_marker="<!-- wing-commander-auto-update-spec-kit: candidate=$LATEST observed=1 -->"
               printf '%s' "$issue_body" | sed "s|$marker_line|$new_marker|" > "$RUNNER_TEMP/settle-updated-body.md"
               gh issue edit "$issue_num" --body-file "$RUNNER_TEMP/settle-updated-body.md"
-              gh issue comment "$issue_num" --body "A newer candidate (v$LATEST) superseded the previously-watched v$candidate before it settled — restarting the settle count at 1."
+              if [ "$failed" = "true" ]; then
+                gh issue comment "$issue_num" --body "A newer candidate (v$LATEST) superseded v$candidate, whose upgrade failed — cleared the '$failed_label' label and restarted the settle count at 1."
+              else
+                gh issue comment "$issue_num" --body "A newer candidate (v$LATEST) superseded the previously-watched v$candidate before it settled — restarting the settle count at 1."
+              fi
               echo "settle: candidate superseded on #$issue_num ($candidate -> $LATEST); settle count reset to 1." >> "$GITHUB_STEP_SUMMARY"
             fi
           fi

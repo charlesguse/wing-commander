@@ -230,4 +230,136 @@ check "S16b no duplicate" "$(issue_count)" "2"
 check "S16b settled on the old tracker" "$S_ISSUE" "162"
 check_not_contains "S16b no truncation warning" "$S_LOG" "window"
 
+echo "--- Scenario 17: a failed candidate is HELD until its label is cleared (#889) ---"
+# act labels the tracking issue auto-update:failed when prepare or verify
+# fails. Before the hold, every daily run re-settled the same candidate, re-ran
+# evaluate-path's agent step and posted another failure comment.
+mk_failed() { # mk_failed <num> <candidate> <observed> [extra-label]
+  mk_issue "$1" "$2" "$3" '' | "$PY" -c 'import json,sys;d=json.load(sys.stdin);d["issues"][sys.argv[1]]["labels"]=["auto-update:tracking","auto-update:failed"]+sys.argv[2:];print(json.dumps(d))' "$1" "${@:4}"
+}
+seed "$(mk_failed 42 0.15.1 1)"
+run_settle "0.15.1" "minor" "1"
+check "S17 held: not settled, so evaluate-path (the agent) never runs" "$S_SETTLED" "false"
+check "S17 held: no issue number handed forward" "$S_ISSUE" ""
+check "S17 held: no write or comment of any kind" "$(grep -cE 'issue (edit|comment|create)' "$GH_CALLS")" "0"
+check "S17 held: no comment on the issue" "$(comments 42)" ""
+check_contains "S17 summary says HELD (not 'nothing to do')" "$S_SUMMARY" "settle: HELD"
+check_contains "S17 summary names the candidate and the issue" "$S_SUMMARY" "v0.15.1 failed its last attempt on #42"
+check_contains "S17 summary says how to release it" "$S_SUMMARY" "Remove the 'auto-update:failed' label from #42"
+check_contains "S17 label untouched" "$(labels_of 42)" "auto-update:failed"
+
+echo "--- Scenario 17b: the next day, still labelled -> still held, still silent ---"
+rerun_settle "0.15.1" "minor" "1"
+check "S17b still held" "$S_SETTLED" "false"
+check "S17b still no writes" "$(grep -cE 'issue (edit|comment|create)' "$GH_CALLS")" "0"
+
+echo "--- Scenario 17c: maintainer removes the label -> released on the next run ---"
+"$PY" -c 'import json,sys;p=sys.argv[1];d=json.load(open(p));d["issues"]["42"]["labels"].remove("auto-update:failed");json.dump(d,open(p,"w"))' "$GH_STATE"
+rerun_settle "0.15.1" "minor" "1"
+check "S17c released: settles and proceeds" "$S_SETTLED" "true"
+check "S17c on the same issue" "$S_ISSUE" "42"
+check_not_contains "S17c no HELD line" "$S_SUMMARY" "HELD"
+
+echo "--- Scenario 17d: a newer release supersedes the failed one -> NOT held ---"
+seed "$(mk_failed 42 0.15.1 1)"
+run_settle "0.16.0" "minor" "1"
+check "S17d not settled on first sighting of the new candidate" "$S_SETTLED" "false"
+check_not_contains "S17d not reported as held" "$S_SUMMARY" "HELD"
+check_contains "S17d marker tracks the newer candidate" "$(issue_body 42)" "candidate=0.16.0 observed=1"
+check_not_contains "S17d the failed label is cleared with the failed candidate" "$(labels_of 42)" "auto-update:failed"
+check_contains "S17d tracking label kept" "$(labels_of 42)" "auto-update:tracking"
+check_contains "S17d the clearing is explained on the issue" "$(comments 42)" "cleared the 'auto-update:failed' label"
+rerun_settle "0.16.0" "minor" "1"
+check "S17d the newer candidate then settles and goes ahead" "$S_SETTLED" "true"
+check "S17d on the same issue" "$S_ISSUE" "42"
+
+echo "--- Scenario 17e: the label cannot be removed -> nothing reset, no agent, retried ---"
+seed "$(mk_failed 42 0.15.1 1)"
+export GH_STUB_FAIL="issue edit --remove-label"
+run_settle "0.16.0" "minor" "1"
+unset GH_STUB_FAIL
+check "S17e not settled" "$S_SETTLED" "false"
+check_contains "S17e marker NOT reset to the newer candidate" "$(issue_body 42)" "candidate=0.15.1"
+check "S17e no body rewrite or comment" "$(grep -cE 'issue (comment|edit.*--body)' "$GH_CALLS")" "0"
+check_contains "S17e annotated" "$S_LOG" "::warning::"
+check_contains "S17e summary says it retries" "$S_SUMMARY" "next run retries"
+rerun_settle "0.16.0" "minor" "1"
+check_contains "S17e the next run with a working edit resets" "$(issue_body 42)" "candidate=0.16.0 observed=1"
+
+echo "--- Scenario 17f: the label read rides the same lookup; tier-1 broken -> still held ---"
+# The migration scan carries labels too, so a dead cheap path cannot turn an
+# unknown label state into an agent run.
+seed "$(mk_failed 42 0.15.1 1)"
+export GH_STUB_FAIL="issue list --label"
+run_settle "0.15.1" "minor" "1"
+unset GH_STUB_FAIL
+check "S17f held via the migration scan's labels" "$S_SETTLED" "false"
+check_contains "S17f summary says HELD" "$S_SUMMARY" "settle: HELD"
+check "S17f exactly the two lookups, no third read for the label" "$(grep -c 'issue list' "$GH_CALLS")" "2"
+
+echo "--- Scenario 17g: whole lookup broken while labelled -> no agent, no writes ---"
+seed "$(mk_failed 42 0.15.1 1)"
+export GH_STUB_FAIL="issue list"
+run_settle "0.15.1" "minor" "1"
+unset GH_STUB_FAIL
+check "S17g not settled" "$S_SETTLED" "false"
+check "S17g no writes" "$(grep -cE 'issue (edit|comment|create)' "$GH_CALLS")" "0"
+
+echo "--- Scenario 17h: awaiting-decision still outranks the hold ---"
+seed "$(mk_failed 42 0.15.1 1 | sed 's/observed=1 -->/observed=1 awaiting-decision=true -->/')"
+run_settle "0.15.1" "minor" "1"
+check "S17h not settled" "$S_SETTLED" "false"
+check_contains "S17h awaiting-decision branch taken" "$S_SUMMARY" "awaiting a maintainer decision"
+
+echo "--- Scenario 17i: a closed labelled issue does not hold -> fresh tracking issue ---"
+seed "$(mk_failed 42 0.15.1 1 | sed 's/"state": *"open"/"state": "closed"/')"
+run_settle "0.15.1" "minor" "1"
+check "S17i opens a fresh issue" "$(issue_count)" "2"
+check_not_contains "S17i not reported as held" "$S_SUMMARY" "HELD"
+check_not_contains "S17i new issue carries no failed label" "$(labels_of 300)" "auto-update:failed"
+
+echo "--- Scenario 17 MUTATIONS: each hold rule, broken, lets its scenario through ---"
+MUT_OLD="$WORK/mut-old.txt"; MUT_NEW="$WORK/mut-new.txt"
+settle_mutated() { # settle_mutated <old> <new> <latest>  (state already seeded)
+  printf '%s' "$1" > "$MUT_OLD"; printf '%s' "$2" > "$MUT_NEW"
+  : > "$GITHUB_OUTPUT"; : > "$GITHUB_STEP_SUMMARY"; : > "$GH_CALLS"
+  GHA_SUBST=()
+  export GH_TOKEN=stub LATEST="$3" RELEASE_TYPE=minor STABILIZATION_CHECKS=1
+  export LATEST_URL="https://github.com/github/spec-kit/releases/tag/v$3"
+  export TRACKING_LABEL="auto-update:tracking" MIGRATION_SCAN_LIMIT=200
+  run_step_mutated 'auto-update-spec-kit__settle__*state-machine*.sh' "$MUT_OLD" "$MUT_NEW" >"$WORK/settle-mut.log" 2>&1
+  M_RC=$?; S_SETTLED="$(out settled)"; S_SUMMARY="$(summary)"
+}
+HOLD_IF='elif [ "$candidate" = "$LATEST" ] && [ "$failed" = "true" ]; then'
+CLEAR_IF='elif [ "$failed" = "true" ] && ! gh issue edit "$issue_num" --remove-label "$failed_label"; then'
+
+# M1: no hold — the #889 defect itself: the failed candidate settles again.
+seed "$(mk_failed 42 0.15.1 1)"
+settle_mutated "$HOLD_IF" 'elif false; then' 0.15.1
+check "MUTATION M1 applied" "$M_RC" "0"
+check "MUTATION M1 (hold removed): the failed candidate re-settles" "$S_SETTLED" "true"
+
+# M2: the hold ignores which candidate failed — a newer release is held too.
+seed "$(mk_failed 42 0.15.1 1)"
+settle_mutated "$HOLD_IF" 'elif [ "$failed" = "true" ]; then' 0.16.0
+check "MUTATION M2 applied" "$M_RC" "0"
+check_contains "MUTATION M2 (candidate not compared): the newer release is held" "$S_SUMMARY" "HELD"
+
+# M3: supersession keeps the label — the newer release is held once it settles.
+seed "$(mk_failed 42 0.15.1 1)"
+settle_mutated "$CLEAR_IF" 'elif false; then' 0.16.0
+settle_mutated "$CLEAR_IF" 'elif false; then' 0.16.0
+check "MUTATION M3 applied" "$M_RC" "0"
+check "MUTATION M3 (label kept on supersession): the newer release never settles" "$S_SETTLED" "false"
+
+# M4: a failed label removal is ignored — the reset goes ahead with the label
+# still on, so the newer release would be held later.
+seed "$(mk_failed 42 0.15.1 1)"
+export GH_STUB_FAIL="issue edit --remove-label"
+settle_mutated "$CLEAR_IF" 'elif [ "$failed" = "true" ] && ! { gh issue edit "$issue_num" --remove-label "$failed_label" || true; }; then' 0.16.0
+unset GH_STUB_FAIL
+check "MUTATION M4 applied" "$M_RC" "0"
+check_contains "MUTATION M4 (removal failure ignored): the marker is reset under the label" "$(issue_body 42)" "candidate=0.16.0"
+check_contains "MUTATION M4 ... and the failed label is still on it" "$(labels_of 42)" "auto-update:failed"
+
 report "T2 settle"

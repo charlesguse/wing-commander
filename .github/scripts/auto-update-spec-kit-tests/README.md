@@ -71,7 +71,7 @@ Suites:
 | suite | covers |
 |---|---|
 | `t1_detect.sh` | Scenarios 1, 2, 7 — eligibility, semver ordering, prerelease exclusion, release-type classification, live upstream data |
-| `t2_settle.sh` | Scenarios 2, 3, 4, 11, 12 — the settle state machine's six branches |
+| `t2_settle.sh` | Scenarios 2, 3, 4, 11, 12 — the settle state machine's six branches; plus (#889) the failed-candidate hold: held while labelled, released when the label is removed, a newer release clears the label and goes ahead, a failed label removal resets nothing, a closed issue holds nothing |
 | `t3_healthcheck.sh` | Scenarios 6, 8 — lightweight tier against real `.specify` scripts, worktree isolation, rollback target from git history |
 | `t4_verify.sh` | Scenarios 5, 6, 7 — tier selection and result combination; plus (specs/034) the deeper tier's per-script assertion chain (`spec.md`/`setup-plan.sh`/`setup-tasks.sh`) against real fixture worktrees, the e2e-stage read-back's completion-vs-shape distinction, the FR-008 missing-artifact narration hint, and the scratch repository being resolved rather than provisioned (configured / unconfigured / malformed `OWNER/NAME` / scratch-token mint failed or empty / not visible to the token, plus a direct assertion that no `repo create` or `repo delete` call is ever made) |
 | `t5_act.sh` | Scenarios 5, 6, 8, 10 — revert PR, version-bump PR, failure flagging, against a real git remote whose `origin` is credential-less exactly as the runner's is; plus the PR-opening preflight against a pre-existing branch, a pre-existing PR, a clear remote, and a remote it cannot read at all |
@@ -132,6 +132,7 @@ against a deliberately broken workflow. Every mutant below is caught:
 | the gitlink excluded by narrowing `-A` to an explicit pathspec list (`.specify .github`) instead | `t9` (1 — the regenerated `.claude/skills` file silently stops being committed) |
 | the PR-opening preflight reverted to reading `origin`, which cannot authenticate for the same reason the pushes cannot | `t5` (5 — including the clear-remote case, which flips to blocked: an unreadable remote is not an absent branch) |
 | the `guard-skip` branch of `decide-outcome` never taken, so the agent's own outcome wins | `t6` (4, both entry paths) |
+| settle's failed-candidate hold removed, made blind to which candidate failed, the label kept on supersession, or a failed label removal ignored (#889) | `t2` (Scenario 17, and its in-suite MUTATIONS M1-M4) |
 
 Three mutants deserve singling out, because they are about the harness rather
 than the workflow — both are cases where the fixture was kinder than the
