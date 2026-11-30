@@ -1381,13 +1381,15 @@ PRE_STAGE_CASES = [
      dict(OK="false", FAILURE_STAGE="clone", E2E_REPO="o/r")),
     (RESET_STEP, "the reset could not be pushed",
      dict(OK="false", FAILURE_STAGE="push", E2E_REPO="o/r")),
-    (SPECKIT_STEP, "no SPECKIT_SUPPORTED_VERSION at the verified head", dict()),
+    (SPECKIT_STEP, "no SPECKIT_SUPPORTED_VERSION at the verified head",
+     dict(HARNESS_WANT_OBSERVED="no such line matched")),
     # The lookup's sed fails outright when the file is gone; under the
     # runner's `bash -e` that ended the step with no verdict, which report
     # then filed under the turn's mode (found by review pass 1 of the
     # reworked #1408).
     (SPECKIT_STEP, "the verified head has no preflight action file",
-     dict(HARNESS_NO_PREFLIGHT="1")),
+     dict(HARNESS_NO_PREFLIGHT="1",
+          HARNESS_WANT_OBSERVED="the file does not exist at the verified head")),
     (PIN_CHECK_STEP, "e2e-pin crashed and published no tag",
      dict(PIN_TAG="", PIN_FAILURE="", E2E_REPO="o/r")),
     (SCAFFOLD_STEP, "specify init failed",
@@ -1498,17 +1500,21 @@ def chain_body(steps, step_name, extra, mode, report_script, report_env, tmproot
     script, env = steps[step_name]
     extra = dict(extra)
     want_check = extra.pop("HARNESS_WANT_CHECK", "")
+    want_observed = extra.pop("HARNESS_WANT_OBSERVED", "")
     rc, out, verdict = run_upstream(step_name, script, env, dict(extra, MODE=mode), tmproot)
     if rc != 0 or not verdict:
         return None, f"{tag} {step_name!r} exited {rc} with no verdict:\n{out}"
-    if want_check:
-        try:
-            got_check = json.loads(verdict).get("failing_check")
-        except ValueError:
-            got_check = None
-        if got_check != want_check:
-            return None, (f"{tag} {step_name!r} failed at {got_check!r}, not the "
-                          f"check this case drives ({want_check!r}):\n{verdict}")
+    try:
+        parsed = json.loads(verdict)
+    except ValueError:
+        parsed = {}
+    if want_check and parsed.get("failing_check") != want_check:
+        return None, (f"{tag} {step_name!r} failed at {parsed.get('failing_check')!r}, "
+                      f"not the check this case drives ({want_check!r}):\n{verdict}")
+    # 045 FR-026: the report states what was observed.
+    if want_observed and parsed.get("observed") != want_observed:
+        return None, (f"{tag} {step_name!r} reports {parsed.get('observed')!r} as "
+                      f"observed, expected {want_observed!r} (045 FR-026):\n{verdict}")
     sc = dict(name=tag, env=dict(
         DETECT_RESULT="success", HAS_NEW_WORK="true", TAG_EXISTS="true",
         LATEST_TAG="v2.7.2", HEAD_SHA=HEAD, VERIFY_RESULT="success",

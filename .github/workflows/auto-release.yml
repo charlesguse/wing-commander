@@ -1055,6 +1055,8 @@ jobs:
           # `|| v=""`: the runner's bash is -e, so a missing file (sed exits
           # 2) would otherwise end the step here with no verdict.
           v="$(sed -n 's/.*SPECKIT_SUPPORTED_VERSION: "\([^"]*\)".*/\1/p' e2e-source/.github/actions/wing-commander-preflight/action.yml | head -1)" || v=""
+          observed="no such line matched"
+          [ -f e2e-source/.github/actions/wing-commander-preflight/action.yml ] || observed="the file does not exist at the verified head"
           if [ -z "$v" ]; then
             # A verdict, not `exit 1`: this job's contract (see the comment
             # above verify-e2e) is that every step degrades to a verdict the
@@ -1063,7 +1065,7 @@ jobs:
             echo "ok=false" >> "$GITHUB_OUTPUT"
             {
               echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "resolving SPECKIT_SUPPORTED_VERSION" "a SPECKIT_SUPPORTED_VERSION line in .github/actions/wing-commander-preflight/action.yml at the verified head" "no such line matched" "$HEAD_SHA" "pre-stage:$MODE"
+              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "resolving SPECKIT_SUPPORTED_VERSION" "a SPECKIT_SUPPORTED_VERSION line in .github/actions/wing-commander-preflight/action.yml at the verified head" "$observed" "$HEAD_SHA" "pre-stage:$MODE"
               echo 'AUTO_RELEASE_VERDICT_EOF'
             } >> "$GITHUB_OUTPUT"
             echo "::error::wing-commander auto-release verify-e2e: could not resolve SPECKIT_SUPPORTED_VERSION from wing-commander-preflight/action.yml."
