@@ -49,6 +49,11 @@ THE RULE
 caught for its own reason.
 
 Usage: python3 .github/scripts/verify-install-zizmor.py [--self-test]
+           [.github/actions/_shared/install-zizmor.sh]
+The optional path names the install script this gate statically checks
+and runs against fixture archives; lint-workflows.yml passes it, so
+verify-gate-wiring.py sees that run-local-gates.py runs the script lint
+runs (#825). It must be that one home.
 """
 import copy
 import hashlib
@@ -684,5 +689,14 @@ def self_test():
     return 0
 
 
+def main(argv):
+    paths = [a for a in argv if a != "--self-test"]
+    if any(os.path.normpath(a) != os.path.normpath(SCRIPT_PATH) for a in paths):
+        print("::error::Gate 194: the only script it checks is {0}, its one home (got {1})"
+              .format(SCRIPT_PATH, paths))
+        return 2
+    return self_test() if "--self-test" in argv else run()
+
+
 if __name__ == "__main__":
-    sys.exit(self_test() if "--self-test" in sys.argv[1:] else run())
+    sys.exit(main(sys.argv[1:]))

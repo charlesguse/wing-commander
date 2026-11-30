@@ -218,8 +218,11 @@ def installed_zizmor_env(tmp, version):
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("#!/bin/sh\necho 'zizmor {0}'\n".format(version))
     os.chmod(path, 0o755)
-    return {"RUNNER_TEMP": runner_temp,
-            "PATH": zbin + os.pathsep + os.environ.get("PATH", "")}
+    # Any zizmor already on this machine's PATH (lint installs one before
+    # this gate runs) is left out, so the suite sees only this one.
+    rest = [d for d in os.environ.get("PATH", "").split(os.pathsep)
+            if d and not os.path.exists(os.path.join(d, "zizmor"))]
+    return {"RUNNER_TEMP": runner_temp, "PATH": os.pathsep.join([zbin] + rest)}
 
 
 def checks(shared):

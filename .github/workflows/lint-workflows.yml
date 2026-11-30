@@ -5145,7 +5145,7 @@ jobs:
       # downloads or installs zizmor.
       - name: Gate 194 — the gate-suite jobs install the pinned zizmor from one home, checksum first, PATH last, never required
         if: "!cancelled()"
-        run: python3 .github/scripts/verify-install-zizmor.py
+        run: python3 .github/scripts/verify-install-zizmor.py .github/actions/_shared/install-zizmor.sh
       - name: Gate 194 self-test — a dropped checksum, an early PATH append or extraction, a workspace pin, a dropped version check, a lost continue-on-error, a set opt-in, a dropped or late or workspace install, a second install step, a lint copy and a second download each fail
         if: "!cancelled()"
         run: python3 .github/scripts/verify-install-zizmor.py --self-test
