@@ -517,6 +517,18 @@ def is_issue_comment_path(path_text):
             and rest[1] != "comments" and rest[2] == "comments")
 
 
+def may_be_issue_comment_path(path_text):
+    """is_issue_comment_path, or a path under issues/ whose last segment
+    is a variable (`repos/$R/issues/$N/$SUB`, `.../issues/$TAIL`): the
+    gate cannot read that segment, so it may be N's comments (fail
+    closed)."""
+    if is_issue_comment_path(path_text):
+        return True
+    scope, rest = path_rest(path_text)
+    return (scope == "SELF" and len(rest) in (2, 3) and rest[0] == "issues"
+            and rest[1] != "comments" and rest[-1].startswith("$"))
+
+
 def load_comment_targets(failures):
     """-> {(file, job, step): entry} from COMMENT_TARGET_REGISTER; a
     missing register is an empty one. A malformed entry fails."""
@@ -692,7 +704,7 @@ def check_gh_invocation(where, tok, assigns, tok_kind, tok_detail,
             label = f"gh api (.../{cat}/...)"
             if (cat == "issues" and level == "write" and tok_kind == "app"
                     and tok_detail is not None
-                    and any(is_issue_comment_path(p) for p in resolved)):
+                    and any(may_be_issue_comment_path(p) for p in resolved)):
                 entry = COMMENT_TARGETS.get(site)
                 if entry is not None:
                     COMMENT_TARGETS_USED.add(site)
@@ -701,8 +713,9 @@ def check_gh_invocation(where, tok, assigns, tok_kind, tok_detail,
                 if not all(is_issue_comment_path(p) for p in resolved
                            if path_category(p) == ("SELF", "issues")):
                     # The path may also be another .../issues/... write
-                    # (a label, an edit): the register speaks for the
-                    # comment alone, so that write keeps its own need.
+                    # (a label, an edit), or a segment the gate cannot
+                    # read: the register speaks for the comment alone, so
+                    # that write keeps its own need.
                     required |= {(perm_cat, level)}
                 label = (f"gh api (.../issues/N/comments, N "
                          f"{'a ' + target if target else 'an issue or a pull request'}"
@@ -809,6 +822,9 @@ COMMENT_TARGETS_USED = set()
 # (file, job, step name) -> how many steps carry that name: a register
 # entry keys its site by name, so a name two steps share would waive both.
 STEP_NAME_COUNT = {}
+# composite action file -> how many workflow call sites run it: an entry
+# for a composite's step speaks for every caller, and N comes from each.
+COMPOSITE_CALLER_COUNT = {}
 # Every disallowed-form failure points at the authoring rule's heading, so
 # the heading has to be there to point at.
 try:
@@ -1012,6 +1028,7 @@ for af in action_files:
             check_gh_invocation(where, tok, assigns, tok_kind, tok_detail,
                                 cjob_perms, app_perms, failures, notes,
                                 site=(afp, None, st_name))
+    COMPOSITE_CALLER_COUNT[afp] = len(sites)
 
 for sh in sorted(glob.glob(".github/actions/_shared/*.sh")):
     shp = sh.replace("\\", "/")
@@ -1065,6 +1082,13 @@ for key in sorted(COMMENT_TARGETS, key=lambda k: tuple(str(x) for x in k)):
             f"{COMMENT_TARGET_REGISTER}: the entry for {key} names a step "
             f"whose name {STEP_NAME_COUNT[key]} steps there share, so it "
             f"would waive every one of them; give the step a name of its own.")
+    if key[1] is None and COMPOSITE_CALLER_COUNT.get(key[0], 0) > 1:
+        failures.append(
+            f"{COMMENT_TARGET_REGISTER}: the entry for {key} names a "
+            f"composite's step, which {COMPOSITE_CALLER_COUNT[key[0]]} "
+            f"workflow call sites run, each passing its own N, so one entry "
+            f"would speak for all of them; an entry for a composite's step "
+            f"holds only while the composite has one call site.")
 
 for n in notes:
     print(f"note: {n}")

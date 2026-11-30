@@ -546,6 +546,55 @@ FIXTURES = [
                  "          " + COMMENT_POST + "\n"})(
          narrowed_case([PRS_W], [COMMENT_POST], register=RECORD_PR)),
      True, ("2 steps there share",)),
+
+    ("narrowed: a variable last segment under issues/ may be N's comments, "
+     "so it needs both scopes, whatever the register says",
+     narrowed_case([PRS_W],
+                   ['SUB=comments',
+                    'gh api -X POST "repos/${REPO}/issues/${PR}/$SUB" -F body=@r.md'],
+                   register=RECORD_PR),
+     True, ("('issues', 'write')",)),
+
+    ("narrowed: an issues-only mint posting to a variable last segment "
+     "under issues/ needs pull-requests: write too",
+     narrowed_case([ISSUES_W],
+                   ['SUB=comments',
+                    'gh api -X POST "repos/${REPO}/issues/${PR}/$SUB" -F body=@r.md']),
+     True, ("('pull-requests', 'write')", "an issue or a pull request")),
+
+    ("narrowed: ... and the shared reviewer's pure comment site still passes "
+     "with pull-requests: write alone",
+     narrowed_case([PRS_W],
+                   ['P="repos/${REPO}/issues/${PR}/comments"',
+                    'P="repos/${REPO}/issues/${PR}/comments?per_page=1"',
+                    'gh api -X POST "$P" -F body=@r.md'],
+                   register=RECORD_PR),
+     False, ()),
+
+    ("register: an entry for a composite's step that two call sites run fails",
+     {".github/workflows/w.yml":
+          "name: w\non:\n  workflow_dispatch: {}\njobs:\n"
+          + "".join(
+              f"  {j}:\n    runs-on: ubuntu-latest\n    steps:\n"
+              "      - name: mint\n        id: app\n"
+              "        uses: actions/create-github-app-token@v3\n        with:\n"
+              "          client-id: x\n          private-key: y\n"
+              f"          {PRS_W}\n"
+              "      - name: call\n        uses: ./.github/actions/probe\n"
+              "        with:\n          token: ${{ steps.app.outputs.token }}\n"
+              for j in ("a", "b")),
+      ".github/actions/probe/action.yml":
+          "name: probe\ndescription: fixture\ninputs:\n  token:\n"
+          "    description: t\nruns:\n  using: composite\n  steps:\n"
+          "    - name: post\n      shell: bash\n      env:\n"
+          "        GH_TOKEN: ${{ inputs.token }}\n      run: |\n"
+          '        gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/5/comments" -f body=x\n',
+      REGISTER: json.dumps({"waivers": [
+          {"file": ".github/actions/probe/action.yml", "job": None,
+           "step": "post", "target": "pull-request", "issue": "#889",
+           "reason": "fixture"}]}),
+      "docs/setup.md": DOCS_OK},
+     True, ("2 workflow call sites run",)),
 ]
 
 # Gate-source mutations (bl-ea0caba2): each disables one rule of the
@@ -558,7 +607,7 @@ GATE_MUTATIONS = [
      "        if False:\n            # A mint that names",
      ("narrowed: the pre-#1242 record", "narrowed: a call outside")),
     ("the issue-number comment rule never applied",
-     "                    and any(is_issue_comment_path(p) for p in resolved)):",
+     "                    and any(may_be_issue_comment_path(p) for p in resolved)):",
      "                    and False):",
      ("narrowed: the pre-#1242 record", "narrowed: today's record")),
     ("the register ignored",
@@ -576,6 +625,32 @@ GATE_MUTATIONS = [
     ("a mint's permission-* inputs never read",
      "    if not keys:\n        return None\n",
      "    return None\n",
+     ("narrowed: a call outside",)),
+    ("a write sharing the comment's path variable loses its own need",
+     "                    required |= {(perm_cat, level)}\n",
+     "                    pass\n",
+     ("narrowed: a label write sharing", "narrowed: a variable last segment")),
+    ("a variable last path segment never treated as maybe N's comments",
+     '            and rest[1] != "comments" and rest[-1].startswith("$"))',
+     '            and False)',
+     ("narrowed: an issues-only mint posting to a variable last segment",)),
+    ("an entry naming a shared step name never reported",
+     "    if STEP_NAME_COUNT.get(key, 0) > 1:",
+     "    if False:",
+     ("register: an entry naming a step whose name",)),
+    ("a composite entry under several callers never reported",
+     "    if key[1] is None and COMPOSITE_CALLER_COUNT.get(key[0], 0) > 1:",
+     "    if False:",
+     ("register: an entry for a composite's step",)),
+]
+
+# A mutant that crashes or hangs turns every fixture red without any
+# fixture checking the rule, so gate_mutations must not count it as
+# caught: this canary crashes the gate and must be reported.
+CRASH_CANARY = [
+    ("canary: the mutant gate crashes",
+     "    if not keys:\n        return None\n",
+     '    raise RuntimeError("gate mutant canary")\n',
      ("narrowed: a call outside",)),
 ]
 
@@ -1427,14 +1502,15 @@ def mutation(scenarios, root):
     return not red, len(sample)
 
 
-def gate_mutations(root):
-    """-> [(mutation name, problem)] for each GATE_MUTATIONS entry the
-    fixtures do not catch."""
+def gate_mutations(root, mutations=GATE_MUTATIONS):
+    """-> [(mutation name, problem)] for each mutation the fixtures do
+    not catch. A fixture that goes wrong only because the mutant crashed
+    or hung is not a catch (CRASH_CANARY)."""
     with open(GATE, encoding="utf-8") as fh:
         src = fh.read()
     by_name = {n: (n, f, e, m, False) for n, f, e, m in FIXTURES}
     out = []
-    for name, needle, repl, targets in GATE_MUTATIONS:
+    for name, needle, repl, targets in mutations:
         if src.count(needle) != 1:
             out.append((name, f"the mutation target is gone or not unique "
                               f"({src.count(needle)} matches)"))
@@ -1450,7 +1526,14 @@ def gate_mutations(root):
         mgate = os.path.join(mdir, os.path.basename(GATE))
         with open(mgate, "w", encoding="utf-8") as fh:
             fh.write(src.replace(needle, repl))
-        red = {r[0] for r in run_scenarios(mgate, chosen, root)}
+        red = set()
+        for rname, problems, rout in run_scenarios(mgate, chosen, root):
+            if ("Traceback (most recent call last)" in (rout or "")
+                    or any("did not finish" in p for p in problems)):
+                out.append((name, f"the mutant crashed or hung on fixture "
+                                  f"{rname[:80]!r}, which checks nothing"))
+            else:
+                red.add(rname)
         for sc in chosen:
             if sc[0] not in red:
                 out.append((name, f"fixture {sc[0][:80]!r} stays right"))
@@ -1502,6 +1585,11 @@ def main():
         failed += len(gm)
         print(f"gate mutations: {len(GATE_MUTATIONS)} rule(s) disabled one at a "
               f"time, {len(gm)} not caught")
+        canary = gate_mutations(root, CRASH_CANARY)
+        if not any("crashed or hung" in p for _, p in canary):
+            print("FAIL  gate mutation canary: a mutant gate that crashes was "
+                  "counted as caught")
+            failed += 1
 
         survived, n = mutation(corpus, root)
         print(f"mutation: a locator hiding real calls as mentions was "
