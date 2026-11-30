@@ -3358,15 +3358,19 @@ def selftest_substitution_fallback_lexer_negatives_pass():
                "          EOF\n"
                # #1413 review pass 2: a comment holding an apostrophe in an
                # array literal or a `f() ( )` body, and a backtick pair
-               # spanning lines of an unquoted here-doc, are valid bash.
+               # spanning lines of an unquoted here-doc, are valid bash. Each
+               # is its own step, so one cannot pair the other's apostrophe.
+               "      - shell: bash\n        run: |\n"
                "          arr=(\n"
                "            a  # it's\n"
                "            b\n"
                "          )\n"
+               "      - shell: bash\n        run: |\n"
                "          f() (\n"
                "            # it's\n"
                "            true\n"
                "          )\n"
+               "      - shell: bash\n        run: |\n"
                "          cat <<EOF\n"
                "          a `echo\n"
                "          b` c\n"
