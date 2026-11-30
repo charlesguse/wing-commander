@@ -528,6 +528,24 @@ FIXTURES = [
      narrowed_case([PRS_W], [COMMENT_POST],
                    register=[("record", "post", "pr")]),
      True, ("`target` must be",)),
+
+    ("narrowed: a label write sharing the comment's path variable keeps "
+     "issues: write, whatever the register says of the comment",
+     narrowed_case([PRS_W],
+                   ['P="repos/${REPO}/issues/${PR}/labels"',
+                    'P="repos/${REPO}/issues/${PR}/comments"',
+                    'gh api -X POST "$P" -F body=@r.md'],
+                   register=RECORD_PR),
+     True, ("('issues', 'write')",)),
+
+    ("register: an entry naming a step whose name two steps share fails",
+     (lambda c: {**c, ".github/workflows/w.yml": c[".github/workflows/w.yml"] +
+                 "      - name: post\n        env:\n"
+                 "          GH_TOKEN: ${{ steps.app.outputs.token }}\n"
+                 "          REPO: o/r\n          PR: '6'\n        run: |\n"
+                 "          " + COMMENT_POST + "\n"})(
+         narrowed_case([PRS_W], [COMMENT_POST], register=RECORD_PR)),
+     True, ("2 steps there share",)),
 ]
 
 # Gate-source mutations (bl-ea0caba2): each disables one rule of the

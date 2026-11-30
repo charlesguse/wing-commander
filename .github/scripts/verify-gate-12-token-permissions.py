@@ -698,6 +698,12 @@ def check_gh_invocation(where, tok, assigns, tok_kind, tok_detail,
                     COMMENT_TARGETS_USED.add(site)
                 target = entry["target"] if entry else None
                 required = COMMENT_TARGET_NEEDS[target]
+                if not all(is_issue_comment_path(p) for p in resolved
+                           if path_category(p) == ("SELF", "issues")):
+                    # The path may also be another .../issues/... write
+                    # (a label, an edit): the register speaks for the
+                    # comment alone, so that write keeps its own need.
+                    required |= {(perm_cat, level)}
                 label = (f"gh api (.../issues/N/comments, N "
                          f"{'a ' + target if target else 'an issue or a pull request'}"
                          f"{' per ' + COMMENT_TARGET_REGISTER if target else ''})")
@@ -800,6 +806,9 @@ failures = []
 notes = []
 COMMENT_TARGETS = load_comment_targets(failures)
 COMMENT_TARGETS_USED = set()
+# (file, job, step name) -> how many steps carry that name: a register
+# entry keys its site by name, so a name two steps share would waive both.
+STEP_NAME_COUNT = {}
 # Every disallowed-form failure points at the authoring rule's heading, so
 # the heading has to be there to point at.
 try:
@@ -876,6 +885,8 @@ for f in sorted(glob.glob(".github/workflows/*.yml") + glob.glob(".github/workfl
         for sidx, step in enumerate(job.get("steps") or []):
             step = step or {}
             sname = step.get("name") or step.get("id") or "<unnamed step>"
+            skey = (f.replace("\\", "/"), jname, sname)
+            STEP_NAME_COUNT[skey] = STEP_NAME_COUNT.get(skey, 0) + 1
             step_env = step.get("env") or {}
             uses = step.get("uses", "")
             cm = COMPOSITE_USES_RE.match(str(uses).replace("\\", "/"))
@@ -964,6 +975,8 @@ for af in action_files:
     comp_run_lines = run_lines_of(af, False)
     for sidx, st in enumerate(comp_steps):
         st_name = st.get("name") or st.get("id") or "<unnamed step>"
+        skey = (afp, None, st_name)
+        STEP_NAME_COUNT[skey] = STEP_NAME_COUNT.get(skey, 0) + 1
         st_uses = str(st.get("uses") or "")
         if st_uses.split("@")[0] == APP_TOKEN_MINTER:
             check_mint_permissions(f"{afp} :: {st_name}", st.get("with"),
@@ -1046,6 +1059,12 @@ for key in sorted(set(COMMENT_TARGETS) - COMMENT_TARGETS_USED,
         f"{COMMENT_TARGET_REGISTER}: the entry for {key} matches no "
         f"POST .../issues/N/comments made under a narrowed App token; "
         f"remove it, or correct its file/job/step.")
+for key in sorted(COMMENT_TARGETS, key=lambda k: tuple(str(x) for x in k)):
+    if STEP_NAME_COUNT.get(key, 0) > 1:
+        failures.append(
+            f"{COMMENT_TARGET_REGISTER}: the entry for {key} names a step "
+            f"whose name {STEP_NAME_COUNT[key]} steps there share, so it "
+            f"would waive every one of them; give the step a name of its own.")
 
 for n in notes:
     print(f"note: {n}")
