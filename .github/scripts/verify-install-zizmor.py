@@ -35,7 +35,9 @@ THE RULE
    contained-gate-suite step and a step using the composite; every such
    install step is taken from the job's trusted copy (the same `./<dir>/`
    prefix as its contained-gate-suite step), marked
-   `continue-on-error: true`, placed before the contained-gate-suite step;
+   `continue-on-error: true`, placed before the contained-gate-suite step,
+   with no `if:` or exactly implement's pipeline-checkout guard (and that
+   only in a job with an earlier `id: pipeline-checkout` step);
    and neither the job nor its workflow's top-level `env:` sets
    WING_COMMANDER_REQUIRE_ZIZMOR (a failed install there must skip the
    scan, not stall the loop).
@@ -109,6 +111,8 @@ ALLOWED_INSTALL_IFS = (
     "steps.pipeline-checkout.outcome == 'success' && "
     "hashFiles('.github/scripts/run-local-gates.py') != ''",
 )
+# The step the guard reads; the guard is allowed only in a job that has it.
+GUARD_STEP_ID = "pipeline-checkout"
 
 
 def _read(root, rel):
@@ -379,6 +383,14 @@ def site_problems(workflows):
                     problems.append("{0} step {1!r}: the install step's if: must be absent "
                                     "or the pipeline-checkout guard (got {2!r})".format(
                                         label, name, st.get("if")))
+                elif st.get("if") is not None and not any(
+                        p.get("id") == GUARD_STEP_ID for p in steps[:i]):
+                    # In a job with no such step the guard reads '' and is
+                    # always false: the install never runs and Gate 179
+                    # skips its scan with only a note.
+                    problems.append("{0} step {1!r}: the install step's pipeline-checkout "
+                                    "guard names no earlier step with id: {2} in this job, "
+                                    "so it is always false".format(label, name, GUARD_STEP_ID))
                 if i > suite[0]:
                     problems.append("{0} step {1!r}: the install must come before the suite "
                                     "step".format(label, name))
@@ -563,6 +575,11 @@ def _mutations():
     def if_false(c, w, t):
         _install_step(w, "board-loop.yml", "gate-suite-fix")["if"] = False
 
+    def guard_without_step(c, w, t):
+        # implement's guard pasted into a board-loop job, which has no
+        # pipeline-checkout step: the guard is always false there.
+        _install_step(w, "board-loop.yml", "gate-suite-fix")["if"] = ALLOWED_INSTALL_IFS[1]
+
     def drop_site(c, w, t):
         steps = _job(w, "implement.yml", "gate-suite-implement-cycle")["steps"]
         steps[:] = [s for s in steps if COMPOSITE not in str(s.get("uses", ""))]
@@ -619,6 +636,8 @@ def _mutations():
         ("a workflow's top-level env sets the opt-in", workflow_opt_in, "top-level env:"),
         ("a call site's install switched off with if: false", if_false,
          "the install step's if: must be absent"),
+        ("implement's guard on a job with no pipeline-checkout step", guard_without_step,
+         "guard names no earlier step with id: pipeline-checkout"),
         ("a suite job drops the install", drop_site, "no step installs zizmor"),
         ("the install moved after the suite", after_suite, "before the suite step"),
         ("the install taken from the workspace", workspace_copy, "trusted copy"),
