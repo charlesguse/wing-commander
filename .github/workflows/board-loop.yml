@@ -3550,6 +3550,17 @@ jobs:
       - name: Write-protect board-loop's own trusted copy (composites)
         run: chmod -R a-w .wc-pristine-repo
 
+      # Gate 179 scans here too: the analyser pinned in the trusted copy's
+      # zizmor-pin.txt, checksum-verified, installed before the suite runs
+      # any of the fixer's code (wing-commander-install-zizmor). A failed
+      # install leaves no zizmor on PATH and Gate 179 skips the scan with a
+      # note, so the suite still runs: continue-on-error, and this job never
+      # sets WING_COMMANDER_REQUIRE_ZIZMOR (Gate 194).
+      - name: Install the pinned zizmor for Gate 179
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: ./.wc-pristine-repo/.github/actions/wing-commander-install-zizmor
+
       - name: Run the gate suite on the fixer's commits (credential-free)
         # A step timeout fails the step, so the upload after it finds no
         # verdict and this job fails: a hung suite reads red. A job timeout
@@ -5497,6 +5508,12 @@ jobs:
           persist-credentials: false
       - name: Write-protect board-loop's own trusted copy (composites)
         run: chmod -R a-w .wc-pristine-repo
+
+      # The analyser for Gate 179 -- see gate-suite-fix above in this file.
+      - name: Install the pinned zizmor for Gate 179
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: ./.wc-pristine-repo/.github/actions/wing-commander-install-zizmor
 
       - name: Run the gate suite on the review-fixup commits (credential-free)
         # The step timeout -- see gate-suite-fix above in this file.

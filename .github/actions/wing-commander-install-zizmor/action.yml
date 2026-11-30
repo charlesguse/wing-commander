@@ -1,0 +1,71 @@
+# wing-commander-install-zizmor — install the zizmor analyser pinned in
+# .github/scripts/zizmor-pin.txt onto PATH for the rest of the job, so
+# Gate 179 (verify-zizmor.py) scans wherever the gate suite runs. The one
+# home of that install: board-loop's gate-suite-fix and
+# gate-suite-review-fixup jobs and implement's gate-suite-implement-cycle
+# and gate-suite-implement-post jobs use it. lint-workflows.yml's Gate 179
+# step keeps its own copy, because Gate 178 allows it no `uses: ./` from a
+# pull request's own tree (Gate 194, verify-install-zizmor.py, holds both
+# copies to the order below).
+# Constitution VII: no inputs.
+#
+# The pin is read BESIDE THIS COMPOSITE, from the trusted copy the caller
+# took it from (board-loop's .wc-pristine-repo, implement's pipeline
+# checkout), never from the workspace, which may hold an agent-written
+# branch. The release archive's checksum is verified before it is
+# extracted, the extracted binary must report the pinned version, and only
+# then is its directory added to $GITHUB_PATH: a failed download, a wrong
+# checksum, a failed extraction or an unrunnable binary leaves nothing on
+# PATH. Outside lint, Gate 179 then reads the analyser as not installed and
+# skips the scan with a note (#1399), so the callers there mark this step
+# continue-on-error; in lint the opt-in turns that into a failure.
+#
+# Needs bash, curl, sha256sum and tar with gzip on the runner or the
+# caller's container image. Where one is missing the step fails and
+# nothing reaches PATH.
+name: wing-commander-install-zizmor
+description: >-
+  Downloads the zizmor release pinned in zizmor-pin.txt, verifies its
+  checksum before extracting it, checks its version, and adds
+  $RUNNER_TEMP/zizmor-bin to $GITHUB_PATH. A no-op in a repository with
+  no Gate 179.
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned zizmor (checksum-verified)
+      shell: bash
+      run: |
+        set -euo pipefail
+        # An adopter repository carries no Gate 179, so there is nothing
+        # for the analyser to serve. Only tested for existence, never run.
+        if [ ! -f "$GITHUB_WORKSPACE/.github/scripts/verify-zizmor.py" ]; then
+          echo "wing-commander-install-zizmor: this repository has no Gate 179 (verify-zizmor.py); zizmor is not installed."
+          exit 0
+        fi
+        pin="$GITHUB_ACTION_PATH/../../scripts/zizmor-pin.txt"
+        version="$(sed -n 's/^version=//p' "$pin" 2>/dev/null | head -n 1 || true)"
+        sha256="$(sed -n 's/^sha256=//p' "$pin" 2>/dev/null | head -n 1 || true)"
+        if [ -z "$version" ] || [ -z "$sha256" ]; then
+          echo "::error::wing-commander-install-zizmor: the pin file beside this composite (zizmor-pin.txt in its scripts directory) needs version= and sha256= lines; zizmor is not installed."
+          exit 1
+        fi
+        archive="$RUNNER_TEMP/zizmor.tar.gz"
+        stage="$RUNNER_TEMP/zizmor-stage"
+        bindir="$RUNNER_TEMP/zizmor-bin"
+        rm -rf "$archive" "$stage" "$bindir"
+        curl -fsSL --retry 3 -o "$archive" \
+          "https://github.com/zizmorcore/zizmor/releases/download/v${version}/zizmor-x86_64-unknown-linux-gnu.tar.gz"
+        # Checksum first: nothing is extracted from an archive that fails it.
+        printf '%s  %s\n' "$sha256" "$archive" > "$RUNNER_TEMP/zizmor.sha256"
+        sha256sum -c "$RUNNER_TEMP/zizmor.sha256"
+        mkdir -p "$stage"
+        tar -xzf "$archive" -C "$stage" zizmor
+        got="$("$stage/zizmor" --version)"
+        if [ "$got" != "zizmor $version" ]; then
+          echo "::error::wing-commander-install-zizmor: the extracted analyser reports '$got', not 'zizmor $version'; zizmor is not installed."
+          exit 1
+        fi
+        mv "$stage" "$bindir"
+        # Last, and only after every check above passed.
+        echo "$bindir" >> "$GITHUB_PATH"
+        echo "wing-commander-install-zizmor: installed $got at $bindir."

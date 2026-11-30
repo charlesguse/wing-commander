@@ -5117,6 +5117,9 @@ jobs:
       # below still runs and fails with "analyser missing", never a pass:
       # its WING_COMMANDER_REQUIRE_ZIZMOR opt-in is what makes a missing
       # analyser a failure here and a skip note elsewhere (#1235's pattern).
+      # The gate-suite jobs install through wing-commander-install-zizmor;
+      # this step cannot (Gate 178: no `uses: ./` from a pull request's own
+      # tree), so it is the one other copy, and Gate 194 holds its order.
       - name: Install the pinned zizmor for Gate 179 (checksum-verified)
         if: "!cancelled()"
         run: |
@@ -5142,6 +5145,22 @@ jobs:
       - name: Gate 179 self-test — an unwaived finding, a stale or duplicate record, a missing or wrong analyser, an empty file set, unparsable output, a removed self-repository reason, a second trusted-publisher list and a differing policy each fail
         if: "!cancelled()"
         run: python3 .github/scripts/verify-zizmor.py --self-test
+      # Gate 194 — every credential-free gate-suite job (board-loop's
+      # gate-suite-fix and gate-suite-review-fixup, implement's
+      # gate-suite-implement-cycle and gate-suite-implement-post) installs
+      # the pinned zizmor through wing-commander-install-zizmor, from its
+      # trusted copy, continue-on-error, before the suite, never setting
+      # WING_COMMANDER_REQUIRE_ZIZMOR; the composite reads the pin beside
+      # itself, verifies the checksum before extracting and appends to
+      # $GITHUB_PATH last (its body is also run against fixture archives);
+      # and the release is downloaded only there and by lint's Gate 179
+      # install step above, which keeps that same order.
+      - name: Gate 194 — the gate-suite jobs install the pinned zizmor from one home, checksum first, PATH last, never required
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-install-zizmor.py
+      - name: Gate 194 self-test — a dropped checksum, an early PATH append or extraction, a workspace pin, a dropped version check, a lost continue-on-error, a set opt-in, a dropped or late or workspace install and a second download each fail
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-install-zizmor.py --self-test
       # Gate 178 — specs/132 FR-016a: no `uses: ./` reference resolves inside
       # a tree an untrusted pull request or artifact could have written.
       - name: Gate 178 — no local uses reference resolves from an untrusted checkout

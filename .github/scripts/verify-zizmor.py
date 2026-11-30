@@ -19,9 +19,10 @@ THE RULE
    in with WING_COMMANDER_REQUIRE_ZIZMOR=true, which lint-workflows.yml's
    Gate 179 step sets (the same lint-only opt-in as Gate 171's isolation
    proof, #1235). Everywhere else -- a local sweep, or the board loop's
-   and implement's contained gate suite, which install no analyser -- the
-   scan is skipped with a note naming why, and every other check below
-   still runs. A wrong version, or an analyser that fails mid-scan, fails
+   and implement's contained gate suite when their
+   wing-commander-install-zizmor step failed (Gate 194) -- the scan is
+   skipped with a note naming why, and every other check below still
+   runs. A wrong version, or an analyser that fails mid-scan, fails
    everywhere. Every run also checks that lint-workflows.yml's Gate 179
    step still sets the opt-in, so dropping it fails here instead of
    quietly skipping the scan in CI.
