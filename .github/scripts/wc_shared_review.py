@@ -815,6 +815,35 @@ def _sh(argv, **kw):
     return subprocess.run(argv, **kw)
 
 
+def sandbox_tmp_root():
+    """Where the sandbox's work directory goes: the OS temp dir, which the
+    sandbox user can traverse. run-local-gates.py points TMPDIR at its own
+    private (0700) scratch directory and exports the OS temp dir as
+    WC_OS_TMPDIR before it does (#1338); a work directory under that
+    scratch directory is one the sandbox user cannot enter, so every copy
+    into it fails. Only the sandbox's runner-private output directory stays
+    under TMPDIR."""
+    import tempfile
+    return os.environ.get("WC_OS_TMPDIR") or tempfile.gettempdir()
+
+
+def untraversable_ancestor(path):
+    """The nearest directory above `path` that other users cannot enter
+    (no o+x bit), or None when every ancestor is traversable."""
+    import stat
+    cur = os.path.dirname(os.path.abspath(path))
+    while True:
+        try:
+            if not os.stat(cur).st_mode & stat.S_IXOTH:
+                return cur
+        except OSError:
+            return cur
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
+
+
 class UidSandbox:
     """Runs PR code as SANDBOX_USER through passwordless sudo (GitHub-hosted
     Linux runners). Each command gets a fresh copy of the PR tree, extracted
@@ -858,9 +887,15 @@ class UidSandbox:
         self._check_host()
         self.pr_tree = pr_tree
         # work/: runner-owned 0755, so the sandbox user can enter but never
-        # create, rename or remove an entry in it. private/: runner-only.
-        self.work = tempfile.mkdtemp(prefix="wc-code-run-")
+        # create, rename or remove an entry in it, under a parent it can
+        # traverse (sandbox_tmp_root). private/: runner-only, under TMPDIR.
+        self.work = tempfile.mkdtemp(prefix="wc-code-run-", dir=sandbox_tmp_root())
         os.chmod(self.work, 0o755)
+        blocked = untraversable_ancestor(self.work)
+        if blocked:
+            raise SandboxUnavailable("{0} cannot enter {1}, which holds the sandbox work "
+                                     "directory; set WC_OS_TMPDIR to a temp dir other users "
+                                     "can traverse".format(self.user, blocked))
         self.private = tempfile.mkdtemp(prefix="wc-code-run-out-")
         # The default branch's gate runner: readable, never writable, by the
         # sandbox user, so the named check cannot rewrite it.

@@ -90,19 +90,34 @@ only place this feature writes anything maintainer-facing:
   plus every comment the auto-release bot added (failures are deduped by
   label, so a later failure, possibly in the other mode, lands as a
   comment). Each failure entry is owned by the mode on its `**Mode**:`
-  line (`container` or `default-runner`), or by no single mode
-  (`unrecorded`: an early job crash, a collision, a release failure, a
-  decide-version or dispatch-release crash after a pass). The rule: a
-  mode's failure stays outstanding until a later pass in that same mode;
-  an unrecorded failure until any later success. A success that leaves
+  line (`container` or `default-runner`); or is `pre-stage`, a
+  `verify-e2e` failure from before the stages ran that fails the same way
+  on either turn (the test-repository variable, the App token or
+  reachability, the fixture maintainer credential, leftover close, the
+  reset, the Spec Kit version lookup, the pin tag, the scaffold, the
+  kickoff), whose `**Mode**:` line reads `pre-stage (...)` and names the
+  turn it ran on; or is owned by no single mode (`unrecorded`: an early
+  job crash, a collision, a release failure, a decide-version or
+  dispatch-release crash after a pass, whose `**Mode**:` line reads
+  `not mode-specific (...)`). The checks only one mode's turn runs stay
+  that mode's: the credential's container-only probe and the
+  container-image evidence (container), the container-image blanking
+  (default-runner), and the stage runs. The rule: a mode's failure stays
+  outstanding until a later pass in that same mode; a pre-stage failure
+  until a later pass in either mode, never the quiet day's `none` (it
+  verified nothing, so the cause may remain); an unrecorded failure until
+  any later success, the quiet day included. A success that leaves
   something outstanding but cleared something leaves a `**Passed mode**:`
   note on the issue (`none` for the quiet day, which verified nothing),
   so later runs read it; one that cleared nothing only says so in the
   summary. A default-runner pass is no evidence about a container-mode
-  failure. `detect` re-verifies the current head on each outstanding
-  mode's next turn even when nothing is unreleased; a pass there cuts
-  nothing. A success never closes an issue `detect` did not see open,
-  nor one whose record it could not read. The reader is
+  failure. `detect` re-verifies the current head, even when nothing is
+  unreleased, on each outstanding mode's next turn and, while a
+  pre-stage failure is outstanding, on the next turn of either mode; a
+  pass there cuts nothing. An unrecorded failure never causes a
+  re-verification, so FR-003's no-op still holds on every quiet day with
+  nothing mode-owned or pre-stage outstanding. A success never closes an
+  issue `detect` did not see open, nor one whose record it could not read. The reader is
   `.github/actions/_shared/auto-release-outstanding-modes.sh`; Gates 52
   and 64 run it against what `report` writes.
 
