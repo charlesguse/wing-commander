@@ -1700,7 +1700,8 @@ jobs:
           # pin's: a CLI-only release, which is a clean bump. v1.2.3 (#1089)
           # and v1.3.2 (#1124) were both exactly that. Excluding the stamps
           # (proposed by the code review of #983) refuses every such release,
-          # and the still-settled tracking issue re-runs and re-fails it daily.
+          # and the tracking issue then holds it until a maintainer removes
+          # auto-update:failed (#889).
           speckit_changed="$(git status --porcelain -- \
             '.specify' ':(glob).claude/skills/speckit-*/**' \
             ':(exclude).specify/init-options.json')"
@@ -3306,7 +3307,12 @@ jobs:
           issue-number: ${{ needs.prepare.outputs.issue-number }}
           kind: info
           summary: "Verification failed — the candidate was not adopted"
-          body: ${{ steps.verify-diagnostics.outputs.failure-detail }}
+          # The hold sentence is the issue's only record that later runs
+          # hold this candidate (SC-004: no run logs needed); t7 checks it.
+          body: |-
+            ${{ steps.verify-diagnostics.outputs.failure-detail }}
+
+            Later runs, scheduled or dispatched, hold this candidate: no upgrade path is evaluated and nothing is posted until the `auto-update:failed` label is removed from this issue. Remove the label to retry this version; a newer upstream release goes ahead without it.
 
       - name: Apply the failed label
         shell: bash
@@ -3358,6 +3364,12 @@ jobs:
             missing from the runner, and sent the maintainer to the wrong
             file. Job log:
             ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+            Later runs, scheduled or dispatched, hold this candidate: no
+            upgrade path is evaluated and nothing is posted until the
+            `auto-update:failed` label is removed from this issue. Remove
+            the label to retry this version; a newer upstream release goes
+            ahead without it.
 
       - name: Apply the failed label (prepare failed)
         shell: bash

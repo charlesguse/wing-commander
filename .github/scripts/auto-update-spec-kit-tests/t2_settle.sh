@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Scenarios 2, 3, 4, 11 (+ the awaiting-decision hold from 12): settle's
-# state machine, executed for real against the gh stub.
+# Scenarios 2, 3, 4, 11 (+ the awaiting-decision hold from 12, and the #889
+# failed-candidate hold, 17): settle's state machine, executed for real against
+# the gh stub.
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 seed() { # seed <json-for-issues>

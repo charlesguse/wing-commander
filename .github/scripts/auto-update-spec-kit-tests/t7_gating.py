@@ -659,6 +659,25 @@ def main():
         FAILED.append("refusal does not say to close the stranded issue")
         print("    FAIL refusal body: %r" % refuse_body)
 
+    # ---- act's failure comments say the candidate is now held (#889) ----
+    # settle holds a candidate whose tracking issue carries
+    # auto-update:failed and posts nothing while it does, so the failure
+    # comment act posts is the issue's only record of the hold and of how to
+    # release it (SC-004: the outcome from the lifecycle issue alone).
+    print("\n--- act failure comments: say the candidate is held until the label is removed ---")
+    act_by_name = {st.get("name"): st for st in stage_doc["jobs"]["act"]["steps"]}
+    for name in ("Comment verification failure on the issue",
+                 "Comment the prepare failure on the issue"):
+        body = str(((act_by_name.get(name) or {}).get("with") or {}).get("body") or "")
+        flat = " ".join(body.split())
+        if "hold this candidate" in flat and "`auto-update:failed` label is removed" in flat:
+            PASS += 1
+            print("    ok   %s" % name)
+        else:
+            FAIL += 1
+            FAILED.append("act failure comment omits the hold: %s" % name)
+            print("    FAIL %s body: %r" % (name, body[-300:]))
+
     # ---- the live contract shows the wrapper and the reply model as run ----
     # specs/027's contract is live (contracts are fixed like code): its
     # Trigger contract block must parse to the wrapper's own `on:` and
