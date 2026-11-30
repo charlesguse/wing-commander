@@ -38,6 +38,43 @@
     "vars.PAUSED": "false"
    }
   },
+  "env-set": {
+   "status": {
+    "always": true,
+    "cancelled": false,
+    "failure": false,
+    "success": true
+   },
+   "values": {
+    "env.WORD": "abc",
+    "github.event_name": "pull_request",
+    "inputs.bf": false,
+    "inputs.bt": true,
+    "inputs.caps": "ABC",
+    "inputs.empty": "",
+    "inputs.exp": "1e2",
+    "inputs.f": "false",
+    "inputs.half": "1.5",
+    "inputs.hex": "0x10",
+    "inputs.json": "[1,\"a\"]",
+    "inputs.nul": null,
+    "inputs.num": 3,
+    "inputs.one": "1",
+    "inputs.pad": " 3 ",
+    "inputs.t": "true",
+    "inputs.ten": "10",
+    "inputs.two": "2",
+    "inputs.under": "_",
+    "inputs.up": "TRUE",
+    "inputs.word": "abc",
+    "inputs.zero": "0",
+    "needs.a.outputs.ok": "true",
+    "needs.a.result": "success",
+    "needs.b.outputs": {},
+    "needs.b.result": "skipped",
+    "vars.PAUSED": "false"
+   }
+  },
   "failed": {
    "status": {
     "always": true,
@@ -301,6 +338,36 @@
    "expr": "success() || failure()",
    "github": false,
    "note": "status function"
+  },
+  {
+   "ctx": "env-set",
+   "expr": "ENV.WORD == 'abc'",
+   "github": true,
+   "note": "env is case-sensitive on a Linux runner"
+  },
+  {
+   "ctx": "env-set",
+   "expr": "contains(env.*, 'abc')",
+   "github": true,
+   "note": "env is case-sensitive on a Linux runner"
+  },
+  {
+   "ctx": "env-set",
+   "expr": "env.WORD == 'abc'",
+   "github": true,
+   "note": "env is case-sensitive on a Linux runner"
+  },
+  {
+   "ctx": "env-set",
+   "expr": "env.Word",
+   "github": true,
+   "note": "env is case-sensitive on a Linux runner"
+  },
+  {
+   "ctx": "env-set",
+   "expr": "env.word == 'abc'",
+   "github": true,
+   "note": "env is case-sensitive on a Linux runner"
   },
   {
    "ctx": "failed",
@@ -1652,6 +1719,12 @@
    "expr": "${{ vars.PAUSED }}",
    "github": true,
    "note": "truthiness, wrapped"
+  },
+  {
+   "ctx": "running",
+   "expr": "'\u001f3' == 3",
+   "github": false,
+   "note": "number, string and object edges"
   },
   {
    "ctx": "running",
@@ -3125,6 +3198,30 @@
   },
   {
    "ctx": "running",
+   "expr": "'0O17' == 15",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
+   "expr": "'0X10' == 16",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
+   "expr": "'0b11' == 3",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
+   "expr": "'0o17' == 15",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
    "expr": "'0x10'",
    "github": true,
    "note": "truthiness"
@@ -3776,6 +3873,18 @@
    "expr": "'0x10' >= true",
    "github": true,
    "note": "comparison"
+  },
+  {
+   "ctx": "running",
+   "expr": "'0x100000000' == 4294967296",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
+   "expr": "'0xffffffff' == -1",
+   "github": false,
+   "note": "number, string and object edges"
   },
   {
    "ctx": "running",
@@ -8099,6 +8208,18 @@
   },
   {
    "ctx": "running",
+   "expr": "'\u00853' == 3",
+   "github": false,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
+   "expr": "'\u00a03' == 3",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
    "expr": "'\u00c9'",
    "github": true,
    "note": "truthiness"
@@ -8111,6 +8232,12 @@
   },
   {
    "ctx": "running",
+   "expr": "'\u00df' == '\u00df'",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
    "expr": "'\u00e9'",
    "github": true,
    "note": "truthiness"
@@ -8120,6 +8247,30 @@
    "expr": "'\u00e9' == '\u00c9'",
    "github": true,
    "note": "precedence and coercion"
+  },
+  {
+   "ctx": "running",
+   "expr": "'\u0663' == 3",
+   "github": false,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
+   "expr": "'\ufb00' == 'FF'",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
+   "expr": "'\ufeff3' == 3",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
+   "expr": "'\ud83d\ude00' < '\uff21'",
+   "github": true,
+   "note": "number, string and object edges"
   },
   {
    "ctx": "running",
@@ -9965,6 +10116,18 @@
   },
   {
    "ctx": "running",
+   "expr": "-Infinity < 0",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
+   "expr": "-Infinity == '-Infinity'",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
    "expr": ".5 == 0.5",
    "github": true,
    "note": "malformed or edge syntax"
@@ -10742,6 +10905,24 @@
    "expr": "0 || true",
    "github": true,
    "note": "or"
+  },
+  {
+   "ctx": "running",
+   "expr": "0X10 == 16",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
+   "expr": "0b11 == 3",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
+   "expr": "0o17 == 15",
+   "github": true,
+   "note": "number, string and object edges"
   },
   {
    "ctx": "running",
@@ -12425,6 +12606,12 @@
   },
   {
    "ctx": "running",
+   "expr": "contains('\u0130', 'i')",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
    "expr": "contains(1, 1)",
    "github": true,
    "note": "function"
@@ -13541,6 +13728,18 @@
   },
   {
    "ctx": "running",
+   "expr": "format('{0:x}', 'a') == 'a'",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
+   "expr": "format('{0x}', 'a') == 'a'",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
    "expr": "format('{0} {0}', 'a') == 'a a'",
    "github": true,
    "note": "function"
@@ -13553,6 +13752,12 @@
   },
   {
    "ctx": "running",
+   "expr": "format('{0}', -Infinity) == '-Infinity'",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
    "expr": "format('{0}', 1) == '1'",
    "github": true,
    "note": "function"
@@ -13562,6 +13767,48 @@
    "expr": "format('{0}', 1.5) == '1.5'",
    "github": true,
    "note": "function"
+  },
+  {
+   "ctx": "running",
+   "expr": "format('{0}', 123456789) == '123456789'",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
+   "expr": "format('{0}', 1e-7) == '1e-7'",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
+   "expr": "format('{0}', 1e15) == '1000000000000000'",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
+   "expr": "format('{0}', 1e21) == '1e+21'",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
+   "expr": "format('{0}', Infinity) == 'Infinity'",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
+   "expr": "format('{0}', NaN) == 'NaN'",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
+   "expr": "format('{0}', fromJSON('0.30000000000000004')) == '0.3'",
+   "github": true,
+   "note": "number, string and object edges"
   },
   {
    "ctx": "running",
@@ -13622,6 +13869,12 @@
    "expr": "format('{{0}}', 'a') == '{0}'",
    "github": true,
    "note": "function"
+  },
+  {
+   "ctx": "running",
+   "expr": "format('{\u0663}', 'a', 'b', 'c', 'd') == 'd'",
+   "github": "error",
+   "note": "number, string and object edges"
   },
   {
    "ctx": "running",
@@ -13718,6 +13971,12 @@
    "expr": "fromJSON('[')",
    "github": "error",
    "note": "function"
+  },
+  {
+   "ctx": "running",
+   "expr": "fromJSON('[1]') <= fromJSON('[1]')",
+   "github": false,
+   "note": "number, string and object edges"
   },
   {
    "ctx": "running",
@@ -17273,6 +17532,12 @@
   },
   {
    "ctx": "running",
+   "expr": "needs.* <= needs.*",
+   "github": false,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
    "expr": "needs.* == needs.*",
    "github": false,
    "note": "precedence and coercion"
@@ -17294,6 +17559,18 @@
    "expr": "needs.a",
    "github": true,
    "note": "truthiness"
+  },
+  {
+   "ctx": "running",
+   "expr": "needs.a < needs.a",
+   "github": false,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
+   "expr": "needs.a <= needs.a",
+   "github": true,
+   "note": "number, string and object edges"
   },
   {
    "ctx": "running",
@@ -17357,6 +17634,12 @@
   },
   {
    "ctx": "running",
+   "expr": "needs.a >= needs.a",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
    "expr": "needs.a.outputs",
    "github": true,
    "note": "truthiness"
@@ -17366,6 +17649,12 @@
    "expr": "needs.a.outputs != ''",
    "github": true,
    "note": "precedence and coercion"
+  },
+  {
+   "ctx": "running",
+   "expr": "needs.a.outputs <= needs.a.outputs",
+   "github": true,
+   "note": "number, string and object edges"
   },
   {
    "ctx": "running",
@@ -17402,6 +17691,12 @@
    "expr": "needs.a.outputs == 0",
    "github": false,
    "note": "reference equality"
+  },
+  {
+   "ctx": "running",
+   "expr": "needs.a.outputs == NEEDS.A.OUTPUTS",
+   "github": true,
+   "note": "number, string and object edges"
   },
   {
    "ctx": "running",
@@ -17612,6 +17907,12 @@
    "expr": "needs.a.result.x == true",
    "github": false,
    "note": "reference equality"
+  },
+  {
+   "ctx": "running",
+   "expr": "needs.b.outputs == needs.B.outputs",
+   "github": true,
+   "note": "number, string and object edges"
   },
   {
    "ctx": "running",
@@ -18617,6 +18918,12 @@
   },
   {
    "ctx": "running",
+   "expr": "startsWith('\u00df', 'S')",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
    "expr": "startsWith()",
    "github": "error",
    "note": "malformed or edge syntax"
@@ -19610,6 +19917,12 @@
    "expr": "vars.PAUSED == true",
    "github": false,
    "note": "reference equality"
+  },
+  {
+   "ctx": "running",
+   "expr": "\u0663 == 3",
+   "github": "error",
+   "note": "number, string and object edges"
   }
  ],
  "regenerate": "python3 .github/scripts/regenerate-if-expression-corpus.py --node-dir DIR (see its docstring)",

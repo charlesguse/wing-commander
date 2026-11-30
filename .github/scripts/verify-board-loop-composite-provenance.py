@@ -107,7 +107,9 @@ verdicts of GitHub's published expression evaluator (see
 regenerate-if-expression-corpus.py for what that source is and is not).
 evaluate_if must agree with every entry; rule (h)'s evaluator, wherever it
 reaches a certain verdict, must agree too, and must never read a hand case
-as certainly skipped where GitHub's evaluator runs it. Then it applies
+as certainly skipped where GitHub's evaluator runs it; KNOWN_DIFFERENCES
+lists the entries where an evaluator follows the Actions runner instead. It
+checks that evaluate_if leaves the caller's context unchanged. Then it applies
 one mutation per rule above, plus a mutation
 reintroducing a raw reference in `select` -- a job outside Gate 98's own
 JOBS tuple -- proving rule (a) admits no per-job carve-out, and asserts
@@ -901,7 +903,48 @@ CORPUS_KNOWN = ("github.", "inputs.", "needs.", "vars.", "env.")
 # Corpus entries where an evaluator here knowingly differs from GitHub's
 # published evaluator: {(evaluator, expr, ctx): reason}. Never drop an
 # entry from the corpus to get green; list it here, where it is counted.
-KNOWN_DIFFERENCES = {}
+# Each one below is where that package and the Actions runner's own
+# evaluator differ and wc_gha_expr.py follows the runner (code review of
+# #1419, pass 1). Files are under actions/runner's src/Sdk/DTExpressions2/
+# Expressions2/ unless named in full.
+_RADIX = ("the runner's ParseNumber (Sdk/ExpressionUtility.cs) reads only a "
+          "lower-case 0x or 0o, held in 32 bits; JavaScript's Number() reads "
+          "0X, 0O and 0b too, at any size")
+_FOLD = ("the runner compares with .NET's OrdinalIgnoreCase, which upper-cases "
+         "one character to one character, so U+00DF and U+FB00 stay as they "
+         "are; JavaScript's toUpperCase() expands them")
+_NUMBER_TEXT = ("the runner writes a number with .NET's G15 "
+                "(ExpressionConstants.cs NumberFormat): 1E-07, 1E+15")
+_FORMAT = ("the runner's format() (Sdk/Functions/Format.cs) takes only `}` after "
+           "the digits, or a `:` specifier it then rejects")
+_TRIM = ("the runner trims a string with .NET's String.Trim() before reading a "
+         "number, which strips U+0085 and keeps U+FEFF")
+_ENV = ("a Linux or macOS runner holds env case-sensitively "
+        "(src/Runner.Worker/ExecutionContext.cs, CaseSensitiveDictionaryContextData)")
+KNOWN_DIFFERENCES = {
+    ("evaluate_if", "'0X10' == 16", "running"): _RADIX,
+    ("evaluate_if", "0X10 == 16", "running"): _RADIX,
+    ("evaluate_if", "'0O17' == 15", "running"): _RADIX,
+    ("evaluate_if", "'0b11' == 3", "running"): _RADIX,
+    ("evaluate_if", "0b11 == 3", "running"): _RADIX,
+    ("evaluate_if", "'0xffffffff' == -1", "running"): _RADIX,
+    ("evaluate_if", "'0x100000000' == 4294967296", "running"): _RADIX,
+    ("evaluate_if", "'\u00df' == 'SS'", "running"): _FOLD,
+    ("evaluate_if", "startsWith('\u00df', 'S')", "running"): _FOLD,
+    ("evaluate_if", "'\ufb00' == 'FF'", "running"): _FOLD,
+    ("evaluate_if", "contains('\u0130', 'i')", "running"):
+        "the runner's contains() is IndexOf with OrdinalIgnoreCase "
+        "(Sdk/Functions/Contains.cs): 'i' upper-cases to 'I', never to U+0130",
+    ("evaluate_if", "format('{0}', 1e-7) == '1e-7'", "running"): _NUMBER_TEXT,
+    ("evaluate_if", "format('{0}', 1e15) == '1000000000000000'", "running"):
+        _NUMBER_TEXT,
+    ("evaluate_if", "format('{0x}', 'a') == 'a'", "running"): _FORMAT,
+    ("evaluate_if", "format('{0:x}', 'a') == 'a'", "running"): _FORMAT,
+    ("evaluate_if", "'\x853' == 3", "running"): _TRIM,
+    ("evaluate_if", "'\ufeff3' == 3", "running"): _TRIM,
+    ("evaluate_if", "env.word == 'abc'", "env-set"): _ENV,
+    ("evaluate_if", "env.Word", "env-set"): _ENV,
+}
 
 
 class _CorpusEval(_PrEval):
@@ -994,6 +1037,36 @@ def corpus_failures():
     for key in sorted(set(KNOWN_DIFFERENCES) - used):
         failures.append("known difference {0!r} no longer differs; remove it".format(key))
     return failures, len(corpus["entries"]), certain, len(used)
+
+
+def evaluator_context_failures():
+    """evaluate_if reads the caller's context and never writes it: a gate
+    that reuses one context across scenarios must not see keys leak in
+    (code review of #1419, pass 1)."""
+    import copy
+    from wc_gha_expr import evaluate_if
+    inner = {"ok": "1"}
+    ctx = {"needs.a": {"outputs": inner}, "needs.a.outputs.n": "2"}
+    before = copy.deepcopy(ctx)
+    for expr in ("NEEDS.a.outputs.ok == '1'", "needs.a.outputs.n == '2'",
+                 "needs.a == needs.A"):
+        if not evaluate_if(expr, ctx):
+            return ["evaluate_if reads {0!r} as false in {1!r}".format(expr, before)]
+    if ctx != before:
+        return ["evaluate_if changed the caller's context: {0!r} became "
+                "{1!r}".format(before, ctx)]
+
+    class Defaults(dict):
+        """A caller's mapping that supplies a default through get(), as
+        verify-lint-shard-layout.py's and t7_gating.py's do."""
+        def get(self, key, default=None):
+            if key.endswith(".outcome"):
+                return "success"
+            return super().get(key, default)
+    if not evaluate_if("steps.gate.outcome == 'success'", Defaults()):
+        return ["evaluate_if does not read a reference through the context's "
+                "own get(), so a caller's default is lost"]
+    return []
 
 
 def pr_condition_case_failures():
@@ -1133,6 +1206,7 @@ def main():
         failures += pr_condition_case_failures()
         found, n_corpus, n_certain, n_known = corpus_failures()
         failures += found
+        failures += evaluator_context_failures()
         for label, kind, mutate, expect in MUTATIONS:
             if kind == "doc":
                 doc = mutate(yaml.safe_load(text))
@@ -1159,7 +1233,8 @@ def main():
               "rule.".format(len(PR_CONDITION_CASES), len(MUTATIONS)))
         print("Gate 104 self-test: evaluate_if agrees with GitHub's published evaluator on "
               "{0} corpus entries, and rule (h)'s evaluator on all {1} it reads as "
-              "certain; {2} known difference(s).".format(n_corpus, n_certain, n_known))
+              "certain, apart from {2} known difference(s) where they follow the "
+              "Actions runner.".format(n_corpus, n_certain, n_known))
     else:
         print("Gate 104: every uses: ./.github/actions/ reference in board-loop.yml "
               "resolves from the trusted copy, never the workspace.")

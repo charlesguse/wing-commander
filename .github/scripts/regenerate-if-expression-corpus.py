@@ -21,7 +21,10 @@ package of github.com/actions/languageservices, at the exact version and
 integrity hash pinned below, run locally with Node. It is GitHub's
 published evaluator, maintained to agree with the Actions runner, but it is
 not the runner's own code. The corpus therefore claims "matches GitHub's
-published evaluator", never "matches the runner". It also covers only the
+published evaluator", never "matches the runner". Where the runner's own
+source (actions/runner, src/Sdk/DTExpressions2) reads an entry differently,
+the Python evaluators follow the runner and Gate 104's KNOWN_DIFFERENCES
+lists the entry with the runner file that settles it. It also covers only the
 expression itself: how GitHub turns a YAML `if:` value into an expression
 (trimming, templates, the implicit `success() &&`) is not in the package.
 This script strips one whole `${{ }}` wrap and, for the hand cases, adds
@@ -98,6 +101,7 @@ def ctx(values, status):
 
 
 CONTEXTS = {name: ctx(VALUES, name) for name in STATUS}
+CONTEXTS["env-set"] = ctx(dict(VALUES, env={"WORD": "abc"}), "running")
 
 # Gate 104 rule (h)'s hand cases (PR_CONDITION_CASES), each made concrete
 # in one pull_request world: no inputs, a skipped need's result is
@@ -286,6 +290,39 @@ def generated():
         "false && fromJSON('[')", "true && fromJSON('[')",
     ]:
         add(e, "function")
+    # Code review of #1419, pass 1: objects under `<=`/`>=` and in another
+    # case, numbers as strings, non-ASCII digits and white space, UTF-16
+    # order, case folding that changes length, radix strings, format
+    # specifiers, and `env`, which a Linux runner holds case-sensitively.
+    for e in [
+        "needs.a <= needs.a", "needs.a >= needs.a", "needs.a < needs.a",
+        "needs.a.outputs <= needs.a.outputs", "needs.* <= needs.*",
+        "fromJSON('[1]') <= fromJSON('[1]')",
+        "needs.b.outputs == needs.B.outputs",
+        "needs.a.outputs == NEEDS.A.OUTPUTS",
+        "format('{0}', Infinity) == 'Infinity'",
+        "format('{0}', -Infinity) == '-Infinity'",
+        "format('{0}', NaN) == 'NaN'",
+        "format('{0}', fromJSON('0.30000000000000004')) == '0.3'",
+        "format('{0}', 123456789) == '123456789'",
+        "format('{0}', 1e21) == '1e+21'", "format('{0}', 1e-7) == '1e-7'",
+        "format('{0}', 1e15) == '1000000000000000'",
+        "-Infinity < 0", "-Infinity == '-Infinity'",
+        "'\u0663' == 3", "\u0663 == 3",
+        "format('{\u0663}', 'a', 'b', 'c', 'd') == 'd'",
+        "'\x1f3' == 3", "'\x853' == 3", "'\ufeff3' == 3", "'\xa03' == 3",
+        "'\U0001F600' < '\uff21'",
+        "'\u00df' == '\u00df'", "'\u00df' == 'SS'", "startsWith('\u00df', 'S')",
+        "'\ufb00' == 'FF'", "contains('\u0130', 'i')", "contains('ABC', 'b')",
+        "'0o17' == 15", "0o17 == 15", "'0X10' == 16", "0X10 == 16",
+        "'0O17' == 15", "'0b11' == 3", "0b11 == 3", "'0xffffffff' == -1",
+        "'0x100000000' == 4294967296",
+        "format('{0x}', 'a') == 'a'", "format('{0:x}', 'a') == 'a'",
+    ]:
+        add(e, "number, string and object edges")
+    for e in ["env.WORD == 'abc'", "env.word == 'abc'", "ENV.WORD == 'abc'",
+              "contains(env.*, 'abc')", "env.Word"]:
+        add(e, "env is case-sensitive on a Linux runner", "env-set")
     for c in STATUS:
         for e in ["success()", "always()", "failure()", "cancelled()",
                   "!success()", "!cancelled()", "!failure()",

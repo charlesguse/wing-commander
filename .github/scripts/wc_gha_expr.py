@@ -33,12 +33,16 @@ from the caller's context under the key `"<name>()"`, so a caller that models
 them must say so explicitly.
 
 A context reference reads the caller's flat dotted keys as GitHub reads
-nested objects: names ignore case, a path above modelled keys is an object,
-and `.*` is an object filter (an array). Numbers, string comparison and
-format() follow GitHub's published evaluator, `@actions/expressions`:
+nested objects: names ignore case (except under `env`, which a Linux or
+macOS runner holds case-sensitively), a path above modelled keys is an
+object, and `.*` is an object filter (an array). Numbers, string comparison
+and format() follow GitHub's published evaluator, `@actions/expressions`:
 if-expression-corpus.json holds its verdicts on a few thousand conditions,
 and Gate 104's --self-test fails on any entry this module disagrees with
 (regenerate-if-expression-corpus.py says what that source is and is not).
+Where that package and the Actions runner's own evaluator (actions/runner,
+src/Sdk/DTExpressions2) differ, this module follows the runner, and Gate
+104 lists each such corpus entry as a known difference.
 
 Anything else is a hard ValueError. A guessed evaluation is precisely the
 failure mode the gates built on this exist for, so an unmodelled construct
@@ -48,6 +52,7 @@ prefixes it models (`("steps.", "inputs.")`): a reference outside them is a
 ValueError too, and one inside them that the context lacks is null, as an
 unset step output is.
 """
+import copy
 import inspect
 import json
 import math
@@ -56,7 +61,8 @@ import re
 TOKEN = re.compile(r"""\s*(?:
     (?P<str>'(?:[^']|'')*')
   | (?P<num>0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+
-           |[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)
+           |[-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?
+           |-Infinity(?![A-Za-z0-9_\-]))
   | (?P<op>&&|\|\||==|!=|<=|>=|<|>|!|\(|\)|,)
   | (?P<name>[A-Za-z_][A-Za-z0-9_\-]*(?:\.(?:[A-Za-z_][A-Za-z0-9_\-]*|\*))*)
 )""", re.X)
@@ -85,28 +91,45 @@ def to_str(v):
         return "Array"
     if isinstance(v, dict):
         return "Object"
-    if isinstance(v, float) and v.is_integer():
-        return str(int(v))
+    if isinstance(v, (int, float)):
+        # The runner's ConvertToString: .NET's "G15" (15 significant
+        # digits, exponent form past them or below 1E-04), which Python's
+        # ".15G" matches, and .NET's names for the non-finite values.
+        if math.isnan(v):
+            return "NaN"
+        if math.isinf(v):
+            return "Infinity" if v > 0 else "-Infinity"
+        return format(float(v), ".15G")
     return str(v)
 
 
-# A string read as a number the way GitHub's published evaluator reads it
-# (JavaScript's Number()): a decimal with an optional sign and exponent,
-# Infinity, or an unsigned 0x/0o/0b integer. Python's float() differs both
-# ways: it rejects '0x10' (16 on GitHub) and accepts 'inf', 'nan' and
-# '1_000' (NaN on GitHub). Checked by if-expression-corpus.json.
-_DECIMAL = re.compile(r"[-+]?(?:(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|Infinity)")
-_RADIX = re.compile(r"0(?:[xX][0-9a-fA-F]+|[oO][0-7]+|[bB][01]+)")
+# A string read as a number the way the runner's ParseNumber reads it
+# (actions/runner, ExpressionUtility.cs): trimmed of .NET's white space, a
+# decimal with an optional sign and exponent in ASCII digits, Infinity, or
+# a lower-case 0x/0o integer held in 32 bits (two's complement, so
+# '0xffffffff' is -1). Python's float() differs both ways: it rejects
+# '0x10' (16 on GitHub) and accepts 'inf', 'nan' and '1_000' (NaN on
+# GitHub). GitHub's published evaluator also reads 0X, 0O and 0b, and
+# any size: Gate 104 lists those corpus entries as known differences.
+_DECIMAL = re.compile(r"[-+]?(?:(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?"
+                      r"|Infinity)")
+_RADIX = re.compile(r"0(?:x[0-9a-fA-F]+|o[0-7]+)")
+# .NET's String.Trim(): Python's white space less U+001C..U+001F.
+_NET_SPACE = "".join(chr(c) for c in range(0x3001)
+                     if chr(c).isspace() and not 0x1C <= c <= 0x1F)
 
 
 def str_to_num(s):
-    s = s.strip()
+    s = s.strip(_NET_SPACE)
     if s == "":
         return 0.0
     if _DECIMAL.fullmatch(s):
         return float(s.replace("Infinity", "inf"))
     if _RADIX.fullmatch(s):
-        return float(int(s, 0))
+        n = int(s[2:], 16 if s[1] == "x" else 8)
+        if n > 0xFFFFFFFF:
+            return math.nan
+        return float(n - (1 << 32) if n >= 1 << 31 else n)
     return math.nan
 
 
@@ -123,10 +146,16 @@ def to_num(v):
 
 
 def fold(s):
-    """GitHub's case folding for `==`, `<` and startsWith/endsWith: upper
-    case, leaving U+0131 (dotless i) alone. Not lower(): '_' sorts after
-    'A' but before 'a', so `'_' < 'a'` is false on GitHub."""
-    return "".join(c if c == "\u0131" else c.upper() for c in s)
+    """GitHub's case folding for `==`, `<` and the string functions (.NET's
+    OrdinalIgnoreCase): upper case one character at a time, leaving U+0131
+    (dotless i) and any character whose upper case is longer ('ß') alone.
+    Not lower(): '_' sorts after 'A' but before 'a', so `'_' < 'a'` is
+    false on GitHub."""
+    out = []
+    for c in s:
+        u = c.upper()
+        out.append(u if len(u) == 1 and c != "\u0131" else c)
+    return "".join(out)
 
 
 def primitive(v):
@@ -154,10 +183,14 @@ def loose_eq(a, b):
 
 
 def loose_order(a, b, op):
-    """`<`/`<=`/`>`/`>=`: two strings compare case-insensitively, any
-    other pair as numbers, and a NaN on either side is false."""
+    """`<`/`<=`/`>`/`>=`: two strings compare case-insensitively by UTF-16
+    code unit, any other pair as numbers, and a NaN on either side is
+    false. `<=` and `>=` are `==` or the strict order, so an object or
+    array is `<=` itself."""
+    if op in ("<=", ">=") and loose_eq(a, b):
+        return True
     if isinstance(a, str) and isinstance(b, str):
-        x, y = fold(a), fold(b)
+        x, y = (fold(v).encode("utf-16-be", "surrogatepass") for v in (a, b))
     else:
         x, y = to_num(a), to_num(b)
         if math.isnan(x) or math.isnan(y):
@@ -179,9 +212,9 @@ def fn_from_json(value):
 
 
 def fn_format(fmt, *args):
-    """GitHub's format(): `{N}` (digits, then anything up to the next
-    `}`) is argument N, `{{` and `}}` are braces, and any other brace or
-    a missing argument is an error."""
+    """GitHub's format(): `{N}` is argument N (0-255, ASCII digits), `{{`
+    and `}}` are braces, and any other brace, a format specifier, or a
+    missing argument is an error (the runner's Format.cs)."""
     fs, out, i = to_str(fmt), [], 0
     while i < len(fs):
         lb, rb = fs.find("{", i), fs.find("}", i)
@@ -191,7 +224,9 @@ def fn_format(fmt, *args):
                 i = lb + 2
                 continue
             digits = re.match(r"\d+", fs[lb + 1:rb]) if rb > lb + 1 else None
-            if not digits:
+            if (not digits or not digits.group(0).isascii()
+                    or int(digits.group(0)) > 255
+                    or lb + 1 + len(digits.group(0)) != rb):
                 raise ValueError(f"format({fs!r}): invalid format string")
             n = int(digits.group(0))
             if n >= len(args):
@@ -215,7 +250,7 @@ def fn_contains(s, x):
         return any(loose_eq(x, e) for e in s)
     if not (primitive(s) and primitive(x)):
         return False
-    return to_str(x).lower() in to_str(s).lower()
+    return fold(to_str(x)) in fold(to_str(s))
 
 
 def fn_affix(test):
@@ -236,9 +271,9 @@ FUNCS = {
 _MISSING = object()
 
 
-def _get_ci(d, key, default):
-    if key in d:
-        return d[key]
+def _get_ci(d, key, default, exact=False):
+    if key in d or exact:
+        return d.get(key, default)
     low = key.lower()
     for k, v in d.items():
         if isinstance(k, str) and k.lower() == low:
@@ -246,26 +281,38 @@ def _get_ci(d, key, default):
     return default
 
 
+def _exact(path, depth):
+    """A property under `env` matches only in its own case: a Linux or
+    macOS runner holds that context case-sensitively (actions/runner,
+    ExecutionContext.cs). Every other name ignores case."""
+    return depth >= 1 and path[0].lower() == "env"
+
+
 def _nest(ctx):
     """Flat dotted keys -> nested dicts. Built once per expression, so one
-    path read twice is the same object, as on GitHub (`a == a` is true)."""
+    path read twice is the same object, as on GitHub (`a == a` is true).
+    A dict value is copied, never shared: the caller's context is not
+    changed, and every spelling of a path reads the one copy."""
     root = {}
     for key, value in ctx.items():
         if not isinstance(key, str) or key.endswith("()"):
             continue
-        *path, last = key.split(".")
+        parts = key.split(".")
         node = root
-        for part in path:
-            nxt = _get_ci(node, part, None)
+        for depth, part in enumerate(parts[:-1]):
+            nxt = _get_ci(node, part, None, _exact(parts, depth))
             if not isinstance(nxt, dict):
                 nxt = {}
                 node[part] = nxt
             node = nxt
-        held = _get_ci(node, last, _MISSING)
+        last = parts[-1]
+        held = _get_ci(node, last, _MISSING, _exact(parts, len(parts) - 1))
+        if isinstance(value, dict):
+            value = copy.deepcopy(value)
         if isinstance(held, dict) and isinstance(value, dict):
             held.update({k: v for k, v in value.items() if k not in held})
         elif not isinstance(held, dict):
-            node[last] = dict(value) if isinstance(value, dict) else value
+            node[last] = value
     return root
 
 
@@ -304,13 +351,17 @@ class Parser:
         gave wins; otherwise the dotted keys are read as nested objects:
         property names ignore case, a path above modelled keys is an
         object (truthy, equal to no string), a missing one is null, and
-        `.*` is an object filter, an array even over null."""
-        if name in self.ctx:
-            return self.ctx[name]
+        `.*` is an object filter, an array even over null. The context's
+        own get() is asked first: a caller's mapping may supply defaults
+        (verify-lint-shard-layout.py, t7_gating.py)."""
+        held = self.ctx.get(name, _MISSING)
+        if held is not _MISSING and not isinstance(held, dict):
+            return held
         if self.tree is None:
             self.tree = _nest(self.ctx)
+        parts = name.split(".")
         node, filtered = self.tree, False
-        for part in name.split("."):
+        for depth, part in enumerate(parts):
             if filtered:
                 node = _filter_step(node, part)
             elif part == "*":
@@ -318,7 +369,7 @@ class Parser:
                         else list(node) if isinstance(node, list) else [])
                 filtered = True
             elif isinstance(node, dict):
-                node = _get_ci(node, part, None)
+                node = _get_ci(node, part, None, _exact(parts, depth))
             else:
                 node = None
         return node
@@ -427,7 +478,12 @@ class Parser:
         if kind == "str":
             return val[1:-1].replace("''", "'")
         if kind == "num":
-            return str_to_num(val)
+            # The runner reads a number token with ParseNumber and rejects
+            # one it reads as NaN ('0X10', '0b1').
+            n = str_to_num(val)
+            if math.isnan(n):
+                raise ValueError(f"unexpected number {val!r}")
+            return n
         if kind == "name":
             if self.peek() == ("op", "("):
                 return self.call(val)
