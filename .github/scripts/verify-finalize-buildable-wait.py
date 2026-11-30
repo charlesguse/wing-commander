@@ -274,6 +274,176 @@ def check_refusal_paths(failures, fin_path=None):
         failures.append("finalize.yml re-review request no longer runs on an open PR")
 
 
+AGENT_USES_RE = re.compile(r"^anthropics/claude-code-action@")
+
+
+def simulated_ctx(buildable):
+    """The one state both simulated paths start from: a subfolder lifecycle
+    (so the project-only steps are asked too) with an open PR and a diff,
+    the agent's tools composed. Only the buildable count differs between
+    the refused and the normal path (review pass 2 of PR #1407)."""
+    return {"steps.lifecycle-gate.outputs.is-open": "true", "steps.diff.outputs.skip": "false",
+            "steps.diff.outputs.pr-state": "open", "steps.project.outputs.project": "app",
+            "steps.tool-args-finalize.outputs.allowed-tools": "Read",
+            "steps.checkbox-tip-finalize.outcome": "success",
+            "steps.checkbox-tip-finalize.outputs.buildable-unchecked-count": str(buildable),
+            "always()": True, "cancelled()": False, "success()": True, "failure()": False}
+
+
+def refusal_path_failures(steps):
+    """#889 (bl-16b8607d): the refusal and its hand-off run straight after
+    the count and BEFORE the summarize agent, and on the refusal path no
+    step after the hand-off runs -- above all not the agent, which a refused
+    finalize used to pay for. Simulated, not pattern-matched: each later
+    step's own `if:` is EVALUATED (wc_gha_expr) against the refusal-path
+    state, the steps before it resolved as they would have run."""
+    from wc_gha_expr import evaluate_if
+    failures = []
+    ids = [(st or {}).get("id") for st in steps]
+    agent = next((i for i, st in enumerate(steps)
+                  if AGENT_USES_RE.match(str((st or {}).get("uses", "")))), None)
+    try:
+        count, wait, handoff = (ids.index(x) for x in
+                                ("checkbox-tip-finalize", "buildable-wait", "buildable-handoff"))
+    except ValueError as exc:
+        return [f"finalize.yml lost a buildable-refusal step ({exc})"]
+    if agent is None:
+        return ["finalize.yml lost its summarize agent step"]
+    if not count < wait < handoff < agent:
+        failures.append("finalize.yml must count, refuse and hand off before the summarize agent step "
+                        f"(found count={count}, refuse={wait}, hand-off={handoff}, agent={agent}): "
+                        "a refusal after the agent still pays for an agent run")
+    # The state a refused run is in: 2 buildable tasks unchecked at the tip.
+    ctx = simulated_ctx(2)
+    for i, st in enumerate(steps):
+        sid = (st or {}).get("id")
+        if i <= count:
+            continue
+        ran = evaluate_if(str((st or {}).get("if", "success()")), ctx)
+        if sid:
+            ctx[f"steps.{sid}.outcome"] = ctx[f"steps.{sid}.conclusion"] = "success" if ran else "skipped"
+        if i == wait:
+            if not ran:
+                failures.append("finalize.yml buildable-wait refusal does not run on 2 buildable tasks")
+                break
+            ctx["env.WC_BUILDABLE_REFUSED"] = "true"
+            ctx["steps.buildable-wait.outputs.reason"] = "buildable tasks remain (2 unchecked)"
+        elif i == handoff:
+            if not ran:
+                failures.append("finalize.yml hand-off does not run on the buildable refusal")
+        elif i > handoff and i > wait and ran:
+            what = "the summarize agent" if i == agent else "a step after the hand-off"
+            failures.append(f"finalize.yml runs {what} on the buildable-refusal path: "
+                            f"{(st or {}).get('name', sid)!r} (if: {(st or {}).get('if', '')!r})")
+    return failures
+
+
+# The steps a finalize with NO buildable task left must still run: the
+# refusal guards were added to these, and each `!= 'true'` must stay true
+# while env.WC_BUILDABLE_REFUSED is unset (review pass 1 of PR #1407). Every
+# other step whose `if:` reads env.WC_BUILDABLE_REFUSED is required too, so a
+# guard added later is checked without editing this list (review pass 2).
+NORMAL_PATH_STEPS = ("write-boundary-lookup", "pre-agent", "containment-hook", "summarize",
+                     "remaining-work", "verify-agent-output", "body", "pr")
+
+
+def normal_path_failures(steps):
+    """The other side of refusal_path_failures: 0 buildable tasks at the
+    tip, so the refusal and hand-off skip, env.WC_BUILDABLE_REFUSED is never
+    written, and the agent, the PR body and the PR steps all run. EVALUATED
+    the same way, so a guard that is false on an unset env var fails here."""
+    from wc_gha_expr import evaluate_if
+    failures = []
+    ids = [(st or {}).get("id") for st in steps]
+    missing = [x for x in NORMAL_PATH_STEPS + ("buildable-wait", "buildable-handoff") if x not in ids]
+    if missing:
+        return [f"finalize.yml lost a step the normal-path check reads: {', '.join(missing)}"]
+    required = list(NORMAL_PATH_STEPS) + [
+        sid for st in steps
+        if (sid := (st or {}).get("id")) and sid not in NORMAL_PATH_STEPS + ("buildable-handoff",)
+        and "WC_BUILDABLE_REFUSED" in str((st or {}).get("if", ""))]
+    ctx = simulated_ctx(0)
+    ran = {}
+    for st in steps:
+        sid = (st or {}).get("id")
+        r = evaluate_if(str((st or {}).get("if", "success()")), ctx)
+        if sid:
+            ran[sid] = r
+            ctx[f"steps.{sid}.outcome"] = ctx[f"steps.{sid}.conclusion"] = "success" if r else "skipped"
+    for sid in ("buildable-wait", "buildable-handoff"):
+        if ran.get(sid):
+            failures.append(f"finalize.yml runs {sid} with 0 buildable tasks unchecked")
+    for sid in required:
+        if not ran.get(sid):
+            st = steps[ids.index(sid)] or {}
+            failures.append(f"finalize.yml skips {st.get('name', sid)!r} on a normal (unrefused) finalize "
+                            f"(if: {st.get('if', '')!r})")
+    return failures
+
+
+def check_refusal_before_agent(failures, fin_path=None):
+    import copy
+    import yaml
+    fin_path = fin_path or os.path.join(ROOT, ".github", "workflows", "finalize.yml")
+    with open(fin_path) as fh:
+        doc = yaml.safe_load(fh) or {}
+    steps = list(((doc.get("jobs") or {}).get("finalize") or {}).get("steps") or [])
+    failures.extend(refusal_path_failures(steps))
+    failures.extend(normal_path_failures(steps))
+    # The checks above must be able to fail: each mutation is a way the
+    # refusal has been, or could be, put back behind the agent, or a
+    # refusal guard that also skips the normal path.
+    ids = [(st or {}).get("id") for st in steps]
+    lost = sorted({"buildable-wait", "buildable-handoff", "summarize", "body", "title"} - set(ids))
+    if lost:
+        # A rename must not switch the mutants off without a word.
+        failures.append(f"refusal-before-agent mutants cannot run: finalize.yml has no step id {', '.join(lost)}")
+        return
+
+    def moved_back(sts):
+        sts = list(sts)
+        pair = [sts.pop(ids.index("buildable-wait"))]
+        pair.append(sts.pop([(x or {}).get("id") for x in sts].index("buildable-handoff")))
+        at = [(x or {}).get("id") for x in sts].index("body") + 1
+        return sts[:at] + pair + sts[at:]
+
+    def unguarded(sid):
+        def mutate(sts):
+            sts = copy.deepcopy(sts)
+            st = sts[ids.index(sid)]
+            st["if"] = str(st.get("if", "")).replace(" && env.WC_BUILDABLE_REFUSED != 'true'", "")
+            return sts
+        return mutate
+
+    def overguarded(sts):
+        # A second refusal test that is false on an unset env var: the
+        # agent still skips on a refusal, and every normal finalize would
+        # skip it too.
+        sts = copy.deepcopy(sts)
+        st = sts[ids.index("summarize")]
+        st["if"] = str(st.get("if", "")) + " && env.WC_BUILDABLE_REFUSED != ''"
+        return sts
+
+    def inverted_title(sts):
+        # A step outside NORMAL_PATH_STEPS whose refusal guard is written so
+        # it is false on an unset env var: the title (and with it the PR)
+        # skips on every normal finalize (review pass 2 of PR #1407).
+        sts = copy.deepcopy(sts)
+        st = sts[ids.index("title")]
+        st["if"] = str(st.get("if", "")).replace("env.WC_BUILDABLE_REFUSED != 'true'",
+                                                 "env.WC_BUILDABLE_REFUSED == 'false'")
+        return sts
+
+    for label, mutate in (("the refusal and hand-off moved back after the PR body (the pre-#889 order)", moved_back),
+                          ("the summarize agent step's refusal guard dropped", unguarded("summarize")),
+                          ("the PR body step's refusal guard dropped", unguarded("body")),
+                          ("the summarize agent step guarded so it skips an unrefused run", overguarded),
+                          ("the title step's refusal guard false on an unset env var", inverted_title)):
+        mutant = mutate(steps)
+        if not (refusal_path_failures(mutant) + normal_path_failures(mutant)):
+            failures.append(f"refusal-before-agent check passes a mutant: {label}")
+
+
 def check_handoff_marker_long_history(failures, path=HANDOFF):
     """#889: the marker test survives a comment history longer than a pipe
     buffer. `printf | grep -qF` under pipefail reads the writer SIGPIPE'd by
@@ -341,6 +511,7 @@ def main():
     check_review_gate_skip(failures)
     check_wiring(failures)
     check_refusal_paths(failures)
+    check_refusal_before_agent(failures)
     check_handoff_marker_long_history(failures)
     if failures:
         for f in failures:

@@ -26,7 +26,7 @@ New env: `BUILDABLE_UNCHECKED_TIP`, `BUILDABLE_CHECKED_BASE`, `BUILDABLE_CHECKED
 
 ## finalize / review gate
 
-Read `buildable-unchecked-count` from the composite at the spec-branch tip / PR head. > 0 → finalize opens no PR and comments the list; the gate skips with a logged reason. No override input.
+Read `buildable-unchecked-count` from the composite at the spec-branch tip / PR head. > 0 → finalize opens no PR, runs no summarize agent (the refusal comes straight after the count, before the agent step) and comments the list; the gate skips with a logged reason. No override input.
 
 ## Migration
 
