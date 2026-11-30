@@ -562,6 +562,12 @@ FIXTURES = [
                     'gh api -X POST "repos/${REPO}/issues/${PR}/$SUB" -F body=@r.md']),
      True, ("('pull-requests', 'write')", "an issue or a pull request")),
 
+    ("narrowed: an issues-only mint editing issue $N (a PATCH, not a "
+     "comment) passes with issues: write alone",
+     narrowed_case([ISSUES_W],
+                   ['gh api -X PATCH "repos/${REPO}/issues/${PR}" -f state=closed']),
+     False, ()),
+
     ("narrowed: ... and the shared reviewer's pure comment site still passes "
      "with pull-requests: write alone",
      narrowed_case([PRS_W],
@@ -607,7 +613,7 @@ GATE_MUTATIONS = [
      "        if False:\n            # A mint that names",
      ("narrowed: the pre-#1242 record", "narrowed: a call outside")),
     ("the issue-number comment rule never applied",
-     "                    and any(may_be_issue_comment_path(p) for p in resolved)):",
+     "                    and any(may_be_issue_comment_path(p, method) for p in resolved)):",
      "                    and False):",
      ("narrowed: the pre-#1242 record", "narrowed: today's record")),
     ("the register ignored",
@@ -634,6 +640,11 @@ GATE_MUTATIONS = [
      '            and rest[1] != "comments" and rest[-1].startswith("$"))',
      '            and False)',
      ("narrowed: an issues-only mint posting to a variable last segment",)),
+    ("a variable last path segment treated as maybe N's comments whatever "
+     "the method",
+     '    return (method == "POST"\n',
+     '    return (True\n',
+     ("narrowed: an issues-only mint editing issue $N",)),
     ("an entry naming a shared step name never reported",
      "    if STEP_NAME_COUNT.get(key, 0) > 1:",
      "    if False:",
@@ -651,6 +662,10 @@ CRASH_CANARY = [
     ("canary: the mutant gate crashes",
      "    if not keys:\n        return None\n",
      '    raise RuntimeError("gate mutant canary")\n',
+     ("narrowed: a call outside",)),
+    ("canary: the mutant gate does not compile",
+     "    if not keys:\n        return None\n",
+     "    if not keys:\n        return None)\n",
      ("narrowed: a call outside",)),
 ]
 
@@ -1521,11 +1536,20 @@ def gate_mutations(root, mutations=GATE_MUTATIONS):
             continue
         chosen = [sc for n, sc in by_name.items()
                   if any(n.startswith(t) for t in targets)]
+        mutant = src.replace(needle, repl)
+        try:
+            # A mutant that does not compile exits 1 with a SyntaxError and
+            # no traceback, which every fixture would read as a catch.
+            compile(mutant, GATE, "exec")
+        except SyntaxError as e:
+            out.append((name, f"the mutant crashed or hung: it does not "
+                              f"compile ({e.msg}, line {e.lineno})"))
+            continue
         mdir = tempfile.mkdtemp(prefix="gate_mutant_", dir=root)
         shutil.copy(LOCATOR, mdir)
         mgate = os.path.join(mdir, os.path.basename(GATE))
         with open(mgate, "w", encoding="utf-8") as fh:
-            fh.write(src.replace(needle, repl))
+            fh.write(mutant)
         red = set()
         for rname, problems, rout in run_scenarios(mgate, chosen, root):
             if ("Traceback (most recent call last)" in (rout or "")
@@ -1586,10 +1610,11 @@ def main():
         print(f"gate mutations: {len(GATE_MUTATIONS)} rule(s) disabled one at a "
               f"time, {len(gm)} not caught")
         canary = gate_mutations(root, CRASH_CANARY)
-        if not any("crashed or hung" in p for _, p in canary):
-            print("FAIL  gate mutation canary: a mutant gate that crashes was "
-                  "counted as caught")
-            failed += 1
+        for cname, *_ in CRASH_CANARY:
+            if not any(n == cname and "crashed or hung" in p for n, p in canary):
+                print(f"FAIL  gate mutation canary: {cname}: a mutant gate "
+                      f"that crashes was counted as caught")
+                failed += 1
 
         survived, n = mutation(corpus, root)
         print(f"mutation: a locator hiding real calls as mentions was "

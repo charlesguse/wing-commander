@@ -517,15 +517,17 @@ def is_issue_comment_path(path_text):
             and rest[1] != "comments" and rest[2] == "comments")
 
 
-def may_be_issue_comment_path(path_text):
-    """is_issue_comment_path, or a path under issues/ whose last segment
-    is a variable (`repos/$R/issues/$N/$SUB`, `.../issues/$TAIL`): the
-    gate cannot read that segment, so it may be N's comments (fail
-    closed)."""
+def may_be_issue_comment_path(path_text, method):
+    """is_issue_comment_path, or a POST to a path under issues/ whose last
+    segment is a variable (`repos/$R/issues/$N/$SUB`, `.../issues/$TAIL`):
+    the gate cannot read that segment, so it may be N's comments (fail
+    closed). Only a POST creates a comment, so another method there (a
+    PATCH of issue $N) is the write it looks like."""
     if is_issue_comment_path(path_text):
         return True
     scope, rest = path_rest(path_text)
-    return (scope == "SELF" and len(rest) in (2, 3) and rest[0] == "issues"
+    return (method == "POST"
+            and scope == "SELF" and len(rest) in (2, 3) and rest[0] == "issues"
             and rest[1] != "comments" and rest[-1].startswith("$"))
 
 
@@ -641,6 +643,15 @@ def api_level(args):
     return ("write" if API_WRITE_METHOD_RE.match(last) else "read"), None
 
 
+def api_method(args):
+    """The literal method `gh api` sends, upper-cased (gh keeps the last
+    method flag), or None when the method is not a literal word."""
+    methods = api_parts(args)[1]
+    if not methods:
+        return "GET"
+    return None if isinstance(methods[-1], Dynamic) else str(methods[-1]).upper()
+
+
 def check_gh_invocation(where, tok, assigns, tok_kind, tok_detail,
                         job_perms, app_perms, failures, notes, site=None):
     """One located `gh` call -> the permission it needs -> check_call.
@@ -702,9 +713,10 @@ def check_gh_invocation(where, tok, assigns, tok_kind, tok_detail,
                     return
             required = frozenset({(perm_cat, level)})
             label = f"gh api (.../{cat}/...)"
+            method = api_method(argv[1:])
             if (cat == "issues" and level == "write" and tok_kind == "app"
                     and tok_detail is not None
-                    and any(may_be_issue_comment_path(p) for p in resolved)):
+                    and any(may_be_issue_comment_path(p, method) for p in resolved)):
                 entry = COMMENT_TARGETS.get(site)
                 if entry is not None:
                     COMMENT_TARGETS_USED.add(site)

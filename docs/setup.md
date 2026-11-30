@@ -30,12 +30,11 @@ avoid reacting to their own actions.
    not a starting point: the pipeline's token-permission gate (Gate 12 in
    `lint-workflows.yml`) checks every `gh`/API call site against *this
    documented surface*, so a call that needs more than the App is documented
-   to have is flagged in CI before it ships. A call made with a token whose
-   mint narrows it with `permission-*` inputs is checked against those
-   inputs instead. An over-granted installation
+   to have is flagged in CI before it ships. An over-granted installation
    (say, Actions: read) makes such a call *succeed at runtime* while every
    correctly-configured adopter 403s — the defect is masked exactly where it
-   is tested most. The pipeline never needs the App to read Actions run
+   is tested most. A call made with a token whose mint narrows it with
+   `permission-*` inputs is checked against those inputs instead. The pipeline never needs the App to read Actions run
    state; jobs that need it use their own `github.token` with an
    `actions: read` job permission. The same is true of the `lifecycle-
    review-gate` commit status `lifecycle-review-gate.yml` posts on a
