@@ -150,6 +150,66 @@ def mint_case(perm_lines):
     }
 
 
+REGISTER = ".github/scripts/gate-12-comment-target-waivers.json"
+COMMENT_POST = 'gh api -X POST "repos/${REPO}/issues/${PR}/comments" -F body=@r.md'
+
+
+def narrowed_case(perm_lines, run_lines, register=None, token_env=True):
+    """A job that mints an App token asking for `perm_lines` (none: the
+    installation's whole grant) and a step `post` that runs `run_lines`
+    with it, plus COMMENT_TARGET_REGISTER entries `register` as
+    (job, step, target) when given (bl-ea0caba2)."""
+    perms = "".join(f"          {l}\n" for l in perm_lines)
+    env = ("          GH_TOKEN: ${{ steps.app.outputs.token }}\n" if token_env
+           else "          T: ${{ steps.app.outputs.token }}\n")
+    files = {
+        ".github/workflows/w.yml":
+            "name: w\non:\n  workflow_dispatch: {}\njobs:\n  record:\n"
+            "    runs-on: ubuntu-latest\n    steps:\n"
+            "      - name: mint\n        id: app\n"
+            "        uses: actions/create-github-app-token@v3\n        with:\n"
+            "          client-id: x\n          private-key: y\n" + perms +
+            "      - name: post\n        env:\n" + env +
+            "          REPO: o/r\n          PR: '5'\n        run: |\n" +
+            "".join(f"          {l}\n" for l in run_lines),
+        "docs/setup.md": DOCS_OK,
+    }
+    if register is not None:
+        files[REGISTER] = json.dumps({"waivers": [
+            {"file": ".github/workflows/w.yml", "job": job, "step": st,
+             "target": target, "issue": "#889", "reason": "fixture"}
+            for job, st, target in register]})
+    return files
+
+
+def narrowed_composite_case(perm_lines):
+    """The same narrowed mint, its token handed to a composite whose step
+    makes the call (category D): the narrowing follows the token."""
+    perms = "".join(f"          {l}\n" for l in perm_lines)
+    return {
+        ".github/workflows/w.yml":
+            "name: w\non:\n  workflow_dispatch: {}\njobs:\n  record:\n"
+            "    runs-on: ubuntu-latest\n    steps:\n"
+            "      - name: mint\n        id: app\n"
+            "        uses: actions/create-github-app-token@v3\n        with:\n"
+            "          client-id: x\n          private-key: y\n" + perms +
+            "      - name: call\n        uses: ./.github/actions/probe\n"
+            "        with:\n          token: ${{ steps.app.outputs.token }}\n",
+        ".github/actions/probe/action.yml":
+            "name: probe\ndescription: fixture\ninputs:\n  token:\n"
+            "    description: t\nruns:\n  using: composite\n  steps:\n"
+            "    - name: view\n      shell: bash\n      env:\n"
+            "        GH_TOKEN: ${{ inputs.token }}\n      run: |\n"
+            "        gh pr view 5\n",
+        "docs/setup.md": DOCS_OK,
+    }
+
+
+ISSUES_W = "permission-issues: write"
+PRS_W = "permission-pull-requests: write"
+PRS_R = "permission-pull-requests: read"
+RECORD_PR = [("record", "post", "pull-request")]
+
 # name, files, expect_fail, must_mention
 FIXTURES = [
     # --- US1: allowed forms are checked ---------------------------------
@@ -388,6 +448,117 @@ FIXTURES = [
      mint_case(["permission-contents: read", "permission-issues: write",
                 "permission-pull-requests: read"]),
      False, ()),
+
+    # --- a call is checked against its own mint's narrowed grant
+    # (bl-ea0caba2: the shared reviewer's record, T044 run 45628429265) ---
+    ("narrowed: the pre-#1242 record (issues: write, pull-requests: read) "
+     "commenting on issue-or-PR N fails, naming the scope it lacks",
+     narrowed_case([ISSUES_W, PRS_R], [COMMENT_POST]),
+     True, ("record / post", "narrows it to", "('pull-requests', 'write')",
+            "403", REGISTER)),
+
+    ("narrowed: ... and still fails when the register says N is a pull request",
+     narrowed_case([ISSUES_W, PRS_R], [COMMENT_POST], register=RECORD_PR),
+     True, ("('pull-requests', 'write')", "a pull-request per")),
+
+    ("narrowed: the post-#1242 record (issues and pull-requests write) passes "
+     "with no register entry",
+     narrowed_case([ISSUES_W, PRS_W], [COMMENT_POST]),
+     False, ()),
+
+    ("narrowed: today's record (pull-requests: write only, #1400) passes once "
+     "the register says N is a pull request",
+     narrowed_case([PRS_W], [COMMENT_POST], register=RECORD_PR),
+     False, ()),
+
+    ("narrowed: ... and fails without that entry, since N may be an issue",
+     narrowed_case([PRS_W], [COMMENT_POST]),
+     True, ("('issues', 'write')", "an issue or a pull request", REGISTER)),
+
+    ("narrowed: an issue-only entry needs issues: write and nothing else",
+     narrowed_case([ISSUES_W], [COMMENT_POST],
+                   register=[("record", "post", "issue")]),
+     False, ()),
+
+    ("narrowed: an issue-only entry under a pull-requests-only mint fails",
+     narrowed_case([PRS_W], [COMMENT_POST],
+                   register=[("record", "post", "issue")]),
+     True, ("('issues', 'write')",)),
+
+    ("narrowed: a call outside the mint's inputs fails though the "
+     "installation grants it",
+     narrowed_case([ISSUES_W], ["gh pr view 5"]),
+     True, ("gh pr view", "narrows it to", "('pull-requests', 'read')")),
+
+    ("narrowed: the token followed through a per-command GH_TOKEN prefix",
+     narrowed_case([ISSUES_W], ['GH_TOKEN="$T" gh pr view 5'], token_env=False),
+     True, ("gh pr view", "narrows it to")),
+
+    ("narrowed: the token followed into a composite through its input",
+     narrowed_composite_case([ISSUES_W]),
+     True, ("probe/action.yml :: view", "narrows it to")),
+
+    ("narrowed: the same composite passes when the mint asks for the scope",
+     narrowed_composite_case([PRS_R]),
+     False, ()),
+
+    ("whole grant: a mint with no permission-* input keeps today's check, "
+     "so the comment and the PR read pass",
+     narrowed_case([], [COMMENT_POST, "gh pr view 5"]),
+     False, ()),
+
+    ("narrowed: a comment's own endpoint (issues/comments/ID) is not N's rule",
+     narrowed_case([ISSUES_W],
+                   ['gh api -X PATCH "repos/${REPO}/issues/comments/9" -f body=x']),
+     False, ()),
+
+    ("register: an entry no narrowed-token comment reaches fails as stale",
+     narrowed_case([ISSUES_W, PRS_W], ["gh issue view 5"], register=RECORD_PR),
+     True, (REGISTER, "matches no")),
+
+    ("register: an entry under a whole-grant token is stale too",
+     narrowed_case([], [COMMENT_POST], register=RECORD_PR),
+     True, ("matches no",)),
+
+    ("register: a register with no waivers list fails",
+     {**narrowed_case([ISSUES_W, PRS_W], [COMMENT_POST]), REGISTER: "[]"},
+     True, ('"waivers" list',)),
+
+    ("register: a target that is neither issue nor pull-request fails",
+     narrowed_case([PRS_W], [COMMENT_POST],
+                   register=[("record", "post", "pr")]),
+     True, ("`target` must be",)),
+]
+
+# Gate-source mutations (bl-ea0caba2): each disables one rule of the
+# narrowed-grant check in a copy of the SHIPPED gate and names fixtures
+# that must then behave wrongly. A needle that is gone fails loudly.
+# name, needle, replacement, fixture-name prefixes that must turn red
+GATE_MUTATIONS = [
+    ("calls checked against the whole installation grant, not the mint's",
+     "        if tok_detail is not None:\n            # A mint that names",
+     "        if False:\n            # A mint that names",
+     ("narrowed: the pre-#1242 record", "narrowed: a call outside")),
+    ("the issue-number comment rule never applied",
+     "                    and any(is_issue_comment_path(p) for p in resolved)):",
+     "                    and False):",
+     ("narrowed: the pre-#1242 record", "narrowed: today's record")),
+    ("the register ignored",
+     "                entry = COMMENT_TARGETS.get(site)\n",
+     "                entry = None\n",
+     ("narrowed: today's record",)),
+    ("an N of unknown kind needs pull-requests: write only",
+     '    None:           frozenset({("issues", "write"), ("pull-requests", "write")}),',
+     '    None:           frozenset({("pull-requests", "write")}),',
+     ("narrowed: ... and fails without that entry",)),
+    ("stale register entries never reported",
+     "for key in sorted(set(COMMENT_TARGETS) - COMMENT_TARGETS_USED,",
+     "for key in sorted(set(),",
+     ("register: an entry no narrowed",)),
+    ("a mint's permission-* inputs never read",
+     "    if not keys:\n        return None\n",
+     "    return None\n",
+     ("narrowed: a call outside",)),
 ]
 
 # ----------------------------------------------------------- locator cases
@@ -1238,6 +1409,36 @@ def mutation(scenarios, root):
     return not red, len(sample)
 
 
+def gate_mutations(root):
+    """-> [(mutation name, problem)] for each GATE_MUTATIONS entry the
+    fixtures do not catch."""
+    with open(GATE, encoding="utf-8") as fh:
+        src = fh.read()
+    by_name = {n: (n, f, e, m, False) for n, f, e, m in FIXTURES}
+    out = []
+    for name, needle, repl, targets in GATE_MUTATIONS:
+        if src.count(needle) != 1:
+            out.append((name, f"the mutation target is gone or not unique "
+                              f"({src.count(needle)} matches)"))
+            continue
+        gone = [t for t in targets if not any(n.startswith(t) for n in by_name)]
+        if gone:
+            out.append((name, f"a fixture it names is gone: {gone}"))
+            continue
+        chosen = [sc for n, sc in by_name.items()
+                  if any(n.startswith(t) for t in targets)]
+        mdir = tempfile.mkdtemp(prefix="gate_mutant_", dir=root)
+        shutil.copy(LOCATOR, mdir)
+        mgate = os.path.join(mdir, os.path.basename(GATE))
+        with open(mgate, "w", encoding="utf-8") as fh:
+            fh.write(src.replace(needle, repl))
+        red = {r[0] for r in run_scenarios(mgate, chosen, root)}
+        for sc in chosen:
+            if sc[0] not in red:
+                out.append((name, f"fixture {sc[0][:80]!r} stays right"))
+    return out
+
+
 def main():
     failed = 0
     root = tempfile.mkdtemp(prefix="verify_gate12_")
@@ -1276,6 +1477,13 @@ def main():
             print("FAIL  differential: bash ran no gh invocation at all, so the "
                   "oracle checked nothing")
             failed += 1
+
+        gm = gate_mutations(root)
+        for name, problem in gm:
+            print(f"FAIL  gate mutation: {name}: {problem}")
+        failed += len(gm)
+        print(f"gate mutations: {len(GATE_MUTATIONS)} rule(s) disabled one at a "
+              f"time, {len(gm)} not caught")
 
         survived, n = mutation(corpus, root)
         print(f"mutation: a locator hiding real calls as mentions was "

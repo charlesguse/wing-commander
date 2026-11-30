@@ -12,7 +12,7 @@ sites").
 
 Usage: python3 .github/scripts/verify-gate-12-token-permissions.py
 """
-import glob, os, re, sys, yaml
+import glob, json, os, re, sys, yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from wc_gh_callsites import Dynamic, Run, api_parts, locate, step_runs  # noqa: E402
@@ -68,23 +68,51 @@ APP_TOKEN_ENV_EXPR = "env.WC_BOT_TOKEN"
 APP_TOKEN_ENV_EXPORTER = "/actions/wing-commander-context"
 
 
+def mint_grant(with_):
+    """The narrowed grant an actions/create-github-app-token step's
+    `permission-<name>: read|write` inputs ask for, as {name: level}, or
+    None when it names none: GitHub then gives the token the
+    installation's whole grant (docs/setup.md). A level that is not a
+    literal read/write is left out, so a call needing that scope fails
+    here as well as at category E."""
+    with_ = with_ or {}
+    keys = [k for k in with_ if str(k).startswith(MINT_PERMISSION_PREFIX)]
+    if not keys:
+        return None
+    grant = {}
+    for key in keys:
+        level = str(with_[key]).strip().lower()
+        if level in ("read", "write"):
+            grant[str(key)[len(MINT_PERMISSION_PREFIX):]] = level
+    return grant
+
+
 def app_token_exprs_for(job):
-    """APP_TOKEN_EXPRS plus `steps.<id>.outputs.token` for every step
-    in THIS job that mints an installation token with
+    """{expr: grant} for APP_TOKEN_EXPRS plus `steps.<id>.outputs.token`
+    for every step in THIS job that mints an installation token with
     actions/create-github-app-token, directly or through the
-    scoped-app-token composite, plus APP_TOKEN_ENV_EXPR when
-    THIS job runs wing-commander-context."""
-    out = set(APP_TOKEN_EXPRS)
+    scoped-app-token composite, plus APP_TOKEN_ENV_EXPR when THIS job
+    runs wing-commander-context. `grant` is the mint's own narrowed
+    grant (mint_grant) when the step names `permission-*` inputs, else
+    None, meaning the installation's whole grant: a call made with that
+    token is checked against what ITS mint asked for, because GitHub
+    refuses a call outside a narrowed token's scopes even where the
+    installation holds them (bl-ea0caba2: the shared reviewer's record
+    comment, T044 run 45628429265). The scoped-app-token composite
+    passes no `permission-*` input to its mint, so its token is the
+    whole grant."""
+    out = dict.fromkeys(APP_TOKEN_EXPRS)
     for st in job.get("steps") or []:
         st = st or {}
         sid = st.get("id")
         uses = str(st.get("uses") or "")
         cm = COMPOSITE_USES_RE.match(uses.replace("\\", "/"))
-        if sid and (uses.split("@")[0] == APP_TOKEN_MINTER
-                    or (cm and cm.group(1) == APP_TOKEN_MINTER_COMPOSITE)):
-            out.add(f"steps.{sid}.outputs.token")
+        if sid and uses.split("@")[0] == APP_TOKEN_MINTER:
+            out[f"steps.{sid}.outputs.token"] = mint_grant(st.get("with"))
+        elif sid and cm and cm.group(1) == APP_TOKEN_MINTER_COMPOSITE:
+            out[f"steps.{sid}.outputs.token"] = None
         if uses.split("@")[0].endswith(APP_TOKEN_ENV_EXPORTER):
-            out.add(APP_TOKEN_ENV_EXPR)
+            out[APP_TOKEN_ENV_EXPR] = None
     return out
 
 SUBCOMMAND_PERMS = {
@@ -289,19 +317,20 @@ def resolve_paths(path, assigns, depth=0):
     return [path]
 
 
-def path_category(path_text):
-    """-> ('SELF'|'CROSS', category) for a repos/OWNER/REPO/... path, or
-    ('OTHER', None) for anything else (org/user endpoints, GraphQL, etc.).
-    A query string is not a path segment: `actions/variables?per_page=30`
-    is the Variables surface all the same. Only a `?` outside `${...}`
-    starts one; `${GITHUB_REPOSITORY:?}` is a parameter expansion."""
+def path_rest(path_text):
+    """-> ('SELF'|'CROSS', segments after repos/OWNER/REPO) for a
+    repos/OWNER/REPO/... path, or ('OTHER', []) for anything else
+    (org/user endpoints, GraphQL, etc.). A query string is not a path
+    segment: `actions/variables?per_page=30` is the Variables surface
+    all the same. Only a `?` outside `${...}` starts one;
+    `${GITHUB_REPOSITORY:?}` is a parameter expansion."""
     path_text = re.split(r"\?(?![^{}]*\})", path_text, maxsplit=1)[0]
     segs = [s for s in path_text.strip("/").split("/") if s]
     if not segs or segs[0] != "repos":
-        return "OTHER", None
+        return "OTHER", []
     rest = segs[1:]
     if not rest:
-        return "OTHER", None
+        return "OTHER", []
     if rest[0].startswith("$"):
         rest = rest[1:]           # one token already carries owner/repo
         scope = "SELF"
@@ -311,6 +340,15 @@ def path_category(path_text):
     else:
         rest = rest[2:] if len(rest) >= 2 else []
         scope = "CROSS"           # a literal, different owner/repo pair
+    return scope, rest
+
+
+def path_category(path_text):
+    """-> ('SELF'|'CROSS', category) for a repos/OWNER/REPO/... path, or
+    ('OTHER', None) for anything else (path_rest)."""
+    scope, rest = path_rest(path_text)
+    if scope == "OTHER":
+        return "OTHER", None
     if rest[:1] == ["actions"] and len(rest) >= 2 and rest[1] in ACTIONS_SUBPATHS:
         # Under actions/ by path, but another permission's surface,
         # not "Actions" (fine-grained reference; code reviews of
@@ -321,16 +359,19 @@ def path_category(path_text):
 
 
 def classify_token_expr(expr, app_exprs):
-    """-> (kind, detail) for a normalised token expression."""
+    """-> (kind, detail) for a normalised token expression. For an App
+    token, detail is its mint's narrowed grant, or None for the
+    installation's whole grant (app_token_exprs_for)."""
     if expr in app_exprs:
-        return "app", expr
+        return "app", app_exprs[expr]
     if expr in DEFAULT_TOKEN_EXPRS:
         return "default", expr
     return "other", expr
 
 
 def resolve_token(tokexpr, step_env, job_env, app_exprs, classify=None):
-    """-> (kind, detail). kind in app/default/other/unresolved.
+    """-> (kind, detail). kind in app/default/other/unresolved; an App
+    token's detail is its mint's narrowed grant or None (classify_token_expr).
     The one lookup chain for both scans: a per-command `GH_TOKEN="$X"`
     prefix names an env var resolved through step_env then job_env;
     otherwise the step's GH_TOKEN, then the job's. `classify` maps the
@@ -354,14 +395,14 @@ def resolve_token(tokexpr, step_env, job_env, app_exprs, classify=None):
             for origin, env in envs:
                 if varname in env:
                     kind, detail = classify(norm_expr(str(env[varname])), origin)
-                    return kind, (varname if kind in ("app", "default") else detail)
+                    return kind, (varname if kind == "default" else detail)
             return "unresolved", varname
         return classify(val, "literal")
 
     for origin, env in envs:
         if "GH_TOKEN" in env:
             kind, detail = classify(norm_expr(str(env["GH_TOKEN"])), origin)
-            return kind, (None if kind in ("app", "default") else detail)
+            return kind, (None if kind == "default" else detail)
     return "unresolved", None
 
 
@@ -450,9 +491,83 @@ def check_mint_permissions(where, with_, app_perms, failures):
                 f"github.token with a job `permissions:` entry instead.")
 
 
+# --- an issue-number comment under a narrowed App token (bl-ea0caba2) ---
+# POST .../issues/{N}/comments writes a comment on issue OR pull request
+# N. Under a token narrowed by its mint, GitHub refuses a comment on a
+# pull request with issues: write alone (HTTP 403, the shared reviewer's
+# record in T044, run 45628429265, fixed by #1242), and a comment on an
+# issue needs issues: write. A call site whose N may be either needs both
+# (fail closed). A site known to post on one kind only says so in
+# COMMENT_TARGET_REGISTER, with a reason and an open tracking issue
+# (Gate 124). A token with the installation's whole grant holds both, so
+# the rule applies only to a narrowed one, as the rest of this check does.
+COMMENT_TARGET_REGISTER = ".github/scripts/gate-12-comment-target-waivers.json"
+COMMENT_TARGET_NEEDS = {
+    None:           frozenset({("issues", "write"), ("pull-requests", "write")}),
+    "issue":        frozenset({("issues", "write")}),
+    "pull-request": frozenset({("pull-requests", "write")}),
+}
+
+
+def is_issue_comment_path(path_text):
+    """True for repos/OWNER/REPO/issues/{N}/comments (not the
+    .../issues/comments/{id} endpoints, which address a comment)."""
+    scope, rest = path_rest(path_text)
+    return (scope == "SELF" and len(rest) == 3 and rest[0] == "issues"
+            and rest[1] != "comments" and rest[2] == "comments")
+
+
+def load_comment_targets(failures):
+    """-> {(file, job, step): entry} from COMMENT_TARGET_REGISTER; a
+    missing register is an empty one. A malformed entry fails."""
+    try:
+        with open(COMMENT_TARGET_REGISTER, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        failures.append(f"{COMMENT_TARGET_REGISTER}: unreadable ({e}).")
+        return {}
+    if not isinstance(data, dict) or not isinstance(data.get("waivers"), list):
+        failures.append(f"{COMMENT_TARGET_REGISTER}: must hold a \"waivers\" list.")
+        return {}
+    out = {}
+    for i, w in enumerate(data["waivers"]):
+        where = f"{COMMENT_TARGET_REGISTER} waivers[{i}]"
+        if not isinstance(w, dict) or not all(
+                isinstance(w.get(k), str) and w.get(k)
+                for k in ("file", "step", "reason")):
+            failures.append(f"{where}: needs `file`, `step` and `reason` "
+                            f"strings (and `job` for a workflow step).")
+            continue
+        if w.get("target") not in ("issue", "pull-request"):
+            failures.append(f"{where}: `target` must be \"issue\" or "
+                            f"\"pull-request\", got {w.get('target')!r}.")
+            continue
+        key = (w["file"], w.get("job"), w["step"])
+        if key in out:
+            failures.append(f"{where}: a second entry for {key}.")
+            continue
+        out[key] = w
+    return out
+
+
 def check_call(where, label, required, tok_kind, tok_detail,
                app_perms, job_perms, failures, notes):
     if tok_kind == "app":
+        if tok_detail is not None:
+            # A mint that names `permission-*` inputs: the token holds
+            # those scopes and nothing else (bl-ea0caba2).
+            missing = missing_perms(required, tok_detail)
+            if missing:
+                failures.append(
+                    f"{where}: {label} runs under an App token whose mint "
+                    f"narrows it to {sorted(tok_detail.items())} with its "
+                    f"`permission-*` inputs, so it lacks {missing}. GitHub "
+                    f"refuses the call with HTTP 403; add the scope to that "
+                    f"mint (docs/setup.md grants the App "
+                    f"{sorted(app_perms.items())}).")
+            return
         missing = missing_perms(required, app_perms)
         if missing:
             failures.append(
@@ -515,10 +630,12 @@ def api_level(args):
 
 
 def check_gh_invocation(where, tok, assigns, tok_kind, tok_detail,
-                        job_perms, app_perms, failures, notes):
+                        job_perms, app_perms, failures, notes, site=None):
     """One located `gh` call -> the permission it needs -> check_call.
     Shared by the workflow scan (category A) and the composite walk
-    (category D) so the two can never disagree about what a call needs."""
+    (category D) so the two can never disagree about what a call needs.
+    `site` is the (file, job, step) key COMMENT_TARGET_REGISTER names a
+    call site by; job is None for a composite's step."""
     argv = tok.argv
     api_path = api_parts(argv[1:])[0] if argv and argv[0] == "api" else None
     if argv and argv[0] == "api" and api_path is None:
@@ -571,10 +688,31 @@ def check_gh_invocation(where, tok, assigns, tok_kind, tok_detail,
                 if level is None:
                     failures.append(f"{where}: {why}")
                     return
-            check_call(where, f"gh api (.../{cat}/...)",
-                       frozenset({(perm_cat, level)}),
+            required = frozenset({(perm_cat, level)})
+            label = f"gh api (.../{cat}/...)"
+            if (cat == "issues" and level == "write" and tok_kind == "app"
+                    and tok_detail is not None
+                    and any(is_issue_comment_path(p) for p in resolved)):
+                entry = COMMENT_TARGETS.get(site)
+                if entry is not None:
+                    COMMENT_TARGETS_USED.add(site)
+                target = entry["target"] if entry else None
+                required = COMMENT_TARGET_NEEDS[target]
+                label = (f"gh api (.../issues/N/comments, N "
+                         f"{'a ' + target if target else 'an issue or a pull request'}"
+                         f"{' per ' + COMMENT_TARGET_REGISTER if target else ''})")
+            before = len(failures)
+            check_call(where, label, required,
                        tok_kind, tok_detail, app_perms, job_perms,
                        failures, notes)
+            if (len(failures) > before and label.startswith("gh api (.../issues/N")
+                    and site not in COMMENT_TARGETS):
+                failures[-1] += (
+                    f" If this step only ever posts on an issue, or only on a "
+                    f"pull request, record it in {COMMENT_TARGET_REGISTER} "
+                    f"(file {site[0] if site else '?'!r}, job "
+                    f"{site[1] if site else None!r}, step "
+                    f"{site[2] if site else '?'!r}) with that target.")
         return
     verb1 = str(argv[0]) if argv else ""
     verb2 = (str(argv[1]) if len(argv) > 1
@@ -660,6 +798,8 @@ def resolve_composite_token(tokexpr, step_env, caller_job_env, decl_inputs,
 app_perms = parse_app_permissions()
 failures = []
 notes = []
+COMMENT_TARGETS = load_comment_targets(failures)
+COMMENT_TARGETS_USED = set()
 # Every disallowed-form failure points at the authoring rule's heading, so
 # the heading has to be there to point at.
 try:
@@ -759,7 +899,9 @@ for f in sorted(glob.glob(".github/workflows/*.yml") + glob.glob(".github/workfl
                         tok.prefix_token, step_env, job_env, job_app_exprs)
                     check_gh_invocation(where, tok, assigns, tok_kind,
                                         tok_detail, job_perms, app_perms,
-                                        failures, notes)
+                                        failures, notes,
+                                        site=(f.replace("\\", "/"), jname,
+                                              sname))
 
             # --- category B: Bash(gh ...) grants to an agent step ----------
             if "wing-commander-tool-args" in uses:
@@ -855,7 +997,8 @@ for af in action_files:
                 tok.prefix_token, st_env, cjob_env, decl_inputs, cs_with,
                 cjob_app, comp_app_exprs)
             check_gh_invocation(where, tok, assigns, tok_kind, tok_detail,
-                                cjob_perms, app_perms, failures, notes)
+                                cjob_perms, app_perms, failures, notes,
+                                site=(afp, None, st_name))
 
 for sh in sorted(glob.glob(".github/actions/_shared/*.sh")):
     shp = sh.replace("\\", "/")
@@ -893,6 +1036,16 @@ for src_file, src_job, called, cs_grants in callsite_grants:
                 f"Bash(gh {verb1} {verb2 or ''})".strip(),
                 SUBCOMMAND_PERMS[ckey], tok_kind, tok_detail,
                 app_perms, job_perms, failures, notes)
+
+# A register entry no narrowed-token issue comment reaches has outlived
+# its reason: the step moved, was renamed, or its token is no longer
+# narrowed.
+for key in sorted(set(COMMENT_TARGETS) - COMMENT_TARGETS_USED,
+                  key=lambda k: tuple(str(x) for x in k)):
+    failures.append(
+        f"{COMMENT_TARGET_REGISTER}: the entry for {key} matches no "
+        f"POST .../issues/N/comments made under a narrowed App token; "
+        f"remove it, or correct its file/job/step.")
 
 for n in notes:
     print(f"note: {n}")
