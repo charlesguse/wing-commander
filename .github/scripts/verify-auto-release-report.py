@@ -1274,9 +1274,8 @@ MUTATIONS = [
 
 # --------------------------------------------------------------------------
 # bl-5d622748 (found by the code review of #977): verify-e2e's failures
-# from before the stages ran -- an unset or wrong variable or credential,
-# an unreachable test repository, a failed leftover close, reset, version
-# lookup, pin check, scaffold or kickoff -- fail the same way on either
+# from before the stages ran (which steps: see auto-release.yml's comment
+# above the configuration step) fail the same way on either
 # turn, but were recorded under the turn's mode, so only that mode's next
 # pass cleared them. They are now `pre-stage`: a pass in either mode
 # clears them, a day that verified nothing does not (review pass 1 of
