@@ -116,8 +116,9 @@ CONTEXTS["pr-a-skipped"] = {
     "values": dict(PR_VALUES, needs={"a": {"result": "skipped", "outputs": {}}}),
     "status": {"success": False, "always": True, "failure": False, "cancelled": False},
 }
+
+
 def hand_cases():
-    sys.path.insert(0, HERE)
     import importlib.util
     spec = importlib.util.spec_from_file_location(
         "gate104", os.path.join(HERE, "verify-board-loop-composite-provenance.py"))
