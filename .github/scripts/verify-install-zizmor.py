@@ -15,28 +15,35 @@ install is what this gate holds.
 
 THE RULE
 --------
-1. The composite .github/actions/wing-commander-install-zizmor/action.yml
-   reads the pin from beside itself ($GITHUB_ACTION_PATH/../../scripts/
-   zizmor-pin.txt), never the workspace; verifies the archive with
-   `sha256sum -c` before `tar -x`; and appends to $GITHUB_PATH exactly
-   once, after the checksum, the extraction and the version check. Its run
-   body is also executed under bash against a stub `curl` and fixture
+1. The install has one home, .github/actions/_shared/install-zizmor.sh,
+   which takes the pin file as its argument (never the workspace's by
+   name); verifies the archive with `sha256sum -c` before `tar -x`; checks
+   the extracted binary's `--version`; and appends to $GITHUB_PATH exactly
+   once, after all three. The composite
+   .github/actions/wing-commander-install-zizmor/action.yml runs it with
+   the pin from beside itself ($GITHUB_ACTION_PATH/../../scripts/
+   zizmor-pin.txt) and appends nothing itself. Its run body and the script
+   are also executed under bash against a stub `curl` and fixture
    archives: a good archive lands on PATH; a wrong checksum, a binary that
    reports another version, a missing `curl`, a missing pin line each exit
    non-zero with nothing on PATH; a workspace with no verify-zizmor.py is a
    no-op; and a workspace pin that differs from the composite's is ignored.
+   contained-gate-suite.sh, which takes that directory off the suite's
+   PATH for a head that pins another version (Gate 155), names the same
+   $RUNNER_TEMP/zizmor-bin.
 2. Every credential-free gate-suite job (wc_gate_suite_sites.SITES) has a
-   step using the composite, taken from the job's trusted copy (the same
-   `./<dir>/` prefix as its contained-gate-suite step), marked
+   contained-gate-suite step and a step using the composite; every such
+   install step is taken from the job's trusted copy (the same `./<dir>/`
+   prefix as its contained-gate-suite step), marked
    `continue-on-error: true`, placed before the contained-gate-suite step;
-   and the job sets WING_COMMANDER_REQUIRE_ZIZMOR nowhere (a failed
-   install there must skip the scan, not stall the loop).
-3. The install has one home and one named other copy. lint-workflows.yml
-   cannot use the composite (Gate 178: no `uses: ./` from a pull request's
-   own tree), so its Gate 179 install step keeps its own `run:`; that step
-   must also verify the checksum before extracting and append to
-   $GITHUB_PATH last. No other step or file under .github/ downloads the
-   zizmor release.
+   and neither the job nor its workflow's top-level `env:` sets
+   WING_COMMANDER_REQUIRE_ZIZMOR (a failed install there must skip the
+   scan, not stall the loop).
+3. lint-workflows.yml cannot use the composite (Gate 178: no `uses: ./`
+   from a pull request's own tree), so its Gate 179 install step runs the
+   same script with the pull request's own pin, and nothing else. No other
+   file under .github/ downloads or installs zizmor: no zizmorcore/zizmor
+   reference, no release archive name, no package-manager install.
 
 --self-test applies one mutation per failure branch and asserts each is
 caught for its own reason.
@@ -63,19 +70,39 @@ from wc_gate_suite_sites import CONTAINED_COMPOSITE, SITES  # noqa: E402
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 COMPOSITE = "wing-commander-install-zizmor"
 COMPOSITE_PATH = ".github/actions/{0}/action.yml".format(COMPOSITE)
+SCRIPT_PATH = ".github/actions/_shared/install-zizmor.sh"
+SUITE_SCRIPT_PATH = ".github/actions/_shared/contained-gate-suite.sh"
+COMPOSITE_CALL = ('bash "$GITHUB_ACTION_PATH/../_shared/install-zizmor.sh" '
+                  '"$GITHUB_ACTION_PATH/../../scripts/zizmor-pin.txt"')
 LINT = "lint-workflows.yml"
 LINT_INSTALL_STEP = "Install the pinned zizmor for Gate 179 (checksum-verified)"
+LINT_CALL = "bash .github/actions/_shared/install-zizmor.sh .github/scripts/zizmor-pin.txt"
 OPT_IN = "WING_COMMANDER_REQUIRE_ZIZMOR"
-RELEASE_MARK = "zizmorcore/zizmor/releases/download"
-PIN_LINE_RE = re.compile(r'^\s*pin="\$GITHUB_ACTION_PATH/\.\./\.\./scripts/zizmor-pin\.txt"\s*$',
-                         re.MULTILINE)
-PATH_APPEND_RE = re.compile(r'>>\s*"?\$GITHUB_PATH"?')
+SCRIPT_BINDIR = 'bindir="$RUNNER_TEMP/zizmor-bin"'
+SUITE_BINDIR = 'zizmor_bin="${RUNNER_TEMP:-}/zizmor-bin"'
+PIN_ARG_RE = re.compile(r'^\s*pin="\$\{1:\?', re.MULTILINE)
+PATH_APPEND_RE = re.compile(r'>>\s*"?\$\{?GITHUB_PATH\}?"?')
+# Any other way to fetch or install the analyser: the release repository
+# by any URL or `gh release download -R`, a release archive by name, or a
+# package-manager install.
+SECOND_HOME_RES = (
+    re.compile(r"zizmorcore/zizmor"),
+    re.compile(r"zizmor-(?:x86_64|aarch64|i686|arm)"),
+    re.compile(r"\b(?:pip3?|pipx|uv|cargo|brew|npm|apt-get|apk|conda)\b[^\n]*\binstall\b"
+               r"[^\n]*\bzizmor\b"),
+    re.compile(r"\b(?:uvx|pipx run)\s+zizmor\b"),
+)
 SELF = os.path.basename(__file__)
 
 
 def _read(root, rel):
     with open(os.path.join(root, rel), encoding="utf-8") as f:
         return f.read()
+
+
+def _code(text):
+    """The text without its comment lines."""
+    return "\n".join(ln for ln in text.splitlines() if not ln.strip().startswith("#"))
 
 
 def composite_body(doc):
@@ -93,15 +120,15 @@ def _first(lines, pred):
     return None
 
 
-def order_problems(label, body, need_version=True):
+def order_problems(label, body):
     """Checksum before extraction, $GITHUB_PATH appended once, last."""
     problems = []
-    lines = [ln for ln in body.splitlines() if not ln.strip().startswith("#")]
+    lines = _code(body).splitlines()
     if "set -euo pipefail" not in body:
-        problems.append("{0}: the step must run under set -euo pipefail".format(label))
+        problems.append("{0}: the script must run under set -euo pipefail".format(label))
     check = _first(lines, lambda ln: "sha256sum -c" in ln)
     extract = _first(lines, lambda ln: re.search(r"\btar\b.*-\w*x", ln))
-    version = _first(lines, lambda ln: "--version" in ln) if need_version else -1
+    version = _first(lines, lambda ln: "--version" in ln)
     appends = [i for i, ln in enumerate(lines) if PATH_APPEND_RE.search(ln)]
     if check is None:
         problems.append("{0}: no `sha256sum -c` checksum check".format(label))
@@ -119,20 +146,47 @@ def order_problems(label, body, need_version=True):
     return problems
 
 
+def script_problems(script):
+    """Rule 1, the home: the pin is the script's argument, the order holds,
+    and the directory is the one contained-gate-suite.sh names."""
+    problems = []
+    code = _code(script)
+    if not PIN_ARG_RE.search(code) or "GITHUB_WORKSPACE" in code:
+        problems.append("{0}: the pin must be the script's argument (pin=\"${{1:?...}}\"), "
+                        "never a workspace path".format(SCRIPT_PATH))
+    if SCRIPT_BINDIR not in code:
+        problems.append("{0}: must install into {1}, the directory contained-gate-suite.sh "
+                        "names".format(SCRIPT_PATH, SCRIPT_BINDIR))
+    return problems + order_problems(SCRIPT_PATH, script)
+
+
 def static_problems(doc):
+    """Rule 1, the composite: bash, the pin beside itself, no PATH of its own."""
     step = composite_body(doc)
     if step is None:
         return ["{0}: needs exactly one run: step".format(COMPOSITE_PATH)]
     problems = []
     if step.get("shell") != "bash":
         problems.append("{0}: the step must say shell: bash".format(COMPOSITE_PATH))
-    body = str(step["run"])
-    lines = [ln for ln in body.splitlines() if not ln.strip().startswith("#")]
-    if not PIN_LINE_RE.search("\n".join(lines)):
-        problems.append("{0}: the pin must be read from beside the composite "
+    code = _code(str(step["run"]))
+    if "set -euo pipefail" not in code:
+        problems.append("{0}: the step must run under set -euo pipefail".format(COMPOSITE_PATH))
+    if code.count(COMPOSITE_CALL) != 1:
+        problems.append("{0}: must run {1} once with the pin from beside the composite "
                         "($GITHUB_ACTION_PATH/../../scripts/zizmor-pin.txt), never the "
-                        "workspace".format(COMPOSITE_PATH))
-    return problems + order_problems(COMPOSITE_PATH, body)
+                        "workspace".format(COMPOSITE_PATH, SCRIPT_PATH))
+    if PATH_APPEND_RE.search(code):
+        problems.append("{0}: appends to $GITHUB_PATH itself; only {1} may, after its "
+                        "checks".format(COMPOSITE_PATH, SCRIPT_PATH))
+    return problems
+
+
+def suite_script_problems(text):
+    if SUITE_BINDIR not in _code(text):
+        return ["{0}: no longer names {1}, the directory {2} installs into, so a head "
+                "that pins another version keeps the installed zizmor on PATH".format(
+                    SUITE_SCRIPT_PATH, SUITE_BINDIR, SCRIPT_PATH)]
+    return []
 
 
 # --- behavioural harness ------------------------------------------------
@@ -158,17 +212,21 @@ def _system_tool(name):
     return shutil.which(name)
 
 
-def _scenario(body, tmp, name, version_reported="1.2.3", sha_override=None,
+def _scenario(body, script, tmp, name, version_reported="1.2.3", sha_override=None,
               curl=True, pin_lines=True, workspace_gate=True, workspace_pin=None):
-    """Run `body` under bash in a fresh tree; -> (exit code, PATH lines, output)."""
+    """Run the composite's `body` under bash in a fresh tree, the install
+    script beside it; -> (exit code, PATH lines, output)."""
     base = os.path.join(tmp, name)
     action = os.path.join(base, "pipe", ".github", "actions", COMPOSITE)
+    shared = os.path.join(base, "pipe", ".github", "actions", "_shared")
     scripts = os.path.join(base, "pipe", ".github", "scripts")
     ws = os.path.join(base, "ws")
     runner_temp = os.path.join(base, "rt")
     stub = os.path.join(base, "stub")
-    for d in (action, scripts, ws, runner_temp, stub):
+    for d in (action, shared, scripts, ws, runner_temp, stub):
         os.makedirs(d)
+    with open(os.path.join(shared, "install-zizmor.sh"), "w") as f:
+        f.write(script)
     good = os.path.join(base, "release.tar.gz")
     sha = _archive(good, "#!/bin/sh\necho 'zizmor {0}'\n".format(version_reported))
     pin = os.path.join(scripts, "zizmor-pin.txt")
@@ -201,21 +259,26 @@ def _scenario(body, tmp, name, version_reported="1.2.3", sha_override=None,
         os.chmod(os.path.join(stub, "curl"), 0o755)
     gh_path = os.path.join(base, "github_path")
     open(gh_path, "w").close()
-    script = os.path.join(base, "body.sh")
-    with open(script, "w") as f:
+    body_path = os.path.join(base, "body.sh")
+    with open(body_path, "w") as f:
         f.write(body)
     env = {"PATH": stub, "GITHUB_ACTION_PATH": action, "GITHUB_WORKSPACE": ws,
            "RUNNER_TEMP": runner_temp, "GITHUB_PATH": gh_path, "HOME": base}
-    p = subprocess.run([shutil.which("bash"), script], cwd=ws, env=env,
+    p = subprocess.run([shutil.which("bash"), body_path], cwd=ws, env=env,
                        capture_output=True, text=True, timeout=60)
     with open(gh_path) as f:
         added = [ln for ln in f.read().splitlines() if ln.strip()]
     return p.returncode, added, p.stdout + p.stderr
 
 
-def harness_problems(doc):
-    """Rule 1, run: [] when the body behaves, else what it did wrong."""
-    if not (shutil.which("bash") and shutil.which("sha256sum") and shutil.which("tar")):
+def _harness_tools():
+    return bool(shutil.which("bash") and shutil.which("sha256sum") and shutil.which("tar"))
+
+
+def harness_problems(doc, script):
+    """Rule 1, run: [] when the composite and its script behave, else what
+    they did wrong."""
+    if not _harness_tools():
         print("Gate 194: bash, sha256sum or tar is not on PATH here; the composite's "
               "behavioural checks are skipped (the static checks still ran).")
         return []
@@ -226,7 +289,7 @@ def harness_problems(doc):
     problems = []
     tmp = tempfile.mkdtemp(prefix="wc-gate194-")
     try:
-        rc, added, out = _scenario(body, tmp, "good")
+        rc, added, out = _scenario(body, script, tmp, "good")
         if rc != 0 or len(added) != 1 or not added[0].endswith("zizmor-bin"):
             problems.append("harness: a good archive did not install onto PATH "
                             "(exit {0}, PATH lines {1}): {2}".format(rc, added, out.strip()[-300:]))
@@ -241,15 +304,15 @@ def harness_problems(doc):
             ("no-pin", dict(pin_lines=False), "a pin file without version=/sha256="),
         )
         for name, kw, what in failing:
-            rc, added, out = _scenario(body, tmp, name, **kw)
+            rc, added, out = _scenario(body, script, tmp, name, **kw)
             if rc == 0 or added:
                 problems.append("harness: {0} must fail with nothing on PATH (exit {1}, "
                                 "PATH lines {2})".format(what, rc, added))
-        rc, added, out = _scenario(body, tmp, "adopter", workspace_gate=False)
+        rc, added, out = _scenario(body, script, tmp, "adopter", workspace_gate=False)
         if rc != 0 or added:
             problems.append("harness: a workspace with no verify-zizmor.py must be a no-op "
                             "(exit {0}, PATH lines {1})".format(rc, added))
-        rc, added, out = _scenario(body, tmp, "ws-pin", sha_override=None,
+        rc, added, out = _scenario(body, script, tmp, "ws-pin",
                                    workspace_pin="version=6.6.6\nsha256={0}\n".format("1" * 64))
         if rc != 0 or len(added) != 1:
             problems.append("harness: a differing workspace pin changed the install "
@@ -278,22 +341,35 @@ def site_problems(workflows):
         steps = [st for st in job.get("steps") or [] if isinstance(st, dict)]
         suite = [i for i, st in enumerate(steps) if CONTAINED_COMPOSITE in str(st.get("uses", ""))]
         inst = [i for i, st in enumerate(steps) if COMPOSITE in str(st.get("uses", ""))]
+        if not suite:
+            problems.append("{0}: no {1} step, so the install's place and source cannot be "
+                            "checked".format(label, CONTAINED_COMPOSITE))
         if not inst:
             problems.append("{0}: no step installs zizmor through {1}".format(label, COMPOSITE))
-        elif suite:
-            st = steps[inst[0]]
+        if suite:
             prefix = str(steps[suite[0]]["uses"]).split(".github/actions/")[0]
-            if not str(st["uses"]).startswith(prefix + ".github/actions/"):
-                problems.append("{0}: the install must come from the job's trusted copy "
-                                "({1}), as its suite step does".format(label, prefix))
-            if st.get("continue-on-error") is not True:
-                problems.append("{0}: the install step must be continue-on-error: true (a "
-                                "failed install skips the scan, never the suite)".format(label))
-            if inst[0] > suite[0]:
-                problems.append("{0}: the install must come before the suite step".format(label))
+            for i in inst:
+                st = steps[i]
+                name = st.get("name") or st.get("uses")
+                if not str(st["uses"]).startswith(prefix + ".github/actions/"):
+                    problems.append("{0} step {1!r}: the install must come from the job's "
+                                    "trusted copy ({2}), as its suite step does".format(
+                                        label, name, prefix))
+                if st.get("continue-on-error") is not True:
+                    problems.append("{0} step {1!r}: the install step must be "
+                                    "continue-on-error: true (a failed install skips the "
+                                    "scan, never the suite)".format(label, name))
+                if i > suite[0]:
+                    problems.append("{0} step {1!r}: the install must come before the suite "
+                                    "step".format(label, name))
         if _mentions_opt_in(job):
             problems.append("{0}: sets {1}; outside lint a failed install must skip the "
                             "scan, not fail the suite".format(label, OPT_IN))
+    for name in sorted({s.workflow for s in SITES.values()}):
+        if _mentions_opt_in((workflows.get(name) or {}).get("env")):
+            problems.append("{0}: its top-level env: sets {1}, which every gate-suite job "
+                            "inherits; outside lint a failed install must skip the scan, "
+                            "not fail the suite".format(name, OPT_IN))
     return problems
 
 
@@ -307,42 +383,39 @@ def lint_install_steps(lint):
 
 
 def lint_problems(lint):
-    """Rule 3, lint's copy: one step, checksum first, PATH last."""
+    """Rule 3, lint's step: the same script, the pull request's own pin."""
     steps = lint_install_steps(lint)
     if len(steps) != 1 or "run" not in steps[0]:
         return ["{0}: needs exactly one {1!r} run: step (found {2})".format(
             LINT, LINT_INSTALL_STEP, len(steps))]
-    return order_problems("{0} step {1!r}".format(LINT, LINT_INSTALL_STEP),
-                          str(steps[0]["run"]), need_version=False)
+    if _code(str(steps[0]["run"])).strip() != LINT_CALL:
+        return ["{0} step {1!r}: must run `{2}` and nothing else -- the install has one "
+                "home".format(LINT, LINT_INSTALL_STEP, LINT_CALL)]
+    return []
 
 
-def second_home_problems(root, workflows=None):
-    """Rule 3, the one home: the release is downloaded only by the composite
-    and by lint's one named install step."""
+def second_home_problems(root):
+    """Rule 3, the one home: nothing under .github/ but the install script
+    fetches or installs the analyser."""
     problems = []
-    if workflows is not None:
-        for job_id, job in ((workflows.get(LINT) or {}).get("jobs") or {}).items():
-            for st in (job or {}).get("steps") or []:
-                if isinstance(st, dict) and st.get("name") != LINT_INSTALL_STEP and \
-                        RELEASE_MARK in yaml.safe_dump(st):
-                    problems.append("{0} job {1} step {2!r}: downloads the zizmor release "
-                                    "outside {3} (one home)".format(
-                                        LINT, job_id, st.get("name"), COMPOSITE_PATH))
     for dirpath, dirnames, files in os.walk(os.path.join(root, ".github")):
         dirnames[:] = [d for d in dirnames if d != "fixtures"]
         for name in files:
             path = os.path.join(dirpath, name)
             rel = os.path.relpath(path, root).replace(os.sep, "/")
-            if rel in (COMPOSITE_PATH, ".github/workflows/" + LINT) or name == SELF:
+            if rel == SCRIPT_PATH or name == SELF:
                 continue
             try:
                 with open(path, encoding="utf-8") as f:
                     text = f.read()
             except (OSError, UnicodeDecodeError):
                 continue
-            if RELEASE_MARK in text:
-                problems.append("{0}: downloads the zizmor release outside {1} (one home)"
-                                .format(rel, COMPOSITE_PATH))
+            for rx in SECOND_HOME_RES:
+                m = rx.search(text)
+                if m:
+                    problems.append("{0}: fetches or installs zizmor ({1!r}) outside {2} "
+                                    "(one home)".format(rel, m.group(0), SCRIPT_PATH))
+                    break
     return problems
 
 
@@ -351,26 +424,31 @@ def load(root):
     names = {s.workflow for s in SITES.values()} | {LINT}
     workflows = {n: yaml.safe_load(_read(root, os.path.join(".github", "workflows", n)))
                  for n in names}
-    return composite, workflows
+    texts = {SCRIPT_PATH: _read(root, SCRIPT_PATH), SUITE_SCRIPT_PATH: _read(root, SUITE_SCRIPT_PATH)}
+    return composite, workflows, texts
 
 
-def check(composite, workflows, root=ROOT, harness=True):
-    problems = static_problems(composite)
+def check(composite, workflows, texts, root=ROOT, harness=True):
+    script = texts[SCRIPT_PATH]
+    problems = static_problems(composite) + script_problems(script)
     if harness and not problems:
-        problems += harness_problems(composite)
+        problems += harness_problems(composite, script)
+    problems += suite_script_problems(texts[SUITE_SCRIPT_PATH])
     problems += site_problems(workflows)
     problems += lint_problems(workflows.get(LINT))
-    problems += second_home_problems(root, workflows)
+    if root is not None:
+        problems += second_home_problems(root)
     return problems
 
 
 def run():
     try:
-        composite, workflows = load(ROOT)
+        composite, workflows, texts = load(ROOT)
     except (OSError, yaml.YAMLError) as e:
-        print("::error::Gate 194: cannot read the composite or a workflow: {0}".format(e))
+        print("::error::Gate 194: cannot read the composite, a script or a workflow: {0}"
+              .format(e))
         return 1
-    problems = check(composite, workflows)
+    problems = check(composite, workflows, texts)
     for p in problems:
         print("::error::Gate 194: " + p)
     if problems:
@@ -382,8 +460,14 @@ def run():
 
 # --- self-test ----------------------------------------------------------
 
+def _script_edit(fn):
+    def apply(composite, workflows, texts):
+        texts[SCRIPT_PATH] = fn(texts[SCRIPT_PATH])
+    return apply
+
+
 def _body_edit(fn):
-    def apply(composite, workflows):
+    def apply(composite, workflows, texts):
         step = composite_body(composite)
         step["run"] = fn(step["run"])
     return apply
@@ -413,7 +497,7 @@ def _mutations():
         return "\n".join(lines) + "\n"
 
     def workspace_pin(b):
-        return b.replace('pin="$GITHUB_ACTION_PATH/../../scripts/zizmor-pin.txt"',
+        return b.replace('pin="${1:?usage: install-zizmor.sh <path to zizmor-pin.txt>}"',
                          'pin="$GITHUB_WORKSPACE/.github/scripts/zizmor-pin.txt"')
 
     def extract_first(b):
@@ -421,70 +505,122 @@ def _mutations():
         ex = [ln for ln in lines if re.search(r"\btar\b.*-\w*x", ln)][0]
         lines.remove(ex)
         at = [i for i, ln in enumerate(lines) if "sha256sum -c" in ln][0]
-        lines.insert(at, '        mkdir -p "$stage"')
+        lines.insert(at, 'mkdir -p "$stage"')
         lines.insert(at + 1, ex)
         return "\n".join(lines) + "\n"
 
     def no_version_check(b):
-        return re.sub(r'(?ms)^\s*got="\$\("\$stage/zizmor" --version\)"\n.*?^\s*fi\n', "", b)
+        return re.sub(r'(?ms)^got="\$\("\$stage/zizmor" --version\)"\n.*?^fi\n', "", b)
 
-    def lose_coe(c, w):
+    def other_bindir(b):
+        return b.replace(SCRIPT_BINDIR, 'bindir="$RUNNER_TEMP/bin"')
+
+    def composite_workspace_pin(b):
+        return b.replace('"$GITHUB_ACTION_PATH/../../scripts/zizmor-pin.txt"',
+                         '"$GITHUB_WORKSPACE/.github/scripts/zizmor-pin.txt"')
+
+    def composite_path(b):
+        return b + 'echo "$RUNNER_TEMP/zizmor-bin" >> "$GITHUB_PATH"\n'
+
+    def suite_bindir(c, w, t):
+        t[SUITE_SCRIPT_PATH] = t[SUITE_SCRIPT_PATH].replace(SUITE_BINDIR,
+                                                            'zizmor_bin="${RUNNER_TEMP:-}/bin"')
+
+    def lose_coe(c, w, t):
         del _install_step(w, "board-loop.yml", "gate-suite-fix")["continue-on-error"]
 
-    def set_opt_in(c, w):
+    def set_opt_in(c, w, t):
         _install_step(w, "implement.yml", "gate-suite-implement-post")["env"] = {OPT_IN: "true"}
 
-    def job_opt_in(c, w):
+    def job_opt_in(c, w, t):
         _job(w, "board-loop.yml", "gate-suite-review-fixup")["env"] = {OPT_IN: "true"}
 
-    def drop_site(c, w):
+    def workflow_opt_in(c, w, t):
+        w["implement.yml"].setdefault("env", {})[OPT_IN] = "true"
+
+    def drop_site(c, w, t):
         steps = _job(w, "implement.yml", "gate-suite-implement-cycle")["steps"]
         steps[:] = [s for s in steps if COMPOSITE not in str(s.get("uses", ""))]
 
-    def after_suite(c, w):
+    def after_suite(c, w, t):
         steps = _job(w, "board-loop.yml", "gate-suite-fix")["steps"]
         st = _install_step(w, "board-loop.yml", "gate-suite-fix")
         steps.remove(st)
         steps.append(st)
 
-    def workspace_copy(c, w):
+    def workspace_copy(c, w, t):
         _install_step(w, "implement.yml", "gate-suite-implement-post")["uses"] = \
             "./.github/actions/" + COMPOSITE
 
-    def lint_unchecked(c, w):
-        st = lint_install_steps(w[LINT])[0]
-        st["run"] = "\n".join(ln for ln in st["run"].splitlines()
-                              if "sha256sum -c" not in ln) + "\n"
+    def second_install(c, w, t):
+        # A second install, from the workspace, with no continue-on-error,
+        # after the suite: the trusted first one must not cover for it.
+        _job(w, "board-loop.yml", "gate-suite-fix")["steps"].append(
+            {"name": "again", "uses": "./.github/actions/" + COMPOSITE})
 
-    def lint_second_copy(c, w):
-        job = next(iter(w[LINT]["jobs"].values()))
-        job["steps"].append({"name": "another install",
-                             "run": "curl -o z https://github.com/{0}/v1/z.tgz".format(
-                                 RELEASE_MARK)})
+    def no_suite(c, w, t):
+        steps = _job(w, "board-loop.yml", "gate-suite-review-fixup")["steps"]
+        steps[:] = [s for s in steps if CONTAINED_COMPOSITE not in str(s.get("uses", ""))]
+
+    def lint_inline(c, w, t):
+        st = lint_install_steps(w[LINT])[0]
+        st["run"] = ("set -euo pipefail\n" + LINT_CALL + "\n"
+                     'echo "$RUNNER_TEMP/zizmor-bin" >> "$GITHUB_PATH"\n')
+
+    def lint_workspace_less(c, w, t):
+        lint_install_steps(w[LINT])[0]["run"] = \
+            "bash .github/actions/_shared/install-zizmor.sh /tmp/other-pin.txt\n"
 
     return (
-        ("checksum line removed", _body_edit(drop_checksum), "no `sha256sum -c`"),
-        ("PATH append moved before the checksum", _body_edit(path_first),
+        ("checksum line removed", _script_edit(drop_checksum), "no `sha256sum -c`"),
+        ("PATH append moved before the checksum", _script_edit(path_first),
          "$GITHUB_PATH is appended before"),
-        ("pin read from the workspace", _body_edit(workspace_pin), "beside the composite"),
-        ("extraction moved before the checksum", _body_edit(extract_first),
+        ("pin read from the workspace", _script_edit(workspace_pin), "the script's argument"),
+        ("extraction moved before the checksum", _script_edit(extract_first),
          "extracted before its checksum"),
-        ("version check removed", _body_edit(no_version_check),
+        ("version check removed", _script_edit(no_version_check),
          "$GITHUB_PATH is appended before"),
+        ("the script installs into another directory", _script_edit(other_bindir),
+         "the directory contained-gate-suite.sh names"),
+        ("the composite passes the workspace pin", _body_edit(composite_workspace_pin),
+         "with the pin from beside the composite"),
+        ("the composite appends to PATH itself", _body_edit(composite_path),
+         "appends to $GITHUB_PATH itself"),
+        ("contained-gate-suite.sh names another directory", suite_bindir,
+         "keeps the installed zizmor on PATH"),
         ("a call site loses continue-on-error", lose_coe, "continue-on-error: true"),
         ("a call site sets the opt-in", set_opt_in, "sets " + OPT_IN),
         ("a job sets the opt-in", job_opt_in, "sets " + OPT_IN),
+        ("a workflow's top-level env sets the opt-in", workflow_opt_in, "top-level env:"),
         ("a suite job drops the install", drop_site, "no step installs zizmor"),
         ("the install moved after the suite", after_suite, "before the suite step"),
         ("the install taken from the workspace", workspace_copy, "trusted copy"),
-        ("lint's copy loses its checksum", lint_unchecked, "no `sha256sum -c`"),
-        ("a second download step in lint", lint_second_copy, "(one home)"),
+        ("a second, workspace install after the suite", second_install,
+         "step 'again': the install must come from the job's trusted copy"),
+        ("a suite job loses its suite step", no_suite, "no wing-commander-contained-gate-suite"),
+        ("lint's step does more than run the script", lint_inline, "and nothing else"),
+        ("lint's step passes another pin", lint_workspace_less, "and nothing else"),
     )
 
 
+# One per way to dodge the one-home scan; each must be caught in a file of
+# its own under .github/.
+SECOND_HOME_CASES = (
+    "curl -o z https://github.com/zizmorcore/zizmor/releases/download/v1/z.tgz\n",
+    "curl -o z https://objects.githubusercontent.com/x/zizmor-x86_64-unknown-linux-gnu.tar.gz\n",
+    "gh release download -R zizmorcore/zizmor v1.33.1\n",
+    "curl https://api.github.com/repos/zizmorcore/zizmor/releases/latest\n",
+    "pip install zizmor==1.33.1\n",
+    "pipx install zizmor\n",
+    "uv tool install zizmor\n",
+    "cargo install --locked zizmor\n",
+    "uvx zizmor --offline .\n",
+)
+
+
 def _harness_mutations():
-    """Body edits the static checks are not told about: the harness alone
-    must catch them by running the body."""
+    """Script edits the static checks are not told about: the harness alone
+    must catch them by running the composite and the script."""
     return (
         ("checksum compared against nothing (|| true)",
          lambda b: b.replace('sha256sum -c "$RUNNER_TEMP/zizmor.sha256"',
@@ -498,38 +634,42 @@ def _harness_mutations():
 
 
 def self_test():
-    composite, workflows = load(ROOT)
+    composite, workflows, texts = load(ROOT)
     failures = []
-    base = check(composite, workflows)
+    ran = 0
+    base = check(composite, workflows, texts)
     if base:
         failures.append("the shipped tree fails: {0}".format(base))
     for name, mutate, expect in _mutations():
-        c, w = copy.deepcopy(composite), copy.deepcopy(workflows)
-        mutate(c, w)
-        got = check(c, w, harness=False)
+        c, w, t = copy.deepcopy(composite), copy.deepcopy(workflows), dict(texts)
+        mutate(c, w, t)
+        got = check(c, w, t, root=None, harness=False)
+        ran += 1
         if not any(expect in p for p in got):
             failures.append("{0}: not caught for its own reason (want {1!r}, got {2})"
                             .format(name, expect, got))
-    # The second-home scan reads files, so it gets a tree of its own.
-    tmp = tempfile.mkdtemp(prefix="wc-gate194-home-")
-    try:
-        os.makedirs(os.path.join(tmp, ".github", "workflows"))
-        with open(os.path.join(tmp, ".github", "workflows", "x.yml"), "w") as f:
-            f.write("# fetches https://github.com/{0}/v1/z.tgz\n".format(RELEASE_MARK))
-        if not any("one home" in p for p in second_home_problems(tmp)):
-            failures.append("a second copy of the download: not caught")
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    if shutil.which("bash") and shutil.which("sha256sum") and shutil.which("tar"):
+    # The second-home scan reads files, so each case gets a tree of its own.
+    for case in SECOND_HOME_CASES:
+        tmp = tempfile.mkdtemp(prefix="wc-gate194-home-")
+        try:
+            os.makedirs(os.path.join(tmp, ".github", "workflows"))
+            with open(os.path.join(tmp, ".github", "workflows", "x.yml"), "w") as f:
+                f.write("jobs:\n  x:\n    steps:\n      - run: " + case)
+            ran += 1
+            if not any("one home" in p for p in second_home_problems(tmp)):
+                failures.append("a second install, {0!r}: not caught".format(case.strip()))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    if _harness_tools():
         for name, edit, expect in _harness_mutations():
-            c = copy.deepcopy(composite)
-            step = composite_body(c)
-            before = step["run"]
-            step["run"] = edit(before)
-            if step["run"] == before:
+            t = dict(texts)
+            before = t[SCRIPT_PATH]
+            t[SCRIPT_PATH] = edit(before)
+            if t[SCRIPT_PATH] == before:
                 failures.append("{0}: the mutation no longer applies".format(name))
                 continue
-            got = harness_problems(c)
+            got = harness_problems(composite, t[SCRIPT_PATH])
+            ran += 1
             if not any(expect in p for p in got):
                 failures.append("{0}: not caught by the harness (want {1!r}, got {2})"
                                 .format(name, expect, got))
@@ -539,8 +679,8 @@ def self_test():
         print("::error::Gate 194 self-test: " + f)
     if failures:
         return 1
-    print("Gate 194 self-test: {0} mutation(s), each caught for its own reason."
-          .format(len(_mutations()) + len(_harness_mutations()) + 1))
+    print("Gate 194 self-test: {0} mutation(s) ran, each caught for its own reason."
+          .format(ran))
     return 0
 
 

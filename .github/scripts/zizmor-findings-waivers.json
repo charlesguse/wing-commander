@@ -109,14 +109,6 @@
       "decided_by": "#1188"
     },
     {
-      "file": ".github/actions/wing-commander-install-zizmor/action.yml",
-      "audit": "github-env",
-      "location": "step:Install the pinned zizmor (checksum-verified)",
-      "reason": "Appends the fixed directory $RUNNER_TEMP/zizmor-bin to GITHUB_PATH, only after the pinned release's checksum, its extraction and its version all checked out. No event or user input reaches the value.",
-      "control": "fixed-value",
-      "issue": "#889"
-    },
-    {
       "file": ".github/actions/wing-commander-chain-stop-notice/action.yml",
       "audit": "artipacked",
       "location": "step:checkout",
