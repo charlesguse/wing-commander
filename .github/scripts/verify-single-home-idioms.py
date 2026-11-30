@@ -2016,12 +2016,16 @@ def _sh_tail_fallbacks(text, toks, lst):
         while k >= 0 and toks[k][0] != "||":
             k -= 1
         yield k
-    for cmd in pipe:
-        if cmd[0] == "group":
-            yield from _sh_tail_fallbacks(text, toks, cmd[1])
-        elif cmd[0] == "case":
-            for arm in cmd[1]:
-                yield from _sh_tail_fallbacks(text, toks, arm)
+    # A group or case earlier in the `&&`/`||` chain prints into the
+    # substitution too (`$({ jq . f || echo 0; } || true)`), so its tail
+    # fallback is followed as well (#889).
+    for _op, member in ao:
+        for cmd in member:
+            if cmd[0] == "group":
+                yield from _sh_tail_fallbacks(text, toks, cmd[1])
+            elif cmd[0] == "case":
+                for arm in cmd[1]:
+                    yield from _sh_tail_fallbacks(text, toks, arm)
 
 
 def _sh_first_tok(cmd):
@@ -3998,6 +4002,10 @@ def run_selftest():
         "substitution-fallback", ".github/workflows/third-subst-echo-or-test.yml",
         SUBST_FALLBACK_WF + "          v=\"$(echo a || [ -f b ] && echo y "
         "|| echo n)\"\n")
+    # #889: a fallback in a group that is not last in the chain.
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/workflows/third-subst-group-mid-chain.yml",
+        SUBST_FALLBACK_WF + "          n=\"$({ jq . f || echo 0; } || true)\"\n")
     selftest_third_paste_fails(
         "substitution-fallback", ".github/actions/_shared/third-subst-unlexable.sh",
         "#!/usr/bin/env bash\nn=\"$(jq length \"$f || echo 0)\"\n")
