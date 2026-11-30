@@ -101,7 +101,13 @@ Gate 98's own `run:`-block checks (helper-script/schema provenance, the
 gate never inspects a `run:` block, and has no gate-suite exemption to
 state (it never runs the item's own tree).
 
---self-test checks rule (h)'s evaluator on fixed conditions, then applies
+--self-test checks rule (h)'s evaluator on fixed conditions and checks it,
+and wc_gha_expr.py's evaluate_if, against if-expression-corpus.json, the
+verdicts of GitHub's published expression evaluator (see
+regenerate-if-expression-corpus.py for what that source is and is not).
+evaluate_if must agree with every entry; rule (h)'s evaluator, wherever it
+reaches a certain verdict, must agree too, and must never read a hand case
+as certainly skipped where GitHub's evaluator runs it. Then it applies
 one mutation per rule above, plus a mutation
 reintroducing a raw reference in `select` -- a job outside Gate 98's own
 JOBS tuple -- proving rule (a) admits no per-job carve-out, and asserts
@@ -878,6 +884,118 @@ PR_CONDITION_CASES = [
 ]
 
 
+# PR_CONDITION_CASES that GitHub's expression package cannot judge: each
+# is about how GitHub turns the YAML value into an expression (a template,
+# trimming), which #1307's review pass 5 compared with GitHub's real
+# service. Every other hand case must have a corpus entry.
+HAND_CASES_OUTSIDE_PACKAGE = {
+    "inputs.x == '${{ inputs.x }}'",
+    "github.event_name != 'pull_request' && '${{ false }}'",
+    "${{ '' }}",
+    "\x1f${{ false }}",
+    "${{ false }}\n",
+}
+CORPUS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                      "if-expression-corpus.json")
+CORPUS_KNOWN = ("github.", "inputs.", "needs.", "vars.", "env.")
+# Corpus entries where an evaluator here knowingly differs from GitHub's
+# published evaluator: {(evaluator, expr, ctx): reason}. Never drop an
+# entry from the corpus to get green; list it here, where it is counted.
+KNOWN_DIFFERENCES = {}
+
+
+class _CorpusEval(_PrEval):
+    """Rule (h)'s evaluator over one corpus context: a reference to a
+    string, bool or null there is known, an input it lacks is null (as rule
+    (h) reads inputs on pull_request), anything else unknown."""
+
+    def __init__(self, text, values):
+        super(_CorpusEval, self).__init__(text, set(), [])
+        self.values = dict((k.lower(), v) for k, v in values.items())
+
+    def ident(self, name):
+        low = name.lower()
+        if low in ("true", "false"):
+            return _known(low == "true")
+        if low == "null":
+            return _known(None)
+        if low in self.values:
+            v = self.values[low]
+            return _known(v) if v is None or isinstance(v, (str, bool)) else UNKNOWN
+        if low.startswith("inputs.") and "*" not in low.split("."):
+            return _known(None)
+        return UNKNOWN
+
+
+def corpus_failures():
+    """(failures, entries checked, rule (h) certain verdicts, known
+    differences used) against GitHub's published evaluator's corpus."""
+    import json
+    from wc_gha_expr import evaluate_if
+    with open(CORPUS, encoding="utf-8") as f:
+        corpus = json.load(f)
+    def hand_key(job_if, skipped, needs):
+        return (job_if, tuple(sorted(skipped)), tuple(needs))
+    hand = dict((hand_key(*c[:3]), c) for c in PR_CONDITION_CASES)
+    failures, certain, used = [], 0, set()
+
+    def differs(evaluator, entry, got):
+        key = (evaluator, entry["expr"], entry["ctx"])
+        if key in KNOWN_DIFFERENCES:
+            used.add(key)
+            return
+        failures.append("{0} reads {1!r} in context {2!r} as {3}; GitHub's published "
+                        "evaluator ({4} {5}) gives {6}".format(
+                            evaluator, entry["expr"], entry["ctx"], got,
+                            corpus["source"]["package"], corpus["source"]["version"],
+                            entry["github"]))
+
+    for entry in corpus["entries"]:
+        c = corpus["contexts"][entry["ctx"]]
+        ctx = dict(c["values"])
+        ctx.update(("{0}()".format(k), v) for k, v in c["status"].items())
+        try:
+            got = evaluate_if(entry["expr"], ctx, CORPUS_KNOWN)
+        except ValueError:
+            got = "error"
+        except Exception as exc:  # a crash is a disagreement too, never a pass
+            got = "a crash ({0})".format(type(exc).__name__)
+        if got != entry["github"]:
+            differs("evaluate_if", entry, got)
+        if entry["github"] == "error":
+            continue
+        text = entry["expr"].strip()
+        if text.startswith("${{") and text.endswith("}}"):
+            text = text[3:-2]
+        try:
+            truth = _truth(_CorpusEval(text, c["values"]).run())
+        except _Unparsable:
+            truth = None
+        if truth is not None:
+            certain += 1
+            if truth != entry["github"]:
+                differs("rule (h)", entry, truth)
+        if "hand_case" in entry:
+            case = hand.get(hand_key(*entry["hand_case"]))
+            if case is None:
+                failures.append("corpus hand case {0!r} is no longer in PR_CONDITION_CASES; "
+                                "regenerate the corpus".format(entry["hand_case"]))
+            elif pr_condition(case[0], case[1], case[2]) and entry["github"]:
+                failures.append("rule (h) reads hand case {0!r} as certainly skipped; "
+                                "GitHub's published evaluator runs it in context "
+                                "{1!r}".format(case[0], entry["ctx"]))
+    covered = set(hand_key(*e["hand_case"]) for e in corpus["entries"]
+                  if "hand_case" in e)
+    for case in PR_CONDITION_CASES:
+        if hand_key(*case[:3]) not in covered \
+                and case[0] not in HAND_CASES_OUTSIDE_PACKAGE:
+            failures.append("hand case {0!r} has no corpus entry; regenerate the "
+                            "corpus".format(case[0]))
+    for key in sorted(set(KNOWN_DIFFERENCES) - used):
+        failures.append("known difference {0!r} no longer differs; remove it".format(key))
+    return failures, len(corpus["entries"]), certain, len(used)
+
+
 def pr_condition_case_failures():
     out = []
     for job_if, skipped, needs, want in PR_CONDITION_CASES:
@@ -1013,6 +1131,8 @@ def main():
         if base:
             failures += ["the shipped workflow already fails: {0}".format(p) for p in base]
         failures += pr_condition_case_failures()
+        found, n_corpus, n_certain, n_known = corpus_failures()
+        failures += found
         for label, kind, mutate, expect in MUTATIONS:
             if kind == "doc":
                 doc = mutate(yaml.safe_load(text))
@@ -1037,6 +1157,9 @@ def main():
         print("Gate 104 self-test: rule (h)'s evaluator read {0} fixed condition(s) as "
               "expected; {1} mutation(s), each caught and attributed to its own "
               "rule.".format(len(PR_CONDITION_CASES), len(MUTATIONS)))
+        print("Gate 104 self-test: evaluate_if agrees with GitHub's published evaluator on "
+              "{0} corpus entries, and rule (h)'s evaluator on all {1} it reads as "
+              "certain; {2} known difference(s).".format(n_corpus, n_certain, n_known))
     else:
         print("Gate 104: every uses: ./.github/actions/ reference in board-loop.yml "
               "resolves from the trusted copy, never the workspace.")

@@ -32,6 +32,14 @@ into (format/startsWith/endsWith/contains). Status functions (`success()`, `canc
 from the caller's context under the key `"<name>()"`, so a caller that models
 them must say so explicitly.
 
+A context reference reads the caller's flat dotted keys as GitHub reads
+nested objects: names ignore case, a path above modelled keys is an object,
+and `.*` is an object filter (an array). Numbers, string comparison and
+format() follow GitHub's published evaluator, `@actions/expressions`:
+if-expression-corpus.json holds its verdicts on a few thousand conditions,
+and Gate 104's --self-test fails on any entry this module disagrees with
+(regenerate-if-expression-corpus.py says what that source is and is not).
+
 Anything else is a hard ValueError. A guessed evaluation is precisely the
 failure mode the gates built on this exist for, so an unmodelled construct
 must stop the gate rather than quietly resolve to something plausible. A
@@ -47,7 +55,8 @@ import re
 
 TOKEN = re.compile(r"""\s*(?:
     (?P<str>'(?:[^']|'')*')
-  | (?P<num>-?\d+(?:\.\d+)?)
+  | (?P<num>0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+
+           |[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)
   | (?P<op>&&|\|\||==|!=|<=|>=|<|>|!|\(|\)|,)
   | (?P<name>[A-Za-z_][A-Za-z0-9_\-]*(?:\.(?:[A-Za-z_][A-Za-z0-9_\-]*|\*))*)
 )""", re.X)
@@ -72,9 +81,33 @@ def to_str(v):
         return ""
     if isinstance(v, bool):
         return "true" if v else "false"
+    if isinstance(v, list):
+        return "Array"
+    if isinstance(v, dict):
+        return "Object"
     if isinstance(v, float) and v.is_integer():
         return str(int(v))
     return str(v)
+
+
+# A string read as a number the way GitHub's published evaluator reads it
+# (JavaScript's Number()): a decimal with an optional sign and exponent,
+# Infinity, or an unsigned 0x/0o/0b integer. Python's float() differs both
+# ways: it rejects '0x10' (16 on GitHub) and accepts 'inf', 'nan' and
+# '1_000' (NaN on GitHub). Checked by if-expression-corpus.json.
+_DECIMAL = re.compile(r"[-+]?(?:(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|Infinity)")
+_RADIX = re.compile(r"0(?:[xX][0-9a-fA-F]+|[oO][0-7]+|[bB][01]+)")
+
+
+def str_to_num(s):
+    s = s.strip()
+    if s == "":
+        return 0.0
+    if _DECIMAL.fullmatch(s):
+        return float(s.replace("Infinity", "inf"))
+    if _RADIX.fullmatch(s):
+        return float(int(s, 0))
+    return math.nan
 
 
 def to_num(v):
@@ -86,13 +119,18 @@ def to_num(v):
         return float(v)
     if not isinstance(v, str):
         return math.nan  # a fromJSON array or object is NaN, as on GitHub
-    s = v.strip()
-    if s == "":
-        return 0.0
-    try:
-        return float(s)
-    except ValueError:
-        return math.nan
+    return str_to_num(v)
+
+
+def fold(s):
+    """GitHub's case folding for `==`, `<` and startsWith/endsWith: upper
+    case, leaving U+0131 (dotless i) alone. Not lower(): '_' sorts after
+    'A' but before 'a', so `'_' < 'a'` is false on GitHub."""
+    return "".join(c if c == "\u0131" else c.upper() for c in s)
+
+
+def primitive(v):
+    return not isinstance(v, (list, dict))
 
 
 def truthy(v):
@@ -105,7 +143,7 @@ def truthy(v):
 
 def loose_eq(a, b):
     if isinstance(a, str) and isinstance(b, str):
-        return a.lower() == b.lower()
+        return fold(a) == fold(b)
     if isinstance(a, (list, dict)) or isinstance(b, (list, dict)):
         # Arrays and objects are equal only as the same instance.
         return a is b
@@ -119,7 +157,7 @@ def loose_order(a, b, op):
     """`<`/`<=`/`>`/`>=`: two strings compare case-insensitively, any
     other pair as numbers, and a NaN on either side is false."""
     if isinstance(a, str) and isinstance(b, str):
-        x, y = a.lower(), b.lower()
+        x, y = fold(a), fold(b)
     else:
         x, y = to_num(a), to_num(b)
         if math.isnan(x) or math.isnan(y):
@@ -129,8 +167,10 @@ def loose_order(a, b, op):
 
 def fn_from_json(value):
     """fromJSON: a JSON number is a float, as every number here is."""
+    def no_constant(name):
+        raise ValueError(f"{name} is not JSON")
     try:
-        out = json.loads(to_str(value))
+        out = json.loads(to_str(value), parse_constant=no_constant)
     except ValueError as exc:
         raise ValueError(f"fromJSON({to_str(value)!r}): {exc}") from None
     if isinstance(out, int) and not isinstance(out, bool):
@@ -139,30 +179,117 @@ def fn_from_json(value):
 
 
 def fn_format(fmt, *args):
-    def sub(m):
-        if m.group(0) == "{{":
-            return "{"
-        if m.group(0) == "}}":
-            return "}"
-        return to_str(args[int(m.group(1))])
-    return re.sub(r"\{\{|\}\}|\{(\d+)\}", sub, to_str(fmt))
+    """GitHub's format(): `{N}` (digits, then anything up to the next
+    `}`) is argument N, `{{` and `}}` are braces, and any other brace or
+    a missing argument is an error."""
+    fs, out, i = to_str(fmt), [], 0
+    while i < len(fs):
+        lb, rb = fs.find("{", i), fs.find("}", i)
+        if lb >= 0 and (rb < 0 or rb > lb):
+            if fs[lb + 1:lb + 2] == "{":
+                out.append(fs[i:lb + 1])
+                i = lb + 2
+                continue
+            digits = re.match(r"\d+", fs[lb + 1:rb]) if rb > lb + 1 else None
+            if not digits:
+                raise ValueError(f"format({fs!r}): invalid format string")
+            n = int(digits.group(0))
+            if n >= len(args):
+                raise ValueError(f"format({fs!r}): no argument {n}")
+            out.append(fs[i:lb])
+            out.append(to_str(args[n]))
+            i = rb + 1
+        elif rb >= 0:
+            if fs[rb + 1:rb + 2] != "}":
+                raise ValueError(f"format({fs!r}): invalid format string")
+            out.append(fs[i:rb + 1])
+            i = rb + 2
+        else:
+            out.append(fs[i:])
+            break
+    return "".join(out)
+
+
+def fn_contains(s, x):
+    if isinstance(s, list):
+        return any(loose_eq(x, e) for e in s)
+    if not (primitive(s) and primitive(x)):
+        return False
+    return to_str(x).lower() in to_str(s).lower()
+
+
+def fn_affix(test):
+    """startsWith/endsWith: false unless both sides are primitives."""
+    return lambda s, x: (primitive(s) and primitive(x)
+                         and test(fold(to_str(s)), fold(to_str(x))))
 
 
 FUNCS = {
     "format": fn_format,
-    "endswith": lambda s, x: to_str(s).lower().endswith(to_str(x).lower()),
-    "startswith": lambda s, x: to_str(s).lower().startswith(to_str(x).lower()),
-    "contains": lambda s, x: (any(loose_eq(e, x) for e in s)
-                              if isinstance(s, list)
-                              else to_str(x).lower() in to_str(s).lower()),
+    "endswith": fn_affix(str.endswith),
+    "startswith": fn_affix(str.startswith),
+    "contains": fn_contains,
     "fromjson": fn_from_json,
 }
+
+
+_MISSING = object()
+
+
+def _get_ci(d, key, default):
+    if key in d:
+        return d[key]
+    low = key.lower()
+    for k, v in d.items():
+        if isinstance(k, str) and k.lower() == low:
+            return v
+    return default
+
+
+def _nest(ctx):
+    """Flat dotted keys -> nested dicts. Built once per expression, so one
+    path read twice is the same object, as on GitHub (`a == a` is true)."""
+    root = {}
+    for key, value in ctx.items():
+        if not isinstance(key, str) or key.endswith("()"):
+            continue
+        *path, last = key.split(".")
+        node = root
+        for part in path:
+            nxt = _get_ci(node, part, None)
+            if not isinstance(nxt, dict):
+                nxt = {}
+                node[part] = nxt
+            node = nxt
+        held = _get_ci(node, last, _MISSING)
+        if isinstance(held, dict) and isinstance(value, dict):
+            held.update({k: v for k, v in value.items() if k not in held})
+        elif not isinstance(held, dict):
+            node[last] = dict(value) if isinstance(value, dict) else value
+    return root
+
+
+def _filter_step(items, part):
+    """One path segment after an object filter, as GitHub maps it."""
+    out = []
+    for item in items:
+        if isinstance(item, dict):
+            if part == "*":
+                out.extend(item.values())
+            else:
+                hit = _get_ci(item, part, _MISSING)
+                if hit is not _MISSING:
+                    out.append(hit)
+        elif isinstance(item, list) and part == "*":
+            out.extend(item)
+    return out
 
 
 class Parser:
     def __init__(self, src, ctx, known=None):
         self.toks, self.i, self.ctx = tokenize(src), 0, ctx
         self.known = known
+        self.tree = None
         # >0 while reading an `&&`/`||` right-hand side GitHub never
         # evaluates: a guarded `fromJSON('')` must not fail the expression
         # (code review of #954). Unmodelled names still raise -- a gate
@@ -171,6 +298,30 @@ class Parser:
 
     def peek(self):
         return self.toks[self.i] if self.i < len(self.toks) else (None, None)
+
+    def lookup(self, name):
+        """A context reference as GitHub reads it. A flat key the caller
+        gave wins; otherwise the dotted keys are read as nested objects:
+        property names ignore case, a path above modelled keys is an
+        object (truthy, equal to no string), a missing one is null, and
+        `.*` is an object filter, an array even over null."""
+        if name in self.ctx:
+            return self.ctx[name]
+        if self.tree is None:
+            self.tree = _nest(self.ctx)
+        node, filtered = self.tree, False
+        for part in name.split("."):
+            if filtered:
+                node = _filter_step(node, part)
+            elif part == "*":
+                node = (list(node.values()) if isinstance(node, dict)
+                        else list(node) if isinstance(node, list) else [])
+                filtered = True
+            elif isinstance(node, dict):
+                node = _get_ci(node, part, None)
+            else:
+                node = None
+        return node
 
     def take(self, value=None):
         tok = self.peek()
@@ -214,20 +365,21 @@ class Parser:
         # is `(!a) == b`, not `!(a == b)` -- so unary() must be resolved
         # before an equality operator is looked for, not the other way
         # around (MF-08).
+        # Comparisons chain left to right: `a == b == c` is `(a == b) == c`.
         v = self.order()
-        if self.peek() in (("op", "=="), ("op", "!=")):
+        while self.peek() in (("op", "=="), ("op", "!=")):
             op = self.take()[1]
             eq = loose_eq(v, self.order())
-            return eq if op == "==" else not eq
+            v = eq if op == "==" else not eq
         return v
 
     def order(self):
         # `<`/`<=`/`>`/`>=` bind tighter than `==`/`!=`, and looser than `!`.
         v = self.unary()
-        if self.peek() in (("op", "<"), ("op", "<="), ("op", ">"),
-                           ("op", ">=")):
+        while self.peek() in (("op", "<"), ("op", "<="), ("op", ">"),
+                              ("op", ">=")):
             op = self.take()[1]
-            return loose_order(v, self.unary(), op)
+            v = loose_order(v, self.unary(), op)
         return v
 
     def unary(self):
@@ -275,7 +427,7 @@ class Parser:
         if kind == "str":
             return val[1:-1].replace("''", "'")
         if kind == "num":
-            return float(val)
+            return str_to_num(val)
         if kind == "name":
             if self.peek() == ("op", "("):
                 return self.call(val)
@@ -283,10 +435,13 @@ class Parser:
                 return val == "true"
             if val == "null":
                 return None
+            if val in ("NaN", "Infinity"):
+                return math.nan if val == "NaN" else math.inf
             if (self.known is not None and val not in self.ctx
-                    and not val.startswith(tuple(self.known))):
+                    and not val.lower().startswith(
+                        tuple(k.lower() for k in self.known))):
                 raise ValueError(f"unmodelled context reference {val!r}")
-            return self.ctx.get(val)
+            return self.lookup(val)
         raise ValueError(f"unexpected token {val!r}")
 
 
