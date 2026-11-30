@@ -1331,8 +1331,15 @@ case "$*" in
   *) echo "unexpected gh invocation: $*" >&2; exit 1 ;;
 esac
 """
-# Stands in for uvx so `specify init` fails without the network.
-STUB_UVX = "#!/usr/bin/env bash\necho 'specify init: network unreachable' >&2\nexit 1\n"
+# Stands in for uvx so `specify init` fails without the network, or
+# succeeds doing nothing when UVX_STUB_OK is set.
+STUB_UVX = ("#!/usr/bin/env bash\n[ -z \"${UVX_STUB_OK:-}\" ] || exit 0\n"
+            "echo 'specify init: network unreachable' >&2\nexit 1\n")
+# Stands in for pin-e2e-wrapper.sh (HARNESS_STUB_PIN_WRAPPER): a pinned
+# wrapper carrying the passthrough the default-runner turn blanks.
+STUB_PIN_WRAPPER = ("#!/usr/bin/env bash\ncat <<'WRAPPER_EOF'\n"
+                    "image: ${{ vars.WING_COMMANDER_CONTAINER_IMAGE || '' }}\n"
+                    "WRAPPER_EOF\n")
 
 CLASSIC = dict(MAINTAINER_TOKEN="ghp_x", MAINTAINER_USERNAME="maintainer", E2E_REPO="o/r")
 FINE = dict(MAINTAINER_TOKEN="github_pat_x", MAINTAINER_USERNAME="maintainer", E2E_REPO="o/r")
@@ -1359,6 +1366,13 @@ PRE_STAGE_CASES = [
      dict(CLASSIC, GH_STUB_LOGIN="someone-else")),
     (CREDENTIAL_STEP, "an expired fine-grained token",
      dict(FINE, GH_STUB_EXPIRY="2020-01-01 00:00:00 UTC")),
+    # A warning window that is not a whole number of days made the
+    # step's `$(( ))` fail; under the runner's `bash -e` that ended the
+    # step with no verdict (review pass 2 of the reworked #1408).
+    (CREDENTIAL_STEP, "an expiry warning window that is not a whole number of days",
+     dict(FINE, GH_STUB_EXPIRY="2999-01-01 00:00:00 UTC",
+          MAINTAINER_TOKEN_EXPIRY_WARNING_DAYS="two weeks",
+          HARNESS_WANT_CHECK="fixture maintainer identity expiry warning window")),
     (CREDENTIAL_STEP, "a token reaching more than the test repository",
      dict(CLASSIC, GH_STUB_REPOS="o/r\no/other")),
     (CLEANUP_STEP, "listing the leftover pull requests failed",
@@ -1379,6 +1393,13 @@ PRE_STAGE_CASES = [
     (SCAFFOLD_STEP, "specify init failed",
      dict(E2E_REPO="o/r", PIN_TAG="e2e-verify-1-1", SPECKIT_VERSION="1.0.5",
           DEFAULT_BRANCH="main")),
+    # The scaffold's `git add` / `git commit` were unguarded: a failure
+    # ended the step under `bash -e` with no verdict (review pass 2 of the
+    # reworked #1408).
+    (SCAFFOLD_STEP, "committing the scaffold failed",
+     dict(E2E_REPO="o/r", PIN_TAG="e2e-verify-1-1", SPECKIT_VERSION="1.0.5",
+          DEFAULT_BRANCH="main", UVX_STUB_OK="1", HARNESS_STUB_PIN_WRAPPER="1",
+          HARNESS_WANT_CHECK="committing the scaffolded fixture")),
     (KICKOFF_STEP, "the kickoff issue could not be created",
      dict(E2E_REPO="o/r", GH_STUB_FAIL="issue-create")),
     (KICKOFF_STEP, "the kickoff issue could not be labelled",
@@ -1444,6 +1465,13 @@ def run_upstream(step_name, script, env, extra, tmproot):
     if not extra.pop("HARNESS_NO_PREFLIGHT", ""):
         with open(preflight, "w", encoding="utf-8", newline="\n") as fh:
             fh.write("name: preflight\n")
+    if extra.pop("HARNESS_STUB_PIN_WRAPPER", ""):
+        stub = os.path.join(workdir, ".github", "actions", "_shared", "pin-e2e-wrapper.sh")
+        with open(stub, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(STUB_PIN_WRAPPER)
+        # The clone is not a git repository here, so `git add` fails; the
+        # ceiling stops git finding any repository above the temp dir.
+        extra["GIT_CEILING_DIRECTORIES"] = os.path.dirname(workdir)
     for name, text in (("gh", STUB_GH_UPSTREAM), ("uvx", STUB_UVX)):
         path = os.path.join(bindir, name)
         with open(path, "w", encoding="utf-8", newline="\n") as fh:
@@ -1468,9 +1496,19 @@ def chain_body(steps, step_name, extra, mode, report_script, report_env, tmproot
     """The failure body report writes for this step's verdict on `mode`'s
     turn, or (None, failure)."""
     script, env = steps[step_name]
+    extra = dict(extra)
+    want_check = extra.pop("HARNESS_WANT_CHECK", "")
     rc, out, verdict = run_upstream(step_name, script, env, dict(extra, MODE=mode), tmproot)
     if rc != 0 or not verdict:
         return None, f"{tag} {step_name!r} exited {rc} with no verdict:\n{out}"
+    if want_check:
+        try:
+            got_check = json.loads(verdict).get("failing_check")
+        except ValueError:
+            got_check = None
+        if got_check != want_check:
+            return None, (f"{tag} {step_name!r} failed at {got_check!r}, not the "
+                          f"check this case drives ({want_check!r}):\n{verdict}")
     sc = dict(name=tag, env=dict(
         DETECT_RESULT="success", HAS_NEW_WORK="true", TAG_EXISTS="true",
         LATEST_TAG="v2.7.2", HEAD_SHA=HEAD, VERIFY_RESULT="success",

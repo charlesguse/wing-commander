@@ -238,6 +238,14 @@ SCENARIOS = [
     ("fine-grained: an already-expired credential",
      {**FG, "STUB_EXPIRY": _rfc(-1)}, "false",
      ["the credential expired at"]),
+    # The warning window is read as a whole number of days before the
+    # arithmetic, which otherwise ended the step with no verdict (review
+    # pass 2 of the reworked #1408).
+    ("fine-grained: an expiry warning window that is not a whole number of days",
+     {**FG, "STUB_EXPIRY": _rfc(365), "MAINTAINER_TOKEN_EXPIRY_WARNING_DAYS": "3.5"},
+     "false",
+     ["WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN_EXPIRY_WARNING_DAYS unset or a whole number of days",
+      "'3.5'"]),
 
     # data-model.md row #4 (fine-grained variant): D6 rejects Issues and/or
     # Contents write. The merge probe is gated by GitHub on Contents:write,
@@ -378,6 +386,9 @@ EXPIRY_NOTE_SCENARIOS = [
      {**FG, "STUB_EXPIRY": _rfc(365)}, False),
     ("classic: no expiration header, nothing to note",
      {"STUB_EXPIRY": ""}, False),
+    # "08" is a whole number of days, not an octal literal.
+    ("fine-grained: a warning window written with a leading zero still notes",
+     {**FG, "STUB_EXPIRY": _rfc(5), "MAINTAINER_TOKEN_EXPIRY_WARNING_DAYS": "08"}, True),
 ]
 
 
