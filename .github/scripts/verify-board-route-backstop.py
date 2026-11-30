@@ -323,7 +323,10 @@ def stalled_sources_problems(text=None):
 # that this loop is not set to push workflow files
 # (`WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS` off). The retired claim is
 # refused in every file that described the hold; the alternation is spelled
-# so this file's own source does not match it.
+# so this file's own source does not match it. The constitution (Principle
+# X) joined the list with its 3.0.1 amendment, which corrected the same
+# claim there; its amendment history keeps the old wording verbatim and is
+# not listed.
 RETIRED_WORKFLOWS_CLAIM = re.compile(
     r"\b(?:holds|has|holding|having)(?:\s+|\s*#\s*)no(?:\s+|\s*#\s*)Workflows"
     r"(?:\s+|\s*#\s*)permission", re.IGNORECASE)
@@ -333,7 +336,18 @@ RETIRED_CLAIM_FILES = tuple(
                   (".github", "scripts", "board_workflow_scope_hold.py"),
                   (".github", "scripts", "board_route_backstop.py"),
                   (".github", "scripts", "verify-board-review-fixup-push.py"),
-                  ("docs", "architecture.md")))
+                  ("docs", "architecture.md"),
+                  (".specify", "memory", "constitution.md")))
+CONSTITUTION = RETIRED_CLAIM_FILES[-1]
+# Principle X's held-change clause as 3.0.1 reads, and as 3.0.0 read: the
+# self-test puts the retired wording back into the real constitution text.
+CONSTITUTION_CORRECTED_CLAUSE = (
+    "A fix-shaped change the loop is not set to push (a workflow file, while the "
+    "repository setting `WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS` is off; a push also "
+    "needs the App's Workflows permission) stays fix-shaped")
+CONSTITUTION_RETIRED_CLAUSE = (
+    "A fix-shaped change the loop's own credential cannot push (a workflow file, while "
+    "the App " + "holds no" + " Workflows permission) stays fix-shaped")
 
 
 def retired_claim_problems(text, name):
@@ -990,6 +1004,29 @@ def run():
         failures += 1
         print("::error::verify-board-route-backstop: the retired Workflows-permission claim "
               "is not caught, or the corrected wording is flagged.")
+    # The constitution's own clause: re-adding the retired wording to the
+    # real file is caught, and the corrected clause is still there to mutate.
+    try:
+        with open(CONSTITUTION, encoding="utf-8") as fh:
+            constitution_text = fh.read()
+    except OSError as exc:
+        constitution_text = ""
+        failures += 1
+        print("::error::verify-board-route-backstop: cannot read {0}: {1}".format(
+            CONSTITUTION, exc))
+    if constitution_text:
+        if CONSTITUTION_CORRECTED_CLAUSE not in constitution_text:
+            failures += 1
+            print("::error::verify-board-route-backstop: mutation 'constitution re-adds the "
+                  "retired Workflows-permission claim' no longer applies -- update it.")
+        elif retired_claim_problems(constitution_text.replace(
+                CONSTITUTION_CORRECTED_CLAUSE, CONSTITUTION_RETIRED_CLAUSE), "constitution.md"):
+            print("[ok] mutation caught (constitution re-adds the retired "
+                  "Workflows-permission claim)")
+        else:
+            failures += 1
+            print("::error::verify-board-route-backstop: mutation 'constitution re-adds the "
+                  "retired Workflows-permission claim' was NOT caught.")
 
     try:
         with open(BOARD_LOOP, encoding="utf-8") as fh:
