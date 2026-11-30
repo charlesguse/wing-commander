@@ -61,6 +61,12 @@ failure body this step writes (`record_modes`) and every pass note
 `**Mode**:` or `**Passed mode**:` line fails this gate instead of
 silently reading as `unrecorded`.
 
+verify-e2e's failures that do not depend on the mode (the test-repository
+configuration, its reachability, the pin tag) are chained in too: the
+shipped verify-e2e step runs on each turn, its verdict goes through this
+step, and the body must read as `unrecorded`, which a pass in the other
+mode clears (bl-5d622748).
+
 It ends with MUTATION checks that put each defect back and assert the
 suite then fails. A test that cannot fail is not a test.
 
@@ -1174,6 +1180,109 @@ MUTATIONS = [
 ]
 
 
+# --------------------------------------------------------------------------
+# bl-5d622748 (found by the code review of #977): verify-e2e's failures that
+# do not depend on the mode -- an unset or wrong test-repository variable, an
+# unreachable test repository, a bad pin tag -- were recorded under the
+# turn's mode, so only that mode's next pass cleared them. Each case runs the
+# SHIPPED verify-e2e step on both turns, hands its verdict to the shipped
+# report step, and asserts detect's reader files the body as `unrecorded`
+# and a pass in the OTHER mode clears it.
+# --------------------------------------------------------------------------
+CONFIG_STEP = "Resolve and validate the end-to-end test repository configuration"
+REACHABLE_STEP = "Confirm the test repository is reachable"
+PIN_CHECK_STEP = "Confirm the pin tag is an annotated tag on the verified head"
+MODE_FREE = ("not mode-specific (failed before the stages ran, on a "
+             "${MODE}-mode turn)")
+
+UPSTREAM_CASES = [
+    (CONFIG_STEP, "the test-repository variable unset", dict(E2E_REPO="")),
+    (CONFIG_STEP, "the test-repository variable not OWNER/NAME",
+     dict(E2E_REPO="no-slash")),
+    (CONFIG_STEP, "the test-repository variable naming this repository",
+     dict(E2E_REPO="charlesguse/wing-commander")),
+    (REACHABLE_STEP, "the App token could not be minted",
+     dict(OK="false", FAILURE_REASON="token-mint-failed", E2E_REPO="o/r")),
+    (REACHABLE_STEP, "the test repository unreachable",
+     dict(OK="false", FAILURE_REASON="default-branch-unreadable", E2E_REPO="o/r")),
+    (PIN_CHECK_STEP, "e2e-pin crashed and published no tag",
+     dict(PIN_TAG="", PIN_FAILURE="", E2E_REPO="o/r")),
+]
+
+
+def run_upstream(script, env, extra, tmproot):
+    """Run one verify-e2e step; return its verdict output (or '')."""
+    workdir = tempfile.mkdtemp(dir=tmproot)
+    runner_temp = tempfile.mkdtemp(dir=tmproot)
+    _stage_verdict_script(workdir)
+    run_env = dict(env)
+    run_env.update(GITHUB_REPOSITORY="charlesguse/wing-commander", HEAD_SHA=HEAD)
+    run_env.update(extra)
+    try:
+        rc, out, outputs, _ = run_step(BASH, script, workdir, run_env, runner_temp)
+    finally:
+        for d in (workdir, runner_temp):
+            shutil.rmtree(d, ignore_errors=True)
+    return rc, out, outputs.get("verdict") or ""
+
+
+def upstream_suite(steps, report_script, report_env, tmproot):
+    failures = []
+    for step_name, what, extra in UPSTREAM_CASES:
+        script, env = steps[step_name]
+        for mode, other in (("container", "default-runner"),
+                            ("default-runner", "container")):
+            tag = f"[bl-5d622748: {what}, {mode} turn]"
+            rc, out, verdict = run_upstream(script, env, dict(extra, MODE=mode), tmproot)
+            if rc != 0 or not verdict:
+                failures.append(f"{tag} {step_name!r} exited {rc} with no verdict:\n{out}")
+                continue
+            sc = dict(name=tag, env=dict(
+                DETECT_RESULT="success", HAS_NEW_WORK="true", TAG_EXISTS="true",
+                LATEST_TAG="v2.7.2", HEAD_SHA=HEAD, VERIFY_RESULT="success",
+                VERDICT_JSON=verdict, RUN_MODE=mode))
+            rc, out, _, outputs, body, _ = run_scenario(report_script, report_env, sc, tmproot)
+            if rc != 0 or outputs.get("action") != "report":
+                failures.append(f"{tag} report exited {rc}, action "
+                                f"{outputs.get('action')!r}:\n{out}")
+                continue
+            if f"on a {mode}-mode turn" not in body:
+                failures.append(f"{tag} the failure body no longer names the "
+                                f"{mode} turn it ran on:\n{body}")
+            got = read_record([body])
+            if got != "unrecorded":
+                failures.append(f"{tag} detect's reader files this failure as "
+                                f"{got!r}, so only a {got}-mode pass clears it; "
+                                f"expected 'unrecorded':\n{body}")
+                continue
+            proc = subprocess.run([BASH, OUTSTANDING_SCRIPT, "--after-pass", other],
+                                  input=got, capture_output=True, text=True,
+                                  encoding="utf-8")
+            if proc.returncode != 0 or proc.stdout.strip():
+                failures.append(f"{tag} a {other}-mode pass leaves "
+                                f"{proc.stdout.strip()!r} outstanding (rc "
+                                f"{proc.returncode}); it should clear the record")
+    return failures
+
+
+def upstream_steps():
+    return {name: render_step(find_step(WORKFLOW, name))
+            for name in (CONFIG_STEP, REACHABLE_STEP, PIN_CHECK_STEP)}
+
+
+def upstream_mutations(steps):
+    """Put "$MODE" back as the mode argument, one step at a time."""
+    out = []
+    for name in (CONFIG_STEP, REACHABLE_STEP, PIN_CHECK_STEP):
+        script, env = steps[name]
+        lit = '"' + MODE_FREE + '"'
+        mutated = dict(steps)
+        mutated[name] = (script.replace(lit, '"$MODE"'), env)
+        out.append((f"bl-5d622748: {name!r} records its failures under the "
+                    f"turn's mode", mutated, script.count(lit)))
+    return out
+
+
 CLOSE_STEP = "Close the failure issue on success"
 
 
@@ -1208,9 +1317,24 @@ def main():
     tmproot = tempfile.mkdtemp()
     failures = []
     try:
-        failures = suite(script, env, tmproot) + close_site_failures()
+        ups = upstream_steps()
+        failures = (suite(script, env, tmproot) + close_site_failures()
+                    + upstream_suite(ups, script, env, tmproot))
         for f in failures:
             print(f"::error::{f}")
+        for label, mutated_steps, sites in upstream_mutations(ups):
+            if not sites:
+                print(f"::error::mutation {label!r} found no mode argument "
+                      f"{MODE_FREE!r} to revert -- update this harness "
+                      f"alongside the step.")
+                failures.append(f"mutation inapplicable: {label}")
+                continue
+            broke = upstream_suite(mutated_steps, script, env, tmproot)
+            if broke:
+                print(f"Mutation OK - {label}: {len(broke)} assertion(s) fail.")
+            else:
+                print(f"::error::MUTATION SURVIVED - {label} broke nothing.")
+                failures.append(f"mutation survived: {label}")
         for label, mutate in MUTATIONS:
             mutated = mutate(script)
             if mutated == script:
@@ -1231,7 +1355,8 @@ def main():
         shutil.rmtree(tmproot, ignore_errors=True)
 
     print(f"auto-release report: {len(SCENARIOS)} scenario(s), "
-          f"{len(MUTATIONS)} mutation(s); {len(failures)} failure(s).")
+          f"{len(UPSTREAM_CASES) * 2} verify-e2e chain case(s), "
+          f"{len(MUTATIONS) + 3} mutation(s); {len(failures)} failure(s).")
     sys.exit(1 if failures else 0)
 
 

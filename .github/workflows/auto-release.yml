@@ -351,6 +351,16 @@ jobs:
         with:
           persist-credentials: false
 
+      # The verdicts this step, the reachability check and the pin check
+      # write record the mode as `not mode-specific (...)`, naming the
+      # turn's mode only inside the parentheses: an unset or wrong
+      # variable, an unreachable test repository and a bad pin tag fail
+      # the same way on either turn, so detect's reader files them as
+      # `unrecorded` and any later success clears them, not only the next
+      # pass in the mode they happened to land on -- the same rule as
+      # report's decide-version and dispatch-release crashes. Verdicts from
+      # the steps that do depend on the mode (the container-image
+      # evidence, the stage runs) keep "$MODE".
       - name: Resolve and validate the end-to-end test repository configuration
         id: config
         shell: bash
@@ -364,7 +374,7 @@ jobs:
             echo "ready=false" >> "$GITHUB_OUTPUT"
             {
               echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "WING_COMMANDER_AUTO_RELEASE_E2E_REPO is unset" "a repository variable set to OWNER/NAME of a pre-onboarded test repository" "unset" "WING_COMMANDER_AUTO_RELEASE_E2E_REPO" "$MODE"
+              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "WING_COMMANDER_AUTO_RELEASE_E2E_REPO is unset" "a repository variable set to OWNER/NAME of a pre-onboarded test repository" "unset" "WING_COMMANDER_AUTO_RELEASE_E2E_REPO" "not mode-specific (failed before the stages ran, on a ${MODE}-mode turn)"
               echo 'AUTO_RELEASE_VERDICT_EOF'
             } >> "$GITHUB_OUTPUT"
             echo "::error::wing-commander auto-release verify-e2e: WING_COMMANDER_AUTO_RELEASE_E2E_REPO is unset -- see docs/setup.md."
@@ -379,7 +389,7 @@ jobs:
             echo "ready=false" >> "$GITHUB_OUTPUT"
             {
               echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "WING_COMMANDER_AUTO_RELEASE_E2E_REPO shape" "OWNER/NAME" "$E2E_REPO" "WING_COMMANDER_AUTO_RELEASE_E2E_REPO" "$MODE"
+              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "WING_COMMANDER_AUTO_RELEASE_E2E_REPO shape" "OWNER/NAME" "$E2E_REPO" "WING_COMMANDER_AUTO_RELEASE_E2E_REPO" "not mode-specific (failed before the stages ran, on a ${MODE}-mode turn)"
               echo 'AUTO_RELEASE_VERDICT_EOF'
             } >> "$GITHUB_OUTPUT"
             echo "::error::wing-commander auto-release verify-e2e: WING_COMMANDER_AUTO_RELEASE_E2E_REPO is '$E2E_REPO', which is not an OWNER/NAME pair."
@@ -397,7 +407,7 @@ jobs:
             echo "ready=false" >> "$GITHUB_OUTPUT"
             {
               echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "WING_COMMANDER_AUTO_RELEASE_E2E_REPO names this repository" "a separate, dedicated, pre-onboarded test repository" "$E2E_REPO" "WING_COMMANDER_AUTO_RELEASE_E2E_REPO" "$MODE"
+              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "WING_COMMANDER_AUTO_RELEASE_E2E_REPO names this repository" "a separate, dedicated, pre-onboarded test repository" "$E2E_REPO" "WING_COMMANDER_AUTO_RELEASE_E2E_REPO" "not mode-specific (failed before the stages ran, on a ${MODE}-mode turn)"
               echo 'AUTO_RELEASE_VERDICT_EOF'
             } >> "$GITHUB_OUTPUT"
             echo "::error::wing-commander auto-release verify-e2e: WING_COMMANDER_AUTO_RELEASE_E2E_REPO is '$E2E_REPO', which is this repository itself. The end-to-end run resets the test repository's default branch; refusing."
@@ -426,6 +436,7 @@ jobs:
           repo-name: ${{ steps.config.outputs.name }}
           check-default-branch: "true"
 
+      # Not mode-specific -- see the comment above the configuration step.
       - name: Confirm the test repository is reachable
         id: reachable
         if: steps.config.outputs.ready == 'true'
@@ -444,14 +455,14 @@ jobs:
             if [ "$FAILURE_REASON" = "token-mint-failed" ]; then
               {
                 echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "wing-commander App installation on the test repository" "installed on the test repository with Contents/Issues/Pull requests read-write" "token mint failed" "$E2E_REPO" "$MODE"
+                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "wing-commander App installation on the test repository" "installed on the test repository with Contents/Issues/Pull requests read-write" "token mint failed" "$E2E_REPO" "not mode-specific (failed before the stages ran, on a ${MODE}-mode turn)"
                 echo 'AUTO_RELEASE_VERDICT_EOF'
               } >> "$GITHUB_OUTPUT"
               echo "::error::wing-commander auto-release verify-e2e: the wing-commander App could not mint a token for $E2E_REPO -- install it there (docs/setup.md)."
             else
               {
                 echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "test repository reachability" "gh repo view succeeds and reports a default branch" "unreachable, or has no default branch" "$E2E_REPO" "$MODE"
+                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "test repository reachability" "gh repo view succeeds and reports a default branch" "unreachable, or has no default branch" "$E2E_REPO" "not mode-specific (failed before the stages ran, on a ${MODE}-mode turn)"
                 echo 'AUTO_RELEASE_VERDICT_EOF'
               } >> "$GITHUB_OUTPUT"
               echo "::error::wing-commander auto-release verify-e2e: could not read $E2E_REPO's default branch -- is it reachable, and does the App installation cover it?"
@@ -1031,7 +1042,9 @@ jobs:
       # The fixture calls the stages through e2e-pin's tag (see e2e-pin).
       # Read it back before anything names it: it must be a tag object, not
       # a lightweight ref, and peel to exactly the verified head. Anything
-      # else is a fail-infra verdict, and nothing is kicked off.
+      # else is a fail-infra verdict, and nothing is kicked off. That
+      # verdict is not mode-specific -- see the comment above the
+      # configuration step.
       - name: Confirm the pin tag is an annotated tag on the verified head
         id: pin
         if: steps.speckit-version.outputs.ok == 'true'
@@ -1069,7 +1082,7 @@ jobs:
             echo "ok=false" >> "$GITHUB_OUTPUT"
             {
               echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "pinning the stages through an annotated tag on the verified head" "e2e-pin's tag is a tag object that peels to the verified head" "$problem" "$E2E_REPO" "$MODE"
+              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "pinning the stages through an annotated tag on the verified head" "e2e-pin's tag is a tag object that peels to the verified head" "$problem" "$E2E_REPO" "not mode-specific (failed before the stages ran, on a ${MODE}-mode turn)"
               echo 'AUTO_RELEASE_VERDICT_EOF'
             } >> "$GITHUB_OUTPUT"
             echo "::error::wing-commander auto-release verify-e2e: $problem"

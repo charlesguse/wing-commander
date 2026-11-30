@@ -59,10 +59,16 @@ feature:
   "expected": "<string>",
   "observed": "<string>",
   "evidence_url": "<url — for a container-mode run, the verify-image-prerequisites job run>",
-  "mode": "container | default-runner",
+  "mode": "container | default-runner | not mode-specific (...)",
   "container_image_configured": "<boolean, present only when mode == container>"
 }
 ```
+
+`mode` is `not mode-specific (failed before the stages ran, on a <mode>-mode
+turn)` on the `fail-infra` verdicts that fail the same way on either turn
+(the test-repository configuration, its reachability, the pin tag), so the
+failure report owns no single mode and any later success clears it
+(specs/045 contracts/release-dispatch.md; the backlog line bl-5d622748).
 
 Consumers of this JSON today (`decide-version`, `report`) already read it via
 `fromJSON(needs.verify-e2e.outputs.verdict || '{}')` and must tolerate

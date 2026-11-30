@@ -92,7 +92,12 @@ only place this feature writes anything maintainer-facing:
   comment). Each failure entry is owned by the mode on its `**Mode**:`
   line (`container` or `default-runner`), or by no single mode
   (`unrecorded`: an early job crash, a collision, a release failure, a
-  decide-version or dispatch-release crash after a pass). The rule: a
+  decide-version or dispatch-release crash after a pass, and a
+  `verify-e2e` failure that fails the same way on either turn -- the
+  test-repository variable unset or malformed, the test repository
+  unreachable, a bad or missing pin tag -- whose `**Mode**:` line reads
+  `not mode-specific (...)` and names the turn only in the parentheses;
+  the container-image evidence and the stage runs stay mode-owned). The rule: a
   mode's failure stays outstanding until a later pass in that same mode;
   an unrecorded failure until any later success. A success that leaves
   something outstanding but cleared something leaves a `**Passed mode**:`
