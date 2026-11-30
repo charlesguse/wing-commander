@@ -521,12 +521,14 @@ def main():
         "needs.health-check.outputs.pinned-ok": "true",
         "needs.prepare.result": "failure", "needs.verify.result": "skipped",
         "needs.verify.outputs.passed": "",
+        "steps.apply-failed-label-prepare.outcome": "success",
     }, "prepare failed")
 
     act_steps(act, {
         "needs.health-check.outputs.pinned-ok": "true",
         "needs.prepare.result": "success", "needs.verify.result": "success",
         "needs.verify.outputs.passed": "false",
+        "steps.apply-failed-label.outcome": "success",
     }, "verify failed")
 
     act_steps(act, {
@@ -552,6 +554,42 @@ def main():
         "needs.prepare.result": "skipped", "needs.verify.result": "skipped",
         "needs.verify.outputs.passed": "",
     }, "rollback")
+
+    # ---- #889: a failed label step still reaches the record step --------
+    # The failure comment has already said "held" when the label step
+    # runs. If that step fails, the record step must still run (and post
+    # its not-recorded correction), so its `if:` needs a status function:
+    # without one it gets the implicit success() and is skipped after any
+    # failed step. When the label step never ran (an earlier step failed),
+    # the record step stays skipped: no "held" comment was posted.
+    print("\n--- #889: record step after its arm's label step ---")
+    rec_if = dict(act)["Record the failed version in the tracking marker"]
+    has_status = re.search(r"\b(always|cancelled|failure|success)\(\)", rec_if) is not None
+    base = {"needs.health-check.outputs.pinned-ok": "true"}
+    for label, ctx, earlier_failed, want in [
+        ("verify arm, label step FAILED: record runs", dict(base, **{
+            "needs.prepare.result": "success", "needs.verify.outputs.passed": "false",
+            "steps.apply-failed-label.outcome": "failure"}), True, True),
+        ("prepare arm, label step FAILED: record runs", dict(base, **{
+            "needs.prepare.result": "failure", "needs.verify.outputs.passed": "",
+            "steps.apply-failed-label-prepare.outcome": "failure"}), True, True),
+        ("verify arm, label step SKIPPED (comment failed): record skipped", dict(base, **{
+            "needs.prepare.result": "success", "needs.verify.outputs.passed": "false",
+            "steps.apply-failed-label.outcome": "skipped",
+            "steps.apply-failed-label-prepare.outcome": "skipped"}), True, False),
+        ("prepare arm, label step SKIPPED (comment failed): record skipped", dict(base, **{
+            "needs.prepare.result": "failure", "needs.verify.outputs.passed": "",
+            "steps.apply-failed-label.outcome": "skipped",
+            "steps.apply-failed-label-prepare.outcome": "skipped"}), True, False),
+    ]:
+        got = (has_status or not earlier_failed) and evaluate(rec_if, ctx)
+        if got == want:
+            PASS += 1
+            print("    ok   %s" % label)
+        else:
+            FAIL += 1
+            FAILED.append("#889 record-step gating: %s" % label)
+            print("    FAIL %s (runs=%s)\n         if: %s" % (label, got, re.sub(r"\s+", " ", rec_if)))
 
     # ---- wrapper pause kill-switch -------------------------------------
     # (PASS/FAIL are already declared global above, at the first assignment

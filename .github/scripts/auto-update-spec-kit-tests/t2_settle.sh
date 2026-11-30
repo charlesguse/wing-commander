@@ -251,9 +251,9 @@ writes() { grep -cE 'issue (edit|comment|create)' "$GH_CALLS"; }
 removals() { grep -c -- '--remove-label' "$GH_CALLS"; }
 
 RECORD_STEP='auto-update-spec-kit__act__*record-the-failed-version*.sh'
-run_record() { # run_record <issue> <candidate>  (act's failed= write site)
+run_record() { # run_record <issue> <candidate> [<label-failed>]  (act's failed= write site)
   GHA_SUBST=()
-  export GH_TOKEN=stub ISSUE="$1" CANDIDATE="$2"
+  export GH_TOKEN=stub ISSUE="$1" CANDIDATE="$2" LABEL_FAILED="${3:-false}"
   run_step "$RECORD_STEP" >"$WORK/record.log" 2>&1
   R_RC=$?
 }
@@ -325,6 +325,21 @@ unset GH_STUB_FAIL
 check "17-R1 already recorded: the step succeeds without a write" "$R_RC" "0"
 check_contains "17-R1 ... the marker still records it" "$(issue_body 42)" "failed=0.15.1 -->"
 check_not_contains "17-R1 ... and no not-recorded correction is posted" "$(comments 42)" "could not be recorded"
+
+# The label step failed after the failure comment said "held": no label,
+# so no hold whatever the marker says. The issue is corrected, nothing is
+# written, and the step fails.
+seed "$(mk_held 42 0.15.1 1 '' no)"
+run_record 42 0.15.1 true
+check_ne "17-R1 label step failed: the record step fails loudly" "$R_RC" "0"
+check_contains "17-R1 ... and the issue is told the hold is not in place" "$(comments 42)" "the auto-update:failed label could not be applied), so the hold described above is not in place"
+check_not_contains "17-R1 ... and nothing is written" "$(issue_body 42)" "failed="
+# Even when the marker already records this version: without the label
+# settle holds nothing, so "already recorded" must not answer first.
+seed "$(mk_held 42 0.15.1 3 0.15.1 no)"
+run_record 42 0.15.1 true
+check_ne "17-R1 label step failed, version already recorded: still fails" "$R_RC" "0"
+check_contains "17-R1 ... and the issue is still told the hold is not in place" "$(comments 42)" "label could not be applied), so the hold described above is not in place"
 
 echo "--- 17 R2: held only when label on AND failed= names the latest release ---"
 seed "$(mk_held 42 0.15.1 1 0.15.1 yes)"
@@ -487,7 +502,7 @@ RECORD_WRITE='gh issue edit "$ISSUE" --body-file "$RUNNER_TEMP/failed-issue-body
 # M1 (R1): the record step never writes failed= -> the failed version is
 # not held, the #889 defect itself.
 seed "$(mk_held 42 0.15.1 1 '' yes)"
-export GH_TOKEN=stub ISSUE=42 CANDIDATE=0.15.1
+export GH_TOKEN=stub ISSUE=42 CANDIDATE=0.15.1 LABEL_FAILED=false
 mutated "$RECORD_STEP" "$RECORD_WRITE" ':' record-mut
 check "MUTATION M1 applied" "$M_RC" "0"
 rerun_settle "0.15.1" "minor" "1"
