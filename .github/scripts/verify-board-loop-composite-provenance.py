@@ -1045,16 +1045,17 @@ def evaluator_context_failures():
     (code review of #1419, pass 1)."""
     import copy
     from wc_gha_expr import evaluate_if
+    out = []
     inner = {"ok": "1"}
     ctx = {"needs.a": {"outputs": inner}, "needs.a.outputs.n": "2"}
     before = copy.deepcopy(ctx)
     for expr in ("NEEDS.a.outputs.ok == '1'", "needs.a.outputs.n == '2'",
                  "needs.a == needs.A"):
         if not evaluate_if(expr, ctx):
-            return ["evaluate_if reads {0!r} as false in {1!r}".format(expr, before)]
+            out.append("evaluate_if reads {0!r} as false in {1!r}".format(expr, before))
     if ctx != before:
-        return ["evaluate_if changed the caller's context: {0!r} became "
-                "{1!r}".format(before, ctx)]
+        out.append("evaluate_if changed the caller's context: {0!r} became "
+                   "{1!r}".format(before, ctx))
 
     class Defaults(dict):
         """A caller's mapping that supplies a default through get(), as
@@ -1064,9 +1065,9 @@ def evaluator_context_failures():
                 return "success"
             return super().get(key, default)
     if not evaluate_if("steps.gate.outcome == 'success'", Defaults()):
-        return ["evaluate_if does not read a reference through the context's "
-                "own get(), so a caller's default is lost"]
-    return []
+        out.append("evaluate_if does not read a reference through the context's "
+                   "own get(), so a caller's default is lost")
+    return out
 
 
 def pr_condition_case_failures():
