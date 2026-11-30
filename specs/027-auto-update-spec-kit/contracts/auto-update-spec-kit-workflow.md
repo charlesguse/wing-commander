@@ -111,6 +111,62 @@ issues` against the marker (research.md, data-model.md). Every branch
 except "settled" ends the run here (a comment is posted; nothing else
 happens this cycle). "Settled" continues to `evaluate-path`.
 
+**Failed-version hold** (Maintenance backlog #889). The rules, numbered
+as the harness's t2 Scenario 17 cases and mutations pin them:
+
+- R1 — when `prepare` or `verify` fails, `act` labels the tracking issue
+  `auto-update:failed` and records the version that failed in the
+  settle-tracking marker as `failed=<version>` (step "Record the failed
+  version in the tracking marker", the field's only write site, for both
+  arms). A later failure overwrites the field; the marker's other fields
+  are kept. A marker that already records this version (a retry that
+  failed again) is left as it is. When the label could not be applied,
+  or the field cannot be written (no marker, a candidate that is not a
+  plain version or a failed write), the step comments on the issue that the hold its failure comment described
+  is not in place and the next run retries, then fails the run; for an
+  unreadable body it says instead that the run cannot tell, since an
+  earlier failure of the same version may have recorded it.
+- R2 — settle holds only when ALL of: the issue carries
+  `auto-update:failed`, the marker records `failed=`, and that version is
+  the latest eligible release. Held means no issue write, no comment,
+  `settled=false`, so `evaluate-path`'s agent step never runs. The job
+  ends green with a `settle: HELD` summary line naming the recorded failed
+  version and the issue, and saying to remove the label to retry. The
+  label is read from the labels the tracking-issue lookup already
+  returns, never a second read.
+- R3 — settle never removes the label and never clears `failed=`; its
+  own marker rewrites (the observed count, the supersession reset) carry
+  `failed=` forward.
+- R4 — a release other than the recorded failed version (a newer one)
+  is not held: it is tracked and goes ahead normally. The label stays on
+  (it still marks an unresolved failure for a maintainer) and `failed=`
+  stays as written; the supersession comment says both. Nothing clears
+  `failed=` on success: an adopted version's PR closes the issue
+  (`Closes #N`), and a closed issue holds nothing.
+- R5 (migration) — a label with no `failed=` in the marker, as on every
+  issue that failed before the version was recorded, holds nothing: the
+  candidate is attempted normally, and if it fails, act records its
+  version then.
+- R6 — a maintainer removing the label releases the hold on the next
+  run, even though `failed=` still names that version.
+- R7 — if the latest release goes backwards (the failed release is
+  withdrawn), the older release is a different version and is not held;
+  `failed=` survives, so the failed release is held again if it returns
+  as the latest.
+- R8 — automation never removes the label, so a rollback report that
+  the durable-failure-issue composite lands on the held tracking issue
+  (it finds its issue by `auto-update:failed` alone) keeps its flag
+  through a newer release, and `pr-merged`'s revert summary still finds
+  it.
+- Tracking issue closed → the lookup reads open issues only, so a closed
+  labelled issue holds nothing; a fresh tracking issue is opened.
+- Lookup failed → the existing "don't know, do nothing" branch ends the
+  cycle with `settled=false` before any label is read, so an unknown
+  label state never reaches the agent (a failed read cannot loop daily
+  agent spend). A failed label-only lookup falls back to the migration
+  scan, which returns labels too, so the hold still applies.
+- `awaiting-decision=true` still outranks the hold.
+
 ### `evaluate-path` (`needs: settle` when settled, OR the resume path from `comment-reply` after a verified maintainer picks an option)
 
 `claude-sonnet-5-5` (input `model`), `--max-turns` bounded,
@@ -172,7 +228,12 @@ validate against before anything is proposed.
 - **From `prepare`/`verify` failing** → leave the pin unchanged, comment
   the `failure_detail` on the issue (`wing-commander-callout`, `kind:
   info`), add the `auto-update:failed` label, issue stays open
-  (FR-006/FR-010). Workflow ends.
+  (FR-006/FR-010), and record the version as `failed=<version>` in the
+  issue's settle-tracking marker. Each failure comment says that later
+  runs hold this version while it is the latest release, that removing
+  the label retries it, and that a newer release is not held and goes
+  ahead with the label left on. Workflow ends. See the failed-version
+  hold under `settle`.
 
 ### `pr-merged` job (`trigger == 'pr-merged'`, `pr-merged == 'true'`, PR body carries this feature's marker)
 
@@ -224,7 +285,9 @@ this job — nothing to record.
   or `<!-- wing-commander-auto-update-spec-kit: revert -->`.
 - Issue body marker: `<!-- wing-commander-auto-update-spec-kit:
   candidate=X.Y.Z observed=N -->`, with an additional
-  `awaiting-decision=true` flag appended when a question is outstanding.
+  `awaiting-decision=true` flag appended when a question is outstanding,
+  and a `failed=X.Y.Z` field recording the version whose last attempt
+  failed (#889; see the failed-version hold under `settle`).
 - A `pull_request`/`issue_comment` event lacking the relevant marker is
   always a no-op for this feature — no assumption is made about any
   other PR or issue in the repository.

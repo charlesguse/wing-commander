@@ -1455,6 +1455,10 @@ one active upgrade cycle at a time):
   decision). The tracking issue's settle marker gains two sub-fields:
   `guard-pr` (the narrated PR, written once per blocking PR) and
   `guard-checked` (a liveness timestamp refreshed every guarded run).
+  A failed `prepare` or `verify` adds a third, `failed=X.Y.Z`, beside the
+  `auto-update:failed` label; `settle` holds that version while it is the
+  latest release and the label is on (#889; the rules are in specs/027's
+  contract).
   The one agent step (`claude-sonnet-5-5`, read-only, structured output) that
   follows decides `clean-bump` (⇒ `prepare`), `needs-migration` (⇒ routed to
   a maintainer, no diff), or `ambiguous-options` (⇒ a `kind: action` question

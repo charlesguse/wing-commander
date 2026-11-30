@@ -57,6 +57,16 @@ richer `failure-detail` source. `combine`'s `failure-detail` travels to
 same run-attempt stamp; `verify`'s job outputs are `passed`, `tier` and
 `diagnostics-attempt`.
 
+A `passed=false` from either tier reaches `act`'s verification-failure
+arm, which flags the lifecycle issue `auto-update:failed` and records the
+version as `failed=<version>` in its settle-tracking marker (#889). Later
+runs, scheduled or dispatched, hold that version while it is the latest
+release and the label is on, including a failure FR-021 narrates as a
+stage or infrastructure problem rather than a candidate defect: a
+maintainer removes the label to retry it. A newer release is not held,
+and automation never removes the label. The rules' one home is specs/027's
+contract (`settle`, the failed-version hold).
+
 ## `e2e-stage` job (new)
 
 ```yaml
