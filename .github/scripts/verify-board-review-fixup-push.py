@@ -7,7 +7,7 @@ WHY THIS EXISTS
 The review job's "Push the follow-up commit and advance the round" step had
 no workflow-scope hold (found by the code review of #901, on #889). The fix
 job holds a change to `.github/workflows/` under board:stalled before
-GitHub refuses the push (the App holds no Workflows permission);
+this loop pushes it (it is not set to push workflow files);
 review-fixup's own commit went straight to `git push`, so every later run
 resumed into the same refusal.
 

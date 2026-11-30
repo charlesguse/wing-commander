@@ -28,12 +28,12 @@
           "claims": ["board_merges_when_ready"]
         },
         {
-          "when": {"auto_merge": false},
+          "when": {"auto_merge": false, "kill_switch": false},
           "text": "the board loop's auto-merge is off, so this PR waits for a maintainer to merge it",
           "claims": ["maintainer_merges"]
         },
         {
-          "when": {"auto_merge": true, "kill_switch": true},
+          "when": {"kill_switch": true},
           "text": "the board loop is stopped by the kill switch, so nothing merges this PR until the switch is cleared; a maintainer may merge it",
           "claims": ["maintainer_merges"]
         }

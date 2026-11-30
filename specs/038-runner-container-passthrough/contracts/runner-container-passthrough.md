@@ -244,8 +244,8 @@ The list `verify-image-prerequisites` checks against a named image:
 | `python3` | A real, direct dependency of a published stage today — `watchdog.yml`'s `act` job invokes it directly, not just tooling/CI scripts. |
 | `bash` | Every `run:` step across every stage and composite assumes it. |
 | `node` (Node.js runtime) | *Inferred*, not directly observed in this repository's own source — `anthropics/claude-code-action@v1` (used by every agent-bearing job across all eleven stages) is a JavaScript action, which implies a Node.js runtime requirement this repository's own grep cannot confirm or deny (research D6). Implementation must decide how to treat this entry and record the decision. |
-| `timeout` | Direct invocation, required since **v2.5.1** (`1d1452c`): `wing-commander-lifecycle-gate` wraps its `gh issue view` read in `timeout "$read_timeout" ...` so a hung read becomes a retryable 124 rather than a stalled stage (specs/039-lifecycle-gate-retry). That composite runs inside the adopter's container at the entry of six stages. Previously assumed present under Gate 23's `ALWAYS_AVAILABLE` coreutils set, which is how a hard dependency reached eleven stages undeclared. |
-| `unzip` | *Indirect*, through `anthropics/claude-code-action@v1`: its first step, "Install Bun" (`oven-sh/setup-bun`), downloads `bun-linux-x64.zip` and extracts it with `unzip`, so an image without it fails every agent-bearing job before Claude Code starts. Observed on wing-commander's own e2e reference image (intake run 37866026318: "Unable to locate executable file: unzip.") after this check had passed it. Previously assumed present under Gate 23's `ALWAYS_AVAILABLE` set, as `timeout` was. |
+| `timeout` | Direct invocation, required since **v2.5.1** (`1d1452c`): `wing-commander-lifecycle-gate` wraps its `gh issue view` read in `timeout "$read_timeout" ...` so a hung read becomes a retryable 124 rather than a stalled stage (specs/039-lifecycle-gate-retry). That composite runs inside the adopter's container at the entry of six stages. Previously assumed present under Gate 186's `ALWAYS_AVAILABLE` coreutils set, which is how a hard dependency reached eleven stages undeclared. |
+| `unzip` | *Indirect*, through `anthropics/claude-code-action@v1`: its first step, "Install Bun" (`oven-sh/setup-bun`), downloads `bun-linux-x64.zip` and extracts it with `unzip`, so an image without it fails every agent-bearing job before Claude Code starts. Observed on wing-commander's own e2e reference image (intake run 37866026318: "Unable to locate executable file: unzip.") after this check had passed it. Previously assumed present under Gate 186's `ALWAYS_AVAILABLE` set, as `timeout` was. |
 
 **Agent action policy and git floor (specs/112-agent-startup-image-check).**
 The agent action stays on the floating `@v1` tag; its dependency changes are
@@ -266,8 +266,8 @@ lists any missing tools. The start-up check is its own opt-in published workflow
 `agent-startup-check.yml` (spec 112's contract); no existing stage, and not
 `private-image-dogfood.yml`, gains an input, secret or permission.
 
-Kept in agreement with reality by Gate 23 (below), not by convention alone
-(FR-011a): Gate 23 parses this table and fails on any set difference against
+Kept in agreement with reality by Gate 186 (below), not by convention alone
+(FR-011a): Gate 186 parses this table and fails on any set difference against
 `.github/scripts/required-tools.txt`, in both directions. Before that, "kept
 in agreement" was a claim this document made about itself — the table sat at
 seven tools while the canonical list grew an eighth, and nothing compared
@@ -293,7 +293,7 @@ call on self-hosted infrastructure the two call sites needed — they set
 call at its defaults. No stage-side "which job(s) move" selector is needed
 or wanted (FR-007: "no hidden per-job rule about which jobs move").
 
-## PR-time enforcement — Gate 22 and Gate 23 (research D7) — FR-014, FR-015
+## PR-time enforcement — Gate 22 and Gate 186 (research D7) — FR-014, FR-015
 
 **Gate 22** (`lint-workflows.yml`, next free gate number after today's
 highest, 21): for every workflow declaring `on.workflow_call` — derived,
@@ -330,7 +330,7 @@ tests presence only, does not catch it. `git_read.py` drops every
 "placeholder values" row of the table above, so `image: ''` is expected to
 still run with no container; the e2e default-runner leg is what proves it.
 
-**Gate 23**: every stage file declares `verify-image-prerequisites` with
+**Gate 186**: every stage file declares `verify-image-prerequisites` with
 no job-level `if:` and its condition on the step, every entry job depends on
 it (and does not restate its result), every status-guarded job depends on it
 AND guards on `result == 'success'`, and the canonical
@@ -339,7 +339,7 @@ tool a `run:` block anywhere in the repository actually invokes (FR-011a's
 drift check).
 
 FR-011a runs in both directions. Besides the invoked-but-not-canonical scan,
-Gate 23 extracts each stage's embedded `REQUIRED_TOOLS` assignment and
+Gate 186 extracts each stage's embedded `REQUIRED_TOOLS` assignment and
 asserts it IS the canonical list, which is what `required-tools.txt`'s own
 header has always promised. The drift scan cannot see that disagreement: the
 embedded list is a shell assignment, skipped as a `VAR=value` prefix and
@@ -348,11 +348,11 @@ rather than the tool names — so until review of PR #222 the twelve copies
 agreed by hand-coordination alone, with no CI signal if one edit missed a
 file.
 
-**Registered exceptions** (FR-015): one each for Gate 22 and Gate 23, both
+**Registered exceptions** (FR-015): one each for Gate 22 and Gate 186, both
 in spec 112's `agent-startup-check.yml`. Gate 22: `classify-startup` runs
 on the runner with no `container:`, because it only reads another job's log
 and must still report when the image under test cannot start a shell or be
-pulled. Gate 23: `startup-agent` and `classify-startup` run past a failed
+pulled. Gate 186: `startup-agent` and `classify-startup` run past a failed
 `verify-image-prerequisites` (still needing it, under `!cancelled()`),
 because spec 112's edge case requires the start-up verdict to be reported
 beside the tool-list result, not hidden by it. A job that must deviate — mirroring Gate 7's existing `pr-conversation.act`

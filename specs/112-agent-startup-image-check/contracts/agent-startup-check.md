@@ -38,7 +38,7 @@ told apart; an ambiguous lookup is `unclassified`.
 ## Jobs in `agent-startup-check.yml`
 
 0. `verify-image-prerequisites` — the same job every published stage
-   carries (Gates 7/22/23/148).
+   carries (Gates 7/22/186/148).
 1. `startup-agent` — `needs: verify-image-prerequisites`, `if: !cancelled()
    && inputs.container-image != ''`, same `runs-on`/`container`/`credentials`
    binding as every stage job (Gates 7/22). One step: `uses:

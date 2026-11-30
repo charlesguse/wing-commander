@@ -91,7 +91,7 @@ script's own reflexive assertion (the specific form) both catch.
 ## Non-goals
 
 - Does not re-test `wing-commander-agent-verdict`'s own transcript
-  classification (`error_max_turns` → `exhausted`) — that is Gate 22's
+  classification (`error_max_turns` → `exhausted`) — that is Gate 185's
   job, reused as a trusted input here via a stubbed `VERDICT` env var
   (research.md D1, D8).
 - Does not modify `wc_shell_harness.py`.

@@ -417,6 +417,89 @@ def check_registry(registry, read_source, required=REQUIRED_IDS):
     return problems
 
 
+def readiness_next_step_problems(registry, note=None):
+    """bl-6a1f2981 (found by lifecycle-review-gate round 6 on #1272):
+    board_readiness.next_step_note() tests the kill switch before auto-merge,
+    so with the kill switch set it says the loop is stopped whatever the
+    auto-merge setting. check_registry() only counts variants per
+    configuration; it cannot see a variant registered for the wrong
+    configuration while another still matches. Here, for all four
+    auto-merge x kill-switch settings, the note the function really returns
+    must be the text of the one variant the registry maps that setting to."""
+    if note is None:
+        import board_readiness
+        note = board_readiness.next_step_note
+    entries = [m for m in registry.get("messages") or []
+               if m.get("id") == "readiness-next-step"]
+    if len(entries) != 1:
+        return ["readiness-next-step: expected one registry entry, found "
+                "{0}".format(len(entries))]
+    problems = []
+    for auto in (True, False):
+        for kill in (True, False):
+            cfg = {"auto_merge": auto, "kill_switch": kill}
+            hits = [v for v in entries[0].get("variants") or []
+                    if _matches(v.get("when"), cfg)]
+            if len(hits) != 1:
+                problems.append("readiness-next-step: {0} variant(s) match {1}"
+                                .format(len(hits), cfg))
+                continue
+            said = note(auto, kill)
+            if said != "Next: {0}.".format(hits[0].get("text")):
+                problems.append(
+                    "readiness-next-step: under {0} next_step_note() says "
+                    "{1!r}, but the registry's variant for it is {2!r}"
+                    .format(cfg, said, hits[0].get("text")))
+    return problems
+
+
+def readiness_next_step_check():
+    try:
+        with open(REGISTRY, encoding="utf-8") as fh:
+            registry = json.load(fh)
+    except (OSError, ValueError) as exc:
+        return ["cannot read {0}: {1}".format(REGISTRY, exc)]
+    return readiness_next_step_problems(registry)
+
+
+def readiness_next_step_self_test():
+    """The check fails on the registry as it stood before bl-6a1f2981 (the
+    kill-switch text registered only under auto-merge on, the auto-merge-off
+    text matching the kill switch too) and on a note that stops testing the
+    kill switch first; the corrected registry passes."""
+    failed = []
+    try:
+        with open(REGISTRY, encoding="utf-8") as fh:
+            registry = json.load(fh)
+    except (OSError, ValueError):
+        return ["readiness-next-step registry unreadable"]
+    if readiness_next_step_problems(registry):
+        failed.append("sound readiness-next-step registry flagged")
+    old = copy.deepcopy(registry)
+    for entry in old["messages"]:
+        if entry.get("id") != "readiness-next-step":
+            continue
+        for variant in entry["variants"]:
+            if "kill switch" in variant["text"]:
+                variant["when"] = {"auto_merge": True, "kill_switch": True}
+            elif "auto-merge is off" in variant["text"]:
+                variant["when"] = {"auto_merge": False}
+    if not readiness_next_step_problems(old):
+        failed.append("kill-switch text registered only under auto-merge on")
+    import board_readiness
+    def auto_first(auto_on, kill_paused):
+        if not auto_on:
+            return board_readiness.next_step_note(False, False)
+        return board_readiness.next_step_note(auto_on, kill_paused)
+    if not readiness_next_step_problems(registry, auto_first):
+        failed.append("a note that tests auto-merge before the kill switch")
+    def padded(auto_on, kill_paused):
+        return board_readiness.next_step_note(auto_on, kill_paused) + " Extra."
+    if not readiness_next_step_problems(registry, padded):
+        failed.append("a note with text appended to its registered variant")
+    return failed
+
+
 def _read_source(name):
     try:
         with open(os.path.join(HERE, name), encoding="utf-8") as fh:
@@ -635,6 +718,7 @@ def self_test():
                           required=("m",)):
         failed.append("fix-class claim swapped to board_merges_next_run")
     failed += registry_self_test()
+    failed += readiness_next_step_self_test()
     failed += wiring_self_test()
     if not single_home_problems([("x.yml", "echo '**Why it matters**'")]):
         failed.append("pasted renderer label accepted")
@@ -650,8 +734,8 @@ def main(argv):
         if not failed:
             print("verify-board-message-parts self-test: every mutation caught")
         return 1 if failed else 0
-    problems = (check_all() + registry_check() + single_home_check()
-                + wiring_check())
+    problems = (check_all() + registry_check() + readiness_next_step_check()
+                + single_home_check() + wiring_check())
     for problem in problems:
         print("::error::verify-board-message-parts: {0}".format(problem))
     if not problems:

@@ -779,6 +779,52 @@ jobs:
           ref: HEAD
           path: ${{ steps.spec.outputs.spec-dir }}/tasks.md
 
+      # specs/123-implement-task-completion FR-010: finalize does not open a
+      # final PR while buildable tasks are unchecked at the spec-branch tip.
+      # The count is wing-commander-tasks-checkbox-count's buildable view (the
+      # one classification home); folded review findings and maintainer-only
+      # lines never hold this back. Fails closed before any PR step, with no
+      # override. Runs straight after the count and before the summarize
+      # agent, so a refusal pays for no agent run (#889): every step from
+      # the write-boundary lookup to the PR body is gated on
+      # env.WC_BUILDABLE_REFUSED, and the post-agent steps skip with the
+      # agent step. An empty count (the counter crashed) does not refuse,
+      # its own failure is already visible on its step. No token here: a
+      # pre-agent $GITHUB_ENV write beside one reads as a shadow relay to
+      # Gate 68; the hand-off composite takes env.WC_BOT_TOKEN itself.
+      - name: Refuse to finalize while buildable tasks remain
+        id: buildable-wait
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.skip != 'true' && steps.checkbox-tip-finalize.outputs.buildable-unchecked-count != '' && steps.checkbox-tip-finalize.outputs.buildable-unchecked-count != '0'
+        env:
+          BUILDABLE_COUNT: ${{ steps.checkbox-tip-finalize.outputs.buildable-unchecked-count }}
+          BUILDABLE_ITEMS: ${{ steps.checkbox-tip-finalize.outputs.buildable-unchecked-items }}
+        run: |
+          set -uo pipefail
+          # FR-015/FR-015a: a clean hand-off, not a failure. Nothing is
+          # dispatched; the lifecycle waits at stage:stalled for an implement
+          # dispatch at the recorded iteration + 1.
+          # Later steps gate on env.WC_BUILDABLE_REFUSED, not on this step's
+          # outputs (Gate 24 reads a step reference in an if: as a guard).
+          echo "WC_BUILDABLE_REFUSED=true" >> "$GITHUB_ENV"
+          echo "reason=buildable tasks remain ($BUILDABLE_COUNT unchecked)" >> "$GITHUB_OUTPUT"
+          # The hand-off itself (spec-meta stalled, label, marker comment)
+          # has one home -- see wing-commander-stalled-handoff.
+          printf '%s\n\n%s\n' "wing-commander finalize stage: $BUILDABLE_COUNT buildable task(s) are still unchecked in tasks.md, so no final pull request was opened. Another implement run must build them:" "$BUILDABLE_ITEMS" > "$RUNNER_TEMP/stalled-body.md"
+
+      - name: Hand off to stalled (buildable tasks remain)
+        id: buildable-handoff
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.skip != 'true' && env.WC_BUILDABLE_REFUSED == 'true'
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-stalled-handoff
+        with:
+          token: ${{ env.WC_BOT_TOKEN }}
+          issue-number: ${{ inputs.issue-number }}
+          spec-dir: ${{ steps.spec.outputs.spec-dir }}
+          slug: ${{ steps.spec.outputs.slug }}
+          bot-slug: ${{ steps.ctx.outputs.bot-slug }}
+          body-file: ${{ runner.temp }}/stalled-body.md
+          marker-kind: finalize-buildable-refusal
+          commit-stage: finalize
+
       # specs/090-stage-write-boundary §6 (FR-009, SC-005): for each
       # unchecked line at the tip, recomputes its fingerprint via the SAME
       # shared helper wing-commander-stage-findings uses to file a routed
@@ -792,7 +838,7 @@ jobs:
       # wing-commander-write-boundary-lookup, the published front door.
       - name: Look up routed write-boundary items
         id: write-boundary-lookup
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.skip != 'true'
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.skip != 'true' && env.WC_BUILDABLE_REFUSED != 'true'
         # continue-on-error (PR #836 review, item 9; review-gate-round-2 item
         # 1): a crash here must not skip "Summarize change and extract
         # remaining manual work" below, which uses the implicit success()
@@ -810,13 +856,13 @@ jobs:
       # lifecycle only. The root records nothing new.
       - name: Record pre-agent SHA (project)
         id: pre-agent
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.project.outputs.project != ''
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.project.outputs.project != '' && env.WC_BUILDABLE_REFUSED != 'true'
         run: echo "before-sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       # Containment pre-push hook (spec 114, FR-021) -- see clarify.yml.
       - name: Install containment pre-push hook
         id: containment-hook
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.project.outputs.project != ''
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.project.outputs.project != '' && env.WC_BUILDABLE_REFUSED != 'true'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-containment
         with:
           mode: install-pre-push
@@ -829,7 +875,7 @@ jobs:
       # does not apply here.
       - name: Summarize change and extract remaining manual work
         id: summarize
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.skip != 'true' && steps.tool-args-finalize.outputs.allowed-tools != ''
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.skip != 'true' && steps.tool-args-finalize.outputs.allowed-tools != '' && env.WC_BUILDABLE_REFUSED != 'true'
         # post-hoc turn-budget rejection of a healthy, finished run (#204) -- see
         # specs/037-agent-turn-budget-guard/plan.md.
         continue-on-error: true
@@ -1098,7 +1144,7 @@ jobs:
       # for the deterministic report.
       - name: Render remaining work
         id: remaining-work
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.skip != 'true' && steps.checkbox-tip-finalize.outcome == 'success'
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.skip != 'true' && steps.checkbox-tip-finalize.outcome == 'success' && env.WC_BUILDABLE_REFUSED != 'true'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-remaining-work
         with:
           maintainer-items: ${{ steps.checkbox-tip-finalize.outputs.maintainer-items }}
@@ -1115,7 +1161,7 @@ jobs:
       # the job for it (FR-015).
       - name: Verify agent output
         id: verify-agent-output
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.skip != 'true' && steps.summarize-verdict.outputs.verdict != 'rate-limited'
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.skip != 'true' && steps.summarize-verdict.outputs.verdict != 'rate-limited' && env.WC_BUILDABLE_REFUSED != 'true'
         env:
           SUMMARIZE_VERDICT: ${{ steps.summarize-verdict.outputs.verdict }}
         run: |
@@ -1190,7 +1236,7 @@ jobs:
       - name: Assemble PR body
         id: body
         shell: bash
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.skip != 'true'
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.skip != 'true' && env.WC_BUILDABLE_REFUSED != 'true'
         env:
           CONVERGED: ${{ inputs.converged }}
           IMPL_COUNT: ${{ steps.remaining-work.outputs.impl-count }}
@@ -1244,6 +1290,24 @@ jobs:
             cat "$remaining_file" >> "$narrative_file"
           else
             printf '## Remaining work\n\nNo manual work remains.\n' >> "$narrative_file"
+          fi
+          # specs/133-post-agent-gate-verdict (FR-014): a hand-off with
+          # converged=false carries the newest post-agent full-suite verdict
+          # implement-dispatch posted on the lifecycle issue (the comment's
+          # first-failure text is already fenced; this rendering only drops
+          # the marker line), or says none was produced. Informational.
+          if [ "$CONVERGED" = "false" ]; then
+            verdict_body="$(gh issue view "$ISSUE" --json comments --jq '[.comments[] | select(.author.login | endswith("[bot]")) | .body | select(startswith("<!-- wing-commander:post-agent-verdict -->"))] | last // ""' 2>/dev/null || true)"
+            {
+              echo ""
+              echo "## Post-agent full suite"
+              echo ""
+              if [ -n "$verdict_body" ]; then
+                printf '%s\n' "$verdict_body" | sed '1d'
+              else
+                echo "No post-agent verdict was produced for this hand-off."
+              fi
+            } >> "$narrative_file"
           fi
           {
             echo ""
@@ -1356,53 +1420,6 @@ jobs:
             fi
           } > "$body_file"
           echo "body-file=$body_file" >> "$GITHUB_OUTPUT"
-
-      # specs/123-implement-task-completion FR-010: finalize does not open a
-      # final PR while buildable tasks are unchecked at the spec-branch tip.
-      # The count is wing-commander-tasks-checkbox-count's buildable view (the
-      # one classification home); folded review findings and maintainer-only
-      # lines never hold this back. Fails closed before any PR step, with no
-      # override. Deferred to here so the counter's other readers above keep
-      # their degradation path; an empty count (the counter crashed) does not
-      # refuse, its own failure is already visible on its step.
-      - name: Refuse to finalize while buildable tasks remain
-        id: buildable-wait
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.skip != 'true' && steps.checkbox-tip-finalize.outputs.buildable-unchecked-count != '' && steps.checkbox-tip-finalize.outputs.buildable-unchecked-count != '0'
-        env:
-          GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
-          ISSUE: ${{ inputs.issue-number }}
-          BUILDABLE_COUNT: ${{ steps.checkbox-tip-finalize.outputs.buildable-unchecked-count }}
-          BUILDABLE_ITEMS: ${{ steps.checkbox-tip-finalize.outputs.buildable-unchecked-items }}
-          SPEC_DIR: ${{ steps.spec.outputs.spec-dir }}
-          SLUG: ${{ steps.spec.outputs.slug }}
-          BOT_SLUG: ${{ steps.ctx.outputs.bot-slug }}
-        run: |
-          set -uo pipefail
-          # FR-015/FR-015a: a clean hand-off, not a failure. Nothing is
-          # dispatched; the lifecycle waits at stage:stalled for an implement
-          # dispatch at the recorded iteration + 1, and every later step is
-          # gated on this step's `refused` output.
-          # Later steps gate on env.WC_BUILDABLE_REFUSED, not on this step's
-          # outputs (Gate 24 reads a step reference in an if: as a guard).
-          echo "WC_BUILDABLE_REFUSED=true" >> "$GITHUB_ENV"
-          echo "reason=buildable tasks remain ($BUILDABLE_COUNT unchecked)" >> "$GITHUB_OUTPUT"
-          # The hand-off itself (spec-meta stalled, label, marker comment)
-          # has one home -- see wing-commander-stalled-handoff.
-          printf '%s\n\n%s\n' "wing-commander finalize stage: $BUILDABLE_COUNT buildable task(s) are still unchecked in tasks.md, so no final pull request was opened. Another implement run must build them:" "$BUILDABLE_ITEMS" > "$RUNNER_TEMP/stalled-body.md"
-
-      - name: Hand off to stalled (buildable tasks remain)
-        id: buildable-handoff
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.skip != 'true' && env.WC_BUILDABLE_REFUSED == 'true'
-        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-stalled-handoff
-        with:
-          token: ${{ env.WC_BOT_TOKEN }}
-          issue-number: ${{ inputs.issue-number }}
-          spec-dir: ${{ steps.spec.outputs.spec-dir }}
-          slug: ${{ steps.spec.outputs.slug }}
-          bot-slug: ${{ steps.ctx.outputs.bot-slug }}
-          body-file: ${{ runner.temp }}/stalled-body.md
-          marker-kind: finalize-buildable-refusal
-          commit-stage: finalize
 
       # The feature name for the PR title, from spec.md's title heading.
       - name: Determine feature title
@@ -1726,8 +1743,6 @@ jobs:
               {"name": "Render remaining work", "conclusion": "${{ steps.remaining-work.conclusion }}"},
               {"name": "Verify agent output", "conclusion": "${{ steps.verify-agent-output.conclusion }}"},
               {"name": "Assemble PR body", "conclusion": "${{ steps.body.conclusion }}"},
-              {"name": "Refuse to finalize while buildable tasks remain", "conclusion": "${{ steps.buildable-wait.conclusion }}"},
-              {"name": "Hand off to stalled (buildable tasks remain)", "conclusion": "${{ steps.buildable-handoff.conclusion }}"},
               {"name": "Determine feature title", "conclusion": "${{ steps.title.conclusion }}"},
               {"name": "Verify the final pull request was created", "conclusion": "${{ steps.verify-pr.conclusion }}"},
               {"name": "Flip stage label", "conclusion": "${{ steps.flip-label.conclusion }}"},
