@@ -1098,6 +1098,12 @@
   },
   {
    "ctx": "running",
+   "expr": "!fromJSON('NaN')",
+   "github": "error",
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
    "expr": "!github.event_name",
    "github": false,
    "note": "negation"
@@ -3180,9 +3186,21 @@
   },
   {
    "ctx": "running",
+   "expr": "'+INFINITY' > 5",
+   "github": false,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
    "expr": "'-1' < 0",
    "github": true,
    "note": "precedence and coercion"
+  },
+  {
+   "ctx": "running",
+   "expr": "'-infinity' == -Infinity",
+   "github": false,
+   "note": "number, string and object edges"
   },
   {
    "ctx": "running",
@@ -7428,6 +7446,12 @@
   },
   {
    "ctx": "running",
+   "expr": "'infinity' == Infinity",
+   "github": false,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
    "expr": "'nan'",
    "github": true,
    "note": "truthiness"
@@ -10104,6 +10128,12 @@
   },
   {
    "ctx": "running",
+   "expr": "+Infinity == Infinity",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
    "expr": "-1",
    "github": true,
    "note": "truthiness"
@@ -10124,6 +10154,12 @@
    "ctx": "running",
    "expr": "-Infinity == '-Infinity'",
    "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
+   "expr": "-infinity < 0",
+   "github": "error",
    "note": "number, string and object edges"
   },
   {
@@ -13734,6 +13770,18 @@
   },
   {
    "ctx": "running",
+   "expr": "format('{0:}', 'a') == 'a'",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
+   "expr": "format('{0:}}}', 'a') == 'a}'",
+   "github": true,
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
    "expr": "format('{0x}', 'a') == 'a'",
    "github": true,
    "note": "number, string and object edges"
@@ -13926,6 +13974,12 @@
   },
   {
    "ctx": "running",
+   "expr": "fromJSON('-Infinity') < 0",
+   "github": "error",
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
    "expr": "fromJSON('0')",
    "github": false,
    "note": "function"
@@ -13968,6 +14022,12 @@
   },
   {
    "ctx": "running",
+   "expr": "fromJSON('Infinity') > 1",
+   "github": "error",
+   "note": "number, string and object edges"
+  },
+  {
+   "ctx": "running",
    "expr": "fromJSON('[')",
    "github": "error",
    "note": "function"
@@ -13989,6 +14049,12 @@
    "expr": "fromJSON('[1]') == fromJSON('[1]')",
    "github": false,
    "note": "function"
+  },
+  {
+   "ctx": "running",
+   "expr": "fromJSON('[NaN]')",
+   "github": "error",
+   "note": "number, string and object edges"
   },
   {
    "ctx": "running",

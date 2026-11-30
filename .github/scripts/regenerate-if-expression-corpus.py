@@ -318,6 +318,12 @@ def generated():
         "'0O17' == 15", "'0b11' == 3", "0b11 == 3", "'0xffffffff' == -1",
         "'0x100000000' == 4294967296",
         "format('{0x}', 'a') == 'a'", "format('{0:x}', 'a') == 'a'",
+        "format('{0:}', 'a') == 'a'", "format('{0:}}}', 'a') == 'a}'",
+        "'infinity' == Infinity", "'+INFINITY' > 5",
+        "'-infinity' == -Infinity", "+Infinity == Infinity",
+        "-infinity < 0", "fromJSON('Infinity') > 1",
+        "fromJSON('-Infinity') < 0", "!fromJSON('NaN')",
+        "fromJSON('[NaN]')",
     ]:
         add(e, "number, string and object edges")
     for e in ["env.WORD == 'abc'", "env.word == 'abc'", "ENV.WORD == 'abc'",

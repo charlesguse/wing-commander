@@ -62,7 +62,7 @@ TOKEN = re.compile(r"""\s*(?:
     (?P<str>'(?:[^']|'')*')
   | (?P<num>0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+
            |[-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?
-           |-Infinity(?![A-Za-z0-9_\-]))
+           |[-+](?i:Infinity)(?![A-Za-z0-9_\-]))
   | (?P<op>&&|\|\||==|!=|<=|>=|<|>|!|\(|\)|,)
   | (?P<name>[A-Za-z_][A-Za-z0-9_\-]*(?:\.(?:[A-Za-z_][A-Za-z0-9_\-]*|\*))*)
 )""", re.X)
@@ -105,14 +105,16 @@ def to_str(v):
 
 # A string read as a number the way the runner's ParseNumber reads it
 # (actions/runner, ExpressionUtility.cs): trimmed of .NET's white space, a
-# decimal with an optional sign and exponent in ASCII digits, Infinity, or
-# a lower-case 0x/0o integer held in 32 bits (two's complement, so
-# '0xffffffff' is -1). Python's float() differs both ways: it rejects
-# '0x10' (16 on GitHub) and accepts 'inf', 'nan' and '1_000' (NaN on
-# GitHub). GitHub's published evaluator also reads 0X, 0O and 0b, and
-# any size: Gate 104 lists those corpus entries as known differences.
+# decimal with an optional sign and exponent in ASCII digits, Infinity in
+# any case ('infinity' and '+INFINITY' too: .NET's Double.TryParse matches
+# the symbol ignoring case), or a lower-case 0x/0o integer held in 32 bits
+# (two's complement, so '0xffffffff' is -1). Python's float() differs both
+# ways: it rejects '0x10' (16 on GitHub) and accepts 'inf', 'nan' and
+# '1_000' (NaN on GitHub). GitHub's published evaluator also reads 0X, 0O
+# and 0b, and any size, but reads Infinity only in that case: Gate 104
+# lists those corpus entries as known differences.
 _DECIMAL = re.compile(r"[-+]?(?:(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?"
-                      r"|Infinity)")
+                      r"|(?i:Infinity))")
 _RADIX = re.compile(r"0(?:x[0-9a-fA-F]+|o[0-7]+)")
 # .NET's String.Trim(): Python's white space less U+001C..U+001F.
 _NET_SPACE = "".join(chr(c) for c in range(0x3001)
@@ -124,7 +126,7 @@ def str_to_num(s):
     if s == "":
         return 0.0
     if _DECIMAL.fullmatch(s):
-        return float(s.replace("Infinity", "inf"))
+        return float(s.lower().replace("infinity", "inf"))
     if _RADIX.fullmatch(s):
         n = int(s[2:], 16 if s[1] == "x" else 8)
         if n > 0xFFFFFFFF:
@@ -199,11 +201,12 @@ def loose_order(a, b, op):
 
 
 def fn_from_json(value):
-    """fromJSON: a JSON number is a float, as every number here is."""
-    def no_constant(name):
-        raise ValueError(f"{name} is not JSON")
+    """fromJSON: a JSON number is a float, as every number here is. The
+    runner reads with Newtonsoft's JsonTextReader (Sdk/Functions/FromJson.cs),
+    which takes the NaN, Infinity and -Infinity tokens as numbers, as
+    json.loads does; GitHub's published evaluator rejects them."""
     try:
-        out = json.loads(to_str(value), parse_constant=no_constant)
+        out = json.loads(to_str(value))
     except ValueError as exc:
         raise ValueError(f"fromJSON({to_str(value)!r}): {exc}") from None
     if isinstance(out, int) and not isinstance(out, bool):
@@ -214,7 +217,8 @@ def fn_from_json(value):
 def fn_format(fmt, *args):
     """GitHub's format(): `{N}` is argument N (0-255, ASCII digits), `{{`
     and `}}` are braces, and any other brace, a format specifier, or a
-    missing argument is an error (the runner's Format.cs)."""
+    missing argument is an error (the runner's Format.cs). An empty
+    specifier, `{N:}`, is no specifier, as the runner reads it."""
     fs, out, i = to_str(fmt), [], 0
     while i < len(fs):
         lb, rb = fs.find("{", i), fs.find("}", i)
@@ -225,8 +229,12 @@ def fn_format(fmt, *args):
                 continue
             digits = re.match(r"\d+", fs[lb + 1:rb]) if rb > lb + 1 else None
             if (not digits or not digits.group(0).isascii()
-                    or int(digits.group(0)) > 255
-                    or lb + 1 + len(digits.group(0)) != rb):
+                    or int(digits.group(0)) > 255):
+                raise ValueError(f"format({fs!r}): invalid format string")
+            end = lb + 1 + len(digits.group(0))
+            if fs[end:end + 2] == ":}" and fs[end + 2:end + 3] != "}":
+                rb = end + 1
+            elif end != rb:
                 raise ValueError(f"format({fs!r}): invalid format string")
             n = int(digits.group(0))
             if n >= len(args):

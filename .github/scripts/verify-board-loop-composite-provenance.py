@@ -916,7 +916,14 @@ _FOLD = ("the runner compares with .NET's OrdinalIgnoreCase, which upper-cases "
 _NUMBER_TEXT = ("the runner writes a number with .NET's G15 "
                 "(ExpressionConstants.cs NumberFormat): 1E-07, 1E+15")
 _FORMAT = ("the runner's format() (Sdk/Functions/Format.cs) takes only `}` after "
-           "the digits, or a `:` specifier it then rejects")
+           "the digits, or a `:` specifier it then rejects unless it is empty")
+_INFINITY = ("the runner's ParseNumber (Sdk/ExpressionUtility.cs, which its lexer "
+             "uses for a number token too) calls .NET's Double.TryParse, which "
+             "matches the Infinity symbol ignoring case and after a sign; "
+             "JavaScript's Number() reads only 'Infinity'")
+_FROM_JSON = ("the runner's fromJSON() (Sdk/Functions/FromJson.cs) reads with "
+              "Newtonsoft's JsonTextReader, which takes NaN, Infinity and -Infinity "
+              "as numbers; JavaScript's JSON.parse() rejects them")
 _TRIM = ("the runner trims a string with .NET's String.Trim() before reading a "
          "number, which strips U+0085 and keeps U+FEFF")
 _ENV = ("a Linux or macOS runner holds env case-sensitively "
@@ -940,6 +947,15 @@ KNOWN_DIFFERENCES = {
         _NUMBER_TEXT,
     ("evaluate_if", "format('{0x}', 'a') == 'a'", "running"): _FORMAT,
     ("evaluate_if", "format('{0:x}', 'a') == 'a'", "running"): _FORMAT,
+    ("evaluate_if", "format('{0:}}}', 'a') == 'a}'", "running"): _FORMAT,
+    ("evaluate_if", "'infinity' == Infinity", "running"): _INFINITY,
+    ("evaluate_if", "'+INFINITY' > 5", "running"): _INFINITY,
+    ("evaluate_if", "'-infinity' == -Infinity", "running"): _INFINITY,
+    ("evaluate_if", "-infinity < 0", "running"): _INFINITY,
+    ("evaluate_if", "fromJSON('Infinity') > 1", "running"): _FROM_JSON,
+    ("evaluate_if", "fromJSON('-Infinity') < 0", "running"): _FROM_JSON,
+    ("evaluate_if", "!fromJSON('NaN')", "running"): _FROM_JSON,
+    ("evaluate_if", "fromJSON('[NaN]')", "running"): _FROM_JSON,
     ("evaluate_if", "'\x853' == 3", "running"): _TRIM,
     ("evaluate_if", "'\ufeff3' == 3", "running"): _TRIM,
     ("evaluate_if", "env.word == 'abc'", "env-set"): _ENV,
