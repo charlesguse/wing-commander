@@ -2174,8 +2174,18 @@ def _sf_bash_step(doc, ctx, step):
                 break
     if shell is None:
         return True
-    first = str(shell).split()[0] if str(shell).split() else ""
-    return first in ("bash", "sh") or first.startswith("${{")
+    words = str(shell).split()
+    if not words:
+        return False
+    if words[0].startswith("${{"):
+        return True
+    # A custom shell names its program by path (`/usr/bin/bash -e {0}`),
+    # possibly through env; main's scanner checked those steps too (#1413
+    # review pass 3).
+    first = os.path.basename(words[0])
+    if first == "env" and len(words) > 1:
+        first = os.path.basename(words[1])
+    return first in ("bash", "sh")
 
 
 def check_substitution_fallback(root="."):
@@ -4001,6 +4011,17 @@ def run_selftest():
     selftest_third_paste_fails(
         "substitution-fallback", ".github/actions/_shared/third-subst-nested-tick.sh",
         "#!/usr/bin/env bash\nx=`echo \\`jq length \"$f\" || echo 0\\``\n")
+    # #1413 review pass 3: a custom shell named by its path is still bash.
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/workflows/third-subst-shell-path.yml",
+        "on: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - shell: /usr/bin/bash -e {0}\n        run: |\n"
+        "          n=\"$(jq length \"$f\" || echo 0)\"\n")
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/workflows/third-subst-shell-env.yml",
+        "on: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - shell: /usr/bin/env bash -e {0}\n        run: |\n"
+        "          n=\"$(jq length \"$f\" || echo 0)\"\n")
     selftest_substitution_fallback_unlexable_line()
     selftest_substitution_fallback_lexer_negatives_pass()
     selftest_substitution_fallback_safe_shapes_pass()
