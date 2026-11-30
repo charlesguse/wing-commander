@@ -60,6 +60,19 @@ evidence_url="${6:-}"
 mode="${7:-}"
 container_image_configured="${8:-}"
 
+# MODE `pre-stage:<turn>` marks a failure from before the stages ran that
+# fails the same way on either turn (bl-5d622748): the field becomes the
+# one wording below, whose first word auto-release-outstanding-modes.sh
+# reads as `pre-stage` -- cleared by a pass in either mode, never by a day
+# that verified nothing -- and which still names the turn it ran on
+# (specs/054 FR-020). Call sites pass "pre-stage:$MODE" and never spell
+# the wording out; auto-release.yml's comment above the configuration
+# step lists which steps keep "$MODE".
+case "$mode" in
+  pre-stage:?*) mode="pre-stage (failed before the stages ran, the same on either turn; this was a ${mode#pre-stage:}-mode turn)" ;;
+  pre-stage:) mode="pre-stage (failed before the stages ran, the same on either turn)" ;;
+esac
+
 jq -n --arg outcome "$outcome" --arg head "$head" --arg failing_check "$failing_check" \
       --arg expected "$expected" --arg observed "$observed" --arg url "$evidence_url" \
       --arg mode "$mode" --arg cic "$container_image_configured" \

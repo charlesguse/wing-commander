@@ -157,20 +157,23 @@ jobs:
       # there as a comment, never as a second issue, and may be in the
       # other mode). _shared/auto-release-outstanding-modes.sh is the one
       # reader of that record and the one statement of which failures a
-      # pass clears -- see there. When THIS run's mode is
-      # outstanding, verify the current head even with nothing unreleased;
+      # pass clears -- see there. When a pass on THIS turn would clear
+      # something a day that verified nothing cannot (its --recheck: this
+      # run's mode, or a pre-stage failure, which either mode re-checks),
+      # verify the current head even with nothing unreleased;
       # decide-version still runs only on has-new-work, so the release
       # decision is unchanged. The alternation itself is untouched
       # (specs/054 FR-018/SC-009): the other mode's failure waits for its
-      # own turn.
+      # own turn. An unrecorded failure never re-verifies: the quiet day
+      # clears it (specs/045 FR-003).
       #   failure-issue-modes: the outstanding set, space-separated, from
-      #     `container default-runner unrecorded` -- empty when no issue is
-      #     open (failure-issue empty) or the open one has nothing left
-      #     outstanding -- or `unreadable` (the lookup failed; report then
-      #     closes nothing it cannot attribute)
+      #     `container default-runner pre-stage unrecorded` -- empty when no
+      #     issue is open (failure-issue empty) or the open one has nothing
+      #     left outstanding -- or `unreadable` (the lookup failed; report
+      #     then closes nothing it cannot attribute)
       # Never exits non-zero: a failed lookup degrades to "verify only
       # unreleased work", today's behaviour, never to a red detect.
-      - name: Decide whether this run verifies (unreleased head, or an open failure in this run's mode)
+      - name: Decide whether this run verifies (unreleased head, or an open failure this turn can re-check)
         id: verification
         shell: bash
         env:
@@ -209,11 +212,18 @@ jobs:
           fi
 
           run_verification=false
+          recheck=""
+          if [ -n "$failure_modes" ] && [ "$failure_modes" != "unreadable" ]; then
+            if ! recheck="$(printf '%s' "$failure_modes" | bash .github/actions/_shared/auto-release-outstanding-modes.sh --recheck "$MODE" 2>"$lookup_err")"; then
+              recheck=""
+              echo "::warning::auto-release detect: could not decide what this turn re-checks on #${failure_issue} -- $(tr '\n' ' ' < "$lookup_err") -- verifying only unreleased work this run."
+            fi
+          fi
           if [ "$HAS_NEW_WORK" = "true" ]; then
             run_verification=true
-          elif [ -n "$MODE" ] && [[ " $failure_modes " == *" $MODE "* ]]; then
+          elif [ -n "$recheck" ]; then
             run_verification=true
-            echo "detect: no unreleased head, but #${failure_issue} still awaits a passing ${MODE}-mode run (outstanding: ${failure_modes}) and this run's mode is ${MODE} -- re-verifying the current head (nothing will be released)." >> "$GITHUB_STEP_SUMMARY"
+            echo "detect: no unreleased head, but #${failure_issue} still awaits a pass this ${MODE}-mode turn can give (outstanding: ${failure_modes}; this turn re-checks: ${recheck}) -- re-verifying the current head (nothing will be released)." >> "$GITHUB_STEP_SUMMARY"
           fi
           {
             echo "failure-issue=$failure_issue"
@@ -351,6 +361,22 @@ jobs:
         with:
           persist-credentials: false
 
+      # Which mode a verdict records (bl-5d622748). A failure before the
+      # stages ran that would fail the same way on the other turn passes
+      # "pre-stage:$MODE": this step, the reachability check, the
+      # maintainer credential (all but its container-only probe), leftover
+      # close, the reset, the Spec Kit version lookup, the pin check, the
+      # scaffold (all but the default-runner blanking) and the kickoff.
+      # auto-release-verdict.sh turns that into the `pre-stage (...)` mode,
+      # which still names the turn, and detect's reader files it as
+      # `pre-stage`: a pass in either mode clears it, a day that verified
+      # nothing does not, and detect re-checks it on any turn
+      # (_shared/auto-release-outstanding-modes.sh). These keep
+      # "$MODE", because only that mode's turn runs the check: the
+      # credential's Variables/Actions probe and the container-image
+      # evidence (container turns only), the container-image blanking
+      # (default-runner turns only), and the poll, whose stages run in the
+      # turn's mode.
       - name: Resolve and validate the end-to-end test repository configuration
         id: config
         shell: bash
@@ -364,7 +390,7 @@ jobs:
             echo "ready=false" >> "$GITHUB_OUTPUT"
             {
               echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "WING_COMMANDER_AUTO_RELEASE_E2E_REPO is unset" "a repository variable set to OWNER/NAME of a pre-onboarded test repository" "unset" "WING_COMMANDER_AUTO_RELEASE_E2E_REPO" "$MODE"
+              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "WING_COMMANDER_AUTO_RELEASE_E2E_REPO is unset" "a repository variable set to OWNER/NAME of a pre-onboarded test repository" "unset" "WING_COMMANDER_AUTO_RELEASE_E2E_REPO" "pre-stage:$MODE"
               echo 'AUTO_RELEASE_VERDICT_EOF'
             } >> "$GITHUB_OUTPUT"
             echo "::error::wing-commander auto-release verify-e2e: WING_COMMANDER_AUTO_RELEASE_E2E_REPO is unset -- see docs/setup.md."
@@ -379,7 +405,7 @@ jobs:
             echo "ready=false" >> "$GITHUB_OUTPUT"
             {
               echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "WING_COMMANDER_AUTO_RELEASE_E2E_REPO shape" "OWNER/NAME" "$E2E_REPO" "WING_COMMANDER_AUTO_RELEASE_E2E_REPO" "$MODE"
+              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "WING_COMMANDER_AUTO_RELEASE_E2E_REPO shape" "OWNER/NAME" "$E2E_REPO" "WING_COMMANDER_AUTO_RELEASE_E2E_REPO" "pre-stage:$MODE"
               echo 'AUTO_RELEASE_VERDICT_EOF'
             } >> "$GITHUB_OUTPUT"
             echo "::error::wing-commander auto-release verify-e2e: WING_COMMANDER_AUTO_RELEASE_E2E_REPO is '$E2E_REPO', which is not an OWNER/NAME pair."
@@ -397,7 +423,7 @@ jobs:
             echo "ready=false" >> "$GITHUB_OUTPUT"
             {
               echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "WING_COMMANDER_AUTO_RELEASE_E2E_REPO names this repository" "a separate, dedicated, pre-onboarded test repository" "$E2E_REPO" "WING_COMMANDER_AUTO_RELEASE_E2E_REPO" "$MODE"
+              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "WING_COMMANDER_AUTO_RELEASE_E2E_REPO names this repository" "a separate, dedicated, pre-onboarded test repository" "$E2E_REPO" "WING_COMMANDER_AUTO_RELEASE_E2E_REPO" "pre-stage:$MODE"
               echo 'AUTO_RELEASE_VERDICT_EOF'
             } >> "$GITHUB_OUTPUT"
             echo "::error::wing-commander auto-release verify-e2e: WING_COMMANDER_AUTO_RELEASE_E2E_REPO is '$E2E_REPO', which is this repository itself. The end-to-end run resets the test repository's default branch; refusing."
@@ -444,14 +470,14 @@ jobs:
             if [ "$FAILURE_REASON" = "token-mint-failed" ]; then
               {
                 echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "wing-commander App installation on the test repository" "installed on the test repository with Contents/Issues/Pull requests read-write" "token mint failed" "$E2E_REPO" "$MODE"
+                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "wing-commander App installation on the test repository" "installed on the test repository with Contents/Issues/Pull requests read-write" "token mint failed" "$E2E_REPO" "pre-stage:$MODE"
                 echo 'AUTO_RELEASE_VERDICT_EOF'
               } >> "$GITHUB_OUTPUT"
               echo "::error::wing-commander auto-release verify-e2e: the wing-commander App could not mint a token for $E2E_REPO -- install it there (docs/setup.md)."
             else
               {
                 echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "test repository reachability" "gh repo view succeeds and reports a default branch" "unreachable, or has no default branch" "$E2E_REPO" "$MODE"
+                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "test repository reachability" "gh repo view succeeds and reports a default branch" "unreachable, or has no default branch" "$E2E_REPO" "pre-stage:$MODE"
                 echo 'AUTO_RELEASE_VERDICT_EOF'
               } >> "$GITHUB_OUTPUT"
               echo "::error::wing-commander auto-release verify-e2e: could not read $E2E_REPO's default branch -- is it reachable, and does the App installation cover it?"
@@ -499,7 +525,7 @@ jobs:
             echo "ok=false" >> "$GITHUB_OUTPUT"
             {
               echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN set to a classic or fine-grained PAT for the test repository -- see docs/setup.md" "unset" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN" "$MODE"
+              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN set to a classic or fine-grained PAT for the test repository -- see docs/setup.md" "unset" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN" "pre-stage:$MODE"
               echo 'AUTO_RELEASE_VERDICT_EOF'
             } >> "$GITHUB_OUTPUT"
             echo "::error::wing-commander auto-release verify-e2e: WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN is unset -- see docs/setup.md."
@@ -509,7 +535,7 @@ jobs:
             echo "ok=false" >> "$GITHUB_OUTPUT"
             {
               echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_USERNAME set to that account's login" "unset" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_USERNAME" "$MODE"
+              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_USERNAME set to that account's login" "unset" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_USERNAME" "pre-stage:$MODE"
               echo 'AUTO_RELEASE_VERDICT_EOF'
             } >> "$GITHUB_OUTPUT"
             echo "::error::wing-commander auto-release verify-e2e: WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_USERNAME is unset -- see docs/setup.md."
@@ -527,7 +553,7 @@ jobs:
               echo "ok=false" >> "$GITHUB_OUTPUT"
               {
                 echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "a value matching the classic (ghp_) or fine-grained (github_pat_) token prefix" "matches neither accepted shape" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN" "$MODE"
+                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "a value matching the classic (ghp_) or fine-grained (github_pat_) token prefix" "matches neither accepted shape" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN" "pre-stage:$MODE"
                 echo 'AUTO_RELEASE_VERDICT_EOF'
               } >> "$GITHUB_OUTPUT"
               echo "::error::wing-commander auto-release verify-e2e: WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN does not match either accepted credential shape -- see docs/setup.md."
@@ -544,7 +570,7 @@ jobs:
                 echo "ok=false" >> "$GITHUB_OUTPUT"
                 {
                   echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-                  bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN authenticates as a Write (or higher) collaborator on the test repository" "gh rejected the token, or viewerPermission was '${permission:-none}'" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN" "$MODE"
+                  bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN authenticates as a Write (or higher) collaborator on the test repository" "gh rejected the token, or viewerPermission was '${permission:-none}'" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN" "pre-stage:$MODE"
                   echo 'AUTO_RELEASE_VERDICT_EOF'
                 } >> "$GITHUB_OUTPUT"
                 echo "::error::wing-commander auto-release verify-e2e: WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN did not authenticate with Write access to $E2E_REPO -- see docs/setup.md."
@@ -556,7 +582,7 @@ jobs:
               echo "ok=false" >> "$GITHUB_OUTPUT"
               {
                 echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN authenticates as a Write (or higher) collaborator on the test repository" "gh rejected the token" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN" "$MODE"
+                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN authenticates as a Write (or higher) collaborator on the test repository" "gh rejected the token" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN" "pre-stage:$MODE"
                 echo 'AUTO_RELEASE_VERDICT_EOF'
               } >> "$GITHUB_OUTPUT"
               echo "::error::wing-commander auto-release verify-e2e: WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN could not resolve a login via gh api user -- see docs/setup.md."
@@ -570,7 +596,7 @@ jobs:
               echo "ok=false" >> "$GITHUB_OUTPUT"
               {
                 echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN authenticates as WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_USERNAME" "authenticated as a different login" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN, WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_USERNAME" "$MODE"
+                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN authenticates as WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_USERNAME" "authenticated as a different login" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN, WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_USERNAME" "pre-stage:$MODE"
                 echo 'AUTO_RELEASE_VERDICT_EOF'
               } >> "$GITHUB_OUTPUT"
               echo "::error::wing-commander auto-release verify-e2e: WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN authenticated as a login other than WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_USERNAME -- see docs/setup.md."
@@ -590,7 +616,7 @@ jobs:
               echo "ok=false" >> "$GITHUB_OUTPUT"
               {
                 echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN authenticates" "gh rejected the token" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN" "$MODE"
+                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN authenticates" "gh rejected the token" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN" "pre-stage:$MODE"
                 echo 'AUTO_RELEASE_VERDICT_EOF'
               } >> "$GITHUB_OUTPUT"
               echo "::error::wing-commander auto-release verify-e2e: WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN could not resolve a login via gh api user -- see docs/setup.md."
@@ -600,7 +626,7 @@ jobs:
               echo "ok=false" >> "$GITHUB_OUTPUT"
               {
                 echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN authenticates as WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_USERNAME" "authenticated as a different login" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN, WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_USERNAME" "$MODE"
+                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN authenticates as WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_USERNAME" "authenticated as a different login" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN, WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_USERNAME" "pre-stage:$MODE"
                 echo 'AUTO_RELEASE_VERDICT_EOF'
               } >> "$GITHUB_OUTPUT"
               echo "::error::wing-commander auto-release verify-e2e: WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN authenticated as a login other than WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_USERNAME -- see docs/setup.md."
@@ -622,7 +648,7 @@ jobs:
               echo "ok=false" >> "$GITHUB_OUTPUT"
               {
                 echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN authenticates" "a permission probe call failed outright" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN" "$MODE"
+                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN authenticates" "a permission probe call failed outright" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN" "pre-stage:$MODE"
                 echo 'AUTO_RELEASE_VERDICT_EOF'
               } >> "$GITHUB_OUTPUT"
               echo "::error::wing-commander auto-release verify-e2e: a WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN permission probe against $E2E_REPO failed outright -- see docs/setup.md."
@@ -632,7 +658,7 @@ jobs:
               echo "ok=false" >> "$GITHUB_OUTPUT"
               {
                 echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "Issues and Contents write, per research.md D6" "the probe was rejected (issues: $issues_status, contents: $contents_status)" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN" "$MODE"
+                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "Issues and Contents write, per research.md D6" "the probe was rejected (issues: $issues_status, contents: $contents_status)" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN" "pre-stage:$MODE"
                 echo 'AUTO_RELEASE_VERDICT_EOF'
               } >> "$GITHUB_OUTPUT"
               echo "::error::wing-commander auto-release verify-e2e: WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN lacks Issues and/or Contents write on $E2E_REPO -- see docs/setup.md."
@@ -654,7 +680,7 @@ jobs:
               echo "ok=false" >> "$GITHUB_OUTPUT"
               {
                 echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN authenticates" "a permission probe call failed outright" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN" "$MODE"
+                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN authenticates" "a permission probe call failed outright" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN" "pre-stage:$MODE"
                 echo 'AUTO_RELEASE_VERDICT_EOF'
               } >> "$GITHUB_OUTPUT"
               echo "::error::wing-commander auto-release verify-e2e: a WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN permission probe against $E2E_REPO failed outright -- see docs/setup.md."
@@ -664,7 +690,7 @@ jobs:
               echo "ok=false" >> "$GITHUB_OUTPUT"
               {
                 echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "no Administration permission on the test repository" "the credential grants Administration permission" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN" "$MODE"
+                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "no Administration permission on the test repository" "the credential grants Administration permission" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN" "pre-stage:$MODE"
                 echo 'AUTO_RELEASE_VERDICT_EOF'
               } >> "$GITHUB_OUTPUT"
               echo "::error::wing-commander auto-release verify-e2e: WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN grants Administration permission on $E2E_REPO -- see docs/setup.md."
@@ -721,13 +747,37 @@ jobs:
                   echo "ok=false" >> "$GITHUB_OUTPUT"
                   {
                     echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-                    bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN authenticates" "the credential expired at $expiry_header" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN" "$MODE"
+                    bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity credential" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN authenticates" "the credential expired at $expiry_header" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN" "pre-stage:$MODE"
                     echo 'AUTO_RELEASE_VERDICT_EOF'
                   } >> "$GITHUB_OUTPUT"
                   echo "::error::wing-commander auto-release verify-e2e: WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN expired at $expiry_header -- see docs/setup.md."
                   exit 0
                 fi
-                warning_seconds=$(( ${MAINTAINER_TOKEN_EXPIRY_WARNING_DAYS:-14} * 86400 ))
+                # Read as a whole number of days before the arithmetic: a
+                # value like "abc", "3.5" or "08" made `$(( ))` fail and, under
+                # the runner's `bash -e`, ended the step with no verdict.
+                # Only surrounding whitespace is ignored ("1 4" is not 14),
+                # and more than 9 significant digits is refused: bash
+                # arithmetic wraps silently past 2^63, which turned the
+                # warning off with no error.
+                warning_days="${MAINTAINER_TOKEN_EXPIRY_WARNING_DAYS:-14}"
+                warning_days="${warning_days#"${warning_days%%[![:space:]]*}"}"
+                warning_days="${warning_days%"${warning_days##*[![:space:]]}"}"
+                warning_digits="${warning_days#"${warning_days%%[!0]*}"}"
+                warning_days_ok=true
+                case "$warning_days" in ''|*[!0-9]*) warning_days_ok=false ;; esac
+                [ "${#warning_digits}" -le 9 ] || warning_days_ok=false
+                if [ "$warning_days_ok" = false ]; then
+                    echo "ok=false" >> "$GITHUB_OUTPUT"
+                    {
+                      echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
+                      bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity expiry warning window" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN_EXPIRY_WARNING_DAYS unset or a whole number of days of at most 9 digits" "'${MAINTAINER_TOKEN_EXPIRY_WARNING_DAYS}'" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN_EXPIRY_WARNING_DAYS" "pre-stage:$MODE"
+                      echo 'AUTO_RELEASE_VERDICT_EOF'
+                    } >> "$GITHUB_OUTPUT"
+                    echo "::error::wing-commander auto-release verify-e2e: WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN_EXPIRY_WARNING_DAYS is not a whole number of days of at most 9 digits -- see docs/setup.md."
+                    exit 0
+                fi
+                warning_seconds=$(( 10#$warning_days * 86400 ))
                 if [ "$expiry_epoch" -le "$(( now_epoch + warning_seconds ))" ]; then
                   echo "expiry-warning=$expiry_header" >> "$GITHUB_OUTPUT"
                 fi
@@ -752,7 +802,7 @@ jobs:
             echo "ok=false" >> "$GITHUB_OUTPUT"
             {
               echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity containment" "the credential's reachable-repository set can be observed" "the gh api call to list reachable repositories failed" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN" "$MODE"
+              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity containment" "the credential's reachable-repository set can be observed" "the gh api call to list reachable repositories failed" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN" "pre-stage:$MODE"
               echo 'AUTO_RELEASE_VERDICT_EOF'
             } >> "$GITHUB_OUTPUT"
             echo "::error::wing-commander auto-release verify-e2e: could not determine which repositories WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN can reach -- see docs/setup.md."
@@ -772,7 +822,7 @@ jobs:
             echo "ok=false" >> "$GITHUB_OUTPUT"
             {
               echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity containment" "the credential reaches exactly one repository, the configured test repository" "reached ${reachable_count} repositories: [${reachable_shown}]" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN" "$MODE"
+              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity containment" "the credential reaches exactly one repository, the configured test repository" "reached ${reachable_count} repositories: [${reachable_shown}]" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN" "pre-stage:$MODE"
               echo 'AUTO_RELEASE_VERDICT_EOF'
             } >> "$GITHUB_OUTPUT"
             echo "::error::wing-commander auto-release verify-e2e: the fixture maintainer identity's credential does not reach exactly the configured test repository -- see docs/setup.md."
@@ -915,7 +965,7 @@ jobs:
             echo "ok=false" >> "$GITHUB_OUTPUT"
             {
               echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "listing open pull requests before closing leftovers" "gh pr list succeeds" "$(tail -c 500 "$RUNNER_TEMP/auto-release-open-prs-err.txt")" "$E2E_REPO" "$MODE"
+              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "listing open pull requests before closing leftovers" "gh pr list succeeds" "$(tail -c 500 "$RUNNER_TEMP/auto-release-open-prs-err.txt")" "$E2E_REPO" "pre-stage:$MODE"
               echo 'AUTO_RELEASE_VERDICT_EOF'
             } >> "$GITHUB_OUTPUT"
             echo "::error::wing-commander auto-release verify-e2e: could not list open pull requests in $E2E_REPO before resetting -- refusing to risk a stale PR being merged as this attempt's own."
@@ -933,7 +983,7 @@ jobs:
             echo "ok=false" >> "$GITHUB_OUTPUT"
             {
               echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "closing prior leftover pull requests" "gh pr close succeeds for every open PR in the test repository" "$pr_close_failures" "$E2E_REPO" "$MODE"
+              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "closing prior leftover pull requests" "gh pr close succeeds for every open PR in the test repository" "$pr_close_failures" "$E2E_REPO" "pre-stage:$MODE"
               echo 'AUTO_RELEASE_VERDICT_EOF'
             } >> "$GITHUB_OUTPUT"
             echo "::error::wing-commander auto-release verify-e2e: could not close a leftover PR in $E2E_REPO before resetting -- refusing to risk a stale PR being merged as this attempt's own."
@@ -979,13 +1029,13 @@ jobs:
             if [ "$FAILURE_STAGE" = "clone" ]; then
               {
                 echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "cloning the test repository" "a clone over the scoped App token succeeds" "$(tail -c 500 "$RUNNER_TEMP/orphan-branch-reset-clone-err.txt" 2>/dev/null)" "$E2E_REPO" "$MODE"
+                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "cloning the test repository" "a clone over the scoped App token succeeds" "$(tail -c 500 "$RUNNER_TEMP/orphan-branch-reset-clone-err.txt" 2>/dev/null)" "$E2E_REPO" "pre-stage:$MODE"
                 echo 'AUTO_RELEASE_VERDICT_EOF'
               } >> "$GITHUB_OUTPUT"
             else
               {
                 echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "resetting the test repository default branch" "a force-push of the reset branch succeeds" "$(tail -c 500 "$RUNNER_TEMP/orphan-branch-reset-push-err.txt" 2>/dev/null)" "$E2E_REPO" "$MODE"
+                bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "resetting the test repository default branch" "a force-push of the reset branch succeeds" "$(tail -c 500 "$RUNNER_TEMP/orphan-branch-reset-push-err.txt" 2>/dev/null)" "$E2E_REPO" "pre-stage:$MODE"
                 echo 'AUTO_RELEASE_VERDICT_EOF'
               } >> "$GITHUB_OUTPUT"
             fi
@@ -1010,7 +1060,11 @@ jobs:
           MODE: ${{ needs.detect.outputs.mode }}
         run: |
           set -uo pipefail
-          v="$(sed -n 's/.*SPECKIT_SUPPORTED_VERSION: "\([^"]*\)".*/\1/p' e2e-source/.github/actions/wing-commander-preflight/action.yml | head -1)"
+          # `|| v=""`: the runner's bash is -e, so a missing file (sed exits
+          # 2) would otherwise end the step here with no verdict.
+          v="$(sed -n 's/.*SPECKIT_SUPPORTED_VERSION: "\([^"]*\)".*/\1/p' e2e-source/.github/actions/wing-commander-preflight/action.yml | head -1)" || v=""
+          observed="no such line matched"
+          [ -f e2e-source/.github/actions/wing-commander-preflight/action.yml ] || observed="the file does not exist at the verified head"
           if [ -z "$v" ]; then
             # A verdict, not `exit 1`: this job's contract (see the comment
             # above verify-e2e) is that every step degrades to a verdict the
@@ -1019,7 +1073,7 @@ jobs:
             echo "ok=false" >> "$GITHUB_OUTPUT"
             {
               echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "resolving SPECKIT_SUPPORTED_VERSION" "a SPECKIT_SUPPORTED_VERSION line in .github/actions/wing-commander-preflight/action.yml at the verified head" "no such line matched" "$HEAD_SHA" "$MODE"
+              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "resolving SPECKIT_SUPPORTED_VERSION" "a SPECKIT_SUPPORTED_VERSION line in .github/actions/wing-commander-preflight/action.yml at the verified head" "$observed" "$HEAD_SHA" "pre-stage:$MODE"
               echo 'AUTO_RELEASE_VERDICT_EOF'
             } >> "$GITHUB_OUTPUT"
             echo "::error::wing-commander auto-release verify-e2e: could not resolve SPECKIT_SUPPORTED_VERSION from wing-commander-preflight/action.yml."
@@ -1069,7 +1123,7 @@ jobs:
             echo "ok=false" >> "$GITHUB_OUTPUT"
             {
               echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "pinning the stages through an annotated tag on the verified head" "e2e-pin's tag is a tag object that peels to the verified head" "$problem" "$E2E_REPO" "$MODE"
+              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "pinning the stages through an annotated tag on the verified head" "e2e-pin's tag is a tag object that peels to the verified head" "$problem" "$E2E_REPO" "pre-stage:$MODE"
               echo 'AUTO_RELEASE_VERDICT_EOF'
             } >> "$GITHUB_OUTPUT"
             echo "::error::wing-commander auto-release verify-e2e: $problem"
@@ -1121,7 +1175,7 @@ jobs:
             echo "ok=false" >> "$GITHUB_OUTPUT"
             {
               echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-              bash "$GITHUB_WORKSPACE/.github/actions/_shared/auto-release-verdict.sh" "fail-infra" "$HEAD_SHA" "scaffolding the test repository" "uvx available on the runner" "uvx not found" "$E2E_REPO" "$MODE"
+              bash "$GITHUB_WORKSPACE/.github/actions/_shared/auto-release-verdict.sh" "fail-infra" "$HEAD_SHA" "scaffolding the test repository" "uvx available on the runner" "uvx not found" "$E2E_REPO" "pre-stage:$MODE"
               echo 'AUTO_RELEASE_VERDICT_EOF'
             } >> "$GITHUB_OUTPUT"
             exit 0
@@ -1133,7 +1187,7 @@ jobs:
             echo "ok=false" >> "$GITHUB_OUTPUT"
             {
               echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-              bash "$GITHUB_WORKSPACE/.github/actions/_shared/auto-release-verdict.sh" "fail-infra" "$HEAD_SHA" "specify init in the test repository" "specify init exits 0" "$(tail -c 500 "$RUNNER_TEMP/auto-release-scaffold-install.log")" "$E2E_REPO" "$MODE"
+              bash "$GITHUB_WORKSPACE/.github/actions/_shared/auto-release-verdict.sh" "fail-infra" "$HEAD_SHA" "specify init in the test repository" "specify init exits 0" "$(tail -c 500 "$RUNNER_TEMP/auto-release-scaffold-install.log")" "$E2E_REPO" "pre-stage:$MODE"
               echo 'AUTO_RELEASE_VERDICT_EOF'
             } >> "$GITHUB_OUTPUT"
             exit 0
@@ -1161,7 +1215,7 @@ jobs:
               echo "ok=false" >> "$GITHUB_OUTPUT"
               {
                 echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-                bash "$GITHUB_WORKSPACE/.github/actions/_shared/auto-release-verdict.sh" "fail-infra" "$HEAD_SHA" "pinning $f to the pipeline commit" "the copied wrapper calls the pipeline at ${PIN_TAG} and passes ${HEAD_SHA} as pipeline-ref" "$(tail -c 500 "$RUNNER_TEMP/auto-release-pin-wrapper.err")" "$E2E_REPO" "$MODE"
+                bash "$GITHUB_WORKSPACE/.github/actions/_shared/auto-release-verdict.sh" "fail-infra" "$HEAD_SHA" "pinning $f to the pipeline commit" "the copied wrapper calls the pipeline at ${PIN_TAG} and passes ${HEAD_SHA} as pipeline-ref" "$(tail -c 500 "$RUNNER_TEMP/auto-release-pin-wrapper.err")" "$E2E_REPO" "pre-stage:$MODE"
                 echo 'AUTO_RELEASE_VERDICT_EOF'
               } >> "$GITHUB_OUTPUT"
               exit 0
@@ -1190,14 +1244,23 @@ jobs:
             fi
           done
 
-          git add -A
-          git commit --quiet -m "chore: scaffold end-to-end verification fixture at ${HEAD_SHA:0:7}" -m "The stages are pinned at ${PIN_TAG}, an annotated tag on ${HEAD_SHA} that the next auto-release run replaces."
+          # Guarded like the push below: unguarded, a failed add or commit
+          # ended the step under the runner's `bash -e` with no verdict.
+          if ! { git add -A && git commit --quiet -m "chore: scaffold end-to-end verification fixture at ${HEAD_SHA:0:7}" -m "The stages are pinned at ${PIN_TAG}, an annotated tag on ${HEAD_SHA} that the next auto-release run replaces."; } >"$RUNNER_TEMP/auto-release-scaffold-commit-err.txt" 2>&1; then
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            {
+              echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
+              bash "$GITHUB_WORKSPACE/.github/actions/_shared/auto-release-verdict.sh" "fail-infra" "$HEAD_SHA" "committing the scaffolded fixture" "git add and git commit succeed in the test repository clone" "$(tail -c 500 "$RUNNER_TEMP/auto-release-scaffold-commit-err.txt")" "$E2E_REPO" "pre-stage:$MODE"
+              echo 'AUTO_RELEASE_VERDICT_EOF'
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           auth_url="https://x-access-token:${GH_TOKEN}@github.com/${E2E_REPO}.git"
           if ! git push --force --quiet "$auth_url" "HEAD:refs/heads/${DEFAULT_BRANCH}" 2>"$RUNNER_TEMP/auto-release-scaffold-push-err.txt"; then
             echo "ok=false" >> "$GITHUB_OUTPUT"
             {
               echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-              bash "$GITHUB_WORKSPACE/.github/actions/_shared/auto-release-verdict.sh" "fail-infra" "$HEAD_SHA" "pushing the scaffolded fixture" "a force-push of the scaffold succeeds" "$(tail -c 500 "$RUNNER_TEMP/auto-release-scaffold-push-err.txt")" "$E2E_REPO" "$MODE"
+              bash "$GITHUB_WORKSPACE/.github/actions/_shared/auto-release-verdict.sh" "fail-infra" "$HEAD_SHA" "pushing the scaffolded fixture" "a force-push of the scaffold succeeds" "$(tail -c 500 "$RUNNER_TEMP/auto-release-scaffold-push-err.txt")" "$E2E_REPO" "pre-stage:$MODE"
               echo 'AUTO_RELEASE_VERDICT_EOF'
             } >> "$GITHUB_OUTPUT"
             exit 0
@@ -1235,12 +1298,14 @@ jobs:
             echo "Opened by wing-commander's own \`auto-release.yml\` scheduled verification run to confirm the published pipeline stages still carry a trivial change through intake, clarify, plan, tasks, implement, review, and cleanup, at commit ${HEAD_SHA}."
           } > "$RUNNER_TEMP/auto-release-e2e-issue-body.md"
 
-          url="$(gh issue create --repo "$E2E_REPO" --title "wing-commander auto-release verification at ${short_sha}" --body-file "$RUNNER_TEMP/auto-release-e2e-issue-body.md" 2>"$RUNNER_TEMP/auto-release-kickoff-err.txt")"
+          # `|| url=""`: the runner's bash is -e, so a failed create would
+          # otherwise end the step here with no verdict (bl-5d622748).
+          url="$(gh issue create --repo "$E2E_REPO" --title "wing-commander auto-release verification at ${short_sha}" --body-file "$RUNNER_TEMP/auto-release-e2e-issue-body.md" 2>"$RUNNER_TEMP/auto-release-kickoff-err.txt")" || url=""
           if [ -z "$url" ]; then
             echo "ok=false" >> "$GITHUB_OUTPUT"
             {
               echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "creating the kickoff issue" "gh issue create succeeds" "$(tail -c 500 "$RUNNER_TEMP/auto-release-kickoff-err.txt")" "$E2E_REPO" "$MODE"
+              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "creating the kickoff issue" "gh issue create succeeds" "$(tail -c 500 "$RUNNER_TEMP/auto-release-kickoff-err.txt")" "$E2E_REPO" "pre-stage:$MODE"
               echo 'AUTO_RELEASE_VERDICT_EOF'
             } >> "$GITHUB_OUTPUT"
             exit 0
@@ -1251,7 +1316,7 @@ jobs:
             echo "ok=false" >> "$GITHUB_OUTPUT"
             {
               echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "labelling the kickoff issue spec-request" "the spec-request label exists and gh issue edit succeeds" "$(tail -c 500 "$RUNNER_TEMP/auto-release-label-err.txt")" "$E2E_REPO" "$MODE"
+              bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "labelling the kickoff issue spec-request" "the spec-request label exists and gh issue edit succeeds" "$(tail -c 500 "$RUNNER_TEMP/auto-release-label-err.txt")" "$E2E_REPO" "pre-stage:$MODE"
               echo 'AUTO_RELEASE_VERDICT_EOF'
             } >> "$GITHUB_OUTPUT"
             exit 0
@@ -2458,7 +2523,7 @@ jobs:
           HEAD_SHA: ${{ needs.detect.outputs.head-sha }}
           HAS_NEW_WORK: ${{ needs.detect.outputs.has-new-work }}
           # #966: whether verify-e2e ran on a head with nothing unreleased
-          # (an open failure outstanding in this run's mode), and the open
+          # (an open failure this turn can re-check), and the open
           # failure issue's outstanding modes, which decide what a pass may
           # close.
           RUN_VERIFICATION: ${{ needs.detect.outputs.run-verification }}
@@ -2565,16 +2630,34 @@ jobs:
               } >> "$GITHUB_OUTPUT"
               return 0
             fi
-            waits="the next ${remaining// / and } turn re-checks it"
-            if [[ " $remaining " == *" container "* ]] && [ "$CONTAINER_PAUSED" = "true" ]; then
-              waits="the container leg is paused (WING_COMMANDER_AUTO_RELEASE_E2E_CONTAINER_PAUSED), so no container turn re-checks it until the pause is lifted"
+            # A pass clears every unrecorded failure, so what is left is
+            # mode-owned failures, a pre-stage one (a pass in either mode
+            # clears it), or both; each is worded for itself.
+            local word modes="" awaits="" closes=""
+            local pre_stage=false
+            for word in $remaining; do
+              if [ "$word" = "pre-stage" ]; then pre_stage=true; else modes="${modes:+$modes and }$word"; fi
+            done
+            waits=""
+            if [ -n "$modes" ]; then
+              awaits="a passing ${modes}-mode run"
+              closes="that mode passes too"
+              waits="the next ${modes} turn re-checks it"
+              if [[ " $remaining " == *" container "* ]] && [ "$CONTAINER_PAUSED" = "true" ]; then
+                waits="the container leg is paused (WING_COMMANDER_AUTO_RELEASE_E2E_CONTAINER_PAUSED), so no container turn re-checks it until the pause is lifted"
+              fi
             fi
-            echo "failure issue #${FAILURE_ISSUE} left open: it still awaits a passing ${remaining// / and }-mode run, and this run verified ${passed_mode:-nothing} -- ${waits}" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$pre_stage" = "true" ]; then
+              awaits="${awaits:+$awaits, and }a passing run in either mode for the failure from before the stages ran"
+              closes="${closes:+$closes, and }a run in either mode passes"
+              waits="${waits:+$waits; }the next run re-checks the failure from before the stages ran, whichever mode it runs in"
+            fi
+            echo "failure issue #${FAILURE_ISSUE} left open: it still awaits ${awaits}, and this run verified ${passed_mode:-nothing} -- ${waits}" >> "$GITHUB_STEP_SUMMARY"
             if [ "$remaining" != "$FAILURE_ISSUE_MODES" ]; then
               {
-                echo "**Passed mode**: ${passed_mode:-none (nothing verified; clears only failures no single mode owns)}"
+                echo "**Passed mode**: ${passed_mode:-none (nothing verified, so it clears only unrecorded failures: a collision, a release failure, a job crash)}"
                 echo ""
-                echo "${resolved_note} Still outstanding on this issue: ${remaining// / and } -- it closes once that mode passes too. ${RUN_URL}"
+                echo "${resolved_note} Still outstanding on this issue: ${remaining// / and } -- it closes once ${closes}. ${RUN_URL}"
               } > "$RUNNER_TEMP/auto-release-pass-note.md"
               echo "action=note" >> "$GITHUB_OUTPUT"
             fi
@@ -2643,13 +2726,15 @@ jobs:
             if [ "$TAG_EXISTS" = "true" ]; then
               echo "no new work since ${LATEST_TAG}" >> "$GITHUB_STEP_SUMMARY"
               # The latest tag already points at HEAD, so a standing
-              # failure issue from an earlier attempt that no single mode
-              # owns is stale -- close it here too, not only on the
-              # TAG_MATCHES branch below, or a run that tagged successfully
-              # once never has another chance to self-heal (every later
-              # run takes this same early exit). No mode verified here, so
-              # one recording a mode's failure stays open for that mode's
-              # own turn, which detect re-verifies (#966).
+              # unrecorded failure from an earlier attempt (a collision, a
+              # release failure, a job crash) is stale -- close it here
+              # too, not only on the TAG_MATCHES branch below, or a run
+              # that tagged successfully once never has another chance to
+              # self-heal (every later run takes this same early exit). No
+              # mode verified here, so one recording a mode's failure stays
+              # open for that mode's own turn, and a pre-stage one for the
+              # next run in either mode, both of which detect re-verifies
+              # (#966, bl-5d622748).
               close_failure_on_success "${LATEST_TAG} already released."
             else
               echo "no release tag exists yet -- nothing to compare against, nothing cut" >> "$GITHUB_STEP_SUMMARY"

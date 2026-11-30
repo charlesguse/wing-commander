@@ -61,6 +61,15 @@ failure body this step writes (`record_modes`) and every pass note
 `**Mode**:` or `**Passed mode**:` line fails this gate instead of
 silently reading as `unrecorded`.
 
+verify-e2e's failures from before the stages ran, which fail the same way
+on either turn, are chained in too (bl-5d622748): each shipped verify-e2e
+step that writes one runs on both turns, its verdict goes through this
+step, and the body must read as `pre-stage`, which a pass in either mode
+clears and a day that verified nothing does not. A static check holds
+every verdict call in verify-e2e to "$MODE" only where only that mode's
+turn runs the check, and mutations of the shared reader and verdict
+helper put each rule back one at a time.
+
 It ends with MUTATION checks that put each defect back and assert the
 suite then fails. A test that cannot fail is not a test.
 
@@ -76,7 +85,8 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from wc_shell_harness import (  # noqa: E402
-    ensure_jq, find_step, resolve_bash, run_step, use_utf8_stdout)
+    ensure_jq, find_job, find_step, resolve_bash, run_step, step_shell,
+    use_utf8_stdout)
 
 WORKFLOW = ".github/workflows/auto-release.yml"
 STEP = "Determine this run's outcome"
@@ -182,6 +192,11 @@ BASE = dict(DETECT_RESULT="skipped", PIN_RESULT="skipped", VERIFY_RESULT="skippe
             # for a pass verdict's summary.
             SPEC_DRAFT_PR="", PLAN_PR="", FINALIZE_PR="",
             CLARIFICATION_ROUNDS_ANSWERED="", CLARIFICATION_COMMENT_IDS="")
+
+# A failure body as report writes it for a pre-stage verdict (bl-5d622748).
+PRE_STAGE_FAILURE_BODY = ("**Classification**: infrastructure (fail-infra)\n\n"
+                          "**Mode**: pre-stage (failed before the stages ran, the same "
+                          "on either turn; this was a container-mode turn)\n")
 
 # The release a passing verdict leads to, reused by the #966 scenarios.
 RELEASED = dict(DETECT_RESULT="success", HAS_NEW_WORK="true", RUN_VERIFICATION="true",
@@ -780,6 +795,88 @@ SCENARIOS = [
         body_contains=["**Mode**: default-runner (container mode not exercised: paused)"],
         record_modes="default-runner",
     ),
+    # bl-5d622748: a failure from before the stages ran (`pre-stage`).
+    dict(
+        name="bl-5d622748: a quiet day leaves a pre-stage failure open -- it "
+             "verified nothing, so the variable or credential may still be wrong",
+        env=dict(DETECT_RESULT="success", HAS_NEW_WORK="false", TAG_EXISTS="true",
+                 LATEST_TAG="v2.7.7", HEAD_SHA=HEAD,
+                 FAILURE_ISSUE="966", FAILURE_ISSUE_MODES="pre-stage"),
+        action=None,
+        summary_contains="failure issue #966 left open: it still awaits a passing "
+                         "run in either mode for the failure from before the stages "
+                         "ran, and this run verified nothing -- the next run "
+                         "re-checks the failure from before the stages ran, "
+                         "whichever mode it runs in",
+    ),
+    dict(
+        name="bl-5d622748: a quiet day beside a pre-stage failure and an "
+             "unrecorded one clears only the unrecorded one, in a pass note",
+        env=dict(DETECT_RESULT="success", HAS_NEW_WORK="false", TAG_EXISTS="true",
+                 LATEST_TAG="v2.7.7", HEAD_SHA=HEAD, FAILURE_ISSUE="966",
+                 FAILURE_ISSUE_MODES="pre-stage unrecorded"),
+        action="note",
+        note_contains=["**Passed mode**: none", "v2.7.7 already released.",
+                       "Still outstanding on this issue: pre-stage -- it closes "
+                       "once a run in either mode passes."],
+        note_record=(["**Classification**: version collision\n",
+                      PRE_STAGE_FAILURE_BODY], "pre-stage"),
+    ),
+    dict(
+        name="bl-5d622748: a default-runner pass clears a pre-stage failure "
+             "filed on a container turn and closes the issue",
+        env=dict(RELEASED, VERDICT_JSON=DEFAULT_RUNNER_PASS,
+                 FAILURE_ISSUE="966", FAILURE_ISSUE_MODES="pre-stage"),
+        action="close",
+        close_comment_contains="v2.7.7 released",
+        summary_excludes="left open",
+    ),
+    dict(
+        name="bl-5d622748: a container pass clears a pre-stage failure too",
+        env=dict(RELEASED, VERDICT_JSON=PASS,
+                 FAILURE_ISSUE="966", FAILURE_ISSUE_MODES="pre-stage"),
+        action="close",
+        close_comment_contains="v2.7.7 released",
+    ),
+    dict(
+        name="bl-5d622748: the other turn's re-verification of an already-"
+             "released head passes and closes a pre-stage failure",
+        env=dict(REVERIFIED, VERDICT_JSON=DEFAULT_RUNNER_PASS,
+                 FAILURE_ISSUE_MODES="pre-stage"),
+        action="close",
+        close_comment_contains=f"default-runner-mode verification passed at {HEAD}",
+    ),
+    dict(
+        name="bl-5d622748: a default-runner pass clears the pre-stage failure "
+             "but not a container one beside it: a pass note",
+        env=dict(RELEASED, VERDICT_JSON=DEFAULT_RUNNER_PASS, FAILURE_ISSUE="966",
+                 FAILURE_ISSUE_MODES="container pre-stage"),
+        action="note",
+        note_contains=["**Passed mode**: default-runner",
+                       "Still outstanding on this issue: container -- it closes "
+                       "once that mode passes too."],
+        summary_contains="failure issue #966 left open: it still awaits a passing "
+                         "container-mode run, and this run verified default-runner "
+                         "-- the next container turn re-checks it",
+        note_record=([PRE_STAGE_FAILURE_BODY,
+                      "**Classification**: x\n\n**Mode**: container\n"], "container"),
+    ),
+    dict(
+        name="bl-5d622748: a pre-stage verdict on a paused container turn is "
+             "still pre-stage",
+        env=dict(DETECT_RESULT="success", HAS_NEW_WORK="true", TAG_EXISTS="true",
+                 LATEST_TAG="v2.7.2", HEAD_SHA=HEAD, VERIFY_RESULT="success",
+                 PAUSED="true", CONTAINER_PAUSED="true", VERDICT_JSON=json.dumps({
+                     "outcome": "fail-infra", "verified_head": HEAD,
+                     "failing_check": "fixture maintainer identity credential",
+                     "expected": "set", "observed": "unset",
+                     "evidence_url": "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN",
+                     "mode": "pre-stage (failed before the stages ran, the same on "
+                             "either turn; this was a default-runner-mode turn)"})),
+        action="report",
+        body_contains=["(container mode not exercised: paused)"],
+        record_modes="pre-stage",
+    ),
 ]
 
 
@@ -812,12 +909,7 @@ def _stage_verdict_script(workdir):
     from a repository checkout, but this harness's workdir is a bare
     tempdir, so the same relative paths have to be staged there for each
     scenario."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    for rel in (VERDICT_SCRIPT_REL, OUTSTANDING_SCRIPT_REL):
-        src = os.path.join(here, "..", "..", rel)
-        dst = os.path.join(workdir, rel)
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        shutil.copyfile(src, dst)
+    _stage_shared(workdir)
 
 
 def run_scenario(script, env, sc, tmproot):
@@ -863,18 +955,12 @@ def run_scenario(script, env, sc, tmproot):
 # #966: detect's one reader of the failure issue's record. Run here against
 # what this step actually writes, so the `**Mode**:`/`**Passed mode**:`
 # writer and the reader cannot drift apart with both gates green.
-OUTSTANDING_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
-                                  "actions", "_shared", "auto-release-outstanding-modes.sh")
 
 
 def read_record(entries):
     """The outstanding modes the shipped reader finds in `entries` (the
     issue body, then the bot's comments, oldest first)."""
-    proc = subprocess.run([BASH, OUTSTANDING_SCRIPT], input=json.dumps(entries),
-                          capture_output=True, text=True, encoding="utf-8")
-    if proc.returncode != 0:
-        return f"<reader exited {proc.returncode}: {proc.stderr.strip()}>"
-    return proc.stdout.strip()
+    return run_outstanding([], json.dumps(entries))
 
 
 def suite(script, env, tmproot):
@@ -1137,6 +1223,16 @@ def mut_reverification_pass_falls_through(script):
                  "the re-verification pass branch")
 
 
+def mut_post_pass_crash_pre_stage(script):
+    """bl-5d622748 (iv): a decide-version/dispatch-release crash after the
+    pass recorded as pre-stage, so a quiet day no longer clears it and
+    every later day re-runs the end-to-end verification."""
+    old = '"not mode-specific (the job failed after a ${verified_mode}-mode pass)"'
+    if script.count(old) != 2:
+        return script
+    return script.replace(old, '"pre-stage (the job failed after a ${verified_mode}-mode pass)"')
+
+
 MUTATIONS = [
     ("#966: a pass closes a failure filed in the other mode", mut_mode_blind_close),
     ("#966: a partial pass leaves no pass note", mut_no_pass_note),
@@ -1149,6 +1245,8 @@ MUTATIONS = [
      mut_pause_ignored_in_left_open),
     ("#966: a post-pass job crash owned by the pass's mode",
      mut_post_pass_crash_owned_by_mode),
+    ("bl-5d622748: a post-pass job crash recorded as pre-stage",
+     mut_post_pass_crash_pre_stage),
     ("#966: the failure body's Mode line drifts from detect's reader",
      mut_mode_line_reworded),
     ("#966: the pass note's line drifts from detect's reader",
@@ -1172,6 +1270,438 @@ MUTATIONS = [
     ("a fail-gate-stall outcome collapsed into 'pipeline defect' (SC-010/FR-021)",
      mut_gate_stall_collapsed_into_pipeline_defect),
 ]
+
+
+# --------------------------------------------------------------------------
+# bl-5d622748 (found by the code review of #977): verify-e2e's failures
+# from before the stages ran (which steps: see auto-release.yml's comment
+# above the configuration step) fail the same way on either
+# turn, but were recorded under the turn's mode, so only that mode's next
+# pass cleared them. They are now `pre-stage`: a pass in either mode
+# clears them, a day that verified nothing does not (review pass 1 of
+# #1408), and detect re-checks them on any turn (Gate 64). Each case runs
+# the SHIPPED verify-e2e step on both turns, hands its verdict to the
+# shipped report step, and runs the body through the shipped reader and
+# clearing rule. A static check then holds every verdict call in
+# verify-e2e to one rule: "$MODE" only where only that mode's turn runs
+# the check, "pre-stage:$MODE" everywhere else.
+# --------------------------------------------------------------------------
+CONFIG_STEP = "Resolve and validate the end-to-end test repository configuration"
+REACHABLE_STEP = "Confirm the test repository is reachable"
+CREDENTIAL_STEP = "Confirm the fixture maintainer identity's credential"
+EVIDENCE_STEP = "Read container-mode configuration evidence"
+CLEANUP_STEP = "Close prior leftovers"
+RESET_STEP = "Report the reset outcome"
+SPECKIT_STEP = "Resolve this repository's supported Spec Kit version"
+PIN_CHECK_STEP = "Confirm the pin tag is an annotated tag on the verified head"
+SCAFFOLD_STEP = "Scaffold the fixture and push it to the test repository"
+KICKOFF_STEP = "Kick off the trivial end-to-end feature"
+POLL_STEP = "Poll the test repository to a verdict"
+PRE_STAGE_ARG = '"pre-stage:$MODE"'
+MODE_ARG = '"$MODE"'
+# Steps whose every verdict is that mode's own: the evidence step exits
+# at once on a default-runner turn, and the poll's stages run in the
+# turn's mode. Anywhere else, "$MODE" is allowed only inside an
+# `if [ "$MODE" = ... ]` block.
+MODE_OWNED_STEPS = (EVIDENCE_STEP, POLL_STEP)
+
+# gh, answering the credential step's reads (`GH_STUB_*` picks each
+# answer) and the leftover close and kickoff calls (`GH_STUB_FAIL` names
+# the call that fails). Anything else is a harness bug, refused loudly.
+STUB_GH_UPSTREAM = r"""#!/usr/bin/env bash
+case "$*" in
+  "repo view "*"--json viewerPermission"*) printf '%s\n' "${GH_STUB_PERMISSION:-WRITE}" ;;
+  "api user --jq .login") printf '%s\n' "${GH_STUB_LOGIN:-maintainer}" ;;
+  "api -i user")
+    printf 'HTTP/2.0 200 OK\r\n'
+    [ -z "${GH_STUB_EXPIRY:-}" ] || printf 'github-authentication-token-expiration: %s\r\n' "$GH_STUB_EXPIRY"
+    printf '\r\n{"login":"%s"}\n' "${GH_STUB_LOGIN:-maintainer}" ;;
+  "api -i -X POST repos/"*|"api -i -X PUT repos/"*) printf 'HTTP/2.0 404 Not Found\r\n' ;;
+  "api -i repos/"*"/actions/permissions") printf 'HTTP/2.0 403 Forbidden\r\n' ;;
+  "api -i repos/"*"/actions/variables/"*|"api -i repos/"*"/actions/runs"*)
+    printf 'HTTP/2.0 %s\r\n' "${GH_STUB_CONTAINER_PROBE:-404 Not Found}" ;;
+  "api user/repos"*)
+    [ "${GH_STUB_FAIL:-}" != "reachable-repos" ] || exit 1
+    printf '%s\n' "${GH_STUB_REPOS:-o/r}" ;;
+  "issue list "*) : ;;
+  "pr list "*) [ "${GH_STUB_FAIL:-}" != "pr-list" ] || { echo "HTTP 502" >&2; exit 1; }; echo '[]' ;;
+  "issue create "*) [ "${GH_STUB_FAIL:-}" != "issue-create" ] || { echo "HTTP 422" >&2; exit 1; }; echo "https://github.com/o/r/issues/5" ;;
+  "issue edit "*) [ "${GH_STUB_FAIL:-}" != "issue-edit" ] || { echo "label not found" >&2; exit 1; } ;;
+  *) echo "unexpected gh invocation: $*" >&2; exit 1 ;;
+esac
+"""
+# Stands in for uvx so `specify init` fails without the network, or
+# succeeds doing nothing when UVX_STUB_OK is set.
+STUB_UVX = ("#!/usr/bin/env bash\n[ -z \"${UVX_STUB_OK:-}\" ] || exit 0\n"
+            "echo 'specify init: network unreachable' >&2\nexit 1\n")
+# Stands in for pin-e2e-wrapper.sh (HARNESS_STUB_PIN_WRAPPER): a pinned
+# wrapper carrying the passthrough the default-runner turn blanks.
+STUB_PIN_WRAPPER = ("#!/usr/bin/env bash\ncat <<'WRAPPER_EOF'\n"
+                    "image: ${{ vars.WING_COMMANDER_CONTAINER_IMAGE || '' }}\n"
+                    "WRAPPER_EOF\n")
+
+CLASSIC = dict(MAINTAINER_TOKEN="ghp_x", MAINTAINER_USERNAME="maintainer", E2E_REPO="o/r")
+FINE = dict(MAINTAINER_TOKEN="github_pat_x", MAINTAINER_USERNAME="maintainer", E2E_REPO="o/r")
+
+# (step, what, env); every case fails before the stages, the same on
+# either turn, and must read as `pre-stage` on both.
+PRE_STAGE_CASES = [
+    (CONFIG_STEP, "the test-repository variable unset", dict(E2E_REPO="")),
+    (CONFIG_STEP, "the test-repository variable not OWNER/NAME",
+     dict(E2E_REPO="no-slash")),
+    (CONFIG_STEP, "the test-repository variable naming this repository",
+     dict(E2E_REPO="charlesguse/wing-commander")),
+    (REACHABLE_STEP, "the App token could not be minted",
+     dict(OK="false", FAILURE_REASON="token-mint-failed", E2E_REPO="o/r")),
+    (REACHABLE_STEP, "the test repository unreachable",
+     dict(OK="false", FAILURE_REASON="default-branch-unreadable", E2E_REPO="o/r")),
+    (CREDENTIAL_STEP, "the maintainer token unset",
+     dict(CLASSIC, MAINTAINER_TOKEN="")),
+    (CREDENTIAL_STEP, "the maintainer username unset",
+     dict(CLASSIC, MAINTAINER_USERNAME="")),
+    (CREDENTIAL_STEP, "a maintainer token of neither shape",
+     dict(CLASSIC, MAINTAINER_TOKEN="bogus")),
+    (CREDENTIAL_STEP, "a classic token for a different login",
+     dict(CLASSIC, GH_STUB_LOGIN="someone-else")),
+    (CREDENTIAL_STEP, "an expired fine-grained token",
+     dict(FINE, GH_STUB_EXPIRY="2020-01-01 00:00:00 UTC")),
+    # A warning window that is not a whole number of days made the
+    # step's `$(( ))` fail; under the runner's `bash -e` that ended the
+    # step with no verdict (review pass 2 of the reworked #1408).
+    (CREDENTIAL_STEP, "an expiry warning window that is not a whole number of days",
+     dict(FINE, GH_STUB_EXPIRY="2999-01-01 00:00:00 UTC",
+          MAINTAINER_TOKEN_EXPIRY_WARNING_DAYS="two weeks",
+          HARNESS_WANT_CHECK="fixture maintainer identity expiry warning window")),
+    (CREDENTIAL_STEP, "a token reaching more than the test repository",
+     dict(CLASSIC, GH_STUB_REPOS="o/r\no/other")),
+    (CLEANUP_STEP, "listing the leftover pull requests failed",
+     dict(E2E_REPO="o/r", GH_STUB_FAIL="pr-list")),
+    (RESET_STEP, "the test repository could not be cloned",
+     dict(OK="false", FAILURE_STAGE="clone", E2E_REPO="o/r")),
+    (RESET_STEP, "the reset could not be pushed",
+     dict(OK="false", FAILURE_STAGE="push", E2E_REPO="o/r")),
+    (SPECKIT_STEP, "no SPECKIT_SUPPORTED_VERSION at the verified head",
+     dict(HARNESS_WANT_OBSERVED="no such line matched")),
+    # The lookup's sed fails outright when the file is gone; under the
+    # runner's `bash -e` that ended the step with no verdict, which report
+    # then filed under the turn's mode (found by review pass 1 of the
+    # reworked #1408).
+    (SPECKIT_STEP, "the verified head has no preflight action file",
+     dict(HARNESS_NO_PREFLIGHT="1",
+          HARNESS_WANT_OBSERVED="the file does not exist at the verified head")),
+    (PIN_CHECK_STEP, "e2e-pin crashed and published no tag",
+     dict(PIN_TAG="", PIN_FAILURE="", E2E_REPO="o/r")),
+    (SCAFFOLD_STEP, "specify init failed",
+     dict(E2E_REPO="o/r", PIN_TAG="e2e-verify-1-1", SPECKIT_VERSION="1.0.5",
+          DEFAULT_BRANCH="main")),
+    # The scaffold's `git add` / `git commit` were unguarded: a failure
+    # ended the step under `bash -e` with no verdict (review pass 2 of the
+    # reworked #1408).
+    (SCAFFOLD_STEP, "committing the scaffold failed",
+     dict(E2E_REPO="o/r", PIN_TAG="e2e-verify-1-1", SPECKIT_VERSION="1.0.5",
+          DEFAULT_BRANCH="main", UVX_STUB_OK="1", HARNESS_STUB_PIN_WRAPPER="1",
+          HARNESS_WANT_CHECK="committing the scaffolded fixture")),
+    (KICKOFF_STEP, "the kickoff issue could not be created",
+     dict(E2E_REPO="o/r", GH_STUB_FAIL="issue-create")),
+    (KICKOFF_STEP, "the kickoff issue could not be labelled",
+     dict(E2E_REPO="o/r", GH_STUB_FAIL="issue-edit")),
+]
+# A check only a container turn runs stays that mode's own: a
+# default-runner pass never ran it, so it must not clear it.
+MODE_OWNED_CASES = [
+    (CREDENTIAL_STEP, "the token lacks Variables/Actions read (container-only probe)",
+     dict(FINE, GH_STUB_CONTAINER_PROBE="403 Forbidden"), "container"),
+]
+UPSTREAM_STEPS = sorted({c[0] for c in PRE_STAGE_CASES + MODE_OWNED_CASES})
+VERDICT_CALL_STEPS = UPSTREAM_STEPS + [EVIDENCE_STEP, POLL_STEP]
+
+# The shared scripts the chain runs, and an override a mutation swaps in.
+SHARED = {}
+
+
+def shared_text(rel):
+    if rel in SHARED:
+        return SHARED[rel]
+    with open(rel, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def _stage_shared(workdir):
+    for rel in (VERDICT_SCRIPT_REL, OUTSTANDING_SCRIPT_REL):
+        dst = os.path.join(workdir, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        with open(dst, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(shared_text(rel))
+
+
+def run_outstanding(args, stdin):
+    """The (mutable) shipped reader, run with `args` on `stdin`."""
+    with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False,
+                                     encoding="utf-8", newline="\n") as fh:
+        fh.write(shared_text(OUTSTANDING_SCRIPT_REL))
+    try:
+        proc = subprocess.run([BASH, fh.name] + args, input=stdin,
+                              capture_output=True, text=True, encoding="utf-8")
+    finally:
+        os.unlink(fh.name)
+    if proc.returncode != 0:
+        return f"<reader exited {proc.returncode}: {proc.stderr.strip()}>"
+    return proc.stdout.strip()
+
+
+def run_upstream(step_name, script, env, extra, tmproot):
+    """Run one verify-e2e step; return (rc, output, verdict or '')."""
+    workdir = tempfile.mkdtemp(dir=tmproot)
+    runner_temp = tempfile.mkdtemp(dir=tmproot)
+    bindir = tempfile.mkdtemp(dir=tmproot)
+    _stage_shared(workdir)
+    os.makedirs(os.path.join(workdir, "e2e-test-repo"))
+    # The verified head's preflight action, with no SPECKIT_SUPPORTED_VERSION
+    # line, as the Spec Kit version lookup reads it from the checkout (or
+    # no file at all, for HARNESS_NO_PREFLIGHT, which the step never sees).
+    extra = dict(extra)
+    preflight = os.path.join(workdir, "e2e-source", ".github", "actions",
+                             "wing-commander-preflight", "action.yml")
+    os.makedirs(os.path.dirname(preflight))
+    if not extra.pop("HARNESS_NO_PREFLIGHT", ""):
+        with open(preflight, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("name: preflight\n")
+    if extra.pop("HARNESS_STUB_PIN_WRAPPER", ""):
+        stub = os.path.join(workdir, ".github", "actions", "_shared", "pin-e2e-wrapper.sh")
+        with open(stub, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(STUB_PIN_WRAPPER)
+        # The clone is not a git repository here, so `git add` fails; the
+        # ceiling stops git finding any repository above the temp dir.
+        extra["GIT_CEILING_DIRECTORIES"] = os.path.dirname(workdir)
+    for name, text in (("gh", STUB_GH_UPSTREAM), ("uvx", STUB_UVX)):
+        path = os.path.join(bindir, name)
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        os.chmod(path, 0o755)
+    run_env = dict(env)
+    run_env.update(GITHUB_REPOSITORY="charlesguse/wing-commander", HEAD_SHA=HEAD,
+                   GITHUB_WORKSPACE=workdir,
+                   PATH=bindir + os.pathsep + os.environ["PATH"])
+    run_env.update(extra)
+    try:
+        rc, out, outputs, _ = run_step(BASH, script, workdir, run_env, runner_temp,
+                                       path_prepend=bindir,
+                                       shell=step_shell(WORKFLOW, step_name))
+    finally:
+        for d in (workdir, runner_temp, bindir):
+            shutil.rmtree(d, ignore_errors=True)
+    return rc, out, outputs.get("verdict") or ""
+
+
+def chain_body(steps, step_name, extra, mode, report_script, report_env, tmproot, tag):
+    """The failure body report writes for this step's verdict on `mode`'s
+    turn, or (None, failure)."""
+    script, env = steps[step_name]
+    extra = dict(extra)
+    want_check = extra.pop("HARNESS_WANT_CHECK", "")
+    want_observed = extra.pop("HARNESS_WANT_OBSERVED", "")
+    rc, out, verdict = run_upstream(step_name, script, env, dict(extra, MODE=mode), tmproot)
+    if rc != 0 or not verdict:
+        return None, f"{tag} {step_name!r} exited {rc} with no verdict:\n{out}"
+    try:
+        parsed = json.loads(verdict)
+    except ValueError:
+        parsed = {}
+    if want_check and parsed.get("failing_check") != want_check:
+        return None, (f"{tag} {step_name!r} failed at {parsed.get('failing_check')!r}, "
+                      f"not the check this case drives ({want_check!r}):\n{verdict}")
+    # 045 FR-026: the report states what was observed.
+    if want_observed and parsed.get("observed") != want_observed:
+        return None, (f"{tag} {step_name!r} reports {parsed.get('observed')!r} as "
+                      f"observed, expected {want_observed!r} (045 FR-026):\n{verdict}")
+    sc = dict(name=tag, env=dict(
+        DETECT_RESULT="success", HAS_NEW_WORK="true", TAG_EXISTS="true",
+        LATEST_TAG="v2.7.2", HEAD_SHA=HEAD, VERIFY_RESULT="success",
+        VERDICT_JSON=verdict, RUN_MODE=mode))
+    rc, out, _, outputs, body, _ = run_scenario(report_script, report_env, sc, tmproot)
+    if rc != 0 or outputs.get("action") != "report":
+        return None, (f"{tag} report exited {rc}, action "
+                      f"{outputs.get('action')!r}:\n{out}")
+    return body, None
+
+
+def upstream_suite(steps, report_script, report_env, tmproot):
+    failures = []
+    for step_name, what, extra in PRE_STAGE_CASES:
+        for mode, other in (("container", "default-runner"),
+                            ("default-runner", "container")):
+            tag = f"[bl-5d622748: {what}, {mode} turn]"
+            body, err = chain_body(steps, step_name, extra, mode, report_script,
+                                   report_env, tmproot, tag)
+            if err:
+                failures.append(err)
+                continue
+            if f"this was a {mode}-mode turn" not in body:
+                failures.append(f"{tag} the failure body no longer names the "
+                                f"{mode} turn it ran on (specs/054 FR-020):\n{body}")
+            got = run_outstanding([], json.dumps([body]))
+            if got != "pre-stage":
+                failures.append(f"{tag} detect's reader files this failure as "
+                                f"{got!r}; expected 'pre-stage', which either "
+                                f"mode's pass clears:\n{body}")
+                continue
+            for passed, want in ((other, ""), (mode, ""), ("none", "pre-stage")):
+                left = run_outstanding(["--after-pass", passed], got)
+                if left != want:
+                    failures.append(
+                        f"{tag} after a {passed} pass, {left!r} is outstanding, "
+                        f"expected {want!r}" + (
+                            " -- a day that verified nothing must not clear a "
+                            "failure whose cause may remain" if passed == "none"
+                            else " -- that pass got past the same step"))
+            due = run_outstanding(["--recheck", other], got)
+            if due != "pre-stage":
+                failures.append(f"{tag} the {other} turn re-checks {due!r}, "
+                                f"expected 'pre-stage' (detect re-checks it on "
+                                f"either turn)")
+    for step_name, what, extra, mode in MODE_OWNED_CASES:
+        tag = f"[bl-5d622748: {what}, {mode} turn]"
+        body, err = chain_body(steps, step_name, extra, mode, report_script,
+                               report_env, tmproot, tag)
+        if err:
+            failures.append(err)
+            continue
+        got = run_outstanding([], json.dumps([body]))
+        if got != mode:
+            failures.append(f"{tag} detect's reader files this failure as {got!r}; "
+                            f"only a {mode} turn runs this check, so it must stay "
+                            f"{mode!r}, or a pass in the other mode would clear "
+                            f"it unchecked:\n{body}")
+    return failures
+
+
+def _mode_guarded_lines(script):
+    """Line indexes inside an `if [ "$MODE" = "<mode>" ]; then` block."""
+    guarded, stack = set(), []
+    for i, line in enumerate(script.split("\n")):
+        indent = len(line) - len(line.lstrip())
+        stripped = line.strip()
+        if stack and stripped == "fi" and indent == stack[-1]:
+            stack.pop()
+            continue
+        if stack:
+            guarded.add(i)
+        if stripped.startswith('if [ "$MODE" = "') and stripped.endswith("then"):
+            stack.append(indent)
+    return guarded
+
+
+def site_failures(steps):
+    """Every verdict call in verify-e2e passes "$MODE" exactly where only
+    that mode's turn runs the check, and "pre-stage:$MODE" everywhere else.
+    `steps` holds every verify-e2e step that calls the verdict helper (see
+    upstream_steps), so a new or renamed step is held to the same rule."""
+    failures = []
+    for name in sorted(set(VERDICT_CALL_STEPS) | set(steps)):
+        if name not in steps:
+            failures.append(f"[bl-5d622748: {name!r}] is no longer a verify-e2e step "
+                            f"that calls the verdict helper -- update this harness "
+                            f"alongside the step")
+            continue
+        script = steps[name][0]
+        guarded = _mode_guarded_lines(script)
+        calls = 0
+        for i, line in enumerate(script.split("\n")):
+            if "auto-release-verdict.sh" not in line or line.lstrip().startswith("#"):
+                continue
+            calls += 1
+            owned = name in MODE_OWNED_STEPS or i in guarded
+            want = MODE_ARG if owned else PRE_STAGE_ARG
+            has = (MODE_ARG + " " in line or line.rstrip().endswith(MODE_ARG),
+                   PRE_STAGE_ARG in line)
+            ok = has[0] and not has[1] if owned else has[1]
+            if not ok:
+                failures.append(
+                    f"[bl-5d622748: {name!r} line {i + 1}] passes the wrong mode; "
+                    f"expected {want} because "
+                    + ("only this mode's turn runs the check" if owned else
+                       "the same failure would occur on the other turn")
+                    + f":\n{line.strip()}")
+        if not calls:
+            failures.append(f"[bl-5d622748: {name!r}] has no verdict call left -- "
+                            f"update this harness alongside the step")
+    return failures
+
+
+def upstream_steps():
+    """Every verify-e2e step whose run: calls the verdict helper, the named
+    cases' steps and any other, so site_failures misses none of them."""
+    names = [s.get("name") for s in (find_job(WORKFLOW, "verify-e2e").get("steps") or [])
+             if "auto-release-verdict.sh" in str(s.get("run") or "")]
+    return {name: render_step(find_step(WORKFLOW, name)) for name in names}
+
+
+def _step_swap(steps, name, old, new, count=None):
+    script, env = steps[name]
+    n = script.count(old)
+    if not n or (count is not None and n != count):
+        return None
+    out = dict(steps)
+    out[name] = (script.replace(old, new), env)
+    return out
+
+
+def _line_swap(steps, name, needle):
+    """Flip the one verdict call whose line holds `needle` from "$MODE" to
+    "pre-stage:$MODE"."""
+    script, env = steps[name]
+    lines = script.split("\n")
+    hits = [i for i, l in enumerate(lines)
+            if needle in l and l.rstrip().endswith(MODE_ARG)]
+    if len(hits) != 1:
+        return None
+    i = hits[0]
+    lines[i] = lines[i].rstrip()[:-len(MODE_ARG)] + PRE_STAGE_ARG
+    out = dict(steps)
+    out[name] = ("\n".join(lines), env)
+    return out
+
+
+def _shared_swap(rel, old, new):
+    text = shared_text(rel)
+    return None if text.count(old) != 1 else {rel: text.replace(old, new)}
+
+
+def upstream_mutations(steps):
+    """(label, mutated steps or None, shared-script overrides or None); a
+    None where a mutation was meant means it found nothing to change."""
+    out = []
+    for name in UPSTREAM_STEPS:
+        out.append((f"bl-5d622748: {name!r} records its pre-stage failures under "
+                    f"the turn's mode", _step_swap(steps, name, PRE_STAGE_ARG, MODE_ARG),
+                    {}))
+    out.append(("bl-5d622748: the container-only credential probe recorded as "
+                "pre-stage, so a default-runner pass clears it unchecked",
+                _line_swap(steps, CREDENTIAL_STEP, "Variables and Actions read"), {}))
+    out.append(("bl-5d622748: the default-runner-only blanking check recorded as "
+                "pre-stage", _line_swap(steps, SCAFFOLD_STEP,
+                                        "blanking the container-image passthrough"), {}))
+    unnamed = dict(steps)
+    unnamed["A verify-e2e step no case names"] = (
+        'bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" '
+        '"$HEAD_SHA" "a new pre-stage check" "it passes" "it failed" "$E2E_REPO" "$MODE"', {})
+    out.append(("bl-5d622748: a verdict call in a verify-e2e step no case names "
+                "passes the turn's mode, unchecked", unnamed, {}))
+    rel = OUTSTANDING_SCRIPT_REL
+    out.append(("bl-5d622748 rule: a day that verified nothing clears a pre-stage "
+                "failure", steps, _shared_swap(
+                    rel, 'del(.unrecorded)\n    | if',
+                    'del(.unrecorded, .["pre-stage"])\n    | if')))
+    out.append(("bl-5d622748 rule: a verifying pass in either mode leaves a "
+                "pre-stage failure outstanding", steps, _shared_swap(
+                    rel, 'del(.[$p], .["pre-stage"])', 'del(.[$p])')))
+    out.append(("bl-5d622748 rule: the reader files a pre-stage failure as "
+                "unrecorded", steps, _shared_swap(
+                    rel, 'or $m == "pre-stage" then $m', 'then $m')))
+    out.append(("bl-5d622748: the verdict helper writes `pre-stage:<turn>` "
+                "verbatim, which reads as unrecorded", steps, _shared_swap(
+                    VERDICT_SCRIPT_REL, "  pre-stage:?*) mode=", "  pre-stage:?*) : || mode=")))
+    return out
 
 
 CLOSE_STEP = "Close the failure issue on success"
@@ -1207,10 +1737,35 @@ def main():
 
     tmproot = tempfile.mkdtemp()
     failures = []
+    mutations_run = 0
     try:
-        failures = suite(script, env, tmproot) + close_site_failures()
+        ups = upstream_steps()
+        failures = (suite(script, env, tmproot) + close_site_failures()
+                    + upstream_suite(ups, script, env, tmproot) + site_failures(ups))
         for f in failures:
             print(f"::error::{f}")
+        for label, mutated_steps, overrides in upstream_mutations(ups):
+            if mutated_steps is None or overrides is None:
+                print(f"::error::mutation {label!r} found nothing to change -- "
+                      f"update this harness alongside the step or script.")
+                failures.append(f"mutation inapplicable: {label}")
+                continue
+            mutations_run += 1
+            SHARED.clear()
+            SHARED.update(overrides)
+            try:
+                # A step mutation cannot change the report scenarios; a
+                # shared-script one can change both.
+                broke = ((suite(script, env, tmproot) if overrides else [])
+                         + upstream_suite(mutated_steps, script, env, tmproot)
+                         + site_failures(mutated_steps))
+            finally:
+                SHARED.clear()
+            if broke:
+                print(f"Mutation OK - {label}: {len(broke)} assertion(s) fail.")
+            else:
+                print(f"::error::MUTATION SURVIVED - {label} broke nothing.")
+                failures.append(f"mutation survived: {label}")
         for label, mutate in MUTATIONS:
             mutated = mutate(script)
             if mutated == script:
@@ -1219,6 +1774,7 @@ def main():
                       f"harness keeps proving it can fail.")
                 failures.append(f"mutation inapplicable: {label}")
                 continue
+            mutations_run += 1
             broke = suite(mutated, env, tmproot)
             if broke:
                 print(f"Mutation OK - {label}: {len(broke)} assertion(s) fail.")
@@ -1231,7 +1787,8 @@ def main():
         shutil.rmtree(tmproot, ignore_errors=True)
 
     print(f"auto-release report: {len(SCENARIOS)} scenario(s), "
-          f"{len(MUTATIONS)} mutation(s); {len(failures)} failure(s).")
+          f"{len(PRE_STAGE_CASES) * 2 + len(MODE_OWNED_CASES)} verify-e2e chain "
+          f"case(s), {mutations_run} mutation(s) run; {len(failures)} failure(s).")
     sys.exit(1 if failures else 0)
 
 

@@ -64,7 +64,10 @@ is resolved before the redirect, so it still lives in the OS temp dir;
 so does wc_actionlint.py's pinned actionlint/shellcheck download cache,
 which reads the OS temp dir from WC_OS_TMPDIR, set here before the
 redirect -- otherwise every local run would download both again, and a
-run offline would fail on a cache it used to have.
+run offline would fail on a cache it used to have. The shared reviewer's
+code-run sandbox (wc_shared_review.sandbox_tmp_root) reads it too: the
+scratch directory is 0700, so the sandbox user could not enter a work
+directory made under it.
 
 WHAT IT DOES NOT RUN
 --------------------
