@@ -870,7 +870,7 @@ jobs:
               printf '%s' "$issue_body" | sed "s|$marker_line|$new_marker|" > "$RUNNER_TEMP/settle-updated-body.md"
               gh issue edit "$issue_num" --body-file "$RUNNER_TEMP/settle-updated-body.md"
               if [ "$failed" = "true" ] && [ -n "$failed_version" ]; then
-                gh issue comment "$issue_num" --body "A newer candidate (v$LATEST) superseded the previously-watched v$candidate — restarting the settle count at 1. v$LATEST is not the version that failed (v$failed_version), so it is not held. The '$failed_label' label stays on this issue until a maintainer removes it; removing it while v$failed_version is the latest release retries that version."
+                gh issue comment "$issue_num" --body "v$LATEST is now the latest release, replacing the previously-watched v$candidate — restarting the settle count at 1. v$LATEST is not the version that failed (v$failed_version), so it is not held. The '$failed_label' label stays on this issue until a maintainer removes it; removing it while v$failed_version is the latest release retries that version."
               else
                 gh issue comment "$issue_num" --body "A newer candidate (v$LATEST) superseded the previously-watched v$candidate before it settled — restarting the settle count at 1."
               fi
@@ -3409,22 +3409,35 @@ jobs:
           CANDIDATE: ${{ needs.evaluate-path.outputs.candidate-version }}
         run: |
           set -euo pipefail
+          # Every way this step can fail comes after the failure comment
+          # above told the issue this version is now held. not_recorded
+          # corrects that on the issue (spec 034 FR-010: the issue alone
+          # says what to consider next) before failing loudly. Best effort:
+          # the correction is itself an API call and can fail too.
+          not_recorded() { # not_recorded <log reason> <issue reason>
+            echo "::error::act: $1, so the failed version was not recorded on #$ISSUE and later runs will not hold it."
+            gh issue comment "$ISSUE" --body "The failed version could not be recorded on this issue ($2), so the hold described above is not in place: the next run retries this candidate. Job log: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+              || echo "::warning::act: could not post the not-recorded correction on #$ISSUE either."
+            exit 1
+          }
           # The version lands in the marker and in a sed pattern: a plain
           # dotted number or nothing.
           if ! printf '%s' "$CANDIDATE" | grep -qE '^[0-9]+(\.[0-9]+)*$'; then
-            echo "::error::act: candidate version '$CANDIDATE' is not a plain version, so the failed version was not recorded on #$ISSUE and later runs will not hold it."
-            exit 1
+            not_recorded "candidate version '$CANDIDATE' is not a plain version" "the candidate version is not a plain version number"
           fi
-          body="$(gh issue view "$ISSUE" --json body --jq .body)"
+          if ! body="$(gh issue view "$ISSUE" --json body --jq .body)"; then
+            not_recorded "could not read #$ISSUE's body" "this issue's body could not be read"
+          fi
           # `|| true`: see the comment-reply guard's copy of this line.
           marker_line="$(printf '%s' "$body" | grep -o '<!-- wing-commander-auto-update-spec-kit:[^>]*-->' | head -1 || true)"
           if [ -z "$marker_line" ]; then
-            echo "::error::act: #$ISSUE carries no settle-tracking marker, so the failed version v$CANDIDATE was not recorded and later runs will not hold it."
-            exit 1
+            not_recorded "#$ISSUE carries no settle-tracking marker" "this issue carries no settle-tracking marker"
           fi
           new_marker="$(printf '%s' "$marker_line" | sed -E "s/ failed=[0-9.]*//; s/ *-->/ failed=$CANDIDATE -->/")"
           printf '%s' "$body" | sed "s|$marker_line|$new_marker|" > "$RUNNER_TEMP/failed-issue-body.md"
-          gh issue edit "$ISSUE" --body-file "$RUNNER_TEMP/failed-issue-body.md"
+          if ! gh issue edit "$ISSUE" --body-file "$RUNNER_TEMP/failed-issue-body.md"; then
+            not_recorded "the marker write to #$ISSUE failed" "the write to this issue's marker failed"
+          fi
           echo "act: recorded failed=$CANDIDATE on #$ISSUE — later runs hold v$CANDIDATE while it is the latest release and the label is on." >> "$GITHUB_STEP_SUMMARY"
 
   # trigger == pr-merged entry point: posts a closing summary once a

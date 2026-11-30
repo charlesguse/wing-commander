@@ -283,6 +283,25 @@ seed "$(mk_held 42 0.15.1 1 '' yes)"
 run_record 42 '0.15.1|x'
 check_ne "17-R1 a non-version candidate is refused" "$R_RC" "0"
 check_not_contains "17-R1 ... and nothing is written" "$(issue_body 42)" "failed="
+# Every not-recorded path comes after the failure comment said "held":
+# the issue itself is corrected (034 FR-010), and the step still fails.
+check_contains "17-R1 ... and the issue is told the hold is not in place" "$(comments 42)" "the hold described above is not in place: the next run retries this candidate"
+seed "$(mk_held 42 0.15.1 1 '' yes | sed 's/<!-- wing-commander-auto-update-spec-kit:[^>]*-->//')"
+run_record 42 0.15.1
+check_contains "17-R1 no marker: the issue is told the hold is not in place" "$(comments 42)" "no settle-tracking marker), so the hold described above is not in place"
+seed "$(mk_held 42 0.15.1 1 '' yes)"
+export GH_STUB_FAIL="issue edit"
+run_record 42 0.15.1
+unset GH_STUB_FAIL
+check_ne "17-R1 marker write fails: the step fails loudly" "$R_RC" "0"
+check_contains "17-R1 ... with an error annotation" "$(cat "$WORK/record.log")" "::error::act: the marker write to #42 failed"
+check_contains "17-R1 ... and the issue is told the hold is not in place" "$(comments 42)" "marker failed), so the hold described above is not in place"
+seed "$(mk_held 42 0.15.1 1 '' yes)"
+export GH_STUB_FAIL="issue view"
+run_record 42 0.15.1
+unset GH_STUB_FAIL
+check_ne "17-R1 body read fails: the step fails loudly" "$R_RC" "0"
+check_contains "17-R1 ... and the issue is told the hold is not in place" "$(comments 42)" "could not be read), so the hold described above is not in place"
 
 echo "--- 17 R2: held only when label on AND failed= names the latest release ---"
 seed "$(mk_held 42 0.15.1 1 0.15.1 yes)"
@@ -354,6 +373,8 @@ run_settle "0.15.1" "minor" "1"
 check "17-R7 older release not held" "$S_SETTLED" "false"
 check_not_contains "17-R7 not reported as held" "$S_SUMMARY" "HELD"
 check_contains "17-R7 tracked as a different candidate, failed= kept" "$(issue_body 42)" "candidate=0.15.1 observed=1 failed=0.16.0 -->"
+check_not_contains "17-R7 the comment does not call the older release newer" "$(comments 42)" "A newer candidate (v0.15.1)"
+check_contains "17-R7 the comment names the latest release" "$(comments 42)" "v0.15.1 is now the latest release, replacing the previously-watched v0.16.0"
 rerun_settle "0.15.1" "minor" "1"
 check "17-R7 the older release then goes ahead" "$S_SETTLED" "true"
 rerun_settle "0.16.0" "minor" "1"
