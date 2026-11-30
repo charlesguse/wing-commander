@@ -265,6 +265,7 @@ seed "$(mk_held 42 0.15.1 1 '' yes)"
 run_record 42 0.15.1
 check "17-R1 record step exits 0" "$R_RC" "0"
 check_contains "17-R1 marker records failed=0.15.1" "$(issue_body 42)" "candidate=0.15.1 observed=1 failed=0.15.1 -->"
+check_not_contains "17-R1 a recorded version posts no not-recorded correction" "$(comments 42)" "could not be recorded"
 rerun_settle "0.15.1" "minor" "1"
 check "17-R1 settle then holds it" "$S_SETTLED" "false"
 check_contains "17-R1 summary says HELD" "$S_SUMMARY" "settle: HELD"
@@ -301,7 +302,29 @@ export GH_STUB_FAIL="issue view"
 run_record 42 0.15.1
 unset GH_STUB_FAIL
 check_ne "17-R1 body read fails: the step fails loudly" "$R_RC" "0"
-check_contains "17-R1 ... and the issue is told the hold is not in place" "$(comments 42)" "could not be read), so the hold described above is not in place"
+# The run cannot see whether an earlier failure of this version already
+# recorded it, so the issue is told it cannot tell, not "not in place".
+check_contains "17-R1 ... and the issue is told this run cannot tell" "$(comments 42)" "could not be read), so this run cannot tell whether the hold described above is in place"
+check_not_contains "17-R1 ... never that the hold is not in place" "$(comments 42)" "could not be read), so the hold described above is not in place"
+# The correction is itself an API call: when it fails too, the step still
+# fails and the log says the issue was not corrected.
+seed "$(mk_held 42 0.15.1 1 '' yes)"
+export GH_STUB_FAIL="issue view,issue comment"
+run_record 42 0.15.1
+unset GH_STUB_FAIL
+check_ne "17-R1 body read and correction both fail: the step still fails" "$R_RC" "0"
+check_contains "17-R1 ... and the log says the correction was not posted" "$(cat "$WORK/record.log")" "::warning::act: could not post the not-recorded correction on #42 either."
+# R6's retry failed again: the marker already records this version (the
+# maintainer removed the label, settle kept failed=). The hold is back in
+# place with the label, so nothing is rewritten, and a write that would
+# have failed cannot tell the issue the hold is not in place.
+seed "$(mk_held 42 0.15.1 3 0.15.1 yes)"
+export GH_STUB_FAIL="issue edit"
+run_record 42 0.15.1
+unset GH_STUB_FAIL
+check "17-R1 already recorded: the step succeeds without a write" "$R_RC" "0"
+check_contains "17-R1 ... the marker still records it" "$(issue_body 42)" "failed=0.15.1 -->"
+check_not_contains "17-R1 ... and no not-recorded correction is posted" "$(comments 42)" "could not be recorded"
 
 echo "--- 17 R2: held only when label on AND failed= names the latest release ---"
 seed "$(mk_held 42 0.15.1 1 0.15.1 yes)"

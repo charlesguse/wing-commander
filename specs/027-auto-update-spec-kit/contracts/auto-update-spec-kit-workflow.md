@@ -119,10 +119,13 @@ as the harness's t2 Scenario 17 cases and mutations pin them:
   settle-tracking marker as `failed=<version>` (step "Record the failed
   version in the tracking marker", the field's only write site, for both
   arms). A later failure overwrites the field; the marker's other fields
-  are kept. When the field cannot be written (no marker, a candidate that
-  is not a plain version, an unreadable body or a failed write), the step
-  comments on the issue that the hold its failure comment described is not
-  in place and the next run retries, then fails the run.
+  are kept. A marker that already records this version (a retry that
+  failed again) is left as it is. When the field cannot be written (no
+  marker, a candidate that is not a plain version or a failed write), the
+  step comments on the issue that the hold its failure comment described
+  is not in place and the next run retries, then fails the run; for an
+  unreadable body it says instead that the run cannot tell, since an
+  earlier failure of the same version may have recorded it.
 - R2 — settle holds only when ALL of: the issue carries
   `auto-update:failed`, the marker records `failed=`, and that version is
   the latest eligible release. Held means no issue write, no comment,

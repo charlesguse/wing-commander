@@ -3413,10 +3413,13 @@ jobs:
           # above told the issue this version is now held. not_recorded
           # corrects that on the issue (spec 034 FR-010: the issue alone
           # says what to consider next) before failing loudly. Best effort:
-          # the correction is itself an API call and can fail too.
-          not_recorded() { # not_recorded <log reason> <issue reason>
-            echo "::error::act: $1, so the failed version was not recorded on #$ISSUE and later runs will not hold it."
-            gh issue comment "$ISSUE" --body "The failed version could not be recorded on this issue ($2), so the hold described above is not in place: the next run retries this candidate. Job log: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+          # the correction is itself an API call and can fail too. The
+          # optional third argument replaces the consequence clause where
+          # this run cannot know it: an unreadable body may already record
+          # this version from an earlier failure, and then it IS held.
+          not_recorded() { # not_recorded <log reason> <issue reason> [<consequence>]
+            echo "::error::act: $1, so the failed version was not recorded on #$ISSUE by this run."
+            gh issue comment "$ISSUE" --body "The failed version could not be recorded on this issue ($2), ${3:-so the hold described above is not in place: the next run retries this candidate}. Job log: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
               || echo "::warning::act: could not post the not-recorded correction on #$ISSUE either."
             exit 1
           }
@@ -3426,12 +3429,22 @@ jobs:
             not_recorded "candidate version '$CANDIDATE' is not a plain version" "the candidate version is not a plain version number"
           fi
           if ! body="$(gh issue view "$ISSUE" --json body --jq .body)"; then
-            not_recorded "could not read #$ISSUE's body" "this issue's body could not be read"
+            not_recorded "could not read #$ISSUE's body" "this issue's body could not be read" \
+              "so this run cannot tell whether the hold described above is in place: it is only if an earlier failure of this same version already recorded it, and otherwise the next run retries this candidate"
           fi
           # `|| true`: see the comment-reply guard's copy of this line.
           marker_line="$(printf '%s' "$body" | grep -o '<!-- wing-commander-auto-update-spec-kit:[^>]*-->' | head -1 || true)"
           if [ -z "$marker_line" ]; then
             not_recorded "#$ISSUE carries no settle-tracking marker" "this issue carries no settle-tracking marker"
+          fi
+          # Already recorded, read as settle reads it (a maintainer removed
+          # the label to retry and the retry failed again): the hold is in
+          # place once the label is back, so there is nothing to write, and
+          # a failed rewrite must not tell the issue it is not.
+          recorded="$(printf '%s' "$marker_line" | sed -n 's/.* failed=\([0-9.]*\).*/\1/p')"
+          if [ "$recorded" = "$CANDIDATE" ]; then
+            echo "act: failed=$CANDIDATE was already recorded on #$ISSUE — later runs hold v$CANDIDATE while it is the latest release and the label is on." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
           new_marker="$(printf '%s' "$marker_line" | sed -E "s/ failed=[0-9.]*//; s/ *-->/ failed=$CANDIDATE -->/")"
           printf '%s' "$body" | sed "s|$marker_line|$new_marker|" > "$RUNNER_TEMP/failed-issue-body.md"
