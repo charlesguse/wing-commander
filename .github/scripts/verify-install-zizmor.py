@@ -91,13 +91,24 @@ PATH_APPEND_RE = re.compile(r'>>\s*"?\$\{?GITHUB_PATH\}?"?')
 # by any URL or `gh release download -R`, a release archive by name, or a
 # package-manager install.
 SECOND_HOME_RES = (
-    re.compile(r"zizmorcore/zizmor"),
+    re.compile(r"(?:zizmorcore|woodruffw)/zizmor"),
     re.compile(r"zizmor-(?:x86_64|aarch64|i686|arm)"),
     re.compile(r"\b(?:pip3?|pipx|uv|cargo|brew|npm|apt-get|apk|conda)\b[^\n]*\binstall\b"
                r"[^\n]*\bzizmor\b"),
     re.compile(r"\b(?:uvx|pipx run)\s+zizmor\b"),
 )
-SELF = os.path.basename(__file__)
+SELF_PATH = ".github/scripts/" + os.path.basename(__file__)
+# The only trees the one-home scan skips: the gates' own fixtures.
+FIXTURE_PARENT = ".github/scripts"
+# The only `if:` an install step may carry: none (board-loop), or the guard
+# implement's actionlint install uses, which runs it wherever a suite can
+# run. Anything else (`if: false`) could switch the install off with Gate
+# 179 skipping its scan quietly.
+ALLOWED_INSTALL_IFS = (
+    None,
+    "steps.pipeline-checkout.outcome == 'success' && "
+    "hashFiles('.github/scripts/run-local-gates.py') != ''",
+)
 
 
 def _read(root, rel):
@@ -364,6 +375,10 @@ def site_problems(workflows):
                     problems.append("{0} step {1!r}: the install step must be "
                                     "continue-on-error: true (a failed install skips the "
                                     "scan, never the suite)".format(label, name))
+                if st.get("if") not in ALLOWED_INSTALL_IFS:
+                    problems.append("{0} step {1!r}: the install step's if: must be absent "
+                                    "or the pipeline-checkout guard (got {2!r})".format(
+                                        label, name, st.get("if")))
                 if i > suite[0]:
                     problems.append("{0} step {1!r}: the install must come before the suite "
                                     "step".format(label, name))
@@ -404,11 +419,13 @@ def second_home_problems(root):
     fetches or installs the analyser."""
     problems = []
     for dirpath, dirnames, files in os.walk(os.path.join(root, ".github")):
-        dirnames[:] = [d for d in dirnames if d != "fixtures"]
+        here = os.path.relpath(dirpath, root).replace(os.sep, "/")
+        if here == FIXTURE_PARENT or here.startswith(FIXTURE_PARENT + "/"):
+            dirnames[:] = [d for d in dirnames if d != "fixtures"]
         for name in files:
             path = os.path.join(dirpath, name)
             rel = os.path.relpath(path, root).replace(os.sep, "/")
-            if rel == SCRIPT_PATH or name == SELF:
+            if rel in (SCRIPT_PATH, SELF_PATH):
                 continue
             try:
                 with open(path, encoding="utf-8") as f:
@@ -543,6 +560,9 @@ def _mutations():
     def workflow_opt_in(c, w, t):
         w["implement.yml"].setdefault("env", {})[OPT_IN] = "true"
 
+    def if_false(c, w, t):
+        _install_step(w, "board-loop.yml", "gate-suite-fix")["if"] = False
+
     def drop_site(c, w, t):
         steps = _job(w, "implement.yml", "gate-suite-implement-cycle")["steps"]
         steps[:] = [s for s in steps if COMPOSITE not in str(s.get("uses", ""))]
@@ -597,6 +617,8 @@ def _mutations():
         ("a call site sets the opt-in", set_opt_in, "sets " + OPT_IN),
         ("a job sets the opt-in", job_opt_in, "sets " + OPT_IN),
         ("a workflow's top-level env sets the opt-in", workflow_opt_in, "top-level env:"),
+        ("a call site's install switched off with if: false", if_false,
+         "the install step's if: must be absent"),
         ("a suite job drops the install", drop_site, "no step installs zizmor"),
         ("the install moved after the suite", after_suite, "before the suite step"),
         ("the install taken from the workspace", workspace_copy, "trusted copy"),
@@ -620,6 +642,14 @@ SECOND_HOME_CASES = (
     "uv tool install zizmor\n",
     "cargo install --locked zizmor\n",
     "uvx zizmor --offline .\n",
+    "curl -o z https://github.com/woodruffw/zizmor/releases/download/v1/z.tgz\n",
+)
+# Where a second home could hide from a scan that skipped too much: a
+# `fixtures` directory outside the gates' own, and a file sharing this
+# gate's name elsewhere. Each must still be caught.
+SECOND_HOME_PLACES = (
+    (".github", "actions", "fixtures", "x", "action.yml"),
+    (".github", "workflows", os.path.basename(__file__)),
 )
 
 
@@ -654,15 +684,19 @@ def self_test():
             failures.append("{0}: not caught for its own reason (want {1!r}, got {2})"
                             .format(name, expect, got))
     # The second-home scan reads files, so each case gets a tree of its own.
-    for case in SECOND_HOME_CASES:
+    placed = [((".github", "workflows", "x.yml"), case) for case in SECOND_HOME_CASES]
+    placed += [(where, SECOND_HOME_CASES[0]) for where in SECOND_HOME_PLACES]
+    for where, case in placed:
         tmp = tempfile.mkdtemp(prefix="wc-gate194-home-")
         try:
-            os.makedirs(os.path.join(tmp, ".github", "workflows"))
-            with open(os.path.join(tmp, ".github", "workflows", "x.yml"), "w") as f:
+            target = os.path.join(tmp, *where)
+            os.makedirs(os.path.dirname(target))
+            with open(target, "w") as f:
                 f.write("jobs:\n  x:\n    steps:\n      - run: " + case)
             ran += 1
             if not any("one home" in p for p in second_home_problems(tmp)):
-                failures.append("a second install, {0!r}: not caught".format(case.strip()))
+                failures.append("a second install, {0!r} in {1}: not caught".format(
+                    case.strip(), "/".join(where)))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
     if _harness_tools():

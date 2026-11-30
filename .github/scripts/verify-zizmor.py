@@ -24,8 +24,8 @@ THE RULE
    wing-commander-install-zizmor step failed (Gate 194), or when the head
    pins another version than the trusted copy installed
    (contained-gate-suite.sh then runs the suite without it on PATH); and
-   implement's retry-leg suite, which installs none. A wrong version, or an analyser that fails mid-scan, fails
-   everywhere. Every run also checks that lint-workflows.yml's Gate 179
+   implement's retry-leg suite, which installs none. A wrong version, or
+   an analyser that fails mid-scan, fails everywhere. Every run also checks that lint-workflows.yml's Gate 179
    step still sets the opt-in, so dropping it fails here instead of
    quietly skipping the scan in CI.
 2. The file set is found by glob (workflows and composites, nested ones

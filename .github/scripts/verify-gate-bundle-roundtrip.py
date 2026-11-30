@@ -192,9 +192,13 @@ def round_trip(shared, tmp, change, site="board-fix", base_override=None, meta_e
 
 def zizmor_world(head_pin, expect_on_path):
     """An agent change that pins zizmor at head_pin and whose suite passes
-    only when `zizmor` is (expect_on_path) or is not on its PATH."""
-    suite = ("import shutil, sys\n"
-             "found = shutil.which('zizmor') is not None\n"
+    only when the installed $RUNNER_TEMP/zizmor-bin is (expect_on_path) or
+    is not on its PATH. It asks about that directory, not about any
+    `zizmor`: another one elsewhere on the machine's PATH is not the
+    installed analyser."""
+    suite = ("import os, sys\n"
+             "zbin = os.path.join(os.environ.get('RUNNER_TEMP', ''), 'zizmor-bin')\n"
+             "found = zbin in os.environ.get('PATH', '').split(os.pathsep)\n"
              "print('PASS  zizmor-path.py' if found == {0} else "
              "'FAIL  zizmor-path.py (zizmor on PATH: %s)' % found)\n"
              "sys.exit(0 if found == {0} else 1)\n").format(expect_on_path)
@@ -218,11 +222,27 @@ def installed_zizmor_env(tmp, version):
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("#!/bin/sh\necho 'zizmor {0}'\n".format(version))
     os.chmod(path, 0o755)
-    # Any zizmor already on this machine's PATH (lint installs one before
-    # this gate runs) is left out, so the suite sees only this one.
-    rest = [d for d in os.environ.get("PATH", "").split(os.pathsep)
-            if d and not os.path.exists(os.path.join(d, "zizmor"))]
-    return {"RUNNER_TEMP": runner_temp, "PATH": os.pathsep.join([zbin] + rest)}
+    # The rest of the PATH as a machine with zizmor installed system-wide
+    # has it (lint installs one before this gate runs; a package manager
+    # puts one beside python3 and git): one directory holding every tool
+    # this machine's PATH offers and another zizmor. The suite must still
+    # find its tools, and only the installed directory may come off.
+    system = os.path.join(tmp, "system-bin")
+    os.makedirs(system)
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        try:
+            names = os.listdir(d) if d else []
+        except OSError:
+            continue
+        for name in names:
+            link = os.path.join(system, name)
+            if name != "zizmor" and not os.path.lexists(link):
+                os.symlink(os.path.join(d, name), link)
+    other = os.path.join(system, "zizmor")
+    with open(other, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\necho 'zizmor 0.0.1'\n")
+    os.chmod(other, 0o755)
+    return {"RUNNER_TEMP": runner_temp, "PATH": os.pathsep.join([zbin, system])}
 
 
 def checks(shared):
