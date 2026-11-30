@@ -756,19 +756,27 @@ jobs:
                 # Read as a whole number of days before the arithmetic: a
                 # value like "abc", "3.5" or "08" made `$(( ))` fail and, under
                 # the runner's `bash -e`, ended the step with no verdict.
-                warning_days="$(printf '%s' "${MAINTAINER_TOKEN_EXPIRY_WARNING_DAYS:-14}" | tr -d '[:space:]')"
-                case "$warning_days" in
-                  ''|*[!0-9]*)
+                # Only surrounding whitespace is ignored ("1 4" is not 14),
+                # and more than 9 significant digits is refused: bash
+                # arithmetic wraps silently past 2^63, which turned the
+                # warning off with no error.
+                warning_days="${MAINTAINER_TOKEN_EXPIRY_WARNING_DAYS:-14}"
+                warning_days="${warning_days#"${warning_days%%[![:space:]]*}"}"
+                warning_days="${warning_days%"${warning_days##*[![:space:]]}"}"
+                warning_digits="${warning_days#"${warning_days%%[!0]*}"}"
+                warning_days_ok=true
+                case "$warning_days" in ''|*[!0-9]*) warning_days_ok=false ;; esac
+                [ "${#warning_digits}" -le 9 ] || warning_days_ok=false
+                if [ "$warning_days_ok" = false ]; then
                     echo "ok=false" >> "$GITHUB_OUTPUT"
                     {
                       echo 'verdict<<AUTO_RELEASE_VERDICT_EOF'
-                      bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity expiry warning window" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN_EXPIRY_WARNING_DAYS unset or a whole number of days" "'${MAINTAINER_TOKEN_EXPIRY_WARNING_DAYS}'" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN_EXPIRY_WARNING_DAYS" "pre-stage:$MODE"
+                      bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" "$HEAD_SHA" "fixture maintainer identity expiry warning window" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN_EXPIRY_WARNING_DAYS unset or a whole number of days of at most 9 digits" "'${MAINTAINER_TOKEN_EXPIRY_WARNING_DAYS}'" "WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN_EXPIRY_WARNING_DAYS" "pre-stage:$MODE"
                       echo 'AUTO_RELEASE_VERDICT_EOF'
                     } >> "$GITHUB_OUTPUT"
-                    echo "::error::wing-commander auto-release verify-e2e: WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN_EXPIRY_WARNING_DAYS is not a whole number of days -- see docs/setup.md."
+                    echo "::error::wing-commander auto-release verify-e2e: WING_COMMANDER_AUTO_RELEASE_E2E_MAINTAINER_TOKEN_EXPIRY_WARNING_DAYS is not a whole number of days of at most 9 digits -- see docs/setup.md."
                     exit 0
-                    ;;
-                esac
+                fi
                 warning_seconds=$(( 10#$warning_days * 86400 ))
                 if [ "$expiry_epoch" -le "$(( now_epoch + warning_seconds ))" ]; then
                   echo "expiry-warning=$expiry_header" >> "$GITHUB_OUTPUT"
