@@ -88,6 +88,9 @@ asserting an exact key set) — no consumer-side breaking change.
   locally (no push) and inspected the same way every stage's
   `verify-image-prerequisites` job inspects an adopter's image:
   `docker run --rm --entrypoint sh "$IMAGE" -c 'for t in $REQUIRED_TOOLS; do command -v "$t" || echo "missing:$t"; done'`.
+- **Other probes**: the same image also runs the git floor
+  (`image-git-floor.sh`) and glibc dynamic loader (`image-glibc-loader.sh`)
+  checks every stage's probe runs, each in its own container start.
 - **Canonical list**: `.github/scripts/required-tools.txt` (unchanged file,
   new consumer).
 - **Registration**: a step in `.github/workflows/lint-workflows.yml`

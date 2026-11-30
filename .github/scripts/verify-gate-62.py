@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gate 62 - the e2e reference image has required-tools.txt and this repo's implement prerequisites.
+"""Gate 62 - the e2e reference image has required-tools.txt, the git floor, the glibc loader and this repo's implement prerequisites.
 
 Gate 186's existing drift check is purely textual: it compares the
 `REQUIRED_TOOLS=` string literal embedded in each stage's
@@ -20,7 +20,10 @@ verify-image-prerequisites job already runs against an adopter's image
       'for t in $REQUIRED_TOOLS; do command -v "$t" || echo "missing:$t"; done'
 
 against .github/scripts/required-tools.txt, naming every missing tool at
-once rather than stopping at the first.
+once rather than stopping at the first. It also runs the two other probes
+every stage's image check runs, each in a container start of its own: the
+git floor (image-git-floor.sh) and the glibc dynamic loader the agent
+action's Bun needs (image-glibc-loader.sh).
 
 required-tools.txt is the ADOPTER contract, and it deliberately omits what
 only this repository's own implement jobs need: wing-commander pins its

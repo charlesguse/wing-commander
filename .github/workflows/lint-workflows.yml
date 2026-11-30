@@ -3260,15 +3260,16 @@ jobs:
       # REQUIRED_TOOLS= literal against required-tools.txt) and cannot fail
       # if .github/docker/e2e-reference-image/Dockerfile silently stops
       # installing a tool the text still claims to install. This gate
-      # builds the reference image locally and runs the same tool-presence
-      # probe every stage's verify-image-prerequisites job runs against an
-      # adopter's image, so it can actually fail on its own subject. It also
-      # checks the image against this repository's own implement
-      # prerequisites (#989) -- see .github/docker/e2e-reference-image/Dockerfile.
-      - name: Gate 62 — the e2e reference image has required-tools.txt and this repo's implement prerequisites
+      # builds the reference image locally and runs the same probes every
+      # stage's verify-image-prerequisites job runs against an adopter's
+      # image (tool presence, the git floor, the glibc dynamic loader), so
+      # it can actually fail on its own subject. It also checks the image
+      # against this repository's own implement prerequisites (#989) -- see
+      # .github/docker/e2e-reference-image/Dockerfile.
+      - name: Gate 62 — the e2e reference image has required-tools.txt, the git floor, the glibc loader and this repo's implement prerequisites
         if: "!cancelled()"
         run: python3 .github/scripts/verify-gate-62.py
-      - name: Gate 62 self-test — a Dockerfile that drops a required tool or an implement prerequisite fails
+      - name: Gate 62 self-test — a Dockerfile that drops a required tool or an implement prerequisite, or a probe that misses the git floor or glibc loader, fails
         if: "!cancelled()"
         run: python3 .github/scripts/verify-gate-62.py --self-test
 
