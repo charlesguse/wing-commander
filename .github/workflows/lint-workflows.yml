@@ -1025,6 +1025,21 @@ jobs:
       # `permission-actions: read` stopped run 45614694181 that way. A
       # level that is not a literal read or write fails as unverifiable.
       #
+      # (h) checks a call made with a token whose mint names `permission-*`
+      # inputs against those inputs, not against the docs/setup.md grant
+      # (bl-ea0caba2): the token follows the mint's step id through `env:`,
+      # a `GH_TOKEN=` prefix and a composite's inputs, as (b) and (f)
+      # already resolve it. GitHub refuses a call outside a narrowed
+      # token's scopes even where the installation holds them, as the
+      # shared reviewer's record comment was in T044 (run 45628429265,
+      # fixed by #1242). A `POST .../issues/N/comments` under such a token
+      # needs issues: write and pull-requests: write, because N may be
+      # either; a call site that only ever posts on one kind says so in
+      # gate-12-comment-target-waivers.json and needs that kind's scope
+      # alone. An entry that matches no such call fails as stale. A mint
+      # with no `permission-*` input is the whole grant and is checked
+      # as (d) says.
+      #
       # Cross-repository `gh api repos/OWNER/REPO/...` calls (a literal,
       # different owner/repo — e.g. auto-update-spec-kit.yml's read of
       # `github/spec-kit`'s public releases) are out of scope: the App's
@@ -5098,7 +5113,9 @@ jobs:
       # .github/scripts/zizmor-findings-waivers.json does not record. This
       # step installs that version and verifies the release checksum from
       # the pin file before extracting it; on any failure the gate step
-      # below still runs and fails with "analyser missing", never a pass.
+      # below still runs and fails with "analyser missing", never a pass:
+      # its WING_COMMANDER_REQUIRE_ZIZMOR opt-in is what makes a missing
+      # analyser a failure here and a skip note elsewhere (#1235's pattern).
       - name: Install the pinned zizmor for Gate 179 (checksum-verified)
         if: "!cancelled()"
         run: |
@@ -5118,6 +5135,8 @@ jobs:
           echo "$RUNNER_TEMP/zizmor-bin" >> "$GITHUB_PATH"
       - name: Gate 179 — the pinned zizmor finds nothing the accepted-findings register does not record
         if: "!cancelled()"
+        env:
+          WING_COMMANDER_REQUIRE_ZIZMOR: "true"
         run: python3 .github/scripts/verify-zizmor.py
       - name: Gate 179 self-test — an unwaived finding, a stale or duplicate record, a missing or wrong analyser, an empty file set, unparsable output, a removed self-repository reason, a second trusted-publisher list and a differing policy each fail
         if: "!cancelled()"
