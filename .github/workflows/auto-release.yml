@@ -1036,7 +1036,9 @@ jobs:
           MODE: ${{ needs.detect.outputs.mode }}
         run: |
           set -uo pipefail
-          v="$(sed -n 's/.*SPECKIT_SUPPORTED_VERSION: "\([^"]*\)".*/\1/p' e2e-source/.github/actions/wing-commander-preflight/action.yml | head -1)"
+          # `|| v=""`: the runner's bash is -e, so a missing file (sed exits
+          # 2) would otherwise end the step here with no verdict.
+          v="$(sed -n 's/.*SPECKIT_SUPPORTED_VERSION: "\([^"]*\)".*/\1/p' e2e-source/.github/actions/wing-commander-preflight/action.yml | head -1)" || v=""
           if [ -z "$v" ]; then
             # A verdict, not `exit 1`: this job's contract (see the comment
             # above verify-e2e) is that every step degrades to a verdict the
@@ -2594,8 +2596,8 @@ jobs:
               return 0
             fi
             # A pass clears every unrecorded failure, so what is left is
-            # mode-owned failures, a pre-stage one (any verifying run in
-            # either mode clears it), or both; each is worded for itself.
+            # mode-owned failures, a pre-stage one (a pass in either mode
+            # clears it), or both; each is worded for itself.
             local word modes="" awaits="" closes=""
             local pre_stage=false
             for word in $remaining; do

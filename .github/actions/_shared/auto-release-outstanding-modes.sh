@@ -20,10 +20,9 @@
 #     `container`, `default-runner` or `pre-stage`; anything else (no Mode
 #     line, an `unknown (...)` or `not mode-specific (...)` value) is
 #     `unrecorded`. `pre-stage` is a verify-e2e failure from before the
-#     stages ran that fails the same way on either turn (an unset or wrong
-#     variable or credential, an unreachable test repository, a failed
-#     reset, scaffold or kickoff); auto-release-verdict.sh writes it
-#     (bl-5d622748).
+#     stages ran that fails the same way on either turn; auto-release-
+#     verdict.sh writes it, and auto-release.yml's comment above the
+#     configuration step lists which steps record it (bl-5d622748).
 #   - a pass note: a bot comment carrying a `**Passed mode**:` line, which
 #     report posts when a success clears part of the record but not all of
 #     it. Its first word is `container`, `default-runner` or `none` (a

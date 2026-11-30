@@ -85,7 +85,8 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from wc_shell_harness import (  # noqa: E402
-    ensure_jq, find_step, resolve_bash, run_step, step_shell, use_utf8_stdout)
+    ensure_jq, find_job, find_step, resolve_bash, run_step, step_shell,
+    use_utf8_stdout)
 
 WORKFLOW = ".github/workflows/auto-release.yml"
 STEP = "Determine this run's outcome"
@@ -1367,6 +1368,12 @@ PRE_STAGE_CASES = [
     (RESET_STEP, "the reset could not be pushed",
      dict(OK="false", FAILURE_STAGE="push", E2E_REPO="o/r")),
     (SPECKIT_STEP, "no SPECKIT_SUPPORTED_VERSION at the verified head", dict()),
+    # The lookup's sed fails outright when the file is gone; under the
+    # runner's `bash -e` that ended the step with no verdict, which report
+    # then filed under the turn's mode (found by review pass 1 of the
+    # reworked #1408).
+    (SPECKIT_STEP, "the verified head has no preflight action file",
+     dict(HARNESS_NO_PREFLIGHT="1")),
     (PIN_CHECK_STEP, "e2e-pin crashed and published no tag",
      dict(PIN_TAG="", PIN_FAILURE="", E2E_REPO="o/r")),
     (SCAFFOLD_STEP, "specify init failed",
@@ -1428,12 +1435,15 @@ def run_upstream(step_name, script, env, extra, tmproot):
     _stage_shared(workdir)
     os.makedirs(os.path.join(workdir, "e2e-test-repo"))
     # The verified head's preflight action, with no SPECKIT_SUPPORTED_VERSION
-    # line, as the Spec Kit version lookup reads it from the checkout.
+    # line, as the Spec Kit version lookup reads it from the checkout (or
+    # no file at all, for HARNESS_NO_PREFLIGHT, which the step never sees).
+    extra = dict(extra)
     preflight = os.path.join(workdir, "e2e-source", ".github", "actions",
                              "wing-commander-preflight", "action.yml")
     os.makedirs(os.path.dirname(preflight))
-    with open(preflight, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write("name: preflight\n")
+    if not extra.pop("HARNESS_NO_PREFLIGHT", ""):
+        with open(preflight, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("name: preflight\n")
     for name, text in (("gh", STUB_GH_UPSTREAM), ("uvx", STUB_UVX)):
         path = os.path.join(bindir, name)
         with open(path, "w", encoding="utf-8", newline="\n") as fh:
@@ -1540,9 +1550,16 @@ def _mode_guarded_lines(script):
 
 def site_failures(steps):
     """Every verdict call in verify-e2e passes "$MODE" exactly where only
-    that mode's turn runs the check, and "pre-stage:$MODE" everywhere else."""
+    that mode's turn runs the check, and "pre-stage:$MODE" everywhere else.
+    `steps` holds every verify-e2e step that calls the verdict helper (see
+    upstream_steps), so a new or renamed step is held to the same rule."""
     failures = []
-    for name in VERDICT_CALL_STEPS:
+    for name in sorted(set(VERDICT_CALL_STEPS) | set(steps)):
+        if name not in steps:
+            failures.append(f"[bl-5d622748: {name!r}] is no longer a verify-e2e step "
+                            f"that calls the verdict helper -- update this harness "
+                            f"alongside the step")
+            continue
         script = steps[name][0]
         guarded = _mode_guarded_lines(script)
         calls = 0
@@ -1569,7 +1586,11 @@ def site_failures(steps):
 
 
 def upstream_steps():
-    return {name: render_step(find_step(WORKFLOW, name)) for name in VERDICT_CALL_STEPS}
+    """Every verify-e2e step whose run: calls the verdict helper, the named
+    cases' steps and any other, so site_failures misses none of them."""
+    names = [s.get("name") for s in (find_job(WORKFLOW, "verify-e2e").get("steps") or [])
+             if "auto-release-verdict.sh" in str(s.get("run") or "")]
+    return {name: render_step(find_step(WORKFLOW, name)) for name in names}
 
 
 def _step_swap(steps, name, old, new, count=None):
@@ -1617,6 +1638,12 @@ def upstream_mutations(steps):
     out.append(("bl-5d622748: the default-runner-only blanking check recorded as "
                 "pre-stage", _line_swap(steps, SCAFFOLD_STEP,
                                         "blanking the container-image passthrough"), {}))
+    unnamed = dict(steps)
+    unnamed["A verify-e2e step no case names"] = (
+        'bash .github/actions/_shared/auto-release-verdict.sh "fail-infra" '
+        '"$HEAD_SHA" "a new pre-stage check" "it passes" "it failed" "$E2E_REPO" "$MODE"', {})
+    out.append(("bl-5d622748: a verdict call in a verify-e2e step no case names "
+                "passes the turn's mode, unchecked", unnamed, {}))
     rel = OUTSTANDING_SCRIPT_REL
     out.append(("bl-5d622748 rule: a day that verified nothing clears a pre-stage "
                 "failure", steps, _shared_swap(
