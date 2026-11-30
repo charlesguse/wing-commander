@@ -901,8 +901,11 @@ CORPUS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                       "if-expression-corpus.json")
 CORPUS_KNOWN = ("github.", "inputs.", "needs.", "vars.", "env.")
 # Corpus entries where an evaluator here knowingly differs from GitHub's
-# published evaluator: {(evaluator, expr, ctx): reason}. Never drop an
-# entry from the corpus to get green; list it here, where it is counted.
+# published evaluator: {(evaluator, expr, ctx, the runner's verdict):
+# reason}. The verdict is part of the key, so a listed entry whose reading
+# changes again (to an error, a crash or the other boolean) is a new
+# disagreement (code review of #1419, pass 2). Never drop an entry from
+# the corpus to get green; list it here, where it is counted.
 # Each one below is where that package and the Actions runner's own
 # evaluator differ and wc_gha_expr.py follows the runner (code review of
 # #1419, pass 1). Files are under actions/runner's src/Sdk/DTExpressions2/
@@ -929,37 +932,37 @@ _TRIM = ("the runner trims a string with .NET's String.Trim() before reading a "
 _ENV = ("a Linux or macOS runner holds env case-sensitively "
         "(src/Runner.Worker/ExecutionContext.cs, CaseSensitiveDictionaryContextData)")
 KNOWN_DIFFERENCES = {
-    ("evaluate_if", "'0X10' == 16", "running"): _RADIX,
-    ("evaluate_if", "0X10 == 16", "running"): _RADIX,
-    ("evaluate_if", "'0O17' == 15", "running"): _RADIX,
-    ("evaluate_if", "'0b11' == 3", "running"): _RADIX,
-    ("evaluate_if", "0b11 == 3", "running"): _RADIX,
-    ("evaluate_if", "'0xffffffff' == -1", "running"): _RADIX,
-    ("evaluate_if", "'0x100000000' == 4294967296", "running"): _RADIX,
-    ("evaluate_if", "'\u00df' == 'SS'", "running"): _FOLD,
-    ("evaluate_if", "startsWith('\u00df', 'S')", "running"): _FOLD,
-    ("evaluate_if", "'\ufb00' == 'FF'", "running"): _FOLD,
-    ("evaluate_if", "contains('\u0130', 'i')", "running"):
+    ("evaluate_if", "'0X10' == 16", "running", False): _RADIX,
+    ("evaluate_if", "0X10 == 16", "running", 'error'): _RADIX,
+    ("evaluate_if", "'0O17' == 15", "running", False): _RADIX,
+    ("evaluate_if", "'0b11' == 3", "running", False): _RADIX,
+    ("evaluate_if", "0b11 == 3", "running", 'error'): _RADIX,
+    ("evaluate_if", "'0xffffffff' == -1", "running", True): _RADIX,
+    ("evaluate_if", "'0x100000000' == 4294967296", "running", False): _RADIX,
+    ("evaluate_if", "'\u00df' == 'SS'", "running", False): _FOLD,
+    ("evaluate_if", "startsWith('\u00df', 'S')", "running", False): _FOLD,
+    ("evaluate_if", "'\ufb00' == 'FF'", "running", False): _FOLD,
+    ("evaluate_if", "contains('\u0130', 'i')", "running", False):
         "the runner's contains() is IndexOf with OrdinalIgnoreCase "
         "(Sdk/Functions/Contains.cs): 'i' upper-cases to 'I', never to U+0130",
-    ("evaluate_if", "format('{0}', 1e-7) == '1e-7'", "running"): _NUMBER_TEXT,
-    ("evaluate_if", "format('{0}', 1e15) == '1000000000000000'", "running"):
+    ("evaluate_if", "format('{0}', 1e-7) == '1e-7'", "running", False): _NUMBER_TEXT,
+    ("evaluate_if", "format('{0}', 1e15) == '1000000000000000'", "running", False):
         _NUMBER_TEXT,
-    ("evaluate_if", "format('{0x}', 'a') == 'a'", "running"): _FORMAT,
-    ("evaluate_if", "format('{0:x}', 'a') == 'a'", "running"): _FORMAT,
-    ("evaluate_if", "format('{0:}}}', 'a') == 'a}'", "running"): _FORMAT,
-    ("evaluate_if", "'infinity' == Infinity", "running"): _INFINITY,
-    ("evaluate_if", "'+INFINITY' > 5", "running"): _INFINITY,
-    ("evaluate_if", "'-infinity' == -Infinity", "running"): _INFINITY,
-    ("evaluate_if", "-infinity < 0", "running"): _INFINITY,
-    ("evaluate_if", "fromJSON('Infinity') > 1", "running"): _FROM_JSON,
-    ("evaluate_if", "fromJSON('-Infinity') < 0", "running"): _FROM_JSON,
-    ("evaluate_if", "!fromJSON('NaN')", "running"): _FROM_JSON,
-    ("evaluate_if", "fromJSON('[NaN]')", "running"): _FROM_JSON,
-    ("evaluate_if", "'\x853' == 3", "running"): _TRIM,
-    ("evaluate_if", "'\ufeff3' == 3", "running"): _TRIM,
-    ("evaluate_if", "env.word == 'abc'", "env-set"): _ENV,
-    ("evaluate_if", "env.Word", "env-set"): _ENV,
+    ("evaluate_if", "format('{0x}', 'a') == 'a'", "running", 'error'): _FORMAT,
+    ("evaluate_if", "format('{0:x}', 'a') == 'a'", "running", 'error'): _FORMAT,
+    ("evaluate_if", "format('{0:}}}', 'a') == 'a}'", "running", 'error'): _FORMAT,
+    ("evaluate_if", "'infinity' == Infinity", "running", True): _INFINITY,
+    ("evaluate_if", "'+INFINITY' > 5", "running", True): _INFINITY,
+    ("evaluate_if", "'-infinity' == -Infinity", "running", True): _INFINITY,
+    ("evaluate_if", "-infinity < 0", "running", True): _INFINITY,
+    ("evaluate_if", "fromJSON('Infinity') > 1", "running", True): _FROM_JSON,
+    ("evaluate_if", "fromJSON('-Infinity') < 0", "running", True): _FROM_JSON,
+    ("evaluate_if", "!fromJSON('NaN')", "running", True): _FROM_JSON,
+    ("evaluate_if", "fromJSON('[NaN]')", "running", True): _FROM_JSON,
+    ("evaluate_if", "'\x853' == 3", "running", True): _TRIM,
+    ("evaluate_if", "'\ufeff3' == 3", "running", False): _TRIM,
+    ("evaluate_if", "env.word == 'abc'", "env-set", False): _ENV,
+    ("evaluate_if", "env.Word", "env-set", False): _ENV,
 }
 
 
@@ -999,7 +1002,7 @@ def corpus_failures():
     failures, certain, used = [], 0, set()
 
     def differs(evaluator, entry, got):
-        key = (evaluator, entry["expr"], entry["ctx"])
+        key = (evaluator, entry["expr"], entry["ctx"], got)
         if key in KNOWN_DIFFERENCES:
             used.add(key)
             return
@@ -1053,6 +1056,29 @@ def corpus_failures():
     for key in sorted(set(KNOWN_DIFFERENCES) - used):
         failures.append("known difference {0!r} no longer differs; remove it".format(key))
     return failures, len(corpus["entries"]), certain, len(used)
+
+
+def known_difference_reading_failures():
+    """A listed known difference holds only the runner's verdict: if
+    evaluate_if's reading of it changes again, here to an error, the
+    corpus check must fail, never count it as known."""
+    import wc_gha_expr
+    real = wc_gha_expr.evaluate_if
+    expr = "'0xffffffff' == -1"
+
+    def broken(text, ctx, known=None):
+        if text == expr:
+            raise ValueError("broken on purpose")
+        return real(text, ctx, known)
+    wc_gha_expr.evaluate_if = broken
+    try:
+        found = corpus_failures()[0]
+    finally:
+        wc_gha_expr.evaluate_if = real
+    if any(expr in f and " as error;" in f for f in found):
+        return []
+    return ["a known difference read as an error instead of the runner's verdict "
+            "({0!r}) is not reported as a disagreement".format(expr)]
 
 
 def evaluator_context_failures():
@@ -1224,6 +1250,7 @@ def main():
         found, n_corpus, n_certain, n_known = corpus_failures()
         failures += found
         failures += evaluator_context_failures()
+        failures += known_difference_reading_failures()
         for label, kind, mutate, expect in MUTATIONS:
             if kind == "doc":
                 doc = mutate(yaml.safe_load(text))
