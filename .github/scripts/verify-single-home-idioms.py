@@ -2184,16 +2184,24 @@ def _sf_bash_step(doc, ctx, step):
         return True
     words = str(shell).split()
     if not words:
-        return False
+        # `shell: ""` falls back to the default (bash) shell.
+        return True
     if words[0].startswith("${{"):
         return True
     # A custom shell names its program by path (`/usr/bin/bash -e {0}`),
-    # possibly through env; main's scanner checked those steps too (#1413
-    # review pass 3).
-    first = os.path.basename(words[0])
-    if first == "env" and len(words) > 1:
-        first = os.path.basename(words[1])
-    return first in ("bash", "sh")
+    # possibly through env (`env -i bash`, `env -S bash`, `env A=b bash`);
+    # main's scanner checked those steps too (#1413 review pass 3). Only a
+    # program known not to read shell text is skipped, so an unlisted shell
+    # (`bash.exe`, a Windows path, dash, zsh, ksh) is lexed, never dropped.
+    def program(word):
+        name = word.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        return name[:-4] if name.endswith(".exe") else name
+    first = program(words[0])
+    if first == "env":
+        rest = [w for w in words[1:]
+                if not w.startswith("-") and "=" not in w]
+        first = program(rest[0]) if rest else ""
+    return first not in ("pwsh", "powershell", "python", "python3", "cmd")
 
 
 def check_substitution_fallback(root="."):
@@ -4035,6 +4043,16 @@ def run_selftest():
         "on: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n"
         "      - shell: /usr/bin/env bash -e {0}\n        run: |\n"
         "          n=\"$(jq length \"$f\" || echo 0)\"\n")
+    # bl-dd649509: a shell other than bash/sh is still lexed unless it is
+    # known not to read shell text.
+    for i, sh in enumerate(("env -i bash", "env -S bash -e {0}", "bash.exe",
+                            "C:\\\\Git\\\\bin\\\\bash.exe -e {0}", "dash",
+                            "zsh", "ksh", "''")):
+        selftest_third_paste_fails(
+            "substitution-fallback", f".github/workflows/third-subst-sh{i}.yml",
+            "on: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n"
+            f"      - shell: {sh}\n        run: |\n"
+            "          n=\"$(jq length \"$f\" || echo 0)\"\n")
     selftest_substitution_fallback_unlexable_line()
     selftest_substitution_fallback_lexer_negatives_pass()
     selftest_substitution_fallback_safe_shapes_pass()
