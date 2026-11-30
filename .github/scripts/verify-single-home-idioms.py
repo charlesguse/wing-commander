@@ -2078,6 +2078,10 @@ def _sh_test_ternary(text, toks, k):
         return False
     tests = 0
     for name, nxt, after in cmds[:-1]:
+        if nxt == "|":
+            # Its stdout feeds the next command in the pipeline, not the
+            # substitution (`jq . f | { [ -f a ] && echo y || echo n; }`).
+            continue
         is_test = name in ("[", "[[", "test")
         tests += is_test
         if is_test and nxt == "&&":
@@ -3323,7 +3327,8 @@ def selftest_substitution_fallback_safe_shapes_pass():
                "          g=\"$(\n"
                "            [ -f \"$f\" ] &&\n\n"
                "            echo y || echo n\n"
-               "          )\"\n")
+               "          )\"\n"
+               "          h=\"$(jq . \"$f\" | { [ -f a ] && echo y || echo n; })\"\n")
         _write(tmp, ".github/actions/_shared/safe-subst.sh",
                "#!/usr/bin/env bash\n"
                "n=\"$(git rev-list --count \"$a..HEAD\" 2>/dev/null)\" || n=0\n")
