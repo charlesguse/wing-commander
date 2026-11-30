@@ -59,16 +59,23 @@ feature:
   "expected": "<string>",
   "observed": "<string>",
   "evidence_url": "<url — for a container-mode run, the verify-image-prerequisites job run>",
-  "mode": "container | default-runner | not mode-specific (...)",
+  "mode": "container | default-runner | pre-stage (...)",
   "container_image_configured": "<boolean, present only when mode == container>"
 }
 ```
 
-`mode` is `not mode-specific (failed before the stages ran, on a <mode>-mode
-turn)` on the `fail-infra` verdicts that fail the same way on either turn
-(the test-repository configuration, its reachability, the pin tag), so the
-failure report owns no single mode and any later success clears it
-(specs/045 contracts/release-dispatch.md; the backlog line bl-5d622748).
+`mode` is `pre-stage (failed before the stages ran, the same on either
+turn; this was a <mode>-mode turn)` on the `fail-infra` verdicts from
+before the stages ran that fail the same way on either turn (the
+test-repository configuration and reachability, the fixture maintainer
+credential, leftover close, the reset, the Spec Kit version lookup, the
+pin tag, the scaffold, the kickoff); call sites pass `pre-stage:<mode>`
+and `auto-release-verdict.sh` writes the wording. The failure report then
+reads as `pre-stage`: a later pass in either mode clears it, a day that
+verified nothing does not (specs/045 contracts/release-dispatch.md; the
+backlog line bl-5d622748). The verdicts of checks only one mode's turn
+runs keep that mode: the credential's container-only probe, the
+container-image evidence, the default-runner blanking, and the poll.
 
 Consumers of this JSON today (`decide-version`, `report`) already read it via
 `fromJSON(needs.verify-e2e.outputs.verdict || '{}')` and must tolerate

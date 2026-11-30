@@ -32,6 +32,13 @@ static checks then pin the job conditions that consume its output
 (e2e-pin and verify-e2e on run-verification, decide-version still on
 has-new-work), and mutations put the mode-blind shapes back.
 
+bl-5d622748 added `pre-stage`: a verify-e2e failure from before the stages
+ran, which fails the same way on either turn. detect re-checks it on ANY
+turn, not only the one it landed on, because a pass in either mode clears
+it and a quiet day does not; an unrecorded failure still re-checks on no
+turn. The decision is the shared reader's `--recheck`, so the scenarios
+below also run against mutated copies of that script.
+
 Usage: python3 .github/scripts/verify-auto-release-mode.py
 Requires: bash, jq. See wc_shell_harness.py for running this on Windows.
 """
@@ -49,7 +56,7 @@ from wc_shell_harness import (  # noqa: E402
 WORKFLOW = ".github/workflows/auto-release.yml"
 STEP = "Derive this run's execution mode (container vs default-runner)"
 VERIFY_STEP = ("Decide whether this run verifies (unreleased head, or an "
-               "open failure in this run's mode)")
+               "open failure this turn can re-check)")
 
 BASH = None
 
@@ -259,6 +266,14 @@ COLLISION_BODY = "**Classification**: version collision\n\n**Verified head**: ab
 CONTAINER_PASS_NOTE = ("**Passed mode**: container\n\nv2.7.7 released. Still "
                        "outstanding on this issue: default-runner\n")
 DEFAULT_RUNNER_PASS_NOTE = "**Passed mode**: default-runner\n\nv2.7.7 released.\n"
+PRE_STAGE_BODY = ("**Classification**: infrastructure (fail-infra)\n\n"
+                  "**Verified head**: abc\n\n**Mode**: pre-stage (failed before the "
+                  "stages ran, the same on either turn; this was a container-mode "
+                  "turn)\n")
+QUIET_DAY_PASS_NOTE = ("**Passed mode**: none (nothing verified, so it clears only "
+                       "unrecorded failures: a collision, a release failure, a job "
+                       "crash)\n\nv2.7.7 already released. Still outstanding on "
+                       "this issue: pre-stage\n")
 
 # (name, HAS_NEW_WORK, MODE, issues JSON (None: the list read fails),
 #  comments JSON (None: the comment read fails), expected run-verification,
@@ -319,6 +334,31 @@ VERIFY_SCENARIOS = [
      "false", "container", _issues(COLLISION_BODY),
      _comments((BOT, "**Mode**: container (quoted in passing)\n")),
      "false", "unrecorded", "966"),
+    # bl-5d622748: a failure from before the stages ran.
+    ("no unreleased head, open pre-stage failure filed on a container turn, "
+     "container turn: re-verified",
+     "false", "container", _issues(PRE_STAGE_BODY), NO_COMMENTS,
+     "true", "pre-stage", "966"),
+    ("no unreleased head, open pre-stage failure filed on a container turn, "
+     "default-runner turn: re-verified too -- either mode's pass clears it",
+     "false", "default-runner", _issues(PRE_STAGE_BODY), NO_COMMENTS,
+     "true", "pre-stage", "966"),
+    ("a quiet day's pass note does not clear a pre-stage failure: still "
+     "re-verified",
+     "false", "default-runner", _issues(PRE_STAGE_BODY),
+     _comments((BOT, QUIET_DAY_PASS_NOTE)), "true", "pre-stage", "966"),
+    ("a default-runner pass note clears a pre-stage failure filed on a "
+     "container turn: nothing left to re-verify",
+     "false", "container", _issues(PRE_STAGE_BODY),
+     _comments((BOT, DEFAULT_RUNNER_PASS_NOTE)), "false", "", "966"),
+    ("a pre-stage failure appended to an unrecorded issue re-verifies; the "
+     "unrecorded one alone would not",
+     "false", "default-runner", _issues(UNKNOWN_BODY),
+     _comments((BOT, PRE_STAGE_BODY)), "true", "pre-stage unrecorded", "966"),
+    ("a container failure beside a pre-stage one: the default-runner turn "
+     "re-verifies for the pre-stage one",
+     "false", "default-runner", _issues(CONTAINER_BODY),
+     _comments((BOT, PRE_STAGE_BODY)), "true", "container pre-stage", "966"),
     ("no open failure issue, nothing unreleased: a quiet day",
      "false", "container", "[]", NO_COMMENTS, "false", "", ""),
     ("unreleased head, no open failure: verified, as before",
@@ -343,16 +383,22 @@ OUTSTANDING_REL = os.path.join(".github", "actions", "_shared",
                                "auto-release-outstanding-modes.sh")
 
 
-def run_verify_step(script, has_new_work, mode, issues, comments, tmproot):
+def run_verify_step(script, has_new_work, mode, issues, comments, tmproot,
+                    reader=None):
     import shutil
     workdir = tempfile.mkdtemp(dir=tmproot)
     runner_temp = tempfile.mkdtemp(dir=tmproot)
     bindir = tempfile.mkdtemp(dir=tmproot)
     # The step runs the shipped reader repo-relative, as it does from the
-    # real checkout; stage it at that path in this bare workdir.
+    # real checkout; stage it (or a mutated copy) at that path in this bare
+    # workdir.
     dst = os.path.join(workdir, OUTSTANDING_REL)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
-    shutil.copyfile(OUTSTANDING_REL, dst)
+    if reader is None:
+        shutil.copyfile(OUTSTANDING_REL, dst)
+    else:
+        with open(dst, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(reader)
     gh_path = os.path.join(bindir, "gh")
     with open(gh_path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(_stub_gh())
@@ -375,12 +421,13 @@ def run_verify_step(script, has_new_work, mode, issues, comments, tmproot):
     return rc, out, outputs
 
 
-def verify_suite(script, tmproot):
+def verify_suite(script, tmproot, reader=None):
     failures = []
     for (name, new_work, mode, issues, comments, want_run, want_modes,
          want_issue) in VERIFY_SCENARIOS:
         tag = f"[{name}]"
-        rc, out, o = run_verify_step(script, new_work, mode, issues, comments, tmproot)
+        rc, out, o = run_verify_step(script, new_work, mode, issues, comments, tmproot,
+                                     reader)
         if rc != 0:
             failures.append(f"{tag} the step exited {rc} -- it must never fail "
                             f"detect:\n{out}")
@@ -418,6 +465,8 @@ def static_failures(conds):
     return failures
 
 
+RECHECK_ARM = 'elif [ -n "$recheck" ]; then'
+# The pre-bl-5d622748 arm: only this run's own mode re-verifies.
 SAME_MODE_ARM = 'elif [ -n "$MODE" ] && [[ " $failure_modes " == *" $MODE "* ]]; then'
 COMMENTS_READ = ('{ printf \'%s\' "$issue_json" | jq -c \'{body: (.body // "")}\'; '
                  'printf \'%s\\n\' "$comments"; }')
@@ -432,14 +481,40 @@ def _swap(script, old, new, what):
 
 def mut_mode_blind_verification(script):
     """Put back "verify only unreleased work" -- the pre-#966 shape."""
-    return _swap(script, SAME_MODE_ARM, "elif false; then",
-                 "the same-mode re-verification arm")
+    return _swap(script, RECHECK_ARM, "elif false; then",
+                 "the re-verification arm")
 
 
 def mut_any_failure_verifies(script):
-    """Re-verify on any open failure, whatever mode it records."""
-    return _swap(script, SAME_MODE_ARM, 'elif [ -n "$failure_modes" ]; then',
-                 "the same-mode re-verification arm")
+    """Re-verify on any open failure, whatever mode it records -- an
+    unrecorded one included, which a quiet day already clears (specs/045
+    FR-003)."""
+    return _swap(script, RECHECK_ARM, 'elif [ -n "$failure_modes" ]; then',
+                 "the re-verification arm")
+
+
+def mut_own_mode_only(script):
+    """bl-5d622748: only this run's own mode re-verifies, so a pre-stage
+    failure waits for the turn it happened to land on."""
+    return _swap(script, RECHECK_ARM, SAME_MODE_ARM, "the re-verification arm")
+
+
+RECHECK_PROGRAM = '| (clear_on_pass("none") | keys) - (clear_on_pass($mode) | keys)'
+
+
+def reader_mutations():
+    """(label, mutated reader text) for the shared script's --recheck."""
+    with open(OUTSTANDING_REL, encoding="utf-8") as fh:
+        text = fh.read()
+    out = []
+    for label, new in (
+            ("bl-5d622748: --recheck names only this turn's own mode",
+             '| [keys[] | select(. == $mode)]'),
+            ("bl-5d622748: --recheck names every outstanding failure, "
+             "unrecorded included", '| keys')):
+        out.append((label, None if text.count(RECHECK_PROGRAM) != 1
+                    else text.replace(RECHECK_PROGRAM, new)))
+    return out
 
 
 def mut_body_only(script):
@@ -472,12 +547,14 @@ def main():
 
     tmproot = tempfile.mkdtemp()
     failures = []
+    mutations_run = 0
     try:
         failures = suite(script, tmproot)
         for f in failures:
             print(f"::error::{f}")
 
         mutated = mut_day_of_year_parity(script)
+        mutations_run += 1
         broke = suite(mutated, tmproot)
         if broke:
             print(f"Mutation OK -- day-of-year parity reinstated: "
@@ -503,12 +580,26 @@ def main():
                  mut_mode_blind_verification),
                 ("any open failure re-verifies, whatever its mode",
                  mut_any_failure_verifies),
+                ("bl-5d622748: a pre-stage failure re-verifies only on its own "
+                 "turn", mut_own_mode_only),
                 ("only the issue body's mode is read, never a failure appended "
                  "as a comment (#966 review)", mut_body_only),
                 ("any commenter's text is read as evidence, not only the bot's",
                  mut_any_author)):
             mutated = mutate(verify_script)
+            mutations_run += 1
             if mutated == verify_script or not verify_suite(mutated, tmproot):
+                print(f"::error::MUTATION SURVIVED -- {label}")
+                failures.append(f"mutation survived: {label}")
+            else:
+                print(f"Mutation OK -- {label}.")
+        for label, reader in reader_mutations():
+            mutations_run += 1
+            if reader is None:
+                print(f"::error::mutation {label!r} found no --recheck program "
+                      f"to change -- update this harness alongside the script.")
+                failures.append(f"mutation inapplicable: {label}")
+            elif not verify_suite(verify_script, tmproot, reader):
                 print(f"::error::MUTATION SURVIVED -- {label}")
                 failures.append(f"mutation survived: {label}")
             else:
@@ -520,6 +611,7 @@ def main():
                  "run-verification", "has-new-work"),
                 ("decide-version no longer gated on has-new-work", "decide-version",
                  "needs.detect.outputs.has-new-work == 'true' && ", "")):
+            mutations_run += 1
             mutated_conds = dict(conds)
             mutated_conds[job] = conds[job].replace(old, new)
             if mutated_conds[job] == conds[job] or not static_failures(mutated_conds):
@@ -533,7 +625,8 @@ def main():
 
     print(f"auto-release mode derivation: {len(SCENARIOS)} scenario(s) plus "
           f"the pause-control checks, {len(VERIFY_SCENARIOS)} verification-"
-          f"decision scenario(s); {len(failures)} failure(s).")
+          f"decision scenario(s), {mutations_run} mutation(s) run; "
+          f"{len(failures)} failure(s).")
     sys.exit(1 if failures else 0)
 
 
