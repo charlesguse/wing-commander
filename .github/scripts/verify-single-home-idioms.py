@@ -1497,8 +1497,6 @@ def check_shared_path_workdir(root="."):
 SUBST_FALLBACK_HINT = ('x="$(cmd)" || x=\'fallback\' (an assignment-level '
                        'fallback replaces what cmd printed; one inside the '
                        '$( ) appends to it)')
-_SF_FALLBACK_RE = re.compile(r"(?:echo|printf)(?:\s|$)")
-_SF_TEST_RE = re.compile(r"(?:\[\[?|test)(?:\s|$)")
 _SF_BLOCK_KEY_RE = re.compile(r"\brun:\s*[|>][-+0-9]*\s*(?:#.*)?$")
 
 
@@ -1515,10 +1513,18 @@ _SH_REDIR_RE = re.compile(r"&>>?|<<<|<<-?|<>|>&|<&|>>|>\||[<>]")
 _SH_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^]]*\])?\+?=")
 
 
+class _ShUnlexable(Exception):
+    """A quote, expansion, group or here-doc the lexer opened never
+    closed. In a block bash accepts, that is the lexer losing its place,
+    so the block is reported, not skipped (#1413 review)."""
+
+
 def _sh_skip_squote(text, i):
     """`i` is on an opening `'`; return the index past its close."""
     close = text.find("'", i + 1)
-    return len(text) if close < 0 else close + 1
+    if close < 0:
+        raise _ShUnlexable(f"unterminated ' at offset {i}")
+    return close + 1
 
 
 def _sh_skip_tick(text, i, ticks):
@@ -1527,9 +1533,11 @@ def _sh_skip_tick(text, i, ticks):
     j, n = i + 1, len(text)
     while j < n and text[j] != "`":
         j += 2 if text[j] == "\\" else 1
-    if ticks is not None and j < n:
+    if j >= n:
+        raise _ShUnlexable(f"unterminated backtick at offset {i}")
+    if ticks is not None:
         ticks.append((i, j))
-    return min(j + 1, n)
+    return j + 1
 
 
 def _sh_skip_dq(text, i, ticks):
@@ -1547,7 +1555,7 @@ def _sh_skip_dq(text, i, ticks):
             i = _sh_skip_dollar(text, i, ticks)
         else:
             i += 1
-    return n
+    raise _ShUnlexable("unterminated \" in the text")
 
 
 def _sh_skip_balanced(text, i, ticks, depth=0):
@@ -1578,7 +1586,7 @@ def _sh_skip_balanced(text, i, ticks, depth=0):
             if depth <= 0:
                 return i + 1
         i += 1
-    return n
+    raise _ShUnlexable("unbalanced ( in the text")
 
 
 def _sh_skip_dollar(text, i, ticks):
@@ -1589,7 +1597,9 @@ def _sh_skip_dollar(text, i, ticks):
         return _sh_skip_balanced(text, i + 3, ticks, depth=2)
     if text.startswith("$(", i):
         end, _toks = _sh_lex(text, i + 2, ticks=ticks)
-        return n if end is None else end + 1
+        if end is None:
+            raise _ShUnlexable(f"unterminated $( at offset {i}")
+        return end + 1
     if text.startswith("${", i):
         depth, j = 0, i + 1
         while j < n:
@@ -1613,12 +1623,14 @@ def _sh_skip_dollar(text, i, ticks):
                 if depth == 0:
                     return j + 1
             j += 1
-        return n
+        raise _ShUnlexable(f"unterminated ${{ at offset {i}")
     if text.startswith("$'", i):
         j = i + 2
         while j < n and text[j] != "'":
             j += 2 if text[j] == "\\" else 1
-        return min(j + 1, n)
+        if j >= n:
+            raise _ShUnlexable(f"unterminated $' at offset {i}")
+        return j + 1
     return i + 1
 
 
@@ -1683,6 +1695,8 @@ def _sh_skip_heredocs(text, i, pending, ticks):
             i = n if nl < 0 else nl + 1
             if (line.lstrip("\t") if strip_tabs else line) == delim:
                 break
+        else:
+            raise _ShUnlexable(f"here-doc {delim!r} has no terminator line")
     return i
 
 
@@ -1759,6 +1773,8 @@ def _sh_lex(text, start, ticks=None, top=False):
                         break
                     depth -= 1
                 i += 1
+            if i >= n:
+                raise _ShUnlexable("a case pattern has no closing )")
             toks.append(("arm", i))
             case[1] = "body"
             cmdpos = True
@@ -1775,6 +1791,18 @@ def _sh_lex(text, start, ticks=None, top=False):
             toks.append((text[i:i + 2], i))
             cmdpos = True
             i += 2
+            continue
+        if c in "<>" and text.startswith("(", i + 1):
+            # A process substitution `<( )`/`>( )` is a word, not a
+            # redirection: left as `<` it made the next word a redirection
+            # target and hid a `|| echo` after it (#1413 review).
+            end, _toks = _sh_lex(text, i + 2, ticks=ticks)
+            if end is None:
+                raise _ShUnlexable(f"unterminated {c}( at offset {i}")
+            toks.append(("rw" if redir else "w", i))
+            redir = False
+            cmdpos = False
+            i = end + 1
             continue
         if c in "<>" or text.startswith("&>", i):
             m = _SH_REDIR_RE.match(text, i)
@@ -1799,6 +1827,13 @@ def _sh_lex(text, start, ticks=None, top=False):
             toks.append((c, i))
             cmdpos = True
             i += 1
+            continue
+        if c == "(" and cmdpos and text.startswith("((", i):
+            # An arithmetic command: its `<<` is a shift, not a here-doc
+            # (#1413 review). It is one command, like a word.
+            toks.append(("w", i))
+            cmdpos = False
+            i = _sh_skip_balanced(text, i, ticks)
             continue
         if c == "(":
             if cmdpos:
@@ -1855,6 +1890,10 @@ def _sh_lex(text, start, ticks=None, top=False):
             toks.append(("w", i))
             cmdpos = False
         i = j
+    if heredocs:
+        raise _ShUnlexable("a here-doc body is missing")
+    if top and stack:
+        raise _ShUnlexable("a group or case is never closed")
     return (n if top else None), toks
 
 
@@ -1873,7 +1912,8 @@ def _sh_parse(toks):
                 break
             pos[0] += 1
             if kind in (";", "&", "\n", "kw", ";;", "}", ")", "esac"):
-                if kind in ("\n",) and (ao is None or pipe is None):
+                if kind in ("\n",) and (ao is None or pipe is None
+                                         or op == "|"):
                     continue  # a newline after `&&`/`||`/`|` continues
                 if ao:
                     lst.append(ao)
@@ -1981,13 +2021,18 @@ def _sh_first_tok(cmd):
 
 
 def _sh_test_ternary(text, toks, k):
-    """True when the fallback `||` at token `k` ends a test ternary: the
-    command just before it is an `echo`/`printf`, and every other command
-    that can run before it is a `[`/`[[`/`test` (which print nothing) or
-    an `echo`/`printf` followed directly by `||` (which succeeds, so the
-    fallback after it never runs). A sibling `case` arm cannot run before
-    the fallback, so its commands are set aside while the case is open."""
-    cmds = []         # (name, next token kind)
+    """True when the fallback `||` at token `k` ends a test ternary. The
+    exact boundary (#1413 review): the command just before it is an
+    `echo`/`printf`; every other command that can run before it is a
+    `[`/`[[`/`test` (which prints nothing) followed by `&&`, or a test or
+    `echo`/`printf` followed by `||` that opens a `{ }`/`( )` group (the
+    nested `[ a ] || { [ b ] && echo y || echo n; }` form, where the
+    group runs only when what precedes it printed nothing). Any `;`,
+    newline, `|`, or `||` into a bare command left of the fallback breaks
+    it, since two echoes could then both print. A sibling `case` arm
+    cannot run before the fallback, so its commands are set aside while
+    the case is open."""
+    cmds = []         # (name, next token kind, the kind after that)
     arms = []         # per open case: (arm start in cmds, set-aside cmds)
     run = None
     for idx in range(k + 1):
@@ -1998,7 +2043,10 @@ def _sh_test_ternary(text, toks, k):
             run.append(idx)
             continue
         if run is not None:
-            cmds.append((_sh_cmd_name(text, toks, ("simple", run)), kind))
+            after = next((toks[a][0] for a in range(idx + 1, k)
+                          if toks[a][0] != "\n"), None)
+            cmds.append((_sh_cmd_name(text, toks, ("simple", run)), kind,
+                         after))
             run = None
         if kind == "case":
             arms.append([len(cmds), []])
@@ -2012,11 +2060,15 @@ def _sh_test_ternary(text, toks, k):
     if not cmds or cmds[-1][0] not in ("echo", "printf") or cmds[-1][1] != "||":
         return False
     tests = 0
-    for name, nxt in cmds[:-1]:
-        if name in ("[", "[[", "test"):
-            tests += 1
-        elif not (name in ("echo", "printf") and nxt == "||"):
-            return False
+    for name, nxt, after in cmds[:-1]:
+        is_test = name in ("[", "[[", "test")
+        tests += is_test
+        if is_test and nxt == "&&":
+            continue
+        if ((is_test or name in ("echo", "printf")) and nxt == "||"
+                and after in ("{", "(")):
+            continue
+        return False
     return tests > 0
 
 
@@ -2041,7 +2093,11 @@ def substitution_fallbacks(text):
     the test ternary. Yields (offset, body)."""
     for m in re.finditer(r"\$\((?!\()", text):
         start = m.end()
-        end, toks = _scan_substitution(text, start)
+        try:
+            end, toks = _scan_substitution(text, start)
+        except _ShUnlexable:
+            end = None  # a `$(` in a comment or a quoted literal; a real
+            # one that cannot be lexed fails the whole-text lex instead
         if end is None or not _body_fallback(text, toks):
             continue
         yield m.start(), " ".join(text[start:end].replace("\\\n", " ").split())
@@ -2059,10 +2115,21 @@ def backtick_fallbacks(text):
     lexing `text` (a backtick in a comment, a single-quoted string or a
     quoted here-doc body is not a substitution). Yields (offset, body)."""
     ticks = []
-    _sh_lex(text, 0, ticks=ticks, top=True)
+    try:
+        _sh_lex(text, 0, ticks=ticks, top=True)
+    except _ShUnlexable as e:
+        # The lexer lost its place, so neither the backticks after this
+        # point nor a `$( )` it could not close are seen: say so, loudly,
+        # instead of passing the block (#1413 review).
+        yield 0, f"could not lex this block ({e}); the check cannot see its substitutions"
+        return
     for a, b in sorted(set(ticks)):
         body = _unescape_backtick(text[a + 1:b])
-        _end, toks = _sh_lex(body, 0, top=True)
+        try:
+            _end, toks = _sh_lex(body, 0, top=True)
+        except _ShUnlexable as e:
+            yield a, f"could not lex this backtick body ({e})"
+            continue
         if _body_fallback(body, toks):
             yield a, " ".join(body.replace("\\\n", " ").split())
 
@@ -3241,6 +3308,9 @@ def selftest_substitution_fallback_lexer_negatives_pass():
                "          )\"\n"
                "          h=\"$([ \"$ok\" != true ] || { [ \"$t\" != true ] && "
                "[ \"$u\" = 0 ] && echo true || echo false; })\"\n"
+               "          i=\"$([ -f a ] && echo x || { [ -f b ] && echo y "
+               "|| echo z; })\"\n"
+               "          j=\"$(cat <(echo a)); (( k = 1 << 2 ))\"\n"
                "          # the `jq . f || echo 0` shape is not a substitution here\n"
                "          gh pr comment 1 --body 'run `jq . f || echo 0` by hand'\n"
                "          cat <<'EOF'\n"
@@ -3800,6 +3870,35 @@ def run_selftest():
     selftest_third_paste_fails(
         "substitution-fallback", ".github/actions/_shared/third-subst-tick.sh",
         "#!/usr/bin/env bash\nn=`jq length \"$f\" || echo 0`\n")
+    # #1413 review: a `|` ending the line still pipes the fallback on; a
+    # `(( << ))` is a shift, not a here-doc; a `<( )` is a word, not a
+    # redirection that eats the `echo`; a `;` or an `echo ||` into a bare
+    # test is not a test ternary; a block the lexer cannot close is
+    # reported, not skipped.
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/workflows/third-subst-pipe-newline.yml",
+        SUBST_FALLBACK_WF + "          n=\"$(jq length \"$f\" || echo 0 |\n"
+        "            tr -d ' ')\"\n")
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/workflows/third-subst-arith-shift.yml",
+        SUBST_FALLBACK_WF + "          n=\"$(\n"
+        "            (( y << 2 ))\n"
+        "            jq length \"$f\" || echo 0\n"
+        "          )\"\n")
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/workflows/third-subst-procsub.yml",
+        SUBST_FALLBACK_WF + "          d=\"$(diff <(jq -S . a) <(jq -S . b) "
+        "|| echo 0)\"\n")
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/workflows/third-subst-semi-ternary.yml",
+        SUBST_FALLBACK_WF + "          v=\"$([ -f a ]; echo y || echo n)\"\n")
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/workflows/third-subst-echo-or-test.yml",
+        SUBST_FALLBACK_WF + "          v=\"$(echo a || [ -f b ] && echo y "
+        "|| echo n)\"\n")
+    selftest_third_paste_fails(
+        "substitution-fallback", ".github/actions/_shared/third-subst-unlexable.sh",
+        "#!/usr/bin/env bash\nn=\"$(jq length \"$f || echo 0)\"\n")
     selftest_substitution_fallback_lexer_negatives_pass()
     selftest_substitution_fallback_safe_shapes_pass()
     selftest_substitution_fallback_waivable()
