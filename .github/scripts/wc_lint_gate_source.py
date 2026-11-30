@@ -97,3 +97,30 @@ def case_env():
     here = os.path.dirname(os.path.abspath(__file__))
     rest = os.environ.get("PYTHONPATH")
     return dict(os.environ, PYTHONPATH=here + (os.pathsep + rest if rest else ""))
+
+
+def opt_in_problems(lint_wf, script, opt_in, consequence):
+    """Problems with the lint-only opt-in that makes `script`'s environment-
+    dependent check required on the lint runner and a skip note elsewhere
+    (#1235: Gate 171's isolation proof; Gate 179's analyser). Every step of
+    `lint_wf` (parsed lint-workflows.yml) that runs `script` without
+    --self-test must set `opt_in: "true"` in the workflow, job or step
+    env:, or the lint run would quietly skip what it is there to require.
+    `consequence` finishes the sentence "so the lint run would ..."."""
+    steps = []
+    for job in ((lint_wf or {}).get("jobs") or {}).values():
+        for step in (job or {}).get("steps") or []:
+            run = str((step or {}).get("run") or "")
+            if script in run and "--self-test" not in run:
+                env = {}
+                for block in ((lint_wf or {}).get("env"), (job or {}).get("env"),
+                              step.get("env")):
+                    # GitHub passes an unquoted YAML true as the string "true".
+                    env.update({str(k): "true" if v is True else str(v)
+                                for k, v in (block or {}).items()})
+                steps.append((str(step.get("name") or "(unnamed step)"), env))
+    if not steps:
+        return ["lint-workflows.yml no longer runs " + script]
+    return ["lint-workflows.yml step '{0}' does not set {1}: \"true\", so the lint run "
+            "would {2}".format(name, opt_in, consequence)
+            for name, env in steps if env.get(opt_in) != "true"]
