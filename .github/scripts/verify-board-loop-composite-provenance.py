@@ -929,6 +929,9 @@ _FROM_JSON = ("the runner's fromJSON() (Sdk/Functions/FromJson.cs) reads with "
               "as numbers; JavaScript's JSON.parse() rejects them")
 _TRIM = ("the runner trims a string with .NET's String.Trim() before reading a "
          "number, which strips U+0085 and keeps U+FEFF")
+_SPACE = ("the runner's lexer (Tokens/LexicalAnalyzer.cs) skips .NET's white space "
+          "(Char.IsWhiteSpace) between tokens, which U+0085, U+00A0 and U+2028 are; "
+          "GitHub's published evaluator rejects them")
 _ENV = ("a Linux or macOS runner holds env case-sensitively "
         "(src/Runner.Worker/ExecutionContext.cs, CaseSensitiveDictionaryContextData)")
 KNOWN_DIFFERENCES = {
@@ -961,6 +964,9 @@ KNOWN_DIFFERENCES = {
     ("evaluate_if", "fromJSON('[NaN]')", "running", True): _FROM_JSON,
     ("evaluate_if", "'\x853' == 3", "running", True): _TRIM,
     ("evaluate_if", "'\ufeff3' == 3", "running", False): _TRIM,
+    ("evaluate_if", "1 ==\x851", "running", True): _SPACE,
+    ("evaluate_if", "1 ==\xa01", "running", True): _SPACE,
+    ("evaluate_if", "1 ==\u20281", "running", True): _SPACE,
     ("evaluate_if", "env.word == 'abc'", "env-set", False): _ENV,
     ("evaluate_if", "env.Word", "env-set", False): _ENV,
 }
@@ -1098,6 +1104,13 @@ def evaluator_context_failures():
     if ctx != before:
         out.append("evaluate_if changed the caller's context: {0!r} became "
                    "{1!r}".format(before, ctx))
+    # The same context with the flat key first, and the object's own key in
+    # another case: GitHub reads one object either way (code review of
+    # #1419, pass 3).
+    ctx = {"needs.a.outputs.n": "2", "needs.a": {"Outputs": {"ok": "1"}}}
+    for expr in ("needs.a.outputs.ok == '1'", "needs.a.outputs.n == '2'"):
+        if not evaluate_if(expr, ctx):
+            out.append("evaluate_if reads {0!r} as false in {1!r}".format(expr, ctx))
 
     class Defaults(dict):
         """A caller's mapping that supplies a default through get(), as

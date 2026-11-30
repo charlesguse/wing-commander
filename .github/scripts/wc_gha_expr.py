@@ -58,7 +58,13 @@ import json
 import math
 import re
 
-TOKEN = re.compile(r"""\s*(?:
+# .NET's white space (Char.IsWhiteSpace, which String.Trim() strips and the
+# runner's lexer skips between tokens): Python's less U+001C..U+001F.
+_NET_SPACE = "".join(chr(c) for c in range(0x3001)
+                     if chr(c).isspace() and not 0x1C <= c <= 0x1F)
+_SPACE = "[" + "".join("\\u%04x" % ord(c) for c in _NET_SPACE) + "]"
+
+TOKEN = re.compile(_SPACE + r"""*(?:
     (?P<str>'(?:[^']|'')*')
   | (?P<num>0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+
            |[-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?
@@ -71,7 +77,7 @@ TOKEN = re.compile(r"""\s*(?:
 def tokenize(src):
     out, pos = [], 0
     while pos < len(src):
-        if src[pos:].strip() == "":
+        if src[pos:].strip(_NET_SPACE) == "":
             break
         m = TOKEN.match(src, pos)
         if not m or m.end() == pos:
@@ -116,9 +122,6 @@ def to_str(v):
 _DECIMAL = re.compile(r"[-+]?(?:(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?"
                       r"|(?i:Infinity))")
 _RADIX = re.compile(r"0(?:x[0-9a-fA-F]+|o[0-7]+)")
-# .NET's String.Trim(): Python's white space less U+001C..U+001F.
-_NET_SPACE = "".join(chr(c) for c in range(0x3001)
-                     if chr(c).isspace() and not 0x1C <= c <= 0x1F)
 
 
 def str_to_num(s):
@@ -296,6 +299,20 @@ def _exact(path, depth):
     return depth >= 1 and path[0].lower() == "env"
 
 
+def _merge(held, value, exact):
+    """A dict value into the tree's dict at its path, all the way down: a
+    key already there (in any case, but under env only its own) keeps its
+    value unless both are dicts, which merge in turn. So a flat key and a
+    dict value above it read the same in either order (code review of
+    #1419, pass 3)."""
+    for k, v in value.items():
+        h = _get_ci(held, k, _MISSING, exact)
+        if h is _MISSING:
+            held[k] = v
+        elif isinstance(h, dict) and isinstance(v, dict):
+            _merge(h, v, exact)
+
+
 def _nest(ctx):
     """Flat dotted keys -> nested dicts. Built once per expression, so one
     path read twice is the same object, as on GitHub (`a == a` is true).
@@ -318,7 +335,7 @@ def _nest(ctx):
         if isinstance(value, dict):
             value = copy.deepcopy(value)
         if isinstance(held, dict) and isinstance(value, dict):
-            held.update({k: v for k, v in value.items() if k not in held})
+            _merge(held, value, _exact(parts, len(parts)))
         elif not isinstance(held, dict):
             node[last] = value
     return root

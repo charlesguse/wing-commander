@@ -11376,6 +11376,12 @@
   },
   {
    "ctx": "running",
+   "expr": "1 ==\u001f1",
+   "github": "error",
+   "note": "white space between tokens"
+  },
+  {
+   "ctx": "running",
    "expr": "1 == ' 3 '",
    "github": false,
    "note": "comparison"
@@ -11487,6 +11493,30 @@
    "expr": "1 == true",
    "github": true,
    "note": "comparison"
+  },
+  {
+   "ctx": "running",
+   "expr": "1 ==\u00851",
+   "github": "error",
+   "note": "white space between tokens"
+  },
+  {
+   "ctx": "running",
+   "expr": "1 ==\u00a01",
+   "github": "error",
+   "note": "white space between tokens"
+  },
+  {
+   "ctx": "running",
+   "expr": "1 ==\u20281",
+   "github": "error",
+   "note": "white space between tokens"
+  },
+  {
+   "ctx": "running",
+   "expr": "1 ==\ufeff1",
+   "github": "error",
+   "note": "white space between tokens"
   },
   {
    "ctx": "running",
@@ -19179,6 +19209,12 @@
    "expr": "true != true",
    "github": false,
    "note": "comparison"
+  },
+  {
+   "ctx": "running",
+   "expr": "true &&\u001ftrue",
+   "github": "error",
+   "note": "white space between tokens"
   },
   {
    "ctx": "running",

@@ -353,6 +353,11 @@ def generated():
               "notacontext.x", "!", "", "()", "0x10 == 16", "1e2 == 100",
               ".5 == 0.5", "+1 == 1", "NaN == NaN", "Infinity > 1"]:
         add(e, "malformed or edge syntax")
+    # White space between tokens: the runner's lexer skips .NET's
+    # (Char.IsWhiteSpace), which U+001F is not and U+0085 is.
+    for e in ["1 ==\x1f1", "true &&\x1ftrue", "1 ==\x851", "1 ==\ufeff1",
+              "1 ==\u00a01", "1 ==\u20281"]:
+        add(e, "white space between tokens")
     out.extend(hand_cases())
     return out
 
