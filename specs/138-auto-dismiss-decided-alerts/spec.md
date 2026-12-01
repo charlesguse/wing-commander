@@ -190,3 +190,6 @@ merge and the lifecycle review gate's auto-merge.
 
 - Q: Does the lifecycle review gate's new register-path refusal need a Principle X amendment, as spec 119's ninth gate did? → A: **Yes** (option 1). Principle X is amended in a separate PR the owner merges before the final PR, and the merge check refuses until Principle X names the register refusal, following spec 119 (FR-011d).
 - Q: Since the lifecycle gate runs from the default branch, what deterministically holds this feature's own final PR from auto-merge? → A: **A separate PR lands first** (option 1). The register-path refusal in both merge paths, with the CLAUDE.md "Ask first" line, lands in a separate PR the owner merges before the final PR; the final PR then creates the register file (FR-011c).
+
+[NEEDS CLARIFICATION: Which PR carries FR-011d's check that reads Principle X, and what is it for, given the final PR is owner-merged and never decided by the lifecycle gate?]
+[NEEDS CLARIFICATION: Who writes the amendment PR and the refusal PR, and do FR-011b's fixtures ship with the refusal PR?]
