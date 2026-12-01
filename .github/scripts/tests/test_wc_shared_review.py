@@ -280,6 +280,50 @@ class Request(unittest.TestCase):
                     with open(os.path.join(tmp, "input", "purpose.json"), encoding="utf-8") as fh:
                         self.assertEqual(fh.read().strip(), "null")
 
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "needs bash and jq")
+    def test_prepare_step_reads_a_tracker_citation_as_its_line(self):
+        # A citation of the Maintenance backlog is read as the cited `bl-`
+        # line, never as the whole issue (spec 127 FR-006); with no line
+        # cited the tracker is refused (code review of #1428).
+        here = os.path.dirname(os.path.abspath(__file__))
+        wf = os.path.join(here, "..", "..", "workflows", "shared-pr-reviewer.yml")
+        with open(wf, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        start = next(i for i, l in enumerate(lines) if "jq '.purpose_source' input/prepared.json" in l)
+        mark = next(i for i in range(start, len(lines)) if "An empty fetch is no source of purpose" in lines[i])
+        end = next(i for i in range(mark, len(lines)) if lines[i].strip() == "fi")
+        script = "\n".join(l.strip() for l in lines[start:end + 1])
+        stub = ("#!/bin/sh\n"
+                "case \"$*\" in\n"
+                "  *labels*) echo disposition:tracking ;;\n"
+                "  *) printf -- '- [ ] `bl-aaa1` the line\\n- [ ] `bl-bbb2` another line\\n' ;;\n"
+                "esac\n")
+        for pr_body, want in (("backlog line bl-aaa1", "bl-aaa1"), ("no line cited", None)):
+            with tempfile.TemporaryDirectory() as tmp:
+                os.makedirs(os.path.join(tmp, "input"))
+                os.makedirs(os.path.join(tmp, "bin"))
+                with open(os.path.join(tmp, "input", "pr-body.md"), "w", encoding="utf-8") as fh:
+                    fh.write(pr_body)
+                with open(os.path.join(tmp, "input", "prepared.json"), "w", encoding="utf-8") as fh:
+                    json.dump({"kind": "maintainer", "purpose_source": {"type": "issue", "ref": "889"}}, fh)
+                gh = os.path.join(tmp, "bin", "gh")
+                with open(gh, "w", encoding="utf-8") as fh:
+                    fh.write(stub)
+                os.chmod(gh, 0o755)
+                env = dict(os.environ, PATH=os.path.join(tmp, "bin") + os.pathsep + os.environ.get("PATH", ""),
+                           REPO="o/r", RUN_TOKEN="x")
+                body = "set -euo pipefail\npy=\"{0} -I {1}\"\n{2}\n".format(
+                    sys.executable, os.path.join(here, "..", "wc_shared_review.py"), script)
+                res = subprocess.run(["bash", "-c", body], cwd=tmp, env=env, capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                with open(os.path.join(tmp, "input", "purpose.md"), encoding="utf-8") as fh:
+                    purpose = fh.read()
+                if want is None:
+                    self.assertEqual(purpose.strip(), "no source of purpose")
+                else:
+                    self.assertIn(want, purpose)
+                    self.assertNotIn("bl-bbb2", purpose)
+
 
 class Memory(unittest.TestCase):
     def cand(self, key="k", **kw):
