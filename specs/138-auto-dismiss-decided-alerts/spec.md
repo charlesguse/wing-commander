@@ -108,12 +108,13 @@ then on alerts of that rule are handled as in Stories 1 and 2.
 the feature. Growing it is less frequent, but it must be governed.
 
 **Independent Test**: Add an entry to the checked-in register file on the
-owner's word. Confirm it takes effect on the next run, and confirm an entry
-added outside that path (a session or board-loop merge) is refused.
+owner's word. Confirm it takes effect on the next run, and confirm that a
+pull request touching the register file is refused by both the board loop's
+merge and the lifecycle review gate's auto-merge.
 
 **Acceptance Scenarios**:
 
-1. **Given** a proposed register entry, **When** it is added, **Then** it takes effect only on the owner's word (FR-011); a session or board-loop merge cannot add it.
+1. **Given** a proposed register entry, **When** it is added, **Then** it takes effect only on the owner's word (FR-011): the board loop's merge and the lifecycle review gate's auto-merge both refuse any pull request that touches the register file, and the owner merges it.
 2. **Given** a register entry that is malformed (missing rule id, precondition, reason or note, or a reason that is not a valid dismissal reason), **When** the workflow runs, **Then** it dismisses nothing for that entry and reports the malformed entry in the run summary as a failure.
 
 ---
@@ -143,7 +144,8 @@ added outside that path (a session or board-loop merge) is refused.
 - **FR-008**: The decision about whether to dismiss MUST be made by deterministic code reading the register and the precondition's exit status (Principle IX). No agent or model invocation decides a dismissal.
 - **FR-009**: The workflow MUST run in a single job that checks out main only and never checks out, builds or executes pull-request code. Preconditions run against main. That job, and only that job, is granted `security-events: write`, and it dismisses with the workflow's own token, not the pipeline's GitHub App (owner decision, 2026-12-01). No other job in the workflow holds that permission.
 - **FR-010**: The register MUST live in a checked-in file in this repository, so every entry is reviewable in a pull request (owner decision, 2026-12-01). Because the file is public, each entry's dismissal note MUST state only a fact about this repository that the entry's precondition proves, and nothing else about the alert.
-- **FR-011**: A new register entry takes effect only on the owner's word, as for a rules file: no session or board-loop merge may add a class (owner decision, 2026-12-01). A change to the register file is governed like a change to the rules agents run under.
+- **FR-011**: A new register entry takes effect only on the owner's word, as for a rules file: no session or board-loop merge may add a class (owner decision, 2026-12-01). A change to the register file is governed like a change to the rules agents run under. This is enforced deterministically (owner decision, 2026-12-01): the board loop's merge and the lifecycle review gate's auto-merge both refuse any pull request that touches the register file, as they already do for the constitution, and CLAUDE.md lists the register file under "Ask first". The refusal binds the lifecycle auto-merge of this feature's own final PR as well, so that PR waits for the owner to merge it.
+- **FR-011b**: Each refusal in FR-011 (board-loop merge, lifecycle review gate auto-merge) MUST be exercised by a checked-in fixture: a pull request touching the register file is refused by each path, and one not touching it is not refused on that account.
 - **FR-011a**: The system MUST NOT re-dismiss an alert that was reopened after this workflow dismissed it.
 - **FR-012**: The run summary MUST list, for every registered rule with open alerts, the alerts considered, the precondition outcome, and each alert's resulting state. It MUST also state the count of alerts left untouched because their rule is unregistered.
 - **FR-013**: A malformed or duplicate register entry MUST cause no dismissal for the rule it names and MUST be reported as a failure in the run summary.
@@ -177,6 +179,4 @@ added outside that path (a session or board-loop merge) is refused.
 - The schedule interval is daily unless the plan finds a reason for another value, matching other daily jobs in this repository.
 - The open question in the issue (whether a dismissal re-evaluates a pull request's code-scanning check without a new push) is a plan-stage research item, captured as FR-016, not an owner question.
 - A maintainer reopening an alert is a decision about that alert. Re-dismissing it automatically would reverse the owner, so a reopen is sticky. Undo: the maintainer dismisses the alert by hand.
-- The initial register contents are the classes that motivated the issue. Each entry is still added only on the owner's word (FR-011).
-
-[NEEDS CLARIFICATION: How is 'a register entry takes effect only on the owner's word' (FR-011) enforced and tested, and does it also bind the lifecycle review gate's auto-merge of this feature's own final PR?]
+- The initial register contents are the classes that motivated the issue. Each entry is still added only on the owner's word (FR-011). Because this feature's own final PR creates the register file, the lifecycle review gate refuses to auto-merge it, and the owner merges it.
