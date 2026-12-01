@@ -1,8 +1,12 @@
 """Fixtures for wc_shared_review (specs/127-shared-pr-reviewer).
 Run: python3 -I -m unittest discover -s .github/scripts/tests -p 'test_*.py'
 """
+import contextlib
+import io
+import json
 import os
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -172,6 +176,40 @@ class Request(unittest.TestCase):
         # The repository defaults to $GITHUB_REPOSITORY, as in Actions.
         with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r"}):
             self.assertEqual(r(5, "see #3. Fixes o/r#8"), {"type": "issue", "ref": "8"})
+
+    def test_purpose_source_falls_back_to_the_title(self):
+        # Session fix PRs titled "Maintenance (#889): ..." (#1400, #1402,
+        # #1403) cite their issue in the title alone; read over the body
+        # alone their round could only be `undetermined`.
+        r = sr.resolve_purpose_source
+        title = "Maintenance (#889): the shared reviewer's record token"
+        self.assertEqual(r(5, "no citation here", "o/r", title), {"type": "issue", "ref": "889"})
+        self.assertEqual(r(5, "", "o/r", title), {"type": "issue", "ref": "889"})
+        # The body is read first, whatever kind of source it holds.
+        self.assertEqual(r(5, "Fixes #7", "o/r", title), {"type": "issue", "ref": "7"})
+        self.assertEqual(r(5, "backlog line abc-1", "o/r", title), {"type": "backlog", "ref": "abc-1"})
+        self.assertEqual(r(5, "https://github.com/o/r/actions/runs/99", "o/r", title),
+                         {"type": "run", "ref": "99"})
+        # The PR itself is no purpose, in the title either; no title is no source.
+        self.assertIsNone(r(5, "nothing", "o/r", "Maintenance (#5): itself"))
+        self.assertIsNone(r(5, "nothing", "o/r", "fix(ci): no citation"))
+        self.assertIsNone(r(5, "nothing", "o/r", None))
+        self.assertIsNone(r(5, "nothing", "o/r"))
+
+    def test_prepare_reads_the_title_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            body, title = os.path.join(tmp, "body.md"), os.path.join(tmp, "title.txt")
+            with open(body, "w") as fh:
+                fh.write("What and why, no citation.\n")
+            with open(title, "w") as fh:
+                fh.write("Maintenance (#889): a fix\n")
+            argv = ["prepare", "--pr", "5", "--body-file", body, "--head-branch", "claude/x",
+                    "--repository", "o/r"]
+            for extra, want in (([], None), (["--title-file", title], {"type": "issue", "ref": "889"})):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(sr.main(argv + extra), 0)
+                self.assertEqual(json.loads(out.getvalue())["purpose_source"], want)
 
 
 class Memory(unittest.TestCase):

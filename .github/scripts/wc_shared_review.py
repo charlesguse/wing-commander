@@ -481,12 +481,25 @@ _LINE_RE = re.compile(r"\bbacklog line[:\s]+([a-z0-9][a-z0-9-]*)", re.I)
 _RUN_RE = re.compile(r"https://[^\s/]+/[^\s/]+/[^\s/]+/actions/runs/(\d+)")
 
 
-def resolve_purpose_source(pr_number, body, repository=None):
+def resolve_purpose_source(pr_number, body, repository=None, title=None):
     """D10 order: a cited issue (not the PR itself), a backlog line, a run.
     None means 'no source of purpose'. A closing-keyword reference to an
     issue of `repository` (default: $GITHUB_REPOSITORY) comes first, read
     through board_backlog_lines.closing_keyword_refs(), the pattern's one
-    home (a copy here once missed `fixed #N` and `GH-N`); then any `#N`."""
+    home (a copy here once missed `fixed #N` and `GH-N`); then any `#N`.
+
+    The body is read first and the title only when the body names no
+    source: a session fix PR titled `Maintenance (#889): ...` may cite its
+    issue in the title alone, and without it the round could only be
+    `undetermined` (found while diagnosing the shared reviewer's
+    undetermined rounds). A title never outranks a source in the body."""
+    found = _purpose_source_in(pr_number, body, repository)
+    if found is None and title:
+        found = _purpose_source_in(pr_number, title, repository)
+    return found
+
+
+def _purpose_source_in(pr_number, body, repository):
     body = body or ""
     if repository is None:
         repository = os.environ.get("GITHUB_REPOSITORY", "")
@@ -1349,6 +1362,7 @@ def main(argv=None):
     g.add_argument("--dismissals-env", default=None, metavar="NAME")
     p = sub.add_parser("prepare")
     p.add_argument("--pr", required=True); p.add_argument("--body-file", required=True)
+    p.add_argument("--title-file", default=None)
     p.add_argument("--head-branch", default=""); p.add_argument("--labels", default="")
     p.add_argument("--repository", default=None)
     s = sub.add_parser("state")
@@ -1392,9 +1406,13 @@ def main(argv=None):
     if args.cmd == "prepare":
         with open(args.body_file, encoding="utf-8") as fh:
             body = fh.read()
+        title = None
+        if args.title_file:
+            with open(args.title_file, encoding="utf-8") as fh:
+                title = fh.read()
         labels = [x for x in args.labels.split(",") if x]
         print(json.dumps({"kind": derive_kind(args.head_branch, labels),
-                          "purpose_source": resolve_purpose_source(args.pr, body, args.repository)}))
+                          "purpose_source": resolve_purpose_source(args.pr, body, args.repository, title)}))
         return 0
     if args.cmd == "finalize":
         def opt(path):

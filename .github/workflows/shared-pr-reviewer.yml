@@ -158,6 +158,7 @@ jobs:
           mkdir -p input
           gh pr view "$PR" -R "$REPO" --json headRefOid,headRefName,state,body,title,labels,mergedAt > input/pr.json
           jq -r '.body // ""' input/pr.json > input/pr-body.md
+          jq -r '.title // ""' input/pr.json > input/pr-title.txt
           {
             echo "head-sha=$(jq -r .headRefOid input/pr.json)"
             echo "reviewer-commit=$REVIEWER_COMMIT"
@@ -222,7 +223,7 @@ jobs:
         run: |
           set -euo pipefail
           py="python3 -I reviewer/.github/scripts/wc_shared_review.py"
-          $py prepare --pr "$PR" --body-file input/pr-body.md \
+          $py prepare --pr "$PR" --body-file input/pr-body.md --title-file input/pr-title.txt \
             --head-branch "$(cat input/head-branch.txt)" --labels "$(cat input/labels.txt)" > input/prepared.json
           kind="$(jq -r .kind input/prepared.json)"
           # The dismissals are read from the environment, never argv: as an
@@ -255,6 +256,7 @@ jobs:
           if ! grep -q '[^[:space:]]' input/purpose.md; then
             printf 'no source of purpose\n' > input/purpose.md
             echo null > input/purpose.json
+            echo "::warning::no source of purpose: the pull request's body and title cite no issue, backlog line or run, so this round can only read undetermined"
           fi
           echo "ready=true" >> "$GITHUB_OUTPUT"
           echo "spent=$(jq -r .spent input/state.json)" >> "$GITHUB_OUTPUT"

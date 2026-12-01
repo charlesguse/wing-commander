@@ -301,6 +301,24 @@ def _final_conditions(snap, bot_login):
     return out
 
 
+def _late_round_note(snap, bot_login, head):
+    """Why a PR with no usable round before its merge reads so: the
+    shared reviewer's newest round was posted after it, and cut_snapshot()
+    left that comment out (FR-012), so without this note the entry says
+    "no round record" for a PR whose round ran 12-22 minutes past the
+    merge. Only the reason is worded here; the condition is unmet either
+    way, and the comment is read as its text says, not as confirmed
+    evidence. None when no round was posted after the merge."""
+    late = wc_shared_review.parse_records(snap.get("late_comments"), bot_login)
+    newest = wc_shared_review.latest_round(late)
+    if newest is None:
+        return None
+    where = "at this head" if wc_shared_review.deciding_round(late, head) is not None else (
+        "at another commit ({0})".format(str(newest.get("head_sha"))[:12]))
+    return ("the shared reviewer's round {0} {1} (its comment reads {2}) was posted after the "
+            "merge".format(newest.get("round"), where, newest.get("verdict")))
+
+
 def _review_round_conditions(snap, bot_login, base_branch=None):
     """A session fix PR (kind `maintainer`): the newest shared-reviewer round
     record on the PR, at any head, must name the exact head, be clean, and
@@ -318,14 +336,16 @@ def _review_round_conditions(snap, bot_login, base_branch=None):
     if snap.get("comments") is None:
         return [_cond(name, "not-read", "the pull request's comments were not read")]
     records = wc_shared_review.parse_records(snap.get("comments"), bot_login)
-    if not records:
-        return [_cond(name, "unmet", "no shared-reviewer round record on the pull request")]
     head = snap.get("headRefOid")
+    late = _late_round_note(snap, bot_login, head)
+    if not records:
+        return [_cond(name, "unmet", late or "no shared-reviewer round record on the pull request")]
     record = wc_shared_review.deciding_round(records, head)
     if record is None:
         newest = wc_shared_review.latest_round(records)
-        return [_cond(name, "unmet", "the newest shared-reviewer round (round {0}) names another commit "
-                                     "({1})".format(newest.get("round"), str(newest.get("head_sha"))[:12]))]
+        other = ("the newest shared-reviewer round (round {0}) names another commit "
+                 "({1})".format(newest.get("round"), str(newest.get("head_sha"))[:12]))
+        return [_cond(name, "unmet", "{0}; {1}".format(late, other) if late else other)]
     run_id = str(record.get("run_id") or "")
     if not run_id.isdigit():
         return [_cond(name, "unmet", "the newest shared-reviewer round at this head names no run")]
@@ -574,6 +594,10 @@ def cut_snapshot(snap, merged_at):
         left_out += left_out_checks
         cut["statusCheckRollup"] = rollup
     cut["comments"] = keep(snap.get("comments"), "created_at")
+    # The comments just left out, for the one reader that words a reason from
+    # them (_late_round_note); no condition counts them.
+    cut["late_comments"] = ([c for c in snap["comments"] if _after((c or {}).get("created_at"), merged_at)]
+                            if snap.get("comments") is not None else None)
     if snap.get("issue_comments") is not None:
         cut["issue_comments"] = keep(snap["issue_comments"], "created_at")
     if snap.get("reviews") is not None:
