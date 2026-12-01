@@ -499,6 +499,19 @@ def resolve_purpose_source(pr_number, body, repository=None, title=None):
     return found
 
 
+def no_purpose_warning(ptype, pref):
+    """The prepare step's warning when its purpose fetch came back empty.
+    The step reaches that branch both when nothing was cited and when a
+    cited source could not be read, so the warning names which: blaming
+    the pull request's text for a failed read points whoever diagnoses an
+    undetermined round at the wrong thing."""
+    if not ptype:
+        return ("no source of purpose: the pull request's body and title cite no issue, backlog line "
+                "or run, so this round can only read undetermined")
+    return ("no source of purpose: the cited {0} {1} could not be read or came back empty, so this "
+            "round can only read undetermined".format(ptype, pref))
+
+
 def _purpose_source_in(pr_number, body, repository):
     body = body or ""
     if repository is None:
@@ -1365,6 +1378,8 @@ def main(argv=None):
     p.add_argument("--title-file", default=None)
     p.add_argument("--head-branch", default=""); p.add_argument("--labels", default="")
     p.add_argument("--repository", default=None)
+    npn = sub.add_parser("no-purpose-note")
+    npn.add_argument("--type", default=""); npn.add_argument("--ref", default="")
     s = sub.add_parser("state")
     s.add_argument("--pr", required=True); s.add_argument("--bot-login", required=True)
     s.add_argument("--default-branch", required=True); s.add_argument("--repository", required=True)
@@ -1413,6 +1428,9 @@ def main(argv=None):
         labels = [x for x in args.labels.split(",") if x]
         print(json.dumps({"kind": derive_kind(args.head_branch, labels),
                           "purpose_source": resolve_purpose_source(args.pr, body, args.repository, title)}))
+        return 0
+    if args.cmd == "no-purpose-note":
+        print(no_purpose_warning(args.type, args.ref))
         return 0
     if args.cmd == "finalize":
         def opt(path):

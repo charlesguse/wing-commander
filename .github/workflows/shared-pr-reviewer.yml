@@ -256,7 +256,7 @@ jobs:
           if ! grep -q '[^[:space:]]' input/purpose.md; then
             printf 'no source of purpose\n' > input/purpose.md
             echo null > input/purpose.json
-            echo "::warning::no source of purpose: the pull request's body and title cite no issue, backlog line or run, so this round can only read undetermined"
+            echo "::warning::$($py no-purpose-note --type "$ptype" --ref "$pref")"
           fi
           echo "ready=true" >> "$GITHUB_OUTPUT"
           echo "spent=$(jq -r .spent input/state.json)" >> "$GITHUB_OUTPUT"

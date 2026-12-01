@@ -29,6 +29,6 @@
  "expect": {
   "mark": "reconstructed",
   "first_unmet": "review_round_record",
-  "reason_contains": "round 2 at this head (its comment reads undetermined) was posted after the merge; the newest shared-reviewer round (round 1) names another commit"
+  "reason_contains": "round 2 at this head (its comment reads undetermined) was posted after the merge; the newest shared-reviewer round before the merge (round 1) names another commit"
  }
 }

@@ -343,8 +343,11 @@ def _review_round_conditions(snap, bot_login, base_branch=None):
     record = wc_shared_review.deciding_round(records, head)
     if record is None:
         newest = wc_shared_review.latest_round(records)
-        other = ("the newest shared-reviewer round (round {0}) names another commit "
-                 "({1})".format(newest.get("round"), str(newest.get("head_sha"))[:12]))
+        # With a late round named first, "the newest" would contradict it:
+        # this round is only the newest one posted before the merge.
+        other = ("the newest shared-reviewer round{0} (round {1}) names another commit "
+                 "({2})".format(" before the merge" if late else "", newest.get("round"),
+                                str(newest.get("head_sha"))[:12]))
         return [_cond(name, "unmet", "{0}; {1}".format(late, other) if late else other)]
     run_id = str(record.get("run_id") or "")
     if not run_id.isdigit():
@@ -581,11 +584,18 @@ def cut_snapshot(snap, merged_at):
     cut = dict(snap)
     left_out = 0
 
-    def keep(items, field):
+    def keep(items, field, late=None):
+        """`items` as of the merge; what it leaves out is added to `late`
+        when given, so the kept and late lists come from one test."""
         nonlocal left_out
         if items is None:
             return None
-        kept = [i for i in items if not _after((i or {}).get(field), merged_at)]
+        kept = []
+        for i in items:
+            if not _after((i or {}).get(field), merged_at):
+                kept.append(i)
+            elif late is not None:
+                late.append(i)
         left_out += len(items) - len(kept)
         return kept
 
@@ -593,11 +603,11 @@ def cut_snapshot(snap, merged_at):
         rollup, left_out_checks = cut_rollup(snap["statusCheckRollup"], merged_at)
         left_out += left_out_checks
         cut["statusCheckRollup"] = rollup
-    cut["comments"] = keep(snap.get("comments"), "created_at")
-    # The comments just left out, for the one reader that words a reason from
+    # The comments left out, for the one reader that words a reason from
     # them (_late_round_note); no condition counts them.
-    cut["late_comments"] = ([c for c in snap["comments"] if _after((c or {}).get("created_at"), merged_at)]
-                            if snap.get("comments") is not None else None)
+    late_comments = []
+    cut["comments"] = keep(snap.get("comments"), "created_at", late_comments)
+    cut["late_comments"] = late_comments if snap.get("comments") is not None else None
     if snap.get("issue_comments") is not None:
         cut["issue_comments"] = keep(snap["issue_comments"], "created_at")
     if snap.get("reviews") is not None:

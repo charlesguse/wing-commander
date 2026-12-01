@@ -211,6 +211,28 @@ class Request(unittest.TestCase):
                     self.assertEqual(sr.main(argv + extra), 0)
                 self.assertEqual(json.loads(out.getvalue())["purpose_source"], want)
 
+    def test_no_purpose_warning_names_a_failed_read(self):
+        # The empty-fetch branch is reached both when nothing was cited and
+        # when a cited source could not be read; only the first is the
+        # pull request text's fault (code review of #1428).
+        w = sr.no_purpose_warning
+        self.assertIn("cite no issue", w("", ""))
+        for ptype, pref in (("issue", "1234"), ("run", "99"), ("backlog", "bl-abc1")):
+            msg = w(ptype, pref)
+            self.assertNotIn("cite no", msg)
+            self.assertIn("cited {0} {1} could not be read".format(ptype, pref), msg)
+        # The workflow words its warning through this one home, from the
+        # resolver's type and ref.
+        wf = os.path.join(os.path.dirname(__file__), "..", "..", "workflows", "shared-pr-reviewer.yml")
+        with open(wf, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn('echo "::warning::$($py no-purpose-note --type "$ptype" --ref "$pref")"', text)
+        self.assertNotIn("::warning::no source of purpose", text)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(sr.main(["no-purpose-note", "--type", "issue", "--ref", "7"]), 0)
+        self.assertIn("cited issue 7", out.getvalue())
+
 
 class Memory(unittest.TestCase):
     def cand(self, key="k", **kw):
