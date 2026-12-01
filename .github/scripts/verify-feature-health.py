@@ -1140,7 +1140,7 @@ def check_section_built_own_marker(registry):
     return problems
 
 
-def check_final_pr_selector(registry, finalize_text, finalize_re=None):
+def check_final_pr_selector(registry, finalize_text, finalize_re=None, intake_text=None):
     """The lifecycle signal counts only final PRs: its `spec/` head match is
     narrowed by a title prefix finalize.yml itself writes, so a `spec/` PR
     that is not final cannot make a stalled lifecycle read healthy (#889).
@@ -1156,6 +1156,19 @@ def check_final_pr_selector(registry, finalize_text, finalize_re=None):
         problems.append("lifecycle signal: a merged_pr with title_prefixes is required; any merged "
                         "`spec/` PR would count as a final PR")
     for t in titles:
+        if t == "Spec: ":
+            # The spec PR intake opens from `spec-draft/<slug>` (spec 126 FR-003:
+            # "a spec PR or a final PR merged"); its title lives in intake.yml.
+            if intake_text is None:
+                with open(os.path.join(REPO, ".github", "workflows", "intake.yml"), encoding="utf-8") as fp:
+                    intake_text = fp.read()
+            if '--title "{0}'.format(t) not in intake_text:
+                problems.append("lifecycle signal: title prefix {0!r} is not the title intake.yml opens the "
+                                "spec PR with".format(t))
+            if "spec-draft/" not in (sig.get("head_prefixes") or []):
+                problems.append("lifecycle signal: head_prefixes lacks `spec-draft/`, the head intake opens "
+                                "spec PRs from")
+            continue
         if '--title "{0}'.format(t) not in finalize_text:
             problems.append("lifecycle signal: title prefix {0!r} is not the title finalize.yml opens the "
                             "final PR with".format(t))
@@ -1206,6 +1219,8 @@ def main():
         problems.append("self-check: a finalize.yml title that drifted from title_prefixes is not noticed")
     if not check_final_pr_selector(registry, finalize_text, re.compile(r"^Final:.*\(#(\d+)\)\s*$")):
         problems.append("self-check: a title prefix the proof list's FINALIZE_RE does not read is not noticed")
+    if not check_final_pr_selector(registry, finalize_text, intake_text="x"):
+        problems.append("self-check: an intake.yml title that drifted from the `Spec: ` prefix is not noticed")
     with open(os.path.abspath(__file__), encoding="utf-8") as fp:
         problems += check_check_names(fp.read())
     if check_check_names("def check_review_round_two():\n") == []:
