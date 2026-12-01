@@ -195,10 +195,11 @@ on:
         description: "Password or token for container-image's registry, if private. May be a short-lived token minted by the calling wrapper before its uses: call. Inert when container-image is empty (specs/038-runner-container-passthrough)."
         required: false
 
-# Top-level (not per-job): every job needs the same write surface (issues for
-# the lifecycle issue, pull-requests/contents for the version-bump/revert
-# PRs), and only one concurrency group needs to span the whole file — there
-# is only ever one active upgrade cycle at a time (FR-015).
+# Top-level (not per-job): every job but `verify` needs the same write
+# surface (issues for the lifecycle issue, pull-requests/contents for the
+# version-bump/revert PRs); `verify` narrows it to `contents: read` in its
+# own permissions: block. Only one concurrency group needs to span the whole
+# file — there is only ever one active upgrade cycle at a time (FR-015).
 permissions:
   contents: write
   issues: write

@@ -108,6 +108,8 @@ CREDENTIAL_FREE_JOBS = {
 }
 CREDENTIAL_FREE_WORKFLOWS = tuple(sorted({wf for wf, _ in CREDENTIAL_FREE_JOBS}
                                          - set(COVERED_WORKFLOWS)))
+
+
 class Undeterminable(Exception):
     pass
 
