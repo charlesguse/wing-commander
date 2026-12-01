@@ -119,12 +119,13 @@ regardless of which agent step most recently ran.
 
 ## `auto-update-spec-kit.yml`'s `e2e-stage` job
 
-Identical shape, second credential: `env.WC_SCRATCH_TOKEN` relayed from
-`steps.scratch-token.outputs.token` (research.md D8) via the same pattern —
-the scratch-token minting step (not `wing-commander-context`, a distinct
-composite/inline mint local to this job) gains the same internal relay, and
-the job gains its own post-agent refresh pair (steps 2–3 above, scoped to
-`WC_SCRATCH_TOKEN` and whatever remote it authenticates).
+No agent step since the owner's decision of 2026-12-01: the e2e agent runs
+in the credential-free `e2e-agent` job, which mints no token and so has
+nothing to relay or refresh (Gate 68 exempts it as credential-free).
+`e2e-stage` still relays its second credential, `env.WC_SCRATCH_TOKEN`
+from `steps.scratch-token.outputs.token` (research.md D8), so its pushes
+read it from one place; with no agent step before them there is no
+post-agent re-mint.
 
 ## `rebase.yml`'s `rebase` job (spec 073, #558)
 

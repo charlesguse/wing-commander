@@ -73,6 +73,13 @@ _KNOWN = ("inputs.", "needs.", "vars.", "steps.", "github.")
 def lookup(ref, ctx):
     if ref in ctx:
         return ctx[ref]
+    if ref == "needs.prepare-candidate.result":
+        # The owner's decision of 2026-12-01 put prepare's CLI step in its
+        # own credential-free job, which runs exactly when prepare's own
+        # guards hold. A scenario that names no result for it models the
+        # job as having succeeded; the scenarios that test its failure,
+        # cancellation or skip name one.
+        return "success"
     if ref == "needs.verify-image-prerequisites.result":
         # spec 058: the check job now carries a job-level
         # `if: inputs.container-image != ''`, so on the default
@@ -445,6 +452,85 @@ def main():
         "needs.evaluate-path.result": "success", "needs.evaluate-path.outputs.outcome": "clean-bump",
         "needs.prepare.result": "cancelled", "needs.verify.result": "skipped",
     }, {"prepare": True, "verify": False, "act": False})
+
+    # ---- the credential-free candidate jobs (owner decision, 2026-12-01) --
+    # A failed credential-free job must not strand the reporting below it:
+    # prepare and e2e-stage still run (their "Require ..." steps then fail
+    # them), so act's prepare-failure arm and verify's stage arm report.
+    cand = {
+        "inputs.trigger": "scheduled",
+        "needs.health-check.result": "success", "needs.health-check.outputs.pinned-ok": "true",
+        "needs.detect.result": "success", "needs.detect.outputs.newer": "true",
+        "needs.settle.result": "success", "needs.settle.outputs.settled": "true",
+        "needs.comment-reply.result": "skipped",
+        "needs.evaluate-path.result": "success", "needs.evaluate-path.outputs.outcome": "clean-bump",
+    }
+    scenario("prepare-candidate runs exactly when prepare would", ifs, dict(cand),
+             {"prepare-candidate": True, "prepare": True})
+    scenario("prepare-candidate does not run without a clean-bump", ifs, dict(
+        cand, **{"needs.evaluate-path.outputs.outcome": "ambiguous-options"}),
+        {"prepare-candidate": False, "prepare": False})
+    scenario("prepare-candidate FAILS: prepare still runs, so act's prepare arm reports",
+             ifs, dict(cand, **{"needs.prepare-candidate.result": "failure",
+                                "needs.prepare.result": "failure",
+                                "needs.verify.result": "skipped"}),
+             {"prepare": True, "verify": False, "act": True})
+    # A cancelled run is not a failure: a cancelled (or skipped) candidate
+    # job leaves prepare skipped, so act narrates nothing -- as "prepare
+    # CANCELLED: act does not run" below holds for prepare itself.
+    scenario("prepare-candidate CANCELLED: prepare does not run, act does not report",
+             ifs, dict(cand, **{"needs.prepare-candidate.result": "cancelled",
+                                "needs.prepare.result": "skipped",
+                                "needs.verify.result": "skipped"}),
+             {"prepare": False, "verify": False, "act": False})
+    scenario("prepare-candidate skipped: prepare does not run either", ifs, dict(
+        cand, **{"needs.prepare-candidate.result": "skipped"}), {"prepare": False})
+    e2e = {"needs.prepare.result": "success", "needs.prepare.outputs.release-type": "minor",
+           "inputs.e2e-scratch-repo": "o/scratch"}
+    scenario("e2e-scaffold and e2e-agent run for a minor bump with a scratch repository",
+             ifs, dict(e2e, **{"needs.e2e-scaffold.result": "success"}),
+             {"e2e-scaffold": True, "e2e-agent": True, "e2e-stage": True})
+    scenario("e2e-scaffold does NOT run for a patch bump", ifs, dict(
+        e2e, **{"needs.prepare.outputs.release-type": "patch"}),
+        {"e2e-scaffold": False, "e2e-stage": False})
+    scenario("no scratch repository: no scaffold or agent run, e2e-stage still reports it",
+             ifs, dict(e2e, **{"inputs.e2e-scratch-repo": "",
+                               "needs.e2e-scaffold.result": "skipped",
+                               "needs.e2e-agent.result": "skipped"}),
+             {"e2e-scaffold": False, "e2e-agent": False, "e2e-stage": True})
+    scenario("e2e-scaffold FAILS: no agent run, e2e-stage still runs and fails for it",
+             ifs, dict(e2e, **{"needs.e2e-scaffold.result": "failure",
+                               "needs.e2e-agent.result": "skipped"}),
+             {"e2e-agent": False, "e2e-stage": True})
+    scenario("e2e-agent FAILS: e2e-stage still runs, so the scaffold still reaches the "
+             "scratch branch (FR-022)", ifs, dict(
+                 e2e, **{"needs.e2e-scaffold.result": "success",
+                         "needs.e2e-agent.result": "failure"}),
+             {"e2e-stage": True})
+    scenario("verify still runs when e2e-agent failed behind e2e-stage", ifs, dict(
+        e2e, **{"needs.e2e-agent.result": "failure", "needs.e2e-stage.result": "failure"}),
+        {"verify": True})
+
+    # Step level: e2e-stage's guards. Only the agent-output pair is gated on
+    # a pass; every other step -- the scaffold push and both "Require ..."
+    # steps included -- runs on the default success() gate, so the scaffold
+    # is pushed and a failed agent job then fails e2e-stage.
+    stage_steps = load_step_ifs(STAGE, "e2e-stage")
+    passed_only = {"Download the agent's output",
+                   "Push agent-produced spec.md to the scratch repository (best-effort)"}
+    always_on = [n for n, _ in stage_steps if n not in passed_only]
+    for need in ("Require the scaffold job", "Require the agent job",
+                 "Push the scaffolded candidate to the scratch repository"):
+        assert need in always_on, "e2e-stage lost its step %r" % need
+    step_scenario("e2e-stage, agent job failed: the scaffold is pushed, the agent's output "
+                  "is not, and 'Require the agent job' runs", stage_steps,
+                  {"needs.e2e-agent.outputs.passed": ""}, always_on)
+    step_scenario("e2e-stage, agent passed: its output is pushed too", stage_steps,
+                  {"needs.e2e-agent.outputs.passed": "true"},
+                  always_on + sorted(passed_only))
+    prep_first = load_step_ifs(STAGE, "prepare")[0]
+    step_scenario("prepare's first step is 'Require the candidate job', ungated",
+                  [prep_first], {}, ["Require the candidate job"])
 
     # ---- e2e-stage / verify gating (US3/US4, T027) ----------------------
     scenario("e2e-stage runs for a minor bump (contract's e2e-stage job)", ifs, {

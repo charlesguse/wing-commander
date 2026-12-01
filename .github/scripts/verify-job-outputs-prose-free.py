@@ -165,7 +165,9 @@ PROSE_FREE_KEYS = {"id", "confirm-environment", "index"}
 # a declaration shape for "one of these literals" does not exist yet.
 EXCEPTIONS = {
     # ENUM
-    (".github/workflows/auto-update-spec-kit.yml", "e2e-stage", "passed"):
+    # e2e-agent's since the owner's 2026-12-01 decision moved the read-back
+    # there; e2e-stage relays it for verify.
+    (".github/workflows/auto-update-spec-kit.yml", "e2e-agent", "passed"):
         "ENUM: true/false chosen by the read-back step, which consumes the "
         "agent verdict's free-text reason.",
     (".github/workflows/auto-update-spec-kit.yml", "verify", "passed"):

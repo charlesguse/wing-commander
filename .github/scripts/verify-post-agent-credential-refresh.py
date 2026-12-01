@@ -172,7 +172,7 @@ membership and no exemption; the derived set emptied; a SUBJECT_FLOOR
 member this feature itself adds losing its agent step; and an EXEMPT_JOBS
 entry's named job renamed away, leaving the entry stale (#735); a
 credential-status call's refresh-outcome dropped, pointed at another
-agent step's refresh, or (e2e-stage) at a pre-agent step; and board-loop's
+agent step's refresh, or (board-loop's triage) at a pre-agent step; and board-loop's
 fixer refresh step reverted to an inline block -- and asserts each one
 fails. Negative control: step references spelled in upper case pass.
 
@@ -305,26 +305,26 @@ AGENTLESS_JOBS = {"tasks-approved"}
 # passes Gates 60/68/69. Counting `uses:` references to each composite --
 # which survives a rename, and which a re-pasted inline block (no `uses:`
 # at all) can never satisfy -- closes that hole. Keyed by (path, job_name)
-# rather than a blanket rule: e2e-stage never persists env.WC_BOT_TOKEN in
-# a git remote (contracts/wing-commander-context-relay.md's e2e-stage
-# section; the scratch-token relay is a distinct, second credential with no
-# remote of its own either), so it has no refresh-remote call to require.
+# rather than a blanket rule: the jobs below never use a credential a git
+# remote persists after the agent, so they have no refresh-remote call to
+# require.
 REQUIRED_PER_AGENT_STEP_COMPOSITES = [
     ("wing-commander-refresh-remote", "refresh"),
     ("wing-commander-agent-ran-signal", "agent-ran signal"),
     ("wing-commander-post-agent-credential-status", "credential-status"),
 ]
 NO_REMOTE_REFRESH_JOBS = {
-    (".github/workflows/auto-update-spec-kit.yml", "e2e-stage"),
+    # auto-update-spec-kit.yml's e2e-stage left this set when its agent step
+    # moved to the credential-free e2e-agent job (owner decision,
+    # 2026-12-01): an EXEMPT_JOBS entry below.
     # board-loop's triage and route check out with persist-credentials:
     # false and never push -- their writes are comments, labels and filed
     # issues through env.WC_BOT_TOKEN directly. claude-code-action does
     # rewrite origin with its own token when each agent step starts, so
     # .git/config holds a token that goes stale; refreshing it is moot
     # because no step after the agent uses origin's persisted credential.
-    # That is what every entry here shares: e2e-stage and
-    # classify-and-announce reach a remote only through explicit
-    # token-bearing URLs. Promoted from EXEMPT_JOBS to full subjects with
+    # That is what every entry here shares: classify-and-announce reaches a
+    # remote only through explicit token-bearing URLs. Promoted from EXEMPT_JOBS to full subjects with
     # fix and review (#733/#848, tracked on #889).
     (".github/workflows/board-loop.yml", "triage"),
     (".github/workflows/board-loop.yml", "route"),
@@ -535,7 +535,6 @@ SUBJECT_FLOOR = {
     ".github/workflows/implement.yml": {"implement"},
     ".github/workflows/finalize.yml": {"finalize"},
     ".github/workflows/pr-conversation.yml": {"classify-and-announce", "act"},
-    ".github/workflows/auto-update-spec-kit.yml": {"e2e-stage"},
     ".github/workflows/rebase.yml": {"rebase"},
     ".github/workflows/cleanup.yml": {"teardown-done"},
     ".github/workflows/watchdog.yml": {"diagnose"},
@@ -570,6 +569,24 @@ EXEMPT_JOBS = {
             "The shared reviewer's agents hold no write credential by "
             "design; a credential-free job has no stale credential."),
         decided_by=(1142,),
+        condition=_credential_free_ok,
+    ),
+    # Owner decision (2026-12-01): the e2e agent runs the Spec Kit
+    # candidate's own script, so it moved out of e2e-stage into a job that
+    # holds no App token, App key, scratch-repository token or id-token
+    # (Gate 152).
+    (".github/workflows/auto-update-spec-kit.yml", "e2e-agent"): ExemptionEntry(
+        reason=(
+            "credential-free agent job (permissions: contents: read, no App "
+            "token minted) -- nothing to re-mint or refresh after the agent "
+            "(Gate 152's candidate-code rule)"),
+        issue=(),
+        permanent=True,
+        permanent_reason=(
+            "A job that runs a Spec Kit candidate's code holds no write "
+            "credential by design; a credential-free job has no stale "
+            "credential."),
+        decided_by=(1350,),
         condition=_credential_free_ok,
     ),
     (".github/workflows/cleanup.yml", "teardown-done"): ExemptionEntry(
@@ -1842,17 +1859,16 @@ def mut_clarify_refresh_outcome_conclusion(loaded):
 
 
 def mut_e2e_refresh_outcome_pre_agent(loaded):
-    """Check 11, NO_REMOTE_REFRESH_JOBS arm: e2e-stage's refresh-outcome
-    pointed at the PRE-agent scratch-token mint instead of its post-agent
-    re-mint."""
-    job = loaded[".github/workflows/auto-update-spec-kit.yml"]["jobs"]["e2e-stage"]
-    step = _find_step(job, "Determine post-agent credential status")
+    """Check 11, NO_REMOTE_REFRESH_JOBS arm: a refresh-outcome pointed at a
+    PRE-agent step. board-loop's triage carries it since e2e-stage, which
+    passed its scratch-token re-mint here, lost its agent step (owner
+    decision, 2026-12-01)."""
+    job = loaded[".github/workflows/board-loop.yml"]["jobs"]["triage"]
+    step = _find_step(job, "Determine post-agent credential status (triage-propose)")
     assert step is not None, "fixture assumption broken: step renamed"
-    value = step["with"]["refresh-outcome"]
-    assert "steps.scratch-token-post-agent." in value, \
-        "fixture assumption broken: refresh-outcome changed"
-    step["with"]["refresh-outcome"] = value.replace(
-        "steps.scratch-token-post-agent.", "steps.scratch-token.")
+    assert "refresh-outcome" not in step["with"], \
+        "fixture assumption broken: refresh-outcome added"
+    step["with"]["refresh-outcome"] = "${{ steps.ctx.outcome }}"
 
 
 def mut_board_loop_fixer_refresh_inlined(loaded):
@@ -1882,8 +1898,8 @@ def mut_e2e_refresh_outcome_literal(loaded):
     """NEGATIVE control (code review of #951): a NO_REMOTE_REFRESH_JOBS job
     may omit refresh-outcome, so a value naming no step at all (a literal
     'skipped') must pass check 11 just as omitting it does."""
-    job = loaded[".github/workflows/auto-update-spec-kit.yml"]["jobs"]["e2e-stage"]
-    step = _find_step(job, "Determine post-agent credential status")
+    job = loaded[".github/workflows/board-loop.yml"]["jobs"]["triage"]
+    step = _find_step(job, "Determine post-agent credential status (triage-propose)")
     assert step is not None, "fixture assumption broken: step renamed"
     step["with"]["refresh-outcome"] = "skipped"
 
@@ -2014,8 +2030,8 @@ SIMPLE_MUTATIONS = [
      "the cycle agent step's refresh", mut_implement_refresh_outcome_cross_wired),
     ("clarify.yml's credential-status refresh-outcome reads the refresh "
      "step's .conclusion", mut_clarify_refresh_outcome_conclusion),
-    ("e2e-stage's credential-status refresh-outcome pointed at the "
-     "pre-agent scratch-token mint", mut_e2e_refresh_outcome_pre_agent),
+    ("board-loop.yml's triage credential-status refresh-outcome pointed at "
+     "a pre-agent step", mut_e2e_refresh_outcome_pre_agent),
     ("board-loop.yml's fixer remote refresh reverted to an inline block",
      mut_board_loop_fixer_refresh_inlined),
 ]
@@ -2085,7 +2101,7 @@ def self_test():
              "'Fold answers into the draft spec' reads "
              "steps.refresh-remote.conclusion"),
             (mut_e2e_refresh_outcome_pre_agent,
-             ".github/workflows/auto-update-spec-kit.yml [e2e-stage]: "
+             ".github/workflows/board-loop.yml [triage]: "
              "credential-status call"),
             (mut_board_loop_fixer_refresh_inlined,
              ".github/workflows/board-loop.yml [fix-agent] step 'Refresh "

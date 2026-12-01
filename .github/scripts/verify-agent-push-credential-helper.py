@@ -47,7 +47,7 @@ WHAT THIS CHECKS
    write positioned AFTER an agent step in job-step order is no safer
    than one positioned directly ahead of it.
 2. Over the 8 stages FR-007 names (SUBJECTS below; auto-update-spec-kit.yml
-   scoped to its `e2e-stage` job only), every push-capable agent step
+   scoped to its `e2e-agent` job only), every push-capable agent step
    (`uses: anthropics/claude-code-action@*` whose composed `--allowedTools`
    contains `Bash(git push:*)`) that also has a post-agent
    `wing-commander-context` (or `scoped-app-token`) re-mint in its own
@@ -58,12 +58,13 @@ WHAT THIS CHECKS
    window (spec 114: a failed containment check is never rescued; any
    other suffix fails). Absent -> FAIL, naming the workflow, job, and
    agent step.
-   Companion clause (auto-update-spec-kit.yml only): its scratch-repository
-   publish call attaches to a deterministic step ("Re-mint scratch-
-   repository App token (post-agent)"), not an agent step -- `decide` itself
-   never pushes at all (FR-025) -- so it is checked on its own terms: that
-   named remint step must exist, and a publish call sharing its exact
-   `if:` must exist alongside it.
+   Companion clause (auto-update-spec-kit.yml only): its e2e agent step
+   (`decide`) never pushes at all (FR-025), and since the owner's decision
+   of 2026-12-01 it runs in `e2e-agent`, a job that holds no App token or
+   scratch-repository token (Gate 152). Its output reaches the scratch
+   repository through e2e-stage, which reads it as data, so `e2e-agent`
+   must carry no publish-stranded-commits call: there is no credential in
+   that job to publish with.
 3. No file anywhere in the repository contains a JWT-header/payload
    construction (`"alg":"RS256"` co-occurring with `"typ":"JWT"` in one
    file) -- the on-demand JWT-signing shape the deleted composite used has
@@ -148,7 +149,7 @@ SUBJECTS = {
     ".github/workflows/implement.yml": ["implement"],
     ".github/workflows/finalize.yml": ["finalize"],
     ".github/workflows/pr-conversation.yml": ["classify-and-announce", "act"],
-    ".github/workflows/auto-update-spec-kit.yml": ["e2e-stage"],
+    ".github/workflows/auto-update-spec-kit.yml": ["e2e-agent"],
 }
 
 
@@ -289,45 +290,33 @@ def check_job(path, job_name, job):
 
 
 AUTO_UPDATE_SPEC_KIT = ".github/workflows/auto-update-spec-kit.yml"
-SCRATCH_REMINT_STEP_NAME = "Re-mint scratch-repository App token (post-agent)"
+E2E_AGENT_JOB = "e2e-agent"
 
 
 def check_e2e_scratch_companion(loaded):
-    """Companion clause for check 2: auto-update-spec-kit.yml's scratch
-    publish call attaches to a deterministic step, not an agent step (T014;
-    `decide` never pushes, FR-025) -- checked on its own terms.
-
-    Deliberately narrow, not "every re-mint in a job with no push-capable
-    agent step" (code review of this PR tried that generalization and
-    reverted it): finalize.yml, classify-and-announce, and tasks-approved
-    all have post-agent context re-mints with no push-capable agent step
-    in the same job EITHER, but for reasons unrelated to FR-008 scratch-
-    repository coverage -- a job-wide rule there produced false positives
-    against every one of them. A genuinely new site needing this same
-    exception is exactly what the code review of the PR introducing it
-    should catch and add here by name, matching how this named exception
-    itself was added.
+    """Companion clause for check 2: auto-update-spec-kit.yml's e2e agent
+    step never pushes (FR-025), and its job holds no credential to push with
+    (owner decision, 2026-12-01; Gate 152 holds that shape). e2e-stage
+    pushes the agent's output to the scratch repository as data, so a
+    publish call in e2e-agent could only ever fail -- or mean a credential
+    came back into the job.
     """
     wf = loaded.get(AUTO_UPDATE_SPEC_KIT)
     if wf is None:
         return []
-    job = (wf.get("jobs") or {}).get("e2e-stage")
+    job = (wf.get("jobs") or {}).get(E2E_AGENT_JOB)
     if job is None:
-        return []
+        return [f"{AUTO_UPDATE_SPEC_KIT}: no {E2E_AGENT_JOB!r} job -- cannot check "
+                f"where the e2e agent step runs (companion clause)."]
     steps = (job or {}).get("steps") or []
-    remint = next((s for s in steps if (s or {}).get("name") == SCRATCH_REMINT_STEP_NAME), None)
-    if remint is None:
-        return [f"{AUTO_UPDATE_SPEC_KIT} [e2e-stage]: no {SCRATCH_REMINT_STEP_NAME!r} "
-                f"step found -- cannot check the scratch-repository publish "
-                f"companion (FR-020 care point 2, T014's own documented "
-                f"exception)."]
-    remint_if = str((remint or {}).get("if", ""))
+    if not any(_is_agent_step(s) for s in steps):
+        return [f"{AUTO_UPDATE_SPEC_KIT} [{E2E_AGENT_JOB}]: no agent step -- the e2e "
+                f"agent moved; update this companion clause with it."]
     publishes = [s for s in steps if PUBLISH_MARKER in str((s or {}).get("uses", ""))]
-    if not any(str((p or {}).get("if", "")) == remint_if for p in publishes):
-        return [f"{AUTO_UPDATE_SPEC_KIT} [e2e-stage]: {SCRATCH_REMINT_STEP_NAME!r} "
-                f"has no {PUBLISH_MARKER} call sharing its exact if: "
-                f"condition {remint_if!r} (FR-020 care point 2 companion "
-                f"clause)."]
+    if publishes:
+        return [f"{AUTO_UPDATE_SPEC_KIT} [{E2E_AGENT_JOB}]: carries a {PUBLISH_MARKER} "
+                f"call, but the job holds no credential to publish with -- e2e-stage "
+                f"publishes the agent's output as data (companion clause)."]
     return []
 
 
@@ -562,6 +551,15 @@ def mut_private_key_out_of_subjects_workflow(loaded):
     steps.insert(0, fake)
 
 
+def mut_publish_in_e2e_agent(loaded):
+    """The companion clause: a publish call in the credential-free job."""
+    job = loaded[AUTO_UPDATE_SPEC_KIT]["jobs"][E2E_AGENT_JOB]
+    job["steps"].append({
+        "name": "Publish stranded commits (scratch, post-agent)",
+        "uses": "./.wing-commander-pipeline/.github/actions/" + PUBLISH_MARKER,
+        "with": {"workdir": "e2e-scratch"}})
+
+
 def self_test(root="."):
     base = load_all(root)
     problems = []
@@ -606,6 +604,9 @@ def self_test(root="."):
          "SUBJECTS files (watchdog.yml)",
          mut_private_key_out_of_subjects_workflow,
          ["watchdog.yml", "must never be staged"]),
+        ("a publish-stranded-commits call put back in auto-update-spec-kit's "
+         "credential-free e2e-agent job", mut_publish_in_e2e_agent,
+         ["e2e-agent", "companion clause"]),
     ]
     for label, apply_mutation, expect_substrings in mutations:
         mutated = copy.deepcopy(base)

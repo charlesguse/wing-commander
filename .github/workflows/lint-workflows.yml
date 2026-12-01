@@ -829,7 +829,14 @@ jobs:
                           ("implement.yml", "gate-suite-implement-cycle"),
                           # specs/133-post-agent-gate-verdict: the same shape,
                           # the full suite after the agent.
-                          ("implement.yml", "gate-suite-implement-post")):
+                          ("implement.yml", "gate-suite-implement-post"),
+                          # The same shape for upstream code (owner decision,
+                          # 2026-12-01; Gate 152): the jobs that run a Spec Kit
+                          # candidate's CLI or scripts hold no credential,
+                          # environment secrets included.
+                          ("auto-update-spec-kit.yml", "prepare-candidate"),
+                          ("auto-update-spec-kit.yml", "e2e-scaffold"),
+                          ("auto-update-spec-kit.yml", "e2e-agent")):
                       # specs/095-agent-code-credential-containment: the
                       # credential-free job that runs the spec branch's gate
                       # suite is deliberately unbound, file- and job-scoped.
@@ -845,7 +852,8 @@ jobs:
                       if "environment" in job:
                           print(f"::error file={f}::job '{jname}' "
                                 f"carries an environment: block. It is deliberately "
-                                f"unbound (specs/095): it runs agent-authored code and "
+                                f"unbound (specs/095; Gate 152): it runs agent-authored "
+                                f"or upstream candidate code and "
                                 f"must hold no credential, environment secrets "
                                 f"included. Remove the block, or change this gate and "
                                 f"docs/adoption.md's registered-exception list "

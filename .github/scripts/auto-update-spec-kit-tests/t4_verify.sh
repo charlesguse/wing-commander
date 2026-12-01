@@ -136,7 +136,7 @@ mkdir -p e2e-scratch/specs/001-throwaway
 printf '# Throwaway feature\n' > e2e-scratch/specs/001-throwaway/spec.md
 export DECIDE_OUTCOME=healthy GITHUB_RUN_ATTEMPT=3
 GHA_SUBST=()
-run_step 'auto-update-spec-kit__e2e-stage__*read-back-stage-result*.sh' >/dev/null 2>&1
+run_step 'auto-update-spec-kit__e2e-agent__*read-back-stage-result*.sh' >/dev/null 2>&1
 cd "$HERE" || exit 1
 check "S1 e2e-stage readback passes with a real spec.md" "$(out passed)" "true"
 check "S1 a passing readback writes an empty detail" "$(diag e2e-stage-diagnostics.json)" ""
@@ -260,7 +260,7 @@ new_step_env
 HERE="$PWD"; cd "$RUNNER_TEMP" || exit 1
 export DECIDE_OUTCOME=failed
 GHA_SUBST=()
-run_step 'auto-update-spec-kit__e2e-stage__*read-back-stage-result*.sh' >/dev/null 2>&1
+run_step 'auto-update-spec-kit__e2e-agent__*read-back-stage-result*.sh' >/dev/null 2>&1
 cd "$HERE" || exit 1
 check "S4 incomplete stage -> not passed" "$(out passed)" "false"
 S4_DETAIL="$(diag e2e-stage-diagnostics.json)"
@@ -271,7 +271,7 @@ new_step_env
 HERE="$PWD"; cd "$RUNNER_TEMP" || exit 1
 export DECIDE_OUTCOME=unclassifiable
 GHA_SUBST=()
-run_step 'auto-update-spec-kit__e2e-stage__*read-back-stage-result*.sh' >/dev/null 2>&1
+run_step 'auto-update-spec-kit__e2e-agent__*read-back-stage-result*.sh' >/dev/null 2>&1
 cd "$HERE" || exit 1
 check "S4 cancelled stage -> not passed" "$(out passed)" "false"
 
@@ -282,7 +282,7 @@ HERE="$PWD"; cd "$RUNNER_TEMP" || exit 1
 mkdir -p e2e-scratch   # no specs/*/spec.md at all
 export DECIDE_OUTCOME=healthy
 GHA_SUBST=()
-run_step 'auto-update-spec-kit__e2e-stage__*read-back-stage-result*.sh' >/dev/null 2>&1
+run_step 'auto-update-spec-kit__e2e-agent__*read-back-stage-result*.sh' >/dev/null 2>&1
 cd "$HERE" || exit 1
 check "S5 no spec.md -> not passed" "$(out passed)" "false"
 S5_DETAIL="$(diag e2e-stage-diagnostics.json)"
@@ -302,7 +302,7 @@ new_step_env
 HERE="$PWD"; cd "$RUNNER_TEMP" || exit 1
 export DECIDE_OUTCOME=healthy
 GHA_SUBST=()
-run_step 'auto-update-spec-kit__e2e-stage__*read-back-stage-result*.sh' >/dev/null 2>&1
+run_step 'auto-update-spec-kit__e2e-agent__*read-back-stage-result*.sh' >/dev/null 2>&1
 RB_RC=$?
 cd "$HERE" || exit 1
 check "S5 missing e2e-scratch entirely -> step still exits 0" "$RB_RC" "0"
@@ -316,7 +316,7 @@ mkdir -p e2e-scratch/specs/001-throwaway
 : > e2e-scratch/specs/001-throwaway/spec.md
 export DECIDE_OUTCOME=healthy
 GHA_SUBST=()
-run_step 'auto-update-spec-kit__e2e-stage__*read-back-stage-result*.sh' >/dev/null 2>&1
+run_step 'auto-update-spec-kit__e2e-agent__*read-back-stage-result*.sh' >/dev/null 2>&1
 cd "$HERE" || exit 1
 check "S5 empty spec.md -> not passed" "$(out passed)" "false"
 

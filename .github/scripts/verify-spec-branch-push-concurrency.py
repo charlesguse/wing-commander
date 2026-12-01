@@ -28,7 +28,9 @@ For every job in `.github/workflows/*.yml` that can push, i.e. one that
   (a) runs `git push` in one of its own `run:` steps (comment lines and
       print-only `echo`/`printf` lines stripped first, so a runbook that
       prints the command for a human is not a pusher; a print line that
-      continues into another command with `&&`, `;` or `|` is kept),
+      continues into another command with `&&`, `;` or `|` is kept), or
+      calls `wc_push_from_shim` there (git-push-hardening.sh's push, which
+      a step sources -- auto-update-spec-kit's e2e-stage pushes this way),
   (b) grants its agent `Bash(git push:*)` through `wing-commander-tool-args`
       (the agent stages push through the agent, not a `run:` step), or
   (c) calls a local composite whose own `run:` steps push -- directly, or
@@ -140,6 +142,12 @@ def _composite_name(uses):
     return m.group(1) if m else None
 
 
+# A shell line that calls wc_push_from_shim as a command (not a string that
+# names it, the way a gate's own source does).
+SHIM_PUSH_RE = re.compile(r"^\s*(?:(?:if|then)\s+(?:!\s*)?|!\s*|\(\s*)*wc_push_from_shim\s",
+                          re.MULTILINE)
+
+
 SHARED_SCRIPT_RE = re.compile(r"_shared/([\w.-]+\.sh)\b")
 # A shared script's push may carry git's own options first
 # (`git --git-dir="$shim/.git" push`, hardened-push.sh).
@@ -182,7 +190,8 @@ def push_reasons(job, composites):
         if not isinstance(step, dict):
             continue
         name = step.get("name") or step.get("id") or "<unnamed step>"
-        if PUSH_RE.search(_run_text(step)):
+        text = _run_text(step)
+        if PUSH_RE.search(text) or SHIM_PUSH_RE.search(text):
             reasons.append("run step {0!r}".format(name))
         uses = str(step.get("uses") or "")
         with_ = step.get("with") or {}
@@ -298,6 +307,11 @@ RUN_PUSH = ("      - name: Publish" + _NL +
             "        run: |" + _NL +
             "          git commit -am x" + _NL +
             "          git push origin HEAD" + _NL)
+RUN_SHIM_PUSH = ("      - name: Publish" + _NL +
+                 "        run: |" + _NL +
+                 "          . .wing-commander-pipeline/.github/actions/_shared/"
+                 "git-push-hardening.sh" + _NL +
+                 "          wc_push_from_shim \"$sha\" \"$BRANCH\" \"$REPO\" \"$TOKEN\"" + _NL)
 RUN_ECHO_ONLY = ("      - name: Runbook" + _NL +
                  "        run: |" + _NL +
                  "          # git push origin --delete x" + _NL +
@@ -464,6 +478,9 @@ def self_test():
          + _job("c", NEEDS_GROUP, RUN_PUSH), [])
     case("a run-step pusher outside the group fails, naming the job and the group",
          _job("a", BAD_GROUP, RUN_PUSH), ["a"],
+         expect_substrings=[BAD_GROUP, "run step 'Publish'"])
+    case("a run step that pushes through wc_push_from_shim outside the group fails",
+         _job("a", BAD_GROUP, RUN_SHIM_PUSH), ["a"],
          expect_substrings=[BAD_GROUP, "run step 'Publish'"])
     case("a run-step pusher with no concurrency at all fails",
          _job("a", None, RUN_PUSH), ["a"], expect_substrings=["None"])

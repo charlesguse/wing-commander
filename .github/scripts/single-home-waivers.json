@@ -53,12 +53,12 @@
       "file": ".github/workflows/auto-update-spec-kit.yml",
       "check": "promotion",
       "pattern": "\\.github/actions/_shared/",
-      "count": 3,
+      "count": 6,
       "issue": null,
       "permanent": true,
       "permanent_reason": "auto-update-spec-kit.yml is the declared consumer of the _shared composites; the count guards growth.",
       "decided_by": "#326",
-      "reason": "research.md D1/D2 of specs/049-single-home-release-idioms: auto-update-spec-kit.yml IS a workflow_call-only published stage, and it is ALSO this feature's own declared consumer of the remaining shared composites (scoped-app-token, orphan-branch-reset), reached deliberately through its existing self-checkout convention -- the exact wiring specs/049's own tasks (T011-T013) add. specs/052-agent-credential-lifetime (research.md D8) adds a second, independent call to scoped-app-token immediately after the e2e-stage agent step, to re-mint WC_SCRATCH_TOKEN the same way the pre-agent mint does -- the same declared consumer, not a new promotion. specs/056-stage-found-defect-filing promoted durable-failure-issue out of _shared/ entirely (research.md D8), dropping this count from 4 to 3; a fourth, unrelated _shared/ reference in this file would change it again and fail the gate."
+      "reason": "research.md D1/D2 of specs/049-single-home-release-idioms: auto-update-spec-kit.yml IS a workflow_call-only published stage, and it is ALSO this feature's own declared consumer of the remaining shared composites (scoped-app-token, orphan-branch-reset), reached deliberately through its existing self-checkout convention -- the exact wiring specs/049's own tasks (T011-T013) add. specs/052-agent-credential-lifetime (research.md D8) adds a second, independent call to scoped-app-token immediately after the e2e-stage agent step, to re-mint WC_SCRATCH_TOKEN the same way the pre-agent mint does -- the same declared consumer, not a new promotion. specs/056-stage-found-defect-filing promoted durable-failure-issue out of _shared/ entirely (research.md D8), dropping this count from 4 to 3. The owner's decision of 2026-12-01 (candidate code runs only in credential-free jobs, #1350) moved the e2e agent out of e2e-stage, dropping the post-agent scoped-app-token re-mint (3 to 2), and added four references from the same declared consumer to the one home of reading a candidate's bundle as data and of the hardened git environment: _shared/candidate-output.sh from prepare's commit step and from e2e-stage's two pushes, and _shared/git-push-hardening.sh from e2e-agent's bundle step (2 to 6). Any other _shared/ reference in this file would change it again and fail the gate."
     },
     {
       "file": ".github/workflows/board-loop.yml",

@@ -242,6 +242,27 @@ CASES = [
                              job("gate-suite-implement-cycle", BOUND))},
      True, ("gate-suite-implement-cycle", "environment:")),
 
+    # Owner decision (2026-12-01): the auto-update-spec-kit jobs that run a
+    # Spec Kit candidate's code are unbound the same way (Gate 152).
+    ("registered exemption: an unbound e2e-agent in auto-update-spec-kit.yml "
+     "passes beside bound siblings",
+     {"auto-update-spec-kit.yml": stage(job("e2e-stage", BOUND),
+                                        job("prepare-candidate", UNBOUND),
+                                        job("e2e-scaffold", UNBOUND),
+                                        job("e2e-agent", UNBOUND))},
+     False, ()),
+
+    ("the candidate-job exemption is asserted, not merely skipped: binding "
+     "e2e-agent back fails",
+     {"auto-update-spec-kit.yml": stage(job("e2e-stage", BOUND),
+                                        job("e2e-agent", BOUND))},
+     True, ("e2e-agent", "environment:")),
+
+    ("the candidate-job exemption is file-scoped: an unbound "
+     "prepare-candidate in another stage still fails",
+     {"stage.yml": stage(job("prepare-candidate", UNBOUND))},
+     True, ("'prepare-candidate'", "no environment")),
+
     ("the gate-suite exemption is file-scoped: the same unbound job in "
      "another stage still fails",
      {"stage.yml": stage(job("gate-suite-implement-cycle", UNBOUND))},

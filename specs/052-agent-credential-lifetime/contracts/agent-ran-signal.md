@@ -192,9 +192,9 @@ in all six stages; `verify-implement-stall-notice-unchanged.py` and
 ## Not in scope for consumption
 
 `plan.yml` (no survivor job exists — research.md D4) and
-`auto-update-spec-kit.yml`'s `e2e-stage` (not part of the
-`wing-commander-chain-stop-notice` pattern at all) publish this signal with
-no reader. Verified by the new gate's structural check only asserting
+`auto-update-spec-kit.yml`'s `e2e-agent` (not part of the
+`wing-commander-chain-stop-notice` pattern at all; `e2e-stage` relays the
+signal as its own outputs) publish this signal with no reader. Verified by the new gate's structural check only asserting
 *publication* uniformly across all 8, and asserting *consumption* only for
 the six named stages (contracts/post-agent-credential-refresh-gate.md does
 not cover consumption at all — that is proven by

@@ -34,8 +34,9 @@ In the same isolated worktree the lightweight tier already created
    script exit non-zero). Success → assert `FEATURE_DIR`/`AVAILABLE_DOCS`/
    `TASKS_TEMPLATE` present, `AVAILABLE_DOCS` is a JSON array (possibly
    empty), `TASKS_TEMPLATE` non-empty and resolves to an existing file.
-4. **e2e-stage result** (from the new `e2e-stage` job, `needs: e2e-stage`
-   added to `verify`'s existing `needs: prepare`): if
+4. **e2e-stage result** (from the `e2e-stage` job, which relays
+   `e2e-agent`'s read-back; `needs: e2e-stage` added to `verify`'s
+   existing `needs: prepare`): if
    `needs.e2e-stage.result` is not `success`, or its `passed` output is not
    `true`, `end_to_end.passed=false` with e2e-stage's read-back detail
    carried forward verbatim (already phrased per FR-021's
@@ -67,17 +68,59 @@ maintainer removes the label to retry it. A newer release is not held,
 and automation never removes the label. The rules' one home is specs/027's
 contract (`settle`, the failed-version hold).
 
-## `e2e-stage` job (new)
+## `e2e-scaffold`, `e2e-agent` and `e2e-stage` jobs
+
+Code from the candidate release runs only in jobs that hold no App
+token, App private key, scratch-repository token or `id-token` (owner
+decision, 2026-12-01; the rule's one home is specs/027's contract, and
+Gate 152 holds it). The scaffold and the agent therefore run in two
+credential-free jobs, and `e2e-stage`, which holds the scratch-repository
+token, runs no candidate code: it pushes their output as data.
 
 ```yaml
-e2e-stage:
+e2e-scaffold:            # credential-free: permissions contents: read, no environment
   needs: prepare
-  if: needs.prepare.outputs.release-type != 'patch'
-  runs-on: ubuntu-latest
+  if: needs.prepare.outputs.release-type != 'patch' && inputs.e2e-scratch-repo != ''
+  steps:
+    # 1. In a fresh repository holding one empty commit (the state the
+    #    scratch branch's reset leaves), run the candidate's own
+    #    `uvx --from git+https://github.com/github/spec-kit.git@v${CANDIDATE}
+    #    specify init . --integration claude --script sh --force
+    #    --ignore-agent-tools`; commit; upload the repository as a bundle
+    #    (auto-update-spec-kit-e2e-scaffold).
+
+e2e-agent:               # credential-free: permissions contents: read, no environment;
+                         # holds the model credential and github.token only
+  needs: [prepare, e2e-scaffold]
+  if: needs.e2e-scaffold.result == 'success'
   outputs:
     passed: ${{ steps.readback.outputs.passed }}
     # failure-detail: in the e2e-stage-diagnostics artifact (#736)
     diagnostics-attempt: ${{ github.run_attempt }}
+  steps:
+    # 1. Clone the scaffold bundle into e2e-scratch/.
+    # 2. claude-code-action@v1 (id: decide), continue-on-error: true, bounded
+    #    timeout-minutes, --model ${{ inputs.e2e-stage-model }},
+    #    --max-turns ${{ inputs.e2e-stage-max-turns }}, least-privilege
+    #    --allowedTools/--disallowedTools (no web tools, no git push),
+    #    github_token: the job's read-only github.token (never the App
+    #    token), prompt: a fixed throwaway feature description — never
+    #    issue/comment text (no untrusted input to this step at all).
+    # 3. Read back stage result (id: readback) — deterministic, never trusts
+    #    agent narration: steps.decide.outcome != 'success' OR no non-empty
+    #    specs/*/spec.md in the clone -> passed=false with a failure-detail
+    #    that states explicitly whether the stage failed to complete or
+    #    completed without the documented output (FR-021), written to
+    #    e2e-stage-diagnostics.json and uploaded as the
+    #    e2e-stage-diagnostics artifact on a failed read-back (#736).
+    # 4. If passed, bundle e2e-scratch/ (auto-update-spec-kit-e2e-agent-output).
+
+e2e-stage:
+  needs: [prepare, e2e-scaffold, e2e-agent]
+  if: needs.prepare.outputs.release-type != 'patch'
+  outputs:
+    passed: ${{ needs.e2e-agent.outputs.passed }}
+    diagnostics-attempt: ${{ needs.e2e-agent.outputs.diagnostics-attempt }}
     scratch-repo: ${{ steps.scratch-repo.outputs.full-name }}
     scratch-branch: ${{ steps.scratch-repo.outputs.branch }}
   steps:
@@ -87,27 +130,20 @@ e2e-stage:
     #    with a reason naming the variable to set or the App installation to
     #    add. Branch for this run:
     #    "auto-update-spec-kit/e2e-${{ needs.prepare.outputs.issue-number }}".
-    # 3. Clone it over an explicitly tokenised URL (this is a DIFFERENT
-    #    repository from the one actions/checkout credentialed), reset the
-    #    branch to an EMPTY tree (orphan + clear), then run the candidate's own
-    #    `uvx --from git+https://github.com/github/spec-kit.git@v${CANDIDATE}
-    #    specify init . --ai claude --script sh --ai-skills --here --force`
-    #    (same command `prepare` already runs); commit and force-push it.
-    # 4. claude-code-action@v1 (id: decide), continue-on-error: true, bounded
-    #    timeout-minutes, --model ${{ inputs.e2e-stage-model }},
-    #    --max-turns ${{ inputs.e2e-stage-max-turns }}, least-privilege
-    #    --allowedTools/--disallowedTools (no web tools, no git push),
-    #    prompt: a fixed throwaway feature description — never issue/comment
-    #    text (no untrusted input to this step at all).
-    # 5. Read back stage result (id: readback) — deterministic, never trusts
-    #    agent narration: steps.decide.outcome != 'success' OR no non-empty
-    #    specs/*/spec.md in the clone -> passed=false with a failure-detail
-    #    that states explicitly whether the stage failed to complete or
-    #    completed without the documented output (FR-021), written to
-    #    e2e-stage-diagnostics.json and uploaded as the
-    #    e2e-stage-diagnostics artifact on a failed read-back (#736).
-    # 6. Best-effort: if passed, push the produced spec.md to the scratch
-    #    repo too (non-gating — failure here does not flip `passed`).
+    # 3. Fail unless e2e-scaffold succeeded.
+    # 4. Clone the scratch repository over an explicitly tokenised URL (this
+    #    is a DIFFERENT repository from the one actions/checkout
+    #    credentialed) and reset the branch to an EMPTY tree (orphan + clear),
+    #    force-pushed.
+    # 5. Commit e2e-scaffold's tree onto it as data and push it (FR-022: the
+    #    branch reflects the scaffold even when the agent never completes).
+    # 6. Best-effort: if passed, commit e2e-agent's tree on top as data and
+    #    push it (non-gating — failure here does not flip `passed`).
+    # 7. Fail unless e2e-agent succeeded.
+    # Steps 5 and 6 read only each bundle's HEAD tree (git plumbing,
+    # _shared/candidate-output.sh), never check it out, run git with hooks,
+    # fsmonitor and global/system config off, and push from a shim
+    # repository to an explicit URL (wc_push_from_shim).
 ```
 
 `inputs.e2e-stage-model` (default `claude-sonnet-5`, sourced from
