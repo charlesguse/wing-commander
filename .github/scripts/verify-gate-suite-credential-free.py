@@ -24,7 +24,8 @@ For every site in wc_gate_suite_sites.SITES:
      `persist-credentials: false` and, if it names a `token:`, names only
      the job's own `github.token` (a secret the job references sits in its
      runner's memory, reachable by the code it runs); and no `secrets.`,
-     `secrets[...]`, whole `secrets` context in a ${{ }} expression,
+     `secrets[...]`, whole `secrets` or `github` context in a ${{ }}
+     expression (any letter case), job-level `secrets:` (a called workflow),
      `WC_BOT_TOKEN`, `github.token` / `github['token']`, `GITHUB_TOKEN` or
      `ACTIONS_ID_TOKEN_REQUEST` reference anywhere else in the job or in
      the workflow's top-level `env:`, except the image-pull pair
@@ -82,14 +83,17 @@ FIXTURES = os.path.join(HERE, "fixtures", "095-gate-suite")
 VERDICT_COMPOSITE = "wing-commander-gate-verdict"
 MINTS_TOKEN = ("create-github-app-token", "wing-commander-context")
 READ_SCOPES = ("read", "none")
+# Expression contexts and property names are case-insensitive
+# (${{ Secrets.X }} reads secrets.X); env-var names are not.
 CREDENTIAL_RE = re.compile(
-    r"secrets\s*[.\[]|WC_BOT_TOKEN|github\s*(?:\.\s*token\b|\[\s*['\"]token['\"])|"
-    r"GITHUB_TOKEN|ACTIONS_ID_TOKEN_REQUEST")
-# Inside a ${{ }} expression, the whole secrets context (toJSON(secrets))
-# names every secret at once. GitHub refuses the context in an if:, so only
-# ${{ }} needs reading; plain text such as "no secrets" stays allowed.
-EXPRESSION_RE = re.compile(r"\$\{\{(.*?)\}\}", re.S)
-SECRETS_CONTEXT_RE = re.compile(r"(?<![\w.-])secrets(?![\w-])")
+    r"(?i:secrets\s*[.\[]|github\s*(?:\.\s*token\b|\[\s*['\"]token['\"]))|"
+    r"WC_BOT_TOKEN|GITHUB_TOKEN|ACTIONS_ID_TOKEN_REQUEST")
+# Inside a ${{ }} expression, a whole context names every credential in it
+# at once: toJSON(secrets) every secret, toJSON(github) the job token.
+# GitHub refuses secrets in an if:, so only ${{ }} needs reading; plain
+# text such as "no secrets" stays allowed, and so does a quoted literal.
+WHOLE_CONTEXT_RE = re.compile(r"(?i)(?<![\w.-])(?:secrets|github)(?![\w-]|\s*[.\[])")
+STRING_LITERAL_RE = re.compile(r"'(?:[^']|'')*'")
 # The only secrets container.credentials may name: the image pull.
 IMAGE_PULL_SECRET_RE = re.compile(
     r"secrets\s*\.\s*container-registry-(?:username|password)(?![\w-])")
@@ -130,11 +134,30 @@ def _strings(node):
         yield str(node)
 
 
+def _expressions(text):
+    """The body of each ${{ }} in `text`, its quoted literals blanked. A
+    `}}` inside a literal (format('}}', ...)) does not end the expression;
+    an unclosed one runs to the end of the text."""
+    i = text.find("${{")
+    while i != -1:
+        j, body = i + 3, []
+        while j < len(text) and not text.startswith("}}", j):
+            m = STRING_LITERAL_RE.match(text, j) if text[j] == "'" else None
+            if m:
+                body.append("''")
+                j = m.end()
+            else:
+                body.append(text[j])
+                j += 1
+        yield "".join(body)
+        i = text.find("${{", j)
+
+
 def names_credential(node):
     """True when `node` names a secret, the job token or an id-token request."""
     for text in _strings(node):
         if CREDENTIAL_RE.search(text) or any(
-                SECRETS_CONTEXT_RE.search(e) for e in EXPRESSION_RE.findall(text)):
+                WHOLE_CONTEXT_RE.search(e) for e in _expressions(text)):
             return True
     return False
 
@@ -159,6 +182,8 @@ def credential_problems(job_id, job, allow_environment=False, workflow_env=None)
     else:
         problems.append("{0}: permissions: {1!r} is not a per-scope read/none map".format(
             job_id, perms))
+    if "secrets" in job:
+        problems.append("{0}: passes secrets: to a called workflow".format(job_id))
     if "environment" in job and not allow_environment:
         problems.append("{0}: binds an environment: (its secrets would be reachable)".format(
             job_id))
@@ -453,6 +478,23 @@ def _mutations():
     def updater_verify_indexed_token(docs):
         _verify(docs)["steps"][-1].setdefault("env", {})["TOK"] = '${{ github["token"] }}'
 
+    def updater_verify_case(docs):
+        _verify(docs)["steps"][-1].setdefault("env", {})["KEY"] = (
+            "${{ Secrets.speckit-app-private-key }}")
+
+    def updater_verify_token_case(docs):
+        _verify(docs)["steps"][-1].setdefault("env", {})["TOK"] = "${{ github.TOKEN }}"
+
+    def updater_verify_whole_github(docs):
+        _verify(docs)["steps"][-1].setdefault("env", {})["CTX"] = "${{ toJSON(github) }}"
+
+    def updater_verify_literal_close(docs):
+        _verify(docs)["steps"][-1].setdefault("env", {})["ALL"] = (
+            "${{ format('}}', toJSON(secrets)) }}")
+
+    def updater_verify_inherit(docs):
+        _verify(docs)["secrets"] = "inherit"
+
     def updater_workflow_env(docs):
         docs["auto-update-spec-kit.yml"]["env"] = {
             "KEY": "${{ secrets.speckit-app-private-key }}"}
@@ -492,6 +534,16 @@ def _mutations():
          "verify: step 'Upload verify diagnostics' names a credential"),
         ("updater verify indexes github['token']", updater_verify_indexed_token,
          "verify: step 'Upload verify diagnostics' names a credential"),
+        ("updater verify names a secret as Secrets.", updater_verify_case,
+         "verify: step 'Upload verify diagnostics' names a credential"),
+        ("updater verify names github.TOKEN", updater_verify_token_case,
+         "verify: step 'Upload verify diagnostics' names a credential"),
+        ("updater verify dumps the whole github context", updater_verify_whole_github,
+         "verify: step 'Upload verify diagnostics' names a credential"),
+        ("updater verify hides toJSON(secrets) after a quoted }}", updater_verify_literal_close,
+         "verify: step 'Upload verify diagnostics' names a credential"),
+        ("updater verify passes secrets: inherit", updater_verify_inherit,
+         "verify: passes secrets: to a called workflow"),
         ("the updater's top-level env: names a secret", updater_workflow_env,
          "verify: the workflow's top-level env: names a credential"),
         ("updater verify's container.credentials names the App key", updater_verify_pull_secret,
@@ -567,12 +619,13 @@ def self_test():
             failures.append("SUITE_INVOCATION_RE takes unbounded time on a long run of "
                             "`{0}` prefixes".format(label))
     for text in ("no secrets here", "${{ inputs.has-secrets }}", "${{ inputs.secrets_dir }}",
-                 "${{ github.token_url }}"):
+                 "${{ github.token_url }}", "${{ inputs.host == 'github' }}",
+                 "${{ github.event_name }}", "${{ inputs.github }}", "${{ format('{{}}', x) }}"):
         if names_credential(text):
             failures.append("`{0}` misread as naming a credential".format(text))
     for label, pattern, line in (
-            ("expression", EXPRESSION_RE, "${{" * 2000),
-            ("secrets", SECRETS_CONTEXT_RE, "secrets" * 2000),
+            ("literal", STRING_LITERAL_RE, "'" + "''" * 2000),
+            ("context", WHOLE_CONTEXT_RE, "secrets" * 2000),
             ("credential", CREDENTIAL_RE, "github [ " * 2000)):
         if not finishes(pattern, line):
             failures.append("{0} regex takes unbounded time on a long input".format(label))
