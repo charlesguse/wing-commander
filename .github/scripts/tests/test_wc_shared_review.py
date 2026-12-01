@@ -298,7 +298,7 @@ class Request(unittest.TestCase):
                 "  *labels*) echo disposition:tracking ;;\n"
                 "  *) printf -- '- [ ] `bl-aaa1` the line\\n- [ ] `bl-bbb2` another line\\n' ;;\n"
                 "esac\n")
-        for pr_body, want in (("backlog line bl-aaa1", "bl-aaa1"), ("no line cited", None)):
+        for pr_body, want in (("Backlog line: #889 bl-aaa1", "bl-aaa1"), ("no line cited", None)):
             with tempfile.TemporaryDirectory() as tmp:
                 os.makedirs(os.path.join(tmp, "input"))
                 os.makedirs(os.path.join(tmp, "bin"))
