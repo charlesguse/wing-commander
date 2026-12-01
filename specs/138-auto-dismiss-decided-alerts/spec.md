@@ -47,7 +47,7 @@ note, and the run summary lists it as dismissed.
 
 1. **Given** an open alert whose rule is in the register and whose precondition passes, **When** the workflow runs, **Then** the alert is dismissed with the registered dismissal reason and note, and the run summary lists the alert, its rule and the outcome.
 2. **Given** an alert the workflow dismissed, **When** a maintainer reopens it, **Then** it is open again with its dismissal history intact. The workflow does not hide or delete history.
-3. **Given** several open alerts of the same registered rule, **When** the workflow runs, **Then** the precondition is evaluated for that run and every alert of the rule gets the same outcome.
+3. **Given** several open alerts of the same registered rule, **When** the workflow runs, **Then** the precondition is evaluated for that run and every alert of the rule gets the same outcome, except an alert a maintainer reopened after this workflow dismissed it, which stays open (FR-011a).
 
 ---
 
@@ -178,3 +178,5 @@ added outside that path (a session or board-loop merge) is refused.
 - The open question in the issue (whether a dismissal re-evaluates a pull request's code-scanning check without a new push) is a plan-stage research item, captured as FR-016, not an owner question.
 - A maintainer reopening an alert is a decision about that alert. Re-dismissing it automatically would reverse the owner, so a reopen is sticky. Undo: the maintainer dismisses the alert by hand.
 - The initial register contents are the classes that motivated the issue. Each entry is still added only on the owner's word (FR-011).
+
+[NEEDS CLARIFICATION: How is 'a register entry takes effect only on the owner's word' (FR-011) enforced and tested, and does it also bind the lifecycle review gate's auto-merge of this feature's own final PR?]
