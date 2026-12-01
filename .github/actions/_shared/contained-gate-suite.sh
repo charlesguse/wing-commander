@@ -132,6 +132,29 @@ if [ ! -f "$work/.github/scripts/run-local-gates.py" ]; then
   fi
   exit 0
 fi
+# Gate 179's analyser. wing-commander-install-zizmor puts the version the
+# trusted copy pins in $RUNNER_TEMP/zizmor-bin, but the head's own Gate 179
+# holds the analyser to the head's pin and fails any other version
+# everywhere: a head that bumps the pin, or lags a bump on the trusted
+# commit, would fail on a version it did not choose. Such a head's suite
+# runs without that directory on PATH, so Gate 179 skips its scan with its
+# not-installed note. The pin is read from the head's commit, never its
+# worktree, where a symlink could point anywhere.
+suite_path="$PATH"
+zizmor_bin="${RUNNER_TEMP:-}/zizmor-bin"
+if [ -n "${RUNNER_TEMP:-}" ] && [ -x "$zizmor_bin/zizmor" ]; then
+  head_pin="$(git cat-file blob "${head_sha}:.github/scripts/zizmor-pin.txt" 2>/dev/null \
+    | sed -n 's/^version=//p' | head -n 1 | tr -cd '0-9A-Za-z.+-')"
+  installed="$("$zizmor_bin/zizmor" --version 2>/dev/null | head -n 1 | tr -cd '0-9A-Za-z.+ -')"
+  if [ -z "$head_pin" ] || [ "$installed" != "zizmor $head_pin" ]; then
+    suite_path=""
+    IFS=: read -r -a path_dirs <<<"$PATH"
+    for d in "${path_dirs[@]}"; do
+      [ "$d" = "$zizmor_bin" ] || suite_path="${suite_path:+$suite_path:}$d"
+    done
+    echo "::notice::contained-gate-suite: the head pins zizmor '${head_pin:-nothing}', not the installed '${installed:-unrunnable}'; its suite runs without $zizmor_bin on PATH, so Gate 179 skips its scan."
+  fi
+fi
 # 10#: a leading zero ("08") is decimal, never an octal error or "00" = off.
 suite_minutes="${WC_GATE_SUITE_TIMEOUT_MINUTES:-50}"
 case "$suite_minutes" in ''|*[!0-9]*) suite_minutes=50 ;; esac
@@ -149,7 +172,7 @@ timeout -k 1 5 true >/dev/null 2>&1 && bound=(timeout -k 60 "$suite_seconds")
 [ "${#bound[@]}" -gt 0 ] || echo "::warning::contained-gate-suite: timeout is missing or refuses -k; the suite runs with no time budget of its own"
 log="$(mktemp)"
 started=$SECONDS
-(cd "$work" && ${bound[@]+"${bound[@]}"} python3 -u .github/scripts/run-local-gates.py) >"$log" 2>&1
+(cd "$work" && PATH="$suite_path" ${bound[@]+"${bound[@]}"} python3 -u .github/scripts/run-local-gates.py) >"$log" 2>&1
 rc=$?
 elapsed=$((SECONDS - started))
 cat "$log"

@@ -591,6 +591,16 @@ jobs:
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-install-actionlint
 
+      # Gate 179 scans here too: the analyser pinned in the pipeline
+      # checkout's zizmor-pin.txt, installed before the suite runs the spec
+      # branch's code. A failed install (a caller image with no curl, say)
+      # only skips the scan -- see board-loop.yml's gate-suite-fix.
+      - name: Install the pinned zizmor for Gate 179
+        if: steps.pipeline-checkout.outcome == 'success' && hashFiles('.github/scripts/run-local-gates.py') != ''
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-install-zizmor
+
       # The spec branch to gate and the suite's prerequisites, from the one
       # shared home -- see wing-commander-gate-suite-prepare. It lives in the
       # pipeline checkout, so a job that could not check the pipeline out
@@ -4145,6 +4155,13 @@ jobs:
         if: steps.pipeline-checkout.outcome == 'success' && hashFiles('.github/scripts/run-local-gates.py') != ''
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-install-actionlint
+
+      # The analyser for Gate 179 -- see gate-suite-implement-cycle.
+      - name: Install the pinned zizmor for Gate 179
+        if: steps.pipeline-checkout.outcome == 'success' && hashFiles('.github/scripts/run-local-gates.py') != ''
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-install-zizmor
 
       # The spec branch to gate and the suite's prerequisites -- see
       # wing-commander-gate-suite-prepare.

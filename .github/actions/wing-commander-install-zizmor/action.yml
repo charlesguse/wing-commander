@@ -1,0 +1,43 @@
+# wing-commander-install-zizmor -- install the zizmor analyser pinned in
+# .github/scripts/zizmor-pin.txt onto PATH for the rest of the job, so
+# Gate 179 (verify-zizmor.py) scans wherever the gate suite runs.
+# board-loop's gate-suite-fix and gate-suite-review-fixup jobs and
+# implement's gate-suite-implement-cycle and gate-suite-implement-post jobs
+# use it. The install itself is _shared/install-zizmor.sh, its one home,
+# which lint-workflows.yml's Gate 179 step also runs (Gate 194,
+# verify-install-zizmor.py).
+# Constitution VII: no inputs.
+#
+# The pin is read BESIDE THIS COMPOSITE, from the trusted copy the caller
+# took it from (board-loop's .wc-pristine-repo, implement's pipeline
+# checkout), never from the workspace, which may hold an agent-written
+# branch. A failed install leaves nothing on PATH; Gate 179 then reads the
+# analyser as not installed and skips the scan with a note (#1399), so the
+# callers mark this step continue-on-error. A head that pins another
+# version than the trusted copy runs its suite without this analyser on
+# PATH (contained-gate-suite.sh), so it too skips rather than failing on
+# a version it did not choose.
+#
+# Needs bash, curl, sha256sum and tar with gzip on the runner or the
+# caller's container image. Where one is missing the step fails and
+# nothing reaches PATH.
+name: wing-commander-install-zizmor
+description: >-
+  Runs _shared/install-zizmor.sh with the zizmor-pin.txt beside this
+  composite: downloads that release, verifies its checksum before
+  extracting it, checks its version, and adds $RUNNER_TEMP/zizmor-bin to
+  $GITHUB_PATH. A no-op in a repository with no Gate 179.
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned zizmor (checksum-verified)
+      shell: bash
+      run: |
+        set -euo pipefail
+        # An adopter repository carries no Gate 179, so there is nothing
+        # for the analyser to serve. Only tested for existence, never run.
+        if [ ! -f "$GITHUB_WORKSPACE/.github/scripts/verify-zizmor.py" ]; then
+          echo "wing-commander-install-zizmor: this repository has no Gate 179 (verify-zizmor.py); zizmor is not installed."
+          exit 0
+        fi
+        bash "$GITHUB_ACTION_PATH/../_shared/install-zizmor.sh" "$GITHUB_ACTION_PATH/../../scripts/zizmor-pin.txt"

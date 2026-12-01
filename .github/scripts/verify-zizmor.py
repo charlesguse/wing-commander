@@ -18,11 +18,14 @@ THE RULE
    A zizmor that is not installed at all fails only where the caller opts
    in with WING_COMMANDER_REQUIRE_ZIZMOR=true, which lint-workflows.yml's
    Gate 179 step sets (the same lint-only opt-in as Gate 171's isolation
-   proof, #1235). Everywhere else -- a local sweep, or the board loop's
-   and implement's contained gate suite, which install no analyser -- the
-   scan is skipped with a note naming why, and every other check below
-   still runs. A wrong version, or an analyser that fails mid-scan, fails
-   everywhere. Every run also checks that lint-workflows.yml's Gate 179
+   proof, #1235). Everywhere else the scan is skipped with a note naming
+   why, and every other check below still runs: a local sweep; the board
+   loop's and implement's contained gate suites when their
+   wing-commander-install-zizmor step failed (Gate 194), or when the head
+   pins another version than the trusted copy installed
+   (contained-gate-suite.sh then runs the suite without it on PATH); and
+   implement's retry-leg suite, which installs none. A wrong version, or
+   an analyser that fails mid-scan, fails everywhere. Every run also checks that lint-workflows.yml's Gate 179
    step still sets the opt-in, so dropping it fails here instead of
    quietly skipping the scan in CI.
 2. The file set is found by glob (workflows and composites, nested ones

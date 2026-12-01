@@ -5117,23 +5117,13 @@ jobs:
       # below still runs and fails with "analyser missing", never a pass:
       # its WING_COMMANDER_REQUIRE_ZIZMOR opt-in is what makes a missing
       # analyser a failure here and a skip note elsewhere (#1235's pattern).
+      # The install is _shared/install-zizmor.sh, its one home, which the
+      # gate-suite jobs run through wing-commander-install-zizmor; this
+      # step runs it directly, since Gate 178 allows it no `uses: ./` from a
+      # pull request's own tree (Gate 194).
       - name: Install the pinned zizmor for Gate 179 (checksum-verified)
         if: "!cancelled()"
-        run: |
-          set -euo pipefail
-          version="$(sed -n 's/^version=//p' .github/scripts/zizmor-pin.txt)"
-          sha256="$(sed -n 's/^sha256=//p' .github/scripts/zizmor-pin.txt)"
-          if [ -z "$version" ] || [ -z "$sha256" ]; then
-            echo "::error::Gate 179: .github/scripts/zizmor-pin.txt needs version= and sha256= lines."
-            exit 1
-          fi
-          archive="$RUNNER_TEMP/zizmor.tar.gz"
-          curl -fsSL --retry 3 -o "$archive" \
-            "https://github.com/zizmorcore/zizmor/releases/download/v${version}/zizmor-x86_64-unknown-linux-gnu.tar.gz"
-          echo "${sha256}  ${archive}" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/zizmor-bin"
-          tar -xzf "$archive" -C "$RUNNER_TEMP/zizmor-bin" zizmor
-          echo "$RUNNER_TEMP/zizmor-bin" >> "$GITHUB_PATH"
+        run: bash .github/actions/_shared/install-zizmor.sh .github/scripts/zizmor-pin.txt
       - name: Gate 179 — the pinned zizmor finds nothing the accepted-findings register does not record
         if: "!cancelled()"
         env:
@@ -5142,6 +5132,23 @@ jobs:
       - name: Gate 179 self-test — an unwaived finding, a stale or duplicate record, a missing or wrong analyser, an empty file set, unparsable output, a removed self-repository reason, a second trusted-publisher list and a differing policy each fail
         if: "!cancelled()"
         run: python3 .github/scripts/verify-zizmor.py --self-test
+      # Gate 194 — every credential-free gate-suite job (board-loop's
+      # gate-suite-fix and gate-suite-review-fixup, implement's
+      # gate-suite-implement-cycle and gate-suite-implement-post) installs
+      # the pinned zizmor through wing-commander-install-zizmor, from its
+      # trusted copy, continue-on-error, before the suite, never setting
+      # WING_COMMANDER_REQUIRE_ZIZMOR; the composite passes the pin beside
+      # itself to _shared/install-zizmor.sh, the install's one home, which
+      # verifies the checksum before extracting and appends to $GITHUB_PATH
+      # last (it is also run against fixture archives); lint's Gate 179
+      # install step above runs that same script; and nothing else
+      # downloads or installs zizmor.
+      - name: Gate 194 — the gate-suite jobs install the pinned zizmor from one home, checksum first, PATH last, never required
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-install-zizmor.py .github/actions/_shared/install-zizmor.sh
+      - name: Gate 194 self-test — a dropped checksum, an early PATH append or extraction, a workspace pin, a dropped version check, a lost continue-on-error, a set opt-in, a dropped or late or workspace install, a second install step, a lint copy and a second download each fail
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-install-zizmor.py --self-test
       # Gate 178 — specs/132 FR-016a: no `uses: ./` reference resolves inside
       # a tree an untrusted pull request or artifact could have written.
       - name: Gate 178 — no local uses reference resolves from an untrusted checkout
