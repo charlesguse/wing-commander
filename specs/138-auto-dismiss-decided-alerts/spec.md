@@ -107,13 +107,13 @@ then on alerts of that rule are handled as in Stories 1 and 2.
 **Why this priority**: The register starts with whatever classes motivated
 the feature. Growing it is less frequent, but it must be governed.
 
-**Independent Test**: Add an entry through the governed path. Confirm it
-takes effect on the next run, and confirm an entry added outside that path
-is refused.
+**Independent Test**: Add an entry to the checked-in register file on the
+owner's word. Confirm it takes effect on the next run, and confirm an entry
+added outside that path (a session or board-loop merge) is refused.
 
 **Acceptance Scenarios**:
 
-1. **Given** a proposed register entry, **When** it is added, **Then** it takes effect only after approval through the governed path FR-011 names.
+1. **Given** a proposed register entry, **When** it is added, **Then** it takes effect only on the owner's word (FR-011); a session or board-loop merge cannot add it.
 2. **Given** a register entry that is malformed (missing rule id, precondition, reason or note, or a reason that is not a valid dismissal reason), **When** the workflow runs, **Then** it dismisses nothing for that entry and reports the malformed entry in the run summary as a failure.
 
 ---
@@ -127,7 +127,7 @@ is refused.
 - The dismissal write is refused (permission, API error): the alert stays open and the run fails visibly, naming the alert.
 - An alert on a pull request's head that has not merged: the precondition is evaluated against main, never against the pull request's code (see FR-009). The alert is dismissed only when main proves the reason.
 - A precondition passes on main but the pull request itself breaks the proven fact: the pull request's own gate run for that fact goes red on the pull request, independently of this feature.
-- The register file or variable cannot be read: the run fails visibly and dismisses nothing.
+- The register file cannot be read: the run fails visibly and dismisses nothing.
 
 ## Requirements *(mandatory)*
 
@@ -141,9 +141,9 @@ is refused.
 - **FR-006**: The system MUST NOT write to any alert whose rule is not in the register, and MUST NOT modify an alert that is not open.
 - **FR-007**: Every dismissal MUST be an ordinary dismissal record on the alert, reversible by reopening the alert, with the registered note identifying it as made by this workflow under a named register entry.
 - **FR-008**: The decision about whether to dismiss MUST be made by deterministic code reading the register and the precondition's exit status (Principle IX). No agent or model invocation decides a dismissal.
-- **FR-009**: The workflow MUST run in a single job that checks out main only and never checks out, builds or executes pull-request code. Preconditions run against main. Proposed permission shape (owner's decision): [NEEDS CLARIFICATION: is `security-events: write` approved for one job that checks out main only and never runs pull-request code, and with which credential: the workflow's own token, or the pipeline's GitHub App?]
-- **FR-010**: The register MUST live in [NEEDS CLARIFICATION: in the repository (reviewable in a pull request, but publishes which classes are dismissed automatically and why) or in a repository variable (private, but not reviewable in a pull request)?]
-- **FR-011**: A new register entry takes effect only through [NEEDS CLARIFICATION: who may add a class? Proposed: only on the owner's word, like a rules file, so no session or board-loop merge may add one. Alternative: any reviewed fix PR whose precondition names an existing gate.]
+- **FR-009**: The workflow MUST run in a single job that checks out main only and never checks out, builds or executes pull-request code. Preconditions run against main. That job, and only that job, is granted `security-events: write`, and it dismisses with the workflow's own token, not the pipeline's GitHub App (owner decision, 2026-12-01). No other job in the workflow holds that permission.
+- **FR-010**: The register MUST live in a checked-in file in this repository, so every entry is reviewable in a pull request (owner decision, 2026-12-01). Because the file is public, each entry's dismissal note MUST state only a fact about this repository that the entry's precondition proves, and nothing else about the alert.
+- **FR-011**: A new register entry takes effect only on the owner's word, as for a rules file: no session or board-loop merge may add a class (owner decision, 2026-12-01). A change to the register file is governed like a change to the rules agents run under.
 - **FR-011a**: The system MUST NOT re-dismiss an alert that was reopened after this workflow dismissed it.
 - **FR-012**: The run summary MUST list, for every registered rule with open alerts, the alerts considered, the precondition outcome, and each alert's resulting state. It MUST also state the count of alerts left untouched because their rule is unregistered.
 - **FR-013**: A malformed or duplicate register entry MUST cause no dismissal for the rule it names and MUST be reported as a failure in the run summary.
@@ -155,7 +155,7 @@ is refused.
 
 ### Key Entities
 
-- **Register entry**: one decided class, with a rule id (unique within the register), a precondition (an existing gate or script whose pass proves the reason), a dismissal reason (one of the values the code-scanning service accepts), and a dismissal note (human-readable, naming the entry and why).
+- **Register entry**: one decided class, with a rule id (unique within the register), a precondition (an existing gate or script whose pass proves the reason), a dismissal reason (one of the values the code-scanning service accepts), and a dismissal note (human-readable, naming the entry and stating only the repository fact its precondition proves; nothing else about the alert, since the register file is public).
 - **Alert**: an open code-scanning alert of this repository, with its rule id, state and number.
 - **Run outcome**: per registered rule, the precondition result and the alerts dismissed or left open. Per run, the count of unregistered alerts left untouched and the overall pass or fail.
 
@@ -177,4 +177,4 @@ is refused.
 - The schedule interval is daily unless the plan finds a reason for another value, matching other daily jobs in this repository.
 - The open question in the issue (whether a dismissal re-evaluates a pull request's code-scanning check without a new push) is a plan-stage research item, captured as FR-016, not an owner question.
 - A maintainer reopening an alert is a decision about that alert. Re-dismissing it automatically would reverse the owner, so a reopen is sticky. Undo: the maintainer dismisses the alert by hand.
-- The initial register contents are the classes that motivated the issue. Each entry is still added through the governed path in FR-011.
+- The initial register contents are the classes that motivated the issue. Each entry is still added only on the owner's word (FR-011).
