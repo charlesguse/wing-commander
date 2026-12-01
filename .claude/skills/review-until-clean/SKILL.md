@@ -292,6 +292,16 @@ Rules:
   - a fixed finding recurs;
   - two passes in a row churned an earlier pass's lines;
   - the diff has grown by more than half since H0.
+- **Pass 4 runs without asking** (owner decision, 2026-12-01). When the
+  rules above trip after pass 3, record the signals in the ledger and
+  start pass 4 anyway. Stop and ask when pass 4 is not clean, whatever
+  the signals say. The script still reports the rules from pass 3, and
+  the automated loops still stop on them; this exception is the
+  orchestrating session's only.
+  - Why: across the seven fix PRs of 2026-11-29 to 2026-12-01 the rules
+    tripped at pass 3 on every one. The owner answered "pass 4" on six,
+    and five of those came back clean. Neither the pass 3 count nor the
+    self-inflicted share told the clean ones from the other.
 - **Budget:** 5 passes, the same as board-loop.yml's
   `BOARD_LOOP_ROUND_BUDGET` and lifecycle-review-gate.yml's
   `LIFECYCLE_REVIEW_ROUND_BUDGET`. At the budget, stop whatever the
