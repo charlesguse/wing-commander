@@ -892,7 +892,9 @@ jobs:
                for this feature (SPECIFY_FEATURE_DIRECTORY is already set).
                DEVIATIONS for CI:
                - Never wait for user input.
-               - If spec.md still contains [NEEDS CLARIFICATION] markers, do NOT
+               - If spec.md still contains [NEEDS CLARIFICATION] markers (one
+                 quoted inside inline code or a fenced code block is not open:
+                 it is text the spec quotes, so ignore it), do NOT
                  error or refuse (the skill says to): make a reasonable,
                  explicitly documented decision in research.md and continue;
                  you will list these in the issue comment.
@@ -1172,7 +1174,9 @@ jobs:
                for this feature (SPECIFY_FEATURE_DIRECTORY is already set).
                DEVIATIONS for CI:
                - Never wait for user input.
-               - If spec.md still contains [NEEDS CLARIFICATION] markers, do NOT
+               - If spec.md still contains [NEEDS CLARIFICATION] markers (one
+                 quoted inside inline code or a fenced code block is not open:
+                 it is text the spec quotes, so ignore it), do NOT
                  error or refuse (the skill says to): make a reasonable,
                  explicitly documented decision in research.md and continue;
                  you will list these in the PR body.
