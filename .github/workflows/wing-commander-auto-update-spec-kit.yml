@@ -74,6 +74,10 @@ jobs:
       e2e-scratch-repo: ${{ vars.WING_COMMANDER_AUTO_UPDATE_SPEC_KIT_E2E_SCRATCH_REPO || '' }}
       runner: ${{ vars.WING_COMMANDER_RUNNER || 'ubuntu-latest' }}
       container-image: ${{ vars.WING_COMMANDER_CONTAINER_IMAGE || '' }}
+      # The credential-free e2e-agent job holds no id-token for the OIDC
+      # fallback, and a local-path call leaves github.job_workflow_sha empty
+      # -- see wing-commander-5-implement.yml's pipeline-ref.
+      pipeline-ref: ${{ github.sha }}
     secrets:
       claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
