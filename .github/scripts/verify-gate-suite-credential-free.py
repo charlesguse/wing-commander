@@ -29,6 +29,12 @@ For every site in wc_gate_suite_sites.SITES:
   3. the job that acts on the verdict exists, lists the gate job in its
      `needs:`, and reads it through wing-commander-gate-verdict with the
      same `site:`.
+For every job in CREDENTIAL_FREE_JOBS -- a job outside the gate-suite
+sites that runs code it did not write, such as auto-update-spec-kit.yml's
+`verify`, which runs the prepared candidate's own .specify/scripts -- rule
+2 holds as well, except that the job keeps the `environment:` binding
+every job of a published stage carries (specs/031, Gate 7): no App-token
+mint, no id-token, no secret but the image pull.
 For every job in the covered workflows (wc_gate_suite_sites
 .COVERED_WORKFLOWS) that is NOT credential-free by rule 2, no `run:` step
 invokes run-local-gates.py and no step uses the contained composite --
@@ -70,7 +76,18 @@ FIXTURES = os.path.join(HERE, "fixtures", "095-gate-suite")
 VERDICT_COMPOSITE = "wing-commander-gate-verdict"
 MINTS_TOKEN = ("create-github-app-token", "wing-commander-context")
 READ_SCOPES = ("read", "none")
-CREDENTIAL_RE = re.compile(r"secrets\.|WC_BOT_TOKEN|github\.token|GITHUB_TOKEN")
+CREDENTIAL_RE = re.compile(
+    r"secrets\.|WC_BOT_TOKEN|github\.token|GITHUB_TOKEN|ACTIONS_ID_TOKEN_REQUEST")
+
+# (workflow, job) -> why the job must stay credential-free. Each is held to
+# rule 2 with its environment: binding allowed (see the module docstring).
+CREDENTIAL_FREE_JOBS = {
+    ("auto-update-spec-kit.yml", "verify"): (
+        "runs the prepared candidate's own .specify/scripts; no step reads the "
+        "App token, the pipeline checkout or an id-token"),
+}
+CREDENTIAL_FREE_WORKFLOWS = tuple(sorted({wf for wf, _ in CREDENTIAL_FREE_JOBS}
+                                         - set(COVERED_WORKFLOWS)))
 class Undeterminable(Exception):
     pass
 
@@ -85,8 +102,9 @@ def _needs(job):
     return [needs] if isinstance(needs, str) else list(needs)
 
 
-def credential_problems(job_id, job):
-    """Rule 2: why `job` is not credential-free ([] when it is)."""
+def credential_problems(job_id, job, allow_environment=False):
+    """Rule 2: why `job` is not credential-free ([] when it is).
+    `allow_environment` keeps a published stage's environment: binding."""
     problems = []
     perms = job.get("permissions")
     if perms is None:
@@ -100,7 +118,7 @@ def credential_problems(job_id, job):
     else:
         problems.append("{0}: permissions: {1!r} is not a per-scope read/none map".format(
             job_id, perms))
-    if "environment" in job:
+    if "environment" in job and not allow_environment:
         problems.append("{0}: binds an environment: (its secrets would be reachable)".format(
             job_id))
     scan = {k: v for k, v in job.items() if k != "steps"}
@@ -143,10 +161,18 @@ def _uses_with_site(job, composite, site):
     return False
 
 
-def check_docs(docs, sites, exempt):
+def check_docs(docs, sites, exempt, cf_jobs=None):
     """`docs`: {workflow name: parsed document}. Returns problems."""
     problems = []
     used_exemptions = set()
+    for (name, job_id), why in (cf_jobs or {}).items():
+        jobs = (docs.get(name) or {}).get("jobs")
+        if not isinstance(jobs, dict) or not isinstance(jobs.get(job_id), dict):
+            raise Undeterminable("{0}: credential-free job {1!r} not found".format(
+                name, job_id))
+        for p in credential_problems(job_id, jobs[job_id], allow_environment=True):
+            problems.append("{0}: {1} -- this job must stay credential-free: it {2}".format(
+                name, p, why))
     for name, doc in docs.items():
         jobs = (doc or {}).get("jobs")
         if not isinstance(jobs, dict) or not jobs:
@@ -213,16 +239,16 @@ def load(directory, names):
     return docs
 
 
-def check(docs, sites=SITES, exempt=EXEMPT_GATE_SUITE_SITES):
+def check(docs, sites=SITES, exempt=EXEMPT_GATE_SUITE_SITES, cf_jobs=CREDENTIAL_FREE_JOBS):
     try:
-        return check_docs(docs, sites, exempt)
+        return check_docs(docs, sites, exempt, cf_jobs)
     except Undeterminable as exc:
         return ["job graph cannot be determined: {0}".format(exc)]
 
 
 def run():
     try:
-        docs = load(WORKFLOWS, COVERED_WORKFLOWS)
+        docs = load(WORKFLOWS, COVERED_WORKFLOWS + CREDENTIAL_FREE_WORKFLOWS)
     except Undeterminable as exc:
         problems = ["job graph cannot be determined: {0}".format(exc)]
     else:
@@ -232,7 +258,8 @@ def run():
     if problems:
         return 1
     print("Gate 152: the gate suite runs only in credential-free jobs at {0} site(s); "
-          "{1} recorded deferral(s).".format(len(SITES), len(EXEMPT_GATE_SUITE_SITES)))
+          "{1} recorded deferral(s); {2} other credential-free job(s) hold.".format(
+              len(SITES), len(EXEMPT_GATE_SUITE_SITES), len(CREDENTIAL_FREE_JOBS)))
     return 0
 
 
@@ -315,7 +342,65 @@ def _mutations():
         docs["implement.yml"]["jobs"]["implement-dispatch"]["needs"].remove(
             "gate-suite-implement-post")
 
+    def _verify(docs):
+        return docs["auto-update-spec-kit.yml"]["jobs"]["verify"]
+
+    def updater_verify_ctx(docs):
+        # The three setup steps verify carried before it went credential-free.
+        _verify(docs)["steps"][1:1] = [
+            {"name": "Resolve pipeline ref", "id": "pipeline-ref",
+             "env": {"JOB_WORKFLOW_SHA": "${{ github.job_workflow_sha }}"},
+             "run": 'ref="$JOB_WORKFLOW_SHA"\n'},
+            {"name": "Checkout pipeline repository (shared composite actions)",
+             "uses": "actions/checkout@v7",
+             "with": {"repository": "${{ inputs.pipeline-repo }}",
+                      "ref": "${{ steps.pipeline-ref.outputs.ref }}",
+                      "token": "${{ github.token }}", "path": ".wing-commander-pipeline",
+                      "persist-credentials": False}},
+            {"name": "Wing Commander context", "id": "ctx",
+             "uses": "./.wing-commander-pipeline/.github/actions/wing-commander-context",
+             "with": {"app-id": "${{ secrets.speckit-app-id }}",
+                      "private-key": "${{ secrets.speckit-app-private-key }}"}},
+        ]
+
+    def updater_verify_direct_mint(docs):
+        _verify(docs)["steps"].insert(1, {"uses": "actions/create-github-app-token@v3"})
+
+    def updater_verify_app_key(docs):
+        _verify(docs)["steps"][-1].setdefault("env", {})["KEY"] = (
+            "${{ secrets.speckit-app-private-key }}")
+
+    def updater_verify_bot_token(docs):
+        _verify(docs)["steps"].insert(1, {"run": 'echo "$WC_BOT_TOKEN" >/dev/null\n'})
+
+    def updater_verify_id_token(docs):
+        _verify(docs)["permissions"]["id-token"] = "write"
+
+    def updater_verify_oidc_request(docs):
+        _verify(docs)["steps"].insert(1, {"run": 'curl -H "x: $ACTIONS_ID_TOKEN_REQUEST_TOKEN"\n'})
+
+    def updater_verify_inherits(docs):
+        del _verify(docs)["permissions"]
+
+    def updater_verify_gone(docs):
+        del docs["auto-update-spec-kit.yml"]["jobs"]["verify"]
+        act = docs["auto-update-spec-kit.yml"]["jobs"]["act"]
+        act["needs"] = [n for n in act["needs"] if n != "verify"]
+
     return (
+        ("updater verify regains its context step, pipeline checkout and App secrets",
+         updater_verify_ctx, "verify: step 'Wing Commander context' mints the App token"),
+        ("updater verify mints the App token directly", updater_verify_direct_mint,
+         "mints the App token"),
+        ("updater verify names the App key", updater_verify_app_key, "names a credential"),
+        ("updater verify reads WC_BOT_TOKEN", updater_verify_bot_token, "names a credential"),
+        ("updater verify granted id-token: write", updater_verify_id_token,
+         "permissions id-token: write is above read"),
+        ("updater verify requests an OIDC token", updater_verify_oidc_request,
+         "names a credential"),
+        ("updater verify loses its permissions: block", updater_verify_inherits,
+         "verify: no job-level permissions"),
+        ("updater verify removed", updater_verify_gone, "credential-free job 'verify' not found"),
         ("gate-suite-fix granted contents: write", gate_write, "above read"),
         ("gate-suite-implement-cycle mints the App token", gate_ctx, "mints the App token"),
         ("the suite runs in fix again", suite_back_in_fix, "holds credentials and its step"),
@@ -352,14 +437,14 @@ def self_test():
             got = ["job graph cannot be determined: {0}".format(exc)]
         else:
             docs = {"w.yml": docs[name]}
-            got = check(docs, sites=FIXTURE_SITES, exempt={})
+            got = check(docs, sites=FIXTURE_SITES, exempt={}, cf_jobs={})
         if expect is None and got:
             failures.append("fixture {0} should pass: {1}".format(name, got))
         elif expect is not None and not any(expect in p for p in got):
             failures.append("fixture {0} not caught for {1!r}: {2}".format(name, expect, got))
         else:
             print("note: fixture {0}: {1}".format(name, got[0] if got else "passes"))
-    base = load(WORKFLOWS, COVERED_WORKFLOWS)
+    base = load(WORKFLOWS, COVERED_WORKFLOWS + CREDENTIAL_FREE_WORKFLOWS)
     shipped = check(base)
     if shipped:
         failures += ["the shipped workflows already fail: " + p for p in shipped]
