@@ -42,15 +42,17 @@ CANDIDATE CODE (owner decision, 2026-12-01; #1350)
 --------------------------------------------------
 Code from an upstream Spec Kit release this repository has not adopted yet
 (a candidate) runs only in a job that holds no App token, App private key,
-scratch-repository token or id-token. In auto-update-spec-kit.yml
-(CANDIDATE_WORKFLOWS), a job runs candidate code when it
+scratch-repository token or id-token. Every workflow is scanned (the owner's
+clarify answer on #1350: the rule covers any workflow that can run an
+unadopted release, not only the updater). A job runs candidate code when it
   - installs uv (astral-sh/setup-uv) or a `run:` line invokes `uvx` -- the
-    candidate's CLI;
-  - has an agent step whose --allowedTools grants Bash on a
-    `.specify/scripts/` path -- the candidate's scripts, from a scaffold; or
+    Spec Kit CLI, unless the job is registered in
+    EXEMPT_ADOPTED_RELEASE_JOBS as running only an adopted release; or
   - downloads a candidate artifact (CANDIDATE_ARTIFACTS) and a `run:` line
-    executes a `.specify/scripts/` script from it.
-Every such job must have job-level `permissions:` with every scope `read`
+    executes a `.specify/scripts/` script, or an agent step's
+    --allowedTools grants Bash on one -- the candidate's scripts.
+So a job that gains the CLI anywhere is held to the rule until someone
+classifies it. Every such job must have job-level `permissions:` with every scope `read`
 or `none` (so no id-token: write), no `environment:`, no step that mints
 an App token (create-github-app-token, wing-commander-context,
 scoped-app-token), no actions/checkout that persists a credential or uses
@@ -60,7 +62,10 @@ step or job output, or any secret except the model credentials
 (MODEL_SECRETS) -- `container.credentials`, an image pull, aside. The job's
 own read-only github.token is allowed: the decision names the four above.
 A job in EXEMPT_CANDIDATE_JOBS is skipped while it still runs candidate
-code, and fails as stale once it no longer needs the entry.
+code, and fails as stale once it no longer needs the entry; an
+EXEMPT_ADOPTED_RELEASE_JOBS entry fails as stale once its job no longer
+runs the CLI. The updater (UPDATER_WORKFLOW) must have at least one
+candidate job, or the rule has nothing to hold.
 
 --self-test runs every fixture under fixtures/095-gate-suite/ (one per
 failure branch, plus a passing one) and a set of mutations of the shipped
@@ -161,7 +166,7 @@ def credential_problems(job_id, job):
 
 # --- candidate code (owner decision, 2026-12-01; #1350) ---------------------
 
-CANDIDATE_WORKFLOWS = ("auto-update-spec-kit.yml",)
+UPDATER_WORKFLOW = "auto-update-spec-kit.yml"
 # What a candidate job hands on: anything a later job downloads by these
 # names was produced by candidate code.
 CANDIDATE_ARTIFACTS = (
@@ -185,6 +190,23 @@ CANDIDATE_CREDENTIAL_RE = re.compile(
     r"|steps\.[\w-]+\.outputs\.[\w-]*token\b|needs\.[\w-]+\.outputs\.[\w-]*token\b"
     r"|secrets\.(?!(?:" + "|".join(re.escape(m) for m in MODEL_SECRETS) + r")\b)[\w-]+")
 
+# (workflow, job) -> why a job that runs the Spec Kit CLI runs an ADOPTED
+# release, so the candidate rule does not apply to it.
+EXEMPT_ADOPTED_RELEASE_JOBS = {
+    ("auto-release.yml", "verify-e2e"): Exemption(
+        reason=(
+            "scaffolds the release-verification test repository with the "
+            "Spec Kit version read from SPECKIT_SUPPORTED_VERSION at the "
+            "wing-commander head under verification, a merged (adopted) pin"),
+        issue=(),
+        permanent=True,
+        permanent_reason=(
+            "An adopted release runs in every stage with credentials; the "
+            "rule covers only a release not yet adopted."),
+        decided_by=(1350,),
+    ),
+}
+
 # (workflow, job) -> why a job still runs candidate code beside a credential.
 EXEMPT_CANDIDATE_JOBS = {
     ("auto-update-spec-kit.yml", "verify"): Exemption(
@@ -197,22 +219,33 @@ EXEMPT_CANDIDATE_JOBS = {
 }
 
 
-def candidate_code(job):
-    """Why `job` runs candidate code ([] when it does not)."""
+def runs_spec_kit_cli(job):
+    """Why `job` runs the Spec Kit CLI ([] when it does not)."""
     why = []
+    for step in _steps(job):
+        label = repr(step.get("name") or step.get("id") or "?")
+        if str(step.get("uses", "")).startswith(UV_ACTION):
+            why.append("step {0} installs uv for the Spec Kit CLI".format(label))
+        if UVX_RE.search(str(step.get("run", ""))):
+            why.append("step {0} runs uvx (the Spec Kit CLI)".format(label))
+    return why
+
+
+def candidate_code(job, adopted=False):
+    """Why `job` runs candidate code ([] when it does not). `adopted`: the
+    job is registered as running only an adopted release's CLI."""
+    why = [] if adopted else runs_spec_kit_cli(job)
     steps = _steps(job)
     downloads = any(str(s.get("uses", "")).startswith("actions/download-artifact@") and
                     str((s.get("with") or {}).get("name", "")) in CANDIDATE_ARTIFACTS
                     for s in steps)
+    if not downloads:
+        return why
     for step in steps:
         label = repr(step.get("name") or step.get("id") or "?")
         uses = str(step.get("uses", ""))
         run = str(step.get("run", ""))
-        if uses.startswith(UV_ACTION):
-            why.append("step {0} installs uv for the candidate's CLI".format(label))
-        if UVX_RE.search(run):
-            why.append("step {0} runs uvx (the candidate's CLI)".format(label))
-        if downloads and SPECIFY_SCRIPT_RE.search(run):
+        if SPECIFY_SCRIPT_RE.search(run):
             why.append("step {0} runs a .specify script from a candidate artifact".format(label))
         if uses.startswith("anthropics/claude-code-action@"):
             args = str((step.get("with") or {}).get("claude_args", ""))
@@ -265,18 +298,25 @@ def candidate_credential_problems(job_id, job):
     return problems
 
 
-def check_candidate_docs(docs, exempt):
+def check_candidate_docs(docs, exempt, adopted=None):
     """`docs`: {workflow name: parsed document}. Returns problems."""
+    adopted = EXEMPT_ADOPTED_RELEASE_JOBS if adopted is None else adopted
     problems = []
+    if UPDATER_WORKFLOW not in docs:
+        raise Undeterminable("{0} not read".format(UPDATER_WORKFLOW))
     for name, doc in docs.items():
         jobs = (doc or {}).get("jobs")
         if not isinstance(jobs, dict) or not jobs:
             raise Undeterminable("{0}: no jobs: mapping".format(name))
         runs_any = False
         for job_id, job in jobs.items():
-            why = candidate_code(job or {})
-            runs_any = runs_any or bool(why)
             key = (name, job_id)
+            if key in adopted and not runs_spec_kit_cli(job or {}):
+                problems.append("{0}: adopted-release exemption for job {1!r} is stale -- "
+                                "it no longer runs the Spec Kit CLI; drop the "
+                                "entry".format(name, job_id))
+            why = candidate_code(job or {}, adopted=key in adopted)
+            runs_any = runs_any or bool(why)
             if key in exempt:
                 if not why:
                     problems.append("{0}: candidate exemption for job {1!r} is stale -- it "
@@ -294,15 +334,25 @@ def check_candidate_docs(docs, exempt):
                                 "candidate code runs only in a job with no App token, "
                                 "App key, scratch-repository token or id-token".format(
                                     name, job_id, why[0], p.split(": ", 1)[-1]))
-        if not runs_any:
+        for entry in list(exempt) + list(adopted):
+            if entry[0] == name and entry[1] not in jobs:
+                problems.append("{0}: exemption for job {1!r} names no job; drop the "
+                                "entry".format(*entry))
+        if name == UPDATER_WORKFLOW and not runs_any:
             raise Undeterminable("{0}: no job runs candidate code, so the candidate "
                                  "rule has nothing to hold".format(name))
     return problems
 
 
-def check_candidates(docs, exempt=EXEMPT_CANDIDATE_JOBS):
+def all_workflows(directory=WORKFLOWS):
+    """Every workflow file's name: the rule covers any workflow that can run
+    an unadopted release, today's and later ones alike."""
+    return tuple(sorted(n for n in os.listdir(directory) if n.endswith((".yml", ".yaml"))))
+
+
+def check_candidates(docs, exempt=EXEMPT_CANDIDATE_JOBS, adopted=None):
     try:
-        return check_candidate_docs(docs, exempt)
+        return check_candidate_docs(docs, exempt, adopted)
     except Undeterminable as exc:
         return ["candidate jobs cannot be determined: {0}".format(exc)]
 
@@ -400,7 +450,7 @@ def run():
     else:
         problems = check(docs)
     try:
-        problems += check_candidates(load(WORKFLOWS, CANDIDATE_WORKFLOWS))
+        problems += check_candidates(load(WORKFLOWS, all_workflows()))
     except Undeterminable as exc:
         problems.append("candidate jobs cannot be determined: {0}".format(exc))
     for p in problems:
@@ -594,6 +644,26 @@ def _candidate_mutations():
             if "run" in s:
                 s["run"] = "true\n"
 
+    def cli_in_another_workflow(docs):
+        # A later workflow gains the CLI beside the App token: held to the
+        # rule until someone classifies it.
+        docs["watchdog.yml"]["jobs"]["speckit-probe"] = {"steps": [
+            {"name": "ctx", "uses": "./.wing-commander-pipeline/.github/actions/"
+             "wing-commander-context"},
+            {"name": "Install uv", "uses": "astral-sh/setup-uv@v0"},
+            {"name": "Probe", "run": "uvx --from git+https://github.com/github/spec-kit.git@v9 "
+             "specify version\n"}]}
+
+    def adopted_job_without_cli(docs):
+        job = docs["auto-release.yml"]["jobs"]["verify-e2e"]
+        job["steps"] = [s for s in job["steps"]
+                        if "setup-uv" not in str(s.get("uses", ""))
+                        and "uvx" not in str(s.get("run", ""))]
+
+    def adopted_job_renamed(docs):
+        jobs = docs["auto-release.yml"]["jobs"]
+        jobs["verify-e2e-renamed"] = jobs.pop("verify-e2e")
+
     def no_candidate_job(docs):
         for name in ("prepare-candidate", "e2e-scaffold", "e2e-agent", "verify"):
             jobs(docs)[name] = {"steps": []}
@@ -623,12 +693,18 @@ def _candidate_mutations():
         ("the verify exemption outlives verify's candidate scripts", verify_exemption_stale,
          "is stale"),
         ("no job runs candidate code", no_candidate_job, "cannot be determined"),
+        ("another workflow's job runs the Spec Kit CLI beside the App token",
+         cli_in_another_workflow, "job 'speckit-probe' runs candidate code"),
+        ("the adopted-release exemption outlives its job's CLI", adopted_job_without_cli,
+         "adopted-release exemption for job 'verify-e2e' is stale"),
+        ("the adopted-release exemption's job renamed: the renamed job is held to "
+         "the rule", adopted_job_renamed, "job 'verify-e2e-renamed' runs candidate code"),
     )
 
 
 def candidate_self_test():
     failures = []
-    base = load(WORKFLOWS, CANDIDATE_WORKFLOWS)
+    base = load(WORKFLOWS, all_workflows())
     shipped = check_candidates(base)
     if shipped:
         failures += ["the shipped workflow already fails: " + p for p in shipped]

@@ -203,8 +203,10 @@ its HEAD commit's tree, writes its own commit around that tree with git
 plumbing (`.github/actions/_shared/candidate-output.sh`), never checks it
 out or runs anything from it, and runs git with hooks, fsmonitor and
 global/system config switched off (`_shared/git-push-hardening.sh`).
-Gate 152 fails a job that runs candidate code and holds any of those
-credentials. `verify` still runs the prepared candidate's scripts in a
+Gate 152 fails a job, in any workflow of this repository, that runs
+candidate code and holds any of those credentials; a job elsewhere that
+runs the Spec Kit CLI is held to the same rule unless it is registered as
+running only an adopted release (`auto-release.yml`'s `verify-e2e`). `verify` still runs the prepared candidate's scripts in a
 credentialed job; that is the one recorded deferral (#1350).
 
 ### `prepare-candidate` (`needs: evaluate-path` when `clean-bump`)
