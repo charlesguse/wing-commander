@@ -13,8 +13,8 @@
     ],
     "kill_switch": null,
     "requires_var": null,
-    "signal": {"kind": "merged_pr", "label": "merged final PR", "head_prefixes": ["spec/"],
-               "title_prefixes": ["Finalize: "]},
+    "signal": {"kind": "merged_pr", "label": "merged final PR", "head_prefixes": ["spec/", "spec-draft/"],
+               "title_prefixes": ["Finalize: ", "Spec: "]},
     "quiet_days": 30
   },
   {
