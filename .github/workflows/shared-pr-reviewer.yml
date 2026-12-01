@@ -245,7 +245,19 @@ jobs:
           pref="$(jq -r '.purpose_source.ref // empty' input/prepared.json)"
           case "$ptype" in
             issue)
-              gh issue view "$pref" -R "$REPO" --json title,body --jq '"# " + .title + "\n\n" + (.body // "")' > input/purpose.md || true ;;
+              # A tracking issue (the Maintenance backlog) is no purpose as a
+              # whole: spec 127's FR-006 names the backlog line. Cite its
+              # `bl-` line from the PR body and read only that line; with no
+              # line cited the tracker is refused, so the round reads as no
+              # source of purpose rather than against an unrelated body.
+              if gh issue view "$pref" -R "$REPO" --json labels --jq '.labels[].name' | grep -qx 'disposition:tracking'; then
+                line_id="$(grep -ioE 'backlog line[: ]+(#[0-9]+[: ]+)?bl-[a-z0-9-]+' input/pr-body.md | head -n1 | grep -oE 'bl-[a-z0-9-]+' || true)"
+                if [ -n "$line_id" ]; then
+                  gh issue view "$pref" -R "$REPO" --json body --jq '.body // ""' | grep -F -- "$line_id" > input/purpose.md || true
+                fi
+              else
+                gh issue view "$pref" -R "$REPO" --json title,body --jq '"# " + .title + "\n\n" + (.body // "")' > input/purpose.md || true
+              fi ;;
             run)
               GH_TOKEN="$RUN_TOKEN" gh run view "$pref" -R "$REPO" --log-failed 2>/dev/null | tail -c 20000 > input/purpose.md || true ;;
             backlog)
