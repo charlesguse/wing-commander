@@ -25,6 +25,13 @@
 - Q: Does the rule cover only the Spec Kit updater workflow, or every workflow in this repository that can execute an unadopted Spec Kit release? → A: Every such workflow. Only the updater does today, so the wider scope changes no behaviour now and covers any later path. See FR-010.
 - Q: What Actions-minutes cost is acceptable for splitting jobs? → A: Any number of extra jobs; isolation comes first. Runs with no candidate code add nothing (FR-009). See FR-011.
 
+### Session 2026-12-01
+
+- Q: Does FR-002 forbid every agent session in a credentialed job (which also splits evaluate-path and comment-reply), or only agent sessions that drive candidate code or read candidate results? → A: Only agent sessions that drive candidate code or read candidate results. FR-002 and FR-008 are narrowed accordingly; `evaluate-path` and `comment-reply` are unchanged. See FR-002, FR-008.
+- Q: When a credentialed job is re-run after "Re-run failed jobs" and the candidate job is carried over, should the candidate artifact's attempt stamp match the current attempt or the attempt the producing job reports? → A: The attempt the producing job reports, as spec 034's diagnostics-attempt does. A re-run of a failed credentialed job proceeds on the carried-over result; a leftover artifact from an earlier attempt than the producing job reports is still refused. See FR-004.
+- Q: May a credentialed job read a candidate job's outputs in `if:` conditions and `env:` (never in `run:` text), or must every candidate result travel only as an artifact? → A: It may read them in `if:` and `env:`, never interpolated into `run:` text, and validates each value as data against a fixed set. A candidate job's output is the candidate job's claim, never proof. See FR-003.
+- Note for the plan stage (owner, 2026-12-01): `id-token: write` is not allowed in a candidate job (FR-001). Since the first review round, #1432 made the updater's `verify` job credential-free under Gate 152, and #1433 (open) proposes the same for `prepare` and `e2e-stage`; the plan takes these as its starting point.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - A candidate never runs beside this repository's write credential (Priority: P1)
@@ -55,7 +62,7 @@ As the repository owner, I want the updater to keep doing everything it does tod
 **Acceptance Scenarios**:
 
 1. **Given** candidate results uploaded by the candidate jobs, **When** a credentialed job runs, **Then** it opens or updates the version-bump PR and posts outcomes equivalent to today's.
-2. **Given** a credentialed job, **When** it acts, **Then** it executes no candidate code and starts no agent session; it treats the candidate results as data only.
+2. **Given** a credentialed job, **When** it acts, **Then** it executes no candidate code and starts no agent session that drives candidate code or reads candidate results; it treats the candidate results, and any candidate job output it reads in `if:` or `env:`, as data only.
 3. **Given** a candidate result that is missing, malformed, from another run or run attempt, or larger than the expected bound, **When** a credentialed job reads it, **Then** it refuses to act on it and reports the refusal visibly (as a failed check or an issue comment) rather than silently proceeding or silently skipping.
 4. **Given** a diff artifact, **When** the credentialed job applies it, **Then** it confines the change to the paths a version bump is allowed to touch, and rejects a diff that touches anything else (for example, workflows, anything under `.github/actions/` other than the preflight action's `SPECKIT_SUPPORTED_VERSION` constant, anything under `.claude/` other than `.claude/skills/speckit-*`, or `.specify/memory/`).
 
@@ -71,8 +78,8 @@ As a maintainer, I want a gate that fails when a job that runs candidate code is
 
 **Acceptance Scenarios**:
 
-1. **Given** any workflow in this repository that can execute an unadopted Spec Kit release (today only the updater), **When** a candidate job gains a repository credential by any route (context step, secret reference, App-token action, write permission, credential-bearing input), **Then** the gate fails naming the job and the route.
-2. **Given** a credentialed job, **When** it gains a step that executes candidate code or starts an agent, **Then** the gate fails.
+1. **Given** any workflow in this repository that can execute an unadopted Spec Kit release (today only the updater), **When** a candidate job gains a repository credential by any route (context step, secret reference, App-token action, write permission including `id-token: write`, credential-bearing input), **Then** the gate fails naming the job and the route.
+2. **Given** a credentialed job, **When** it gains a step that executes candidate code, starts an agent session that drives candidate code or reads candidate results, or interpolates a candidate job's output into `run:` text, **Then** the gate fails.
 3. **Given** a new job that runs candidate code but is not yet declared as a candidate job, **When** the gate runs, **Then** it fails rather than passing it unchecked.
 
 ---
@@ -80,7 +87,7 @@ As a maintainer, I want a gate that fails when a job that runs candidate code is
 ### Edge Cases
 
 - A candidate job fails partway: the credentialed job must still report the failure on the issue/PR from what the candidate job uploaded (or from the absence of an upload), as today.
-- "Re-run failed jobs" carries a passed job's outputs and artifacts into the next attempt; a credentialed job must not act on a stale attempt's artifact as if it were current.
+- "Re-run failed jobs" carries a passed job's outputs and artifacts into the next attempt; a re-run credentialed job proceeds on the carried-over candidate result whose stamp matches the attempt the producing job reports, and refuses an artifact left over from any earlier attempt (FR-004).
 - A patch release that skips the end-to-end stage: fewer candidate jobs run, and the credentialed jobs still act correctly.
 - No candidate is found: no candidate jobs run and no extra jobs are added to the run.
 - The candidate agent writes something into its artifact that looks like instructions: the credentialed job treats it only as data and never executes or interprets it.
@@ -90,14 +97,14 @@ As a maintainer, I want a gate that fails when a job that runs candidate code is
 
 ### Functional Requirements
 
-- **FR-001**: Every job that executes candidate code MUST hold no repository credential: no App token, no App ID or private key, no write-scoped default token, no scratch-scoped token (FR-007), and no input or file that carries one.
-- **FR-002**: Every job that holds a repository credential MUST execute no candidate code and start no agent session.
-- **FR-003**: Candidate jobs MUST pass their results to credentialed jobs only as artifacts; job outputs from a candidate job MUST NOT be interpolated into a credentialed job's commands.
-- **FR-004**: A credentialed job MUST validate a candidate result before acting on it: present, well-formed against a declared shape, produced by the same run and run attempt it is acting for, and within a size bound. A result that fails validation MUST stop the action and be reported visibly.
+- **FR-001**: Every job that executes candidate code MUST hold no repository credential: no App token, no App ID or private key, no write-scoped default token, no `id-token: write` permission, no scratch-scoped token (FR-007), and no input or file that carries one.
+- **FR-002**: Every job that holds a repository credential MUST execute no candidate code and start no agent session that drives candidate code or reads candidate results. Agent sessions that do neither (for example `evaluate-path` and `comment-reply`) are unchanged by this feature.
+- **FR-003**: Candidate jobs MUST pass their results (diff, verification outcome, end-to-end outcome, diagnostics) to credentialed jobs as artifacts. A credentialed job MAY read a candidate job's outputs in `if:` conditions and `env:`, but MUST NOT interpolate them into `run:` text; it MUST validate each such value as data against a fixed set of allowed values, and MUST treat it as the candidate job's claim, never as proof of an outcome.
+- **FR-004**: A credentialed job MUST validate a candidate result before acting on it: present, well-formed against a declared shape, produced by the same run, stamped with the run attempt the producing job reports (as spec 034's diagnostics-attempt does), and within a size bound. A re-run of a failed credentialed job whose candidate job was carried over MUST proceed on the carried-over result; an artifact left over from an earlier attempt than the producing job reports MUST be refused. A result that fails validation MUST stop the action and be reported visibly.
 - **FR-005**: A credentialed job applying a candidate's version-bump diff MUST reject any diff that touches a path outside the set a version bump may change, and MUST report the rejection.
 - **FR-006**: The updater MUST continue to produce the same externally visible results as today for the same inputs: the version-bump PR, its verification and end-to-end outcomes, issue labels and comments, and pushed branches.
 - **FR-007**: The end-to-end stage's push to the scratch repository MUST run in a separate credentialed job that pushes the agent's result from an artifact, after validating it as data (FR-004). The candidate job MUST hold no write token at all — neither a repository credential nor the scratch-scoped token. This is the same shape as spec 095's gate-suite job.
-- **FR-008**: A gate MUST fail when a candidate job holds a repository credential or the scratch-scoped token by any route, when a credentialed job executes candidate code or starts an agent, or when a job that executes candidate code is not classified as either; the gate MUST be one of the PR-time gates the local gate runner runs.
+- **FR-008**: A gate MUST fail when a candidate job holds a repository credential or the scratch-scoped token by any route, when a credentialed job executes candidate code or starts an agent session that drives candidate code or reads candidate results, when a credentialed job interpolates a candidate job's output into `run:` text, or when a job that executes candidate code is not classified as either; the gate MUST be one of the PR-time gates the local gate runner runs.
 - **FR-009**: Runs with no candidate MUST NOT gain any job compared with today.
 - **FR-010**: The rule (FR-001 to FR-005) and its gate (FR-008) MUST cover every workflow in this repository that can execute an unadopted Spec Kit release. Today only the Spec Kit updater workflow does (`prepare`, `verify`, `e2e-stage`), so the wider scope changes no behaviour now; a workflow that later gains such a path is covered without a further change to the rule.
 - **FR-011**: Candidate runs MAY add any number of extra jobs and Actions minutes needed to isolate candidate code; isolation takes precedence over cost. Runs with no candidate still add nothing (FR-009).
@@ -129,7 +136,4 @@ As a maintainer, I want a gate that fails when a job that runs candidate code is
 - Artifacts are the only transfer channel; their contents are untrusted data to the credentialed job.
 - Once a release is adopted, its code runs in every stage with credentials as it does today; this feature does not change that.
 - Behaviour of the updater for consumers that call it as a reusable workflow stays compatible; the published contract does not change.
-
-[NEEDS CLARIFICATION: Does FR-002 forbid every agent session in a credentialed job (which also splits evaluate-path and comment-reply), or only agent sessions that drive candidate code or read candidate results?]
-[NEEDS CLARIFICATION: When a credentialed job is re-run after 'Re-run failed jobs' and the candidate job is carried over, should the candidate artifact's attempt stamp match the current attempt or the attempt the producing job reports?]
-[NEEDS CLARIFICATION: May a credentialed job read a candidate job's outputs in `if:` conditions and `env:` (never in run: text), or must every candidate result travel only as an artifact?]
+- Starting point: #1432 (merged) already made the updater's `verify` job credential-free and put it under Gate 152; #1433 (open at 2026-12-01) proposes the same for `prepare` and `e2e-stage`. The plan builds on these rather than redoing them.

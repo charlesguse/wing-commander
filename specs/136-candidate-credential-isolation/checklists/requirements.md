@@ -32,5 +32,6 @@
 ## Notes
 
 - All three clarifications were resolved on 2026-11-29 (lifecycle issue #1350): FR-007 moves the scratch push to a separate credentialed job fed by an artifact, FR-010 covers every workflow that can run an unadopted Spec Kit release, and FR-011 accepts any number of extra jobs on candidate runs.
+- Three more clarifications from spec review round 1 were resolved on 2026-12-01 (lifecycle issue #1350): FR-002/FR-008 forbid only agent sessions that drive candidate code or read candidate results (`evaluate-path` and `comment-reply` unchanged); FR-004 matches the attempt the producing job reports, so a re-run proceeds on a carried-over result and refuses a leftover earlier-attempt artifact; FR-003 lets a credentialed job read candidate job outputs in `if:`/`env:` (never in `run:` text), validated against a fixed set and treated as a claim, not proof. FR-001 also excludes `id-token: write` from candidate jobs.
 - The feature is about CI job boundaries and credentials, so job, artifact and token vocabulary is the domain language here, not an implementation choice. Which gate holds the rule and how jobs are classified is left to the plan.
 - Items marked incomplete require spec updates before `/speckit-clarify` or `/speckit-plan`
