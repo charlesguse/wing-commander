@@ -340,7 +340,7 @@ The pipeline also creates these as it needs them:
 |---|---|---|
 | `spec:NNN-slug` | intake | ties an issue to its spec directory |
 | `spec-number:[P/]NNN` | intake | a repository label (on no issue) reserving a feature number while an intake runs; removed at the end of the run, and one left behind only skips that number |
-| `stage:stalled` | intake, clarify, tasks, implement, finalize, cleanup, pr-conversation | a stage could not finish; the comment beside it says how to resume |
+| `stage:stalled` | intake, clarify, tasks, implement, finalize, cleanup, pr-conversation, migrate-stranded-review-lifecycles | a stage could not finish; the comment beside it says how to resume |
 | `pipeline-defect`, `🐕 · <class>` | watchdog | a finding and its class |
 | `found-by:<stage>` | a stage's filing step | a defect a stage met during its own work |
 | `route-out-of-boundary:<stage>` | implement, finalize | a task the stage may not write, routed to a maintainer |
