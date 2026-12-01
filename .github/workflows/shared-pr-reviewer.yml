@@ -253,7 +253,9 @@ jobs:
                 --json body --jq ".[0].body // \"\"" | grep -F -- "$pref" > input/purpose.md || true ;;
           esac
           # An empty fetch is no source of purpose, whatever the resolver said.
-          if ! grep -q '[^[:space:]]' input/purpose.md; then
+          # No citation at all skips the fetch and leaves the placeholder,
+          # which the grep alone would read as a purpose that was found.
+          if [ -z "$ptype" ] || ! grep -q '[^[:space:]]' input/purpose.md; then
             printf 'no source of purpose\n' > input/purpose.md
             echo null > input/purpose.json
             echo "::warning::$($py no-purpose-note --type "$ptype" --ref "$pref")"
