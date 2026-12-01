@@ -67,7 +67,7 @@ EXPECTED_CASES = {
     "category-unknown",
     "category-null",
     # Board reset of 2026-10-01: a fix the loop cannot push (a workflow
-    # file, the App holding no Workflows permission) is held, never sent
+    # file, this loop not set to push workflow files) is held, never sent
     # to a spec -- unless a spec condition fired on its own.
     "workflow-scope-hold",
     "workflow-scope-agent-spec",
@@ -315,6 +315,49 @@ def stalled_sources_problems(text=None):
     return ["labels-and-cross-links.md: the `board:stalled` row does not name {0!r} as a "
             "source, though board-loop.yml's {1} site holds with it".format(phrase, site[1])
             for phrase, site in zip(STALLED_ROW_SOURCES, HOLD_SITES) if phrase not in rows[0]]
+
+
+# bl-bfd2e139 (found by the code review of #1307): the hold comments and the
+# comments above the three hold sites said the App "holds no Workflows
+# permission", but the App has held it since July and the real condition is
+# that this loop is not set to push workflow files
+# (`WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS` off). The retired claim is
+# refused in every file that described the hold; the alternation is spelled
+# so this file's own source does not match it. The constitution (Principle
+# X) joined the list with its 3.0.1 amendment, which corrected the same
+# claim there; its amendment history keeps the old wording verbatim and is
+# not listed.
+RETIRED_WORKFLOWS_CLAIM = re.compile(
+    r"\b(?:holds|has|holding|having)(?:\s+|\s*#\s*)no(?:\s+|\s*#\s*)Workflows"
+    r"(?:\s+|\s*#\s*)permission", re.IGNORECASE)
+RETIRED_CLAIM_FILES = tuple(
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, *parts)
+    for parts in ((".github", "workflows", "board-loop.yml"),
+                  (".github", "scripts", "board_workflow_scope_hold.py"),
+                  (".github", "scripts", "board_route_backstop.py"),
+                  (".github", "scripts", "verify-board-review-fixup-push.py"),
+                  ("docs", "architecture.md"),
+                  (".specify", "memory", "constitution.md")))
+CONSTITUTION = RETIRED_CLAIM_FILES[-1]
+# Principle X's held-change clause as 3.0.1 reads, and as 3.0.0 read: the
+# self-test puts the retired wording back into the real constitution text.
+CONSTITUTION_CORRECTED_CLAUSE = (
+    "A fix-shaped change the loop is not set to push (a workflow file, while the "
+    "repository setting `WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS` is off; a push also "
+    "needs the App's Workflows permission) stays fix-shaped")
+CONSTITUTION_RETIRED_CLAUSE = (
+    "A fix-shaped change the loop's own credential cannot push (a workflow file, while "
+    "the App " + "holds no" + " Workflows permission) stays fix-shaped")
+
+
+def retired_claim_problems(text, name):
+    """One problem per place `text` says the App holds (or has) no Workflows
+    permission, including a comment wrapped across two lines."""
+    return ["{0}:{1}: says the App holds no Workflows permission; the hold is the loop "
+            "not being set to push workflow files (`WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS` "
+            "off; a push also needs the App's Workflows permission) -- bl-bfd2e139".format(
+                name, text.count("\n", 0, match.start()) + 1)
+            for match in RETIRED_WORKFLOWS_CLAIM.finditer(text)]
 
 
 class _Proc:
@@ -936,6 +979,55 @@ def run():
             print("::error::verify-board-route-backstop: mutation 'review-fixup dropped from "
                   "the board:stalled sources' was NOT caught.")
 
+    for path in RETIRED_CLAIM_FILES:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                claim_text = fh.read()
+        except OSError as exc:
+            failures += 1
+            print("::error::verify-board-route-backstop: cannot read {0}: {1}".format(path, exc))
+            continue
+        for problem in retired_claim_problems(claim_text, os.path.basename(path)):
+            failures += 1
+            print("::error::verify-board-route-backstop: " + problem)
+    # The refusal must be able to fail: the retired phrase, re-added in the
+    # three spellings the sites used, is caught; the corrected wording is not.
+    retired = ("          # would refuse (the App " + "holds no" + " Workflows permission) -- held\n",
+               "Held: the App " + "has no" + " Workflows permission.\n",
+               "  # while the App " + "holds no\n  # Workflows" + " permission) is held\n")
+    corrected = ("          # not set to make (`WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS` off; a\n"
+                 "          # push also needs the App's Workflows permission) -- held the\n")
+    if (all(retired_claim_problems(sample, "x") for sample in retired)
+            and not retired_claim_problems(corrected, "x")):
+        print("[ok] mutation caught (the retired 'App holds no Workflows permission' claim)")
+    else:
+        failures += 1
+        print("::error::verify-board-route-backstop: the retired Workflows-permission claim "
+              "is not caught, or the corrected wording is flagged.")
+    # The constitution's own clause: re-adding the retired wording to the
+    # real file is caught, and the corrected clause is still there to mutate.
+    try:
+        with open(CONSTITUTION, encoding="utf-8") as fh:
+            constitution_text = fh.read()
+    except OSError as exc:
+        constitution_text = ""
+        failures += 1
+        print("::error::verify-board-route-backstop: cannot read {0}: {1}".format(
+            CONSTITUTION, exc))
+    if constitution_text:
+        if CONSTITUTION_CORRECTED_CLAUSE not in constitution_text:
+            failures += 1
+            print("::error::verify-board-route-backstop: mutation 'constitution re-adds the "
+                  "retired Workflows-permission claim' no longer applies -- update it.")
+        elif retired_claim_problems(constitution_text.replace(
+                CONSTITUTION_CORRECTED_CLAUSE, CONSTITUTION_RETIRED_CLAUSE), "constitution.md"):
+            print("[ok] mutation caught (constitution re-adds the retired "
+                  "Workflows-permission claim)")
+        else:
+            failures += 1
+            print("::error::verify-board-route-backstop: mutation 'constitution re-adds the "
+                  "retired Workflows-permission claim' was NOT caught.")
+
     try:
         with open(BOARD_LOOP, encoding="utf-8") as fh:
             workflow_text = fh.read()
@@ -979,8 +1071,8 @@ def run():
                  '            echo "held=false" >> "$GITHUB_OUTPUT"\n          fi\n',
                  '            || exit 1\n          echo "held=false" >> "$GITHUB_OUTPUT"\n'),
                 ("a hold comment pasted back inline",
-                 "          # workflow file and the App holds no Workflows permission.\n",
-                 "          # workflow file and the App holds no Workflows permission.\n"
+                 "          # off; a push also needs the App's Workflows permission).\n",
+                 "          # off; a push also needs the App's Workflows permission).\n"
                  "          # The follow-up changes a workflow file, which this loop cannot push.\n"),
                 ("fix's listing pasted back as `git diff --name-only`",
                  '          held="$(python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_workflow_scope_hold.py" --site fix ',

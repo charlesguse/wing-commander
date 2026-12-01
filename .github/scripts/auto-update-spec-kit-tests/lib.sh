@@ -77,6 +77,7 @@ new_step_env() {
   # The runner always sets it; outside Actions a step under `set -u` that
   # names it (the act job's verification record) would die unbound.
   export GITHUB_RUN_ID="${GITHUB_RUN_ID:-4242}"
+  export GITHUB_SERVER_URL="${GITHUB_SERVER_URL:-https://github.com}"
   export GH_STATE="$WORK/gh-state.json"
   export GH_CALLS="$WORK/gh-calls.log"; : > "$GH_CALLS"
   echo '{}' > "$GH_STATE"

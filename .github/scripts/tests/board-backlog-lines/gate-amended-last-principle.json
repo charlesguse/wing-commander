@@ -1,0 +1,4 @@
+{"op": "gate",
+ "env": {"backlog_lines_switch": "true", "loop_paused": false,
+         "constitution_text": "## Core Principles\n### X. Board\nA Maintenance backlog line is an entry.\n\n## Governance\ny\n"},
+ "expect": [true, null]}

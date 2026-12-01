@@ -82,7 +82,7 @@ def lookup(ref, ctx):
         # identically here and no scenario needs to distinguish them. This
         # simulator reads each job's `if:` in isolation and has no model of
         # GitHub suppressing a job whose needs-CLOSURE contains a skipped
-        # one (the #224 blind spot); Gate 15 and Gate 23 cover that shape,
+        # one (the #224 blind spot); Gate 15 and Gate 186 cover that shape,
         # and a scenario here proves nothing about it either way.
         return "skipped"
     # unset needs.*.outputs.* / inputs.* render as empty string
@@ -150,6 +150,7 @@ def act_steps(ifs_steps, ctx, arm):
             "Label the issue as failed (prepare failed)",
             "Comment the prepare failure on the issue",
             "Apply the failed label (prepare failed)",
+            "Record the failed version in the tracking marker",
         ],
         "verify failed": [
             "Download prepared branch bundle",
@@ -159,6 +160,7 @@ def act_steps(ifs_steps, ctx, arm):
             "Label the issue as failed",
             "Comment verification failure on the issue",
             "Apply the failed label",
+            "Record the failed version in the tracking marker",
         ],
         "verify passed": [
             "Download prepared branch bundle",
@@ -519,12 +521,14 @@ def main():
         "needs.health-check.outputs.pinned-ok": "true",
         "needs.prepare.result": "failure", "needs.verify.result": "skipped",
         "needs.verify.outputs.passed": "",
+        "steps.apply-failed-label-prepare.outcome": "success",
     }, "prepare failed")
 
     act_steps(act, {
         "needs.health-check.outputs.pinned-ok": "true",
         "needs.prepare.result": "success", "needs.verify.result": "success",
         "needs.verify.outputs.passed": "false",
+        "steps.apply-failed-label.outcome": "success",
     }, "verify failed")
 
     act_steps(act, {
@@ -550,6 +554,42 @@ def main():
         "needs.prepare.result": "skipped", "needs.verify.result": "skipped",
         "needs.verify.outputs.passed": "",
     }, "rollback")
+
+    # ---- #889: a failed label step still reaches the record step --------
+    # The failure comment has already said "held" when the label step
+    # runs. If that step fails, the record step must still run (and post
+    # its not-recorded correction), so its `if:` needs a status function:
+    # without one it gets the implicit success() and is skipped after any
+    # failed step. When the label step never ran (an earlier step failed),
+    # the record step stays skipped: no "held" comment was posted.
+    print("\n--- #889: record step after its arm's label step ---")
+    rec_if = dict(act)["Record the failed version in the tracking marker"]
+    has_status = re.search(r"\b(always|cancelled|failure|success)\(\)", rec_if) is not None
+    base = {"needs.health-check.outputs.pinned-ok": "true"}
+    for label, ctx, earlier_failed, want in [
+        ("verify arm, label step FAILED: record runs", dict(base, **{
+            "needs.prepare.result": "success", "needs.verify.outputs.passed": "false",
+            "steps.apply-failed-label.outcome": "failure"}), True, True),
+        ("prepare arm, label step FAILED: record runs", dict(base, **{
+            "needs.prepare.result": "failure", "needs.verify.outputs.passed": "",
+            "steps.apply-failed-label-prepare.outcome": "failure"}), True, True),
+        ("verify arm, label step SKIPPED (comment failed): record skipped", dict(base, **{
+            "needs.prepare.result": "success", "needs.verify.outputs.passed": "false",
+            "steps.apply-failed-label.outcome": "skipped",
+            "steps.apply-failed-label-prepare.outcome": "skipped"}), True, False),
+        ("prepare arm, label step SKIPPED (comment failed): record skipped", dict(base, **{
+            "needs.prepare.result": "failure", "needs.verify.outputs.passed": "",
+            "steps.apply-failed-label.outcome": "skipped",
+            "steps.apply-failed-label-prepare.outcome": "skipped"}), True, False),
+    ]:
+        got = (has_status or not earlier_failed) and evaluate(rec_if, ctx)
+        if got == want:
+            PASS += 1
+            print("    ok   %s" % label)
+        else:
+            FAIL += 1
+            FAILED.append("#889 record-step gating: %s" % label)
+            print("    FAIL %s (runs=%s)\n         if: %s" % (label, got, re.sub(r"\s+", " ", rec_if)))
 
     # ---- wrapper pause kill-switch -------------------------------------
     # (PASS/FAIL are already declared global above, at the first assignment
@@ -658,6 +698,32 @@ def main():
         FAIL += 1
         FAILED.append("refusal does not say to close the stranded issue")
         print("    FAIL refusal body: %r" % refuse_body)
+
+    # ---- act's failure comments say the version is now held (#889) ----
+    # settle holds the version act recorded as `failed=` while it is the
+    # latest release and the issue carries auto-update:failed, and posts
+    # nothing while it does, so the failure comment act posts is the issue's
+    # only record of the hold and of how to release it (SC-004: the outcome
+    # from the lifecycle issue alone). Settle never removes the label, so the
+    # comment must not say a newer release goes ahead "without it".
+    print("\n--- act failure comments: say the version is held until the label is removed ---")
+    act_by_name = {st.get("name"): st for st in stage_doc["jobs"]["act"]["steps"]}
+    for name in ("Comment verification failure on the issue",
+                 "Comment the prepare failure on the issue"):
+        body = str(((act_by_name.get(name) or {}).get("with") or {}).get("body") or "")
+        flat = " ".join(body.split())
+        if ("hold this version while it is the latest release" in flat
+                and "`auto-update:failed` label is removed" in flat
+                and "Remove the label to retry this version" in flat
+                and "newer upstream release is not held" in flat
+                and "label stays on this issue until a maintainer removes it" in flat
+                and "without it" not in flat):
+            PASS += 1
+            print("    ok   %s" % name)
+        else:
+            FAIL += 1
+            FAILED.append("act failure comment omits the hold: %s" % name)
+            print("    FAIL %s body: %r" % (name, body[-300:]))
 
     # ---- the live contract shows the wrapper and the reply model as run ----
     # specs/027's contract is live (contracts are fixed like code): its

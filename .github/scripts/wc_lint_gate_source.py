@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Shared extraction of a lint-workflows.yml gate's python source, drift-free.
 
-Seven self-tests (Gate 6, 7, 12, 15, 16, 22, 23) each carried their own copy
+Seven self-tests (Gate 6, 7, 12, 15, 16, 22, 186) each carried their own copy
 of the same ~25 lines: find the non-self-test step named "Gate N", then
 return the source between its `python3 - <<'PYEOF' ... PYEOF` markers.
 Running the SHIPPED gate rather than a copy of it is the whole point (Gate 5
@@ -40,11 +40,13 @@ def extract_gate_step(step_prefix, path=LINT_WORKFLOW):
     Collects every step in `path` whose name starts with `step_prefix` and
     does not contain "self-test", and returns the source between the heredoc
     markers of the ONE such step carrying a heredoc. `step_prefix` must be
-    unique among non-self-test steps: two unrelated features each landed a
-    "Gate 22" and a "Gate 23", so those callers pass a longer prefix ("Gate
-    22 — every job") naming their twin unambiguously; two heredoc-bearing
-    matches refuse loudly. Error text names the caller as "verify-" + the
-    prefix's "Gate N" head, which is every verifier's filename.
+    unique among non-self-test steps: two unrelated features each once
+    landed a "Gate 22" and a "Gate 23" (the later two are Gates 185 and 186
+    since #889), so those callers pass a longer prefix ("Gate 22 — every
+    job") naming their gate unambiguously; two heredoc-bearing matches
+    refuse loudly. Error text names the caller as "verify-" + the prefix's
+    "Gate N" head, which is every verifier's filename but verify-gate-23.py's
+    (Gate 186's self-test lives there).
     """
     head = re.match(r"Gate \d+", step_prefix)
     caller = ("verify-" + head.group(0).lower().replace(" ", "-")
@@ -88,10 +90,37 @@ def case_env():
     """The environment to run an extracted gate in a temp case directory.
 
     A gate may import a shared module from .github/scripts relative to its
-    working directory (Gates 7, 22 and 23 read the unpublished-callables
+    working directory (Gates 7, 22 and 186 read the unpublished-callables
     registry through wc_published_stages). A case directory has no
     .github/scripts, so this puts the repository's own on PYTHONPATH; the
     gate still reads the case directory's files."""
     here = os.path.dirname(os.path.abspath(__file__))
     rest = os.environ.get("PYTHONPATH")
     return dict(os.environ, PYTHONPATH=here + (os.pathsep + rest if rest else ""))
+
+
+def opt_in_problems(lint_wf, script, opt_in, consequence):
+    """Problems with the lint-only opt-in that makes `script`'s environment-
+    dependent check required on the lint runner and a skip note elsewhere
+    (#1235: Gate 171's isolation proof; Gate 179's analyser). Every step of
+    `lint_wf` (parsed lint-workflows.yml) that runs `script` without
+    --self-test must set `opt_in: "true"` in the workflow, job or step
+    env:, or the lint run would quietly skip what it is there to require.
+    `consequence` finishes the sentence "so the lint run would ..."."""
+    steps = []
+    for job in ((lint_wf or {}).get("jobs") or {}).values():
+        for step in (job or {}).get("steps") or []:
+            run = str((step or {}).get("run") or "")
+            if script in run and "--self-test" not in run:
+                env = {}
+                for block in ((lint_wf or {}).get("env"), (job or {}).get("env"),
+                              step.get("env")):
+                    # GitHub passes an unquoted YAML true as the string "true".
+                    env.update({str(k): "true" if v is True else str(v)
+                                for k, v in (block or {}).items()})
+                steps.append((str(step.get("name") or "(unnamed step)"), env))
+    if not steps:
+        return ["lint-workflows.yml no longer runs " + script]
+    return ["lint-workflows.yml step '{0}' does not set {1}: \"true\", so the lint run "
+            "would {2}".format(name, opt_in, consequence)
+            for name, env in steps if env.get(opt_in) != "true"]

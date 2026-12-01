@@ -33,6 +33,11 @@ base, a trusted clone and a publisher clone that hold only the base:
      absent verdict (run 40101571746) -- under a BusyBox-shaped timeout too,
      and a timeout that refuses -k, or a leading-zero budget, never turns a
      passing suite red or drops the verdict.
+  7. the zizmor wing-commander-install-zizmor put in $RUNNER_TEMP/zizmor-bin
+     (the trusted copy's pin) stays on the suite's PATH when the head pins
+     that same version, and is taken off it when the head pins another, so
+     the head's Gate 179 skips its scan instead of failing on a version
+     the head did not choose.
 --self-test reruns the checks with each script's fetch reverted to the
 `refs/*` refspec, and with the restore's head check removed, and asserts
 each mutation is caught.
@@ -185,6 +190,61 @@ def round_trip(shared, tmp, change, site="board-fix", base_override=None, meta_e
     return verdict, out + out2, clones, base, head, bundle
 
 
+def zizmor_world(head_pin, expect_on_path):
+    """An agent change that pins zizmor at head_pin and whose suite passes
+    only when the installed $RUNNER_TEMP/zizmor-bin is (expect_on_path) or
+    is not on its PATH. It asks about that directory, not about any
+    `zizmor`: another one elsewhere on the machine's PATH is not the
+    installed analyser."""
+    suite = ("import os, sys\n"
+             "zbin = os.path.join(os.environ.get('RUNNER_TEMP', ''), 'zizmor-bin')\n"
+             "found = zbin in os.environ.get('PATH', '').split(os.pathsep)\n"
+             "print('PASS  zizmor-path.py' if found == {0} else "
+             "'FAIL  zizmor-path.py (zizmor on PATH: %s)' % found)\n"
+             "sys.exit(0 if found == {0} else 1)\n").format(expect_on_path)
+
+    def change(repo):
+        write(repo, ".github/scripts/zizmor-pin.txt",
+              "version={0}\nsha256={1}\n".format(head_pin, "0" * 64))
+        write(repo, ".github/scripts/run-local-gates.py", suite)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "agent: pin zizmor " + head_pin)
+    return change
+
+
+def installed_zizmor_env(tmp, version):
+    """-> gate env whose RUNNER_TEMP/zizmor-bin holds a zizmor reporting
+    `version`, on PATH, as wing-commander-install-zizmor leaves it."""
+    runner_temp = os.path.join(tmp, "runner-temp")
+    zbin = os.path.join(runner_temp, "zizmor-bin")
+    os.makedirs(zbin)
+    path = os.path.join(zbin, "zizmor")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\necho 'zizmor {0}'\n".format(version))
+    os.chmod(path, 0o755)
+    # The rest of the PATH as a machine with zizmor installed system-wide
+    # has it (lint installs one before this gate runs; a package manager
+    # puts one beside python3 and git): one directory holding every tool
+    # this machine's PATH offers and another zizmor. The suite must still
+    # find its tools, and only the installed directory may come off.
+    system = os.path.join(tmp, "system-bin")
+    os.makedirs(system)
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        try:
+            names = os.listdir(d) if d else []
+        except OSError:
+            continue
+        for name in names:
+            link = os.path.join(system, name)
+            if name != "zizmor" and not os.path.lexists(link):
+                os.symlink(os.path.join(d, name), link)
+    other = os.path.join(system, "zizmor")
+    with open(other, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\necho 'zizmor 0.0.1'\n")
+    os.chmod(other, 0o755)
+    return {"RUNNER_TEMP": runner_temp, "PATH": os.pathsep.join([zbin, system])}
+
+
 def checks(shared):
     failures = []
 
@@ -312,6 +372,17 @@ def checks(shared):
            pv.get("outcome") == "fail" and pv.get("head_sha") == pre_head
            and "predates the gate suite" in pv.get("first_failure", ""), str(pv))
 
+    for head_pin, on_path, what in (
+            ("1.33.1", True, "a head that pins the installed zizmor's version keeps it on "
+             "the suite's PATH"),
+            ("1.34.0", False, "a head that pins another zizmor version runs its suite "
+             "without the installed one on PATH")):
+        with tempfile.TemporaryDirectory() as tmp:
+            v, out, *_rest = round_trip(shared, tmp, zizmor_world(head_pin, on_path),
+                                        gate_env=installed_zizmor_env(tmp, "1.33.1"))
+            ck(what, v is not None and v.get("outcome") == "pass",
+               "verdict={0}\n{1}".format(v, out[-800:]))
+
     with tempfile.TemporaryDirectory() as tmp:
         v, out, *_rest = round_trip(shared, tmp, remove_suite)
         ck("a head that deleted run-local-gates.py is red, never a skip",
@@ -421,6 +492,15 @@ MUTATIONS = (
     ("an unknown base is bundled as a thin range anyway",
      [("build-gate-bundle.sh", 'if [ -n "$base_sha" ] && ! git cat-file -e "${base_sha}^{commit}" 2>/dev/null; then',
        'if false; then')]),
+    ("the installed zizmor stays on PATH for a head that pins another version",
+     [("contained-gate-suite.sh",
+       'if [ -n "${RUNNER_TEMP:-}" ] && [ -x "$zizmor_bin/zizmor" ]; then', "if false; then")]),
+    ("the installed zizmor is taken off PATH even for a head that pins its version",
+     [("contained-gate-suite.sh",
+       'if [ -z "$head_pin" ] || [ "$installed" != "zizmor $head_pin" ]; then',
+       "if true; then")]),
+    ("the suite runs with the job's PATH, whatever the head pins",
+     [("contained-gate-suite.sh", 'PATH="$suite_path" ${bound', '${bound')]),
     ("a head with no new commits ships the whole history",
      [("build-gate-bundle.sh", 'git bundle create --quiet "$out_dir/bundle.git" HEAD~1..HEAD HEAD',
        'git bundle create --quiet "$out_dir/bundle.git" HEAD')]),

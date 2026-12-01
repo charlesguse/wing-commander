@@ -1,0 +1,29 @@
+{
+  "$comment": [
+    "Gate 12's comment-target register (verify-gate-12-token-permissions.py,",
+    "COMMENT_TARGET_REGISTER; Maintenance backlog line bl-ea0caba2).",
+    "",
+    "A POST .../issues/{N}/comments made with an App token whose mint names",
+    "`permission-*` inputs is checked against those inputs. GitHub refuses a",
+    "comment on a pull request with issues: write alone, and a comment on an",
+    "issue needs issues: write, so a call site whose N may be either needs",
+    "both. An entry here says a call site posts on one kind only, so it",
+    "needs only that kind's write scope: `target` is \"issue\" (issues:",
+    "write) or \"pull-request\" (pull-requests: write).",
+    "",
+    "Each entry names its site exactly: `file`, `job` (null for a",
+    "composite's step) and the step's `name`. An entry that matches no such",
+    "call under a narrowed App token fails the gate as stale, so it cannot",
+    "outlive its reason. Each cites an open tracking issue (Gate 124)."
+  ],
+  "waivers": [
+    {
+      "file": ".github/workflows/shared-pr-reviewer.yml",
+      "job": "record",
+      "step": "Post the record comment",
+      "target": "pull-request",
+      "issue": "#889",
+      "reason": "The record is the shared reviewer's round comment on the pull request it reviewed. N is the callable's `pr` input, which the prepare job reads with `gh pr view` (refused for an issue number), and record runs only after prepare, so the comment is always on a pull request and the mint carries pull-requests: write only (#1400)."
+    }
+  ]
+}

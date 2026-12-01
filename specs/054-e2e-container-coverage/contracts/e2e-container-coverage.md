@@ -59,10 +59,23 @@ feature:
   "expected": "<string>",
   "observed": "<string>",
   "evidence_url": "<url — for a container-mode run, the verify-image-prerequisites job run>",
-  "mode": "container | default-runner",
+  "mode": "container | default-runner | pre-stage (...)",
   "container_image_configured": "<boolean, present only when mode == container>"
 }
 ```
+
+`mode` is `pre-stage (failed before the stages ran, the same on either
+turn; this was a <mode>-mode turn)` on the `fail-infra` verdicts from
+before the stages ran that fail the same way on either turn (the
+test-repository configuration and reachability, the fixture maintainer
+credential, leftover close, the reset, the Spec Kit version lookup, the
+pin tag, the scaffold, the kickoff); call sites pass `pre-stage:<mode>`
+and `auto-release-verdict.sh` writes the wording. The failure report then
+reads as `pre-stage`: a later pass in either mode clears it, a day that
+verified nothing does not (specs/045 contracts/release-dispatch.md; the
+backlog line bl-5d622748). The verdicts of checks only one mode's turn
+runs keep that mode: the credential's container-only probe, the
+container-image evidence, the default-runner blanking, and the poll.
 
 Consumers of this JSON today (`decide-version`, `report`) already read it via
 `fromJSON(needs.verify-e2e.outputs.verdict || '{}')` and must tolerate
@@ -75,6 +88,9 @@ asserting an exact key set) — no consumer-side breaking change.
   locally (no push) and inspected the same way every stage's
   `verify-image-prerequisites` job inspects an adopter's image:
   `docker run --rm --entrypoint sh "$IMAGE" -c 'for t in $REQUIRED_TOOLS; do command -v "$t" || echo "missing:$t"; done'`.
+- **Other probes**: the same image also runs the git floor
+  (`image-git-floor.sh`) and glibc dynamic loader (`image-glibc-loader.sh`)
+  checks every stage's probe runs, each in its own container start.
 - **Canonical list**: `.github/scripts/required-tools.txt` (unchanged file,
   new consumer).
 - **Registration**: a step in `.github/workflows/lint-workflows.yml`

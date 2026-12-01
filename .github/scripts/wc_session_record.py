@@ -81,6 +81,13 @@ OPENINGS = {
     "decision": "**Session decision (YYYY-MM-DD):**",
     "owner-decision": "**Owner decision (YYYY-MM-DD):**",
 }
+# What a session decision record starts with, up to its date.
+SESSION_DECISION_PREFIX = OPENINGS["decision"].split("YYYY-MM-DD")[0]
+# What a decision record of either writer starts with, up to its date: the one
+# home of the openers wc_merge_evidence.py links on a merge entry. A spec or
+# final PR merges only on the owner's word, so its record is an owner decision.
+DECISION_RECORD_PREFIXES = tuple(OPENINGS[kind].split("YYYY-MM-DD")[0]
+                                 for kind in ("decision", "owner-decision"))
 VERDICTS = {"clean": "CLEAN", "not-clean": "NOT CLEAN"}
 OUTCOMES = {
     "proven": "proven",

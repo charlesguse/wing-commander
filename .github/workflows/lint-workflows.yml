@@ -26,6 +26,11 @@ on:
       # both the check-prerequisites.sh/plan.md defect and the drifted
       # collector fixture got in.
       - ".github/scripts/**"
+      # Gate 179 (verify-zizmor.py) reads the analyser configuration.
+      - ".github/zizmor.yml"
+      # Gate 179 also checks that Dependabot's directories cover every
+      # composite action.
+      - ".github/dependabot.yml"
       - ".specify/scripts/**"
       # Four gates check a published document rather than code. Without
       # these, a PR editing only the document - the change most likely to
@@ -43,13 +48,13 @@ on:
       # The cost of a literal list is that a fifth document can be added
       # without one, so verify-gate-wiring.py derives the paths gates
       # actually open and fails if this list does not cover them - the
-      # required-tools.txt/Gate 23 arrangement, applied to triggers
+      # required-tools.txt/Gate 186 arrangement, applied to triggers
       # instead of tools.
       - "specs/010-reusable-pipeline/contracts/stage-interfaces.md"
       - "specs/026-configurable-tool-lists/contracts/tool-composition-action.md"
       - "specs/032-structured-clarification-gate/contracts/clarification-schema.md"
-      # Gate 23's subject: the published image-prerequisite contract, whose
-      # tool table Gate 23 compares against required-tools.txt in both
+      # Gate 186's subject: the published image-prerequisite contract, whose
+      # tool table Gate 186 compares against required-tools.txt in both
       # directions. Editing the table alone is the one change that can make
       # the two disagree.
       - "specs/038-runner-container-passthrough/contracts/runner-container-passthrough.md"
@@ -112,7 +117,7 @@ on:
       # code reviews of #940; each gate compares its document with code,
       # so an edit to the document alone has to run the gate. Gate 84
       # reads labels-and-cross-links.md's board:stalled sources (#889).
-      # verify-board-merge.py (the board self-merge Gate 165) reads
+      # verify-board-merge.py (the board self-merge Gate 190) reads
       # readiness-report.md for unscoped "never merges" prose (#889), and
       # the spec 061/062 contracts below for "handed to a human" prose and
       # board-loop-workflow.md's job list for the `merge` entry that points
@@ -129,9 +134,12 @@ on:
       - "specs/055-unattended-e2e-gates/research.md"
       - "specs/055-unattended-e2e-gates/spec.md"
       - "specs/056-stage-found-defect-filing/data-model.md"
-      # Gate 165 reads spec 059's convergence-signal contract for its
+      # Gate 189 reads spec 059's convergence-signal contract for its
       # pointers at spec 117.
       - "specs/059-converged-means-tasks-done/contracts/convergence-signal.md"
+      # Gate 168 checks that spec 123's live contract's Migration section
+      # names every migrate workflow input and decide verdict.
+      - "specs/123-implement-task-completion/contracts/buildable-classification.md"
       # Gate 180 (i) and (l) read these live contracts (and docs/**, above):
       # none may describe a comment admitted by its author's identity.
       - "specs/022-gate-closed-lifecycle/contracts/lifecycle-gate-points.md"
@@ -146,6 +154,10 @@ on:
       - "specs/063-stage-clarify-label/contracts/e2e-clarification-label-assertion.md"
       - "specs/115-board-loop-self-merge/contracts/board-merge.md"
       - "specs/134-maintainer-only-comments/contracts/comment-author-rule.md"
+      # verify-intake-routing.py (Gate 162) reads these live contracts:
+      # each must name the concurrency group intake.yml's intake job holds.
+      - "specs/114-subfolder-project-lifecycles/contracts/routing-and-intake.md"
+      - "specs/013-serialize-rebase-stages/contracts/concurrency-groups.md"
       - ".claude/skills/spec-cross-reference/SKILL.md"
       # Gate 169 compares these three skills, and CLAUDE.md (covered by *.md
       # above), with wc_session_record.py: each tells a session to write a
@@ -193,7 +205,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -813,8 +825,11 @@ jobs:
                           exempt += 1
                       continue
 
-                  if (os.path.basename(f), jname) == ("implement.yml",
-                                                      "gate-suite-implement-cycle"):
+                  if (os.path.basename(f), jname) in (
+                          ("implement.yml", "gate-suite-implement-cycle"),
+                          # specs/133-post-agent-gate-verdict: the same shape,
+                          # the full suite after the agent.
+                          ("implement.yml", "gate-suite-implement-post")):
                       # specs/095-agent-code-credential-containment: the
                       # credential-free job that runs the spec branch's gate
                       # suite is deliberately unbound, file- and job-scoped.
@@ -828,7 +843,7 @@ jobs:
                       # registered exception. Asserted in the deviating
                       # direction, like verify-image-prerequisites above.
                       if "environment" in job:
-                          print(f"::error file={f}::job 'gate-suite-implement-cycle' "
+                          print(f"::error file={f}::job '{jname}' "
                                 f"carries an environment: block. It is deliberately "
                                 f"unbound (specs/095): it runs agent-authored code and "
                                 f"must hold no credential, environment secrets "
@@ -837,7 +852,7 @@ jobs:
                                 f"together.")
                           failures += 1
                       else:
-                          print(f"note: {f}: job 'gate-suite-implement-cycle' is a "
+                          print(f"note: {f}: job '{jname}' is a "
                                 f"registered Gate 7 exemption — deliberately unbound, "
                                 f"not counted as bound.")
                           exempt += 1
@@ -1009,6 +1024,21 @@ jobs:
       # any `gh` call runs, so (d) never sees it: the shared reviewer's
       # `permission-actions: read` stopped run 45614694181 that way. A
       # level that is not a literal read or write fails as unverifiable.
+      #
+      # (h) checks a call made with a token whose mint names `permission-*`
+      # inputs against those inputs, not against the docs/setup.md grant
+      # (bl-ea0caba2): the token follows the mint's step id through `env:`,
+      # a `GH_TOKEN=` prefix and a composite's inputs, as (b) and (f)
+      # already resolve it. GitHub refuses a call outside a narrowed
+      # token's scopes even where the installation holds them, as the
+      # shared reviewer's record comment was in T044 (run 45628429265,
+      # fixed by #1242). A `POST .../issues/N/comments` under such a token
+      # needs issues: write and pull-requests: write, because N may be
+      # either; a call site that only ever posts on one kind says so in
+      # gate-12-comment-target-waivers.json and needs that kind's scope
+      # alone. An entry that matches no such call fails as stale. A mint
+      # with no `permission-*` input is the whole grant and is checked
+      # as (d) says.
       #
       # Cross-repository `gh api repos/OWNER/REPO/...` calls (a literal,
       # different owner/repo — e.g. auto-update-spec-kit.yml's read of
@@ -1526,7 +1556,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -1733,7 +1763,7 @@ jobs:
                       continue
 
                   if jname == "verify-image-prerequisites":
-                      # Gate 23 owns this job's shape (research.md D5): it
+                      # Gate 186 owns this job's shape (research.md D5): it
                       # deliberately carries no container: of its own, so it
                       # can invoke Docker directly on the runner before any
                       # other job's container is created. It still forwards
@@ -1898,7 +1928,7 @@ jobs:
         if: "!cancelled()"
         run: python3 .github/scripts/verify-gate-22.py
 
-      # Gate 23 — specs/038-runner-container-passthrough FR-010/FR-011: an
+      # Gate 186 — specs/038-runner-container-passthrough FR-010/FR-011: an
       # adopter-named container image must be checked for every required
       # tool, and the registry-credential failure path must say why it
       # failed, BEFORE any agent-bearing job's own container is created —
@@ -1910,7 +1940,9 @@ jobs:
       # requires the canonical tool list itself to stay truthful — checked
       # against actual `run:` invocations, not just asserted once at plan
       # time. T018-T028 wired all three by hand across eleven files.
-      - name: Gate 23 — every published stage checks adopter-chosen image prerequisites before any real job starts
+      # specs/038 calls it Gate 23; #889 renumbered it, as the turn-budget
+      # gate had that number first.
+      - name: Gate 186 — every published stage checks adopter-chosen image prerequisites before any real job starts
         if: "!cancelled()"
         run: |
           python3 - <<'PYEOF'
@@ -1920,7 +1952,7 @@ jobs:
           TOOLS_PATH = ".github/scripts/required-tools.txt"
           # The published document required-tools.txt's own header names as
           # the contract the canonical list implements, and which claims in
-          # its own prose to be "kept in agreement with reality by Gate 23".
+          # its own prose to be "kept in agreement with reality by Gate 186".
           # It was not: nothing compared the two, and the table stood at
           # seven tools while the canonical list gained `timeout` as an
           # eighth. A promise a document makes about a gate is worth
@@ -2196,7 +2228,7 @@ jobs:
 
           # FR-011a — the canonical list (data-model.md "Image prerequisite
           # contract") must not be missing a tool a run: block anywhere in
-          # the repository actually invokes, or Gate 23's own wiring check
+          # the repository actually invokes, or Gate 186's own wiring check
           # above is enforcing a contract nobody can satisfy honestly.
           tools_path = TOOLS_PATH
           try:
@@ -2204,7 +2236,7 @@ jobs:
                           for ln in open(tools_path, encoding="utf-8")}
               canonical = {t for t in canonical if t}
           except OSError:
-              print(f"::error file={tools_path}::Gate 23 could not read the canonical "
+              print(f"::error file={tools_path}::Gate 186 could not read the canonical "
                     f"required-tool list — FR-011a's drift check cannot run.")
               failures += 1
               canonical = set()
@@ -2212,7 +2244,7 @@ jobs:
           # FR-011a's third reader. required-tools.txt's header names
           # contracts/runner-container-passthrough.md as the document it
           # implements, and that document says of its own table that it is
-          # "kept in agreement with reality by Gate 23". Nothing checked it,
+          # "kept in agreement with reality by Gate 186". Nothing checked it,
           # so the two drifted in the quietest possible direction: the
           # canonical list gained `timeout` and the published contract an
           # adopter reads kept promising seven tools. Set difference, both
@@ -2221,7 +2253,7 @@ jobs:
           # tool nothing asks of them.
           declared = contract_tools(CONTRACT_PATH)
           if declared is None:
-              print(f"::error file={CONTRACT_PATH}::Gate 23 (FR-011a): could "
+              print(f"::error file={CONTRACT_PATH}::Gate 186 (FR-011a): could "
                     f"not find the canonical tool-list table (a `| Tool | "
                     f"Basis |` header) in the contract {TOOLS_PATH} names as "
                     f"the document it implements. Either the table moved, the "
@@ -2232,7 +2264,7 @@ jobs:
               missing = sorted(canonical - set(declared))
               extra = sorted(set(declared) - canonical)
               if missing or extra:
-                  print(f"::error file={CONTRACT_PATH}::Gate 23 (FR-011a): the "
+                  print(f"::error file={CONTRACT_PATH}::Gate 186 (FR-011a): the "
                         f"published image-prerequisite contract and {TOOLS_PATH} "
                         f"name different tools. In {TOOLS_PATH} but not in the "
                         f"contract table: {missing or '(none)'} - an adopter "
@@ -2243,7 +2275,7 @@ jobs:
                         f"row (with its basis) or drop it.")
                   failures += 1
               if len(declared) != len(set(declared)):
-                  print(f"::error file={CONTRACT_PATH}::Gate 23 (FR-011a): the "
+                  print(f"::error file={CONTRACT_PATH}::Gate 186 (FR-011a): the "
                         f"contract's tool table lists a tool twice, so the set "
                         f"comparison above can agree while the table itself "
                         f"contradicts what a reader counts.")
@@ -2705,7 +2737,7 @@ jobs:
                                   ("ALWAYS_AVAILABLE", ALWAYS_AVAILABLE)):
               both = sorted(canonical & excluded)
               if both:
-                  print(f"::error file={tools_path}::Gate 23 (FR-011a): "
+                  print(f"::error file={tools_path}::Gate 186 (FR-011a): "
                         f"{', '.join(both)} is named by BOTH the canonical "
                         f"required-tool list and this gate's {label} "
                         f"exclusion. The two mean opposite things — one says "
@@ -2717,7 +2749,7 @@ jobs:
 
           drift = sorted(invoked - canonical - MAINTENANCE_ONLY - ALWAYS_AVAILABLE)
           if drift:
-              print(f"::error file={tools_path}::Gate 23 (FR-011a): a run: block "
+              print(f"::error file={tools_path}::Gate 186 (FR-011a): a run: block "
                     f"or .github/actions/_shared/ script "
                     f"somewhere in this repository invokes {', '.join(drift)}, which "
                     f"is in neither the canonical required-tool list nor a recorded "
@@ -2728,10 +2760,10 @@ jobs:
                     f"runner-level tooling this repository's own CI uses instead.")
               failures += 1
 
-          print(f"Gate 23: {stages} published stage(s), {len(invoked)} distinct "
+          print(f"Gate 186: {stages} published stage(s), {len(invoked)} distinct "
                 f"command token(s) scanned; {failures} failure(s).")
           if stages == 0:
-              print("::error::Gate 23 found no workflow declaring on.workflow_call — it "
+              print("::error::Gate 186 found no workflow declaring on.workflow_call — it "
                     "checked nothing. Either the published stages moved or this gate's "
                     "detection of them has broken.")
               sys.exit(1)
@@ -2739,15 +2771,16 @@ jobs:
           PYEOF
 
       # Same reasoning as Gate 22's self-test: the fleet this gate runs
-      # against is (and should stay) uniform, so a green Gate 23 on the real
-      # repository says nothing about whether Gate 23's detection works.
+      # against is (and should stay) uniform, so a green Gate 186 on the real
+      # repository says nothing about whether Gate 186's detection works.
       #
-      # This Gate 23 and the turn-budget Gate 23 above it (specs/037-agent-
+      # This gate and the turn-budget Gate 23 above (specs/037-agent-
       # turn-budget-guard) collided on both the gate number and the script
-      # filename when this feature's branch rebased onto that one. Both
-      # halves now live in .github/scripts/verify-gate-23.py, dispatched by
-      # argument — --selftest runs this one.
-      - name: Gate 23 self-test (turn-budget collision half) — the detector actually detects
+      # filename when this feature's branch rebased onto that one; its
+      # specs/038 documents still call it Gate 23. Both halves live in
+      # .github/scripts/verify-gate-23.py, dispatched by argument —
+      # --selftest runs this one. #889 renumbered this one to 186.
+      - name: Gate 186 self-test — the detector actually detects
         if: "!cancelled()"
         run: python3 .github/scripts/verify-gate-23.py --selftest
 
@@ -2962,7 +2995,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -3223,19 +3256,20 @@ jobs:
         run: python3 .github/scripts/verify-spec-meta-single-home.py --self-test
 
       # Gate 62 — specs/054-e2e-container-coverage (research.md D6, FR-019):
-      # Gate 23's drift check is purely textual (it compares the embedded
+      # Gate 186's drift check is purely textual (it compares the embedded
       # REQUIRED_TOOLS= literal against required-tools.txt) and cannot fail
       # if .github/docker/e2e-reference-image/Dockerfile silently stops
       # installing a tool the text still claims to install. This gate
-      # builds the reference image locally and runs the same tool-presence
-      # probe every stage's verify-image-prerequisites job runs against an
-      # adopter's image, so it can actually fail on its own subject. It also
-      # checks the image against this repository's own implement
-      # prerequisites (#989) -- see .github/docker/e2e-reference-image/Dockerfile.
-      - name: Gate 62 — the e2e reference image has required-tools.txt and this repo's implement prerequisites
+      # builds the reference image locally and runs the same probes every
+      # stage's verify-image-prerequisites job runs against an adopter's
+      # image (tool presence, the git floor, the glibc dynamic loader), so
+      # it can actually fail on its own subject. It also checks the image
+      # against this repository's own implement prerequisites (#989) -- see
+      # .github/docker/e2e-reference-image/Dockerfile.
+      - name: Gate 62 — the e2e reference image has required-tools.txt, the git floor, the glibc loader and this repo's implement prerequisites
         if: "!cancelled()"
         run: python3 .github/scripts/verify-gate-62.py
-      - name: Gate 62 self-test — a Dockerfile that drops a required tool or an implement prerequisite fails
+      - name: Gate 62 self-test — a Dockerfile that drops a required tool or an implement prerequisite, or a probe that misses the git floor or glibc loader, fails
         if: "!cancelled()"
         run: python3 .github/scripts/verify-gate-62.py --self-test
 
@@ -3267,7 +3301,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -3372,10 +3406,12 @@ jobs:
       # them correct. This feature's own T046 code review found the remote
       # refresh, as first shipped, only rewrote the remote URL and never
       # cleared the stale http.https://github.com/.extraheader entry
-      # actions/checkout@v5 leaves behind — a no-op that would have
+      # actions/checkout leaves behind — a no-op that would have
       # silently reproduced the exact 401 this feature exists to eliminate.
       # This drives both shipped `run:` blocks against a real $GITHUB_ENV
-      # file and a real git repository with that exact stale extraheader.
+      # file and a real git repository with that exact stale extraheader,
+      # both in .git/config (checkout v5) and in the includeIf'd
+      # $RUNNER_TEMP credentials file (checkout v6+).
       - name: Gate 69 — the credential relay's env-var precedence and the post-agent remote refresh both behave as designed
         if: "!cancelled()"
         run: python3 .github/scripts/verify-credential-relay-shell.py
@@ -3476,7 +3512,7 @@ jobs:
       # run-tests.sh -- neither counts as this script being invoked BY A
       # WORKFLOW (verify-gate-wiring.py's wiring rule), so this checked-in
       # positive fixture gives it that direct invocation too.
-      - name: Gate 71 — verify-stage-finding-schema.py validates its own checked-in fixture
+      - name: Gate 71 fixture — verify-stage-finding-schema.py validates its own checked-in fixture
         if: "!cancelled()"
         run: python3 .github/scripts/verify-stage-finding-schema.py .github/scripts/fixtures/stage-finding-schema/valid.json
       - name: Gate 71 self-test — verify-stage-finding-schema.py rejects every negative fixture for the reason it exists to demonstrate
@@ -3743,7 +3779,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -4074,7 +4110,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -4141,17 +4177,13 @@ jobs:
       # default branch before this branch's rebase landed) nor the 100 this
       # gate held next (main's own Gate 100, spec 079, claimed 100 first on
       # the default branch before this branch's second rebase landed).
-      # Rule (g) carries the uses:-block half to every other workflow: one
-      # that runs in a consumer's workspace (a `pipeline-repo` input) holds
-      # no raw `uses: ./.github/actions/`, and elsewhere no raw reference
-      # follows a workspace-root checkout of anything but the run's own
-      # commit. pr-conversation.yml's act job once resolved its
-      # outstanding-task-item composite from the PR branch it had just
-      # checked out at the root.
-      - name: "Gate 104 — every uses: ./.github/actions/ reference in board-loop.yml resolves from the trusted copy, never the workspace; no other workflow resolves one from an untrusted root"
+      # The rule for every other workflow (no `./` reference resolves inside
+      # a consumer's or an untrusted root checkout), once this gate's rule
+      # (g), lives in Gate 178 (specs/132 FR-016a).
+      - name: "Gate 104 — every uses: ./.github/actions/ reference in board-loop.yml resolves from the trusted copy, never the workspace"
         if: "!cancelled()"
         run: python3 .github/scripts/verify-board-loop-composite-provenance.py
-      - name: "Gate 104 self-test — a raw workspace uses:, a moved, dropped, mis-pinned, or continue-on-error checkout, a missing .gitignore entry, a widened ban, a dropped write-protect step, or a raw uses: after an untrusted root checkout in another workflow each fail"
+      - name: "Gate 104 self-test — a raw workspace uses:, a moved, dropped, mis-pinned, or continue-on-error checkout, a missing .gitignore entry, a widened ban or a dropped write-protect step each fail"
         if: "!cancelled()"
         run: python3 .github/scripts/verify-board-loop-composite-provenance.py --self-test
 
@@ -4503,15 +4535,18 @@ jobs:
         if: "!cancelled()"
         run: python3 .github/scripts/verify-prove-path-concurrency.py --self-test
 
-      # Gate 22 — wing-commander-agent-verdict (specs/037-agent-turn-budget-guard/)
-      # classifies a transcript correctly. Same discipline as Gate 11: the
-      # shipped run: block, extracted and executed against synthetic
+      # Gate 185 — wing-commander-agent-verdict (specs/037-agent-turn-budget-guard/)
+      # classifies a transcript correctly. specs/037, 040, 047 and 079 call
+      # it Gate 22, which the runner passthrough gate also took; #889
+      # renumbered this one, whose number nothing else is built on. Same
+      # discipline as Gate 11: the shipped run: block, extracted and
+      # executed against synthetic
       # transcripts covering healthy-but-would-be-rejected, genuinely errored,
       # exhausted, and unreadable, plus mutations reintroducing each defect
       # class (reading is_error/subtype from the wrong record, collapsing
       # unclassifiable/failed together, computing over-budget from the
       # reported rather than counted total) to prove the suite can go red.
-      - name: Gate 22 — the agent verdict composite classifies transcripts correctly
+      - name: Gate 185 — the agent verdict composite classifies transcripts correctly
         if: "!cancelled()"
         run: python3 .github/scripts/verify-agent-verdict.py
 
@@ -4533,7 +4568,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -4594,7 +4629,7 @@ jobs:
       # verdict branch, agent-startup-check.yml's startup-agent /
       # classify-startup jobs keep their no-credential, fail-closed shape,
       # classify-startup reports the image prerequisite check's result
-      # beside its verdict (the jobs' if: is Gate 23's alone),
+      # beside its verdict (the jobs' if: is Gate 186's alone),
       # private-image-dogfood.yml grants no permission (FR-010), and
       # wing-commander-private-image-dogfood.yml refuses (fails) a
       # dispatched image outside the owner's GHCR namespace.
@@ -4753,51 +4788,55 @@ jobs:
         if: "!cancelled()"
         run: python3 .github/scripts/verify-reference-image-pin-sync.py
 
-      # Gate 157 — specs/122-settled-spec-pr-review FR-025: every
+      # Gate 187 — specs/122-settled-spec-pr-review FR-025: every
       # deterministic decision spec-pr-review.yml acts on (settledness,
       # one review per head, budget, fix backstop, action plan, failed-
       # attempt cap) is made by .github/scripts/spec_pr_review.py and is
       # exercised by a checked-in fixture in
       # .github/scripts/spec-pr-review-fixtures/. A subcommand with no
       # fixture, or a fixture the module disagrees with, fails. Path
-      # triggers: .github/scripts/** above.
-      - name: "Gate 157 — every spec-pr-review decision subcommand is exercised by a checked-in fixture that the module agrees with"
+      # triggers: .github/scripts/** above. It was Gate 157 until #889, a
+      # number spec 114's path-grammar gate had first.
+      - name: "Gate 187 — every spec-pr-review decision subcommand is exercised by a checked-in fixture that the module agrees with"
         if: "!cancelled()"
         run: python3 .github/scripts/verify-spec-pr-review.py
 
-      # Gate 158 — specs/122-settled-spec-pr-review FR-010/FR-015b/FR-015c/
+      # Gate 188 — specs/122-settled-spec-pr-review FR-010/FR-015b/FR-015c/
       # FR-016/FR-020/FR-022/FR-023: spec-pr-review.yml never approves,
       # requests changes or merges; pushes only through the hardened-push
       # composite; moves the stage label only behind the plan's move_label;
       # posts its own status context, failing by default; reads the kill
       # switch in `select`; and adds no workflow_call surface. Path
-      # triggers: .github/workflows/** above.
-      - name: "Gate 158 — spec-pr-review.yml is wired per specs/122 (no approve/merge, hardened push only, gated label move, own status context)"
+      # triggers: .github/workflows/** above. It was Gate 158 until #889, a
+      # number spec 114's name-parser gate had first.
+      - name: "Gate 188 — spec-pr-review.yml is wired per specs/122 (no approve/merge, hardened push only, gated label move, own status context)"
         if: "!cancelled()"
         run: python3 .github/scripts/verify-spec-pr-review-wiring.py --self-test
 
-      # Gate 166 — specs/121-board-backlog-line-items FR-019: the backlog
+      # Gate 191 — specs/121-board-backlog-line-items FR-019: the backlog
       # line parser, selector and annotator behave as the fixtures under
       # .github/scripts/tests/board-backlog-lines/ say, and board-loop.yml
       # and wing-commander-issue-context are wired to them (T034: no step
       # closes, labels or retitles the backlog issue for a line). Path
       # triggers: .github/scripts/**, .github/workflows/** and
-      # .github/actions/** above.
-      - name: "Gate 166 — Maintenance backlog lines parse, select and annotate as the fixtures say"
+      # .github/actions/** above. It was Gate 166 until #889, a number
+      # spec 123's buildable classification had first.
+      - name: "Gate 191 — Maintenance backlog lines parse, select and annotate as the fixtures say"
         if: "!cancelled()"
         run: python3 .github/scripts/verify-board-backlog-lines.py
-      - name: "Gate 166 self-test — a parser that ignores code fences fails the structure fixture"
+      - name: "Gate 191 self-test — a parser that ignores code fences fails the structure fixture"
         if: "!cancelled()"
         run: python3 .github/scripts/verify-board-backlog-lines.py --self-test
 
-      # Gate 167 — specs/121-board-backlog-line-items SC-003/FR-024: the one
+      # Gate 192 — specs/121-board-backlog-line-items SC-003/FR-024: the one
       # backlog edit helper keeps a concurrent writer's change, never forces a
       # write, and no other file edits the backlog body. Path triggers:
-      # .github/scripts/** above.
-      - name: "Gate 167 — the backlog edit helper loses no concurrent edit and is the only writer"
+      # .github/scripts/** above. It was Gate 167 until #889, a number
+      # spec 123's buildable-wait gate had first.
+      - name: "Gate 192 — the backlog edit helper loses no concurrent edit and is the only writer"
         if: "!cancelled()"
         run: python3 .github/scripts/verify-board-backlog-edit.py
-      - name: "Gate 167 self-test — an editor that skips read-back fails the concurrent-append scenario"
+      - name: "Gate 192 self-test — an editor that skips read-back fails the concurrent-append scenario"
         if: "!cancelled()"
         run: python3 .github/scripts/verify-board-backlog-edit.py --self-test
 
@@ -4950,7 +4989,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -5035,7 +5074,10 @@ jobs:
       - name: Gate 164 — spec-meta self-identity in a project and after graduation
         if: "!cancelled()"
         run: python3 .github/scripts/verify-spec-meta-self-identity.py
-      - name: Gate 165 — implement stall hand-off (task classification, blocker, stop rule, remaining-work report)
+      # Gate 189 — specs/117-implement-stall-handoff. specs/117 calls it
+      # Gate 165, the number spec 116's convergence gate below also took
+      # (and the review-until-clean skill cites); #889 renumbered this one.
+      - name: Gate 189 — implement stall hand-off (task classification, blocker, stop rule, remaining-work report)
         if: "!cancelled()"
         run: python3 .github/scripts/verify-implement-stall-handoff.py
       - name: Gate 166 — buildable classification of tasks.md lines (specs/123)
@@ -5047,17 +5089,82 @@ jobs:
       - name: Gate 168 — stranded-review migration decisions (specs/123)
         if: "!cancelled()"
         run: python3 .github/scripts/verify-migrate-stranded-review-lifecycles.py
+      - name: Gate 183 — review-finding triage lists every drop and reject, never drops important/security or unreadable (specs/128)
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-finding-triage-report.py
+      - name: Gate 183 self-test — a missing drop, a missing reason, a reject shown as dropped, a dropped important/security/unreadable finding and a reimplemented rule each fail
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-finding-triage-report.py --self-test
       # Gate 170 — #1127/#1128: every external action pin has its runtime
       # recorded in action-runtime-pins.json, and none targets node20 or
       # older unless action-runtime-waivers.json waives it with an open
       # issue. #1128 first bumped download-artifact to @v6, which still
       # declares node20; nothing read an action's runtime until this gate.
-      - name: Gate 170 — no external action pin targets a deprecated Node.js runtime unwaived
+      # Its second rule (2026-11-27): no step restores or saves an Actions
+      # cache, so actions/cache fails and a setup action must turn its
+      # cache off.
+      - name: Gate 170 — no external action pin targets a deprecated Node.js runtime unwaived or keeps an Actions cache
         if: "!cancelled()"
         run: python3 .github/scripts/verify-action-runtime-pins.py
-      - name: Gate 170 self-test — an unwaived node20 pin, a pin with no row, a stale row, stale waivers and malformed registers each fail
+      - name: Gate 170 self-test — an unwaived node20 pin, a pin with no row, a stale row, stale waivers, malformed registers and a cache step each fail
         if: "!cancelled()"
         run: python3 .github/scripts/verify-action-runtime-pins.py --self-test
+      # Gate 179 — specs/132 FR-001/FR-005: the zizmor static analyser,
+      # pinned in .github/scripts/zizmor-pin.txt, finds nothing that
+      # .github/scripts/zizmor-findings-waivers.json does not record. This
+      # step installs that version and verifies the release checksum from
+      # the pin file before extracting it; on any failure the gate step
+      # below still runs and fails with "analyser missing", never a pass:
+      # its WING_COMMANDER_REQUIRE_ZIZMOR opt-in is what makes a missing
+      # analyser a failure here and a skip note elsewhere (#1235's pattern).
+      # The install is _shared/install-zizmor.sh, its one home, which the
+      # gate-suite jobs run through wing-commander-install-zizmor; this
+      # step runs it directly, since Gate 178 allows it no `uses: ./` from a
+      # pull request's own tree (Gate 194).
+      - name: Install the pinned zizmor for Gate 179 (checksum-verified)
+        if: "!cancelled()"
+        run: bash .github/actions/_shared/install-zizmor.sh .github/scripts/zizmor-pin.txt
+      - name: Gate 179 — the pinned zizmor finds nothing the accepted-findings register does not record
+        if: "!cancelled()"
+        env:
+          WING_COMMANDER_REQUIRE_ZIZMOR: "true"
+        run: python3 .github/scripts/verify-zizmor.py
+      - name: Gate 179 self-test — an unwaived finding, a stale or duplicate record, a missing or wrong analyser, an empty file set, unparsable output, a removed self-repository reason, a second trusted-publisher list and a differing policy each fail
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-zizmor.py --self-test
+      # Gate 194 — every credential-free gate-suite job (board-loop's
+      # gate-suite-fix and gate-suite-review-fixup, implement's
+      # gate-suite-implement-cycle and gate-suite-implement-post) installs
+      # the pinned zizmor through wing-commander-install-zizmor, from its
+      # trusted copy, continue-on-error, before the suite, never setting
+      # WING_COMMANDER_REQUIRE_ZIZMOR; the composite passes the pin beside
+      # itself to _shared/install-zizmor.sh, the install's one home, which
+      # verifies the checksum before extracting and appends to $GITHUB_PATH
+      # last (it is also run against fixture archives); lint's Gate 179
+      # install step above runs that same script; and nothing else
+      # downloads or installs zizmor.
+      - name: Gate 194 — the gate-suite jobs install the pinned zizmor from one home, checksum first, PATH last, never required
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-install-zizmor.py .github/actions/_shared/install-zizmor.sh
+      - name: Gate 194 self-test — a dropped checksum, an early PATH append or extraction, a workspace pin, a dropped version check, a lost continue-on-error, a set opt-in, a dropped or late or workspace install, a second install step, a lint copy and a second download each fail
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-install-zizmor.py --self-test
+      # Gate 178 — specs/132 FR-016a: no `uses: ./` reference resolves inside
+      # a tree an untrusted pull request or artifact could have written.
+      - name: Gate 178 — no local uses reference resolves from an untrusted checkout
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-untrusted-checkout-local-uses.py
+      - name: Gate 178 self-test — an exposed job, an artifact-extracted tree, a safe job, an unlisted workflow_call and three shipped-workflow mutations each get the right verdict
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-untrusted-checkout-local-uses.py --self-test
+      # Gate 177 — specs/132 FR-020: every event a wing-commander-*.yml
+      # wrapper listens on appears in docs/adoption.md's wc-event-policy block.
+      - name: Gate 177 — every wrapper event is in the adopter event policy
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-adopter-event-policy.py
+      - name: Gate 177 self-test — a wrapper event missing from the policy fails
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-adopter-event-policy.py --self-test
       # Gate 172 — this workflow's own concurrency: block. A newer push to a
       # pull request cancels the lint run for its older head, and a push,
       # schedule or dispatch run is never cancelled or queued. Why the block
@@ -5130,6 +5237,31 @@ jobs:
       - name: Gate 175 self-test — any dispatch reference to a number or boolean input outside the fromJSON, JSON-fallback or boolean-bare forms fails, as does a non-fallback form beside another trigger, an undeclared workflow_call input or a trailing newline, and each message names the form to use
         if: "!cancelled()"
         run: python3 .github/scripts/verify-dispatch-input-types.py --self-test
+      # Gate 184 — specs/130-board-messages-explain-line (FR-008): the
+      # board loop's message renderer shows every part, filled or as gap
+      # text, for each checked-in fixture and each derived missing-part
+      # variant.
+      - name: Gate 184 — every board message fixture renders every part, fenced, under budget, never a bare "No findings"
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-board-message-parts.py
+      - name: Gate 184 self-test — a dropped part, bare "No findings", unnamed identifier, unclosed fence, over-budget body and closing keyword each fail
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-board-message-parts.py --self-test
+      # Gate 193 — specs/133-post-agent-gate-verdict: implement.yml's
+      # post-agent gate job runs only for a converging or handing-off cycle,
+      # its suite budget sits below its step timeout, the dispatch lives once
+      # in implement-dispatch, `converged` comes from there, and the
+      # non-convergence reason names the post-agent full suite with the first
+      # failure fenced. It also runs the decide step under bash against every
+      # row of the cycle-decision table, and pins that a failed
+      # implement-dispatch reaches the stalled job and holds the fold turn.
+      # Path trigger: .github/scripts/** above.
+      - name: Gate 193 — the post-agent verdict job runs only when due, keeps its budget, owns the dispatch and the converged output, decides by the cycle-decision table, names its reasons, and a failed hand-off is reported
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-implement-post-verdict.py
+      - name: Gate 193 self-test — a second dispatch, a lost hand-off condition, an equal budget, a converged output from the wrong job, a new finalize input, a reworded reason, a lost marker, an unfenced failure, a dropped no-suite fallback, an unmarked red note, a dropped cap note, an unwatched or early-released hand-off and a blocking issue note each fail
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-implement-post-verdict.py --self-test
       # Gate 165 — specs/116-review-convergence-analyze. It keeps the review
       # loops' convergence arithmetic and thresholds in wc_convergence.py
       # alone (FR-010, FR-018, FR-019); its fixtures run the rules, the
@@ -5177,7 +5309,7 @@ jobs:
         if: "!cancelled()"
         run: python3 .github/scripts/verify-shared-review-wiring.py --self-test
 
-      # Gate 165 — specs/115-board-loop-self-merge (FR-013, FR-015): every
+      # Gate 190 — specs/115-board-loop-self-merge (FR-013, FR-015): every
       # merge-blocking condition and every refusal branch of board_merge.py
       # has a checked-in fixture under .github/scripts/fixtures/board-merge/
       # that must block (or classify), and board-loop.yml's `merge` job is
@@ -5187,8 +5319,9 @@ jobs:
       # logic of its own. The auto-update stage posts the verification record
       # and never merges. The documents this gate scans
       # (unscoped_merge_claim_docs) don't bring back the retired whole-loop
-      # "never merges" sentences.
-      - name: Gate 165 — board loop self-merge decision, refusal classes and merge-job shape
+      # "never merges" sentences. It was Gate 165 until #889, a number two
+      # other gates also took.
+      - name: Gate 190 — board loop self-merge decision, refusal classes and merge-job shape
         if: "!cancelled()"
         run: python3 .github/scripts/verify-board-merge.py
 
@@ -5342,7 +5475,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -5424,7 +5557,7 @@ jobs:
       # Gate 124's online half reads each cited issue's state.
       issues: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 

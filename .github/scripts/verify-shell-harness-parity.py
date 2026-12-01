@@ -35,7 +35,8 @@ step) run under different shells is refused too, that a shipped-step cache
 file another user could have written is not trusted (nor a FIFO
 planted at its name allowed to block the reader), and that no other harness
 script carries a shell argv of its own (the mapping's single home is
-wc_shell_harness), and that no script but wc_fetch_job_logs_harness names
+wc_shell_harness; a script that does not import it is still held to the
+production `--norc -eo` pair), and that no script but wc_fetch_job_logs_harness names
 the fetch-job-logs composite's action.yml (that runner's single home, #889).
 
 It also holds the harness's temp-directory hygiene (#889: a day of local
@@ -54,8 +55,10 @@ Requires: bash. See wc_shell_harness.py for running this on Windows.
 import glob
 import os
 import re
+import subprocess
 import sys
 import tempfile
+import time
 
 import yaml
 
@@ -458,9 +461,35 @@ def case_cache_fifo_does_not_hang():
 
 
 # A literal shell argv anywhere but the harness is a second home for the
-# mapping -- the shape that let `bash -e` drift from production unnoticed.
+# mapping -- the shape that let `bash -e` drift from production unnoticed:
+# a `shell = (...)` tuple, the production `--norc -eo` pair, or a bash argv
+# whose first argument is a flag (`[bash, "-e", script]`).
+_PRODUCTION_ARGV_RE = re.compile(r'''["']--norc["']\s*,\s*["']-eo["']''')
 _LITERAL_SHELL_RE = re.compile(
-    r'''shell\s*=\s*[(\[]|["']--norc["']\s*,\s*["']-eo["']''')
+    r'''shell\s*=\s*[(\[]|''' + _PRODUCTION_ARGV_RE.pattern
+    + r'''|[(\[]\s*(?:["']bash["']|bash)\s*,\s*["']-(?:e|-noprofile|-norc)''')
+
+
+# (line, whether the single-home scan must flag it). The hand-written
+# `bash -e` argv is the shape that once drifted in run-local-gates.py
+# (found by the code review of #968, on #889).
+LITERAL_SHELL_SAMPLES = (
+    ('cmd = [bash, "-e", script]', True),
+    ('subprocess.run(["bash", "-e", "-c", script])', True),
+    ('run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", s])', True),
+    ("run(('bash', '-euo', 'pipefail', path))", True),
+    ('shell = ("bash", "{0}")', True),
+    ('subprocess.run(["bash", "-n", path])', False),
+    ('subprocess.run([bash, script])', False),
+    ('subprocess.run(["bash", "-c", script])', False),
+)
+
+
+def case_literal_shell_shapes():
+    case = "single-home scan reads each hand-written argv shape"
+    for line, flagged in LITERAL_SHELL_SAMPLES:
+        if bool(_LITERAL_SHELL_RE.search(line)) != flagged:
+            fail(case, f"{'missed' if flagged else 'flagged'}: {line}")
 
 
 def case_single_home():
@@ -472,10 +501,12 @@ def case_single_home():
         if os.path.abspath(path) in (canonical, this):
             continue
         text = open(path, encoding="utf-8").read()
-        if "wc_shell_harness" not in text:
-            continue
+        # A script that never imports the harness is held to the production
+        # pair alone: spelling it is a copy of the mapping, wherever it is.
+        rx = (_LITERAL_SHELL_RE if "wc_shell_harness" in text
+              else _PRODUCTION_ARGV_RE)
         for n, line in enumerate(text.splitlines(), 1):
-            if _LITERAL_SHELL_RE.search(line):
+            if rx.search(line):
                 fail(case, f"{os.path.relpath(path, ROOT)}:{n} spells out a "
                            f"shell argv; derive it with wc_shell_harness."
                            f"step_shell()/production_shell() instead: "
@@ -708,6 +739,47 @@ def case_kept_paths_use_scratch_dir():
                            "removed; use wc_shell_harness.scratch_dir()")
 
 
+def case_timeout_kills_process_tree(bash):
+    """run_step(timeout=) kills the step's whole process group: a hung
+    grandchild must not outlive the gate that reported the timeout."""
+    case = "run_step(timeout=) kills a hung step's children, not only its shell"
+    script = ('sleep 30 &\n'
+              'echo "$!" > "$RUNNER_TEMP/child.pid"\n'
+              'wait\n')
+    with tempfile.TemporaryDirectory() as work:
+        started = time.monotonic()
+        try:
+            harness.run_step(bash, script, work, {}, work,
+                             shell=("bash", "-e", "{0}"), timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+        else:
+            fail(case, "a step that sleeps 30s returned before its 1s timeout")
+            return
+        if time.monotonic() - started > 15:
+            fail(case, "the timeout took more than 15s to return")
+        with open(os.path.join(work, "child.pid"), encoding="utf-8") as fh:
+            pid = int(fh.read().strip())
+    if os.name == "nt":
+        return  # taskkill /T; the pid file holds an MSYS pid, not a Windows one
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        try:
+            with open(f"/proc/{pid}/stat", encoding="utf-8") as fh:
+                if fh.read().rsplit(")", 1)[1].split()[0] == "Z":
+                    return  # killed; only its reaping by init is pending
+        except OSError:
+            pass
+        time.sleep(0.1)
+    os.kill(pid, 9)
+    fail(case, f"the step's child (pid {pid}) is still running after the "
+               "timeout killed the step")
+
+
 def main():
     harness.use_utf8_stdout()
     bash = harness.resolve_bash()
@@ -719,6 +791,7 @@ def main():
     case_unrunnable_shells(bash)
     case_placeholder_inside_argument(bash)
     case_absolute_program_path(bash)
+    case_timeout_kills_process_tree(bash)
     case_shipped_step(bash, steps, "composite-bash", must_survive=False)
     case_shipped_step(bash, steps, "workflow-bash-over-default",
                       must_survive=False)
@@ -727,6 +800,7 @@ def main():
     case_every_composite_traced(steps)
     case_foreign_cache_ignored()
     case_cache_fifo_does_not_hang()
+    case_literal_shell_shapes()
     case_single_home()
     case_fetch_runner_single_home()
     case_scratch_dirs_removed_at_exit()

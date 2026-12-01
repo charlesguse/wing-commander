@@ -6,6 +6,25 @@ A new amendment adds its report to the top of this list (below this
 header), not to `constitution.md` -- see CLAUDE.md.
 
 <!--
+Sync Impact Report — 2026-11-30
+Version change: 3.0.0 → 3.0.1 (PATCH: clarification. One parenthetical in Principle X gave a reason that is no longer true: it said a workflow-file fix is held "while the App holds no Workflows permission", but the App has held that permission since July. The real condition is that the board loop is not set to push workflow files: the repository setting `WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS` is off, and a push also needs the App's Workflows permission. The rule is unchanged: such a change stays fix-shaped and is held for a maintainer under `board:stalled`, never re-classed as spec-shaped. Only the stated condition is corrected, so this is a wording correction, PATCH under the Governance semver rule.)
+Modified principles:
+  X. Bounded Autonomy — The Pipeline Works Its Own Board: "A fix-shaped change the loop's own credential cannot push (a workflow file, while the App holds no Workflows permission) stays fix-shaped" now reads "A fix-shaped change the loop is not set to push (a workflow file, while the repository setting `WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS` is off; a push also needs the App's Workflows permission) stays fix-shaped". The rest of X is unchanged.
+Modified sections: none
+Added sections: none
+Removed sections: none
+Templates requiring updates:
+  ✅ .specify/templates/plan-template.md — no change needed (Constitution Check is generic)
+  ✅ .specify/templates/spec-template.md — no change needed (no principle references)
+  ✅ .specify/templates/tasks-template.md — no change needed (no principle references)
+  ✅ docs/setup.md and docs/reference.md — already state the setting as the condition (#1403 and earlier); no change needed
+  ✅ .github/scripts/verify-board-route-backstop.py — the retired-phrase refusal #1403 added now covers constitution.md too, with a self-test, in the same PR
+  ✅ .specify/extensions.yml — absent, so no before/after_constitution hooks apply
+Motivation: owner decision, 2026-11-30: correct the retired phrase in the constitution. #1403 (701be08b) corrected the same claim in the hold messages, comments and docs and left this file out because it is the owner's.
+Follow-up TODOs: none
+-->
+
+<!--
 Sync Impact Report — 2026-11-23
 Version change: 2.8.0 → 3.0.0 (MAJOR: Principle V's comment-trigger rule is redefined. It read "a maintainer (OWNER/MEMBER/COLLABORATOR) or the original issue author" and now reads maintainers only. A requester who is not a maintainer can no longer answer clarification questions directly. That is backward incompatible for any adopter whose requesters lack write access, so it is a breaking principle change under the Governance semver rule.)
 Modified principles:

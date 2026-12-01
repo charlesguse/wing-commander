@@ -116,7 +116,11 @@ additionally:
 - label the run's metrics record `"proof (recovered): <outcome_reason>"` /
   `"closed on merge evidence alone (recovered)"` instead of
   `"proof: <outcome_reason>"` / `"closed on merge evidence alone"`
-  (FR-015) when `inputs.directed-recovery == 'true'`.
+  (FR-015) when `inputs.directed-recovery == 'true'`. The closed label
+  follows that close step's own outcome (`id: close`): a close that was
+  skipped or failed closed nothing and is labelled
+  `"prove: close not done"` / `"prove (recovered): close not done"`
+  instead (#889, found by the code review of #1294).
 
 A `failure` or `unfinished` outcome on the recovery dispatch is not
 retried — Q3/FR-011 name only the displacement and `uncorrelated` shapes as

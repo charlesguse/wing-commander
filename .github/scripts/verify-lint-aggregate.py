@@ -16,7 +16,8 @@ reader matches. This gate holds the aggregate's behaviour (contract items 2,
     step and turns the check red rather than leaving it skipped); on
     `push`, `schedule` and `workflow_dispatch` the job is false, and so is
     every unit's, so neither changes the run's conclusion;
-  * its step, run for real under CI's `bash -e` with `NEEDS` set the way
+  * its step, run for real under the shell CI gives it (`bash -e`, via
+    wc_shell_harness.production_shell) with `NEEDS` set the way
     `toJSON(needs)` renders it, exits non-zero unless every result is
     exactly `success`, and names every non-success unit in its log and in
     $GITHUB_STEP_SUMMARY (SC-005);
@@ -47,6 +48,7 @@ import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wc_gate_registry as registry  # noqa: E402
+import wc_shell_harness as harness  # noqa: E402
 import wc_gha_expr as gha  # noqa: E402
 
 WORKFLOW = os.path.join(".github", "workflows", "lint-workflows.yml")
@@ -119,26 +121,30 @@ def _combos(needs):
     yield {n: RESULTS[i % len(RESULTS)] for i, n in enumerate(needs)}
 
 
-def _run_step(step, results, bash):
-    """(exit code, log, summary) of the aggregate step under `results`."""
-    tmp = tempfile.mkdtemp(prefix="gate173-")
-    try:
-        script = os.path.join(tmp, "step.sh")
-        summary = os.path.join(tmp, "summary.md")
-        with open(script, "w", encoding="utf-8") as fh:
-            fh.write(str(step.get("run") or ""))
-        open(summary, "w").close()
-        env = dict(os.environ)
-        env["NEEDS"] = json.dumps(
+# Seconds the aggregate step may run before the gate fails it: the step is
+# one jq call, so anything longer is a hang, reported as a Gate 173 failure
+# rather than a cancelled CI job.
+STEP_TIMEOUT = 60
+
+
+def _run_step(step, results, bash, job=None, workflow=None):
+    """(exit code, log, summary) of the aggregate step under `results`.
+
+    The step runs through wc_shell_harness.run_step under the shell the
+    runner gives it (production_shell: the step's `shell:`, the job's and
+    the workflow's defaults, then the hosted-runner default `bash -e {0}`),
+    never an argv of this gate's own: a hand-written `bash -e` keeps running
+    a step that later gains `shell: bash` without the pipefail production
+    adds (#889, found by the code review of #1378)."""
+    shell = harness.production_shell(step, job, workflow)
+    with tempfile.TemporaryDirectory(prefix="gate173-") as tmp:
+        needs = json.dumps(
             {k: {"result": v, "outputs": {}} for k, v in results.items()},
             indent=2)
-        env["GITHUB_STEP_SUMMARY"] = summary
-        p = subprocess.run([bash, "-e", script], env=env, cwd=tmp,
-                           capture_output=True, text=True, timeout=60)
-        with open(summary, encoding="utf-8") as fh:
-            return p.returncode, p.stdout + p.stderr, fh.read()
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        code, log, _outputs, summary = harness.run_step(
+            bash, str(step.get("run") or ""), tmp, {"NEEDS": needs}, tmp,
+            shell=shell, timeout=STEP_TIMEOUT)
+        return code, log, summary
 
 
 # The aggregate's one step reads `needs` with jq and exits; minutes, not
@@ -157,7 +163,7 @@ def _timeout_problem(agg):
 
 def check(doc, bash=None):
     """Failures (list of strings) for a parsed lint-workflows.yml."""
-    bash = bash or shutil.which("bash")
+    bash = bash or harness.resolve_bash()
     jobs = doc.get("jobs") or {}
     named = [k for k, j in jobs.items()
              if ((j or {}).get("name") or k) == AGGREGATE]
@@ -246,7 +252,14 @@ def check(doc, bash=None):
                         "(the step calls jq); install jq, this is not a "
                         "workflow defect"]
     for results in _combos(needs):
-        code, log, summary = _run_step(step, results, bash)
+        try:
+            code, log, summary = _run_step(step, results, bash, agg, doc)
+        except (ValueError, RuntimeError) as exc:
+            return fails + ["the aggregate step's shell cannot be run by "
+                            "this gate: {0}".format(exc)]
+        except subprocess.TimeoutExpired:
+            return fails + ["the aggregate step did not finish within "
+                            "{0}s".format(STEP_TIMEOUT)]
         bad = [k for k, v in results.items() if v != "success"]
         if not bad and code != 0:
             fails.append("the aggregate step fails when every unit "
@@ -385,6 +398,17 @@ def self_test():
          lambda d: j(d).update({"timeout-minutes": "${{ vars.T }}"}), "timeout-minutes")
     case("a missing aggregate fails",
          lambda d: d["jobs"].pop("lint"), "exactly one job")
+    # A hung step is a Gate 173 failure within STEP_TIMEOUT, not a gate
+    # that blocks until the CI job is cancelled (bound lowered here so the
+    # case is quick; the sleep outlasts it).
+    global STEP_TIMEOUT
+    saved, STEP_TIMEOUT = STEP_TIMEOUT, 1
+    try:
+        case("a step that hangs fails within the step timeout",
+             lambda d: s(d).update({"run": "sleep 5\n" + s(d)["run"]}),
+             "did not finish within 1s")
+    finally:
+        STEP_TIMEOUT = saved
     bad = cases.count(False)
     print("verify-lint-aggregate self-test: {0}/{1} passed".format(
         len(cases) - bad, len(cases)))

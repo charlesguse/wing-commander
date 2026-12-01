@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import warnings
 
 import yaml
 
@@ -206,7 +207,6 @@ OUTCOME_REASON_CASES = [
 
 import ast  # noqa: E402
 import shutil  # noqa: E402
-import warnings  # noqa: E402
 
 from board_prove import Exemption  # noqa: E402
 
@@ -454,7 +454,8 @@ def decide_step_fixture_cases():
     return problems
 
 
-def outcome_step_label(workflow_text, decide_outcome, actions_only="", directed_recovery="false", paused=""):
+def outcome_step_label(workflow_text, decide_outcome, actions_only="", directed_recovery="false", paused="",
+                       close_outcome=""):
     """#889 (found by the code review of #1260): run board-loop.yml's prove
     `outcome` step's own script with the step outputs it reads filled in and
     return the run_label it writes, or None when the step is missing or its
@@ -470,6 +471,7 @@ def outcome_step_label(workflow_text, decide_outcome, actions_only="", directed_
     values = {"steps.killswitch-recheck.outputs.paused": paused,
               "steps.decide.outputs.actions-only": actions_only,
               "steps.decide.outcome": decide_outcome,
+              "steps.close.outcome": close_outcome,
               "inputs.directed-recovery": directed_recovery}
     script = re.sub(r"\$\{\{\s*([^}]+?)\s*\}\}", lambda m: values.get(m.group(1), ""), step.get("run") or "")
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
@@ -502,16 +504,106 @@ def outcome_label_problems(workflow_text):
                 problems.append("prove outcome: a decide step with outcome {0!r} (directed-recovery {1}) "
                                 "is labelled {2!r}, not as could-not-decide with the run's recovered "
                                 "suffix".format(outcome, recovery, label))
-    label = outcome_step_label(workflow_text, "success", actions_only="false")
-    if label != "closed on merge evidence alone":
-        problems.append("prove outcome: a successful decide with no Actions-only change is labelled "
-                        "{0!r}".format(label))
+    for recovery, want in (("false", "closed on merge evidence alone"),
+                           ("true", "closed on merge evidence alone (recovered)")):
+        label = outcome_step_label(workflow_text, "success", actions_only="false",
+                                   directed_recovery=recovery, close_outcome="success")
+        if label != want:
+            problems.append("prove outcome: a successful decide and close with no Actions-only change "
+                            "(directed-recovery {0}) is labelled {1!r}, not {2!r}".format(recovery, label, want))
+    # #889 (found by the code review of #1294): a close step that was skipped
+    # (a killswitch-recheck that failed before writing `paused`) or that
+    # failed closed nothing, so its run is never labelled closed.
+    for close in ("skipped", "failure"):
+        for recovery, want in (("false", "prove: close not done"),
+                               ("true", "prove (recovered): close not done")):
+            label = outcome_step_label(workflow_text, "success", actions_only="false",
+                                       directed_recovery=recovery, close_outcome=close)
+            if label != want:
+                problems.append("prove outcome: a close step with outcome {0!r} (directed-recovery {1}) "
+                                "is labelled {2!r}, not {3!r}".format(close, recovery, label, want))
+    return problems
+
+
+def close_step_run(workflow_text, comment_fails, line_id=""):
+    """#889 (found by the code review of #1404): run board-loop.yml's prove
+    `close` step's own script with `gh` stubbed (`issue comment` fails when
+    comment_fails) and return (exit status, the gh subcommands it called),
+    or None when the step is missing."""
+    doc = yaml.safe_load(workflow_text) or {}
+    steps = (((doc.get("jobs") or {}).get("prove") or {}).get("steps")) or []
+    step = next((st for st in steps if st.get("id") == "close"), None)
+    if step is None:
+        return None
+    script = re.sub(r"\$\{\{\s*([^}]+?)\s*\}\}", "", step.get("run") or "")
+    with tempfile.TemporaryDirectory() as work:
+        log = os.path.join(work, "gh.log")
+        stub = os.path.join(work, "gh")
+        with open(stub, "w", encoding="utf-8") as fh:
+            fh.write('#!/usr/bin/env bash\necho "$1 $2" >> "$GH_LOG"\n'
+                     'if [ "$1 $2" = "issue comment" ] && [ "$COMMENT_FAILS" = "1" ]; then exit 1; fi\nexit 0\n')
+        os.chmod(stub, 0o755)
+        env = {"PATH": work + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
+               "GH_LOG": log, "COMMENT_FAILS": "1" if comment_fails else "0",
+               "ISSUE_NUMBER": "7", "PR_NUMBER": "8", "REASON": "r", "RECOVERY": "false",
+               "RECOVERY_NOTICE": "", "GITHUB_REPOSITORY": "o/r"}
+        if line_id:
+            env["BOARD_LINE_ID"] = line_id
+        proc = subprocess.run(["bash", "-c", script], env=env, cwd=REPO_ROOT,
+                              capture_output=True, text=True, timeout=60)
+        calls = open(log, encoding="utf-8").read().splitlines() if os.path.exists(log) else []
+    return proc.returncode, calls
+
+
+def close_step_problems(workflow_text):
+    """A close step whose proven comment could not be posted must fail (the
+    outcome label reads its outcome) and must not close the issue without
+    that comment; one whose gh calls succeed must succeed."""
+    problems = []
+    for line_id in ("", "bl-0000"):
+        arm = "backlog-line" if line_id else "issue"
+        got = close_step_run(workflow_text, comment_fails=True, line_id=line_id)
+        if got is None:
+            return ["prove close: no step with id: close in the prove job"]
+        status, calls = got
+        if status == 0:
+            problems.append("prove close ({0} arm): a failed proven comment leaves the step "
+                            "successful, so the run is labelled closed on merge evidence alone".format(arm))
+        if "issue close" in calls:
+            problems.append("prove close ({0} arm): the issue is closed although its proven comment "
+                            "could not be posted".format(arm))
+        status, calls = close_step_run(workflow_text, comment_fails=False, line_id=line_id)
+        if status != 0:
+            problems.append("prove close ({0} arm): the step fails although every gh call "
+                            "succeeded".format(arm))
+    return problems
+
+
+def close_step_fixture_cases():
+    """The check fails on a close step whose gh calls are unguarded (the
+    pre-fix shape), and passes on the real board-loop.yml."""
+    with open(REPO_BOARD_LOOP, encoding="utf-8") as fh:
+        real = fh.read()
+    doc = yaml.safe_load(real)
+    for st in doc["jobs"]["prove"]["steps"]:
+        if st.get("id") == "close":
+            st["run"] = re.sub(r" \\\n\s*\|\| \{ echo \"::error::board-loop prove: [^\n]*\(#889\)\.\"; exit 1; \}",
+                               "", st["run"])
+    unguarded = yaml.safe_dump(doc, allow_unicode=True)
+    problems = []
+    if unguarded == yaml.safe_dump(yaml.safe_load(real), allow_unicode=True):
+        problems.append("close-step fixture: the unguarded mutation changed nothing")
+    for label, text, want in (("the real board-loop.yml", real, False),
+                              ("a close step with unguarded gh calls", unguarded, True)):
+        got = bool(close_step_problems(text))
+        if got != want:
+            problems.append("close-step fixture {0!r}: problems={1}, expected {2}".format(label, got, want))
     return problems
 
 
 def outcome_label_fixture_cases():
-    """The check fails on a step that reads only actions-only (the pre-fix
-    shape), and passes on the real board-loop.yml."""
+    """The check fails on a step that ignores decide's outcome or the close
+    step's (the pre-fix shapes), and passes on the real board-loop.yml."""
     with open(REPO_BOARD_LOOP, encoding="utf-8") as fh:
         real = fh.read()
     doc = yaml.safe_load(real)
@@ -519,9 +611,15 @@ def outcome_label_fixture_cases():
         if st.get("id") == "outcome":
             st["run"] = st["run"].replace('[ "$DECIDE_OUTCOME" != "success" ]', "false", 1)
     regressed = yaml.safe_dump(doc, allow_unicode=True)
+    doc = yaml.safe_load(real)
+    for st in doc["jobs"]["prove"]["steps"]:
+        if st.get("id") == "outcome":
+            st["run"] = st["run"].replace('[ "$CLOSE_OUTCOME" != "success" ]', "false", 1)
+    no_close = yaml.safe_dump(doc, allow_unicode=True)
     problems = []
     for label, text, want in (("the real board-loop.yml", real, False),
-                              ("an outcome step that ignores decide's outcome", regressed, True)):
+                              ("an outcome step that ignores decide's outcome", regressed, True),
+                              ("an outcome step that ignores the close step's outcome", no_close, True)):
         got = bool(outcome_label_problems(text))
         if got != want:
             problems.append("outcome-label fixture {0!r}: problems={1}, expected {2}".format(label, got, want))
@@ -621,10 +719,15 @@ def run():
         (SCRIPT_PATH_RE, "python3 .github/scripts/foo.pyc", []),
         (SCRIPT_PATH_RE, "python3 .github/scripts/foo.py.bak", []),
         (SCRIPT_PATH_RE, "python3 .github/scripts/foo.py", [(".github/scripts/foo.py")]),
+        (SCRIPT_PATH_RE, "bash .github/scripts/run-it.sh", [".github/scripts/run-it.sh"]),
+        (SCRIPT_PATH_RE, "bash .github/scripts/run-it.sh.bak", []),
+        (SCRIPT_PATH_RE, "python3 .github/scripts/run-it.py", []),
+        (SCRIPT_PATH_RE, 'bash "${GITHUB_ACTION_PATH:-}/../../scripts/run-it.sh"', [".github/scripts/run-it.sh"]),
+        (SCRIPT_PATH_RE, 'python3 -I "${GITHUB_ACTION_PATH}/../../scripts/foo.py"', [".github/scripts/foo.py"]),
     ]
     for regex, text, expected in mention_cases:
         got = [m.group(0) if regex is WORKFLOW_REF_RE else
-               ".github/scripts/{0}.py".format(m.group(1) or m.group(2) or m.group(3))
+               ".github/scripts/{0}".format(m.group(1) or m.group(2) or m.group(3))
                for m in regex.finditer(text)]
         if got != expected:
             failures += 1
@@ -663,6 +766,208 @@ def run():
         else:
             print("[ok] mention_edges over {0!r}: edge={1}".format(text, got))
 
+    # #889 (found while fixing the verify-proof-list flake in #1322): a
+    # composite directory's files come from git in a working tree, so the
+    # ignored `__pycache__/*.pyc` a live checkout holds after importing a
+    # `_shared` script is no edge, in either scan.
+    root = tempfile.mkdtemp(prefix="verify_board_prove_ignored_")
+    try:
+        tree = {".gitignore": "__pycache__/\n",
+                ".github/workflows/w.yml": "on: push\njobs:\n  j:\n    steps:\n"
+                                           "      - uses: ./.github/actions/c\n",
+                ".github/actions/c/action.yml": "runs: {}\n",
+                ".github/actions/c/__pycache__/m.cpython-313.pyc": "pyc"}
+        for rel, text in tree.items():
+            os.makedirs(os.path.dirname(os.path.join(root, rel)) or root, exist_ok=True)
+            with open(os.path.join(root, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        subprocess.run(["git", "init", "-q", root], check=True)
+        os.chdir(root)
+        _d, graph = scan_dispatchable_and_uses_graph(".github/workflows")
+        got = {"whole-workflow": graph.get(".github/workflows/w.yml", []),
+               "per-job": scan_job_uses_graph(".github/workflows/w.yml").get("j", [])}
+    finally:
+        os.chdir(previous_cwd)
+        shutil.rmtree(root, ignore_errors=True)
+    for scan, refs in got.items():
+        if refs != [".github/actions/c/action.yml"]:
+            failures += 1
+            print("::error::verify-board-prove: {0} scan of a composite holding a git-ignored "
+                  "__pycache__ file referenced {1}; expected only its action.yml.".format(scan, refs))
+        else:
+            print("[ok] {0} scan skips a composite's git-ignored files".format(scan))
+
+    # #889 (found by the code review of #1387): board-loop.yml's scan reaches
+    # every first-party module each board_*.py imports, and the proof list's
+    # workflow every one wc_proof_list.py imports, wherever in the file it is
+    # imported -- a module imported only inside a function, or only by a
+    # wc_*.py helper, is otherwise a change no proof reaches. The imports are
+    # read here with this gate's own AST walk, not board_prove's.
+    os.chdir(REPO_ROOT)
+    try:
+        _d, live_graph = scan_dispatchable_and_uses_graph(".github/workflows")
+    finally:
+        os.chdir(previous_cwd)
+    importers = [(path, ".github/workflows/board-loop.yml") for path in
+                 sorted(glob.glob(os.path.join(REPO_ROOT, ".github", "scripts", "board_*.py")))]
+    importers.append((os.path.join(REPO_ROOT, ".github", "scripts", "wc_proof_list.py"),
+                      ".github/workflows/wing-commander-proof-list.yml"))
+    for importer, workflow in importers:
+        workflow_reach = set(live_graph.get(workflow, []))
+        with open(importer, encoding="utf-8") as fh, warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # a module's own escape-sequence warnings
+            tree = ast.parse(fh.read())
+        imported = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+                imported.add(node.module.split(".")[0])
+            elif isinstance(node, ast.Import):
+                imported.update(alias.name.split(".")[0] for alias in node.names)
+        first_party = {".github/scripts/{0}.py".format(m) for m in imported
+                       if os.path.isfile(os.path.join(REPO_ROOT, ".github", "scripts", m + ".py"))}
+        unreached = sorted(first_party - workflow_reach)
+        if os.path.basename(importer) == "board_prove.py" and not first_party:
+            unreached = ["<board_prove.py imports no first-party module>"]
+        if os.path.basename(importer) == "wc_proof_list.py" and (
+                ".github/scripts/wc_proof_list.py" not in workflow_reach):
+            unreached.append("<wc_proof_list.py itself>")
+        if unreached:
+            failures += 1
+            print("::error::verify-board-prove: {0}'s scan does not reach {1}, which "
+                  "{2} imports.".format(os.path.basename(workflow), unreached,
+                                        os.path.basename(importer)))
+        else:
+            print("[ok] {0}'s scan reaches every first-party import of {1}".format(
+                os.path.basename(workflow), os.path.basename(importer)))
+
+    # #889: the uses-graph over a synthetic tree -- a function-level import,
+    # a wc_*.py imported only by another wc_*.py, an import cycle, a `.sh`
+    # run by path, and stdlib/third-party imports that are no path. The
+    # per-job scan follows module-level imports only (_script_import_graph()),
+    # so it reaches neither function-level import (board_nested, wc_leaf).
+    tree_files = {
+        ".github/workflows/w.yml": (
+            "on: push\njobs:\n  j:\n    steps:\n"
+            "      - run: python3 .github/scripts/board_a.py\n"
+            "      - run: python3 .github/scripts/wc_top.py\n"
+            "      - run: bash .github/scripts/do-thing.sh\n"),
+        ".github/scripts/board_a.py": "import json\n\ndef f():\n    import board_nested\n",
+        ".github/scripts/board_nested.py": "import os.path\nimport yaml\n",
+        ".github/scripts/wc_top.py": "from wc_mid import x\n",
+        ".github/scripts/wc_mid.py": "def g():\n    from wc_leaf import y\n",
+        ".github/scripts/wc_leaf.py": "import wc_mid\nfrom collections import namedtuple\n",
+        ".github/scripts/do-thing.sh": "#!/bin/sh\n",
+        ".github/scripts/wc_unrun.py": "",
+    }
+    expected = {
+        "whole-workflow": {".github/scripts/" + n for n in (
+            "board_a.py", "board_nested.py", "wc_top.py", "wc_mid.py", "wc_leaf.py", "do-thing.sh")},
+        "per-job": {".github/scripts/" + n for n in ("board_a.py", "wc_top.py", "wc_mid.py", "do-thing.sh")},
+    }
+    root = tempfile.mkdtemp(prefix="verify_board_prove_imports_")
+    try:
+        for rel, text in tree_files.items():
+            os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+            with open(os.path.join(root, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        os.chdir(root)
+        _d, graph = scan_dispatchable_and_uses_graph(".github/workflows")
+        got = {"whole-workflow": set(graph.get(".github/workflows/w.yml", [])),
+               "per-job": set(scan_job_uses_graph(".github/workflows/w.yml").get("j", []))}
+    finally:
+        os.chdir(previous_cwd)
+        shutil.rmtree(root, ignore_errors=True)
+    for scan, refs in got.items():
+        for path, why in ((".github/scripts/board_nested.py", "a function-level import"),
+                          (".github/scripts/wc_leaf.py", "a wc_*.py imported only by a wc_*.py"),
+                          (".github/scripts/do-thing.sh", "a .sh run by path")):
+            if path not in expected[scan]:
+                continue
+            if path not in refs:
+                failures += 1
+                print("::error::verify-board-prove: {0} scan misses {1} ({2}).".format(scan, path, why))
+            else:
+                print("[ok] {0} scan reaches {1} ({2})".format(scan, path, why))
+        if refs != expected[scan]:
+            failures += 1
+            print("::error::verify-board-prove: {0} scan of the import fixture referenced {1}; "
+                  "expected {2} (no stdlib/third-party name, no unrun module).".format(
+                      scan, sorted(refs), sorted(expected[scan])))
+        else:
+            print("[ok] {0} scan: stdlib/third-party imports are no path, the cycle "
+                  "terminates".format(scan))
+
+    # #889 (found by review-until-clean pass 1 of #1389): a function-level
+    # import in a module every job loads must not make a later job the
+    # directed stage for a helper only an earlier job runs. Here prove loads
+    # board_mux, which imports board_helper only inside a function; triage
+    # runs board_helper itself.
+    tree_files = {
+        ".github/workflows/board-loop.yml": (
+            "on: push\njobs:\n"
+            "  triage:\n    steps:\n      - run: python3 .github/scripts/board_helper.py\n"
+            "  prove:\n    steps:\n      - run: python3 .github/scripts/board_mux.py\n"),
+        ".github/scripts/board_helper.py": "",
+        ".github/scripts/board_mux.py": "import json\n\ndef decide():\n    import board_helper\n",
+    }
+    root = tempfile.mkdtemp(prefix="verify_board_prove_directed_")
+    try:
+        for rel, text in tree_files.items():
+            os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+            with open(os.path.join(root, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        os.chdir(root)
+        stage = directed_stage([".github/scripts/board_helper.py"],
+                               scan_job_uses_graph(".github/workflows/board-loop.yml"), aimable_jobs)
+    finally:
+        os.chdir(previous_cwd)
+        shutil.rmtree(root, ignore_errors=True)
+    if stage != "triage":
+        failures += 1
+        print("::error::verify-board-prove: directed_stage aimed a change to a helper only triage "
+              "runs at {0!r}; prove reaches it only through a function-level import.".format(stage))
+    else:
+        print("[ok] a function-level import does not make prove the directed stage")
+
+    # #889 (found by review-until-clean pass 2 of #1389): a module that does
+    # not parse falls back to line regexes, and the module-level reading
+    # keeps the old graph's column-0 rule -- an indented import there is a
+    # function-level one the per-job scan must not gain.
+    from board_prove import _imported_names  # noqa: E402
+    unparsable = "import board_top\n\ndef f(:\n    import board_inner\n"
+    for nested, want in ((True, {"board_top", "board_inner"}), (False, {"board_top"})):
+        got_names = set(_imported_names(unparsable, nested))
+        if got_names != want:
+            failures += 1
+            print("::error::verify-board-prove: an unparsable module's {0} imports read as {1}; "
+                  "expected {2}.".format("nested" if nested else "module-level",
+                                         sorted(got_names), sorted(want)))
+        else:
+            print("[ok] an unparsable module's {0} imports fall back to the right regex".format(
+                "nested" if nested else "module-level"))
+
+    # #889 (found by review-until-clean pass 2 of #1389): board-loop's prove
+    # job, through the per-job scan (module-level imports only), reaches
+    # every first-party module board_prove.py imports at module level -- so
+    # the decide step's directed stage covers a change to one, and moving
+    # such an import into a function shows up here.
+    with open(os.path.join(REPO_ROOT, ".github", "scripts", "board_prove.py"), encoding="utf-8") as fh:
+        module_level = {".github/scripts/{0}.py".format(m)
+                        for m in _imported_names(fh.read(), nested=False)
+                        if os.path.isfile(os.path.join(REPO_ROOT, ".github", "scripts", m + ".py"))}
+    os.chdir(REPO_ROOT)
+    try:
+        prove_reach = set(scan_job_uses_graph(".github/workflows/board-loop.yml").get("prove", []))
+    finally:
+        os.chdir(previous_cwd)
+    missing = sorted((module_level | {".github/scripts/wc_repo_files.py"}) - prove_reach)
+    if missing:
+        failures += 1
+        print("::error::verify-board-prove: board-loop's prove job (per-job scan) does not reach "
+              "{0}, which board_prove.py must import at module level.".format(missing))
+    else:
+        print("[ok] board-loop's prove job reaches board_prove.py's module-level imports {0}".format(
+            sorted(module_level)))
     # #889: a rename away from a path changes that path too. The prove
     # decide step reads REST pulls/N/files, whose `previous_filename`
     # `gh pr view --json files` does not carry.
@@ -941,6 +1246,14 @@ def run():
         print("::error::verify-board-prove: {0}".format(problem))
     with open(REPO_BOARD_LOOP, encoding="utf-8") as fh:
         for problem in outcome_label_problems(fh.read()):
+            failures += 1
+            print("::error::verify-board-prove: {0}".format(problem))
+
+    for problem in close_step_fixture_cases():
+        failures += 1
+        print("::error::verify-board-prove: {0}".format(problem))
+    with open(REPO_BOARD_LOOP, encoding="utf-8") as fh:
+        for problem in close_step_problems(fh.read()):
             failures += 1
             print("::error::verify-board-prove: {0}".format(problem))
 

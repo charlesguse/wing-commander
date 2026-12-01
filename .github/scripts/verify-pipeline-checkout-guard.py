@@ -80,6 +80,9 @@ import tempfile
 
 import yaml
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from wc_shell_harness import step_shell  # noqa: E402
+
 PIPE = ".wing-commander-pipeline"
 GUARD_SCRIPT = ".github/scripts/pipeline-checkout-guard.sh"
 # The guard step's whole run: block, pinned byte for byte (stripped). Lines 1-2
@@ -346,16 +349,25 @@ def _git(cwd, *args):
                           cwd=cwd, check=True, capture_output=True, text=True)
 
 
+# A shipped copy of the guard step, whose production shell _run_guard runs
+# the body under (wc_shell_harness is that mapping's one home, Gate 140).
+GUARD_SHELL_HOME = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "..", "workflows", "plan.yml")
+
+
 def _run_guard(ws, script=None, pipeline_ref=None):
-    """Run a guard step body the way `shell: bash` does, in workspace ws."""
+    """Run a guard step body under the step's production shell, in workspace
+    ws -- given as `-c` text where the runner passes a file."""
     env = dict(os.environ)
     env.pop("GITHUB_STEP_SUMMARY", None)
     env.pop(PIPELINE_REF_ENV, None)
     env["GITHUB_WORKSPACE"] = ws
     if pipeline_ref is not None:
         env[PIPELINE_REF_ENV] = pipeline_ref
-    return subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c",
-                           script or GUARD_RUN], cwd=ws, capture_output=True, text=True, env=env)
+    argv = []
+    for arg in step_shell(GUARD_SHELL_HOME, GUARD_NAME):
+        argv += ["-c", script or GUARD_RUN] if arg == "{0}" else [arg]
+    return subprocess.run(argv, cwd=ws, capture_output=True, text=True, env=env)
 
 
 # The pre-fix one-liner: read the guard from whatever repository

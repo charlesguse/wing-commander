@@ -17,8 +17,12 @@
 #     collision body, the release-failure body -- the composite comments a
 #     later failure onto the open issue rather than filing a second one).
 #     Its mode is the first word of its `**Mode**:` line when that word is
-#     `container` or `default-runner`; anything else (no Mode line, an
-#     `unknown (...)` or `not mode-specific (...)` value) is `unrecorded`.
+#     `container`, `default-runner` or `pre-stage`; anything else (no Mode
+#     line, an `unknown (...)` or `not mode-specific (...)` value) is
+#     `unrecorded`. `pre-stage` is a verify-e2e failure from before the
+#     stages ran that fails the same way on either turn; auto-release-
+#     verdict.sh writes it, and auto-release.yml's comment above the
+#     configuration step lists which steps record it (bl-5d622748).
 #   - a pass note: a bot comment carrying a `**Passed mode**:` line, which
 #     report posts when a success clears part of the record but not all of
 #     it. Its first word is `container`, `default-runner` or `none` (a
@@ -28,13 +32,17 @@
 #     ignored.
 #
 # The rule: a mode's failure stays outstanding until a later pass note in
-# that same mode; an unrecorded failure stays outstanding until any later
-# pass note (any success disproves a failure no single mode owns). The
-# issue may close only when nothing is outstanding after this run's own
-# success is applied -- report applies that last step itself.
+# that same mode; a pre-stage failure until a later pass note in either
+# mode (that pass got past the same steps, so the cause is gone), never a
+# `none` one (a day that verified nothing disproves nothing still broken);
+# an unrecorded failure until any later pass note, `none` included (it was
+# recorded after a pass, or by a job crash or a collision no re-check can
+# reproduce). The issue may close only when nothing is outstanding after
+# this run's own success is applied -- report applies that last step
+# itself.
 #
 # Output (stdout): the outstanding set, space-separated, sorted, drawn from
-# `container default-runner unrecorded` -- empty when nothing is
+# `container default-runner pre-stage unrecorded` -- empty when nothing is
 # outstanding. Exits non-zero (and prints nothing) on input that is not a
 # JSON array of strings, so the caller can treat the record as unreadable.
 #
@@ -49,23 +57,40 @@
 # clear_on_pass a pass note gets below, so report's close decision and
 # detect's next read of the note report posts cannot disagree. Exits
 # non-zero on a word that is not a mode.
+#
+# `--recheck MODE` is detect's question on a day with nothing unreleased:
+# stdin is an outstanding set and MODE this turn's mode; stdout is what a
+# pass on this turn would clear that a day verifying nothing cannot --
+# MODE's own failure and any pre-stage one -- so detect re-verifies when
+# it is non-empty. It is derived from clear_on_pass, never stated twice.
+# Unrecorded failures never appear in it: a quiet day already clears
+# them, so they cost no end-to-end run (specs/045 FR-003).
 set -euo pipefail
 
-# The clearing rule above, in one place for both entry points.
+# The clearing rule above, in one place for every entry point.
 clear_on_pass='
   def clear_on_pass($p):
     del(.unrecorded)
-    | if $p == "container" or $p == "default-runner" then del(.[$p]) else . end;
+    | if $p == "container" or $p == "default-runner" then del(.[$p], .["pre-stage"]) else . end;
+  def outstanding_set:
+    [splits("[ \n]+") | select(. != "")]
+    | if all(. == "container" or . == "default-runner" or . == "pre-stage" or . == "unrecorded") | not
+      then error("not an outstanding set") else . end
+    | (map({(.): true}) | add // {});
 '
 
 if [ "${1:-}" = "--after-pass" ]; then
   jq -Rsr --arg passed "${2:-none}" "$clear_on_pass"'
-    [splits("[ \n]+") | select(. != "")]
-    | if all(. == "container" or . == "default-runner" or . == "unrecorded") | not
-      then error("not an outstanding set") else . end
-    | (map({(.): true}) | add // {})
-    | clear_on_pass($passed)
-    | keys | join(" ")
+    outstanding_set | clear_on_pass($passed) | keys | join(" ")
+  '
+  exit
+fi
+
+if [ "${1:-}" = "--recheck" ]; then
+  jq -Rsr --arg mode "${2:-}" "$clear_on_pass"'
+    outstanding_set
+    | (clear_on_pass("none") | keys) - (clear_on_pass($mode) | keys)
+    | join(" ")
   '
   exit
 fi
@@ -76,7 +101,7 @@ jq -er "$clear_on_pass"'
     [lines[] | select(startswith($prefix)) | ltrimstr($prefix) | split(" ")[0]] | first;
   def failure_mode:
     (first_word("**Mode**: ") // "") as $m
-    | if $m == "container" or $m == "default-runner" then $m else "unrecorded" end;
+    | if $m == "container" or $m == "default-runner" or $m == "pre-stage" then $m else "unrecorded" end;
   def is_failure_report: [lines[] | select(startswith("**Classification**: "))] | length > 0;
 
   if type != "array" or (map(type == "string") | all | not) then error("not an array of strings") else . end

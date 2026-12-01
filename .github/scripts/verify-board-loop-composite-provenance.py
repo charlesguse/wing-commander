@@ -25,16 +25,21 @@ JOBS = ("fix", "review", "readiness") tuple is exactly the shape this gate
 must not inherit -- a per-job list is the same shape as the gap this
 feature closes):
   (a) no line anywhere in the file matches the raw, workspace-relative
-      form `uses: ./.github/actions/`;
+      form `uses: ./.github/actions/`, and no step's parsed `uses:` value
+      (quoted or folded alike) names that directory once its path is
+      normalised the way GitHub resolves it (`posixpath.normpath`, so
+      `./.wc-pristine-repo/../.github/actions/x` counts as raw);
   (b) every job that contains a `uses: ./.wc-pristine-repo/.github/actions/...`
       reference contains the canonical `Checkout board-loop's own trusted
       copy (composites)` step, at a step index lower than every such
       reference, every `wing-commander-context` call, and every
-      `anthropics/claude-code-action@` step in that same job;
+      `anthropics/claude-code-action@` step in that same job (the
+      action's name matched case-folded, as GitHub resolves it);
   (c) that step's `with.ref` is exactly `${{ github.sha }}` in every job
       that cannot run on a pull_request event (rule (h) sets the ref in
       every job that can);
-  (d) that step carries no `continue-on-error: true`, and its own `if:`
+  (d) that step carries no `continue-on-error` other than a literal
+      `false` (an expression counts as unsafe), and its own `if:`
       (if it has one at all) is not a condition that could skip it while a
       dependent reference still runs;
   (e) `.gitignore` contains an entry matching the sidecar path,
@@ -80,27 +85,31 @@ space, tab, CR or LF at either end, or a wrap holding only a string
 literal, whose text GitHub then reads as the condition.
 Today that is prove-gate and prove.
 
-Rule (g) carries the same uses:-block concern to every OTHER workflow in
-.github/workflows/, since a relative `uses: ./.github/actions/<name>`
-resolves from the workspace root in any file, not only this one:
-  (g1) a workflow that runs in a consumer's workspace -- it declares a
-       `pipeline-repo` workflow_call input -- holds no raw reference at
-       all: its root is the consumer's repository (and, after a leg's
-       checkout, a PR or item branch), so its composites come from the
-       pipeline copy at `./.wing-commander-pipeline/`;
-  (g2) in any other workflow, no raw reference follows, in the same job,
-       a checkout into the workspace root of anything but the run's own
-       commit (no `repository:`, and no `ref:` or one of TRUSTED_ROOT_REFS).
-pr-conversation.yml's act job once posted its outstanding task item
-through a raw reference after checking the PR's branch out at the root,
-with the bot token -- the shape both halves of (g) reject.
+The cross-workflow rule this gate once carried as rule (g) -- no
+`./` reference in any other workflow resolves inside a consumer's or an
+untrusted root checkout -- has one home now, Gate 178
+(verify-untrusted-checkout-local-uses.py, specs/132 FR-016a), which judges
+every workflow by the repository and ref each tree was checked out from.
+Its three mutations (pr-conversation.yml's act job, shared-pr-reviewer.yml's
+find job, the watchdog's metrics-branch checkout) moved with it. Rules
+(a)-(f) stay here: they pin board-loop.yml's own canonical trusted-copy
+steps (name, ref, order before the context and agent steps, write-protect,
+.gitignore), which Gate 178 does not model.
 
 Gate 98's own `run:`-block checks (helper-script/schema provenance, the
 `python3 -I` allowlist) are untouched and out of this gate's scope; this
 gate never inspects a `run:` block, and has no gate-suite exemption to
 state (it never runs the item's own tree).
 
---self-test checks rule (h)'s evaluator on fixed conditions, then applies
+--self-test checks rule (h)'s evaluator on fixed conditions and checks it,
+and wc_gha_expr.py's evaluate_if, against if-expression-corpus.json, the
+verdicts of GitHub's published expression evaluator (see
+regenerate-if-expression-corpus.py for what that source is and is not).
+evaluate_if must agree with every entry; rule (h)'s evaluator, wherever it
+reaches a certain verdict, must agree too, and must never read a hand case
+as certainly skipped where GitHub's evaluator runs it; KNOWN_DIFFERENCES
+lists the entries where an evaluator follows the Actions runner instead. It
+checks that evaluate_if leaves the caller's context unchanged. Then it applies
 one mutation per rule above, plus a mutation
 reintroducing a raw reference in `select` -- a job outside Gate 98's own
 JOBS tuple -- proving rule (a) admits no per-job carve-out, and asserts
@@ -110,6 +119,7 @@ that the shipped file is clean first.
 Usage: python3 .github/scripts/verify-board-loop-composite-provenance.py [--self-test]
 """
 import os
+import posixpath
 import re
 import sys
 
@@ -129,14 +139,10 @@ CONTEXT_ACTION = "wing-commander-context"
 SIDECAR_PATH = ".wc-pristine-repo"
 EXPECTED_REF = "${{ github.sha }}"
 RAW_LINE_RE = re.compile(r"uses:\s*" + re.escape(RAW_PREFIX))
-WORKFLOWS_DIR = os.path.join(".github", "workflows")
-CONSUMER_INPUT = "pipeline-repo"
-# Refs a workspace-root checkout may name and still hold the run's own,
-# trusted commit (rule (g2)); no `ref:` at all means the same.
-TRUSTED_ROOT_REFS = (
-    "${{ github.sha }}",
-    "${{ github.event.repository.default_branch }}",
-)
+# The same two prefixes as GitHub resolves a local path: normalised, so a
+# `..` or a doubled `/` cannot move a reference between them.
+RAW_DIR = posixpath.normpath(RAW_PREFIX)
+SIDECAR_DIR = posixpath.normpath(SIDECAR_PREFIX)
 TRUSTED_ROOT_REPOS = (None, "${{ github.repository }}")
 # Rule (h): the ref every checkout of this repository names in a job that
 # can run on a pull_request event.
@@ -480,6 +486,34 @@ def rule_h_problems(job_id, job):
     return problems
 
 
+def _uses(step):
+    """A step's parsed uses: value, so quoting and folding are already undone."""
+    return str((step or {}).get("uses", "") or "").strip()
+
+
+def _local_under(uses, directory):
+    """True when a local (`./`) uses: path, normalised, lies in directory."""
+    if not uses.startswith("./"):
+        return False
+    norm = posixpath.normpath(uses)
+    return norm == directory or norm.startswith(directory + "/")
+
+
+def rule_a_doc_problems(doc):
+    """(a) again, over each step's parsed uses: value: a quoted or folded
+    scalar, or a path GitHub normalises into the workspace, names the same
+    raw reference as the plain form the line scan sees."""
+    problems = []
+    for job_id, job in ((doc or {}).get("jobs") or {}).items():
+        for i, step in enumerate((job or {}).get("steps") or []):
+            uses = _uses(step)
+            if _local_under(uses, RAW_DIR):
+                problems.append("{0}: step {1} ({2!r}) uses {3!r}, a raw workspace "
+                                "reference once normalised -- rule (a)".format(
+                                    job_id, i, (step or {}).get("name"), uses))
+    return problems
+
+
 def rule_a_problems(text):
     """(a) no line anywhere in the file names the raw, workspace-relative
     form -- file-wide, unconditional, no per-job allowlist."""
@@ -497,10 +531,12 @@ def _dependent_indices(steps):
     call (whichever form it is spelled in), every claude-code-action step."""
     idx = []
     for i, step in enumerate(steps):
-        uses = str((step or {}).get("uses", ""))
+        uses = _uses(step)
         if not uses:
             continue
-        if uses.startswith(SIDECAR_PREFIX) or CONTEXT_ACTION in uses or AGENT_USES in uses:
+        # GitHub folds a remote action's owner and name, so match them folded.
+        low = uses.lower()
+        if _local_under(uses, SIDECAR_DIR) or CONTEXT_ACTION in low or AGENT_USES in low:
             idx.append(i)
     return idx
 
@@ -542,10 +578,12 @@ def job_problems(job_id, job, pr_reachable=False):
     if not pr_reachable and (ref != EXPECTED_REF or clashes):
         problems.append("{0}: trusted-copy checkout ref is {1!r}{3}, not {2!r} -- rule (c)".format(
             job_id, ref, EXPECTED_REF, " (with: keys collide once folded)" if clashes else ""))
-    if step.get("continue-on-error") is True:
+    # continue-on-error also takes an expression: anything but a literal
+    # false (or no key) can let a failed checkout pass.
+    if "continue-on-error" in step and step.get("continue-on-error") is not False:
         problems.append(
-            "{0}: trusted-copy checkout carries continue-on-error: true -- rule (d)".format(
-                job_id))
+            "{0}: trusted-copy checkout carries continue-on-error: {1!r}, not false "
+            "-- rule (d)".format(job_id, step.get("continue-on-error")))
     step_if = step.get("if")
     job_if = (job or {}).get("if")
     if step_if is not None and step_if != job_if and step_if not in ("!cancelled()", "success()"):
@@ -588,6 +626,7 @@ def gitignore_problems(text):
 def check(text, gitignore_text):
     problems = rule_a_problems(text)
     doc = yaml.safe_load(text)
+    problems += rule_a_doc_problems(doc)
     reachable = pr_reachable_jobs(doc)
     for job_id, job in (doc.get("jobs") or {}).items():
         problems += job_problems(job_id, job, job_id in reachable)
@@ -600,87 +639,11 @@ def check_doc(doc, gitignore_text):
     parsed document -- re-dumped once so rule (a)'s textual scan still sees
     it (a plain `uses: <value>` mapping always dumps as one line)."""
     dumped = yaml.dump(doc, default_flow_style=False, sort_keys=False)
-    problems = rule_a_problems(dumped)
+    problems = rule_a_problems(dumped) + rule_a_doc_problems(doc)
     reachable = pr_reachable_jobs(doc)
     for job_id, job in (doc.get("jobs") or {}).items():
         problems += job_problems(job_id, job, job_id in reachable)
     problems += gitignore_problems(gitignore_text)
-    return problems
-
-
-# --- rule (g): every other workflow -----------------------------------------
-
-def _triggers(doc):
-    on = doc.get("on", doc.get(True))
-    return on if isinstance(on, dict) else {}
-
-
-def _runs_in_consumer_workspace(doc):
-    call = _triggers(doc).get("workflow_call")
-    return isinstance(call, dict) and CONSUMER_INPUT in ((call.get("inputs") or {}))
-
-
-def _is_raw(step):
-    return str((step or {}).get("uses", "")).strip().startswith(RAW_PREFIX)
-
-
-def _untrusted_root_checkout(step):
-    """The checkout's description when it writes something other than the
-    run's own commit into the workspace root; None otherwise."""
-    step = step or {}
-    if not _is_checkout(step):
-        return None
-    w, clashes = _with_folded(step)
-    path = str(w.get("path") or "").strip()
-    if path not in ("", ".", "./") and not clashes:
-        return None
-    ref, repo = w.get("ref"), w.get("repository")
-    if not clashes and repo in TRUSTED_ROOT_REPOS and (ref is None or ref in TRUSTED_ROOT_REFS):
-        return None
-    return "{0!r} (repository={1!r}, ref={2!r})".format(step.get("name"), repo, ref)
-
-
-def other_workflow_problems(name, doc):
-    """Rule (g) for one workflow other than board-loop.yml."""
-    problems = []
-    consumer = _runs_in_consumer_workspace(doc)
-    for job_id, job in ((doc or {}).get("jobs") or {}).items():
-        untrusted = None
-        for i, step in enumerate((job or {}).get("steps") or []):
-            if _is_raw(step):
-                label = (step or {}).get("name", i)
-                if consumer:
-                    problems.append(
-                        "{0}: {1}: step {2} ({3!r}) uses {4!r} in a workflow that runs in "
-                        "a consumer's workspace -- resolve it from ./.wing-commander-pipeline/ "
-                        "-- rule (g)".format(name, job_id, i, label, step.get("uses")))
-                elif untrusted:
-                    problems.append(
-                        "{0}: {1}: step {2} ({3!r}) uses {4!r} after the workspace-root "
-                        "checkout {5}, so it resolves from that checkout -- rule (g)".format(
-                            name, job_id, i, label, step.get("uses"), untrusted))
-            untrusted = untrusted or _untrusted_root_checkout(step)
-    return problems
-
-
-def load_other_workflows():
-    docs = {}
-    for fname in sorted(os.listdir(WORKFLOWS_DIR)):
-        path = os.path.join(WORKFLOWS_DIR, fname)
-        if path == WORKFLOW or not fname.endswith((".yml", ".yaml")):
-            continue
-        with open(path, encoding="utf-8") as fh:
-            docs[path] = yaml.safe_load(fh)
-    if not docs:
-        sys.exit("::error::Gate 104: no workflow found under {0}; rule (g) would pass "
-                 "vacuously.".format(WORKFLOWS_DIR))
-    return docs
-
-
-def check_others(docs):
-    problems = []
-    for name, doc in docs.items():
-        problems += other_workflow_problems(name, doc)
     return problems
 
 
@@ -923,6 +886,245 @@ PR_CONDITION_CASES = [
 ]
 
 
+# PR_CONDITION_CASES that GitHub's expression package cannot judge: each
+# is about how GitHub turns the YAML value into an expression (a template,
+# trimming), which #1307's review pass 5 compared with GitHub's real
+# service. Every other hand case must have a corpus entry.
+HAND_CASES_OUTSIDE_PACKAGE = {
+    "inputs.x == '${{ inputs.x }}'",
+    "github.event_name != 'pull_request' && '${{ false }}'",
+    "${{ '' }}",
+    "\x1f${{ false }}",
+    "${{ false }}\n",
+}
+CORPUS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                      "if-expression-corpus.json")
+CORPUS_KNOWN = ("github.", "inputs.", "needs.", "vars.", "env.")
+# Corpus entries where an evaluator here knowingly differs from GitHub's
+# published evaluator: {(evaluator, expr, ctx, the runner's verdict):
+# reason}. The verdict is part of the key, so a listed entry whose reading
+# changes again (to an error, a crash or the other boolean) is a new
+# disagreement (code review of #1419, pass 2). Never drop an entry from
+# the corpus to get green; list it here, where it is counted.
+# Each one below is where that package and the Actions runner's own
+# evaluator differ and wc_gha_expr.py follows the runner (code review of
+# #1419, pass 1). Files are under actions/runner's src/Sdk/DTExpressions2/
+# Expressions2/ unless named in full.
+_RADIX = ("the runner's ParseNumber (Sdk/ExpressionUtility.cs) reads only a "
+          "lower-case 0x or 0o, held in 32 bits; JavaScript's Number() reads "
+          "0X, 0O and 0b too, at any size")
+_FOLD = ("the runner compares with .NET's OrdinalIgnoreCase, which upper-cases "
+         "one character to one character, so U+00DF and U+FB00 stay as they "
+         "are; JavaScript's toUpperCase() expands them")
+_NUMBER_TEXT = ("the runner writes a number with .NET's G15 "
+                "(ExpressionConstants.cs NumberFormat): 1E-07, 1E+15")
+_FORMAT = ("the runner's format() (Sdk/Functions/Format.cs) takes only `}` after "
+           "the digits, or a `:` specifier it then rejects unless it is empty")
+_INFINITY = ("the runner's ParseNumber (Sdk/ExpressionUtility.cs, which its lexer "
+             "uses for a number token too) calls .NET's Double.TryParse, which "
+             "matches the Infinity symbol ignoring case and after a sign; "
+             "JavaScript's Number() reads only 'Infinity'")
+_FROM_JSON = ("the runner's fromJSON() (Sdk/Functions/FromJson.cs) reads with "
+              "Newtonsoft's JsonTextReader, which takes NaN, Infinity and -Infinity "
+              "as numbers; JavaScript's JSON.parse() rejects them")
+_TRIM = ("the runner trims a string with .NET's String.Trim() before reading a "
+         "number, which strips U+0085 and keeps U+FEFF")
+_SPACE = ("the runner's lexer (Tokens/LexicalAnalyzer.cs) skips .NET's white space "
+          "(Char.IsWhiteSpace) between tokens, which U+0085, U+00A0 and U+2028 are; "
+          "GitHub's published evaluator rejects them")
+_ENV = ("a Linux or macOS runner holds env case-sensitively "
+        "(src/Runner.Worker/ExecutionContext.cs, CaseSensitiveDictionaryContextData)")
+KNOWN_DIFFERENCES = {
+    ("evaluate_if", "'0X10' == 16", "running", False): _RADIX,
+    ("evaluate_if", "0X10 == 16", "running", 'error'): _RADIX,
+    ("evaluate_if", "'0O17' == 15", "running", False): _RADIX,
+    ("evaluate_if", "'0b11' == 3", "running", False): _RADIX,
+    ("evaluate_if", "0b11 == 3", "running", 'error'): _RADIX,
+    ("evaluate_if", "'0xffffffff' == -1", "running", True): _RADIX,
+    ("evaluate_if", "'0x100000000' == 4294967296", "running", False): _RADIX,
+    ("evaluate_if", "'\u00df' == 'SS'", "running", False): _FOLD,
+    ("evaluate_if", "startsWith('\u00df', 'S')", "running", False): _FOLD,
+    ("evaluate_if", "'\ufb00' == 'FF'", "running", False): _FOLD,
+    ("evaluate_if", "contains('\u0130', 'i')", "running", False):
+        "the runner's contains() is IndexOf with OrdinalIgnoreCase "
+        "(Sdk/Functions/Contains.cs): 'i' upper-cases to 'I', never to U+0130",
+    ("evaluate_if", "format('{0}', 1e-7) == '1e-7'", "running", False): _NUMBER_TEXT,
+    ("evaluate_if", "format('{0}', 1e15) == '1000000000000000'", "running", False):
+        _NUMBER_TEXT,
+    ("evaluate_if", "format('{0x}', 'a') == 'a'", "running", 'error'): _FORMAT,
+    ("evaluate_if", "format('{0:x}', 'a') == 'a'", "running", 'error'): _FORMAT,
+    ("evaluate_if", "format('{0:}}}', 'a') == 'a}'", "running", 'error'): _FORMAT,
+    ("evaluate_if", "'infinity' == Infinity", "running", True): _INFINITY,
+    ("evaluate_if", "'+INFINITY' > 5", "running", True): _INFINITY,
+    ("evaluate_if", "'-infinity' == -Infinity", "running", True): _INFINITY,
+    ("evaluate_if", "-infinity < 0", "running", True): _INFINITY,
+    ("evaluate_if", "fromJSON('Infinity') > 1", "running", True): _FROM_JSON,
+    ("evaluate_if", "fromJSON('-Infinity') < 0", "running", True): _FROM_JSON,
+    ("evaluate_if", "!fromJSON('NaN')", "running", True): _FROM_JSON,
+    ("evaluate_if", "fromJSON('[NaN]')", "running", True): _FROM_JSON,
+    ("evaluate_if", "'\x853' == 3", "running", True): _TRIM,
+    ("evaluate_if", "'\ufeff3' == 3", "running", False): _TRIM,
+    ("evaluate_if", "1 ==\x851", "running", True): _SPACE,
+    ("evaluate_if", "1 ==\xa01", "running", True): _SPACE,
+    ("evaluate_if", "1 ==\u20281", "running", True): _SPACE,
+    ("evaluate_if", "env.word == 'abc'", "env-set", False): _ENV,
+    ("evaluate_if", "env.Word", "env-set", False): _ENV,
+}
+
+
+class _CorpusEval(_PrEval):
+    """Rule (h)'s evaluator over one corpus context: a reference to a
+    string, bool or null there is known, an input it lacks is null (as rule
+    (h) reads inputs on pull_request), anything else unknown."""
+
+    def __init__(self, text, values):
+        super(_CorpusEval, self).__init__(text, set(), [])
+        self.values = dict((k.lower(), v) for k, v in values.items())
+
+    def ident(self, name):
+        low = name.lower()
+        if low in ("true", "false"):
+            return _known(low == "true")
+        if low == "null":
+            return _known(None)
+        if low in self.values:
+            v = self.values[low]
+            return _known(v) if v is None or isinstance(v, (str, bool)) else UNKNOWN
+        if low.startswith("inputs.") and "*" not in low.split("."):
+            return _known(None)
+        return UNKNOWN
+
+
+def corpus_failures():
+    """(failures, entries checked, rule (h) certain verdicts, known
+    differences used) against GitHub's published evaluator's corpus."""
+    import json
+    from wc_gha_expr import evaluate_if
+    with open(CORPUS, encoding="utf-8") as f:
+        corpus = json.load(f)
+    def hand_key(job_if, skipped, needs):
+        return (job_if, tuple(sorted(skipped)), tuple(needs))
+    hand = dict((hand_key(*c[:3]), c) for c in PR_CONDITION_CASES)
+    failures, certain, used = [], 0, set()
+
+    def differs(evaluator, entry, got):
+        key = (evaluator, entry["expr"], entry["ctx"], got)
+        if key in KNOWN_DIFFERENCES:
+            used.add(key)
+            return
+        failures.append("{0} reads {1!r} in context {2!r} as {3}; GitHub's published "
+                        "evaluator ({4} {5}) gives {6}".format(
+                            evaluator, entry["expr"], entry["ctx"], got,
+                            corpus["source"]["package"], corpus["source"]["version"],
+                            entry["github"]))
+
+    for entry in corpus["entries"]:
+        c = corpus["contexts"][entry["ctx"]]
+        ctx = dict(c["values"])
+        ctx.update(("{0}()".format(k), v) for k, v in c["status"].items())
+        try:
+            got = evaluate_if(entry["expr"], ctx, CORPUS_KNOWN)
+        except ValueError:
+            got = "error"
+        except Exception as exc:  # a crash is a disagreement too, never a pass
+            got = "a crash ({0})".format(type(exc).__name__)
+        if got != entry["github"]:
+            differs("evaluate_if", entry, got)
+        if entry["github"] == "error":
+            continue
+        text = entry["expr"].strip()
+        if text.startswith("${{") and text.endswith("}}"):
+            text = text[3:-2]
+        try:
+            truth = _truth(_CorpusEval(text, c["values"]).run())
+        except _Unparsable:
+            truth = None
+        if truth is not None:
+            certain += 1
+            if truth != entry["github"]:
+                differs("rule (h)", entry, truth)
+        if "hand_case" in entry:
+            case = hand.get(hand_key(*entry["hand_case"]))
+            if case is None:
+                failures.append("corpus hand case {0!r} is no longer in PR_CONDITION_CASES; "
+                                "regenerate the corpus".format(entry["hand_case"]))
+            elif pr_condition(case[0], case[1], case[2]) and entry["github"]:
+                failures.append("rule (h) reads hand case {0!r} as certainly skipped; "
+                                "GitHub's published evaluator runs it in context "
+                                "{1!r}".format(case[0], entry["ctx"]))
+    covered = set(hand_key(*e["hand_case"]) for e in corpus["entries"]
+                  if "hand_case" in e)
+    for case in PR_CONDITION_CASES:
+        if hand_key(*case[:3]) not in covered \
+                and case[0] not in HAND_CASES_OUTSIDE_PACKAGE:
+            failures.append("hand case {0!r} has no corpus entry; regenerate the "
+                            "corpus".format(case[0]))
+    for key in sorted(set(KNOWN_DIFFERENCES) - used):
+        failures.append("known difference {0!r} no longer differs; remove it".format(key))
+    return failures, len(corpus["entries"]), certain, len(used)
+
+
+def known_difference_reading_failures():
+    """A listed known difference holds only the runner's verdict: if
+    evaluate_if's reading of it changes again, here to an error, the
+    corpus check must fail, never count it as known."""
+    import wc_gha_expr
+    real = wc_gha_expr.evaluate_if
+    expr = "'0xffffffff' == -1"
+
+    def broken(text, ctx, known=None):
+        if text == expr:
+            raise ValueError("broken on purpose")
+        return real(text, ctx, known)
+    wc_gha_expr.evaluate_if = broken
+    try:
+        found = corpus_failures()[0]
+    finally:
+        wc_gha_expr.evaluate_if = real
+    if any(expr in f and " as error;" in f for f in found):
+        return []
+    return ["a known difference read as an error instead of the runner's verdict "
+            "({0!r}) is not reported as a disagreement".format(expr)]
+
+
+def evaluator_context_failures():
+    """evaluate_if reads the caller's context and never writes it: a gate
+    that reuses one context across scenarios must not see keys leak in
+    (code review of #1419, pass 1)."""
+    import copy
+    from wc_gha_expr import evaluate_if
+    out = []
+    inner = {"ok": "1"}
+    ctx = {"needs.a": {"outputs": inner}, "needs.a.outputs.n": "2"}
+    before = copy.deepcopy(ctx)
+    for expr in ("NEEDS.a.outputs.ok == '1'", "needs.a.outputs.n == '2'",
+                 "needs.a == needs.A"):
+        if not evaluate_if(expr, ctx):
+            out.append("evaluate_if reads {0!r} as false in {1!r}".format(expr, before))
+    if ctx != before:
+        out.append("evaluate_if changed the caller's context: {0!r} became "
+                   "{1!r}".format(before, ctx))
+    # The same context with the flat key first, and the object's own key in
+    # another case: GitHub reads one object either way (code review of
+    # #1419, pass 3).
+    ctx = {"needs.a.outputs.n": "2", "needs.a": {"Outputs": {"ok": "1"}}}
+    for expr in ("needs.a.outputs.ok == '1'", "needs.a.outputs.n == '2'"):
+        if not evaluate_if(expr, ctx):
+            out.append("evaluate_if reads {0!r} as false in {1!r}".format(expr, ctx))
+
+    class Defaults(dict):
+        """A caller's mapping that supplies a default through get(), as
+        verify-lint-shard-layout.py's and t7_gating.py's do."""
+        def get(self, key, default=None):
+            if key.endswith(".outcome"):
+                return "success"
+            return super().get(key, default)
+    if not evaluate_if("steps.gate.outcome == 'success'", Defaults()):
+        out.append("evaluate_if does not read a reference through the context's "
+                   "own get(), so a caller's default is lost")
+    return out
+
+
 def pr_condition_case_failures():
     out = []
     for job_if, skipped, needs, want in PR_CONDITION_CASES:
@@ -940,43 +1142,6 @@ def mut_gitignore_removed(text):
                    if SIDECAR_PATH not in line)
 
 
-def _other_step(docs, fname, job_id, pred):
-    steps = docs[os.path.join(WORKFLOWS_DIR, fname)]["jobs"][job_id]["steps"]
-    for step in steps:
-        if pred(step or {}):
-            return step
-    sys.exit("::error::Gate 104 self-test: the step rule (g)'s mutation needs is gone from "
-             "{0} job {1}; update the self-test alongside the workflow.".format(fname, job_id))
-
-
-def mut_consumer_raw_reference(docs):
-    """pr-conversation.yml's act job posts its outstanding task item through
-    a raw reference again, after the PR-branch checkout at the root."""
-    step = _other_step(docs, "pr-conversation.yml", "act",
-                       lambda s: "wing-commander-outstanding-task-item" in str(s.get("uses", "")))
-    step["uses"] = RAW_PREFIX + "wing-commander-outstanding-task-item"
-    return docs
-
-
-def mut_untrusted_root_ref(docs):
-    """shared-pr-reviewer.yml's find job checks the PR head out at the root
-    instead of the default-branch commit its composites come from."""
-    step = _other_step(docs, "shared-pr-reviewer.yml", "find",
-                       lambda s: _is_checkout(s))
-    step["with"]["ref"] = "${{ needs.prepare.outputs.head-sha }}"
-    return docs
-
-
-def mut_untrusted_root_ref_capitalised(docs):
-    """The same change as mut_untrusted_root_ref, with the input spelled
-    `Ref:`: the runner folds input names, so it is the same checkout
-    (found by #1307's validator re-check)."""
-    step = _other_step(docs, "shared-pr-reviewer.yml", "find", _is_checkout)
-    step["with"].pop("ref", None)
-    step["with"]["Ref"] = "${{ needs.prepare.outputs.head-sha }}"
-    return docs
-
-
 def mut_ref_changed_capitalised(doc):
     """fix's trusted-copy checkout keeps ref: github.sha and adds Ref: main;
     the runner folds input names, so main may be what it checks out."""
@@ -985,18 +1150,50 @@ def mut_ref_changed_capitalised(doc):
     return doc
 
 
-def mut_side_checkout_moved_to_root(docs):
-    """The watchdog's metrics-branch checkout loses its path:, so the
-    trial-bound composite after it resolves from the metrics branch."""
-    step = _other_step(docs, "wing-commander-8-watchdog.yml", "trial-bound",
-                       lambda s: (s.get("with") or {}).get("path") == ".wing-commander-metrics")
-    del step["with"]["path"]
-    return docs
+def mut_raw_uses_quoted(text):
+    """A raw reference reappears, at the file's first context call (in
+    select), as a quoted scalar: GitHub reads
+    the same path, and a line regex over `uses: ./` does not see it (found
+    by the validation of #1307, on #889)."""
+    old = "uses: " + SIDECAR_PREFIX + CONTEXT_ACTION + "\n"
+    if old not in text:
+        sys.exit("::error::Gate 104 self-test: no {0!r} line found; update the self-test "
+                 "alongside the workflow.".format(old.strip()))
+    return text.replace(old, 'uses: "' + RAW_PREFIX + CONTEXT_ACTION + '"\n', 1)
+
+
+def mut_raw_uses_unnormalised(doc):
+    """A reference that starts in the trusted copy and climbs back out of it
+    (`./.wc-pristine-repo/../.github/actions/...`) resolves in the workspace."""
+    steps = _job_steps(doc, "fix")
+    step = next(s for s in steps
+                if str((s or {}).get("uses", "")).startswith(SIDECAR_PREFIX + CONTEXT_ACTION))
+    step["uses"] = "./" + SIDECAR_PATH + "/../.github/actions/" + CONTEXT_ACTION
+    return doc
+
+
+def mut_agent_capitalised_before_checkout(doc):
+    """review's agent step is spelled Anthropics/Claude-Code-Action (GitHub
+    folds an action's owner and name) and moved ahead of the trusted copy."""
+    steps = _job_steps(doc, "review")
+    i = next(i for i, s in enumerate(steps)
+             if AGENT_USES in str((s or {}).get("uses", "")))
+    agent = steps.pop(i)
+    agent["uses"] = "Anthropics/Claude-Code-Action@" + agent["uses"].split("@", 1)[1]
+    steps.insert(0, agent)
+    return doc
+
+
+def mut_continue_on_error_expression(doc):
+    """continue-on-error takes an expression too: anything but a literal
+    false can let a failed trusted-copy checkout pass."""
+    steps = _job_steps(doc, "fix")
+    steps[_checkout_index(steps)]["continue-on-error"] = "${{ !cancelled() }}"
+    return doc
 
 
 # (label, "doc" mutates the parsed workflow / "gitignore" mutates .gitignore
-#  text / "others" mutates every other parsed workflow, mutation function,
-#  substring the caught problem must contain)
+#  text / "text" mutates the workflow text, mutation function, substring the caught problem must contain)
 MUTATIONS = [
     ("a raw uses: ./.github/actions/ reappears in fix (already sidecar-relative)",
      "doc", mut_raw_uses_reintroduced, "rule (a)"),
@@ -1017,15 +1214,6 @@ MUTATIONS = [
      "doc", mut_write_protect_dropped, "rule (f)"),
     ("gate-suite-fix resolves the contained gate suite from the workspace (spec 095)",
      "doc", mut_gate_job_raw_reference, "rule (a)"),
-    ("pr-conversation.yml's act job resolves the outstanding-task-item composite from "
-     "the workspace (the PR branch it checked out at the root)",
-     "others", mut_consumer_raw_reference, "rule (g)"),
-    ("shared-pr-reviewer.yml's find job checks the PR head out at the root before its "
-     "raw composite references",
-     "others", mut_untrusted_root_ref, "rule (g)"),
-    ("the watchdog's metrics-branch checkout moves to the root before the trial-bound "
-     "composite",
-     "others", mut_side_checkout_moved_to_root, "rule (g)"),
     ("prove-gate's trusted copy goes back to github.sha",
      "doc", mut_prove_gate_side_ref_sha, "rule (h)"),
     ("prove's workspace checkout loses its default-branch ref",
@@ -1046,10 +1234,16 @@ MUTATIONS = [
      "doc", mut_prove_gate_root_checkout_capitalised, "rule (h)"),
     ("prove's workspace checkout adds REF: github.sha beside its default-branch ref",
      "doc", mut_prove_root_ref_twice_in_cases, "rule (h)"),
-    ("shared-pr-reviewer.yml's find job checks the PR head out at the root, the input spelled Ref:",
-     "others", mut_untrusted_root_ref_capitalised, "rule (g)"),
     ("fix's trusted-copy checkout adds Ref: main beside its github.sha ref",
      "doc", mut_ref_changed_capitalised, "rule (c)"),
+    ("a raw uses: reappears in select as a quoted scalar",
+     "text", mut_raw_uses_quoted, "rule (a)"),
+    ("a uses: in fix climbs out of the trusted copy with ..",
+     "doc", mut_raw_uses_unnormalised, "rule (a)"),
+    ("review's agent step is spelled Anthropics/Claude-Code-Action and moved before the trusted copy",
+     "doc", mut_agent_capitalised_before_checkout, "rule (b)"),
+    ("fix's trusted-copy checkout gets continue-on-error: ${{ !cancelled() }}",
+     "doc", mut_continue_on_error_expression, "rule (d)"),
 ]
 
 
@@ -1061,18 +1255,21 @@ def main():
     text = open(WORKFLOW, encoding="utf-8").read()
     gitignore_text = open(GITIGNORE, encoding="utf-8").read() if os.path.isfile(GITIGNORE) else ""
     failures = []
-    others = check_others(load_other_workflows())
     if self_test:
-        base = check(text, gitignore_text) + others
+        base = check(text, gitignore_text)
         if base:
             failures += ["the shipped workflow already fails: {0}".format(p) for p in base]
         failures += pr_condition_case_failures()
+        found, n_corpus, n_certain, n_known = corpus_failures()
+        failures += found
+        failures += evaluator_context_failures()
+        failures += known_difference_reading_failures()
         for label, kind, mutate, expect in MUTATIONS:
-            if kind == "others":
-                caught = check_others(mutate(load_other_workflows()))
-            elif kind == "doc":
+            if kind == "doc":
                 doc = mutate(yaml.safe_load(text))
                 caught = check_doc(doc, gitignore_text)
+            elif kind == "text":
+                caught = check(mutate(text), gitignore_text)
             else:
                 caught = check(text, mutate(gitignore_text))
             caught = [p for p in caught if expect in p]
@@ -1082,22 +1279,22 @@ def main():
                 failures.append("mutation {0!r} was NOT caught by its rule ({1!r})".format(
                     label, expect))
     else:
-        failures = check(text, gitignore_text) + others
+        failures = check(text, gitignore_text)
     for f in failures:
-        # A rule (g) problem names its own workflow first; annotate that file.
-        named = f.split(": ", 1)[0]
-        where = named if named.startswith(WORKFLOWS_DIR + os.sep) else WORKFLOW
-        print("::error file={0}::Gate 104: {1}".format(where, f))
+        print("::error file={0}::Gate 104: {1}".format(WORKFLOW, f))
     if failures:
         return 1
     if self_test:
         print("Gate 104 self-test: rule (h)'s evaluator read {0} fixed condition(s) as "
               "expected; {1} mutation(s), each caught and attributed to its own "
               "rule.".format(len(PR_CONDITION_CASES), len(MUTATIONS)))
+        print("Gate 104 self-test: evaluate_if agrees with GitHub's published evaluator on "
+              "{0} corpus entries, and rule (h)'s evaluator on all {1} it reads as "
+              "certain, apart from {2} known difference(s) where they follow the "
+              "Actions runner.".format(n_corpus, n_certain, n_known))
     else:
         print("Gate 104: every uses: ./.github/actions/ reference in board-loop.yml "
-              "resolves from the trusted copy, never the workspace; no other workflow "
-              "resolves one from a consumer's or an untrusted root checkout.")
+              "resolves from the trusted copy, never the workspace.")
     return 0
 
 

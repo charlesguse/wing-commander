@@ -280,7 +280,7 @@ jobs:
           REGISTRY_PASSWORD: ${{ secrets.container-registry-password }}
         run: |
           # Canonical required-tool list: .github/scripts/required-tools.txt
-          # (kept in agreement by Gate 23, specs/038 FR-011a).
+          # (kept in agreement by Gate 186, specs/038 FR-011a).
           REQUIRED_TOOLS="git gh jq curl python3 bash node timeout unzip"
 
           if [ -n "$REGISTRY_USERNAME" ] && [ -n "$REGISTRY_PASSWORD" ]; then
@@ -577,7 +577,7 @@ jobs:
       failed-post-agent-step: ${{ steps.failed-step.outputs.step }}
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -605,7 +605,7 @@ jobs:
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
       - name: Checkout pipeline repository (shared composite actions)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: ${{ inputs.pipeline-repo }}
           ref: ${{ steps.pipeline-ref.outputs.ref }}
@@ -878,7 +878,7 @@ jobs:
       # plausible?) — read-only, the default token is sufficient.
       - name: Checkout implementation branch (read-only)
         if: needs.resolve-identity.outputs.qualifies == 'true' && steps.lifecycle-gate.outputs.is-open == 'true' && steps.actor-gate.outputs.authorized == 'true'
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.spec-prefix }}${{ needs.resolve-identity.outputs.slug }}
           persist-credentials: false
@@ -1106,7 +1106,7 @@ jobs:
       # denied-tool detection is blind to this stage.
       - name: Upload Claude execution log
         if: always() && steps.agent.outcome != 'skipped'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: claude-execution-output-classify
           path: ${{ runner.temp }}/claude-execution-output.json
@@ -1173,7 +1173,7 @@ jobs:
       # feature persists past the transcript's own retention window.
       - name: Upload metrics record (classify)
         if: needs.resolve-identity.outputs.qualifies == 'true' && steps.lifecycle-gate.outputs.is-open == 'true' && steps.actor-gate.outputs.authorized == 'true' && always() && steps.agent.outcome != 'skipped'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: metrics-record-classify
           path: ${{ runner.temp }}/wing-commander-metrics-record.json
@@ -1476,7 +1476,7 @@ jobs:
       # same attempt.
       - name: Upload classification bodies
         if: steps.confirm.outputs.legs != ''
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: pr-conversation-classifications
           path: ${{ runner.temp }}/classifications.json
@@ -1650,7 +1650,7 @@ jobs:
       round: ${{ steps.admit.outputs.round }}
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -1677,7 +1677,7 @@ jobs:
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
       - name: Checkout pipeline repository (shared composite actions)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: ${{ inputs.pipeline-repo }}
           ref: ${{ steps.pipeline-ref.outputs.ref }}
@@ -1727,11 +1727,11 @@ jobs:
     # and it is also what the runner leaves behind when it withholds an
     # output (#287) — the legs-dropped job below is what turns that case
     # into a failure instead of a silent skip.
-    # spec 058 (Gate 15/Gate 23): classify-and-announce now carries
+    # spec 058 (Gate 15/Gate 186): classify-and-announce now carries
     # !cancelled() (it tolerates a skipped verify-image-prerequisites),
     # so GitHub's implicit success() no longer protects this job across
     # the whole needs-closure -- the first three lines below restate that
-    # protection explicitly (and satisfy Gate 23's requirement that a
+    # protection explicitly (and satisfy Gate 186's requirement that a
     # status-guarded job directly depend on verify-image-prerequisites
     # too); the rest is the pre-existing guard, unchanged.
     # specs/074-serialized-fold-dispatch: the same loss-of-implicit-
@@ -1870,7 +1870,7 @@ jobs:
       deployment: false
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -1895,7 +1895,7 @@ jobs:
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
       - name: Checkout pipeline repository (shared composite actions)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: ${{ inputs.pipeline-repo }}
           ref: ${{ steps.pipeline-ref.outputs.ref }}
@@ -1950,7 +1950,7 @@ jobs:
       # above in this file. A missing artifact fails this leg here, before
       # anything is mutated, rather than acting on an empty body.
       - name: Download classification bodies
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: pr-conversation-classifications
           path: ${{ runner.temp }}/classifications
@@ -2220,7 +2220,7 @@ jobs:
 
       - name: Checkout working tree for this leg
         if: steps.relay-gate.outputs.proceed == 'true' && steps.route.outputs.needs-checkout == 'true'
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ steps.route.outputs.checkout-ref }}
           token: ${{ env.WC_BOT_TOKEN }}
@@ -2504,7 +2504,7 @@ jobs:
 
       - name: Re-checkout pipeline repository (post-agent)
         if: always() && steps.agent.outcome != 'skipped'
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: ${{ inputs.pipeline-repo }}
           ref: ${{ steps.pipeline-ref.outputs.ref }}
@@ -2591,7 +2591,7 @@ jobs:
       # and artifact names must be unique within a run.
       - name: Upload Claude execution log (act)
         if: always() && steps.agent.outcome != 'skipped'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: claude-execution-output-act-${{ strategy.job-index }}
           path: ${{ runner.temp }}/claude-execution-output.json
@@ -2748,7 +2748,7 @@ jobs:
       # feature persists past the transcript's own retention window.
       - name: Upload metrics record (act)
         if: steps.relay-gate.outputs.proceed == 'true' && steps.route.outputs.agent-needed == 'true' && always() && steps.agent.outcome != 'skipped'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: metrics-record-act-${{ strategy.job-index }}
           path: ${{ runner.temp }}/wing-commander-metrics-record.json
@@ -3219,7 +3219,7 @@ jobs:
       implement-token: ${{ steps.claim.outputs.implement-token }}
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -3246,7 +3246,7 @@ jobs:
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
       - name: Checkout pipeline repository (shared composite actions)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: ${{ inputs.pipeline-repo }}
           ref: ${{ steps.pipeline-ref.outputs.ref }}
@@ -3285,7 +3285,7 @@ jobs:
 
       - name: Checkout spec branch at its current tip
         if: steps.tip.outputs.sha != needs.classify-and-announce.outputs.base-sha && steps.tip.outputs.sha != ''
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.spec-prefix }}${{ needs.classify-and-announce.outputs.slug }}
           token: ${{ steps.ctx.outputs.token }}
@@ -3463,7 +3463,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -3488,7 +3488,7 @@ jobs:
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
       - name: Checkout pipeline repository (shared composite actions)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: ${{ inputs.pipeline-repo }}
           ref: ${{ steps.pipeline-ref.outputs.ref }}
@@ -3796,7 +3796,7 @@ jobs:
       id-token: write
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -3821,7 +3821,7 @@ jobs:
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
       - name: Checkout pipeline repository (shared composite actions)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: ${{ inputs.pipeline-repo }}
           ref: ${{ steps.pipeline-ref.outputs.ref }}
@@ -3842,7 +3842,7 @@ jobs:
       # variable it always did -- see the classify-and-announce outputs:
       # block above in this file.
       - name: Download classification bodies
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: pr-conversation-classifications
           path: ${{ runner.temp }}/classifications
@@ -3868,7 +3868,7 @@ jobs:
 
       - name: Checkout spec branch at its current tip
         if: steps.tip.outputs.sha != ''
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.spec-prefix }}${{ needs.classify-and-announce.outputs.slug }}
           token: ${{ steps.ctx.outputs.token }}
@@ -4007,7 +4007,7 @@ jobs:
   # withheld — the run is already red, but nothing would say WHICH way it
   # went wrong. A classify that failed before confirm ran sets none of
   # the three outputs and cannot fire this. `!cancelled()` defeats
-  # skip-propagation, so the image gate is re-checked explicitly (Gate 23,
+  # skip-propagation, so the image gate is re-checked explicitly (Gate 186,
   # the `stalled` job's shape). It posts the loss on the PR first (T063's
   # ordering lesson: a reply after a failing step is a reply that never
   # happens), then fails the run.
@@ -4124,7 +4124,7 @@ jobs:
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
         if: needs.classify-and-announce.outputs.refusal-reason == ''
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -4151,7 +4151,7 @@ jobs:
 
       - name: Checkout pipeline repository (shared composite actions)
         if: needs.classify-and-announce.outputs.refusal-reason == ''
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: ${{ inputs.pipeline-repo }}
           ref: ${{ steps.pipeline-ref.outputs.ref }}
@@ -4276,7 +4276,7 @@ jobs:
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
         if: needs.classify-and-announce.outputs.refusal-reason == ''
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -4303,7 +4303,7 @@ jobs:
 
       - name: Checkout pipeline repository (shared composite actions)
         if: needs.classify-and-announce.outputs.refusal-reason == ''
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: ${{ inputs.pipeline-repo }}
           ref: ${{ steps.pipeline-ref.outputs.ref }}

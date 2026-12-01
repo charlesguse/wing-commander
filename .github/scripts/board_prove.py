@@ -11,15 +11,21 @@ required checks already re-executed, proves nothing a fresh dispatch would
 add. This is a deterministic, path-based rule (Principle IX) -- never an
 agent's guess.
 """
+import ast
 import fnmatch
-import glob
 import os
 import re
 import sys
+import warnings
 
 import json
 import yaml
 from collections import namedtuple
+
+# Top level, not inside _composite_files(): the per-job scan reads only a
+# module's module-level imports (_script_import_graph()), and board-loop's
+# prove job must reach this module.
+from wc_repo_files import repo_files
 
 # One definition of a waiver row, shared by verify-board-prove.py and
 # verify-proof-list.py (tables are passed to checks as parameters, Gate 124).
@@ -67,9 +73,16 @@ SCRIPT_IMPORT_RE = re.compile(r"^\s*(?:from (\w+) import|import (\w+))\b", re.MU
 # (`python3 -I "$GITHUB_ACTION_PATH/../../scripts/board_stop_check.py"`),
 # equally unambiguous and equally needing no sys.path.insert guard -- each
 # alternative matches that path shape regardless of quoting.
+# A `.sh` under `.github/scripts/` a step runs by path resolves the same way
+# (#889, bl-6f2d7904); its name may carry hyphens (`verify-watchdog-run.sh`).
+# Each group holds the file name with its extension. The composite form
+# also takes the braced spellings `${GITHUB_ACTION_PATH}` and
+# `${GITHUB_ACTION_PATH:-}` (wing-commander-fetch-job-logs runs
+# gh-allows-escape-sequences.sh that way).
+_SCRIPT_FILE = r"(\w+\.py|[\w-]+\.sh)"
 SCRIPT_PATH_RE = re.compile(
-    r"(?:(?<![\w-])\.github/scripts/(\w+)\.py|(?<![\w-])wc-pristine/scripts/(\w+)\.py"
-    r"|GITHUB_ACTION_PATH/\.\./\.\./scripts/(\w+)\.py)(?![\w-]|\.\w)")
+    r"(?:(?<![\w-])\.github/scripts/" + _SCRIPT_FILE + r"|(?<![\w-])wc-pristine/scripts/" + _SCRIPT_FILE
+    + r"|GITHUB_ACTION_PATH(?:\}|:-\})?/\.\./\.\./scripts/" + _SCRIPT_FILE + r")(?![\w-]|\.\w)")
 DIRECTED_GROUP = "wing-commander-board-loop-directed-proof"
 ORDINARY_GROUP = "wing-commander-board-loop"
 
@@ -113,7 +126,8 @@ def actions_only(changed_paths):
         return False, "docs/**/specs/**-only change"
 
     if all(fnmatch.fnmatch(p, VERIFY_SCRIPT_GLOB) for p in changed_paths):
-        return False, "verify-*.py-only change, already proven by the merged PR's own required checks"
+        # fixed-message: prove-verify-only (board-fixed-messages.json)
+        return False, "verify-*.py-only change, already run by the gate suite on the merged PR"
 
     return True, "changed path(s) outside docs/**, specs/**, and .github/scripts/verify-*.py"
 
@@ -167,9 +181,10 @@ def is_safe_redrive_target(workflow_text, workflow_dispatch_inputs=None):
 
 def _resolve_script_imports(text):
     """research.md D5 (FR-013/FR-014/FR-015): resolves every
-    `.github/scripts/<module>.py` reference in TEXT to that file, whether
-    it is a bare script path (`python3 .github/scripts/board_stand_down.py`)
-    or, within text that also carries the
+    `.github/scripts/<module>.py` or `<name>.sh` reference in TEXT to that
+    file, whether it is a bare script path
+    (`python3 .github/scripts/board_stand_down.py`,
+    `bash .github/scripts/verify-watchdog-run.sh`) or, for a `.py` within text that also carries the
     `sys.path.insert(0, ".github/scripts")` idiom, a `from X import Y`/
     `import X` naming a module under that directory. Shared by
     scan_dispatchable_and_uses_graph() and scan_job_uses_graph() (T045) --
@@ -179,16 +194,16 @@ def _resolve_script_imports(text):
     a helper executed only inside a composite a workflow `uses:` is
     otherwise invisible to this scan."""
     resolved = set()
-    # A bare script path (`python3 .github/scripts/X.py`) -- unambiguous
+    # A bare script path (`python3 .github/scripts/X.py`, or a `.sh`) -- unambiguous
     # regardless of import style, e.g. board_stand_down.py's own call site --
     # or the pristine-snapshot equivalent (`$RUNNER_TEMP/wc-pristine/
     # scripts/X.py`, specs/097-recorded-stop-point T007/D8), or a
     # composite's own trusted-directory-relative equivalent
-    # (`$GITHUB_ACTION_PATH/../../scripts/X.py`, maintainer review fold
-    # leg-0).
+    # (`$GITHUB_ACTION_PATH/../../scripts/X.py`, braced or not, maintainer
+    # review fold leg-0).
     for match in SCRIPT_PATH_RE.finditer(text):
         name = match.group(1) or match.group(2) or match.group(3)
-        candidate = "{0}/{1}.py".format(SCRIPTS_DIR, name)
+        candidate = "{0}/{1}".format(SCRIPTS_DIR, name)
         if os.path.isfile(candidate):
             resolved.add(candidate)
     # The sys.path.insert(0, ".github/scripts") + `from X import Y`/
@@ -221,26 +236,94 @@ def _yaml_doc(text):
     return _YAML_DOCS[text]
 
 
-def _script_import_graph():
-    """research.md D5, T046: `{module_path: set(imported_module_paths)}`
-    for every `.github/scripts/board_*.py` file's own top-level imports --
-    a helper can import another helper (a future `board_prove.py`
-    importing `board_item_marker`, say), so a job's own resolved set (from
-    `_resolve_script_imports()`) needs closing over this graph, not just a
-    one-level lookup. A static regex pass is sufficient here: first-party
-    files, uniform import style, no AST needed."""
-    graph = {}
-    for path in sorted(glob.glob("{0}/board_*.py".format(SCRIPTS_DIR))):
-        with open(path, encoding="utf-8") as fh:
-            text = fh.read()
+# One AST pass per distinct module text per process, as _YAML_DOCS does for
+# workflow text: the proof list scans one tree per merge in its window and
+# most modules are unchanged between them. Holds, per text, the top-level
+# names of every absolute import (module-level or nested in a function) and
+# of the module-level ones alone.
+_IMPORTED_NAMES = {}
+_TOP_LEVEL_IMPORT_RE = re.compile(r"^(?:from (\w+) import|import (\w+))\b", re.MULTILINE)
+_FUNCTION_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+
+
+def _import_names(node):
+    if isinstance(node, ast.ImportFrom):
+        return {node.module.split(".")[0]} if node.module and not node.level else set()
+    if isinstance(node, ast.Import):
+        return {alias.name.split(".")[0] for alias in node.names}
+    return set()
+
+
+def _imported_names(text, nested=True):
+    """{name} for every `import name[.x]` / `from name[.x] import y` in TEXT:
+    wherever it sits when NESTED, else only those that run when the module
+    is imported (not inside a function). A module that does not parse falls
+    back to line regexes: any indentation when NESTED, column 0 (the old
+    graph's rule) when not, so the per-job scan never gains a
+    function-level import from a module it cannot parse."""
+    if text not in _IMPORTED_NAMES:
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")  # a module's own escape-sequence warnings
+                tree = ast.parse(text)
+        except (SyntaxError, ValueError):
+            _IMPORTED_NAMES[text] = tuple(
+                frozenset(m.group(1) or m.group(2) for m in regex.finditer(text))
+                for regex in (SCRIPT_IMPORT_RE, _TOP_LEVEL_IMPORT_RE))
+        else:
+            every, module_level = set(), set()
+            for node in ast.walk(tree):
+                every |= _import_names(node)
+            stack = [tree]
+            while stack:
+                node = stack.pop()
+                module_level |= _import_names(node)
+                stack.extend(child for child in ast.iter_child_nodes(node)
+                             if not isinstance(child, _FUNCTION_NODES))
+            _IMPORTED_NAMES[text] = (frozenset(every), frozenset(module_level))
+    return _IMPORTED_NAMES[text][0 if nested else 1]
+
+
+class _ScriptImportGraph(dict):
+    """`{module_path: set(imported_module_paths)}`, filled on first lookup of
+    a path against the working directory's `.github/scripts/`: a first-party
+    import is a name that exists there as `<name>.py`. A `.sh` or a missing
+    file imports nothing. NESTED as _imported_names() takes it."""
+
+    def __init__(self, nested=True):
+        super().__init__()
+        self.nested = nested
+
+    def __missing__(self, path):
         imported = set()
-        for match in re.finditer(r"^(?:from (\w+) import|import (\w+))\b", text, re.MULTILINE):
-            name = match.group(1) or match.group(2)
-            candidate = "{0}/{1}.py".format(SCRIPTS_DIR, name)
-            if os.path.isfile(candidate) and candidate != path:
-                imported.add(candidate)
-        graph[path] = imported
-    return graph
+        if path.endswith(".py") and os.path.isfile(path):
+            with open(path, encoding="utf-8") as fh:
+                names = _imported_names(fh.read(), self.nested)
+            for name in names:
+                candidate = "{0}/{1}.py".format(SCRIPTS_DIR, name)
+                if candidate != path and os.path.isfile(candidate):
+                    imported.add(candidate)
+        self[path] = imported
+        return imported
+
+    def get(self, path, default=None):
+        return self[path]
+
+
+def _script_import_graph(nested=True):
+    """research.md D5, T046: the helper-imports-helper graph a job's own
+    resolved set (from `_resolve_script_imports()`) is closed over. Every
+    `.github/scripts/*.py` the closure reaches is read, not only
+    `board_*.py`. Lazy: only modules a scan reaches are read, once per scan.
+
+    The whole-workflow scan (NESTED) counts every first-party import,
+    module-level or inside a function (#889, found by the code review of
+    #1387): it asks whether anything a workflow runs can reach a path. The
+    per-job scan counts module-level imports only: it picks which job a
+    directed proof runs, latest stage winning a tie, and a function-level
+    import in a module every job loads (board_backlog_lines.py's) would
+    otherwise make prove "reach" helpers only triage or readiness runs."""
+    return _ScriptImportGraph(nested)
 
 
 def _close_script_imports(paths, graph):
@@ -308,9 +391,7 @@ def scan_dispatchable_and_uses_graph(workflows_dir):
                 referenced.add(match)
         composite_dirs = set(COMPOSITE_REF_RE.findall(text))
         for directory in composite_dirs:
-            for dirpath, _dirs, names in os.walk(directory):
-                for fname in names:
-                    referenced.add(os.path.join(dirpath, fname).replace(os.sep, "/"))
+            referenced.update(_composite_files(directory))
 
         # research.md D5 (T045/T047): script imports the workflow's own
         # text loads directly, plus (its third clause) any a referenced
@@ -326,6 +407,21 @@ def scan_dispatchable_and_uses_graph(workflows_dir):
         uses_graph[path] = sorted(referenced)
 
     return sorted(dispatchable), uses_graph
+
+
+def _composite_files(directory):
+    """The files a composite directory carries, read relative to the
+    working directory. In a git working tree, git's own listing (tracked
+    plus untracked-but-not-ignored, what verify-proof-list.py's
+    _tree_snapshot() copies): a live checkout that imported a `_shared`
+    script holds `__pycache__/*.pyc` the walk would count (#889, found
+    while fixing the verify-proof-list flake in #1322). Elsewhere (a `git
+    archive` extract, a synthetic fixture) there is nothing ignored to
+    skip, and the walk stands."""
+    if os.path.exists(".git"):
+        return repo_files(".", untracked=True, pathspecs=[directory])
+    return [os.path.join(dirpath, fname).replace(os.sep, "/")
+            for dirpath, _dirs, names in os.walk(directory) for fname in names]
 
 
 def scan_job_uses_graph(workflow_path):
@@ -352,7 +448,8 @@ def scan_job_uses_graph(workflow_path):
         text = fh.read()
     doc = yaml.safe_load(text) or {}
     jobs = doc.get("jobs") or {}
-    script_graph = _script_import_graph()
+    # Module-level imports only -- see _script_import_graph().
+    script_graph = _script_import_graph(nested=False)
 
     graph = {}
     for job_name, job_body in jobs.items():
@@ -365,9 +462,7 @@ def scan_job_uses_graph(workflow_path):
         referenced.discard(workflow_path)
         composite_dirs = set(COMPOSITE_REF_RE.findall(job_text))
         for directory in composite_dirs:
-            for dirpath, _dirs, names in os.walk(directory):
-                for fname in names:
-                    referenced.add(os.path.join(dirpath, fname).replace(os.sep, "/"))
+            referenced.update(_composite_files(directory))
 
         # research.md D5 (T045/T047), the same pass
         # scan_dispatchable_and_uses_graph() applies: this job's own script
@@ -413,8 +508,9 @@ def reach(workflow, uses_graph):
 
 def mention_edges(changed_paths):
     """{changed_path: set(workflow/composite files that name it)}, read
-    relative to the working directory. The uses-graph resolves .py helpers
-    only, so a shell script a workflow runs by path reaches nothing; a
+    relative to the working directory. The uses-graph resolves only
+    top-level `.github/scripts/` `.py` and `.sh` files (no hyphenated `.py`,
+    nothing in a subdirectory), so a script it misses reaches nothing; a
     literal mention of a changed `.github/` path in non-comment text counts
     as an edge to it (#976). A full-line comment is not an edge."""
     mentioned_by = {path: set() for path in changed_paths}

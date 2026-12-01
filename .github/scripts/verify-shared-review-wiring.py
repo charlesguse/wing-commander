@@ -7,10 +7,14 @@ FR-003, FR-005, FR-024, FR-026, FR-027, FR-028).
   * both agents carry explicit models and turn budgets from inputs;
   * the wrapper has the per-PR concurrency group (no cancel) and the kill
     switch is passed through;
+  * earlier rounds' runs and artifacts are read with the prepare job's own
+    `github.token` (`actions: read`, passed as RUN_TOKEN), never the App
+    token, which is granted no Actions scope (docs/setup.md);
   * nothing else in the repository reads the shared verdict (report-only use).
 
 `--self-test` proves each check fails on a mutated workflow.
 """
+import ast
 import copy
 import glob
 import os
@@ -30,6 +34,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
 CALLABLE = os.path.join(ROOT, ".github", "workflows", "shared-pr-reviewer.yml")
 WRAPPER = os.path.join(ROOT, ".github", "workflows", "wing-commander-shared-pr-reviewer.yml")
+SHARED_REVIEW_SCRIPT = os.path.join(HERE, "wc_shared_review.py")
 OWN = {"shared-pr-reviewer.yml", "wing-commander-shared-pr-reviewer.yml"}
 
 
@@ -71,17 +76,17 @@ def callable_problems(wf):
     if not any((s.get("with") or {}).get("permission-pull-requests") == "write" for s in mints):
         problems.append("record's App token lacks pull-requests: write, so its PR comment is refused")
     # That scope can also approve, request changes, retitle or close the PR
-    # (FR-023 forbids each), so the token is held to issues and pull
-    # requests (no contents: no merge, no push), to this repository (no
+    # (FR-023 forbids each), so the token is held to pull requests alone
+    # (no issues, no contents: no merge, no push), to this repository (no
     # owner or repositories input) and to the one comment call. Only those
     # inputs are checked: the action's other inputs may change with its
     # versions.
     for s in mints:
         extra = sorted(k for k in (s.get("with") or {})
-                       if k in ("owner", "repositories") or (k.startswith("permission-") and k not in (
-                           "permission-issues", "permission-pull-requests")))
+                       if k in ("owner", "repositories") or (k.startswith("permission-")
+                                                             and k != "permission-pull-requests"))
         if extra:
-            problems.append("record's App token asks for more than issues and pull requests "
+            problems.append("record's App token asks for more than pull requests "
                             "on this repository: " + ", ".join(extra))
     record_text = yaml.safe_dump(jobs["record"])
     if len(mints) != 1 or record_text.count("secrets.app-private-key") != 1:
@@ -371,6 +376,76 @@ def readers_problems(root=ROOT):
     return problems
 
 
+def _lambda_reader(node, helper):
+    """True when `node` is `lambda a: <helper>(a, token=run_token)`."""
+    if not isinstance(node, ast.Lambda) or not isinstance(node.body, ast.Call):
+        return False
+    call = node.body
+    return (isinstance(call.func, ast.Name) and call.func.id == helper
+            and any(k.arg == "token" and isinstance(k.value, ast.Name) and k.value.id == "run_token"
+                    for k in call.keywords))
+
+
+def _call_arg(call, position, name):
+    if len(call.args) > position:
+        return call.args[position]
+    return next((k.value for k in call.keywords if k.arg == name), None)
+
+
+def run_read_problems(wf, source):
+    """bl-b0c78c77: earlier rounds' runs and artifacts are read with the
+    prepare job's own `github.token`, not the App token. docs/setup.md: the
+    App is granted no Actions scope, so "jobs that need it use their own
+    `github.token` with an `actions: read` job permission"; a mint that asks
+    for one is refused with HTTP 422. Gate 12 cannot see the `gh api` calls
+    wc_shared_review.py makes through subprocess, so a dropped `actions:
+    read`, a lost RUN_TOKEN or a run read routed back to the App reader
+    would stay green until a live round 403s (run 45614694181). Three parts:
+    the job grants `actions: read`, the state step passes RUN_TOKEN as
+    `github.token`, and `state` reads runs and artifacts only with it."""
+    problems = []
+    prepare = (wf.get("jobs") or {}).get("prepare") or {}
+    if (prepare.get("permissions") or {}).get("actions") != "read":
+        problems.append("prepare does not grant `actions: read`, which its run and artifact reads "
+                        "need (docs/setup.md: the App has no Actions scope)")
+    state = next((s for s in prepare.get("steps") or [] if (s or {}).get("id") == "state"), None)
+    if state is None:
+        problems.append("prepare no longer has the `state` step that reads earlier rounds")
+    elif str((state.get("env") or {}).get("RUN_TOKEN", "")).replace(" ", "") != "${{github.token}}":
+        problems.append("the state step does not set RUN_TOKEN to ${{ github.token }}, the only "
+                        "token that reads earlier rounds' runs and artifacts (docs/setup.md)")
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as e:
+        return problems + ["wc_shared_review.py does not parse: {0}".format(e)]
+    funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+    main = funcs.get("main")
+    calls = [n for n in ast.walk(main) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Name) and n.func.id == "confirmed_from_github"] if main else []
+    token = [n.value for n in ast.walk(main) if isinstance(n, ast.Assign)
+             and any(isinstance(t, ast.Name) and t.id == "run_token" for t in n.targets)] if main else []
+    if len(calls) != 1 or len(token) != 1:
+        return problems + ["wc_shared_review.py's `state` command no longer has the one "
+                           "confirmed_from_github call with a run_token"]
+    value = ast.unparse(token[0])
+    if "RUN_TOKEN" not in value or "GH_TOKEN" in value:
+        problems.append("`state` takes run_token from {0}, not the RUN_TOKEN environment variable".format(value))
+    for position, name, helper, what in ((5, "gh_runs", "_gh_api", "runs and artifacts"),
+                                         (6, "gh_zip", "_gh_zip", "artifact downloads")):
+        if not _lambda_reader(_call_arg(calls[0], position, name), helper):
+            problems.append("`state` reads {0} with something other than {1}(a, token=run_token), "
+                            "so the App token or GH_TOKEN would be used".format(what, helper))
+    # confirmed_from_github hands those readers, not its App reader `gh`, to
+    # fetch_run_facts, which makes the runs and artifacts reads.
+    cfg = funcs.get("confirmed_from_github")
+    fetch = [n for n in ast.walk(cfg) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+             and n.func.id == "fetch_run_facts"] if cfg else []
+    if len(fetch) != 1 or [getattr(_call_arg(fetch[0], i, ""), "id", None) for i in (2, 3)] != ["gh_runs", "gh_zip"]:
+        problems.append("confirmed_from_github does not pass gh_runs and gh_zip to fetch_run_facts, "
+                        "so a run read could use its App reader")
+    return problems
+
+
 def _prepare_diff_step(wf):
     return next(s for s in wf["jobs"]["prepare"]["steps"] if "pr.diff" in str(s.get("run") or ""))
 
@@ -453,12 +528,14 @@ def _persisted_fetch_token(wf):
 
 
 def main():
+    SOURCE = open(SHARED_REVIEW_SCRIPT, encoding="utf-8").read()
     cal = yaml.safe_load(open(CALLABLE, encoding="utf-8")) or {}
     wrap = yaml.safe_load(open(WRAPPER, encoding="utf-8")) or {}
     problems = (callable_problems(cal) + diff_read_problems(cal) + failure_path_problems(cal)
                 + head_fetch_problems(cal) + retention_problems(cal) + tolerated_job_problems(cal)
                 + agent_tree_problems(cal) + dismissals_guard_problems(cal)
                 + release_problems(cal)
+                + run_read_problems(cal, SOURCE)
                 + queued_dispatch_note_problems(open(WRAPPER, encoding="utf-8").read())
                 + wrapper_problems(wrap) + readers_problems())
     if "--self-test" in sys.argv:
@@ -477,6 +554,8 @@ def main():
                 s for s in c["jobs"]["record"]["steps"]
                 if "create-github-app-token" in str(s.get("uses", "")))["with"].update(
                 {"permission-contents": "write"}),
+            "record's token regains issues: write": lambda c: _record_mint(c)["with"].update(
+                {"permission-issues": "write"}),
             "record approves the pull request": lambda c: _record_post_step(c).update(
                 {"run": _record_post_step(c)["run"] + 'gh pr review "$PR" --approve\n'}),
             "record mints a second write token": lambda c: c["jobs"]["record"]["steps"].insert(
@@ -533,7 +612,6 @@ def main():
             "the post step is renamed": lambda c: _record_post_step(c).update({"name": "Post the round"}),
             "the mint gets a new action input": lambda c: _record_mint(c)["with"].update(
                 {"skip-token-revoke": "false"}),
-            "the mint drops issues: write": lambda c: _record_mint(c)["with"].pop("permission-issues"),
         }
         for label, edit in legal.items():
             clone = copy.deepcopy(cal)
@@ -590,10 +668,33 @@ def main():
                     {"run": next(x for x in w["jobs"]["prepare"]["steps"] if " guard " in str(x.get("run") or ""))
                      ["run"].replace("--dismissals-env DISMISSALS", '--dismissals "$DISMISSALS"')}),
                  dismissals_guard_problems),
-                ("the PR-head fetch persists its token", _persisted_fetch_token, head_fetch_problems)):
+                ("the PR-head fetch persists its token", _persisted_fetch_token, head_fetch_problems),
+                ("prepare drops actions: read", lambda w: w["jobs"]["prepare"]["permissions"].pop("actions"),
+                 lambda w: run_read_problems(w, SOURCE)),
+                ("the state step loses RUN_TOKEN", lambda w: _step(
+                    w, "prepare", lambda x: x.get("id") == "state")["env"].pop("RUN_TOKEN"),
+                 lambda w: run_read_problems(w, SOURCE)),
+                ("RUN_TOKEN is the App token", lambda w: _step(
+                    w, "prepare", lambda x: x.get("id") == "state")["env"].update(
+                    {"RUN_TOKEN": "${{ steps.app.outputs.token }}"}),
+                 lambda w: run_read_problems(w, SOURCE))):
             clone = copy.deepcopy(cal)
             mutate(clone)
             if not check(clone):
+                print("::error::self-test: mutation not caught: " + label)
+                bad += 1
+        # The script's reads of runs and artifacts: each swap routes one back
+        # to the App reader (or to GH_TOKEN), which cannot read Actions.
+        for label, old, new in (
+                ("the run reads use the App reader", "lambda a: _gh_api(a, token=run_token),", "_gh_api,"),
+                ("the artifact downloads use GH_TOKEN", "lambda a: _gh_zip(a, token=run_token))", "_gh_zip)"),
+                ("run_token comes from GH_TOKEN", 'os.environ.get("RUN_TOKEN")', 'os.environ.get("GH_TOKEN")'),
+                ("fetch_run_facts gets the App reader", "fetch_run_facts(repository, run_id, gh_runs, gh_zip)",
+                 "fetch_run_facts(repository, run_id, gh, gh_zip)")):
+            if old not in SOURCE:
+                print("::error::self-test: mutation does not apply (script changed): " + label)
+                bad += 1
+            elif not run_read_problems(cal, SOURCE.replace(old, new, 1)):
                 print("::error::self-test: mutation not caught: " + label)
                 bad += 1
         rclone = copy.deepcopy(cal)

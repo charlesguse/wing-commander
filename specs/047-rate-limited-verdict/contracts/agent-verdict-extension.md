@@ -99,4 +99,4 @@ arbitrary strings, passed through display-only).
 `wing-commander-agent-verdict` step classifies each run
 (healthy/exhausted/failed/unclassifiable) from the transcript alone")
 gains the fifth value in the same enumeration, plus one sentence naming
-Gate 22's three new cases and the new FR-015b gate (contracts/exemption-gate.md), immediately after the existing Gate 22/23 sentence.
+Gate 185's three new cases and the new FR-015b gate (contracts/exemption-gate.md), immediately after the existing Gate 185/23 sentence.

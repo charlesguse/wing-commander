@@ -27,10 +27,22 @@ still runs. Where the opt-in is set, a proof that cannot run fails. Every
 run also checks that lint-workflows.yml's isolation step still sets the
 opt-in, so dropping it fails here instead of quietly skipping the proof.
 
+The proof runs the code-run step the way run-local-gates.py runs every
+gate (#1338): TMPDIR is a private 0700 directory and WC_OS_TMPDIR names
+the OS temp dir. The sandbox user cannot enter that private directory, so
+a sandbox work directory under it fails every copy and stages nothing;
+the board loop's contained gate suite failed this gate that way while
+lint, which runs it in its own step, stayed green. The hostile targets
+and the alive marker sit under the OS temp dir for the same reason: under
+the private directory the sandbox could not reach them, and (b) would
+pass untested.
+
 `--self-test` proves the static checks fail on a mutated workflow, that
 the proof is required exactly where the opt-in is set, that a missing
 proof fails under the opt-in, that a root container without it skips
-with the note, and that lint-workflows.yml losing the opt-in is caught.
+with the note, that lint-workflows.yml losing the opt-in is caught, and
+that under a private 0700 TMPDIR the sandbox puts its work directory
+somewhere its user can enter, or refuses by name when it cannot.
 """
 import copy
 import json
@@ -47,7 +59,9 @@ import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import wc_lint_gate_source  # noqa: E402
 import wc_shared_review  # noqa: E402
+from wc_shell_harness import production_shell  # noqa: E402
 
 WORKFLOW = os.path.join(HERE, "..", "workflows", "shared-pr-reviewer.yml")
 LINT_WORKFLOW = os.path.join(HERE, "..", "workflows", "lint-workflows.yml")
@@ -407,24 +421,9 @@ def proof_required(environ):
 def opt_in_problems(lint_wf):
     """The lint runner is where the proof is required, and only its step's
     env: says so; GITHUB_ACTIONS no longer does (#1235). A dropped opt-in
-    would turn the lint run's proof into a skip note with nothing failing,
-    so every step that runs this gate without --self-test must set it."""
-    steps = []
-    for job in ((lint_wf or {}).get("jobs") or {}).values():
-        for step in (job or {}).get("steps") or []:
-            run = str((step or {}).get("run") or "")
-            if "verify-shared-review-isolation.py" in run and "--self-test" not in run:
-                env = {}
-                for block in ((lint_wf or {}).get("env"), (job or {}).get("env"), step.get("env")):
-                    # GitHub passes an unquoted YAML true as the string "true".
-                    env.update({str(k): "true" if v is True else str(v)
-                                for k, v in (block or {}).items()})
-                steps.append((str(step.get("name") or "(unnamed step)"), env))
-    if not steps:
-        return ["lint-workflows.yml no longer runs verify-shared-review-isolation.py"]
-    return ["lint-workflows.yml step '{0}' does not set {1}: \"true\", so the lint run "
-            "would skip the SC-008 (a)/(b) proof".format(name, OPT_IN)
-            for name, env in steps if not proof_required(env)]
+    would turn the lint run's proof into a skip note with nothing failing."""
+    return wc_lint_gate_source.opt_in_problems(
+        lint_wf, "verify-shared-review-isolation.py", OPT_IN, "skip the SC-008 (a)/(b) proof")
 
 
 def unproven_outcome(environ, reason):
@@ -472,8 +471,14 @@ def dynamic_problems(wf):
     if step is None:
         return ["no code-run step to run"]
     problems = []
-    work = tempfile.mkdtemp(prefix="wc-isolation-")
-    alive = os.path.join(tempfile.gettempdir(), "wc-hostile-alive-" + uuid.uuid4().hex)
+    # The hostile targets and the alive marker sit where the sandbox user
+    # can reach them, as they would on the code-run runner, even when this
+    # gate runs under run-local-gates.py's private TMPDIR: under that
+    # directory every write would fail for want of a path, and (b) would
+    # pass without being tested.
+    base = wc_shared_review.sandbox_tmp_root()
+    work = tempfile.mkdtemp(prefix="wc-isolation-", dir=base)
+    alive = os.path.join(base, "wc-hostile-alive-" + uuid.uuid4().hex)
     try:
         os.chmod(work, 0o755)
         trees = os.path.join(work, "trees")
@@ -485,6 +490,14 @@ def dynamic_problems(wf):
             fh.write(PROBE + "\0")
         open(os.path.join(work, "input", "modified-files.txt"), "w").close()
         env = dict(os.environ)
+        # The step runs as run-local-gates.py runs every gate (#1338): TMPDIR
+        # is a private 0700 directory and WC_OS_TMPDIR names the OS temp
+        # dir. A sandbox that put its work directory under TMPDIR could not
+        # copy a tree into it, and nothing would be staged.
+        private_tmp = tempfile.mkdtemp(prefix="private-tmp-", dir=work)
+        os.chmod(private_tmp, 0o700)
+        env.update({"TMPDIR": private_tmp, "TEMP": private_tmp, "TMP": private_tmp,
+                    "WC_OS_TMPDIR": base})
         runner_files = {}
         fake = os.path.join(work, "_runner_file_commands")
         for var in RUNNER_FILES:
@@ -510,7 +523,8 @@ def dynamic_problems(wf):
         script = os.path.join(work, "step.sh")
         with open(script, "w", encoding="utf-8") as fh:
             fh.write(str(step.get("run")))
-        proc = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", script], cwd=work,
+        shell = production_shell(step, wf["jobs"]["code-run"], wf)
+        proc = subprocess.run([script if a == "{0}" else a for a in shell], cwd=work,
                               env=env, capture_output=True, text=True, timeout=600)
         if proc.returncode != 0:
             problems.append("the code-run step failed ({0}): {1}".format(
@@ -556,6 +570,91 @@ def dynamic_problems(wf):
         subprocess.run(["sudo", "-n", "rm", "-rf", "--one-file-system", work, alive], capture_output=True)
         shutil.rmtree(work, ignore_errors=True)
     return problems
+
+
+class _HostlessSandbox(wc_shared_review.UidSandbox):
+    """UidSandbox.open with the host check and the kill stubbed, so the
+    choice of work directory can be tested on any POSIX host, root
+    included."""
+
+    def _check_host(self):
+        return None
+
+    def _kill_all(self):
+        return None
+
+
+def private_tmpdir_problems(host=None):
+    """run-local-gates.py runs every gate with TMPDIR pointed at a private
+    0700 directory and WC_OS_TMPDIR naming the OS temp dir (#1338). The
+    sandbox work directory must not land under that private directory,
+    which the sandbox user cannot enter, and a parent it cannot enter is
+    refused by name instead of failing every copy. `host` (default: the
+    sandbox temp root) holds the case; when a directory above it is itself
+    one other users cannot enter -- a 0700 home as the code-run job's
+    TMPDIR, macOS's per-user temp dir -- the refusal must name that
+    directory instead, so the result never depends on the host's temp dir.
+    Returns a failure count."""
+    if os.name != "posix":
+        return 0
+    bad = 0
+    saved = {k: os.environ.get(k) for k in ("TMPDIR", "WC_OS_TMPDIR")}
+    saved_tempdir = tempfile.tempdir
+    # Under run-local-gates.py the default temp dir is itself private.
+    base = tempfile.mkdtemp(prefix="wc-isolation-tmp-",
+                            dir=host or wc_shared_review.sandbox_tmp_root())
+    try:
+        os.chmod(base, 0o755)
+        host_blocked = wc_shared_review.untraversable_ancestor(os.path.join(base, "x"))
+        private = os.path.join(base, "private")
+        os.mkdir(private, 0o700)
+        os.chmod(private, 0o700)
+        src = os.path.join(base, "src")
+        os.makedirs(os.path.join(src, ".github", "scripts"))
+        os.environ["TMPDIR"] = private
+        tempfile.tempdir = None
+        for label, os_tmp in (("WC_OS_TMPDIR set", base), ("WC_OS_TMPDIR unset", None)):
+            if os_tmp is None:
+                os.environ.pop("WC_OS_TMPDIR", None)
+            else:
+                os.environ["WC_OS_TMPDIR"] = os_tmp
+            box = _HostlessSandbox()
+            try:
+                box.open(src, src)
+                err = None
+            except wc_shared_review.SandboxUnavailable as exc:
+                err = str(exc)
+            work = box.work or ""
+            if os_tmp is not None and host_blocked:
+                inside = bool(work) and os.path.commonpath(
+                    [os.path.abspath(work), private]) == private
+                if inside or not (err and host_blocked in err):
+                    print("::error::self-test: with {0} under {1}, which other users cannot "
+                          "enter, the sandbox did not refuse by naming it (work {2}, got "
+                          "{3!r})".format(label, host_blocked, work, err))
+                    bad += 1
+            elif os_tmp is not None:
+                inside = os.path.commonpath([os.path.abspath(work), private]) == private
+                if err or inside or wc_shared_review.untraversable_ancestor(work):
+                    print("::error::self-test: under a private 0700 TMPDIR with {0}, the sandbox "
+                          "work directory {1} is not one the sandbox user can enter ({2})".format(
+                              label, work, err))
+                    bad += 1
+            elif not (err and private in err and "WC_OS_TMPDIR" in err):
+                print("::error::self-test: under a private 0700 TMPDIR with {0}, the sandbox "
+                      "did not refuse the work directory {1} by name (got {2!r})".format(
+                          label, work, err))
+                bad += 1
+            box.close()
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        tempfile.tempdir = saved_tempdir
+        shutil.rmtree(base, ignore_errors=True)
+    return bad
 
 
 def main():
@@ -636,6 +735,16 @@ def main():
                 print("::error::self-test: lint-workflows.yml losing the " + OPT_IN
                       + " opt-in (" + label + ") is not caught")
                 bad += 1
+        bad += private_tmpdir_problems()
+        # The same case under a host temp dir other users cannot enter (the
+        # code-run job's 0700 home TMPDIR, macOS's per-user temp dir).
+        closed = tempfile.mkdtemp(prefix="wc-isolation-closed-",
+                                  dir=wc_shared_review.sandbox_tmp_root())
+        try:
+            os.chmod(closed, 0o700)
+            bad += private_tmpdir_problems(host=closed)
+        finally:
+            shutil.rmtree(closed, ignore_errors=True)
         root = "needs a non-root POSIX runner user"
         got, notes = unproven_outcome({OPT_IN: "true", "GITHUB_ACTIONS": "true"}, root)
         if not got or notes:

@@ -323,6 +323,8 @@ def main():
             for a, l in zip(argv, argv[1:]):
                 if a == "--add-label" and l not in iss["labels"]:
                     iss["labels"].append(l)
+                if a == "--remove-label" and l in iss["labels"]:
+                    iss["labels"].remove(l)
             save(s); return 0
         if sub == "comment":
             if not iss:

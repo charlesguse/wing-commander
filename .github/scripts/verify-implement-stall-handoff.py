@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gate 165 — implement stall hand-off and honest remaining-work reporting.
+"""Gate 189 — implement stall hand-off and honest remaining-work reporting.
 
 WHY THIS EXISTS
 ----------------
@@ -25,6 +25,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import wc_shell_harness as harness  # noqa: E402
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FIXTURES = os.path.join(ROOT, ".github", "scripts", "fixtures",
                         "117-implement-stall-handoff")
@@ -34,6 +37,9 @@ COMPOSITE = os.path.join(ROOT, ".github", "actions",
 
 FAILURES = []
 CASES = 0
+
+# pr-conversation.yml's step that posts the re-dispatch reply (FR-011).
+REENTRY_STEP = "Reply to this review's fold(s)"
 
 
 def fail(msg):
@@ -52,6 +58,21 @@ def check_equal(name, actual, expected):
     if actual != expected:
         fail(f"{name}: output differs from expected\n--- expected\n{expected}"
              f"--- actual\n{actual}")
+
+
+def run_under_shell(script, shell, cwd=None, env=None):
+    """Run shipped step body `script` under `shell`, the production shell
+    template (wc_shell_harness.step_shell / production_shell: `bash -e {0}`
+    for a workflow step that names none, `bash --noprofile --norc -eo
+    pipefail {0}` for a composite's `shell: bash`), as a file the way the
+    runner hands it over. A bare `bash -c` has no errexit or pipefail, so a
+    command failing mid-step passed here that fails on the runner (#889,
+    found by the code review of #1378)."""
+    path = os.path.join(_tmpdir("wc-117-shell-"), "step.sh")
+    with open(path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(script)
+    return run([harness.resolve_bash() if a == "bash" else a.replace("{0}", path)
+                for a in shell], cwd=cwd, env=env)
 
 
 def run(cmd, cwd=None, env=None):
@@ -203,7 +224,8 @@ def run_remaining_work_composite(renderer, impl_text):
     import yaml
     action = yaml.safe_load(read(os.path.join(
         ROOT, ".github", "actions", "wing-commander-remaining-work", "action.yml")))
-    script = next(st["run"] for st in action["runs"]["steps"] if st.get("id") == "render")
+    step = next(st for st in action["runs"]["steps"] if st.get("id") == "render")
+    script = step["run"]
     tmp = _tmpdir("wc-117-composite-")
     os.makedirs(os.path.join(tmp, "_shared"))
     os.makedirs(os.path.join(tmp, "action"))
@@ -214,7 +236,7 @@ def run_remaining_work_composite(renderer, impl_text):
            "RUNNER_TEMP": tmp, "GITHUB_OUTPUT": out_file,
            "MAINTAINER_ITEMS": "", "IMPL_ITEMS": impl_text, "ROUTED_ITEMS": "",
            "OUTPUT_PATH": report}
-    proc = run(["bash", "-c", script], env=env)
+    proc = run_under_shell(script, harness.production_shell(step), env=env)
     outputs = dict(line.split("=", 1) for line in
                    (read(out_file).splitlines() if os.path.exists(out_file) else []))
     return proc, outputs, (read(report) if os.path.exists(report) else None)
@@ -446,13 +468,20 @@ def _workflow_step(name):
                 for st in job.get("steps", []) if st.get("name") == name)
 
 
-def _run_block(script, cwd, env_over):
-    """Run a run: block with a fresh GITHUB_OUTPUT; return (proc, outputs)."""
+def _step_shell(workflow, name):
+    """The production shell template of step `name` in .github/workflows/
+    `workflow`, read from the shipped YAML."""
+    return harness.step_shell(os.path.join(ROOT, ".github", "workflows", workflow), name)
+
+
+def _run_block(script, shell, cwd, env_over):
+    """Run a run: block under its production shell `shell` with a fresh
+    GITHUB_OUTPUT; return (proc, outputs)."""
     tmp = _tmpdir("wc-117-step-")
     out_file = os.path.join(tmp, "github-output")
     env = {**os.environ, "GITHUB_OUTPUT": out_file, "RUNNER_TEMP": tmp,
            "GITHUB_STEP_SUMMARY": os.path.join(tmp, "summary"), **env_over}
-    proc = run(["bash", "-e", "-c", script], cwd=cwd, env=env)
+    proc = run_under_shell(script, shell, cwd=cwd, env=env)
     return proc, parse_kv(read(out_file) if os.path.exists(out_file) else "")
 
 
@@ -488,11 +517,13 @@ def check_task_identity_across_cycles():
 
     action = yaml.safe_load(read(os.path.join(
         ROOT, ".github", "actions", "wing-commander-implement-outcome", "action.yml")))
-    outcome_script = next(st["run"] for st in action["runs"]["steps"] if st.get("id") == "validate")
+    outcome_step = next(st for st in action["runs"]["steps"] if st.get("id") == "validate")
+    outcome_script, outcome_shell = outcome_step["run"], harness.production_shell(outcome_step)
     record_script = _workflow_step("Record truncated-cycle count")["run"]
+    record_shell = _step_shell("implement.yml", "Record truncated-cycle count")
 
     def cycle(base, tip, iteration="2"):
-        _, comp = _run_block(outcome_script, repo, {
+        _, comp = _run_block(outcome_script, outcome_shell, repo, {
             "GITHUB_ACTION_PATH": os.path.join(ROOT, ".github", "actions",
                                                "wing-commander-implement-outcome"),
             "BLOCKER_PATH": os.path.join(_tmpdir("wc-117-b-"), "none.json"),
@@ -511,7 +542,7 @@ def check_task_identity_across_cycles():
                "ITERATION": iteration, "MAX_ITERATIONS": "5"}
         got = parse_kv(run(["bash", comp.get("decide-script") or os.path.join(
             SHARED, "decide-implement-outcome.sh")], env=env).stdout)
-        proc, rec = _run_block(record_script, repo, {
+        proc, rec = _run_block(record_script, record_shell, repo, {
             "SLUG": slug, "SPEC_DIR": spec_dir, "SPEC_PREFIX": prefix,
             "TRUNCATED": "false", "TIER": "", "BOT_SLUG": "gate",
             "DROPPED_IDS": got.get("dropped-ids", ""), "DROPPED_KNOWN": "true"})
@@ -696,7 +727,7 @@ def run_dispatch_step(env_over):
            "GITHUB_SERVER_URL": "https://github.example",
            "GITHUB_REPOSITORY": "o/r", "GITHUB_RUN_ID": "1"}
     env.update(env_over)
-    proc = run(["bash", "-e", "-c", script], env=env)
+    proc = run_under_shell(script, _step_shell("implement.yml", "Dispatch next step"), env=env)
     return (proc, read(calls) if os.path.exists(calls) else "",
             read(summary) if os.path.exists(summary) else "")
 
@@ -749,6 +780,7 @@ def check_recorded_iteration_validated():
     the guard, and pass an integer through unchanged."""
     global CASES
     script = _workflow_step("Verify spec artifacts match the dispatch")["run"]
+    shell = _step_shell("implement.yml", "Verify spec artifacts match the dispatch")
     spec_dir = "specs/117-x"
     for label, value, want_refused in (
             ("integer", 3, False),
@@ -767,7 +799,7 @@ def check_recorded_iteration_validated():
             meta["iteration"] = value
         with open(os.path.join(tmp, spec_dir, "spec-meta.json"), "w", encoding="utf-8") as fh:
             json.dump(meta, fh)
-        proc, out = _run_block(script, tmp, {"SPEC_DIR": spec_dir, "SPEC_DIR_REL": spec_dir,
+        proc, out = _run_block(script, shell, tmp, {"SPEC_DIR": spec_dir, "SPEC_DIR_REL": spec_dir,
                                              "ISSUE": "1"})
         refused = out.get("refused") == "true"
         CASES += 1
@@ -810,6 +842,9 @@ def check_reentry_remaining():
     pr-conversation.yml and run, so the gate exercises the shipped text."""
     global CASES
     text = read(os.path.join(ROOT, ".github", "workflows", "pr-conversation.yml"))
+    # The block is cut from the "Reply to this review's fold(s)" step: it
+    # runs under that step's shell.
+    REENTRY_SHELL = _step_shell("pr-conversation.yml", REENTRY_STEP)
     m = re.search(r"          remaining=0\n(.*?\n          fi\n)", text, re.S)
     CASES += 1
     if not m:
@@ -823,8 +858,8 @@ def check_reentry_remaining():
     snippet = "remaining=0\n" + m.group(1)
     for nxt, cap, want in (("4", "5", "1"), ("5", "5", "0"), ("7", "5", "0")):
         CASES += 1
-        res = run(["bash", "-c", snippet + 'echo "$remaining"'],
-                  env={**os.environ, "next": nxt, "MAX_ITERATIONS": cap})
+        res = run_under_shell(snippet + 'echo "$remaining"', REENTRY_SHELL,
+                              env={**os.environ, "next": nxt, "MAX_ITERATIONS": cap})
         if res.stdout.strip() != want:
             fail(f"remaining-count iteration {nxt} of {cap}: got {res.stdout.strip()!r}, want {want!r}")
 
@@ -844,6 +879,7 @@ def check_review_explained_lookup():
     steps = [st for job in doc["jobs"].values() for st in job.get("steps", [])]
     script = next(st["run"] for st in steps
                   if st.get("name") == "Check for an earlier review-stage explanation")
+    shell = _step_shell("implement.yml", "Check for an earlier review-stage explanation")
     body = next(st["with"]["body"] for st in steps
                 if st.get("name") == "Explain skipped dispatch at review stage")
     m = re.search(r"<!-- wing-commander-review-explained: .*? -->", body)
@@ -878,7 +914,7 @@ def check_review_explained_lookup():
                "COMMENTS": comments, "GITHUB_OUTPUT": out,
                "GH_REPO": "o/r", "ISSUE_NUMBER": "1",
                "RECORDED": recorded, "ITERATION": dispatched}
-        proc = run(["bash", "-e", "-c", script], env=env)
+        proc = run_under_shell(script, shell, env=env)
         got = parse_kv(read(out)).get("explained") if os.path.exists(out) else None
         CASES += 1
         if got != want:
@@ -893,7 +929,7 @@ def check_reentry_lifecycle_notice():
     import yaml
     doc = yaml.safe_load(read(os.path.join(ROOT, ".github", "workflows", "pr-conversation.yml")))
     script = next(st["run"] for job in doc["jobs"].values()
-                  for st in job.get("steps", []) if st.get("name") == "Reply to this review's fold(s)")
+                  for st in job.get("steps", []) if st.get("name") == REENTRY_STEP)
     tmp = _tmpdir("wc-117-reentry-")
     calls = os.path.join(tmp, "calls")
     with open(os.path.join(tmp, "gh"), "w", encoding="utf-8") as fh:
@@ -905,7 +941,7 @@ def check_reentry_lifecycle_notice():
            "FOLDED": "true", "PR_NUMBER": "7", "SPEC_DIR": "specs/117-x",
            "ISSUE": "42", "DISPATCHED": "true", "NEXT_ITERATION": "4",
            "FOLDED_SUMMARY": "- a fold", "RUN_URL": "", "MAX_ITERATIONS": "5"}
-    proc = run(["bash", "-c", script], env=env)
+    proc = run_under_shell(script, _step_shell("pr-conversation.yml", REENTRY_STEP), env=env)
     got = read(calls) if os.path.exists(calls) else ""
     CASES += 1
     if proc.returncode != 0 or not re.search(
@@ -941,7 +977,26 @@ def check_single_home():
         fail("lint-workflows.yml does not invoke verify-implement-stall-handoff.py")
 
 
+def check_shell_probe():
+    """run_under_shell runs a body under the template it is given, errexit
+    and (for `shell: bash`) pipefail included: a failing command ahead of a
+    line, or a failing first stage of a pipeline, stops the step before it
+    prints `survived`, exactly where a bare `bash -c` kept going."""
+    global CASES
+    for label, shell, body, stops in (
+            ("bash -e: a failing command", harness.UNSPECIFIED_SHELL_HOSTED, "false\necho survived\n", True),
+            ("bash -e: no pipefail", harness.UNSPECIFIED_SHELL_HOSTED, "false | true\necho survived\n", False),
+            ("shell: bash: pipefail", harness.NAMED_SHELLS["bash"], "false | true\necho survived\n", True)):
+        proc = run_under_shell(body, shell)
+        survived = "survived" in proc.stdout.split()
+        CASES += 1
+        if survived == stops or (stops and proc.returncode == 0):
+            fail(f"run_under_shell ({label}): rc={proc.returncode} survived={survived}, "
+                 f"want the step {'stopped' if stops else 'to go on'}")
+
+
 def main():
+    check_shell_probe()
     check_review_stage_comment()
     check_reentry_remaining()
     check_single_home()

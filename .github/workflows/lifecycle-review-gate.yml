@@ -88,7 +88,7 @@ jobs:
       review-gate-head-sha: ${{ steps.select.outputs.review-gate-head-sha }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -99,7 +99,7 @@ jobs:
       # "every job, no exceptions" convention (its own `select` job, which
       # is equally always-trusted, does the same).
       - name: Checkout this job's own trusted copy (composites)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           path: .wc-pristine-repo
@@ -382,7 +382,7 @@ jobs:
       ready: ${{ steps.decide.outputs.ready }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -390,7 +390,7 @@ jobs:
       # file-wide uniformity with every other job (see `select`'s own
       # identical note).
       - name: Checkout this job's own trusted copy (composites)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           path: .wc-pristine-repo
@@ -464,7 +464,7 @@ jobs:
           # holds is the one to rely on: the `kill-switch` job plus the
           # job-level `if:` on every job below it, which is to say a pause
           # takes effect on the next run.
-          KILL_SWITCH_PAUSED: ${{ vars.WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED }}
+          KILL_SWITCH_PAUSED: ${{ vars.WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED == 'true' }}
         run: |
           set -uo pipefail
 
@@ -557,12 +557,12 @@ jobs:
       # the exact commit `select` decided to review, and (before select's
       # own same-repo/default-base filter existed) a forked branch sharing
       # this repository's branch name would have resolved to the wrong
-      # commit entirely. `actions/checkout@v5`'s `ref:` accepts a raw SHA;
+      # commit entirely. `actions/checkout@v7`'s `ref:` accepts a raw SHA;
       # the checkout itself is the verification -- it fails outright if
       # that exact commit is not reachable, rather than silently resolving
       # a moved branch tip.
       - name: Checkout the PR's head commit
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.select.outputs.head-sha }}
           fetch-depth: 0
@@ -593,7 +593,7 @@ jobs:
       # supply the code (e.g. wing-commander-context, which mints the App's
       # private key) that reviews it.
       - name: Checkout this job's own trusted copy (composites)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           path: .wc-pristine-repo
@@ -763,8 +763,21 @@ jobs:
               "evidence": {"file_paths": ["..."], "detail": "optional"},
               "in_scope": true|false,
               "line": 42,
+              "failure_class": "silent|loud|none",
+              "silent_description": "one line, only when failure_class is silent",
+              "severity": "important|nit|pre_existing",
+              "security": true|false,
               "fingerprint_basis": {"file_path": "...", "gate_or_artifact": "one line naming what this is"}}]
             ```
+
+            `failure_class` says how a finding outside this PR's scope fails:
+            `silent` when it can produce a wrong result, reading or decision,
+            or skip a check, with no error, red gate or "unreadable" to show
+            it (then `silent_description` must say how, in one line); `loud`
+            when it can only crash, turn a gate red or show a visible error;
+            `none` when it cannot change any output at all (naming, wording,
+            style). Mark `severity` important and `security` true wherever
+            they apply: those are never dropped.
 
             `line` is optional: the 1-based line in fingerprint_basis.file_path,
             at this PR's head, where the finding sits. Give it whenever the
@@ -838,7 +851,7 @@ jobs:
       - name: Upload metrics record (reviewer)
         if: always() && steps.reviewer.outcome != 'skipped'
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: metrics-record
           path: ${{ runner.temp }}/wing-commander-metrics-record.json
@@ -941,6 +954,20 @@ jobs:
               print("::warning::lifecycle-review-gate reviewer: {0} finding(s) were extracted but all were malformed -- the round will be treated as not completed, not as zero findings".format(dropped))
               parse_failed = True
 
+          # specs/128: annotate each finding with its triage outcome; the
+          # rule lives only in wc_finding_triage. Fallback if it cannot load:
+          # every finding is recorded, never dropped.
+          try:
+              from wc_finding_triage import route as _triage_route
+          except ImportError:
+              _triage_route = None
+          for item in kept:
+              if _triage_route is None:
+                  item["triage"] = {"outcome": "record", "reason": "class unreadable"}
+              else:
+                  _outcome, _reason = _triage_route(item, item.get("in_scope"))
+                  item["triage"] = {"outcome": _outcome, "reason": _reason}
+
           runner_temp = os.environ["RUNNER_TEMP"]
           with open(os.path.join(runner_temp, "lifecycle-review-findings.json"), "w", encoding="utf-8") as fh:
               json.dump(kept, fh)
@@ -960,7 +987,7 @@ jobs:
       # can consume it without redoing extraction.
       - name: Upload the round's extracted findings
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: lifecycle-review-findings
           path: ${{ runner.temp }}/lifecycle-review-findings.json
@@ -996,6 +1023,7 @@ jobs:
           sys.path.insert(0, os.path.join(os.environ["RUNNER_TEMP"], "wc-pristine", "scripts"))
           from board_spec_request_body import fenced_section
           from board_spec_request_body import utf16_len
+          from wc_finding_triage import render_triaged
           from wc_convergence import diff_fingerprint, recorded_diff_lines, round_findings, round_record_marker, void_round_record_marker
 
           runner_temp = os.environ["RUNNER_TEMP"]
@@ -1065,6 +1093,16 @@ jobs:
           if len(findings) > len(shown):
               lines.append("")
               lines.append("{0} more finding(s) not shown.".format(len(findings) - len(shown)))
+          # specs/128: every dropped or rejected finding is listed here with
+          # its reason, rendered by code from the extract step's annotation.
+          triaged = render_triaged([
+              {"title": f.get("title", ""), **(f.get("triage") or {})}
+              for f in findings])
+          if triaged:
+              lines.extend(["", "### Dropped and rejected", "", triaged])
+              for f in findings:
+                  if (f.get("triage") or {}).get("outcome") == "reject":
+                      print("::warning::lifecycle-review-gate reviewer: a finding was rejected (silent, no description) -- it is listed in the review body, not filed")
           lines.extend(tail)
 
           with open(os.path.join(runner_temp, "lifecycle-review-body.md"), "w", encoding="utf-8") as fh:
@@ -1151,7 +1189,7 @@ jobs:
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
 
       - name: Checkout the PR's head ref
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ steps.pr.outputs.branch }}
           fetch-depth: 0
@@ -1167,7 +1205,7 @@ jobs:
       # ".wc-pristine-repo" idiom, byte-for-byte), left untouched by
       # anything that happens to the workspace root after this point.
       - name: Checkout this job's own trusted copy (composites)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           path: .wc-pristine-repo
@@ -1282,7 +1320,7 @@ jobs:
         if: >-
           steps.lifecycle-gate.outputs.is-open == 'true'
           && (needs.review.outputs.in-scope-count != '0' || needs.review.outputs.out-of-scope-count != '0')
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: lifecycle-review-findings
           path: ${{ runner.temp }}/lifecycle-review-findings-artifact
@@ -1340,6 +1378,7 @@ jobs:
           sys.path.insert(0, ".wc-pristine-repo/.github/scripts")
           from wc_review_finding_fingerprint import fingerprint, norm
           from wc_convergence import evaluate, read_round_records, round_findings
+          from wc_finding_triage import route, silent_note
 
           runner_temp = os.environ["RUNNER_TEMP"]
           issue = os.environ["ISSUE"]
@@ -1403,7 +1442,10 @@ jobs:
               if f.get("in_scope") is True:
                   in_scope_survivors.append((f, fp))
               elif f.get("in_scope") is False and fp not in folded_fps:
-                  out_of_scope_survivors.append((f, fp))
+                  # specs/128: the outcome is re-derived here, never read
+                  # from the artifact's annotation; only `record` is filed.
+                  if route(f, False)[0] == "record":
+                      out_of_scope_survivors.append((f, fp))
 
           # Spec 116 FR-002/FR-004/FR-006: an in-scope finding already
           # folded in an earlier round is a recurrence -- it keeps this round
@@ -1465,6 +1507,9 @@ jobs:
               text.extend("- {0}".format(p) for p in paths)
               if detail:
                   text.extend(["", "Detail:", str(detail)])
+              note = silent_note(f)
+              if note:
+                  text.extend(["", "How it fails silently: {0}".format(note)])
               body_lines = ["Found by the code review of #{0}.".format(os.environ["PR_NUMBER"]),
                            "", "\n".join(text), "", marker]
               body_path = os.path.join(oos_dir, "oos-{0}.md".format(i))
@@ -1669,12 +1714,12 @@ jobs:
       # have to special-case), even though the workspace root here is
       # already trusted on its own.
       - name: Checkout (trusted, default branch)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Checkout this job's own trusted copy (composites)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           path: .wc-pristine-repo
@@ -1892,12 +1937,12 @@ jobs:
       # gives it the same trusted-copy layout every other job in this file
       # uses, matching `report`'s own reasoning.
       - name: Checkout (trusted, default branch)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Checkout this job's own trusted copy (composites)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           path: .wc-pristine-repo
@@ -1974,7 +2019,7 @@ jobs:
           GH_TOKEN: ${{ steps.ctx.outputs.token }}
           PR_NUMBER: ${{ needs.select.outputs.pr-number }}
           BOT_SLUG: ${{ steps.ctx.outputs.bot-slug }}
-          KILL_SWITCH_PAUSED: ${{ vars.WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED }}
+          KILL_SWITCH_PAUSED: ${{ vars.WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED == 'true' }}
           REVIEW_GATE_JSON: ${{ steps.review-gate.outputs.json }}
         run: |
           set -euo pipefail
@@ -2128,6 +2173,9 @@ jobs:
       # green one whose only evidence is an issue comment.
       - name: Fail the job on an attempted-but-failed merge
         if: steps.merge.outcome == 'failure'
+        env:
+          PR_NUMBER: ${{ needs.select.outputs.pr-number }}
+          FAILURE_KIND: ${{ steps.merge.outputs.failure-kind }}
         run: |
-          echo "::error::lifecycle-review-gate: the merge of PR #${{ needs.select.outputs.pr-number }} was attempted and failed (${{ steps.merge.outputs.failure-kind }}); the reason is stated on the lifecycle issue."
+          echo "::error::lifecycle-review-gate: the merge of PR #${PR_NUMBER} was attempted and failed (${FAILURE_KIND}); the reason is stated on the lifecycle issue."
           exit 1

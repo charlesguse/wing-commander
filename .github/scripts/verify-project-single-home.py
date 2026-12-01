@@ -41,6 +41,7 @@ import re
 import sys
 
 from wc_published_stages import published_stages
+from wc_shell_harness import production_shell
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FIXTURES = os.path.join(ROOT, ".github", "scripts", "fixtures", "project-single-home")
@@ -102,12 +103,14 @@ ALLOWED = {
 # name the inline split would read differently. check_split_parity()
 # runs each of them against the parser, so an allowance is never just
 # trusted.
+PREPARE_COMPOSITE = ".github/actions/wing-commander-gate-suite-prepare/action.yml"
 INLINE_SPLIT_ALLOWED = {
     ".github/workflows/plan.yml": 2,              # resolve-spec
     ".github/workflows/tasks.yml": 6,             # resolve-spec x3
     ".github/workflows/cleanup.yml": 1,           # select
     ".github/workflows/pr-conversation.yml": 2,   # resolve-identity
-    ".github/workflows/implement.yml": 1,         # gate-suite-implement-cycle
+    # spec 133: the one home of the gate-suite jobs' branch resolve.
+    PREPARE_COMPOSITE: 1,                         # wing-commander-gate-suite-prepare
 }
 for _rel, _n in INLINE_SPLIT_ALLOWED.items():
     ALLOWED.setdefault(_rel, {})["inline-project-split"] = _n
@@ -125,7 +128,8 @@ INLINE_SPLIT_SITES = (
     (".github/workflows/tasks.yml", "stalled-approved", "identity"),
     (".github/workflows/cleanup.yml", "select", "pick"),
     (".github/workflows/pr-conversation.yml", "resolve-identity", "identity"),
-    (".github/workflows/implement.yml", "gate-suite-implement-cycle", "head"),
+    # A composite, not a workflow: its steps sit under runs: (job "runs").
+    (PREPARE_COMPOSITE, "runs", "head"),
 )
 # Root, one project segment and a nested project; implement branches also
 # carry -iterN.
@@ -174,8 +178,11 @@ def _load_steps(texts):
     for rel, job, sid in INLINE_SPLIT_SITES:
         if rel not in docs:
             docs[rel] = yaml.safe_load(texts[rel])
-        found = [st for st in (docs[rel].get("jobs", {}).get(job, {}).get("steps") or [])
-                 if st.get("id") == sid]
+        if rel == PREPARE_COMPOSITE:
+            listed = (docs[rel].get("runs") or {}).get("steps") or []
+        else:
+            listed = docs[rel].get("jobs", {}).get(job, {}).get("steps") or []
+        found = [st for st in listed if st.get("id") == sid]
         if len(found) != 1:
             errors.append(f"{rel}: split-parity site {job}/{sid} not found (update INLINE_SPLIT_SITES)")
         else:
@@ -194,9 +201,22 @@ def _parser(kind, name):
     return dict(line.split("=", 1) for line in out.stdout.splitlines() if "=" in line)
 
 
-def _run_step(step, env, tmp):
-    """Run a step's `run:` as the runner would (its shell), with `env` and
-    a `gh` stub; return its GITHUB_OUTPUT as a dict, or (None, reason)."""
+def _site_shell(texts, rel, job, step):
+    """The production shell argv of `step` in job `job` of workflow `rel`;
+    for a composite action (no jobs:, steps under runs:) the step's own
+    `shell:` -- the runner has no job or workflow default there."""
+    import yaml
+
+    doc = yaml.safe_load(texts[rel])
+    if "jobs" not in doc and "runs" in doc:
+        return production_shell(step)
+    return production_shell(step, doc["jobs"][job], doc)
+
+
+def _run_step(step, env, tmp, shell):
+    """Run a step's `run:` as the runner would (`shell`, its production
+    shell argv), with `env` and a `gh` stub; return its GITHUB_OUTPUT as a
+    dict, or (None, reason)."""
     import subprocess
 
     bindir = os.path.join(tmp, "bin")
@@ -223,8 +243,8 @@ def _run_step(step, env, tmp):
         "GITHUB_STEP_SUMMARY": os.path.join(tmp, "summary"),
         "GITHUB_REPOSITORY": "owner/repo", **env,
     }
-    flags = ["--noprofile", "--norc", "-eo", "pipefail"] if step.get("shell") == "bash" else ["-e"]
-    res = subprocess.run(["bash", *flags, script], capture_output=True, text=True,
+    res = subprocess.run([script if a == "{0}" else a for a in shell],
+                         capture_output=True, text=True,
                          env=full_env, cwd=tmp)
     if res.returncode != 0:
         return None, f"exited {res.returncode}: {(res.stdout + res.stderr).strip()[:300]}"
@@ -269,7 +289,7 @@ def _site_cases(rel, job, sid, name):
                                  "STUB_BASE_REF": "main", "STUB_HEAD_REF": "spec/" + name,
                                  **SPLIT_PREFIXES},
                  {"qualifies": "true", "slug": name, **want})]
-    if rel.endswith("implement.yml"):
+    if rel == PREPARE_COMPOSITE:
         # The ref the step builds must parse back to the spec dir it was given.
         return [("spec dir", {"SPEC_DIR_INPUT": p["spec_dir"], "SPEC_PREFIX": "spec/"},
                  {"ref": "spec/" + p["qualified"]})]
@@ -299,11 +319,12 @@ def check_split_parity(texts, only=None):
     for (rel, job, sid), step in steps.items():
         if only is not None and rel != only:
             continue
+        shell = _site_shell(texts, rel, job, step)
         for name in SPLIT_FIXTURE_NAMES:
             for label, env, want in _site_cases(rel, job, sid, name):
                 tmp = tempfile.mkdtemp(prefix="wc-split-parity-")
                 try:
-                    got, why = _run_step(step, env, tmp)
+                    got, why = _run_step(step, env, tmp, shell)
                 finally:
                     shutil.rmtree(tmp, ignore_errors=True)
                 where = f"{rel} {job}/{sid} ({name}, {label})"
@@ -325,7 +346,7 @@ SPLIT_PARITY_MUTATIONS = (
      "a spec dir that keeps the project's inner segments"),
     (".github/workflows/cleanup.yml", 'slug="${slug%-iter*}"', ':',
      "an implement branch's -iterN kept in the spec dir"),
-    (".github/workflows/implement.yml", '${SPEC_DIR_INPUT#"${project_part}specs/"}',
+    (PREPARE_COMPOSITE, '${SPEC_DIR_INPUT#"${project_part}specs/"}',
      '${SPEC_DIR_INPUT##*/}', "a ref that drops the project"),
 )
 
@@ -340,6 +361,18 @@ def check_split_parity_catches_mutations(texts):
         mutated[rel] = texts[rel].replace(old, new, 1)
         if not check_split_parity(mutated, only=rel):
             errors.append(f"split-parity check missed {what} in {rel}")
+    # A composite site resolves to its step's own shell: (it has no jobs:).
+    steps, _ = _load_steps(texts)
+    for (rel, job, sid), step in steps.items():
+        if rel != PREPARE_COMPOSITE:
+            continue
+        try:
+            got = _site_shell(texts, rel, job, step)
+        except (KeyError, ValueError) as exc:
+            got = f"{type(exc).__name__}: {exc}"
+        if got != production_shell(step):
+            errors.append(f"{rel} {job}/{sid}: composite shell resolved to {got!r}, "
+                          f"not its step's shell: {step.get('shell')!r}")
     # A split added to a step the site list does not name is refused too.
     rel = ".github/workflows/plan.yml"
     extra = dict(texts)

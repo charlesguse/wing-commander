@@ -10,4 +10,11 @@
 #   bash .github/scripts/wc_convergence_tests/run-tests.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-python3 -I -m unittest discover -s "$HERE" -p 'test_*.py'
+# A passing run must print no ::error:: workflow command: GitHub Actions
+# turns each one into an error annotation on a green check (#1386).
+out="$(python3 -I -m unittest discover -s "$HERE" -p 'test_*.py' 2>&1)" || { printf '%s\n' "$out"; exit 1; }
+printf '%s\n' "$out"
+if grep -q '^::error::' <<<"$out"; then
+  echo "wc_convergence_tests: a passing test printed an ::error:: line (above); capture it" >&2
+  exit 1
+fi

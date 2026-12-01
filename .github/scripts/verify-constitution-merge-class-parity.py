@@ -32,6 +32,11 @@ a board-loop merge call with no switch, and a constitution that names the
 switch while board-loop.yml never gates on it, each fail. Constitution
 2.6.0 (#1064) names the switch in Principle X.
 
+A third check keeps the principle reader in one home (#889): every
+`.py`, `.yml`, `.yaml`, `.sh` and `.jq` file under .github/ (`tests/`
+directories skipped) is scanned for a hand-written principle-heading
+regex, and any hit outside .github/scripts/wc_constitution.py fails.
+
 Only Principles V and X's own text counts. The Sync Impact Report comments
 stacked at the top of the file are amendment *history* (CLAUDE.md keeps
 them deliberately); a past report's prose must never be what satisfies a
@@ -59,10 +64,32 @@ BOARD_AUTO_MERGE_VAR = "WING_COMMANDER_BOARD_AUTO_MERGE"
 # self-test fixtures, or a future read-only reporter) is not a capability.
 GH_PR_MERGE_RE = re.compile(r"\bgh\s+pr\s+merge\b")
 
-# The two headings whose text this gate reads (### V. ... / ### X. ...),
-# each running to the next `### ` or `## ` heading.
-PRINCIPLE_HEADING_RE = re.compile(
-    r"^###\s+(?P<numeral>[IVX]+)\.\s", re.MULTILINE)
+# The two principles whose text this gate reads (### V. ... / ### X. ...),
+# each running to the next heading of level 1-3 -- read only through
+# wc_constitution.principle_section, the one home of that reader (#889).
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import wc_constitution  # noqa: E402
+
+# The single-home check (#889): a hand-written principle-heading regex
+# anywhere under .github/ other than wc_constitution.py -- a `^###` (or
+# `^#{3}`) anchor followed by a numeral class (`[IVX]`), a roman-numeral
+# token (`X\.`, `\sX\.`, `(V|X)`, `X\b`), or a value named `numeral` or
+# `principle` spliced in by concatenation or an f-string and followed by an
+# escaped dot (the home's own regex, pasted). A spliced value with any other
+# name (`str(n)`, `{step}`) is a numbered-heading reader such as one of
+# docs/adoption.md's `### 1. ` steps, not a principle reader. Built from
+# parts so this file's own pattern does not match itself.
+SCAN_ROOT = ".github"
+PRINCIPLE_READER_HOME = os.path.join(".github", "scripts", "wc_constitution.py")
+_SPLICED_NAME = r"(?:[Nn]umeral|[Pp]rinciple)"
+HAND_PRINCIPLE_RE = re.compile(
+    r"\^" + "(?:###|#\\{3\\})" + r"[^\n]{0,24}?(?:"
+    r"\[IVX"
+    r"|(?:(?<=[^A-Za-z0-9_])|(?<=\\s)|(?<=\\t))[IVX]+(?:\)?\\\.|\\b|\|)"
+    r"|[\"']\s*\+[^\n+]{0,40}?" + _SPLICED_NAME + r"[^\n+]{0,40}?\+\s*[rbuf]*[\"']\\\."
+    r"|\{[^}\n]*" + _SPLICED_NAME + r"[^}\n]*\}\\\.)")
+SCAN_SUFFIXES = (".py", ".yml", ".yaml", ".sh", ".jq")
 
 # The amendment's own three-class language (contracts/constitution-
 # amendment.md "Required edits" 1 and 3).
@@ -80,18 +107,57 @@ def merge_capability_present(workflow_text):
 
 
 def principle_text(constitution_text, numerals):
-    """The body of each named principle, concatenated. Everything above the
-    first `### <numeral>. ` heading — the stacked Sync Impact Report
-    comments included — is excluded by construction."""
-    matches = list(PRINCIPLE_HEADING_RE.finditer(constitution_text))
+    """The section of each named principle, concatenated. Everything above
+    the first principle heading -- the stacked Sync Impact Report comments
+    included -- is excluded by construction, and each section ends at the
+    next heading of level 1-3, so a later `## ` section never counts as a
+    principle's own text (#889)."""
     chunks = []
-    for i, match in enumerate(matches):
-        if match.group("numeral") not in numerals:
-            continue
-        end = (matches[i + 1].start() if i + 1 < len(matches)
-               else len(constitution_text))
-        chunks.append(constitution_text[match.start():end])
+    for numeral in sorted(numerals):
+        section = wc_constitution.principle_section(constitution_text, numeral)
+        if section is not None:
+            chunks.append(section)
     return "\n".join(chunks)
+
+
+def hand_principle_readers(files):
+    """Single-home check (#889): `files` is [(path, text)]. Returns
+    "path:line" for every hand-written principle-heading regex outside
+    wc_constitution.py."""
+    hits = []
+    for path, text in files:
+        if os.path.normpath(path) == os.path.normpath(PRINCIPLE_READER_HOME):
+            continue
+        for lineno, line in enumerate(text.splitlines(), 1):
+            if HAND_PRINCIPLE_RE.search(line):
+                hits.append("{0}:{1}".format(path, lineno))
+    return hits
+
+
+def _scan_files():
+    for dirpath, dirnames, filenames in os.walk(SCAN_ROOT):
+        dirnames[:] = sorted(d for d in dirnames if d != "tests")
+        for name in sorted(filenames):
+            if name.endswith(SCAN_SUFFIXES):
+                path = os.path.join(dirpath, name)
+                yield path, _read(path)
+
+
+def run_single_home():
+    if not os.path.isfile(PRINCIPLE_READER_HOME):
+        print("::error::verify-constitution-merge-class-parity: {0} does "
+              "not exist; the principle reader has no home.".format(
+                  PRINCIPLE_READER_HOME))
+        return 1
+    hits = hand_principle_readers(_scan_files())
+    for hit in hits:
+        print("::error::verify-constitution-merge-class-parity: {0} carries "
+              "a hand-written principle-heading regex; read a principle "
+              "through wc_constitution.principle_section (#889).".format(hit))
+    if not hits:
+        print("[ok] every constitution principle reader goes through "
+              "{0}.".format(PRINCIPLE_READER_HOME))
+    return 1 if hits else 0
 
 
 def missing_documentation(constitution_text):
@@ -148,7 +214,8 @@ def _read(path):
 
 def run():
     board_rc = run_board()
-    return run_lifecycle() or board_rc
+    home_rc = run_single_home()
+    return run_lifecycle() or board_rc or home_rc
 
 
 def run_board():
@@ -288,6 +355,77 @@ def self_test():
         failures += 1
         print("FAIL sync-impact-report-excluded: the report's prose leaked "
               "into the principle text this gate reads")
+
+    # #889: Principle X is the last `### ` principle. A phrase that appears
+    # only in a later `## ` section is not X's own text, so with the
+    # capability present the gate must still report it missing.
+    below_x = _TWO_CLASS_CONSTITUTION + (
+        "\n## Development Workflow\n\nThe three classes include the "
+        "lifecycle pull request merge, behind "
+        "WING_COMMANDER_LIFECYCLE_AUTO_MERGE and "
+        "WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED.\n")
+    got = check(_MERGE_CODE, below_x)
+    if len(got) == 4:
+        print("PASS phrases-below-principle-x-do-not-count")
+    else:
+        failures += 1
+        print("FAIL phrases-below-principle-x-do-not-count: expected 4 "
+              "missing, got {0!r}".format(got))
+    # ...and the same for the board switch: named only below X, X itself
+    # does not document it.
+    board_below = (_TWO_CLASS_CONSTITUTION
+                   + "\n## Governance\n\nWING_COMMANDER_BOARD_AUTO_MERGE.\n")
+    if BOARD_AUTO_MERGE_VAR not in principle_text(board_below, {"X"}):
+        print("PASS board-switch-below-principle-x-does-not-count")
+    else:
+        failures += 1
+        print("FAIL board-switch-below-principle-x-does-not-count")
+    # An amended X followed by `## ` still passes.
+    if not check(_MERGE_CODE, _THREE_CLASS_CONSTITUTION
+                 + "\n## Governance\n\nNothing here.\n"):
+        print("PASS amended-principle-x-before-h2-passes")
+    else:
+        failures += 1
+        print("FAIL amended-principle-x-before-h2-passes")
+
+    # Single-home check (#889): a second hand-written principle reader is
+    # rejected; the home itself and an unrelated heading regex are not.
+    # (Each fixture is built from `anchor` so this file's own source never
+    # carries the pattern the live scan looks for.)
+    anchor = "^" + "###"
+    hand = [("a.py", 'm = re.search(r"' + anchor + ' X\\..*?", text)\n'),
+            ("b.py", 'R = re.compile(r"' + anchor
+             + '\\s+(?P<numeral>[IVX]+)\\.\\s")\n'),
+            ("c.yml", "run: grep -n '" + anchor + " V\\.' constitution.md\n"),
+            ("f.py", 'm = re.search(r"' + anchor + '\\sX\\.(.*)", t)\n'),
+            ("g.py", 'm = re.search(r"' + anchor + '\\s+(V|X)\\.(.*?)", t)\n'),
+            ("h.py", 'm = re.search(r"' + "^" + "#{3}" + ' X\\.", t)\n'),
+            ("i.py", 'm = re.search(r"' + anchor + ' X\\b", t)\n'),
+            ("j.py", 'm = re.search("' + anchor + ' " + numeral + r"\\.", t)\n'),
+            ("k.py", 'm = re.search(r"' + anchor + '[ \\t]+" + re.escape('
+             'numeral) + r"\\..*?(?=^#{1,3} |\\Z)", t)\n'),
+            ("l.py", 'm = re.search(rf"' + anchor + '\\s+{numeral}\\.", t)\n')]
+    clean = [(PRINCIPLE_READER_HOME,
+              'r"' + anchor + ' X\\." + re.escape(n)\n'),
+             ("d.py", 'R = re.compile(r"' + anchor + '\\s+(\\S+)\\s*$")\n'),
+             ("e.py", 'lines.append("### Proposed")\n'),
+             ("m.py", 'm = re.search(r"' + anchor + ' " + re.escape(stage)'
+              ' + r"\\s*$", t)\n'),
+             ("n.py", 'm = re.search(r"' + anchor + ' (Queued|Parked)\\b", t)\n'),
+             ("o.py", 'm = re.search(r"' + anchor + '\\s+Step\\s+\\d+\\.", t)\n'),
+             # Numbered-step readers (docs/adoption.md's `### 1. ` steps):
+             # the spliced value is a step number, not a numeral.
+             ("p.py", 'm = re.search(r"' + anchor + ' " + str(n) + r"\\.", t)\n'),
+             ("q.py", 'm = re.search(rf"' + anchor + ' {n}\\.", t)\n'),
+             ("r.py", 'm = re.search(rf"' + anchor + ' Gate {num}\\.", t)\n')]
+    got = hand_principle_readers(hand + clean)
+    want = ["a.py:1", "b.py:1", "c.yml:1", "f.py:1", "g.py:1", "h.py:1",
+            "i.py:1", "j.py:1", "k.py:1", "l.py:1"]
+    if got == want:
+        print("PASS single-home-principle-reader")
+    else:
+        failures += 1
+        print("FAIL single-home-principle-reader: {0!r}".format(got))
 
     # A workflow that names the variable but never merges is not a
     # capability (constitution VIII: a gate must be able to distinguish).

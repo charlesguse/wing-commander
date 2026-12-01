@@ -511,9 +511,18 @@ def _gh_lines(path, jq):
     return [json.loads(line) for line in out.splitlines() if line.strip()]
 
 
-def _gh_json(path):
+def _gh_json(path, absent_on_404=False):
+    """One object from `gh api`. A failed read raises, so a transient error
+    never reads as main having no CI run or the repository no release
+    (#889); only a 404 where absent_on_404 says so (a repository with no
+    release yet) is None."""
     r = subprocess.run(["gh", "api", path], capture_output=True, text=True)
-    return json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
+    if r.returncode != 0 and absent_on_404 and "HTTP 404" in r.stderr:
+        return None
+    if r.returncode != 0:
+        sys.stderr.write("board-status: gh api {0} failed: {1}\n".format(path, r.stderr.strip()))
+        raise subprocess.CalledProcessError(r.returncode, ["gh", "api", path], r.stdout, r.stderr)
+    return json.loads(r.stdout) if r.stdout.strip() else None
 
 
 def current_lines(body):
@@ -568,7 +577,7 @@ def snapshot(repo, switches):
     if run:
         main_ci = {"status": run.get("status"), "conclusion": run.get("conclusion"),
                    "sha": run.get("head_sha", ""), "url": run.get("html_url", "")}
-    rel = _gh_json("repos/{0}/releases/latest".format(repo))
+    rel = _gh_json("repos/{0}/releases/latest".format(repo), absent_on_404=True)
     release = {"tag": rel["tag_name"], "published_at": rel.get("published_at")} if rel else None
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {"now": now, "issues": issues, "prs": prs, "maintenance": maintenance,

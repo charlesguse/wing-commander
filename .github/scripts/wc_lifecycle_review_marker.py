@@ -50,7 +50,7 @@ import sys
 # the identical fix for its `-I`-invoked callers. The snapshot directory is
 # trusted, so adding it back is safe.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from board_item_marker import find_latest_marker, marker_regexes  # noqa: E402
+from board_item_marker import find_latest_marker, marker_regexes, render_marker  # noqa: E402
 
 MARKER_NAME = "wing-commander-lifecycle-review-gate"
 MARKER_RE, MARKER_OPEN_RE = marker_regexes(MARKER_NAME)
@@ -80,14 +80,13 @@ def write_marker(round_, head_sha, outcome, findings_open,
     comment's only content) -- the shape `board_item_marker.write_marker()`
     documents for the board loop's own item state, applied to this
     feature's own payload (data-model.md §1)."""
-    payload = json.dumps(
+    return render_marker(
+        MARKER_NAME,
         {"round": round_, "head_sha": head_sha, "outcome": outcome,
          "findings_open": findings_open,
          "folded_fingerprints": folded_fingerprints or [],
          "filed_fingerprints": filed_fingerprints or [],
-         "updated_at": updated_at},
-        sort_keys=True)
-    return "<!-- {0}: {1} -->".format(MARKER_NAME, payload)
+         "updated_at": updated_at})
 
 
 def self_test():

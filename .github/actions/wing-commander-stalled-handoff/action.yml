@@ -75,9 +75,10 @@ runs:
           git config user.name  "${BOT_SLUG}[bot]"
           git config user.email "${BOT_SLUG}[bot]@users.noreply.github.com"
           git commit -m "$COMMIT_STAGE: $SLUG -> stalled (#$ISSUE, $COMMIT_REASON)" || exit 1
-          # spec 095 FR-015/FR-016: an agent ran earlier in both calling
-          # jobs, so the push runs with hooks, fsmonitor and global/system
-          # config neutralised -- see _shared/git-push-hardening.sh.
+          # spec 095 FR-015/FR-016: implement's agent runs earlier in its
+          # job (finalize calls this before its agent, #889), so the push
+          # runs with hooks, fsmonitor and global/system config
+          # neutralised for both -- see _shared/git-push-hardening.sh.
           # shellcheck source=../_shared/git-push-hardening.sh
           . "$GITHUB_ACTION_PATH/../_shared/git-push-hardening.sh" || exit 1
           wc_harden_git_env || exit 1

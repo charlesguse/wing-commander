@@ -17,15 +17,14 @@
     "removed pin cannot leave a stale row behind."
   ],
   "pins": {
-    "actions/checkout@v4": "node20",
-    "actions/checkout@v5": "node24",
+    "actions/checkout@v7": "node24",
     "actions/create-github-app-token@v3": "node24",
-    "actions/download-artifact@v7": "node24",
-    "actions/upload-artifact@v6": "node24",
+    "actions/download-artifact@v8": "node24",
+    "actions/upload-artifact@v7": "node24",
     "anthropics/claude-code-action@v1": "composite",
-    "astral-sh/setup-uv@v10.0.0": "node24",
-    "aws-actions/configure-aws-credentials@v4": "node20",
-    "docker/build-push-action@v6": "node20",
-    "docker/login-action@v3": "node20"
+    "astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d": "node24",
+    "aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd": "node24",
+    "docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc": "node24",
+    "docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550": "node24"
   }
 }

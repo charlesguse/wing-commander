@@ -180,8 +180,8 @@ the one composite output, sees it — and re-invokes `wing-commander-context`
 (or the scratch-token mint) immediately after each agent step to overwrite
 that variable with a fresh mint before any step below reads it. The checkout's
 authenticated remote is refreshed in place — clearing the stale
-`http.https://github.com/.extraheader` config entry `actions/checkout@v5`
-wrote (that header, not the remote URL, is what git's http transport
+`http.https://github.com/.extraheader` config entry `actions/checkout`
+wrote, and from v6 the `includeIf` that pulls it in from `$RUNNER_TEMP` (that header, not the remote URL, is what git's http transport
 actually authenticates with) and re-embedding the fresh token in the remote
 URL — rather than a second `actions/checkout`, so a refresh can never
 disturb an agent's possibly-uncommitted working tree. `implement.yml`'s three sequential agent
@@ -255,8 +255,11 @@ shape (an agent-reachable App private key) reappearing.
 
 ### Concurrency
 Each stage job uses `concurrency: wing-commander-<spec key>` — one spec's stages
-serialize, different specs run in parallel. Intake serializes globally
-(`wing-commander-intake`) so feature numbers can't collide.
+serialize, different specs run in parallel. Intake serializes per issue
+(`wing-commander-intake-run/<issue>`), so intakes for different issues run in
+parallel; feature numbers can't collide because each intake reserves its
+number with a `spec-number:[P/]NNN` label, which GitHub creates atomically,
+and releases it when the job ends (`wing-commander-project`'s `allocate-number`).
 
 GitHub's own concurrency group holds only one pending job at a time, so two
 overlapping stage-9 (`pr-conversation.yml`) runs joining it directly could
@@ -318,11 +321,11 @@ intended budget × 2.5, rounded up) instead of the intended budget directly,
 and a `wing-commander-agent-verdict` step classifies each run
 (healthy/exhausted/rate-limited/failed/unclassifiable) from the transcript
 alone, so a stage can tell a post-hoc-rejected-but-healthy run from a genuine
-failure and continue rather than fail loud on the former. Gate 22
+failure and continue rather than fail loud on the former. Gate 185
 (`verify-agent-verdict.py`) proves that classification under mutation; Gate 23
 (`verify-gate-23.py`) proves every agent call site in the repository carries
 the full ceiling/verdict/fail-loud wiring and catches both a newly-added
-unprotected site and a ceiling regressed back to its intended budget. Gate 22
+unprotected site and a ceiling regressed back to its intended budget. Gate 185
 also carries the `rate-limited` cases (a terminal API 429, a mid-run 429 the
 runtime recovered from, a non-429 API error that must not be widened
 into `rate-limited`, and an unrelated failure that logged only an
@@ -385,8 +388,8 @@ change to the tiering above.
   applies; anything else gets a read-only triage proposal. Spec-shaped
   work the loop finds is filed as a `spec-proposal`, which never starts
   intake: only the owner's own `spec-request` does. A fix-shaped change
-  the loop cannot push (a workflow file, while the App holds no Workflows
-  permission) is held under `board:stalled` for a maintainer, never filed
+  the loop cannot push (a workflow file, while
+  `WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS` is off) is held under `board:stalled` for a maintainer, never filed
   as a spec.
 - Comment triggers: commenter must be OWNER/MEMBER/COLLABORATOR; `Bot`-type
   users never trigger, and the issue's own author gets no exception
@@ -1452,6 +1455,10 @@ one active upgrade cycle at a time):
   decision). The tracking issue's settle marker gains two sub-fields:
   `guard-pr` (the narrated PR, written once per blocking PR) and
   `guard-checked` (a liveness timestamp refreshed every guarded run).
+  A failed `prepare` or `verify` adds a third, `failed=X.Y.Z`, beside the
+  `auto-update:failed` label; `settle` holds that version while it is the
+  latest release and the label is on (#889; the rules are in specs/027's
+  contract).
   The one agent step (`claude-sonnet-5-5`, read-only, structured output) that
   follows decides `clean-bump` (⇒ `prepare`), `needs-migration` (⇒ routed to
   a maintainer, no diff), or `ambiguous-options` (⇒ a `kind: action` question

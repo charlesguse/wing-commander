@@ -1627,32 +1627,49 @@ def check_workflow_text(text):
     return problems
 
 
+def _run_pause_step(step_path, step, value, prefix=""):
+    """Run the guard's pause step under the shell the runner gives it
+    (wc_shell_harness.run_step, `shell: bash` -> -eo pipefail), with
+    `prefix` ahead of its own lines; return (rc, paused). A bare `bash -c`
+    has no errexit, so a command failing mid-step passed here that fails
+    on the runner (#889, found by the code review of #1378)."""
+    import tempfile
+    import wc_shell_harness as harness
+    with tempfile.TemporaryDirectory() as tmp:
+        rc, _out, outputs, _summary = harness.run_step(
+            harness.resolve_bash(), prefix + step["run"], tmp,
+            {"SWITCH_VALUE": value, "SWITCH_NAME": "X", "SCRIPTS": HERE},
+            tmp, shell=harness.step_shell(step_path, step["name"]))
+    return rc, outputs.get("paused") == "true"
+
+
 def check_pause_agreement(text):
     """The pause test the workflow runs (the watch guard's pause step) agrees
     with wc_board_status._switch_on on padded and mixed-case values."""
-    import subprocess
-    import tempfile
     import yaml
     import wc_board_status as bs
     uses = next((s.get("uses") for job in yaml.safe_load(text)["jobs"].values() for s in job["steps"]
                  if s.get("id") == "pause"), None)
     if not uses or not uses.startswith("./"):
         return ["workflow: no step with id pause runs a local composite"]
-    with open(os.path.join(HERE, "..", "..", uses[2:], "action.yml"), encoding="utf-8") as fh:
+    step_path = os.path.join(HERE, "..", "..", uses[2:], "action.yml")
+    with open(step_path, encoding="utf-8") as fh:
         step = next((s for s in yaml.safe_load(fh)["runs"]["steps"] if s.get("id") == "pause"), None)
     if step is None:
         return ["workflow: the guard has no step with id pause"]
     problems = []
     for value in ("true", "TRUE", "  True  ", "\ttrue\n", "false", "", "yes", "truee", "1"):
-        with tempfile.TemporaryDirectory() as tmp:
-            out = os.path.join(tmp, "output")
-            open(out, "w").close()
-            subprocess.run(["bash", "-c", step["run"]], check=True, capture_output=True,
-                           env=dict(os.environ, SWITCH_VALUE=value, SWITCH_NAME="X", GITHUB_OUTPUT=out, SCRIPTS=HERE))
-            with open(out, encoding="utf-8") as fh:
-                got = "paused=true" in fh.read().split()
-        if got != bs._switch_on(value):
+        rc, got = _run_pause_step(step_path, step, value)
+        if rc != 0:
+            problems.append("workflow pause step exited {0} on {1!r}".format(rc, value))
+        elif got != bs._switch_on(value):
             problems.append("workflow pause step disagrees with _switch_on on {0!r}: step={1}".format(value, got))
+    # The step runs with errexit, as on the runner: a command that fails
+    # ahead of its own lines stops it.
+    rc, got = _run_pause_step(step_path, step, "true", prefix="false\n")
+    if rc == 0 or got:
+        problems.append("pause step harness ignored a failing command (rc={0}, paused={1}): "
+                        "it does not run the step under the runner's errexit shell".format(rc, got))
     return problems
 
 
