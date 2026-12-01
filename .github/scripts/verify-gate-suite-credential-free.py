@@ -75,6 +75,7 @@ sys.path.insert(0, HERE)
 from wc_gate_suite_sites import (CONTAINED_COMPOSITE, COVERED_WORKFLOWS,  # noqa: E402
                                  EXEMPT_GATE_SUITE_SITES, SITES, SUITE_INVOCATION_RE, Site,
                                  suite_steps)
+from wc_gha_expr import segments  # noqa: E402
 from wc_regex_probe import finishes  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -135,22 +136,15 @@ def _strings(node):
 
 
 def _expressions(text):
-    """The body of each ${{ }} in `text`, its quoted literals blanked. A
-    `}}` inside a literal (format('}}', ...)) does not end the expression;
-    an unclosed one runs to the end of the text."""
-    i = text.find("${{")
-    while i != -1:
-        j, body = i + 3, []
-        while j < len(text) and not text.startswith("}}", j):
-            m = STRING_LITERAL_RE.match(text, j) if text[j] == "'" else None
-            if m:
-                body.append("''")
-                j = m.end()
-            else:
-                body.append(text[j])
-                j += 1
-        yield "".join(body)
-        i = text.find("${{", j)
+    """The body of each ${{ }} in `text`, its quoted literals blanked.
+    wc_gha_expr.segments does the quote-aware split, so a `}}` inside a
+    literal (format('}}', ...)) does not end the expression. An unclosed
+    `${{` (GitHub refuses the workflow) is read whole, failing closed."""
+    try:
+        bodies = [src for kind, src in segments(text) if kind == "expr"]
+    except ValueError:
+        bodies = [text]
+    return [STRING_LITERAL_RE.sub("''", body) for body in bodies]
 
 
 def names_credential(node):
