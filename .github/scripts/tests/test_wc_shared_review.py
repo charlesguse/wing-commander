@@ -1,8 +1,14 @@
 """Fixtures for wc_shared_review (specs/127-shared-pr-reviewer).
 Run: python3 -I -m unittest discover -s .github/scripts/tests -p 'test_*.py'
 """
+import contextlib
+import io
+import json
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -172,6 +178,107 @@ class Request(unittest.TestCase):
         # The repository defaults to $GITHUB_REPOSITORY, as in Actions.
         with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r"}):
             self.assertEqual(r(5, "see #3. Fixes o/r#8"), {"type": "issue", "ref": "8"})
+
+    def test_purpose_source_falls_back_to_the_title(self):
+        # Session fix PRs titled "Maintenance (#889): ..." (#1400, #1402,
+        # #1403) cite their issue in the title alone; read over the body
+        # alone their round could only be `undetermined`.
+        r = sr.resolve_purpose_source
+        title = "Maintenance (#889): the shared reviewer's record token"
+        self.assertEqual(r(5, "no citation here", "o/r", title), {"type": "issue", "ref": "889"})
+        self.assertEqual(r(5, "", "o/r", title), {"type": "issue", "ref": "889"})
+        # The body is read first, whatever kind of source it holds.
+        self.assertEqual(r(5, "Fixes #7", "o/r", title), {"type": "issue", "ref": "7"})
+        self.assertEqual(r(5, "backlog line abc-1", "o/r", title), {"type": "backlog", "ref": "abc-1"})
+        self.assertEqual(r(5, "https://github.com/o/r/actions/runs/99", "o/r", title),
+                         {"type": "run", "ref": "99"})
+        # The PR itself is no purpose, in the title either; no title is no source.
+        self.assertIsNone(r(5, "nothing", "o/r", "Maintenance (#5): itself"))
+        self.assertIsNone(r(5, "nothing", "o/r", "fix(ci): no citation"))
+        self.assertIsNone(r(5, "nothing", "o/r", None))
+        self.assertIsNone(r(5, "nothing", "o/r"))
+
+    def test_prepare_reads_the_title_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            body, title = os.path.join(tmp, "body.md"), os.path.join(tmp, "title.txt")
+            with open(body, "w") as fh:
+                fh.write("What and why, no citation.\n")
+            with open(title, "w") as fh:
+                fh.write("Maintenance (#889): a fix\n")
+            argv = ["prepare", "--pr", "5", "--body-file", body, "--head-branch", "claude/x",
+                    "--repository", "o/r"]
+            for extra, want in (([], None), (["--title-file", title], {"type": "issue", "ref": "889"})):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(sr.main(argv + extra), 0)
+                self.assertEqual(json.loads(out.getvalue())["purpose_source"], want)
+
+    def test_no_purpose_warning_names_a_failed_read(self):
+        # The empty-fetch branch is reached both when nothing was cited and
+        # when a cited source could not be read; only the first is the
+        # pull request text's fault (code review of #1428).
+        w = sr.no_purpose_warning
+        self.assertIn("cite no issue", w("", ""))
+        for ptype, pref in (("issue", "1234"), ("run", "99"), ("backlog", "bl-abc1")):
+            msg = w(ptype, pref)
+            self.assertNotIn("cite no", msg)
+            self.assertIn("cited {0} {1} could not be read".format(ptype, pref), msg)
+        # The workflow words its warning through this one home, from the
+        # resolver's type and ref.
+        wf = os.path.join(os.path.dirname(__file__), "..", "..", "workflows", "shared-pr-reviewer.yml")
+        with open(wf, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn('echo "::warning::$($py no-purpose-note --type "$ptype" --ref "$pref")"', text)
+        self.assertNotIn("::warning::no source of purpose", text)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(sr.main(["no-purpose-note", "--type", "issue", "--ref", "7"]), 0)
+        self.assertIn("cited issue 7", out.getvalue())
+
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "needs bash and jq")
+    def test_prepare_step_warns_when_nothing_is_cited(self):
+        # The step writes its "no source of purpose" placeholder before the
+        # fetch, so with nothing cited the empty-fetch grep alone found the
+        # placeholder and the warning never fired (review pass 2 of #1428).
+        # Runs the step's own lines, from the resolver's output to the
+        # warning, with `gh` stubbed.
+        here = os.path.dirname(os.path.abspath(__file__))
+        wf = os.path.join(here, "..", "..", "workflows", "shared-pr-reviewer.yml")
+        with open(wf, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        start = next(i for i, l in enumerate(lines) if "jq '.purpose_source' input/prepared.json" in l)
+        mark = next(i for i in range(start, len(lines)) if "An empty fetch is no source of purpose" in lines[i])
+        end = next(i for i in range(mark, len(lines)) if lines[i].strip() == "fi")
+        script = "\n".join(l.strip() for l in lines[start:end + 1])
+        cases = (
+            (None, "ok", "cite no issue"),
+            ({"type": "issue", "ref": "7"}, "fail", "cited issue 7 could not be read"),
+            ({"type": "issue", "ref": "7"}, "ok", None),
+        )
+        for source, gh_mode, want in cases:
+            with tempfile.TemporaryDirectory() as tmp:
+                os.makedirs(os.path.join(tmp, "input"))
+                os.makedirs(os.path.join(tmp, "bin"))
+                with open(os.path.join(tmp, "input", "prepared.json"), "w", encoding="utf-8") as fh:
+                    json.dump({"kind": "maintainer", "purpose_source": source}, fh)
+                gh = os.path.join(tmp, "bin", "gh")
+                with open(gh, "w", encoding="utf-8") as fh:
+                    fh.write("#!/bin/sh\n" + ("echo '# purpose'\n" if gh_mode == "ok" else "exit 1\n"))
+                os.chmod(gh, 0o755)
+                env = dict(os.environ, PATH=os.path.join(tmp, "bin") + os.pathsep + os.environ.get("PATH", ""),
+                           REPO="o/r", RUN_TOKEN="x")
+                body = "set -euo pipefail\npy=\"{0} -I {1}\"\n{2}\n".format(
+                    sys.executable, os.path.join(here, "..", "wc_shared_review.py"), script)
+                res = subprocess.run(["bash", "-c", body], cwd=tmp, env=env, capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                warnings = [l for l in res.stdout.splitlines() if l.startswith("::warning::")]
+                if want is None:
+                    self.assertEqual(warnings, [], source)
+                else:
+                    self.assertEqual(len(warnings), 1, (source, gh_mode, res.stdout))
+                    self.assertIn(want, warnings[0])
+                    with open(os.path.join(tmp, "input", "purpose.json"), encoding="utf-8") as fh:
+                        self.assertEqual(fh.read().strip(), "null")
 
 
 class Memory(unittest.TestCase):
