@@ -34,7 +34,11 @@ sites that runs code it did not write, such as auto-update-spec-kit.yml's
 `verify`, which runs the prepared candidate's own .specify/scripts -- rule
 2 holds as well, except that the job keeps the `environment:` binding
 every job of a published stage carries (specs/031, Gate 7): no App-token
-mint, no id-token, no secret but the image pull.
+mint, no id-token, and no secret named but the image pull. The binding
+itself still puts that environment's secrets in the job's `secrets`
+context and holds the job to its protection rules; whether `verify` keeps
+it is the owner's decision. Each such workflow is loaded beside the
+covered workflows, so the paragraph below covers its other jobs too.
 For every job in the covered workflows (wc_gate_suite_sites
 .COVERED_WORKFLOWS) that is NOT credential-free by rule 2, no `run:` step
 invokes run-local-gates.py and no step uses the contained composite --
@@ -382,6 +386,18 @@ def _mutations():
     def updater_verify_inherits(docs):
         del _verify(docs)["permissions"]
 
+    def updater_verify_write(docs):
+        _verify(docs)["permissions"]["contents"] = "write"
+
+    def updater_verify_persisted_checkout(docs):
+        _verify(docs)["steps"][0]["with"].pop("persist-credentials")
+
+    def site_binds_environment(docs):
+        # allow_environment is for CREDENTIAL_FREE_JOBS only: a gate-suite
+        # site job that binds one is still caught.
+        docs["board-loop.yml"]["jobs"]["gate-suite-fix"]["environment"] = {
+            "name": "${{ inputs.environment }}"}
+
     def updater_verify_gone(docs):
         del docs["auto-update-spec-kit.yml"]["jobs"]["verify"]
         act = docs["auto-update-spec-kit.yml"]["jobs"]["act"]
@@ -400,6 +416,13 @@ def _mutations():
          "names a credential"),
         ("updater verify loses its permissions: block", updater_verify_inherits,
          "verify: no job-level permissions"),
+        ("updater verify granted contents: write", updater_verify_write,
+         "verify: permissions contents: write is above read"),
+        ("updater verify's checkout persists credentials", updater_verify_persisted_checkout,
+         "verify: step 'Checkout consumer repository (bootstrap, default token)': "
+         "actions/checkout without persist-credentials"),
+        ("gate-suite-fix binds an environment", site_binds_environment,
+         "site board-fix: gate-suite-fix: binds an environment"),
         ("updater verify removed", updater_verify_gone, "credential-free job 'verify' not found"),
         ("gate-suite-fix granted contents: write", gate_write, "above read"),
         ("gate-suite-implement-cycle mints the App token", gate_ctx, "mints the App token"),
