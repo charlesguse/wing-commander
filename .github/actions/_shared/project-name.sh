@@ -172,12 +172,16 @@ names() {
 }
 
 next_number() {
-  local p="$1" highest dp="${SPEC_DRAFT_PREFIX:-}" sp="${SPEC_PREFIX:-}" base="specs" ref rem
+  local p="$1" highest dp="${SPEC_DRAFT_PREFIX:-}" sp="${SPEC_PREFIX:-}" base="specs" ref rem remote
   [ -z "$p" ] || { validate_path "$p" || exit 1; base="$p/specs"; }
+  # A failed scan must not read as "no branches": that hands a second intake
+  # the number a released first intake already pushed.
+  remote="$(git ls-remote --heads origin "refs/heads/$dp*" "refs/heads/$sp*" 2>&1)" \
+    || fail "git ls-remote origin failed, so the branch scan for the next number is unreliable: $remote"
   highest=$(
     {
       ls -d "$base"/[0-9][0-9][0-9]-* 2>/dev/null | sed "s|^$base/||"
-      git ls-remote --heads origin "refs/heads/$dp*" "refs/heads/$sp*" 2>/dev/null \
+      printf '%s\n' "$remote" \
         | sed -E 's|^[0-9a-f]+[[:space:]]+refs/heads/||' \
         | while IFS= read -r ref; do
             rem=""
