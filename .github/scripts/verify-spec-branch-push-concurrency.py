@@ -82,6 +82,9 @@ import tempfile
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from wc_regex_probe import finishes  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # A grant of `Bash(git push:*)` is read by the one regex the push gates
 # share; Gate 121 fails on a copy of it under .github/scripts/.
 from wc_push_grant import PUSH_GRANT_RE  # noqa: E402
@@ -143,8 +146,11 @@ def _composite_name(uses):
 
 
 # A shell line that calls wc_push_from_shim as a command (not a string that
-# names it, the way a gate's own source does).
-SHIM_PUSH_RE = re.compile(r"^\s*(?:(?:if|then)\s+(?:!\s*)?|!\s*|\(\s*)*wc_push_from_shim\s",
+# names it, the way a gate's own source does). Each prefix starts with its
+# own character and owns the whitespace after it, so a line has one parse
+# and a long run of prefixes cannot backtrack exponentially (the self-test
+# times one).
+SHIM_PUSH_RE = re.compile(r"^\s*(?:(?:if|then)\s+|!\s*|\(\s*)*wc_push_from_shim\s",
                           re.MULTILINE)
 
 
@@ -482,6 +488,21 @@ def self_test():
     case("a run step that pushes through wc_push_from_shim outside the group fails",
          _job("a", BAD_GROUP, RUN_SHIM_PUSH), ["a"],
          expect_substrings=[BAD_GROUP, "run step 'Publish'"])
+    for line in ("wc_push_from_shim a b c d", "  if ! wc_push_from_shim a b",
+                 "then wc_push_from_shim a", "( wc_push_from_shim a"):
+        if not SHIM_PUSH_RE.search(line):
+            bad += 1
+            print("[FAIL] `{0}` not recognised as a wc_push_from_shim call".format(line))
+    for line in ('"wc_push_from_shim",  # a gate naming it', "# wc_push_from_shim a",
+                 "echo wc_push_from_shim"):
+        if SHIM_PUSH_RE.search(line):
+            bad += 1
+            print("[FAIL] `{0}` misread as a wc_push_from_shim call".format(line))
+    if not finishes(SHIM_PUSH_RE, "if " + "!if " * 40):
+        bad += 1
+        print("[FAIL] SHIM_PUSH_RE takes unbounded time on a long run of `!if` prefixes")
+    else:
+        print("[ok] SHIM_PUSH_RE finishes on a long run of `!if` prefixes")
     case("a run-step pusher with no concurrency at all fails",
          _job("a", None, RUN_PUSH), ["a"], expect_substrings=["None"])
     case("a group that merely starts with the per-spec spelling is not the group",

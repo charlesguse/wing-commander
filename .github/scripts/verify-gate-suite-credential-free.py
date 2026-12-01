@@ -733,6 +733,11 @@ def candidate_self_test():
     for line in ("# bash .specify/scripts/bash/x.sh", "cat .specify/init-options.json"):
         if SPECIFY_SCRIPT_RE.search(line):
             failures.append("`{0}` misread as a .specify script run".format(line))
+    for label, rx, line in (("UVX_RE", UVX_RE, "if " + "!if " * 40),
+                            ("SPECIFY_SCRIPT_RE", SPECIFY_SCRIPT_RE,
+                             " x/.specify/scripts/" * 400)):
+        if not finishes(rx, line):
+            failures.append("{0} takes unbounded time on a long line".format(label))
     return failures
 
 
