@@ -592,12 +592,9 @@ jobs:
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-install-actionlint
 
       # Gate 179 scans here too: the analyser pinned in the pipeline
-      # checkout's zizmor-pin.txt, checksum-verified, installed before the
-      # suite runs the spec branch's code (wing-commander-install-zizmor). A
-      # failed install -- a caller image with no curl included -- leaves no
-      # zizmor on PATH and Gate 179 skips the scan with a note, so the suite
-      # still runs: continue-on-error, and this job never sets
-      # WING_COMMANDER_REQUIRE_ZIZMOR (Gate 194).
+      # checkout's zizmor-pin.txt, installed before the suite runs the spec
+      # branch's code. A failed install (a caller image with no curl, say)
+      # only skips the scan -- see board-loop.yml's gate-suite-fix.
       - name: Install the pinned zizmor for Gate 179
         if: steps.pipeline-checkout.outcome == 'success' && hashFiles('.github/scripts/run-local-gates.py') != ''
         continue-on-error: true

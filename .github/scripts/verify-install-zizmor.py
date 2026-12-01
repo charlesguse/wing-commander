@@ -143,8 +143,9 @@ def _first(lines, pred):
 def order_problems(label, body):
     """Checksum before extraction, $GITHUB_PATH appended once, last."""
     problems = []
-    lines = _code(body).splitlines()
-    if "set -euo pipefail" not in body:
+    code = _code(body)
+    lines = code.splitlines()
+    if "set -euo pipefail" not in code:
         problems.append("{0}: the script must run under set -euo pipefail".format(label))
     check = _first(lines, lambda ln: "sha256sum -c" in ln)
     extract = _first(lines, lambda ln: re.search(r"\btar\b.*-\w*x", ln))
@@ -546,6 +547,9 @@ def _mutations():
     def no_version_check(b):
         return re.sub(r'(?ms)^got="\$\("\$stage/zizmor" --version\)"\n.*?^fi\n', "", b)
 
+    def strict_mode_commented(b):
+        return b.replace("\nset -euo pipefail\n", "\n# set -euo pipefail\n", 1)
+
     def other_bindir(b):
         return b.replace(SCRIPT_BINDIR, 'bindir="$RUNNER_TEMP/bin"')
 
@@ -622,6 +626,8 @@ def _mutations():
          "extracted before its checksum"),
         ("version check removed", _script_edit(no_version_check),
          "$GITHUB_PATH is appended before"),
+        ("the script's set -euo pipefail commented out", _script_edit(strict_mode_commented),
+         "must run under set -euo pipefail"),
         ("the script installs into another directory", _script_edit(other_bindir),
          "the directory contained-gate-suite.sh names"),
         ("the composite passes the workspace pin", _body_edit(composite_workspace_pin),
