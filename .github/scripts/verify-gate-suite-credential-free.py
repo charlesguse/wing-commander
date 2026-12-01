@@ -24,8 +24,11 @@ For every site in wc_gate_suite_sites.SITES:
      `persist-credentials: false` and, if it names a `token:`, names only
      the job's own `github.token` (a secret the job references sits in its
      runner's memory, reachable by the code it runs); and no `secrets.`,
-     `WC_BOT_TOKEN` or `github.token` reference anywhere else in the job
-     except `container.credentials` (an image pull);
+     `secrets[...]`, whole `secrets` context in a ${{ }} expression,
+     `WC_BOT_TOKEN`, `github.token` / `github['token']`, `GITHUB_TOKEN` or
+     `ACTIONS_ID_TOKEN_REQUEST` reference anywhere else in the job or in
+     the workflow's top-level `env:`, except the image-pull pair
+     (container-registry-username/-password) in `container.credentials`;
   3. the job that acts on the verdict exists, lists the gate job in its
      `needs:`, and reads it through wing-commander-gate-verdict with the
      same `site:`.
@@ -60,7 +63,6 @@ lifecycle branches.
 Usage: python3 .github/scripts/verify-gate-suite-credential-free.py [--self-test]
 """
 import copy
-import json
 import os
 import re
 import sys
@@ -81,7 +83,16 @@ VERDICT_COMPOSITE = "wing-commander-gate-verdict"
 MINTS_TOKEN = ("create-github-app-token", "wing-commander-context")
 READ_SCOPES = ("read", "none")
 CREDENTIAL_RE = re.compile(
-    r"secrets\.|WC_BOT_TOKEN|github\.token|GITHUB_TOKEN|ACTIONS_ID_TOKEN_REQUEST")
+    r"secrets\s*[.\[]|WC_BOT_TOKEN|github\s*(?:\.\s*token\b|\[\s*['\"]token['\"])|"
+    r"GITHUB_TOKEN|ACTIONS_ID_TOKEN_REQUEST")
+# Inside a ${{ }} expression, the whole secrets context (toJSON(secrets))
+# names every secret at once. GitHub refuses the context in an if:, so only
+# ${{ }} needs reading; plain text such as "no secrets" stays allowed.
+EXPRESSION_RE = re.compile(r"\$\{\{(.*?)\}\}", re.S)
+SECRETS_CONTEXT_RE = re.compile(r"(?<![\w.-])secrets(?![\w-])")
+# The only secrets container.credentials may name: the image pull.
+IMAGE_PULL_SECRET_RE = re.compile(
+    r"secrets\s*\.\s*container-registry-(?:username|password)(?![\w-])")
 
 # (workflow, job) -> why the job must stay credential-free. Each is held to
 # rule 2 with its environment: binding allowed (see the module docstring).
@@ -106,10 +117,36 @@ def _needs(job):
     return [needs] if isinstance(needs, str) else list(needs)
 
 
-def credential_problems(job_id, job, allow_environment=False):
+def _strings(node):
+    """Every mapping key and scalar under `node`, as text."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield str(k)
+            yield from _strings(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _strings(v)
+    elif node is not None:
+        yield str(node)
+
+
+def names_credential(node):
+    """True when `node` names a secret, the job token or an id-token request."""
+    for text in _strings(node):
+        if CREDENTIAL_RE.search(text) or any(
+                SECRETS_CONTEXT_RE.search(e) for e in EXPRESSION_RE.findall(text)):
+            return True
+    return False
+
+
+def credential_problems(job_id, job, allow_environment=False, workflow_env=None):
     """Rule 2: why `job` is not credential-free ([] when it is).
-    `allow_environment` keeps a published stage's environment: binding."""
+    `allow_environment` keeps a published stage's environment: binding.
+    `workflow_env` is the workflow's top-level env:, which every job gets."""
     problems = []
+    if names_credential(workflow_env):
+        problems.append("{0}: the workflow's top-level env: names a credential, and every "
+                        "job gets it".format(job_id))
     perms = job.get("permissions")
     if perms is None:
         problems.append("{0}: no job-level permissions: (it inherits the caller's or "
@@ -129,9 +166,16 @@ def credential_problems(job_id, job, allow_environment=False):
     if isinstance(scan.get("container"), dict):
         # The image-pull credential is used by the runner before any step
         # starts; everything else under container: (its env above all)
-        # reaches the steps.
+        # reaches the steps. credentials: may name the image-pull pair and
+        # nothing else.
         scan["container"] = {k: v for k, v in scan["container"].items() if k != "credentials"}
-    if CREDENTIAL_RE.search(json.dumps(scan, default=str)):
+        pull = [IMAGE_PULL_SECRET_RE.sub("", t)
+                for t in _strings(job["container"].get("credentials"))]
+        if names_credential(pull):
+            problems.append("{0}: container.credentials names a credential other than the "
+                            "image-pull pair (container-registry-username/-password)".format(
+                                job_id))
+    if names_credential(scan):
         problems.append("{0}: names a credential outside its steps".format(job_id))
     for step in _steps(job):
         label = "{0}: step {1!r}".format(job_id, step.get("name") or step.get("id") or "?")
@@ -152,7 +196,7 @@ def credential_problems(job_id, job, allow_environment=False):
             if token.replace(" ", "") != "${{github.token}}":
                 problems.append("{0}: actions/checkout token {1!r} is not the job's own "
                                 "github.token".format(label, token))
-        if CREDENTIAL_RE.search(json.dumps(scan, default=str)):
+        if names_credential(scan):
             problems.append("{0} names a credential".format(label))
     return problems
 
@@ -174,7 +218,8 @@ def check_docs(docs, sites, exempt, cf_jobs=None):
         if not isinstance(jobs, dict) or not isinstance(jobs.get(job_id), dict):
             raise Undeterminable("{0}: credential-free job {1!r} not found".format(
                 name, job_id))
-        for p in credential_problems(job_id, jobs[job_id], allow_environment=True):
+        for p in credential_problems(job_id, jobs[job_id], allow_environment=True,
+                                     workflow_env=docs[name].get("env")):
             problems.append("{0}: {1} -- this job must stay credential-free: it {2}".format(
                 name, p, why))
     for name, doc in docs.items():
@@ -186,7 +231,7 @@ def check_docs(docs, sites, exempt, cf_jobs=None):
                 if need not in jobs:
                     raise Undeterminable("{0}: job {1!r} needs {2!r}, which does not "
                                          "exist".format(name, job_id, need))
-            if not credential_problems(job_id, job or {}):
+            if not credential_problems(job_id, job or {}, workflow_env=(doc or {}).get("env")):
                 continue
             for key, how in suite_steps(job or {}):
                 if (name, job_id, key) in exempt:
@@ -220,7 +265,7 @@ def check_docs(docs, sites, exempt, cf_jobs=None):
                 problems.append("site {0}: job {1!r} runs the suite with no step "
                                 "timeout-minutes, so a hung suite ends the job cancelled, "
                                 "not red".format(site, where.gate_job))
-        for p in credential_problems(where.gate_job, gate):
+        for p in credential_problems(where.gate_job, gate, workflow_env=doc.get("env")):
             problems.append("site {0}: {1}".format(site, p))
         if where.gate_job not in _needs(reader):
             problems.append("site {0}: job {1!r} does not need {2!r}, so it cannot wait for "
@@ -398,6 +443,24 @@ def _mutations():
         docs["board-loop.yml"]["jobs"]["gate-suite-fix"]["environment"] = {
             "name": "${{ inputs.environment }}"}
 
+    def updater_verify_whole_context(docs):
+        _verify(docs)["steps"][-1].setdefault("env", {})["ALL"] = "${{ toJSON(secrets) }}"
+
+    def updater_verify_indexed_secret(docs):
+        _verify(docs)["steps"][-1].setdefault("env", {})["KEY"] = (
+            "${{ secrets['speckit-app-private-key'] }}")
+
+    def updater_verify_indexed_token(docs):
+        _verify(docs)["steps"][-1].setdefault("env", {})["TOK"] = '${{ github["token"] }}'
+
+    def updater_workflow_env(docs):
+        docs["auto-update-spec-kit.yml"]["env"] = {
+            "KEY": "${{ secrets.speckit-app-private-key }}"}
+
+    def updater_verify_pull_secret(docs):
+        _verify(docs)["container"]["credentials"] = {
+            "username": "x", "password": "${{ secrets.speckit-app-private-key }}"}
+
     def updater_verify_gone(docs):
         del docs["auto-update-spec-kit.yml"]["jobs"]["verify"]
         act = docs["auto-update-spec-kit.yml"]["jobs"]["act"]
@@ -423,6 +486,16 @@ def _mutations():
          "actions/checkout without persist-credentials"),
         ("gate-suite-fix binds an environment", site_binds_environment,
          "site board-fix: gate-suite-fix: binds an environment"),
+        ("updater verify dumps the whole secrets context", updater_verify_whole_context,
+         "verify: step 'Upload verify diagnostics' names a credential"),
+        ("updater verify indexes a secret by name", updater_verify_indexed_secret,
+         "verify: step 'Upload verify diagnostics' names a credential"),
+        ("updater verify indexes github['token']", updater_verify_indexed_token,
+         "verify: step 'Upload verify diagnostics' names a credential"),
+        ("the updater's top-level env: names a secret", updater_workflow_env,
+         "verify: the workflow's top-level env: names a credential"),
+        ("updater verify's container.credentials names the App key", updater_verify_pull_secret,
+         "verify: container.credentials names a credential other than the image-pull pair"),
         ("updater verify removed", updater_verify_gone, "credential-free job 'verify' not found"),
         ("gate-suite-fix granted contents: write", gate_write, "above read"),
         ("gate-suite-implement-cycle mints the App token", gate_ctx, "mints the App token"),
@@ -493,6 +566,16 @@ def self_test():
         if not finishes(SUITE_INVOCATION_RE, line):
             failures.append("SUITE_INVOCATION_RE takes unbounded time on a long run of "
                             "`{0}` prefixes".format(label))
+    for text in ("no secrets here", "${{ inputs.has-secrets }}", "${{ inputs.secrets_dir }}",
+                 "${{ github.token_url }}"):
+        if names_credential(text):
+            failures.append("`{0}` misread as naming a credential".format(text))
+    for label, pattern, line in (
+            ("expression", EXPRESSION_RE, "${{" * 2000),
+            ("secrets", SECRETS_CONTEXT_RE, "secrets" * 2000),
+            ("credential", CREDENTIAL_RE, "github [ " * 2000)):
+        if not finishes(pattern, line):
+            failures.append("{0} regex takes unbounded time on a long input".format(label))
     for f in failures:
         print("::error::Gate 152 self-test: " + f)
     if failures:
