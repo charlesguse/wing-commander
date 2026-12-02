@@ -127,13 +127,22 @@ def _cancelled_by_later_run(entry, rollup):
     event -- wing-commander-9-pr-conversation.yml's per-PR group cancels a
     pending run's classify-and-announce when a third review arrives, and
     the later run answers a different request, never the dropped one."""
-    if _entry_state(entry) not in STOPPED_STATES or entry.get("context"):
+    if entry.get("context"):
         return False
     if not is_gate_suite_workflow(entry.get("workflowName")):
         return False
     key, started = _check_key(entry), _started(entry)
     if key is None or not started:
         return False
+    if _entry_state(entry) not in STOPPED_STATES:
+        # The always() `lint` aggregate of a run that was cancelled
+        # concludes FAILURE, not CANCELLED (#889, found by the code review
+        # of #1233, round 7). It is set aside only when it is that: the
+        # aggregate job, with a cancelled unit of its own run beside it.
+        if not (_entry_state(entry) == "FAILURE" and key[3] == "lint"
+                and any(_check_key(o) is not None and _check_key(o)[:3] == key[:3]
+                        and _entry_state(o) in STOPPED_STATES for o in rollup)):
+            return False
     for other in rollup:
         other_key, other_started = _check_key(other), _started(other)
         if (other_key is not None and other_key[1] == key[1]
