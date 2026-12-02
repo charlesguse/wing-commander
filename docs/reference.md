@@ -320,7 +320,7 @@ All times UTC.
 | hourly at :41 | spec PR review |
 | 04:17 | rebase |
 | 05:41 | merge evidence audit |
-| 05:43 | the gate suite on `main` (every shard, report-only, plus `names-and-tags`) |
+| 05:43 | the gate suite on `main` |
 | 06:19 | proof list |
 | 06:29 | feature health |
 | 06:37 | metrics-persist sweep |
