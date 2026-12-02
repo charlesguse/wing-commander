@@ -22,6 +22,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -136,8 +137,10 @@ class Api:
             return 1, "", str(exc)
         return proc.returncode, proc.stdout, proc.stderr
 
-    def _pages(self, path):
+    def _pages(self, path, empty_on_404=False):
         rc, out, err = self._gh(["api", "--paginate", "--slurp", path])
+        if rc != 0 and empty_on_404 and "404" in err:
+            return []  # e.g. a pull request with no analysis yet
         if rc != 0:
             raise ListingError(f"gh api failed: {err.strip()[:300]}")
         try:
@@ -160,8 +163,9 @@ class Api:
         prs = self._pages(f"repos/{self.repo}/pulls?state=open&per_page=100")
         for pr in prs:
             ref = f"refs/pull/{pr['number']}/merge"
-            for a in self._pages(f"{base}&ref={ref}"):
-                alerts.setdefault(a["number"], a)
+            for a in self._pages(f"{base}&ref={ref}", empty_on_404=True):
+                kept = alerts.setdefault(a["number"], a)
+                kept.setdefault("_pr_refs", []).append(ref)
         return list(alerts.values())
 
     def get_alert(self, number):
@@ -217,19 +221,29 @@ def run_precondition(argv, timeout=PRECONDITION_TIMEOUT):
                                 start_new_session=True)
     except (OSError, ValueError):
         return "unevaluable"
-    try:
-        code = proc.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
+    # Wait for the leader to exit WITHOUT reaping it (WNOWAIT), so its pid
+    # cannot be reused before the group kill below.
+    deadline = time.monotonic() + timeout
+    timed_out = False
+    while True:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            proc.kill()
-        proc.wait()
-        return "unevaluable"
-    try:  # reap grandchildren a normally-exiting precondition left behind
+            done = os.waitid(os.P_PID, proc.pid,
+                             os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        except ChildProcessError:
+            done = True
+        if done:
+            break
+        if time.monotonic() >= deadline:
+            timed_out = True
+            break
+        time.sleep(0.05)
+    try:  # also reaps grandchildren a normally-exiting precondition left
         os.killpg(proc.pid, signal.SIGKILL)
     except OSError:
-        pass
+        proc.kill()
+    code = proc.wait()
+    if timed_out:
+        return "unevaluable"
     if code == 0:
         return "pass"
     if code == 1:
@@ -269,15 +283,18 @@ def check_report_step(api, dismissed, notes):
     writes anything, and never changes the run's outcome."""
     prs = set()
     for alert in dismissed:
-        ref = (alert.get("most_recent_instance") or {}).get("ref") or ""
-        m = PR_REF_RE.match(ref)
-        if m:
-            prs.add(int(m.group(1)))
+        refs = [(alert.get("most_recent_instance") or {}).get("ref") or ""]
+        refs += alert.get("_pr_refs") or []
+        for ref in refs:
+            m = PR_REF_RE.match(ref)
+            if m:
+                prs.add(int(m.group(1)))
     for pr in sorted(prs):
         conclusion = api.pr_check_conclusion(pr)
         if conclusion == "failure":
-            notes.append(f"PR #{pr}: `{CHECK_NAME}` check still failing "
-                         "after dismissal (reported only)")
+            notes.append(f"PR #{pr}: `{CHECK_NAME}` check was failing "
+                         "when read at the time of the run, which may be "
+                         "before GitHub recomputed it (reported only)")
         else:
             notes.append(f"PR #{pr}: `{CHECK_NAME}` check is "
                          f"{conclusion or 'not readable'}")

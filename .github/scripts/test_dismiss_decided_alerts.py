@@ -214,8 +214,8 @@ class Dismissal(Base):
         rc, text = self.run_main([entry()], api)
         self.assertEqual(rc, 0)
         self.assertEqual(api.check_reads, [7])
-        self.assertIn("PR #7: `Code scanning results` check still failing "
-                      "after dismissal (reported only)", text)
+        self.assertIn("PR #7: `Code scanning results` check was failing "
+                      "when read at the time of the run", text)
         self.assertNotIn("rerun", text.lower())
 
     def test_green_pr_check_is_reported(self):
@@ -387,6 +387,35 @@ class Untouched(Base):
         self.assertEqual(sorted(a["number"] for a in got), [1, 2])
         self.assertTrue(any("ref=refs/pull/7/merge" in c for c in calls))
 
+    def test_pr_listing_404_is_empty_not_a_failure(self):
+        class Gh(d.Api):
+            def _gh(self, args):
+                path = args[-1]
+                if "pulls?" in path:
+                    return 0, json.dumps([[{"number": 7}, {"number": 8}]]), ""
+                if "ref=refs/pull/7/merge" in path:
+                    return 1, "", "gh: Not Found (HTTP 404)"
+                if "ref=refs/pull/8/merge" in path:
+                    return 0, json.dumps([[{"number": 1}]]), ""
+                return 0, json.dumps([[{"number": 1}]]), ""
+        got = Gh("o/r").list_alerts()
+        self.assertEqual([a["number"] for a in got], [1])
+
+    def test_main_branch_copy_keeps_pr_ref_for_check_report(self):
+        class Gh(d.Api):
+            def _gh(self, args):
+                path = args[-1]
+                if "pulls?" in path:
+                    return 0, json.dumps([[{"number": 7}]]), ""
+                body = [{"number": 1, "most_recent_instance":
+                         {"ref": "refs/heads/main"}}]
+                return 0, json.dumps([body]), ""
+        got = Gh("o/r").list_alerts()
+        notes = []
+        api = FakeApi([])
+        d.check_report_step(api, got, notes)
+        self.assertEqual(api.check_reads, [7])
+
     def test_gh_call_timeout_is_an_error_not_a_hang(self):
         import subprocess
         from unittest import mock
@@ -399,7 +428,9 @@ class Untouched(Base):
     def test_normal_exit_reaps_leftover_grandchild(self):
         import os
         import time
-        pidfile = Path(tempfile.mkdtemp()) / "pid"
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        pidfile = Path(tmp.name) / "pid"
         code = ("import subprocess,sys;"
                 "p=subprocess.Popen([sys.executable,'-c','import time;"
                 "time.sleep(30)']);"
@@ -407,6 +438,7 @@ class Untouched(Base):
         self.assertEqual(d.run_precondition([sys.executable, "-c", code]),
                          "pass")
         pid = int(pidfile.read_text())
+        self.addCleanup(lambda: _kill_quietly(pid))
         for _ in range(50):
             try:
                 os.kill(pid, 0)
@@ -421,6 +453,15 @@ class Untouched(Base):
 
     def test_fresh_alert_is_dismissable(self):
         self.assertFalse(d.possibly_reopened(alert(1)))
+
+
+def _kill_quietly(pid):
+    import os
+    import signal
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
 
 
 if __name__ == "__main__":

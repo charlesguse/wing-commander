@@ -243,7 +243,7 @@ MVP = Phases 1–3 (register validator, listing, runner, dismissal). However US2
 
 ## Review Gate Round 4 Findings
 
-- [ ] Review finding: One PR with no code-scanning analysis fails the whole dismissal run
+- [x] Review finding: One PR with no code-scanning analysis fails the whole dismissal run
 
   list_alerts raises ListingError on any non-zero gh api exit for a per-PR ref, so a 404 for a PR with no analysis yet aborts the run and nothing is dismissed.
 
@@ -251,7 +251,7 @@ MVP = Phases 1–3 (register validator, listing, runner, dismissal). However US2
 
   Detail: Treat a no-analysis 404 on a per-PR listing as an empty list, or tolerate per-PR failures.
 
-- [ ] Review finding: possibly_reopened skip can leave an alert open on every run with a green result
+- [x] Review finding (spec-bound: FR-011a/T019 fix the heuristic and make it non-failing; the summary notes the PR check can stay red; a stronger signal needs the live R-1 evidence in T028): possibly_reopened skip can leave an alert open on every run with a green result
 
   An alert whose updated_at is after created_at is skipped as possibly reopened, but a later analysis can bump updated_at without any reopening, so the alert stays open and the PR check stays red while the job exits 0.
 
@@ -259,19 +259,19 @@ MVP = Phases 1–3 (register validator, listing, runner, dismissal). However US2
 
   Detail: Use a stronger reopen signal such as dismissed_at cleared or alert history, or count the skip as a warning.
 
-- [ ] Review finding: setdefault keeps the main-branch copy of an alert, hiding the PR ref from the check report
+- [x] Review finding: setdefault keeps the main-branch copy of an alert, hiding the PR ref from the check report
 
   alerts.setdefault keeps the refs/heads/main copy, so check_report_step never sees the PR ref and omits that PR's code-scanning check from the summary.
 
   - .github/scripts/dismiss_decided_alerts.py
 
-- [ ] Review finding: killpg after the leader is reaped can hit a reused pid
+- [x] Review finding: killpg after the leader is reaped can hit a reused pid
 
   After proc.wait() reaps the precondition, os.killpg(proc.pid, SIGKILL) could signal an unrelated process group if the pid was reused.
 
   - .github/scripts/dismiss_decided_alerts.py
 
-- [ ] Review finding: Summary says check still failing right after dismissal before GitHub recomputes it
+- [x] Review finding: Summary says check still failing right after dismissal before GitHub recomputes it
 
   The PR check is read immediately after dismissing, so a stale failure is reported as still failing after dismissal, which can mislead.
 
@@ -279,7 +279,7 @@ MVP = Phases 1–3 (register validator, listing, runner, dismissal). However US2
 
   Detail: Reword to say 'at the time of the run'.
 
-- [ ] Review finding: Test leaks a temp dir and a sleeping grandchild on failure
+- [x] Review finding: Test leaks a temp dir and a sleeping grandchild on failure
 
   test_normal_exit_reaps_leftover_grandchild uses mkdtemp without cleanup and leaves the sleeper running if the assertion fails.
 
