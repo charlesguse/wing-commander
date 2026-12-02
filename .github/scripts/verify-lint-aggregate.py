@@ -32,8 +32,9 @@ reader matches. This gate holds the aggregate's behaviour (contract items 2,
   * no unit step reads the pull request (PR_CONTEXT_RE: its number, base or
     head ref, the event payload, a refs/pull/ ref) unless its own `if:` is
     `github.event_name == 'pull_request'`, alone or as the first operand of
-    an `&&` with no `||` outside parentheses after it (_pr_guard_problem),
-    so a step that would compare against a PR base is skipped on push and
+    an `&&` with no `||` outside parentheses after it (_pr_guard_problem;
+    Gate 174 also wants `!cancelled()` there, so the form to write is
+    `github.event_name == 'pull_request' && !cancelled()`), so a step that would compare against a PR base is skipped on push and
     schedule rather than running against nothing and passing vacuously.
     That is a rule about the if:'s shape, read from wc_gha_expr's tokens,
     not about how it would evaluate: any other if:, however it would
@@ -83,7 +84,6 @@ AGGREGATE = "lint"
 EVENTS = ("pull_request", "push", "schedule", "workflow_dispatch")
 RESULTS = ("success", "failure", "cancelled", "skipped")
 NEEDS_ENV = "${{ toJSON(needs) }}"
-STATUS_FUNCS = ("success", "failure", "cancelled", "always")
 # github.ref per run: a pull_request run's merge ref; every other event of
 # this workflow runs on main (push is branches: [main], schedule runs on the
 # default branch) or on the ref a dispatch names.
@@ -128,29 +128,9 @@ def _ctx(event, results, run_cancelled, job_level, ref=None):
             "failure()": failed}
 
 
-def _if_expr(cond):
-    """`if: cond` as GitHub evaluates it: an absent if: is success(), and
-    one that calls no status function is wrapped in success() &&."""
-    expr = str(cond).strip() if cond not in (None, "") else "success()"
-    if not _has_status_call(expr):
-        expr = "success() && (" + expr.replace("${{", "").replace("}}", "") + ")"
-    return expr
-
-
 def _runs(cond, ctx):
     """Whether a job/step with `if: cond` runs."""
-    return gha.evaluate_if(_if_expr(cond), ctx, known=("github.",))
-
-
-def _has_status_call(expr):
-    """Whether `expr` CALLS a status function, read from its tokens as
-    GitHub parses it: `'always()'` inside a string literal is not a call,
-    and GitHub still wraps such an if: in the implicit success() &&."""
-    m = re.fullmatch(r"\$\{\{(.*)\}\}", expr.strip(), re.S)
-    toks = gha.tokenize(m.group(1) if m else expr)
-    return any(kind == "name" and val.lower() in STATUS_FUNCS
-               and i + 1 < len(toks) and toks[i + 1] == ("op", "(")
-               for i, (kind, val) in enumerate(toks))
+    return gha.evaluate_if(gha.implicit_if(cond), ctx, known=("github.",))
 
 
 def _names(text, unit):
@@ -227,9 +207,11 @@ AS_TEXT_HINT = ("; a step that only names it as text (a gate scanning other "
 # pull_request it is false, so && is false whatever follows it.
 PR_GUARD = (("name", "github.event_name"), ("op", "=="),
             ("str", "'pull_request'"))
-PR_GUARD_HINT = ("write `if: github.event_name == 'pull_request'`, or begin "
-                 "it `github.event_name == 'pull_request' && ` with no || "
-                 "outside parentheses after it")
+# The form to write passes Gate 174 too, which wants !cancelled() on every
+# unit step (contract item 7); the bare guard alone would fail it.
+PR_GUARD_HINT = ("write `if: github.event_name == 'pull_request' && "
+                 "!cancelled()` (anything more follows with && and no || "
+                 "outside parentheses)")
 
 
 def _pr_guard_problem(cond):
@@ -627,7 +609,7 @@ def self_test():
          "moves that text into a script under .github/scripts/")
     case("a PR-context failure says exactly what if: to write",
          diff_step("${{ !cancelled() }}"),
-         "write `if: github.event_name == 'pull_request'`, or begin it")
+         "write `if: github.event_name == 'pull_request' && !cancelled()`")
     case("a unit job env from the pull request fails",
          lambda d: d["jobs"]["lint-shard-4"].update(
              {"env": {"BASE": "${{ github.base_ref }}"}}),

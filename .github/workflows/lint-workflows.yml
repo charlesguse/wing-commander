@@ -287,7 +287,9 @@ jobs:
   # pull-request-only or runs on a dispatch off main, and a unit step that
   # reads the pull request unless its `if:` is
   # `github.event_name == 'pull_request'`, alone or followed by `&&` with
-  # no `||` outside parentheses after it.
+  # no `||` outside parentheses after it; Gate 174 wants `!cancelled()`
+  # on every step, so write `github.event_name == 'pull_request' &&
+  # !cancelled()`.
   lint-shard-1:
     if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
