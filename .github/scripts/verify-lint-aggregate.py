@@ -99,13 +99,15 @@ PR_CONTEXT_RE = re.compile(
     r"|github\.event(?![\w.-])|github\.event_path"
     r"|GITHUB_(?:BASE|HEAD)_REF|GITHUB_EVENT_PATH"
     r"|refs/pull/")
-# The github. references a step if: is NOT tried at several values off
+# The context references a step if: is NOT tried at several values off
 # pull_request: the event name and ref _step_off_pr sets, and what the pull
 # request alone fills in (null or empty on every other event). Every other
-# github. value (repository, actor, sha, the payload's inputs...) is tried
-# like a step output, so a guard such as `github.repository == 'o/r'` is not
-# read as false on push (code review of #1453, pass 4).
-FIXED_GITHUB_RE = re.compile(
+# reference (a step's outcome or output, github.repository, env., inputs.,
+# matrix., job.status...) is tried at every value that can change the if:,
+# so `github.repository == 'o/r'` is not read as false on push, and
+# `github.event_name == 'pull_request' && env.X == '1'` is read as kept to
+# pull_request rather than reported (code review of #1453, pass 4).
+FIXED_REF_RE = re.compile(
     r"github\.(?:event_name|ref|base_ref|head_ref|event\.number"
     r"|event\.pull_request(?:\..*)?)", re.I)
 
@@ -155,12 +157,13 @@ STEP_TRIES_MAX = 4096
 
 
 def _step_values(toks, ref):
-    """The values a `steps.` reference is tried at. An outcome or
-    conclusion: every result. Anything else (an output): empty, 'true',
-    every string literal the if: names, and every number it names with one
-    either side, so `== 'yes'` and `> 0` are each tried where they hold. A github.
-    value FIXED_GITHUB_RE does not name is tried like an output."""
-    if ref.lower().endswith((".outcome", ".conclusion")):
+    """The values a context reference is tried at. A step's outcome or
+    conclusion, or a job's result: every result. Anything else (an output,
+    env., inputs., github.actor...): empty, 'true', every string literal
+    the if: names, every number it names with one either side, and true
+    and false when the if: names either, so `== 'yes'`, `> 0` and
+    `== true` are each tried where they hold."""
+    if ref.lower().endswith((".outcome", ".conclusion", ".result")):
         return list(RESULTS)
     vals = ["", "true"]
     for kind, val in toks:
@@ -169,38 +172,42 @@ def _step_values(toks, ref):
         elif kind == "num":
             n = gha.str_to_num(val)
             new = [gha.to_str(n + d) for d in (-1, 0, 1)]
+        elif kind == "name" and val in ("true", "false"):
+            new = [True, False]
         else:
             new = []
-        vals += [v for v in new if v not in vals]
+        vals += [v for v in new
+                 if not any(v is w or (type(v) is type(w) and v == w)
+                            for w in vals)]
     return vals
 
 
 def _step_off_pr(cond):
     """(the first event other than pull_request on which a unit step with
-    `if: cond` runs, or None; the unmodelled reference, or None). Each
-    `steps.` reference the if: reads, and each github. one FIXED_GITHUB_RE
-    does not name, is tried at every value _step_values gives it, independently of the others, and failure() and cancelled()
-    each at true and false (a step the if: does not name may have failed),
-    so the step is found running wherever any earlier steps' results can
-    make it. An if: reading any other context this gate does not model
-    (env., inputs., matrix.), or one it cannot tokenize, cannot be shown to
-    stay on pull_request, and is reported as that rather than a
-    traceback."""
+    `if: cond` runs, or None; the reason it cannot tell, or None). Each
+    context reference the if: reads, but those FIXED_REF_RE names, is
+    tried at every value _step_values gives it, independently of the
+    others, and failure() and cancelled() each at true and false (a step
+    the if: does not name may have failed), so the step is found running
+    wherever any earlier steps' results and any context can make it. An
+    if: this gate cannot evaluate (a function wc_gha_expr does not model,
+    such as hashFiles(), a bare context name, one it cannot tokenize, or
+    more than STEP_TRIES_MAX contexts) cannot be shown to stay on
+    pull_request, and is reported as that rather than a traceback."""
     try:
         expr = _if_expr(cond)
         m = re.fullmatch(r"\$\{\{(.*)\}\}", expr.strip(), re.S)
         toks = gha.tokenize(m.group(1) if m else expr)
-        refs = sorted({v for k, v in toks
-                       if k == "name" and (
-                           v.lower().startswith("steps.")
-                           or (v.lower().startswith("github.")
-                               and not FIXED_GITHUB_RE.fullmatch(v)))})
+        refs = sorted({v for i, (k, v) in enumerate(toks)
+                       if k == "name" and "." in v
+                       and toks[i + 1:i + 2] != [("op", "(")]
+                       and not FIXED_REF_RE.fullmatch(v)})
         values = [_step_values(toks, r) for r in refs]
         tries = 1
         for v in values:
             tries *= len(v)
         if tries > STEP_TRIES_MAX:
-            return None, "{0} step results to try".format(tries)
+            return None, "{0} contexts to try".format(tries)
         for event in EVENTS[1:]:
             for cancelled, failed in itertools.product((False, True),
                                                        repeat=2):
@@ -210,8 +217,7 @@ def _step_off_pr(cond):
                        "success()": not (cancelled or failed)}
                 for combo in itertools.product(*values):
                     ctx.update(zip(refs, combo))
-                    if gha.evaluate_if(expr, ctx,
-                                       known=("github.", "steps.")):
+                    if gha.evaluate_if(expr, ctx, known=("github.",)):
                         return event, None
     except ValueError as err:
         return None, str(err)
@@ -677,9 +683,26 @@ def self_test():
     case("a step reading the PR base under an unmodelled if: is reported, "
          "not a traceback",
          lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
+             {"name": "diff", "if": "${{ !cancelled() && "
+              "hashFiles('x') != '' }}",
+              "run": "git diff origin/${{ github.base_ref }}"}),
+         "cannot be shown to keep it to pull_request (unsupported function")
+    case("a step reading the PR base under an env. if: fails",
+         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
              {"name": "diff", "if": "${{ !cancelled() && env.X == 'y' }}",
               "run": "git diff origin/${{ github.base_ref }}"}),
-         "cannot be shown to keep it to pull_request")
+         "step 'diff' reads the pull request (github.base_ref) but also runs")
+    case("a step reading the PR base under a boolean input if: fails",
+         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
+             {"name": "diff", "if": "${{ inputs.full == true }}",
+              "run": "git diff origin/${{ github.base_ref }}"}),
+         "step 'diff' reads the pull request (github.base_ref) but also runs")
+    case("a step reading the PR base kept to pull_request beside an env. "
+         "test passes",
+         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
+             {"name": "diff", "if": "${{ " + pr + " && env.X == '1' }}",
+              "run": "git diff origin/${{ github.base_ref }}"}),
+         None)
     case("a step reading the PR base under a step-output if: fails",
          lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
              {"name": "diff", "if": "${{ !cancelled() && "
@@ -747,7 +770,7 @@ def self_test():
                  "steps.s{0}.outputs.v == 'x{0}'".format(i)
                  for i in range(8)) + " }}",
               "run": "git diff origin/${{ github.base_ref }}"}),
-         "step results to try")
+         "contexts to try")
     case("a step reading the PR base under a github.repository if: fails",
          lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
              {"name": "diff", "if": "${{ github.repository == "
