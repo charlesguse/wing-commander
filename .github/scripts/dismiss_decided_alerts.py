@@ -2,9 +2,9 @@
 """Dismiss code-scanning alerts of owner-decided classes (spec 138).
 
 Reads the register `.github/decided-alert-classes.json`. For every entry
-whose rule has open alerts, runs the entry's precondition (argv, no shell);
-only a passing precondition lets the alerts of that rule be dismissed with
-the entry's reason and note. Stdlib only. All GitHub I/O goes through the
+whose rule has open alerts, runs the entry's precondition (argv, no shell,
+no GitHub token in its environment); only a passing precondition lets the
+alerts of that rule be dismissed with the entry's reason and note. Stdlib only. All GitHub I/O goes through the
 `Api` class so tests replace it. The dismissal is the only write. After
 dismissing, the script reads each affected pull request's code-scanning
 check and reports its state in the summary; it re-runs nothing.
@@ -48,6 +48,13 @@ ID_RE = re.compile(r"^[a-z0-9-]+$")
 CHECK_NAME = "Code scanning results"
 CHECK_APP = "github-advanced-security"
 PR_REF_RE = re.compile(r"^refs/pull/(\d+)/merge$")
+# Preconditions are offline gates: their environment carries no GitHub
+# token (owner decision, 2026-12-02). These are the variables `gh` reads a
+# token from; the step sets GH_TOKEN. The script's own `gh` calls keep it.
+# verify-dismiss-decided-alerts.py holds every token-carrying variable of
+# the workflow step to this list.
+TOKEN_VARS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
+              "GITHUB_ENTERPRISE_TOKEN")
 
 
 class RegisterError(Exception):
@@ -242,6 +249,14 @@ def check_state(runs):
     return ", ".join(sorted(set(mine)))
 
 
+def precondition_env(base=None):
+    """The environment a precondition runs with: this process's, without
+    any TOKEN_VARS. A precondition that needs the token cannot read it, so
+    it fails or is unevaluable and the run fails."""
+    base = os.environ if base is None else base
+    return {k: v for k, v in base.items() if k not in TOKEN_VARS}
+
+
 def run_precondition(argv, timeout=PRECONDITION_TIMEOUT):
     """Return 'pass', 'fail' (exit 1) or 'unevaluable' (cannot run, timed
     out, crashed or any other non-zero status). Never raises."""
@@ -249,6 +264,7 @@ def run_precondition(argv, timeout=PRECONDITION_TIMEOUT):
         # Output goes to DEVNULL and the child leads its own process group,
         # so a timeout kills grandchildren too and no pipe can keep us waiting.
         proc = subprocess.Popen(argv, cwd=REPO_ROOT, shell=False,
+                                env=precondition_env(),
                                 stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL,
                                 start_new_session=True)

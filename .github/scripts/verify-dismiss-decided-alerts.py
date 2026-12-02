@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The decided-alert dismissal path stays constrained (spec 138).
 
-Four things, each of which can fail its subject (mutation-tested below):
+Five things, each of which can fail its subject (mutation-tested below):
 
   tests      test_dismiss_decided_alerts.py passes (every failure branch of
              dismiss_decided_alerts.py has a fixture, FR-015).
@@ -14,13 +14,21 @@ Four things, each of which can fail its subject (mutation-tested below):
              branch with the shared wing-commander-watch-guard composite,
              after the checkout and before the script step, and carries no
              job-level `if:` (a skipped job writes no message); the script
-             step is one call to the script and has no `continue-on-error`.
+             step is one call to the script and has no `continue-on-error`;
+             every `env:` variable (workflow, job or step) that carries the
+             token or a secret is named in the script's TOKEN_VARS.
+  token      dismiss_decided_alerts.py: every Popen call (the precondition
+             launch) passes `env=precondition_env()`, and TOKEN_VARS names
+             GH_TOKEN and GITHUB_TOKEN, so a precondition never carries the
+             job's token (owner decision, 2026-12-02). The fixture tests
+             hold precondition_env's behaviour.
   register   .github/decided-alert-classes.json validates through the
              script's own validator, and lint-workflows.yml's pull_request
              paths: filter matches it, so a PR editing only the register
              runs this gate.
   mutations  each workflow and register check fails on a broken copy.
 """
+import ast
 import importlib.util
 import json
 import os
@@ -36,6 +44,7 @@ sys.path.insert(0, HERE)
 import dismiss_decided_alerts as dda  # noqa: E402
 from wc_decided_alert_register import REGISTER_PATH  # noqa: E402
 
+SCRIPT = os.path.join(HERE, "dismiss_decided_alerts.py")
 WORKFLOW = os.path.join(ROOT, ".github", "workflows", "dismiss-decided-alerts.yml")
 REGISTER = os.path.join(ROOT, *REGISTER_PATH.split("/"))
 CALL = re.compile(r"^python3? \.github/scripts/dismiss_decided_alerts\.py$")
@@ -48,6 +57,9 @@ LINT = os.path.join(ROOT, ".github", "workflows", "lint-workflows.yml")
 # The job's timeout leaves this much room after the script's precondition
 # budget (dda.RUN_BUDGET) for the listing, the writes and the summary.
 TIMEOUT_MARGIN = 5 * 60
+# An env value that hands a credential to the step.
+CREDENTIAL = re.compile(r"github\.token|secrets\.")
+REQUIRED_TOKEN_VARS = {"GH_TOKEN", "GITHUB_TOKEN"}
 HEAD_REF = re.compile(r"workflow_run\.head_|pull_request\.head|github\.head_ref|refs/pull/")
 
 failures = []
@@ -167,6 +179,7 @@ def workflow_problems(text):
             if any(HEAD_REF.search(s) for s in scanned):
                 out.append("job {0} step mentions a pull-request head "
                            "reference".format(jid))
+    out.extend(token_env_problems(wf))
     calls = [s for j in jobs.values() for s in (j.get("steps") or [])
              if "dismiss_decided_alerts.py" in str(s.get("run", ""))]
     if len(calls) != 1 or not CALL.match(str(calls[0].get("run", "")).strip()):
@@ -174,6 +187,64 @@ def workflow_problems(text):
     runs = [s for j in jobs.values() for s in (j.get("steps") or []) if "run" in s]
     if len(runs) != 1:
         out.append("{0} run steps, want only the script call".format(len(runs)))
+    return out
+
+
+def token_env_problems(wf):
+    """Every env variable carrying the token or a secret is stripped from
+    the precondition's environment (dda.TOKEN_VARS)."""
+    out = []
+    blocks = [("workflow", wf.get("env"))]
+    for jid, body in (wf.get("jobs") or {}).items():
+        blocks.append(("job " + jid, body.get("env")))
+        for i, step in enumerate(body.get("steps") or []):
+            blocks.append(("job {0} step {1}".format(jid, i), step.get("env")))
+    for where, env in blocks:
+        if isinstance(env, str):
+            out.append("{0} env is an expression; its variables cannot be "
+                       "checked against TOKEN_VARS".format(where))
+            continue
+        for name, value in (env or {}).items():
+            if CREDENTIAL.search(str(value)) and name not in dda.TOKEN_VARS:
+                out.append("{0} env {1} carries a credential and is not in "
+                           "TOKEN_VARS, so a precondition would get it".format(
+                               where, name))
+    return out
+
+
+def script_token_problems(source):
+    """The precondition launch strips the token (see module docstring)."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as exc:
+        return ["script does not parse: {0}".format(exc)]
+    out = []
+    popens = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and (
+        getattr(n.func, "attr", None) == "Popen"
+        or getattr(n.func, "id", None) == "Popen")]
+    if not popens:
+        out.append("no Popen call found: the precondition launch moved, so "
+                   "this rule no longer sees it")
+    for call in popens:
+        env = [k.value for k in call.keywords if k.arg == "env"]
+        if not (env and isinstance(env[0], ast.Call)
+                and getattr(env[0].func, "id", None) == "precondition_env"):
+            out.append("Popen call on line {0} does not pass "
+                       "env=precondition_env(), so the precondition inherits "
+                       "the token".format(call.lineno))
+    names = None
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+                getattr(t, "id", None) == "TOKEN_VARS" for t in node.targets):
+            try:
+                names = set(ast.literal_eval(node.value))
+            except ValueError:
+                names = None
+    if names is None:
+        out.append("TOKEN_VARS is not a literal tuple of names")
+    elif not REQUIRED_TOKEN_VARS <= names:
+        out.append("TOKEN_VARS lacks {0}".format(
+            ", ".join(sorted(REQUIRED_TOKEN_VARS - names))))
     return out
 
 
@@ -201,6 +272,27 @@ def main():
     wf_text = read(WORKFLOW)
     check("workflow constraints hold", not workflow_problems(wf_text),
           "; ".join(workflow_problems(wf_text)))
+    script_text = read(SCRIPT)
+    check("precondition launch strips the token",
+          not script_token_problems(script_text),
+          "; ".join(script_token_problems(script_text)))
+    script_mutations = {
+        "env= dropped from the precondition Popen": (
+            script_text.replace("env=precondition_env(),", "", 1),
+            "does not pass env=precondition_env()"),
+        "precondition env is the whole environment": (
+            script_text.replace("env=precondition_env(),",
+                                "env=dict(os.environ),", 1),
+            "does not pass env=precondition_env()"),
+        "GITHUB_TOKEN dropped from TOKEN_VARS": (
+            script_text.replace('"GH_TOKEN", "GITHUB_TOKEN", ', '"GH_TOKEN", ', 1),
+            "TOKEN_VARS lacks GITHUB_TOKEN"),
+    }
+    for name, (mutated, expected) in script_mutations.items():
+        got = script_token_problems(mutated)
+        check("token check fails on: " + name,
+              mutated != script_text and any(expected in g for g in got),
+              "want a problem containing {0!r}, got {1!r}".format(expected, got))
     reg_text = read(REGISTER)
     check("register validates", not register_problems(reg_text),
           "; ".join(register_problems(reg_text)))
@@ -302,6 +394,14 @@ def main():
         "job timeout under the precondition budget": (wf_text.replace(
             "    timeout-minutes: 20\n", "    timeout-minutes: 15\n"),
             "leaves under"),
+        "token under a name the script does not strip": (wf_text.replace(
+            "          GH_TOKEN: ${{ github.token }}\n",
+            "          GH_TOKEN: ${{ github.token }}\n"
+            "          API_TOKEN: ${{ github.token }}\n"),
+            "env API_TOKEN carries a credential"),
+        "secret in the job env": (wf_text.replace(
+            job_tail, job_tail + "    env:\n      PAT: ${{ secrets.PAT }}\n", 1),
+            "job dismiss env PAT carries a credential"),
         "inline logic in the run step": (wf_text.replace(
             "run: python3 .github/scripts/dismiss_decided_alerts.py",
             "run: |\n          python3 .github/scripts/dismiss_decided_alerts.py\n"

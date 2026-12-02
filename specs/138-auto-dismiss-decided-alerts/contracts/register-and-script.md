@@ -36,6 +36,13 @@ and adds one summary line with that state ("failure" when any failed, "in
 progress" while one has no conclusion, or "not readable"). The line never
 changes the exit code.
 
+Precondition environment: the script's own environment without the
+variables `gh` reads a token from (`TOKEN_VARS`: `GH_TOKEN`,
+`GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`), so a
+precondition never carries the job's token (owner decision, 2026-12-02).
+Preconditions are offline gates; one that needs the token fails or is
+unevaluable, and the run fails. The script's own API calls keep the token.
+
 Time: each precondition runs for at most 600 s, and all of a run's
 preconditions together for at most 15 minutes (`RUN_BUDGET`); a precondition
 reached after that is not run and is unevaluable, so the summary is still
@@ -67,6 +74,9 @@ validates; the workflow has no inline dismissal logic and no
 `wing-commander-watch-guard` step, once, after the checkout, before the script
 step, with no `if:` on the step, passing the default branch and not narrowed by
 `refuse-on`, and the job has no job-level `if:`; the job's timeout leaves
-at least 5 minutes after the script's precondition budget; and
-lint-workflows.yml's `pull_request: paths:` filter matches the register. Each rule has a mutation that fails without it.
+at least 5 minutes after the script's precondition budget; every
+`env:` variable in the workflow that carries the token or a secret is in
+`TOKEN_VARS`, and the script's precondition launch passes
+`env=precondition_env()` with `TOKEN_VARS` naming `GH_TOKEN` and
+`GITHUB_TOKEN`; and lint-workflows.yml's `pull_request: paths:` filter matches the register. Each rule has a mutation that fails without it.
 Registered in the gate registry.

@@ -528,6 +528,57 @@ class Untouched(Base):
         self.assertIn("time budget is spent", text)
         self.assertEqual(text.count("left-open:precondition-unevaluable"), 2)
 
+    def test_precondition_gets_no_token_while_the_script_keeps_it(self):
+        # Owner decision, 2026-12-02: the precondition's environment does
+        # not carry the job's token; the script's own gh calls still do.
+        import os
+        import subprocess
+        from unittest import mock
+        seen = Path(self.tmp.name) / "precondition-env.json"
+        pre = [sys.executable, "-c",
+               "import json,os,sys; json.dump(dict(os.environ),"
+               f" open({str(seen)!r}, 'w'))"]
+        reg = Path(self.tmp.name) / "register.json"
+        reg.write_text(json.dumps([entry(precondition=pre)]))
+        gh_tokens = []
+        listing = json.dumps([[alert(1)]])
+
+        def fake_run(args, **kw):
+            env = kw.get("env")
+            env = os.environ if env is None else env
+            gh_tokens.append((env.get("GH_TOKEN"), env.get("GITHUB_TOKEN")))
+            path = next(a for a in args if a.startswith("repos/"))
+            if "pulls?" in path:
+                out = json.dumps([[]])
+            elif path.endswith("/alerts/1"):
+                out = json.dumps(alert(1))
+            else:
+                out = listing
+            return subprocess.CompletedProcess(args, 0, out, "")
+        tokens = {"GH_TOKEN": "t-gh", "GITHUB_TOKEN": "t-github",
+                  "GH_ENTERPRISE_TOKEN": "t-e1",
+                  "GITHUB_ENTERPRISE_TOKEN": "t-e2"}
+        with mock.patch.dict(os.environ, tokens), \
+                mock.patch.object(subprocess, "run", side_effect=fake_run):
+            rc = d.main(["--register", str(reg)],
+                        env={"GITHUB_REPOSITORY": "o/r",
+                             "GITHUB_STEP_SUMMARY": str(self.summary)})
+        self.assertEqual(rc, 0, self.summary.read_text())
+        got = json.loads(seen.read_text())
+        for name in tokens:
+            self.assertNotIn(name, got)
+        self.assertIn("PATH", got)
+        # listing, PR listing, re-read and the dismissal all had the token
+        self.assertGreaterEqual(len(gh_tokens), 4)
+        self.assertTrue(all(t == ("t-gh", "t-github") for t in gh_tokens),
+                        gh_tokens)
+        self.assertIn("alert #1: dismissed", self.summary.read_text())
+
+    def test_precondition_env_strips_only_the_token(self):
+        got = d.precondition_env({"GH_TOKEN": "a", "GITHUB_TOKEN": "b",
+                                  "PATH": "/bin", "HOME": "/h"})
+        self.assertEqual(got, {"PATH": "/bin", "HOME": "/h"})
+
     def test_fresh_alert_is_dismissable(self):
         self.assertFalse(d.possibly_reopened(alert(1)))
 
