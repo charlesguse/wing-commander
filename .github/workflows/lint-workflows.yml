@@ -1634,11 +1634,15 @@ jobs:
         run: python3 .github/scripts/verify-issue-context-single-home.py --self-test
 
       # Gate 112 — specs/062-lifecycle-review-gate T048/T050:
-      # lifecycle_merge_preconditions.py's eight-condition decision refuses
+      # lifecycle_merge_preconditions.py's ten-condition decision refuses
       # a merge for its OWN stated reason on every documented branch — a
       # round clean at a DIFFERENT head SHA, a round that came back with
       # findings, and a maintainer's standing CHANGES_REQUESTED are three
       # different refusals, and FR-027 requires the gate to say which.
+      # Spec 138 FR-011b/FR-011d: a PR touching the decided-alert register
+      # (renamed to or from it included), a changed-file list that cannot
+      # be read in full, and a Principle X that does not name the register
+      # refusal are each refused by name.
       # Auto-merge is the one thing this feature does that a human action
       # has to undo, so its decision is fixtured, not trusted. Numbered
       # 112, not the 104 tasks.md's T050 originally reserved — see Gate

@@ -37,6 +37,7 @@ import board_merge  # noqa: E402
 import board_readiness  # noqa: E402
 import wc_board_status  # noqa: E402
 import lifecycle_merge_preconditions as lmp  # noqa: E402
+from wc_decided_alert_register import file_entry  # noqa: E402
 import lifecycle_readiness  # noqa: E402
 import wc_lifecycle_review_marker  # noqa: E402
 import wc_shared_review  # noqa: E402
@@ -1079,9 +1080,7 @@ def _merged_snapshot(repo, pull, bot_login, actions_token, final_prefix="spec/",
     base = "repos/{0}/pulls/{1}".format(repo, number)
     snap["counts"] = {"files": pull.get("changed_files"), "commits": pull.get("commits"),
                       "comments": pull.get("comments"), "head_sha": head}
-    snap["files"] = [dict({"path": f.get("filename")},
-                          **({"previousPath": f["previous_filename"]} if f.get("previous_filename") else {}))
-                     for f in board_merge.gh_items(base + "/files?per_page=100")]
+    snap["files"] = [file_entry(f) for f in board_merge.gh_items(base + "/files?per_page=100")]
     snap["commits"] = [{"sha": c.get("sha"), "author": ({"login": c["author"].get("login"),
                                                          "type": c["author"].get("type")} if c.get("author") else None)}
                        for c in board_merge.gh_items(base + "/commits?per_page=100")]

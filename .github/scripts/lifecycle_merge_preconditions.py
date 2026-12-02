@@ -49,20 +49,36 @@ along with the security hole its subject-only peel was: anyone who could
 push to the branch could forge a "review-gate: round ..." commit subject
 and have their own code peeled away as if it were this gate's own
 bookkeeping).
+
+THE DECIDED-ALERT REGISTER (spec 138 FR-011, FR-011d; Principle X)
+------------------------------------------------------------------
+`decided_alert_register_untouched`: the pull request does not touch
+`.github/decided-alert-classes.json`, read from its changed files fetched
+fresh here, a rename to or from that path counting, and a file list that
+cannot be read in full failing it. An entry in that register takes effect
+only on the owner's word, so such a pull request is left to the owner.
+`principle_x_names_register`: Principle X, read from the default branch
+here, names that refusal; until it does, no lifecycle auto-merge happens
+(the parity check spec 119 chose for its hold label). The path, the rename
+rule, the whole-list rule and the Principle X reading live in
+wc_decided_alert_register.py, never here.
 """
 import json
+import os
 import subprocess
 import sys
 
 from lifecycle_readiness import _checks_green as _readiness_checks_green
 from lifecycle_readiness import _gate_suite_green as _readiness_gate_suite_green
 from lifecycle_readiness import evaluate_from_snapshot as _readiness
+import wc_decided_alert_register as _register
 
 # In the order unmet_reason names them (contracts/readiness-and-merge.md
 # "Conditions"; data-model.md §5).
 CONDITIONS = ("checks_green", "gate_suite_green", "mergeable",
               "reviewed_at_this_head", "kill_switch_clear", "round_clean",
-              "no_open_findings", "no_unresolved_human_review")
+              "no_open_findings", "no_unresolved_human_review",
+              "decided_alert_register_untouched", "principle_x_names_register")
 
 # A review state that neither clears nor raises a reviewer's standing
 # verdict: GitHub keeps a CHANGES_REQUESTED standing until the SAME
@@ -105,15 +121,19 @@ gate_suite_green_in_rollup = _readiness_gate_suite_green
 
 
 def evaluate_from_snapshot(snapshot, review_gate, kill_switch_paused,
-                           reviews, bot_login, now=None):
+                           reviews, bot_login, now=None,
+                           constitution_text=None):
     """snapshot: the `gh pr view --json
     headRefOid,statusCheckRollup,mergeable,mergeStateStatus` shape, fetched
-    fresh by the caller. review_gate: the lifecycle issue's own marker
+    fresh by the caller, plus the pull's changed `files` and their `counts`
+    (wc_decided_alert_register.fetch_files(); absent or partial, the
+    register condition fails). constitution_text: the constitution on the
+    default branch, or None when it could not be read. review_gate: the lifecycle issue's own marker
     dict (wc_lifecycle_review_marker.read_marker(), or {}/None before any
     round has run). reviews: the `gh pr view --json reviews` list.
     bot_login: this App's own bot identity login, whose reviews never
     block its own merge. Returns the MergePreconditions dict
-    (data-model.md §5), eight conditions evaluated in order, unmet_reason
+    (data-model.md §5), ten conditions evaluated in order, unmet_reason
     naming the first failing condition's own name. "pending" is true when
     the only unmet condition is gate_suite_green and the lint aggregate
     has not reported yet (lifecycle_readiness's gate_suite_pending): the
@@ -139,6 +159,10 @@ def evaluate_from_snapshot(snapshot, review_gate, kill_switch_paused,
         "no_open_findings": review_gate.get("findings_open") == 0,
         "no_unresolved_human_review": _no_unresolved_human_review(
             reviews, bot_login),
+        "decided_alert_register_untouched": _register.register_untouched(
+            snapshot),
+        "principle_x_names_register": _register.principle_x_names_register(
+            constitution_text),
     }
 
     may_merge = all(values[name] for name in CONDITIONS)
@@ -160,10 +184,15 @@ def evaluate_from_snapshot(snapshot, review_gate, kill_switch_paused,
     return decision
 
 
-def evaluate(pr_number, review_gate, kill_switch_paused, bot_login):
-    """Runtime entry point: both `gh pr view` reads happen here, fresh at
-    this exact moment, never a value an earlier step or an earlier job
-    captured (FR-026). `review_gate` is the caller's own fresh read of the
+def evaluate(pr_number, review_gate, kill_switch_paused, bot_login,
+             repo=None):
+    """Runtime entry point: both `gh pr view` reads, the changed-file list
+    and the default branch's constitution are read here, fresh at this
+    exact moment, never a value an earlier step or an earlier job captured
+    (FR-026). The file list is read after the head, so a list read at
+    another head fails the register condition rather than standing in for
+    this one; a failed file or constitution read fails its condition by
+    name instead of the step. `review_gate` is the caller's own fresh read of the
     lifecycle issue's marker (wc_lifecycle_review_marker.read_marker()) --
     this function performs no git operation of its own, unlike the T069
     era, since there is no longer a bookkeeping commit on the reviewed
@@ -177,19 +206,31 @@ def evaluate(pr_number, review_gate, kill_switch_paused, bot_login):
         ["gh", "pr", "view", str(pr_number), "--json", "reviews"],
         capture_output=True, text=True, check=True)
     reviews = json.loads(proc.stdout).get("reviews") or []
+    repo = repo or os.environ["GITHUB_REPOSITORY"]
+    try:
+        snapshot.update(_register.fetch_files(repo, pr_number))
+    except (subprocess.CalledProcessError, OSError, ValueError) as exc:
+        print("::warning::lifecycle_merge_preconditions: could not read PR "
+              "#{0}'s changed files: {1}".format(
+                  pr_number, (getattr(exc, "stderr", None) or str(exc)).strip()),
+              file=sys.stderr)
+        snapshot["files"] = None
     return evaluate_from_snapshot(snapshot, review_gate, kill_switch_paused,
-                                  reviews, bot_login)
+                                  reviews, bot_login,
+                                  constitution_text=_register.fetch_constitution(repo))
 
 
 def main():
     """Reads {"snapshot": {...}, "review_gate": {...}|null,
-    "kill_switch_paused": bool, "reviews": [...], "bot_login": str} from
-    stdin, prints the MergePreconditions decision as JSON."""
+    "kill_switch_paused": bool, "reviews": [...], "bot_login": str,
+    "constitution_text": str|null} from stdin, prints the
+    MergePreconditions decision as JSON."""
     payload = json.load(sys.stdin)
     decision = evaluate_from_snapshot(
         payload["snapshot"], payload.get("review_gate"),
         payload["kill_switch_paused"], payload.get("reviews") or [],
-        payload.get("bot_login") or "", payload.get("now"))
+        payload.get("bot_login") or "", payload.get("now"),
+        payload.get("constitution_text"))
     print(json.dumps(decision))
 
 

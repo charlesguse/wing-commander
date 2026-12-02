@@ -86,8 +86,33 @@ def evaluate(pr_number: int) -> LifecycleMergePreconditions:
 8. **No unresolved human changes-requested review**: fresh `gh pr view
    --json reviews`; any `CHANGES_REQUESTED` review whose author is not
    this App's own bot identity blocks the merge (FR-026, US4 scenario 4).
+9. **The decided-alert register is untouched**
+   (`decided_alert_register_untouched`; spec 138 FR-011, Principle X): the
+   pull request's changed files, read fresh over REST after the head
+   (every page, beside the pull's own `changed_files` count and head, the
+   pull read again after the pages), name no file at
+   `.github/decided-alert-classes.json` and none renamed from it. A file
+   list that cannot be read, is not exactly its count long, was counted at
+   another head, or was paged while the head moved fails this condition. Such a pull request
+   is left to the owner. The path is fixed in this repository, never an
+   input or a variable (constitution VII).
+10. **Principle X names the register condition**
+    (`principle_x_names_register`; spec 138 FR-011d): the constitution read
+    from the default branch at merge time carries the literal "does not
+    touch the decided-alert register", the lifecycle gate's own clause, in
+    Principle X's own section (read through
+    `wc_constitution.principle_section`). The register named only for the
+    board loop's merges or under "What stays human" does not count. An unreadable constitution fails
+    it. This is the parity check spec 119 chose for its hold label: no
+    lifecycle auto-merge happens while the code enforces a condition
+    Principle X does not name.
 
-`may_merge` is the conjunction of all eight. `unmet_reason` is the first
+Conditions 9 and 10 read the register path, the rename rule, the
+whole-list rule and Principle X only through
+`.github/scripts/wc_decided_alert_register.py`, the rule's one home, which
+the board loop's merge (`board_merge.py`) shares.
+
+`may_merge` is the conjunction of all ten. `unmet_reason` is the first
 failing condition's own name (data-model.md §5) — FR-027 requires stating
 *which* condition failed, not merely that one did.
 
@@ -143,3 +168,15 @@ Fixtures:
    falls through to readiness condition 4 above, reason names "not yet
    reviewed at this SHA" rather than a merge-specific reason (the stale
    round is simply not a round for this head at all).
+5. Everything else holds, but a changed file is the decided-alert
+   register, was renamed to it, or was renamed from it → `may_merge:
+   false`, reason `decided_alert_register_untouched`. The same when the
+   file list is unreadable, shorter or longer than the pull's count, or
+   counted at another head. A path that only resembles the register
+   merges.
+6. Everything else holds, but Principle X's own section does not carry
+   "does not touch the decided-alert register" (the phrase only in a Sync
+   Impact Report above it or in a later section, or the register named only
+   for the board loop's merges and under "What stays human"), or the
+   constitution could not be read →
+   `may_merge: false`, reason `principle_x_names_register`.

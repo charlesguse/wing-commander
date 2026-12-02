@@ -24,7 +24,9 @@
         "completedAt": "2026-11-25T12:00:00Z"
       }
     ],
-    "mergeable": "MERGEABLE"
+    "mergeable": "MERGEABLE",
+    "files": [{"path": "specs/999-example/tasks.md"}, {"path": ".github/scripts/example.py"}],
+    "counts": {"files": 2, "head_sha": "abcd129"}
   },
   "review_gate": {
     "round": 2,
@@ -39,6 +41,7 @@
   "reviews": [],
   "bot_login": "wing-commander-bot",
   "now": "2026-11-25T12:01:00Z",
+  "constitution_text": "<!-- Sync Impact Report (history, never read as a principle) -->\n\n### IX. Deterministic Gates\n\nGates are code.\n\n### X. Bounded Autonomy\n\n... and the pull request does not touch the decided-alert register, `.github/decided-alert-classes.json` (spec 138) ...\n\n## Governance\n\nAmendments are human-merged.\n",
   "expected": {
     "may_merge": false,
     "unmet_reason": "gate_suite_green",
