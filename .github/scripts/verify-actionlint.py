@@ -514,6 +514,22 @@ def _download_retry_cases():
         and all(f"attempt {n}:" in str(out) for n in (1, 2, 3))
         and "could not download tool" in str(out)
         else f"out={out!r} calls={len(calls)} slept={slept!r}"))
+    out, calls, slept = run([http_error(618), b"payload"])
+    cases.append((
+        "an HTTP 618 jwt:expired (the #889 failure) is retried",
+        None if out == b"payload" and len(calls) == 2 and slept == [3]
+        else f"out={out!r} calls={len(calls)} slept={slept!r}"))
+    import ssl
+    for label, err in (
+            ("raised directly", ssl.SSLCertVerificationError("untrusted")),
+            ("inside a URLError",
+             urllib.error.URLError(ssl.SSLCertVerificationError("untrusted")))):
+        out, calls, slept = run([err, b"never"])
+        cases.append((
+            f"a TLS certificate failure {label} is not retried",
+            None if isinstance(out, SystemExit) and len(calls) == 1
+            and not slept
+            else f"out={out!r} calls={len(calls)} slept={slept!r}"))
     return cases
 
 

@@ -48,6 +48,7 @@ import hashlib
 import http.client
 import io
 import os
+import ssl
 import stat
 import sys
 import tarfile
@@ -176,10 +177,18 @@ RETRY_AFTER_CAP = 30
 def _transient(err):
     """True for a failure worth another attempt: no HTTP answer at all
     (refused, reset, timed out, name lookup), a body cut short, or an HTTP
-    408, 429 or 5xx. Any other HTTP status (a 404 for a pin naming a
-    release that does not exist) fails at once."""
+    408, 429 or any status of 500 and up. "And up" is deliberate: the
+    failure this retry exists for was GitHub's release redirect answering
+    `HTTP Error 618: jwt:expired` (#889), and a fresh request gets a fresh
+    signed redirect. Any other HTTP status (a 404 for a pin naming a
+    release that does not exist) fails at once, and so does a TLS
+    certificate the machine does not trust: that fails the same way on
+    every attempt."""
     if isinstance(err, urllib.error.HTTPError):
         return err.code in (408, 429) or err.code >= 500
+    cause = err.reason if isinstance(err, urllib.error.URLError) else err
+    if isinstance(cause, ssl.SSLCertVerificationError):
+        return False
     return isinstance(err, (OSError, http.client.HTTPException))
 
 
