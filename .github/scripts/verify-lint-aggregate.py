@@ -89,7 +89,8 @@ OFF_MAIN_DISPATCH = ("workflow_dispatch", "refs/heads/feature")
 # step reading one must be kept to pull_request by its own `if:`.
 PR_CONTEXT_RE = re.compile(
     r"github\.event\.pull_request|github\.event\.number|github\.(?:base|head)_ref"
-    r"|GITHUB_(?:BASE|HEAD)_REF|GITHUB_EVENT_PATH|refs/pull/")
+    r"|github\.event\s*[\[)]|GITHUB_(?:BASE|HEAD)_REF|GITHUB_EVENT_PATH"
+    r"|refs/pull/")
 
 
 def _ctx(event, results, run_cancelled, job_level, ref=None):
@@ -133,30 +134,50 @@ def _runs(cond, ctx):
 
 class _StepCtx(dict):
     """A step-level context in which every `steps.<id>.outcome` and
-    `.conclusion` reads one value (an earlier gate's result)."""
+    `.conclusion` reads one value (an earlier gate's result) and every
+    `steps.<id>.outputs.<name>` reads another."""
 
-    def __init__(self, base, outcome):
+    def __init__(self, base, outcome, output=""):
         super().__init__(base)
         self.outcome = outcome
+        self.output = output
 
     def get(self, key, default=None):
-        if str(key).startswith("steps.") and str(key).endswith(
-                (".outcome", ".conclusion")):
-            return self.outcome
+        key_s = str(key)
+        if key_s.startswith("steps."):
+            if key_s.endswith((".outcome", ".conclusion")):
+                return self.outcome
+            if ".outputs." in key_s:
+                return self.output
         return super().get(key, default)
+
+
+def _output_values(expr):
+    """The values a step output is tried at: empty, 'true', and every
+    string literal the if: compares against, so an if: such as
+    `steps.detect.outputs.run == 'yes'` is tried where it holds."""
+    m = re.fullmatch(r"\$\{\{(.*)\}\}", expr.strip(), re.S)
+    vals = ["", "true"]
+    for kind, val in gha.tokenize(m.group(1) if m else expr):
+        lit = val[1:-1].replace("''", "'") if kind == "str" else None
+        if lit is not None and lit not in vals:
+            vals.append(lit)
+    return vals
 
 
 def _step_off_pr(cond):
     """(the first event other than pull_request on which a unit step with
     `if: cond` runs, or None; the unmodelled reference, or None). An if:
     reading `steps.` runs if it does with every earlier step's outcome at
-    success or at failure; one reading any other context this gate does
-    not model (env., inputs., matrix.) cannot be shown to stay on
-    pull_request, and is reported as that rather than a traceback."""
+    any result and every step output at any value _output_values tries;
+    one reading any other context this gate does not model (env., inputs.,
+    matrix.) cannot be shown to stay on pull_request, and is reported as
+    that rather than a traceback."""
     expr = _if_expr(cond)
     for event in EVENTS[1:]:
-        for outcome in ("success", "failure"):
-            ctx = _StepCtx(_ctx(event, {}, False, False), outcome)
+        for outcome, output in itertools.product(RESULTS,
+                                                 _output_values(expr)):
+            ctx = _StepCtx(_ctx(event, {}, False, False), outcome, output)
             try:
                 if gha.evaluate_if(expr, ctx, known=("github.", "steps.")):
                     return event, None
@@ -258,8 +279,9 @@ def _pr_context_problems(job_id, job):
         out.append("unit '{0}' sets a job-level key from the pull request "
                    "({1}), which is empty on push and schedule{2}".format(
                        job_id, hit.group(0), AS_TEXT_HINT))
-    for i, step in enumerate(job.get("steps") or []):
-        body = yaml.safe_dump({k: v for k, v in (step or {}).items()
+    for i, step in enumerate((job or {}).get("steps") or []):
+        step = step or {}
+        body = yaml.safe_dump({k: v for k, v in step.items()
                                if k not in ("name", "if")})
         hit = PR_CONTEXT_RE.search(body)
         if not hit:
@@ -599,6 +621,33 @@ def self_test():
              {"name": "diff", "if": "${{ !cancelled() && env.X == 'y' }}",
               "run": "git diff origin/${{ github.base_ref }}"}),
          "cannot be shown to keep it to pull_request")
+    case("a step reading the PR base under a step-output if: fails",
+         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
+             {"name": "diff", "if": "${{ !cancelled() && "
+              "steps.detect.outputs.run == 'yes' }}",
+              "run": "git diff origin/${{ github.base_ref }}"}),
+         "step 'diff' reads the pull request (github.base_ref) but also runs")
+    case("a step reading the PR base after a skipped gate fails",
+         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
+             {"name": "diff", "if": "${{ !cancelled() && steps.g1.outcome "
+              "== 'skipped' }}", "run": "git diff origin/${{ github.base_ref }}"}),
+         "step 'diff' reads the pull request (github.base_ref) but also runs")
+    case("a step reading the whole event payload fails",
+         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
+             {"name": "ev", "if": "${{ !cancelled() }}",
+              "env": {"EV": "${{ toJSON(github.event) }}"}, "run": "echo \"$EV\""}),
+         "step 'ev' reads the pull request (github.event)")
+    case("a step reading the payload by index fails",
+         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
+             {"name": "ev", "if": "${{ !cancelled() }}",
+              "env": {"N": "${{ github.event['pull_request'].number }}"},
+              "run": "echo \"$N\""}),
+         "step 'ev' reads the pull request (github.event[)")
+    case("a null step beside a PR-context step is reported, not a traceback",
+         lambda d: d["jobs"]["lint-shard-4"]["steps"].extend(
+             [None, {"if": "${{ !cancelled() }}",
+                     "run": "git diff origin/${{ github.base_ref }}"}]),
+         "reads the pull request (github.base_ref) but also runs")
     case("a unit that also runs on a dispatch off main fails",
          lambda d: d["jobs"]["lint-shard-5"].pop("if"),
          "unit 'lint-shard-5' runs on a dispatch on a branch other than main")

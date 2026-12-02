@@ -280,12 +280,12 @@ jobs:
   # its merge with main) could hold the PR red or stand in for its own
   # cancelled run. Such a dispatch runs names-and-tags alone, as every
   # dispatch did before; a run on main is report-only, and nothing reads
-  # its verdict to block, refuse or file anything. No unit step reads the pull request (its number, base or head ref, the
-  # merge ref, its changed files) or posts to it, so none has anything to
-  # skip off pull_request; Gate 173 (verify-lint-aggregate.py) fails a unit
-  # that goes back to pull-request-only or runs on a dispatch off main, and
-  # a unit step that reads the pull request without an `if:` keeping it to
-  # pull_request.
+  # its verdict to block, refuse or file anything. No unit step reads the
+  # pull request (its number, base or head ref, the merge ref, its changed
+  # files) or posts to it, so none has anything to skip off pull_request;
+  # Gate 173 (verify-lint-aggregate.py) fails a unit that goes back to
+  # pull-request-only or runs on a dispatch off main, and a unit step that
+  # reads the pull request without an `if:` keeping it to pull_request.
   lint-shard-1:
     if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
