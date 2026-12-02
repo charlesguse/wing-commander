@@ -1,0 +1,67 @@
+{
+  "snapshot": {
+    "headRefOid": "aaaa111",
+    "statusCheckRollup": [
+      {
+        "name": "lint",
+        "workflowName": "lint \u00b7 workflows",
+        "status": "COMPLETED",
+        "conclusion": "SUCCESS"
+      },
+      {
+        "name": "harness-tests",
+        "workflowName": "lint \u00b7 workflows",
+        "status": "COMPLETED",
+        "conclusion": "SUCCESS"
+      }
+    ],
+    "mergeable": "MERGEABLE",
+    "files": [
+      {
+        "path": "specs/999-example/tasks.md"
+      },
+      {
+        "path": ".github/scripts/example.py"
+      }
+    ],
+    "counts": {
+      "files": 2,
+      "head_sha": "aaaa111"
+    }
+  },
+  "review_gate": {
+    "round": 2,
+    "head_sha": "aaaa111",
+    "outcome": "clean",
+    "findings_open": 0,
+    "folded_fingerprints": [
+      "f1"
+    ],
+    "filed_fingerprints": [],
+    "updated_at": "2026-09-01T00:00:00Z"
+  },
+  "kill_switch_paused": false,
+  "reviews": [
+    {
+      "author": {
+        "login": "wing-commander-bot"
+      },
+      "state": "COMMENTED",
+      "submittedAt": "2026-09-01T00:00:00Z"
+    },
+    {
+      "author": {
+        "login": "a-maintainer"
+      },
+      "state": "APPROVED",
+      "submittedAt": "2026-09-01T01:00:00Z"
+    }
+  ],
+  "bot_login": "wing-commander-bot",
+  "constitution_text": "<!-- Sync Impact Report (history, never read as a principle) -->\n\n### X. Bounded Autonomy\n\nNeither of the loop's merges may merge a pull request that touches the decided-alert register, `.github/decided-alert-classes.json` (spec 138).\n\nThe lifecycle PR MUST NOT be merged unless ... all nine of its gates hold ...\n\nWhat stays human: ... every pull request that touches the decided-alert register ...\n\n## Governance\n\nAmendments are human-merged.\n",
+  "expected": {
+    "may_merge": false,
+    "unmet_reason": "principle_x_names_register",
+    "pending": false
+  }
+}

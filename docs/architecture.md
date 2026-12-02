@@ -433,6 +433,9 @@ change to the tiering above.
   from a fresh snapshot of the exact head SHA, and hands any merge GitHub
   refuses to a maintainer
   ([board-merge contract](../specs/115-board-loop-self-merge/contracts/board-merge.md)).
+  No bot merge, in any of the three classes, lands a pull request that
+  touches the decided-alert register (`.github/decided-alert-classes.json`,
+  spec 138): such a pull request is left to the owner.
   The classes: the bounded fix PR, behind a deterministic gate — checks
   green on the exact head SHA (no checks is not green, and the gate suite
   must have run on that SHA), zero open findings from an independent review,
@@ -441,11 +444,13 @@ change to the tiering above.
   stage opened, after the verification that stage assigns to the jump passed
   and the gate suite ran green on the exact head; and the lifecycle pull
   request merge (spec 062), only while `WING_COMMANDER_LIFECYCLE_AUTO_MERGE`
-  is on — the final PR, squash-merged once eight deterministic conditions
+  is on — the final PR, squash-merged once nine deterministic conditions
   hold on the exact head SHA (checks and gate suite green, mergeable, the
   review round recorded at that head and clean with zero open findings, no
-  standing human changes-requested review, and a clear
-  `WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED` switch). See "Lifecycle
+  standing human changes-requested review, a clear
+  `WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED` switch, and no change to the
+  decided-alert register), and only while Principle X on the default branch
+  names that register condition. See "Lifecycle
   review gate" below for the job graph, where its round state lives, and
   its trust-boundary gate.
 
@@ -791,8 +796,8 @@ survivors through the same `wing-commander-fold-commit` /
 `wing-commander-fold-dispatch` composites `pr-conversation.yml`'s own fold
 route uses) → `report` (posts the round's outcome and cost line to the
 lifecycle issue) → `merge` (only when `WING_COMMANDER_LIFECYCLE_AUTO_MERGE`
-is `true`; `lifecycle_merge_preconditions.py` re-derives all eight
-conditions fresh and squash-merges on `may_merge: true`, never `--admin`
+is `true`; `lifecycle_merge_preconditions.py` re-derives every
+condition fresh and squash-merges on `may_merge: true`, never `--admin`
 or a second merge method).
 
 **Round budget**: `env.LIFECYCLE_REVIEW_ROUND_BUDGET` (a PR-reviewed

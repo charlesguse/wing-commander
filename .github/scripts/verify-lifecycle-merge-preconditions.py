@@ -6,7 +6,7 @@ resolves every FR-026/FR-027/data-model.md §5 branch correctly
 WHY THIS EXISTS
 ---------------
 Auto-merge is the one thing this feature does that a human action has to
-undo. Eight conditions stand between a lifecycle PR and a squash merge,
+undo. Ten conditions stand between a lifecycle PR and a squash merge,
 and each one has to fail for its OWN stated reason: a round that was clean
 at a DIFFERENT head SHA, a round that came back with findings, and a
 maintainer's standing CHANGES_REQUESTED are three different refusals, and
@@ -60,14 +60,19 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lifecycle_merge_preconditions  # noqa: E402
 from lifecycle_merge_preconditions import (  # noqa: E402
     CONDITIONS, evaluate_from_snapshot)
+import wc_decided_alert_register  # noqa: E402
+from wc_decided_alert_register import (  # noqa: E402
+    PRINCIPLE_X_PHRASE, REGISTER_PATH, principle_x_names_register)
 from wc_shell_harness import ensure_jq, resolve_bash, run_step  # noqa: E402
 
 FIXTURES_DIR = os.path.join(
@@ -75,7 +80,140 @@ FIXTURES_DIR = os.path.join(
     "lifecycle-merge-preconditions")
 
 WORKFLOW = os.path.join(".github", "workflows", "lifecycle-review-gate.yml")
+CONSTITUTION = os.path.join(".specify", "memory", "constitution.md")
 MARKER_SCRIPT = "wc_lifecycle_review_marker.py"
+ANNOUNCE_STEP = "Announce the merge decision on the lifecycle issue"
+PRECONDITIONS_STEP = "Evaluate the merge preconditions against the current head SHA"
+
+
+def announcement_conditions_problems(doc):
+    """The merge job's preconditions step writes CONDITIONS as its
+    `conditions` output, and the announcement reads that output rather than
+    carrying its own list (spec 138 added two conditions; a pasted list
+    would have named eight)."""
+    steps = {(s or {}).get("name"): s for s in
+             (((doc or {}).get("jobs") or {}).get("merge") or {}).get("steps") or []}
+    problems = []
+    pre = str((steps.get(PRECONDITIONS_STEP) or {}).get("run") or "")
+    if 'conditions={0}' not in pre or "CONDITIONS" not in pre:
+        problems.append("the preconditions step no longer writes CONDITIONS "
+                        "as its `conditions` output")
+    announce = steps.get(ANNOUNCE_STEP) or {}
+    env = announce.get("env") or {}
+    if str(env.get("CONDITIONS") or "").strip() != "${{ steps.preconditions.outputs.conditions }}":
+        problems.append("the announcement does not read the preconditions "
+                        "step's `conditions` output")
+    run = str(announce.get("run") or "")
+    if any(name in run for name in CONDITIONS):
+        problems.append("the announcement carries a condition name of its "
+                        "own; it lists CONDITIONS from the preconditions step")
+    return problems
+
+
+def _evaluate_with(files=None, files_error=False, constitution="names"):
+    """Runs evaluate() with gh stubbed: a clear head, a clean round at it,
+    `files` as the pull's REST file list (whole), or a failed file read."""
+    files = [{"filename": "a.py"}] if files is None else files
+    head = "aaaa111"
+    view = {"headRefOid": head, "mergeable": "MERGEABLE",
+            "statusCheckRollup": [{"name": "lint", "workflowName": "lint · workflows",
+                                   "conclusion": "SUCCESS"}]}
+
+    class _Proc(object):
+        def __init__(self, stdout):
+            self.stdout = stdout
+
+    def fake_run(args, **_kwargs):
+        if "reviews" in args:
+            return _Proc(json.dumps({"reviews": []}))
+        return _Proc(json.dumps(view))
+
+    register = lifecycle_merge_preconditions._register
+    saved = (lifecycle_merge_preconditions.subprocess.run,
+             register.fetch_files, register.fetch_constitution)
+
+    def fake_files(_repo, _pr):
+        if files_error:
+            raise subprocess.CalledProcessError(1, ["gh"], stderr="HTTP 502")
+        return {"files": [register.file_entry(f) for f in files],
+                "counts": {"files": len(files), "head_sha": head}}
+
+    lifecycle_merge_preconditions.subprocess.run = fake_run
+    register.fetch_files = fake_files
+    register.fetch_constitution = lambda _repo: (
+        X_NAMES_REGISTER if constitution == "names" else constitution)
+    try:
+        return lifecycle_merge_preconditions.evaluate(
+            "7", {"round": 1, "head_sha": head, "outcome": "clean",
+                  "findings_open": 0}, False, "bot", repo="example/example")
+    finally:
+        (lifecycle_merge_preconditions.subprocess.run,
+         register.fetch_files, register.fetch_constitution) = saved
+
+
+def _fetch_files_with_heads(heads, changed_files=1, names=("a.py",)):
+    """fetch_files() with gh stubbed: the pull reads return `heads` in turn
+    (the read before the file pages, then the one after), the pages
+    `names`, 100 to a page, every page only when the call asks gh to
+    paginate (as REST does)."""
+    seq = list(heads)
+
+    def fake_gh(args):
+        if any("/files" in str(a) for a in args):
+            shown = names if "--paginate" in args else names[:100]
+            return "".join(json.dumps({"filename": n}) + "\n" for n in shown)
+        return json.dumps({"changed_files": changed_files,
+                           "head": {"sha": seq.pop(0)}})
+
+    saved = wc_decided_alert_register._gh
+    wc_decided_alert_register._gh = fake_gh
+    try:
+        return wc_decided_alert_register.fetch_files("example/example", "7")
+    finally:
+        wc_decided_alert_register._gh = saved
+
+
+# Code review of #1454, pass 1: the register path, the REST file entry with
+# its rename, and the whole-file-list rule each have one home,
+# wc_decided_alert_register.py (CLAUDE.md "Shared logic has exactly one
+# home"). A quoted register path or a built `previousPath` key anywhere else
+# in the scripts or workflows is a second copy; board_merge's
+# snapshot_complete must read its files through whole_file_list().
+REGISTER_HOME = "wc_decided_alert_register.py"
+_REGISTER_LITERAL_RE = re.compile(r"""["']\.github/decided-alert-classes\.json["']""")
+_FILE_ENTRY_BUILD_RE = re.compile(r"""["']previousPath["']\s*(?::|\]\s*=(?!=))""")
+
+
+def register_home_problems(sources):
+    """sources: {relative path: text} for .github/scripts/*.py (never the
+    verify-* gates, which name the path to test it) and the workflows."""
+    problems = []
+    for rel, text in sorted(sources.items()):
+        if os.path.basename(rel) == REGISTER_HOME:
+            continue
+        if _REGISTER_LITERAL_RE.search(text):
+            problems.append("{0} carries its own copy of the register path; "
+                            "import REGISTER_PATH".format(rel))
+        if _FILE_ENTRY_BUILD_RE.search(text):
+            problems.append("{0} builds a `previousPath` file entry of its "
+                            "own; use file_entry()".format(rel))
+    board = sources.get(os.path.join(".github", "scripts", "board_merge.py"), "")
+    body = re.search(r"\ndef snapshot_complete\(.*?(?=\ndef )", board, re.S)
+    if not body or "whole_file_list(snapshot)" not in body.group(0):
+        problems.append("board_merge.snapshot_complete does not read its "
+                        "files through whole_file_list()")
+    return problems
+
+
+def _register_home_sources(root="."):
+    out = {}
+    for sub, ext in ((os.path.join(".github", "scripts"), ".py"),
+                     (os.path.join(".github", "workflows"), ".yml")):
+        for name in sorted(os.listdir(os.path.join(root, sub))):
+            if name.endswith(ext) and not name.startswith("verify-"):
+                with open(os.path.join(root, sub, name), encoding="utf-8") as fh:
+                    out[os.path.join(sub, name)] = fh.read()
+    return out
 
 
 def _needs(job):
@@ -431,6 +569,22 @@ EXPECTED_CASES = {
     # pending (self-clearing) when it is the only unmet precondition, and
     # durable beside any other.
     "aggregate-pending", "aggregate-pending-round-not-clean",
+    # Spec 138 FR-011/FR-011b/FR-011d (Principle X): a pull request that
+    # touches the decided-alert register, or was renamed to or from it, is
+    # refused by name; so is a changed-file list that cannot be read in full
+    # (unreadable, shorter than the pull's own count, or counted at another
+    # head). A path that only resembles the register is not refused on that
+    # account. While Principle X's own section (never a Sync Impact Report
+    # above it, never a later section) does not name the register refusal,
+    # or the constitution cannot be read, no merge happens.
+    "register-touched", "register-renamed-to", "register-renamed-from",
+    "register-file-list-truncated", "register-file-list-unreadable",
+    "register-file-list-other-head", "register-near-miss-merges",
+    "principle-x-silent", "principle-x-unreadable",
+    # Principle X names the register only for the board loop's merges and
+    # under "What stays human", not among the lifecycle merge's gates: no
+    # lifecycle merge (code review of #1454, pass 1).
+    "principle-x-board-loop-only",
 }
 
 
@@ -469,7 +623,8 @@ def run():
         got = evaluate_from_snapshot(
             spec["snapshot"], spec.get("review_gate"),
             spec["kill_switch_paused"], spec.get("reviews") or [],
-            spec.get("bot_login") or "", spec.get("now"))
+            spec.get("bot_login") or "", spec.get("now"),
+            spec.get("constitution_text"))
         expected = spec["expected"]
 
         ok = (got["may_merge"] == expected["may_merge"]
@@ -496,7 +651,14 @@ def _clear_snapshot():
             "statusCheckRollup": [
                 {"name": "lint", "workflowName": "lint · workflows",
                  "conclusion": "SUCCESS"}],
-            "mergeable": "MERGEABLE"}
+            "mergeable": "MERGEABLE",
+            "files": [{"path": "a.py"}],
+            "counts": {"files": 1, "head_sha": "aaaa111"}}
+
+
+# A constitution whose Principle X names the register refusal (spec 138).
+X_NAMES_REGISTER = ("### X. Bounded Autonomy\n\nThe pull request does not "
+                    "touch the decided-alert register.\n")
 
 
 def _clear_gate():
@@ -506,7 +668,7 @@ def _clear_gate():
 
 
 def self_test():
-    """The eight conditions are evaluated in order, unmet_reason names only
+    """The ten conditions are evaluated in order, unmet_reason names only
     the first one that fails (constitution IX's plain lookup, never
     narrated prose), and the merge-only conditions each refuse for their
     own reason."""
@@ -520,8 +682,119 @@ def self_test():
             failures += 1
             print("FAIL {0} {1}".format(name, detail))
 
-    check("eight-conditions", len(CONDITIONS) == 8,
+    check("ten-conditions", len(CONDITIONS) == 10
+          and CONDITIONS[-2:] == ("decided_alert_register_untouched",
+                                  "principle_x_names_register"),
           "got {0!r}".format(CONDITIONS))
+
+    # Spec 138 FR-011d: parity with the constitution this checkout carries.
+    # Principle X names the register refusal (#1451, 3.1.0), so the check
+    # passes on main; a constitution that drops the phrase fails it.
+    with open(CONSTITUTION, encoding="utf-8") as fh:
+        shipped_constitution = fh.read()
+    check("shipped-principle-x-names-register",
+          principle_x_names_register(shipped_constitution))
+    check("principle-x-without-phrase-refuses",
+          not principle_x_names_register(
+              shipped_constitution.replace(PRINCIPLE_X_PHRASE, "register")))
+
+    # Code review of #1454, pass 1: Principle X names the register for the
+    # board loop's merges and under "What stays human" too; with only those
+    # left, the lifecycle merge's own gate is not named, and nothing merges.
+    lifecycle_clause = re.search(
+        r"; and the pull request does not touch the decided-alert register.*?failing this gate",
+        shipped_constitution, re.S)
+    without_clause = shipped_constitution.replace(
+        lifecycle_clause.group(0), "", 1) if lifecycle_clause else ""
+    check("principle-x-lifecycle-clause-only-is-read",
+          lifecycle_clause is not None
+          and "touches the decided-alert register" in
+          (wc_decided_alert_register.wc_constitution.principle_section(without_clause, "X") or "")
+          and not principle_x_names_register(without_clause),
+          "found the clause: {0}".format(lifecycle_clause is not None))
+
+    # Code review of #1454, pass 1: a head that moves while the file pages
+    # are read leaves no head beside the list, so it is not whole.
+    moved = _fetch_files_with_heads(["aaaa111", "bbbb222"])
+    check("fetch-files-head-moved-mid-read-is-not-whole",
+          moved["counts"]["head_sha"] is None
+          and wc_decided_alert_register.whole_file_list(
+              dict(moved, headRefOid="aaaa111")) is None,
+          "got {0!r}".format(moved))
+    steady = _fetch_files_with_heads(["aaaa111", "aaaa111"])
+    check("fetch-files-steady-head-is-whole",
+          wc_decided_alert_register.whole_file_list(
+              dict(steady, headRefOid="aaaa111")) == [{"path": "a.py"}],
+          "got {0!r}".format(steady))
+
+    # A pull with more files than one REST page: every page is read, so a
+    # register on the second page is seen and a list without it is whole.
+    many = ["f{0}.py".format(i) for i in range(150)]
+    paged = _fetch_files_with_heads(["aaaa111", "aaaa111"], 150, many)
+    check("fetch-files-reads-every-page",
+          wc_decided_alert_register.whole_file_list(
+              dict(paged, headRefOid="aaaa111")) is not None,
+          "got {0} of 150 files".format(len(paged["files"])))
+    paged_register = _fetch_files_with_heads(
+        ["aaaa111", "aaaa111"], 150, many[:-1] + [REGISTER_PATH])
+    check("fetch-files-register-on-second-page-refuses",
+          not wc_decided_alert_register.register_untouched(
+              dict(paged_register, headRefOid="aaaa111")))
+
+    # One home for the register path, the file entry and the whole-list rule.
+    home_sources = _register_home_sources()
+    check("register-one-home-shipped-clean",
+          register_home_problems(home_sources) == [],
+          "got {0!r}".format(register_home_problems(home_sources)))
+    board_rel = os.path.join(".github", "scripts", "board_merge.py")
+    for label, mutate in (
+            ("pasted-register-path",
+             lambda t: t + '\nREGISTER = ".github/decided-alert-classes.json"\n'),
+            ("pasted-file-entry",
+             lambda t: t + '\nENTRY = {"path": f["filename"], "previousPath": f["previous_filename"]}\n'),
+            ("own-files-count-rule",
+             lambda t: t.replace("if whole_file_list(snapshot) is None:",
+                                 "if len(snapshot[\"files\"]) != counts[\"files\"]:", 1))):
+        mutated = dict(home_sources)
+        mutated[board_rel] = mutate(mutated[board_rel])
+        check("mutation-register-one-home-{0}-caught".format(label),
+              register_home_problems(mutated) != [],
+              "got {0!r}".format(register_home_problems(mutated)))
+
+    # The runtime wrapper: the file list is read fresh after the head, and a
+    # failed read fails the register condition by name, never the step.
+    check("evaluate-unreadable-file-list-refuses-by-name",
+          _evaluate_with(files_error=True)["unmet_reason"]
+          == "decided_alert_register_untouched",
+          "got {0!r}".format(_evaluate_with(files_error=True)))
+    check("evaluate-unreadable-constitution-refuses-by-name",
+          _evaluate_with(constitution=None)["unmet_reason"]
+          == "principle_x_names_register",
+          "got {0!r}".format(_evaluate_with(constitution=None)))
+    check("evaluate-whole-list-and-named-refusal-merges",
+          _evaluate_with()["may_merge"] is True,
+          "got {0!r}".format(_evaluate_with()))
+    check("evaluate-register-in-fresh-list-refuses",
+          _evaluate_with(files=[{"filename": "docs/x.md"},
+                                {"filename": REGISTER_PATH}])["unmet_reason"]
+          == "decided_alert_register_untouched")
+
+    # The announcement lists the conditions from the preconditions step's
+    # own output (CONDITIONS), never a hand-typed copy that drifts.
+    with open(WORKFLOW, encoding="utf-8") as fh:
+        shipped_doc = yaml.safe_load(fh)
+    check("announcement-conditions-shipped-clean",
+          announcement_conditions_problems(shipped_doc) == [],
+          "got {0!r}".format(announcement_conditions_problems(shipped_doc)))
+    pasted = copy.deepcopy(shipped_doc)
+    for step in pasted["jobs"]["merge"]["steps"]:
+        if isinstance(step, dict) and step.get("name") == ANNOUNCE_STEP:
+            step["run"] = str(step["run"]).replace(
+                'conditions="$CONDITIONS"',
+                'conditions="{0}"'.format(", ".join(CONDITIONS[:8])), 1)
+    check("mutation-hand-typed-conditions-caught",
+          announcement_conditions_problems(pasted) != [],
+          "got {0!r}".format(announcement_conditions_problems(pasted)))
 
     # Every condition fails at once: unmet_reason names only the first.
     got = evaluate_from_snapshot(
@@ -553,7 +826,7 @@ def self_test():
             _clear_snapshot(), _clear_gate(), False,
             [{"author": {"login": "wing-commander-bot"},
               "state": "CHANGES_REQUESTED"}],
-            caller_spelling)
+            caller_spelling, constitution_text=X_NAMES_REGISTER)
         check("own-bot-review-never-blocks[{0}]".format(caller_spelling),
               got["may_merge"] is True, "got {0!r}".format(got))
 
@@ -572,7 +845,7 @@ def self_test():
         _clear_snapshot(), _clear_gate(), False,
         [{"author": {"login": "a-maintainer"}, "state": "CHANGES_REQUESTED"},
          {"author": {"login": "a-maintainer"}, "state": "APPROVED"}],
-        "wing-commander-bot")
+        "wing-commander-bot", constitution_text=X_NAMES_REGISTER)
     check("approval-clears-changes-requested", got["may_merge"] is True,
           "got {0!r}".format(got))
 

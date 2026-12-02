@@ -36,11 +36,16 @@ from board_item_marker import (BUMP_VERIFICATION_MARKER, is_loop_marker_author, 
                                render_bump_verification, render_marker)
 from board_prove import actions_only  # noqa: E402
 from board_readiness import _checks_green, _gate_suite_green  # noqa: E402
+from wc_constitution import CONSTITUTION_PATH  # noqa: E402
+from wc_decided_alert_register import (file_entry, touches, touches_register,  # noqa: E402
+                                       whole_file_list)
 
-CONDITIONS_FIX = ("switch_on", "kill_switch_clear", "snapshot_complete", "eligible_class", "checks_green",
-                  "gate_suite_green", "review_converged", "backstop_holds")
+CONDITIONS_FIX = ("switch_on", "kill_switch_clear", "snapshot_complete", "eligible_class",
+                  "decided_alert_register_untouched", "checks_green", "gate_suite_green", "review_converged",
+                  "backstop_holds")
 CONDITIONS_BUMP = ("switch_on", "kill_switch_clear", "snapshot_complete", "attributed_to_auto_update",
-                   "checks_green", "gate_suite_green", "verification_passed_at_head")
+                   "decided_alert_register_untouched", "checks_green", "gate_suite_green",
+                   "verification_passed_at_head")
 REFUSAL_CLASSES = ("workflow-scope", "transient", "conflict", "protection", "other")
 # A `transient` failure (the head or base moved under --match-head-commit, a
 # 5xx, mergeability still being computed) is not a refusal of this PR: the
@@ -76,7 +81,6 @@ BUMP_VERIFICATION_ARTIFACT_PREFIX = "wc-bump-verification-"
 # every hourly run, and what releases a refused bump PR until its head moves.
 MERGE_OUTCOME_MARKER = "wc-board-merge-outcome"
 
-CONSTITUTION_PATH = ".specify/memory/constitution.md"
 # FR-005: every autonomous merge is a squash commit on main. `gh pr merge`
 # merges into whatever base the PR targets now, so a PR retargeted at any
 # other branch is in neither class.
@@ -127,17 +131,19 @@ def snapshot_complete(snapshot):
     head; a list shorter than its count (REST stops at 3000 files and 250
     commits), a missing count, or lists read at another head is not a
     snapshot any condition may be decided from. A comment posted after the
-    count was read only lengthens its list."""
+    count was read only lengthens its list. The files list's own rule is
+    wc_decided_alert_register.whole_file_list(), the lifecycle review gate's
+    too."""
     counts = snapshot.get("counts")
     head = snapshot.get("headRefOid")
-    if not isinstance(counts, dict) or not head or counts.get("head_sha") != head:
+    if whole_file_list(snapshot) is None:
         return False
-    lists = {name: snapshot.get(name) for name in ("files", "commits", "comments")}
+    lists = {name: snapshot.get(name) for name in ("commits", "comments")}
     if not all(isinstance(value, list) for value in lists.values()):
         return False
     if not all(isinstance(counts.get(name), int) for name in lists):
         return False
-    if len(lists["files"]) != counts["files"] or len(lists["commits"]) != counts["commits"]:
+    if len(lists["commits"]) != counts["commits"]:
         return False
     if len(lists["comments"]) < counts["comments"]:
         return False
@@ -151,8 +157,16 @@ def _targets_main(snapshot):
 def _touches_constitution(snapshot):
     """FR-012: a rename away from the constitution amends it too, so a
     file's `previousPath` (REST `previous_filename`) counts like its path."""
-    return any(CONSTITUTION_PATH in ((f or {}).get("path"), (f or {}).get("previousPath"))
-               for f in snapshot.get("files") or [])
+    return touches(snapshot.get("files"), CONSTITUTION_PATH)
+
+
+def _register_untouched(snapshot):
+    """Spec 138 FR-011, Principle X: neither merge class lands a PR that
+    touches the decided-alert register, read from the files of the snapshot
+    it merges, a rename to or from the path counting (the rule's one home is
+    wc_decided_alert_register.py). Such a PR is left to the owner. The
+    snapshot's wholeness is `snapshot_complete`, decided before this."""
+    return not touches_register(snapshot.get("files"))
 
 
 def _decision(snapshot, klass, names, results):
@@ -187,6 +201,7 @@ def evaluate_fix(snapshot, review_converged, backstop_holds, paused, switch_on, 
         "kill_switch_clear": not paused,
         "snapshot_complete": snapshot_complete(snapshot),
         "eligible_class": eligible_fix_class(snapshot, bot_login),
+        "decided_alert_register_untouched": _register_untouched(snapshot),
         "checks_green": checks_green,
         "gate_suite_green": checks_green and _gate_suite_green(rollup),
         "review_converged": review_converged,
@@ -337,6 +352,7 @@ def evaluate_bump(snapshot, records, bot_login, paused, switch_on):
         "kill_switch_clear": not paused,
         "snapshot_complete": snapshot_complete(snapshot),
         "attributed_to_auto_update": _attributed_to_auto_update(snapshot, bot_login),
+        "decided_alert_register_untouched": _register_untouched(snapshot),
         "checks_green": checks_green,
         "gate_suite_green": checks_green and _gate_suite_green(rollup),
         "verification_passed_at_head": verification_passed_at_head(records, snapshot.get("headRefOid"),
@@ -638,9 +654,7 @@ def fetch_snapshot(repo, pr, bot_login, actions_token=None):
     pull = json.loads(_gh(["api", "repos/{0}/pulls/{1}".format(repo, pr)]))
     snapshot["counts"] = {"files": pull.get("changed_files"), "commits": pull.get("commits"),
                           "comments": pull.get("comments"), "head_sha": (pull.get("head") or {}).get("sha")}
-    snapshot["files"] = [dict({"path": f.get("filename")},
-                              **({"previousPath": f["previous_filename"]} if f.get("previous_filename") else {}))
-                         for f in _gh_items("repos/{0}/pulls/{1}/files?per_page=100".format(repo, pr))]
+    snapshot["files"] = [file_entry(f) for f in _gh_items("repos/{0}/pulls/{1}/files?per_page=100".format(repo, pr))]
     snapshot["commits"] = [{"sha": c.get("sha"),
                             "author": ({"login": c["author"].get("login"), "type": c["author"].get("type")}
                                        if c.get("author") else None)}

@@ -22,6 +22,10 @@ under .github/.
 """
 import re
 
+# Where the constitution lives in this repository; every script that reads
+# or guards it by path takes it from here.
+CONSTITUTION_PATH = ".specify/memory/constitution.md"
+
 
 def principle_section(text, numeral):
     """The text of principle `numeral` (e.g. "X"), heading included, up to
