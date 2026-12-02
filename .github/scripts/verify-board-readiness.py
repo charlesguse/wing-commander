@@ -210,13 +210,26 @@ def matcher_single_home_problems(sources):
                         and isinstance(node.targets[0], ast.Name)
                         and node.targets[0].id == "LINT_WORKFLOW_NAME"):
                     allowed.add(id(node.value))
-            for func in ast.walk(tree):
-                if isinstance(func, ast.FunctionDef) and func.name != MATCHER_FUNC:
-                    for node in ast.walk(func):
-                        if isinstance(node, ast.Name) and node.id == "LINT_WORKFLOW_NAME":
-                            problems.append("{0}: {1} reads LINT_WORKFLOW_NAME (line {2}); "
-                                            "only {3} may".format(name, func.name,
-                                                                  node.lineno, MATCHER_FUNC))
+        # Every load of LINT_WORKFLOW_NAME (a name, a module attribute, an
+        # import) in any reader, at module level, in an async def or a
+        # lambda included, is outside MATCHER_FUNC unless it sits in it.
+        def visit(node, in_matcher):
+            if (isinstance(node, ast.FunctionDef) and node.name == MATCHER_FUNC
+                    and name == MATCHER_HOME):
+                in_matcher = True
+            hit = ((isinstance(node, ast.Name) and node.id == "LINT_WORKFLOW_NAME"
+                    and isinstance(node.ctx, ast.Load))
+                   or (isinstance(node, ast.Attribute)
+                       and node.attr == "LINT_WORKFLOW_NAME")
+                   or (isinstance(node, ast.alias)
+                       and node.name == "LINT_WORKFLOW_NAME"))
+            if hit and not in_matcher:
+                problems.append("{0}: line {1} reads LINT_WORKFLOW_NAME outside {2}; "
+                                "only {2} may".format(name, getattr(node, "lineno", 0),
+                                                      MATCHER_FUNC))
+            for child in ast.iter_child_nodes(node):
+                visit(child, in_matcher)
+        visit(tree, False)
         for node in ast.walk(tree):
             if (isinstance(node, ast.Constant) and isinstance(node.value, str)
                     and id(node) not in docstrings and id(node) not in allowed
@@ -426,6 +439,22 @@ def self_test():
     check("matcher-second-function-in-home-caught",
           len(matcher_single_home_problems(second)) == 1,
           repr(matcher_single_home_problems(second)))
+
+    for label, snippet in (
+            ("module-level", "\n\nX = LINT_WORKFLOW_NAME.startswith('l')\n"),
+            ("async-def", "\n\nasync def _a(e):\n    return e == LINT_WORKFLOW_NAME\n"),
+            ("lambda", "\n\n_f = lambda e: e == LINT_WORKFLOW_NAME\n")):
+        extra = dict(sources)
+        extra[MATCHER_HOME] += snippet
+        check("matcher-{0}-read-caught".format(label),
+              len(matcher_single_home_problems(extra)) == 1,
+              repr(matcher_single_home_problems(extra)))
+    attr = dict(sources)
+    attr["board_merge.py"] += (
+        "\n\ndef _m(e):\n    return e == board_readiness.LINT_WORKFLOW_NAME\n")
+    check("matcher-attribute-read-caught",
+          len(matcher_single_home_problems(attr)) == 1,
+          repr(matcher_single_home_problems(attr)))
 
     print("{0} failure(s).".format(failures))
     return 1 if failures else 0
