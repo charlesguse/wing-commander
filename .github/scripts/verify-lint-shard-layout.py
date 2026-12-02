@@ -171,14 +171,25 @@ def _guarded(step):
     """FR-009: the step still runs when an EARLIER step failed (so one
     failing gate does not hide the rest), and on a clean run. Evaluated
     with wc_gha_expr, so `failure() && !cancelled()` or `always() && false`
-    -- which a substring match accepts -- fail."""
+    -- which a substring match accepts -- fail. Evaluated as on a
+    pull_request run, the run FR-009 is about: a step that reads the pull
+    request must begin its if: `github.event_name == 'pull_request' &&`
+    (Gate 173), and read with github.event_name null that guard was false,
+    so no step could pass both gates (code review of #1453, pass 5).
+    The if: is read as GitHub reads it (wc_gha_expr.implicit_if): one that
+    calls no status function runs under success() &&, so the bare
+    `github.event_name == 'pull_request'` is skipped after a failure."""
     cond = (step or {}).get("if")
     if cond in (None, ""):
         return False
-    expr = str(cond).strip()
+    try:
+        expr = gha.implicit_if(cond)
+    except ValueError:
+        return False
     for ok, failed in ((True, False), (False, True)):
         ctx = _Ctx({"always()": True, "cancelled()": False,
-                    "success()": ok, "failure()": failed})
+                    "success()": ok, "failure()": failed,
+                    "github.event_name": "pull_request"})
         try:
             if not gha.evaluate_if(expr, ctx, known=("steps.", "github.")):
                 return False
@@ -409,6 +420,20 @@ def self_test():
     case("a guard that is always false fails",
          lambda d: J(d, "lint-shard-2")["steps"][0].update(
              {"if": "${{ always() && false }}"}),
+         "no !cancelled() guard")
+    case("a step kept to pull_request the way Gate 173 asks passes",
+         lambda d: J(d, "lint-shard-2")["steps"][0].update(
+             {"if": "${{ github.event_name == 'pull_request' "
+                    "&& !cancelled() }}"}),
+         None)
+    case("a step kept to pull_request with no !cancelled() fails",
+         lambda d: J(d, "lint-shard-2")["steps"][0].update(
+             {"if": "github.event_name == 'pull_request'"}),
+         "no !cancelled() guard")
+    case("a step kept off pull_request fails",
+         lambda d: J(d, "lint-shard-2")["steps"][0].update(
+             {"if": "${{ github.event_name != 'pull_request' "
+                    "&& !cancelled() }}"}),
          "no !cancelled() guard")
     case("a self-test without its pair guard fails",
          lambda d: J(d, "lint-shard-1")["steps"][2].update(
