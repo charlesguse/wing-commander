@@ -19,6 +19,7 @@ import argparse
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 from datetime import datetime
@@ -42,6 +43,10 @@ class ListingError(Exception):
     """The alert listing failed or was partial."""
 
 
+class ReadError(Exception):
+    """Re-reading a single alert failed (as opposed to it not being open)."""
+
+
 def load_register(path):
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -62,7 +67,7 @@ def _entry_problems(entry):
             out.append(f"field `{key}` missing or not a {typ.__name__}")
     if out:
         return out
-    if not ID_RE.match(entry["id"]):
+    if not ID_RE.fullmatch(entry["id"]):
         out.append("`id` must match [a-z0-9-]+")
     if not entry["rule_id"]:
         out.append("`rule_id` is empty")
@@ -159,11 +164,11 @@ class Api:
         rc, out, _ = self._gh(
             ["api", f"repos/{self.repo}/code-scanning/alerts/{number}"])
         if rc != 0:
-            return None
+            raise ReadError(f"alert {number} unreadable")
         try:
             return json.loads(out)
-        except ValueError:
-            return None
+        except ValueError as exc:
+            raise ReadError(f"alert {number} not parseable") from exc
 
     def dismiss(self, number, reason, note):
         """The only alert write. Return (ok, detail)."""
@@ -183,9 +188,10 @@ class Api:
         if rc != 0 or not sha:
             return None
         rc, out, _ = self._gh([
-            "api", f"repos/{self.repo}/commits/{sha}/check-runs?per_page=100",
-            "--jq", f'[.check_runs[] | select(.name == "{CHECK_NAME}")]'
-                    " | .[0].conclusion"])
+            "api", f"repos/{self.repo}/commits/{sha}/check-runs"
+                   f"?per_page=100&filter=latest&check_name="
+                   f"{CHECK_NAME.replace(' ', '%20')}",
+            "--jq", ".check_runs[0].conclusion"])
         value = out.strip()
         return value if rc == 0 and value not in ("", "null") else None
 
@@ -194,13 +200,26 @@ def run_precondition(argv, timeout=PRECONDITION_TIMEOUT):
     """Return 'pass', 'fail' (exit 1) or 'unevaluable' (cannot run, timed
     out, crashed or any other non-zero status). Never raises."""
     try:
-        proc = subprocess.run(argv, cwd=REPO_ROOT, shell=False, check=False,
-                              timeout=timeout, capture_output=True)
-    except (OSError, subprocess.SubprocessError, ValueError):
+        # Output goes to DEVNULL and the child leads its own process group,
+        # so a timeout kills grandchildren too and no pipe can keep us waiting.
+        proc = subprocess.Popen(argv, cwd=REPO_ROOT, shell=False,
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+    except (OSError, ValueError):
         return "unevaluable"
-    if proc.returncode == 0:
+    try:
+        code = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            proc.kill()
+        proc.wait()
+        return "unevaluable"
+    if code == 0:
         return "pass"
-    if proc.returncode == 1:
+    if code == 1:
         return "fail"
     return "unevaluable"
 
@@ -292,7 +311,12 @@ def process(entries, problems, alerts, api, dry_run, timeout):
             elif possibly_reopened(alert):
                 row["alerts"].append((n, "left-open:possibly-reopened"))
             else:
-                fresh = alert if dry_run else api.get_alert(n)
+                try:
+                    fresh = alert if dry_run else api.get_alert(n)
+                except ReadError:
+                    row["alerts"].append((n, "left-open:reread-failed"))
+                    result["failed"] = True
+                    continue
                 if fresh is None or not _is_open(fresh):
                     row["alerts"].append((n, "untouched:not-open"))
                 elif dry_run:
@@ -306,9 +330,7 @@ def process(entries, problems, alerts, api, dry_run, timeout):
                         row["alerts"].append(
                             (n, f"left-open:dismissal-refused ({detail})"))
                         result["failed"] = True
-        for alert in mine:
-            if not _is_open(alert):
-                row["alerts"].append((alert["number"], "untouched:not-open"))
+        row["not_open"] = sum(1 for a in mine if not _is_open(a))
     if dismissed_alerts:
         check_report_step(api, dismissed_alerts, result["check_notes"])
     return result
@@ -335,6 +357,14 @@ def render(result, paused=False, error=None):
                      f"precondition {row['precondition']}")
         for n, disp in row["alerts"]:
             lines.append(f"- alert #{n}: {disp}")
+        if row.get("not_open"):
+            lines.append(f"- {row['not_open']} non-open alert(s) of this "
+                         "rule: untouched:not-open")
+        if any(d == "left-open:possibly-reopened" for _, d in row["alerts"]):
+            lines.append("- note: `updated_at` may also move on a new "
+                         "analysis instance, so a possibly-reopened alert "
+                         "may be a fresh one; its PR check can stay red "
+                         "(spec 138 R6)")
     for note in result["check_notes"]:
         lines.append(f"- {note}")
     lines.append("")
@@ -375,7 +405,11 @@ def main(argv=None, env=None, api=None, timeout=PRECONDITION_TIMEOUT):
         emit(render({"rules": [], "problems": [], "unregistered": 0,
                      "failed": False, "check_notes": []}), env)
         return 0
-    api = api or Api(env.get("GITHUB_REPOSITORY", ""), args.alerts_json)
+    repo = env.get("GITHUB_REPOSITORY", "")
+    if api is None and not repo and not args.alerts_json:
+        emit(render(None, error="GITHUB_REPOSITORY is empty"), env)
+        return 1
+    api = api or Api(repo, args.alerts_json)
     try:
         alerts = api.list_alerts()
     except ListingError as exc:

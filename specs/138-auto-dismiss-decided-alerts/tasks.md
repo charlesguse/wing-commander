@@ -127,7 +127,7 @@ MVP = Phases 1–3 (register validator, listing, runner, dismissal). However US2
 
 ## Review Gate Round 1 Findings
 
-- [ ] Review finding: Dispatch from a non-default branch runs that branch's workflow YAML with security-events: write
+- [x] Review finding: Dispatch from a non-default branch runs that branch's workflow YAML with security-events: write
 
   The workflow has no guard that github.ref is refs/heads/main, so a branch-edited run step executes with the write-scoped token, and the verify gate only inspects main's file.
 
@@ -135,7 +135,7 @@ MVP = Phases 1–3 (register validator, listing, runner, dismissal). However US2
 
   Detail: Other wrappers refuse non-default-branch dispatch; add a ref guard and have verify-dismiss-decided-alerts.py check for it.
 
-- [ ] Review finding: possibly_reopened treats any updated_at > created_at as a maintainer reopen
+- [x] Review finding: possibly_reopened treats any updated_at > created_at as a maintainer reopen
 
   Later analysis instances can bump updated_at, so alerts get labelled left-open:possibly-reopened, skipped, and the run exits 0 with the PR check still red.
 
@@ -143,7 +143,7 @@ MVP = Phases 1–3 (register validator, listing, runner, dismissal). However US2
 
   Detail: The spec marks this field's behaviour as unverified (R6 Risk R-1).
 
-- [ ] Review finding: Failed get_alert re-read is reported as untouched:not-open
+- [x] Review finding: Failed get_alert re-read is reported as untouched:not-open
 
   A transient API error returns None, which is labelled 'not open'. The run stays green and the alert is never dismissed.
 
@@ -151,7 +151,7 @@ MVP = Phases 1–3 (register validator, listing, runner, dismissal). However US2
 
   Detail: Distinguish read failure from not-open and set failed=True with left-open:reread-failed.
 
-- [ ] Review finding: Summary lists every historical non-open alert of a rule
+- [x] Review finding: Summary lists every historical non-open alert of a rule
 
   The unbounded list of untouched:not-open lines can exceed the step-summary size cap and hide the real dispositions.
 
@@ -159,7 +159,7 @@ MVP = Phases 1–3 (register validator, listing, runner, dismissal). However US2
 
   Detail: Count non-open alerts instead of listing them.
 
-- [ ] Review finding: Precondition timeout can hang on grandchild processes holding the pipes
+- [x] Review finding: Precondition timeout can hang on grandchild processes holding the pipes
 
   subprocess.run with timeout kills only the direct child, so communicate() can block until the grandchildren exit and the job hits its 20-minute limit.
 
@@ -167,7 +167,7 @@ MVP = Phases 1–3 (register validator, listing, runner, dismissal). However US2
 
   Detail: Use Popen with start_new_session=True and kill the process group, or redirect output to a file.
 
-- [ ] Review finding: pr_check_conclusion reads only the first page and takes the first match
+- [x] Review finding: pr_check_conclusion reads only the first page and takes the first match
 
   With more than 100 check runs, or with re-runs, the check may be missing or stale, so the report says 'not readable' or shows an old state.
 
@@ -175,7 +175,7 @@ MVP = Phases 1–3 (register validator, listing, runner, dismissal). However US2
 
   Detail: Paginate, or use ?check_name= with filter=latest.
 
-- [ ] Review finding: ID_RE with $ accepts a trailing newline
+- [x] Review finding: ID_RE with $ accepts a trailing newline
 
   The pattern ^[a-z0-9-]+$ lets an id like 'ex\n' validate, against the [a-z0-9-]+ rule in the data model.
 
@@ -183,7 +183,7 @@ MVP = Phases 1–3 (register validator, listing, runner, dismissal). However US2
 
   Detail: Use re.fullmatch or \Z.
 
-- [ ] Review finding: Head-ref gate strips refs/pull/ before scanning, so the HEAD_REF alternative never matches
+- [x] Review finding: Head-ref gate strips refs/pull/ before scanning, so the HEAD_REF alternative never matches
 
   A run step that fetches refs/pull/N/merge is not caught, and comments mentioning the banned patterns trip the gate.
 
@@ -191,7 +191,7 @@ MVP = Phases 1–3 (register validator, listing, runner, dismissal). However US2
 
   Detail: Scan run: strings and with: values separately, and don't strip the pattern being searched for.
 
-- [ ] Review finding: Empty GITHUB_REPOSITORY is not rejected
+- [x] Review finding: Empty GITHUB_REPOSITORY is not rejected
 
   Without the env var, calls go to repos//code-scanning/..., and get_alert and pr_check_conclusion turn the errors into misleading not-open or not-readable lines.
 

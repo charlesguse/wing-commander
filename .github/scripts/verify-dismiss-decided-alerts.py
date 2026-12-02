@@ -86,8 +86,15 @@ def workflow_problems(text):
             ref = str((step.get("with") or {}).get("ref", ""))
             if HEAD_REF.search(ref):
                 out.append("job {0} checks out {1}".format(jid, ref))
-    if HEAD_REF.search(text.replace("refs/pull/", "")):
-        out.append("workflow mentions a pull-request head reference")
+    for jid, body in jobs.items():
+        if "refs/heads/main" not in str(body.get("if", "")):
+            out.append("job {0} has no refs/heads/main guard".format(jid))
+        for step in body.get("steps") or []:
+            scanned = [str(step.get("run", ""))] + [
+                str(v) for v in (step.get("with") or {}).values()]
+            if any(HEAD_REF.search(s) for s in scanned):
+                out.append("job {0} step mentions a pull-request head "
+                           "reference".format(jid))
     calls = [s for j in jobs.values() for s in (j.get("steps") or [])
              if "dismiss_decided_alerts.py" in str(s.get("run", ""))]
     if len(calls) != 1 or not CALL.match(str(calls[0].get("run", "")).strip()):
@@ -162,6 +169,13 @@ def main():
         "checkout of the run's head": (wf_text.replace(
             "ref: main", "ref: ${{ github.event.workflow_run.head_sha }}"),
             "checks out"),
+        "ref guard removed": (wf_text.replace(
+            "    if: github.ref == 'refs/heads/main'\n", ""),
+            "no refs/heads/main guard"),
+        "run step fetching a pull ref": (wf_text.replace(
+            "run: python3 .github/scripts/dismiss_decided_alerts.py",
+            "run: git fetch origin refs/pull/1/merge"),
+            "mentions a pull-request head"),
         "pull_request trigger": (wf_text.replace(
             trigger_tail, trigger_tail + "\n  pull_request: {}"),
             "triggered by pull_request"),

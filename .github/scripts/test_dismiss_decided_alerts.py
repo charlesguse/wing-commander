@@ -332,6 +332,43 @@ class Untouched(Base):
         self.assertEqual(api.patches, [])
         self.assertIn("left-open:possibly-reopened", text)
 
+    def test_trailing_newline_id_is_invalid(self):
+        valid, _ = d.validate_register([entry(id="ex\n", note="ex\n ok")])
+        self.assertEqual(valid, [])
+
+    def test_failed_reread_is_a_failure_not_not_open(self):
+        class Broken(FakeApi):
+            def get_alert(self, n):
+                raise d.ReadError("boom")
+        api = Broken([alert(1)])
+        rc, text = self.run_main([entry()], api)
+        self.assertEqual(rc, 1)
+        self.assertIn("left-open:reread-failed", text)
+        self.assertEqual(api.patches, [])
+
+    def test_non_open_alerts_are_counted_not_listed(self):
+        api = FakeApi([alert(1)] + [alert(n, state="dismissed")
+                                    for n in range(10, 15)])
+        rc, text = self.run_main([entry()], api)
+        self.assertEqual(rc, 0)
+        self.assertIn("5 non-open alert(s)", text)
+        self.assertNotIn("alert #10", text)
+
+    def test_empty_repository_fails_fast(self):
+        rc, text = self.run_main([entry()], None)
+        self.assertEqual(rc, 1)
+        self.assertIn("GITHUB_REPOSITORY is empty", text)
+
+    def test_timeout_kills_grandchild_holding_pipes(self):
+        import time
+        code = ("import subprocess,sys,time;"
+                "subprocess.Popen([sys.executable,'-c','import time;"
+                "time.sleep(30)']);time.sleep(30)")
+        start = time.time()
+        self.assertEqual(d.run_precondition([sys.executable, "-c", code],
+                                            timeout=0.5), "unevaluable")
+        self.assertLess(time.time() - start, 10)
+
     def test_fresh_alert_is_dismissable(self):
         self.assertFalse(d.possibly_reopened(alert(1)))
 

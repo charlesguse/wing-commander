@@ -30,6 +30,9 @@ concurrency:
 
 jobs:
   dismiss:
+    # A dispatch from any other branch would run that branch's YAML with the
+    # write-scoped token; only main's workflow file may run (the gate checks).
+    if: github.ref == 'refs/heads/main'
     permissions:
       contents: read
       security-events: write
