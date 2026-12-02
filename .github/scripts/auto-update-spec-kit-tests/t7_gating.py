@@ -55,15 +55,16 @@ class _Ctx(dict):
         return lookup(key, self)
 
 
-def evaluate(expr, ctx):
-    """Whether an `if:` lets its job or step run, by wc_gha_expr."""
+def evaluate(expr, ctx, cancelled=False):
+    """Whether an `if:` lets its job or step run, by wc_gha_expr.
+    `cancelled`: the run itself was cancelled (cancelled() holds)."""
     if not expr:
-        return True  # no `if:` == runs (subject to needs succeeding)
+        return not cancelled  # no `if:` == implicit success(), false once cancelled
     # `known`: a reference outside these contexts fails loud, as the
     # retired eval's NameError did, never a guessed "" (code review of
     # #954, round 14).
     return gha_evaluate_if(
-        expr, _Ctx(ctx, **{"always()": True, "cancelled()": False}),
+        expr, _Ctx(ctx, **{"always()": True, "cancelled()": cancelled}),
         known=_KNOWN)
 
 
@@ -96,12 +97,12 @@ def lookup(ref, ctx):
     return ""
 
 
-def scenario(label, ifs, ctx, expected):
-    """expected: {job: True/False}"""
+def scenario(label, ifs, ctx, expected, cancelled=False):
+    """expected: {job: True/False}; `cancelled`: the run was cancelled."""
     global PASS, FAIL
     print("\n--- %s ---" % label)
     for job, want in expected.items():
-        got = evaluate(ifs[job], ctx)
+        got = evaluate(ifs[job], ctx, cancelled)
         ok = got == want
         if ok:
             PASS += 1
@@ -510,6 +511,15 @@ def main():
     scenario("verify still runs when e2e-agent failed behind e2e-stage", ifs, dict(
         e2e, **{"needs.e2e-agent.result": "failure", "needs.e2e-stage.result": "failure"}),
         {"verify": True})
+    # A run cancelled while e2e-agent runs: e2e-stage, which mints the App
+    # and scratch tokens and pushes to the scratch repository, must not start
+    # (code review pass 2 of #1433); verify still runs and reports.
+    scenario("run CANCELLED during e2e-agent: e2e-stage does not start, verify reports",
+             ifs, dict(e2e, **{"needs.e2e-scaffold.result": "success",
+                               "needs.e2e-agent.result": "cancelled",
+                               "needs.e2e-stage.result": "skipped"}),
+             {"e2e-scaffold": False, "e2e-agent": False, "e2e-stage": False,
+              "verify": True}, cancelled=True)
 
     # Step level: e2e-stage's guards. Only the agent-output pair is gated on
     # a pass; every other step -- the scaffold push and both "Require ..."

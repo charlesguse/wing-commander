@@ -206,11 +206,13 @@ on:
         description: "Password or token for container-image's registry, if private. May be a short-lived token minted by the calling wrapper before its uses: call. Inert when container-image is empty (specs/038-runner-container-passthrough)."
         required: false
 
-# Top-level (not per-job): every job but `verify` needs the same write
-# surface (issues for the lifecycle issue, pull-requests/contents for the
-# version-bump/revert PRs); `verify` narrows it to `contents: read` in its
-# own permissions: block. Only one concurrency group needs to span the whole
-# file — there is only ever one active upgrade cycle at a time (FR-015).
+# Top-level (not per-job): every job but `verify` and the three
+# credential-free candidate jobs (prepare-candidate, e2e-scaffold,
+# e2e-agent) needs the same write surface (issues for the lifecycle issue,
+# pull-requests/contents for the version-bump/revert PRs); those four narrow
+# it to `contents: read` in their own permissions: blocks. Only one
+# concurrency group needs to span the whole file — there is only ever one
+# active upgrade cycle at a time (FR-015).
 permissions:
   contents: write
   issues: write
@@ -1930,9 +1932,8 @@ jobs:
   # clones and e2e-stage pushes to the scratch repository as data.
   e2e-scaffold:
     needs: [prepare, verify-image-prerequisites]
-    # e2e-stage's guards (it says why each is load-bearing), with
-    # `!cancelled()` rather than its `always()` (a cancelled run starts no
-    # candidate code), plus a configured scratch repository: with none,
+    # e2e-stage's guards (it says why each is load-bearing; a cancelled run
+    # starts no candidate code), plus a configured scratch repository: with none,
     # e2e-stage fails on that alone, so neither this job nor the agent
     # behind it spends a run.
     if: >-
@@ -2429,10 +2430,14 @@ jobs:
 
   e2e-stage:
     needs: [prepare, e2e-scaffold, e2e-agent, verify-image-prerequisites]
-    # Two guards, both load-bearing. `always()` because a skipped ancestor
-    # keeps suppressing descendants through the needs graph, so without a
-    # status-check function this job is skipped before its `if` is read.
-    # `result == 'success'` BECAUSE of that always(): a failed `prepare`
+    # Two guards, both load-bearing. `!cancelled()` because a skipped
+    # ancestor keeps suppressing descendants through the needs graph, so
+    # without a status-check function this job is skipped before its `if` is
+    # read; `!cancelled()` rather than `always()` because this job now starts
+    # after e2e-agent, and a run cancelled during the agent must not go on to
+    # mint tokens and push to the scratch repository (verify still runs and
+    # reports the skipped stage).
+    # `result == 'success'` BECAUSE of that status-check function: a failed `prepare`
     # publishes no outputs, so `release-type` reads as '' and `'' != 'patch'`
     # is TRUE — the stage would scaffold a candidate that was never prepared.
     #
@@ -2442,7 +2447,7 @@ jobs:
     # job" below fail it), and the scaffold must still reach the scratch
     # branch when only the agent failed (FR-022).
     if: >-
-      always() &&
+      !cancelled() &&
       needs.verify-image-prerequisites.result != 'failure' &&
       needs.prepare.result == 'success' &&
       needs.prepare.outputs.release-type != 'patch'
@@ -2517,8 +2522,8 @@ jobs:
           path: .wing-commander-pipeline
           persist-credentials: false
 
-      # Credential re-establishment (the env.WC_BOT_TOKEN relay and
-      # post-agent refresh) -- see clarify.yml.
+      # No agent runs in this job (e2e-agent does), so there is no
+      # post-agent refresh here.
       - name: Wing Commander context
         id: ctx
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-context

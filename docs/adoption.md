@@ -962,7 +962,9 @@ things to know before you bind one:
      none (Gate 152 holds that shape). The candidate's CLI therefore runs
      before the `prepare` approval, not after it; nothing it produces is
      committed or pushed until the bound jobs act on it. `e2e-agent` holds
-     the model credential, which it needs to run the agent.
+     the model credential, which it needs to run the agent, so its model
+     spend also comes before the `e2e-stage` approval: rejecting that
+     approval no longer prevents it.
 
   Counting the jobs that do run:
 
