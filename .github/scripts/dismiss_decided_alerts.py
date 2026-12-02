@@ -28,6 +28,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_REGISTER = REPO_ROOT / ".github" / "decided-alert-classes.json"
 PRECONDITION_TIMEOUT = 600
+GH_TIMEOUT = 120
 REASONS = ("false positive", "won't fix", "used in tests")
 NOTE_MAX = 280
 ID_RE = re.compile(r"^[a-z0-9-]+$")
@@ -130,10 +131,19 @@ class Api:
     def _gh(self, args):
         try:
             proc = subprocess.run(["gh", *args], capture_output=True,
-                                  text=True, check=False)
-        except OSError as exc:
+                                  text=True, check=False, timeout=GH_TIMEOUT)
+        except (OSError, subprocess.TimeoutExpired) as exc:
             return 1, "", str(exc)
         return proc.returncode, proc.stdout, proc.stderr
+
+    def _pages(self, path):
+        rc, out, err = self._gh(["api", "--paginate", "--slurp", path])
+        if rc != 0:
+            raise ListingError(f"gh api failed: {err.strip()[:300]}")
+        try:
+            return [x for page in json.loads(out) for x in page]
+        except (ValueError, TypeError) as exc:
+            raise ListingError(f"listing not parseable: {exc}")
 
     def list_alerts(self):
         if self.alerts_json:
@@ -143,17 +153,16 @@ class Api:
             except (OSError, ValueError) as exc:
                 raise ListingError(f"alerts fixture unreadable: {exc}")
             return self._fixture
-        rc, out, err = self._gh([
-            "api", "--paginate", "--slurp",
-            f"repos/{self.repo}/code-scanning/alerts?per_page=100"])
-        if rc != 0:
-            raise ListingError(f"gh api failed: {err.strip()[:300]}")
-        try:
-            pages = json.loads(out)
-            alerts = [a for page in pages for a in page]
-        except (ValueError, TypeError) as exc:
-            raise ListingError(f"listing not parseable: {exc}")
-        return alerts
+        base = f"repos/{self.repo}/code-scanning/alerts?per_page=100"
+        alerts = {a["number"]: a for a in self._pages(base)}
+        # The default listing covers the default branch only; an alert that
+        # exists only on a pull request's merge ref needs its own listing.
+        prs = self._pages(f"repos/{self.repo}/pulls?state=open&per_page=100")
+        for pr in prs:
+            ref = f"refs/pull/{pr['number']}/merge"
+            for a in self._pages(f"{base}&ref={ref}"):
+                alerts.setdefault(a["number"], a)
+        return list(alerts.values())
 
     def get_alert(self, number):
         if self._fixture is not None:
@@ -217,6 +226,10 @@ def run_precondition(argv, timeout=PRECONDITION_TIMEOUT):
             proc.kill()
         proc.wait()
         return "unevaluable"
+    try:  # reap grandchildren a normally-exiting precondition left behind
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass
     if code == 0:
         return "pass"
     if code == 1:

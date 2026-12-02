@@ -369,6 +369,56 @@ class Untouched(Base):
                                             timeout=0.5), "unevaluable")
         self.assertLess(time.time() - start, 10)
 
+    def test_listing_includes_pull_request_refs(self):
+        calls = []
+
+        class Gh(d.Api):
+            def _gh(self, args):
+                calls.append(args[-1])
+                path = args[-1]
+                if "pulls?" in path:
+                    body = [{"number": 7}]
+                elif "ref=refs/pull/7/merge" in path:
+                    body = [{"number": 2}, {"number": 1}]
+                else:
+                    body = [{"number": 1}]
+                return 0, json.dumps([body]), ""
+        got = Gh("o/r").list_alerts()
+        self.assertEqual(sorted(a["number"] for a in got), [1, 2])
+        self.assertTrue(any("ref=refs/pull/7/merge" in c for c in calls))
+
+    def test_gh_call_timeout_is_an_error_not_a_hang(self):
+        import subprocess
+        from unittest import mock
+        with mock.patch.object(
+                subprocess, "run",
+                side_effect=subprocess.TimeoutExpired("gh", 1)):
+            rc, _, _ = d.Api("o/r")._gh(["api", "x"])
+        self.assertEqual(rc, 1)
+
+    def test_normal_exit_reaps_leftover_grandchild(self):
+        import os
+        import time
+        pidfile = Path(tempfile.mkdtemp()) / "pid"
+        code = ("import subprocess,sys;"
+                "p=subprocess.Popen([sys.executable,'-c','import time;"
+                "time.sleep(30)']);"
+                f"open({str(pidfile)!r},'w').write(str(p.pid))")
+        self.assertEqual(d.run_precondition([sys.executable, "-c", code]),
+                         "pass")
+        pid = int(pidfile.read_text())
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+                # a killed orphan can linger as a zombie without a reaper
+                stat = Path(f"/proc/{pid}/stat").read_text()
+                if stat.rsplit(")", 1)[1].split()[0] == "Z":
+                    return
+            except OSError:
+                return
+            time.sleep(0.1)
+        self.fail("grandchild still running")
+
     def test_fresh_alert_is_dismissable(self):
         self.assertFalse(d.possibly_reopened(alert(1)))
 

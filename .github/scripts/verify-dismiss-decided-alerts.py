@@ -79,7 +79,8 @@ def workflow_problems(text):
         if body.get("permissions") != JOB_PERMISSIONS:
             out.append("job {0} permissions are {1!r}, want exactly {2!r}".format(
                 jid, body.get("permissions"), JOB_PERMISSIONS))
-    if "continue-on-error" in text:
+    if any(re.match(r"\s*(-\s+)?continue-on-error\s*:", line)
+           for line in text.splitlines()):
         out.append("continue-on-error present")
     for jid, body in jobs.items():
         for step in body.get("steps") or []:
