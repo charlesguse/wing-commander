@@ -93,6 +93,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from lifecycle_merge_preconditions import CONDITIONS as LIFECYCLE_MERGE_CONDITIONS  # noqa: E402
 from wc_shell_harness import (  # noqa: E402
     ensure_jq, find_step, resolve_bash, run_step, use_utf8_stdout)
 
@@ -1599,6 +1600,9 @@ def _lifecycle_announce_env(body_file, **overrides):
           "HEAD_SHA": LIFECYCLE_HEAD_SHA, "MAY_MERGE": "", "UNMET_REASON": "",
           "PENDING": "", "MERGED": "", "FAILURE_KIND": "", "FAILURE_DETAIL": "",
           "REVIEW_GATE_OUTCOME": "success",
+          # The preconditions step's `conditions` output (CONDITIONS joined),
+          # which the real job always passes, empty when that step never ran.
+          "CONDITIONS": ", ".join(LIFECYCLE_MERGE_CONDITIONS),
           "GH_TOKEN": "x", "GITHUB_REPOSITORY": "example/example",
           "STUB_BODY_FILE": body_file}
     env.update(overrides)
@@ -1639,7 +1643,8 @@ def run_lifecycle_announce(script, tmproot, **overrides):
 # branch works in isolation.
 LIFECYCLE_ANNOUNCE_SCENARIOS = [
     ("merged", dict(MERGED="true", MAY_MERGE="true"),
-     ["**merged**", "review round 3"]),
+     ["**merged**", "review round 3", "decided_alert_register_untouched",
+      "principle_x_names_register"]),
     ("workflow-scope refusal",
      dict(MERGED="false", MAY_MERGE="true", FAILURE_KIND="workflow-scope",
           FAILURE_DETAIL=WORKFLOW_SCOPE_STDERR),
@@ -1650,7 +1655,11 @@ LIFECYCLE_ANNOUNCE_SCENARIOS = [
      ["the merge call itself failed", GENERIC_MERGE_STDERR]),
     ("unmet condition",
      dict(MERGED="", MAY_MERGE="false", UNMET_REASON="checks_green"),
-     ["checks_green", "does not hold"]),
+     ["checks_green", "does not hold", "decided_alert_register_untouched"]),
+    # Spec 138: the register refusal is named on the issue like any other.
+    ("register touched",
+     dict(MERGED="", MAY_MERGE="false", UNMET_REASON="decided_alert_register_untouched"),
+     ["`decided_alert_register_untouched` does not hold"]),
     # Code review of #1233: the lint aggregate not having reported yet is
     # announced as pending, never as a precondition that does not hold.
     ("lint aggregate pending",
