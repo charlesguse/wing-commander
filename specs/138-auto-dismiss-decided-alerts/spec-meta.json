@@ -2,7 +2,7 @@
   "issue": 1424,
   "spec_dir": "specs/138-auto-dismiss-decided-alerts",
   "feature_num": "138",
-  "stage": "implement",
+  "stage": "review",
   "iteration": 6,
   "spec_branch": "spec/138-auto-dismiss-decided-alerts",
   "truncated_count": 0,
