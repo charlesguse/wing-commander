@@ -285,7 +285,9 @@ jobs:
   # files) or posts to it, so none has anything to skip off pull_request;
   # Gate 173 (verify-lint-aggregate.py) fails a unit that goes back to
   # pull-request-only or runs on a dispatch off main, and a unit step that
-  # reads the pull request without an `if:` keeping it to pull_request.
+  # reads the pull request unless its `if:` is
+  # `github.event_name == 'pull_request'`, alone or followed by `&&` with
+  # no `||` outside parentheses after it.
   lint-shard-1:
     if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest

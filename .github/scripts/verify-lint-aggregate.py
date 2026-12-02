@@ -30,15 +30,17 @@ reader matches. This gate holds the aggregate's behaviour (contract items 2,
     the PR red or set aside its cancelled run with a verdict on the head's
     tree, not on its merge with main;
   * no unit step reads the pull request (PR_CONTEXT_RE: its number, base or
-    head ref, the event payload, a refs/pull/ ref), and no unit sets a
-    job-level key from it, unless the step's own `if:` is false off
-    pull_request, so a step that would compare against a PR base is
-    skipped on push and schedule rather than running against nothing and
-    passing vacuously. A step `if:` is evaluated with each `steps.`
-    reference it reads, and each github. one other than the event name,
-    the ref and the pull request's own, at every value that can change it,
-    and failure() and cancelled() at both; one reading a context this gate
-    does not model is reported, never a traceback. A script that reads
+    head ref, the event payload, a refs/pull/ ref) unless its own `if:` is
+    `github.event_name == 'pull_request'`, alone or as the first operand of
+    an `&&` with no `||` outside parentheses after it (_pr_guard_problem),
+    so a step that would compare against a PR base is skipped on push and
+    schedule rather than running against nothing and passing vacuously.
+    That is a rule about the if:'s shape, read from wc_gha_expr's tokens,
+    not about how it would evaluate: any other if:, however it would
+    evaluate, fails with the form to write (owner decision 2026-12-02,
+    after four review passes of #1453 each found an if: that evaluating
+    every context misjudged). No unit sets a job-level key (env,
+    container, defaults, strategy...) from it at all. A script that reads
     $GITHUB_BASE_REF or the event file itself is not scanned here (no
     unit's script does, as of #1453);
   * its step, run for real under the shell CI gives it (`bash -e`, via
@@ -99,17 +101,6 @@ PR_CONTEXT_RE = re.compile(
     r"|github\.event(?![\w.-])|github\.event_path"
     r"|GITHUB_(?:BASE|HEAD)_REF|GITHUB_EVENT_PATH"
     r"|refs/pull/")
-# The context references a step if: is NOT tried at several values off
-# pull_request: the event name and ref _step_off_pr sets, and what the pull
-# request alone fills in (null or empty on every other event). Every other
-# reference (a step's outcome or output, github.repository, env., inputs.,
-# matrix., job.status...) is tried at every value that can change the if:,
-# so `github.repository == 'o/r'` is not read as false on push, and
-# `github.event_name == 'pull_request' && env.X == '1'` is read as kept to
-# pull_request rather than reported (code review of #1453, pass 4).
-FIXED_REF_RE = re.compile(
-    r"github\.(?:event_name|ref|base_ref|head_ref|event\.number"
-    r"|event\.pull_request(?:\..*)?)", re.I)
 
 
 def _ctx(event, results, run_cancelled, job_level, ref=None):
@@ -149,79 +140,6 @@ def _if_expr(cond):
 def _runs(cond, ctx):
     """Whether a job/step with `if: cond` runs."""
     return gha.evaluate_if(_if_expr(cond), ctx, known=("github.",))
-
-
-# The most contexts _step_off_pr tries for one step if:; past it the if:
-# is reported as one it cannot show stays on pull_request.
-STEP_TRIES_MAX = 4096
-
-
-def _step_values(toks, ref):
-    """The values a context reference is tried at. A step's outcome or
-    conclusion, or a job's result: every result. Anything else (an output,
-    env., inputs., github.actor...): empty, 'true', every string literal
-    the if: names, every number it names with one either side, and true
-    and false when the if: names either, so `== 'yes'`, `> 0` and
-    `== true` are each tried where they hold."""
-    if ref.lower().endswith((".outcome", ".conclusion", ".result")):
-        return list(RESULTS)
-    vals = ["", "true"]
-    for kind, val in toks:
-        if kind == "str":
-            new = [val[1:-1].replace("''", "'")]
-        elif kind == "num":
-            n = gha.str_to_num(val)
-            new = [gha.to_str(n + d) for d in (-1, 0, 1)]
-        elif kind == "name" and val in ("true", "false"):
-            new = [True, False]
-        else:
-            new = []
-        vals += [v for v in new
-                 if not any(v is w or (type(v) is type(w) and v == w)
-                            for w in vals)]
-    return vals
-
-
-def _step_off_pr(cond):
-    """(the first event other than pull_request on which a unit step with
-    `if: cond` runs, or None; the reason it cannot tell, or None). Each
-    context reference the if: reads, but those FIXED_REF_RE names, is
-    tried at every value _step_values gives it, independently of the
-    others, and failure() and cancelled() each at true and false (a step
-    the if: does not name may have failed), so the step is found running
-    wherever any earlier steps' results and any context can make it. An
-    if: this gate cannot evaluate (a function wc_gha_expr does not model,
-    such as hashFiles(), a bare context name, one it cannot tokenize, or
-    more than STEP_TRIES_MAX contexts) cannot be shown to stay on
-    pull_request, and is reported as that rather than a traceback."""
-    try:
-        expr = _if_expr(cond)
-        m = re.fullmatch(r"\$\{\{(.*)\}\}", expr.strip(), re.S)
-        toks = gha.tokenize(m.group(1) if m else expr)
-        refs = sorted({v for i, (k, v) in enumerate(toks)
-                       if k == "name" and "." in v
-                       and toks[i + 1:i + 2] != [("op", "(")]
-                       and not FIXED_REF_RE.fullmatch(v)})
-        values = [_step_values(toks, r) for r in refs]
-        tries = 1
-        for v in values:
-            tries *= len(v)
-        if tries > STEP_TRIES_MAX:
-            return None, "{0} contexts to try".format(tries)
-        for event in EVENTS[1:]:
-            for cancelled, failed in itertools.product((False, True),
-                                                       repeat=2):
-                ctx = {"github.event_name": event, "github.ref": MAIN_REF,
-                       "always()": True, "cancelled()": cancelled,
-                       "failure()": failed,
-                       "success()": not (cancelled or failed)}
-                for combo in itertools.product(*values):
-                    ctx.update(zip(refs, combo))
-                    if gha.evaluate_if(expr, ctx, known=("github.",)):
-                        return event, None
-    except ValueError as err:
-        return None, str(err)
-    return None, None
 
 
 def _has_status_call(expr):
@@ -304,11 +222,52 @@ AS_TEXT_HINT = ("; a step that only names it as text (a gate scanning other "
                 ".github/scripts/, which this check does not read")
 
 
+# The one if: a unit step that reads the pull request may carry: this
+# comparison alone, or as the first operand of a top-level && chain. Off
+# pull_request it is false, so && is false whatever follows it.
+PR_GUARD = (("name", "github.event_name"), ("op", "=="),
+            ("str", "'pull_request'"))
+PR_GUARD_HINT = ("write `if: github.event_name == 'pull_request'`, or begin "
+                 "it `github.event_name == 'pull_request' && ` with no || "
+                 "outside parentheses after it")
+
+
+def _pr_guard_problem(cond):
+    """None when `if: cond`, trimmed of white space and an optional ${{ }},
+    is PR_GUARD alone or PR_GUARD && more with no `||` outside parentheses
+    in the more; otherwise what it is instead. Read from wc_gha_expr's
+    tokens, so spacing and quoting cannot fool it; nothing is evaluated,
+    so an if: that would only happen to stay on pull_request fails too."""
+    if not isinstance(cond, str) or not cond.strip():
+        return "it has no if:" if cond in (None, "") else \
+            "its if: is {0!r}".format(cond)
+    expr = cond.strip()
+    m = re.fullmatch(r"\$\{\{(.*)\}\}", expr, re.S)
+    try:
+        toks = gha.tokenize(m.group(1) if m else expr)
+    except ValueError as err:
+        return "its if: {0!r}: {1}".format(cond, err)
+    if tuple(toks[:3]) != PR_GUARD:
+        return "its if: {0!r} does not begin with that comparison".format(
+            cond)
+    rest = toks[3:]
+    if rest and rest[0] != ("op", "&&"):
+        return "its if: {0!r} follows that comparison with {1}, not " \
+            "&&".format(cond, rest[0][1])
+    depth = 0
+    for tok in rest[1:]:
+        depth += {("op", "("): 1, ("op", ")"): -1}.get(tok, 0)
+        if tok == ("op", "||") and depth <= 0:
+            return "its if: {0!r} has an || outside parentheses, which " \
+                "runs the step without that comparison".format(cond)
+    return None
+
+
 def _pr_context_problems(job_id, job):
     """A unit step that reads the pull request (or a unit-level key that
-    does: its env, container, defaults, strategy...) runs only where its
-    `if:` keeps it to pull_request: off it that context is empty, and the
-    step would compare against nothing and pass."""
+    does: its env, container, defaults, strategy...) runs only under
+    PR_GUARD (_pr_guard_problem): off pull_request that context is empty,
+    and the step would compare against nothing and pass."""
     out = []
     job_keys = yaml.safe_dump({k: v for k, v in (job or {}).items()
                                if k not in _JOB_OWN_KEYS})
@@ -323,20 +282,14 @@ def _pr_context_problems(job_id, job):
         hit = PR_CONTEXT_RE.search(body)
         if not hit:
             continue
-        label = step.get("name") or "step {0}".format(i)
-        off_pr, unmodelled = _step_off_pr(step.get("if"))
-        if unmodelled:
-            out.append("unit '{0}' step {1!r} reads the pull request ({2}) "
-                       "and its if: cannot be shown to keep it to "
-                       "pull_request ({3}); add github.event_name == "
-                       "'pull_request' to it{4}".format(
-                           job_id, label, hit.group(0), unmodelled,
-                           AS_TEXT_HINT))
-        elif off_pr:
-            out.append("unit '{0}' step {1!r} reads the pull request ({2}) "
-                       "but also runs on {3}, where that is empty; give it "
-                       "an if: that keeps it to pull_request{4}".format(
-                           job_id, label, hit.group(0), off_pr, AS_TEXT_HINT))
+        problem = _pr_guard_problem(step.get("if"))
+        if problem:
+            out.append("unit '{0}' step {1!r} reads the pull request ({2}), "
+                       "which is empty on push and schedule, and {3}; {4}"
+                       "{5}".format(job_id,
+                                    step.get("name") or "step {0}".format(i),
+                                    hit.group(0), problem, PR_GUARD_HINT,
+                                    AS_TEXT_HINT))
     return out
 
 
@@ -527,7 +480,6 @@ def _base():
     """The shipped `lint` job (parsed from lint-workflows.yml, so the
     mutation cases test the real step, never a copy) over synthetic units
     named from its own `needs`."""
-    pr = "github.event_name == 'pull_request'"
     with open(WORKFLOW, encoding="utf-8") as fh:
         doc = yaml.safe_load(fh) or {}
     real = doc.get("jobs") or {}
@@ -634,16 +586,48 @@ def self_test():
          lambda d: d["jobs"]["lint-shard-3"].update(
              {"if": "github.event_name != 'schedule'"}),
          "unit 'lint-shard-3' is skipped on schedule")
-    case("a unit step reading the PR base off pull_request fails",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
-             {"name": "diff", "if": "${{ !cancelled() }}",
-              "run": "git diff origin/${{ github.base_ref }}"}),
-         "step 'diff' reads the pull request (github.base_ref)")
-    case("a unit step reading the event payload off pull_request fails",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
-             {"name": "n", "env": {"N": "${{ github.event.pull_request.number }}"},
-              "run": "echo $N"}),
+    # PR context: what reads the pull request (PR_CONTEXT_RE), each under
+    # an if: that is not the guard.
+    def diff_step(cond, name="diff", **extra):
+        def mutate(d):
+            step = dict({"name": name,
+                         "run": "git diff origin/${{ github.base_ref }}"},
+                        **extra)
+            if cond is not None:
+                step["if"] = cond
+            d["jobs"]["lint-shard-4"]["steps"].append(step)
+        return mutate
+
+    unkept = "step 'diff' reads the pull request (github.base_ref)"
+    case("a unit step reading the PR base under !cancelled() alone fails",
+         diff_step("${{ !cancelled() }}"), unkept)
+    case("a unit step reading the event payload with no if: fails",
+         diff_step(None, name="n", run="echo $N",
+                   env={"N": "${{ github.event.pull_request.number }}"}),
          "reads the pull request (github.event.pull_request)")
+    case("a step reading the whole event payload fails",
+         diff_step("${{ !cancelled() }}", name="ev", run="echo \"$EV\"",
+                   env={"EV": "${{ toJSON(github.event) }}"}),
+         "step 'ev' reads the pull request (github.event)")
+    case("a step reading the payload by index fails",
+         diff_step("${{ !cancelled() }}", name="ev", run="echo \"$N\"",
+                   env={"N": "${{ github.event['pull_request'].number }}"}),
+         "step 'ev' reads the pull request (github.event)")
+    case("a step reading the bare event payload fails",
+         diff_step("${{ !cancelled() }}", name="ev", run="echo \"$EV\"",
+                   env={"EV": "${{ github.event }}"}),
+         "step 'ev' reads the pull request (github.event)")
+    case("a step reading the event file through github.event_path fails",
+         diff_step("${{ !cancelled() }}", name="ev",
+                   run="jq .pull_request.base.sha ${{ github.event_path }}"),
+         "step 'ev' reads the pull request (github.event_path)")
+    case("a PR-context failure says where a step naming it as text goes",
+         diff_step("${{ !cancelled() }}", name="scan",
+                   run="grep -l 'refs/pull/' .github/workflows/*.yml"),
+         "moves that text into a script under .github/scripts/")
+    case("a PR-context failure says exactly what if: to write",
+         diff_step("${{ !cancelled() }}"),
+         "write `if: github.event_name == 'pull_request'`, or begin it")
     case("a unit job env from the pull request fails",
          lambda d: d["jobs"]["lint-shard-4"].update(
              {"env": {"BASE": "${{ github.base_ref }}"}}),
@@ -657,132 +641,52 @@ def self_test():
              {"defaults": {"run": {"working-directory":
                                    "${{ github.event.pull_request.title }}"}}}),
          "unit 'harness-tests' sets a job-level key from the pull request")
-    case("a PR-context failure says where a step naming it as text goes",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
-             {"name": "scan", "if": "${{ !cancelled() }}",
-              "run": "grep -l 'refs/pull/' .github/workflows/*.yml"}),
-         "moves that text into a script under .github/scripts/")
-    case("a paired self-test step reading the PR base off pull_request "
-         "fails, not a traceback",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
-             {"name": "diff", "if": "${{ !cancelled() && steps.g1.outcome "
-              "!= 'failure' }}", "run": "git fetch origin refs/pull/1/head"}),
-         "step 'diff' reads the pull request (refs/pull/) but also runs on push")
-    case("a step that runs only after a failed gate, reading the PR base, "
-         "fails",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
-             {"name": "diff", "if": "${{ !cancelled() && steps.g1.outcome "
-              "== 'failure' }}", "run": "git diff origin/${{ github.base_ref }}"}),
-         "step 'diff' reads the pull request (github.base_ref) but also runs")
-    case("a paired step reading the PR base kept to pull_request passes",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
-             {"name": "diff", "if": "${{ !cancelled() && steps.g1.outcome "
-              "!= 'failure' && " + pr + " }}",
-              "run": "git diff origin/${{ github.base_ref }}"}),
+    # The guard (_pr_guard_problem): exactly PR_GUARD, or PR_GUARD && more
+    # with no || outside parentheses after it. Each pass below fails
+    # without one part of that rule; each fail is an if: that is not it.
+    case("a step reading the PR base under the guard written exactly passes",
+         diff_step(pr), None)
+    case("a step reading the PR base under the guard in ${{ }} with && "
+         "continuation passes",
+         diff_step("${{ " + pr + " && !cancelled() }}"), None)
+    case("a step reading the PR base under the guard, unspaced, passes",
+         diff_step("${{github.event_name=='pull_request'&&!cancelled()}}"),
          None)
-    case("a step reading the PR base under an unmodelled if: is reported, "
-         "not a traceback",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
-             {"name": "diff", "if": "${{ !cancelled() && "
-              "hashFiles('x') != '' }}",
-              "run": "git diff origin/${{ github.base_ref }}"}),
-         "cannot be shown to keep it to pull_request (unsupported function")
-    case("a step reading the PR base under an env. if: fails",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
-             {"name": "diff", "if": "${{ !cancelled() && env.X == 'y' }}",
-              "run": "git diff origin/${{ github.base_ref }}"}),
-         "step 'diff' reads the pull request (github.base_ref) but also runs")
-    case("a step reading the PR base under a boolean input if: fails",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
-             {"name": "diff", "if": "${{ inputs.full == true }}",
-              "run": "git diff origin/${{ github.base_ref }}"}),
-         "step 'diff' reads the pull request (github.base_ref) but also runs")
-    case("a step reading the PR base kept to pull_request beside an env. "
-         "test passes",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
-             {"name": "diff", "if": "${{ " + pr + " && env.X == '1' }}",
-              "run": "git diff origin/${{ github.base_ref }}"}),
-         None)
-    case("a step reading the PR base under a step-output if: fails",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
-             {"name": "diff", "if": "${{ !cancelled() && "
-              "steps.detect.outputs.run == 'yes' }}",
-              "run": "git diff origin/${{ github.base_ref }}"}),
-         "step 'diff' reads the pull request (github.base_ref) but also runs")
-    case("a step reading the PR base after a skipped gate fails",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
-             {"name": "diff", "if": "${{ !cancelled() && steps.g1.outcome "
-              "== 'skipped' }}", "run": "git diff origin/${{ github.base_ref }}"}),
-         "step 'diff' reads the pull request (github.base_ref) but also runs")
-    case("a step reading the whole event payload fails",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
-             {"name": "ev", "if": "${{ !cancelled() }}",
-              "env": {"EV": "${{ toJSON(github.event) }}"}, "run": "echo \"$EV\""}),
-         "step 'ev' reads the pull request (github.event)")
-    case("a step reading the payload by index fails",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
-             {"name": "ev", "if": "${{ !cancelled() }}",
-              "env": {"N": "${{ github.event['pull_request'].number }}"},
-              "run": "echo \"$N\""}),
-         "step 'ev' reads the pull request (github.event)")
-    case("a step reading the bare event payload fails",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
-             {"name": "ev", "if": "${{ !cancelled() }}",
-              "env": {"EV": "${{ github.event }}"}, "run": "echo \"$EV\""}),
-         "step 'ev' reads the pull request (github.event)")
-    case("a step reading the event file through github.event_path fails",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
-             {"name": "ev", "if": "${{ !cancelled() }}",
-              "run": "jq .pull_request.base.sha ${{ github.event_path }}"}),
-         "step 'ev' reads the pull request (github.event_path)")
-    case("a step reading the PR base only after a failure fails",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
-             {"name": "diag", "if": "${{ failure() }}",
-              "run": "git diff origin/${{ github.base_ref }}"}),
-         "step 'diag' reads the pull request (github.base_ref) but also runs")
-    case("a step reading the PR base only on a cancelled run fails",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
-             {"name": "diag", "if": "${{ cancelled() }}",
-              "run": "git diff origin/${{ github.base_ref }}"}),
-         "step 'diag' reads the pull request (github.base_ref) but also runs")
-    case("a step reading the PR base when two gates differ fails",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
-             {"name": "diff", "if": "${{ !cancelled() && steps.g1.outcome "
-              "== 'success' && steps.g2.outcome == 'failure' }}",
-              "run": "git diff origin/${{ github.base_ref }}"}),
-         "step 'diff' reads the pull request (github.base_ref) but also runs")
-    case("a step reading the PR base under a numeric output if: fails",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
-             {"name": "diff", "if": "${{ !cancelled() && "
-              "steps.count.outputs.n > 0 }}",
-              "run": "git diff origin/${{ github.base_ref }}"}),
-         "step 'diff' reads the pull request (github.base_ref) but also runs")
-    case("a step reading the PR base under an if: it cannot tokenize is "
-         "reported, not a traceback",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
-             {"name": "diff", "if": "${{ steps.g1['outcome'] == 'failure' }}",
-              "run": "git diff origin/${{ github.base_ref }}"}),
-         "cannot be shown to keep it to pull_request (cannot tokenize")
-    case("a step reading the PR base under too many step outputs is "
-         "reported",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
-             {"name": "diff", "if": "${{ " + " && ".join(
-                 "steps.s{0}.outputs.v == 'x{0}'".format(i)
-                 for i in range(8)) + " }}",
-              "run": "git diff origin/${{ github.base_ref }}"}),
-         "contexts to try")
-    case("a step reading the PR base under a github.repository if: fails",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
-             {"name": "diff", "if": "${{ github.repository == "
-              "'charlesguse/wing-commander' }}",
-              "run": "git diff origin/${{ github.base_ref }}"}),
-         "step 'diff' reads the pull request (github.base_ref) but also runs")
-    case("a step reading the PR base kept to a set base_ref passes",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
-             {"name": "diff", "if": "${{ !cancelled() && github.base_ref "
-              "!= '' && github.actor != 'x' }}",
-              "run": "git diff origin/${{ github.base_ref }}"}),
-         None)
+    case("a step reading the PR base under the guard && a parenthesised || "
+         "passes",
+         diff_step("${{ " + pr + " && (steps.g1.outcome == 'failure' || "
+                   "failure()) }}"), None)
+    case("the guard inside parentheses with an || beside it fails",
+         diff_step("${{ (" + pr + " || always()) && !cancelled() }}"),
+         "if: \"${{ (github.event_name == 'pull_request' || always()) && "
+         "!cancelled() }}\" does not begin with that comparison")
+    case("the guard on the right of && fails",
+         diff_step("${{ !cancelled() && " + pr + " }}"),
+         "does not begin with that comparison")
+    case("the guard under || fails",
+         diff_step("${{ " + pr + " || failure() }}"),
+         "follows that comparison with ||, not &&")
+    case("the guard && more with an || outside parentheses after it fails",
+         diff_step("${{ " + pr + " && !cancelled() || failure() }}"),
+         "has an || outside parentheses")
+    case("the guard && more with an || after a stray ) fails",
+         diff_step("${{ " + pr + " && a) || (b }}"),
+         "has an || outside parentheses")
+    case("the guard written != fails",
+         diff_step("${{ github.event_name != 'push' && !cancelled() }}"),
+         "does not begin with that comparison")
+    case("the guard on a different event name fails",
+         diff_step("github.event_name == 'pull_request_target'"),
+         "does not begin with that comparison")
+    case("a step with no if: fails",
+         diff_step(None), unkept + ", which is empty on push and schedule, "
+         "and it has no if:")
+    case("a guard on a different context fails",
+         diff_step("${{ github.base_ref != '' && !cancelled() }}"),
+         "does not begin with that comparison")
+    case("an if: it cannot tokenize fails, not a traceback",
+         diff_step("${{ " + pr + " && steps.g1['outcome'] == 'failure' }}"),
+         "cannot tokenize")
     case("a workflow with no schedule fails",
          lambda d: d["on"].pop("schedule"), "no schedule: trigger")
     case("a push to every branch fails",
@@ -811,11 +715,6 @@ def self_test():
     case("an aggregate that runs on a dispatch off main fails",
          lambda d: j(d).update({"if": "${{ always() }}"}),
          "the aggregate runs on a dispatch on a branch other than main")
-    case("a unit step reading the PR base kept to pull_request passes",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
-             {"name": "diff", "if": "${{ !cancelled() && " + pr + " }}",
-              "run": "git diff origin/${{ github.base_ref }}"}),
-         None)
     case("an aggregate with no timeout-minutes fails",
          lambda d: j(d).pop("timeout-minutes", None), "timeout-minutes")
     case("an aggregate timeout past the bound fails",
