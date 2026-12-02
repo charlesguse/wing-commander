@@ -12,8 +12,8 @@
 
 ## Phase 1: Setup
 
-- [ ] T001 Create the register file `.github/decided-alert-classes.json` containing exactly `[]` (R4, FR-010)
-- [ ] T002 [P] Create the fixture directory `.github/scripts/tests/fixtures/dismiss-decided-alerts/` with a README-free set of JSON fixtures added by later tasks; confirm where existing script tests live with Glob and follow that convention for the test file path used below
+- [x] T001 Create the register file `.github/decided-alert-classes.json` containing exactly `[]` (R4, FR-010)
+- [x] T002 [P] Create the fixture directory `.github/scripts/tests/fixtures/dismiss-decided-alerts/` with a README-free set of JSON fixtures added by later tasks; confirm where existing script tests live with Glob and follow that convention for the test file path used below
 
 ---
 
@@ -21,12 +21,12 @@
 
 **Purpose**: register validation, alert listing and the I/O seam every story uses.
 
-- [ ] T003 Write failing unit tests in `.github/scripts/test_dismiss_decided_alerts.py` for register validation: valid entry; missing/wrong-typed field; `reason` outside the set; `note` lacking `id`; `note` too long; duplicate `id`; duplicate `rule_id` (both entries invalid). Constraints per `data-model.md` `Register entry.id`, `Register entry.rule_id`, `Register entry.precondition`, `Register entry.reason`, `Register entry.note` (FR-013, FR-015)
-- [ ] T004 Create `.github/scripts/dismiss_decided_alerts.py` (stdlib only) with `--register`, `--alerts-json`, `--dry-run` flags, the register loader and validator satisfying T003; an unreadable register fails the run and dismisses nothing (contract: Script)
-- [ ] T005 [P] Add to `.github/scripts/dismiss_decided_alerts.py` the alert listing through `gh api` with full pagination behind one replaceable function; a listing error or partial page fails the run instead of returning an empty list; `--alerts-json` replaces it. Reads `Alert` fields from `data-model.md` (`number`, `state`, `rule.id`, `created_at`, `updated_at`, `dismissed_at`, `most_recent_instance.ref`) (FR-003)
-- [ ] T006 Write failing tests in `.github/scripts/test_dismiss_decided_alerts.py` for the listing-failure branch (API error, pagination failure) asserting exit 1 and no "nothing to dismiss" summary (FR-003, FR-015), then make them pass in the script
-- [ ] T007 Add the kill switch to the script: when `WING_COMMANDER_DECIDED_ALERTS_PAUSED` is set, write "paused" to `GITHUB_STEP_SUMMARY`, dismiss nothing, exit 0; add a test (FR-014, R8)
-- [ ] T008 Add the summary writer to the script: per registered rule with open alerts, the alerts, precondition outcome and each alert's disposition (`Alert disposition` in `data-model.md`), plus the unregistered-untouched count; empty register says so and exits 0; add tests (FR-012)
+- [x] T003 Write failing unit tests in `.github/scripts/test_dismiss_decided_alerts.py` for register validation: valid entry; missing/wrong-typed field; `reason` outside the set; `note` lacking `id`; `note` too long; duplicate `id`; duplicate `rule_id` (both entries invalid). Constraints per `data-model.md` `Register entry.id`, `Register entry.rule_id`, `Register entry.precondition`, `Register entry.reason`, `Register entry.note` (FR-013, FR-015)
+- [x] T004 Create `.github/scripts/dismiss_decided_alerts.py` (stdlib only) with `--register`, `--alerts-json`, `--dry-run` flags, the register loader and validator satisfying T003; an unreadable register fails the run and dismisses nothing (contract: Script)
+- [x] T005 [P] Add to `.github/scripts/dismiss_decided_alerts.py` the alert listing through `gh api` with full pagination behind one replaceable function; a listing error or partial page fails the run instead of returning an empty list; `--alerts-json` replaces it. Reads `Alert` fields from `data-model.md` (`number`, `state`, `rule.id`, `created_at`, `updated_at`, `dismissed_at`, `most_recent_instance.ref`) (FR-003)
+- [x] T006 Write failing tests in `.github/scripts/test_dismiss_decided_alerts.py` for the listing-failure branch (API error, pagination failure) asserting exit 1 and no "nothing to dismiss" summary (FR-003, FR-015), then make them pass in the script
+- [x] T007 Add the kill switch to the script: when `WING_COMMANDER_DECIDED_ALERTS_PAUSED` is set, write "paused" to `GITHUB_STEP_SUMMARY`, dismiss nothing, exit 0; add a test (FR-014, R8)
+- [x] T008 Add the summary writer to the script: per registered rule with open alerts, the alerts, precondition outcome and each alert's disposition (`Alert disposition` in `data-model.md`), plus the unregistered-untouched count; empty register says so and exits 0; add tests (FR-012)
 
 **Checkpoint**: validator, listing, pause and summary work with fixtures.
 
@@ -38,10 +38,10 @@
 
 **Independent Test**: Fixture register with one entry whose precondition is `["true"]`-equivalent argv, fixture alerts of that rule; dry-run and fake-writer runs show the PATCH payload equals the entry's `reason` and `note`, and the summary lists the alerts as dismissed.
 
-- [ ] T009 [US1] Write failing tests in `.github/scripts/test_dismiss_decided_alerts.py`: passing precondition dismisses all open alerts of the rule (acceptance 1 and 3); PATCH body is `state=dismissed`, `dismissed_reason` from `Register entry.reason`, `dismissed_comment` from `Register entry.note`; no other write call is made (FR-004, FR-007)
-- [ ] T010 [US1] Implement in `.github/scripts/dismiss_decided_alerts.py` the precondition runner: argv from `Register entry.precondition`, no shell, repo-root cwd, 600 s timeout, exit 0 = pass; evaluated once per rule per run (FR-004, FR-008)
-- [ ] T011 [US1] Implement the dismissal write: only `PATCH /repos/{repo}/code-scanning/alerts/{n}`, replaceable seam for tests, honouring `--dry-run`; skip an alert whose state is no longer open when re-read just before the write, so a maintainer's concurrent dismissal is not overwritten (edge case, FR-006)
-- [ ] T012 [US1] Implement the post-dismissal check-staleness step from research R5: for dismissed alerts whose `most_recent_instance.ref` is `refs/pull/N/merge`, re-read the "Code scanning results" check run; if still `failure`, report it in the summary and, when `RERUN_ON_STALE_CHECK` is on (default), run `gh run rerun --failed` on the analysis run; add tests with a fake runner (FR-016)
+- [x] T009 [US1] Write failing tests in `.github/scripts/test_dismiss_decided_alerts.py`: passing precondition dismisses all open alerts of the rule (acceptance 1 and 3); PATCH body is `state=dismissed`, `dismissed_reason` from `Register entry.reason`, `dismissed_comment` from `Register entry.note`; no other write call is made (FR-004, FR-007)
+- [x] T010 [US1] Implement in `.github/scripts/dismiss_decided_alerts.py` the precondition runner: argv from `Register entry.precondition`, no shell, repo-root cwd, 600 s timeout, exit 0 = pass; evaluated once per rule per run (FR-004, FR-008)
+- [x] T011 [US1] Implement the dismissal write: only `PATCH /repos/{repo}/code-scanning/alerts/{n}`, replaceable seam for tests, honouring `--dry-run`; skip an alert whose state is no longer open when re-read just before the write, so a maintainer's concurrent dismissal is not overwritten (edge case, FR-006)
+- [x] T012 [US1] Implement the post-dismissal check-staleness step from research R5: for dismissed alerts whose `most_recent_instance.ref` is `refs/pull/N/merge`, re-read the "Code scanning results" check run; if still `failure`, report it in the summary and, when `RERUN_ON_STALE_CHECK` is on (default), run `gh run rerun --failed` on the analysis run; add tests with a fake runner (FR-016)
 
 **Checkpoint**: US1 works end to end against fixtures.
 
@@ -53,10 +53,10 @@
 
 **Independent Test**: Fixture register with a failing precondition and an open alert; alert untouched, summary names rule/alert/outcome, exit code 1.
 
-- [ ] T013 [US2] Write failing tests in `.github/scripts/test_dismiss_decided_alerts.py` for: precondition exits non-zero; precondition missing script; precondition crashes; precondition times out (use a short injected timeout). Each leaves all alerts of the rule open, names rule, alerts and outcome (`fail` vs `unevaluable`) in the summary, and exits 1 after finishing other rules (FR-005, FR-015, R7)
-- [ ] T014 [US2] Implement the failure dispositions `left-open:precondition-failed` and `left-open:precondition-unevaluable`, and the overall `failed` rule from `data-model.md` (`Run outcome`), in `.github/scripts/dismiss_decided_alerts.py`
-- [ ] T015 [US2] Write a failing test and implement `left-open:dismissal-refused`: a refused PATCH leaves the alert open, names the alert in the summary and exits 1 while other alerts are still processed (edge case, FR-015)
-- [ ] T016 [US2] Write a failing test and implement `left-open:malformed-entry`: a malformed or duplicate entry dismisses nothing for the rule it names, is reported as a failure, and does not stop other valid entries (FR-013, acceptance US4.2)
+- [x] T013 [US2] Write failing tests in `.github/scripts/test_dismiss_decided_alerts.py` for: precondition exits non-zero; precondition missing script; precondition crashes; precondition times out (use a short injected timeout). Each leaves all alerts of the rule open, names rule, alerts and outcome (`fail` vs `unevaluable`) in the summary, and exits 1 after finishing other rules (FR-005, FR-015, R7)
+- [x] T014 [US2] Implement the failure dispositions `left-open:precondition-failed` and `left-open:precondition-unevaluable`, and the overall `failed` rule from `data-model.md` (`Run outcome`), in `.github/scripts/dismiss_decided_alerts.py`
+- [x] T015 [US2] Write a failing test and implement `left-open:dismissal-refused`: a refused PATCH leaves the alert open, names the alert in the summary and exits 1 while other alerts are still processed (edge case, FR-015)
+- [x] T016 [US2] Write a failing test and implement `left-open:malformed-entry`: a malformed or duplicate entry dismisses nothing for the rule it names, is reported as a failure, and does not stop other valid entries (FR-013, acceptance US4.2)
 
 **Checkpoint**: every failure branch exits 1 with alerts left open.
 
@@ -68,9 +68,9 @@
 
 **Independent Test**: Mixed fixture; the fake writer receives calls only for registered open alerts with a passing precondition.
 
-- [ ] T017 [US3] Write failing tests in `.github/scripts/test_dismiss_decided_alerts.py`: unregistered open alert gets no write and is counted as `untouched:unregistered`; dismissed and fixed alerts get no write (`untouched:not-open`) even when their rule is registered (FR-006, FR-015)
-- [ ] T018 [US3] Implement the dispositions `untouched:unregistered` and `untouched:not-open` and the untouched count in the summary in `.github/scripts/dismiss_decided_alerts.py`
-- [ ] T019 [US3] Write failing tests and implement the sticky-reopen heuristic from research R6: an open alert with `dismissed_at` null and `updated_at` later than `created_at` is `left-open:possibly-reopened`, listed in the summary as reopened by a maintainer, and does not make the run fail; a fresh alert (`updated_at == created_at`) is dismissable (FR-011a, acceptance 3.3)
+- [x] T017 [US3] Write failing tests in `.github/scripts/test_dismiss_decided_alerts.py`: unregistered open alert gets no write and is counted as `untouched:unregistered`; dismissed and fixed alerts get no write (`untouched:not-open`) even when their rule is registered (FR-006, FR-015)
+- [x] T018 [US3] Implement the dispositions `untouched:unregistered` and `untouched:not-open` and the untouched count in the summary in `.github/scripts/dismiss_decided_alerts.py`
+- [x] T019 [US3] Write failing tests and implement the sticky-reopen heuristic from research R6: an open alert with `dismissed_at` null and `updated_at` later than `created_at` is `left-open:possibly-reopened`, listed in the summary as reopened by a maintainer, and does not make the run fail; a fresh alert (`updated_at == created_at`) is dismissable (FR-011a, acceptance 3.3)
 
 **Checkpoint**: only registered, open, fresh, proven alerts are ever written.
 
@@ -82,11 +82,11 @@
 
 **Independent Test**: Workflow dispatch with a register entry takes effect; the verify gate passes on the repo and fails on mutated copies.
 
-- [ ] T020 [US4] Create `.github/workflows/dismiss-decided-alerts.yml`: triggers `workflow_run` (workflow `CodeQL`, types `completed`), `schedule` daily at `23 5 * * *`, `workflow_dispatch`; one job `dismiss`; `actions/checkout` with `ref: main` and `persist-credentials: false`; job permissions `contents: read`, `security-events: write` and `actions: write` (needed by T012's rerun); no checkout of any `workflow_run.head_*`; a single `run:` calling `python .github/scripts/dismiss_decided_alerts.py` with env `GH_TOKEN` (`GITHUB_TOKEN`), `WING_COMMANDER_DECIDED_ALERTS_PAUSED` from `vars`; no `continue-on-error` (FR-002, FR-009, R1, R2, R7, R8)
-- [ ] T021 [P] [US4] Create the gate `.github/scripts/verify-dismiss-decided-alerts.py` per the contract Gate section: `security-events: write` appears in exactly one job; no checkout of `github.event.workflow_run.head_*` or PR refs; `.github/decided-alert-classes.json` validates through the script's validator; the workflow `run:` has no inline dismissal logic (a single script call); no `continue-on-error` on the script step
-- [ ] T022 [US4] Register the gate in the gate registry (find it with Grep for a sibling `verify-*.py` name, then add the entry the same way) and add a mutation test per check in the gate showing each fails on a broken copy, so the gate can fail its subject
-- [ ] T023 [P] [US4] Add the docs row to `docs/reference.md`: workflow name, triggers and daily schedule, kill switch `WING_COMMANDER_DECIDED_ALERTS_PAUSED`, register location `.github/decided-alert-classes.json`, and the rerun default; follow that document's own update rule (FR-018)
-- [ ] T024 [US4] Add a test in `.github/scripts/test_dismiss_decided_alerts.py` that the shipped register `[]` yields exit 0 with the empty-register summary (FR-012)
+- [x] T020 [US4] Create `.github/workflows/dismiss-decided-alerts.yml`: triggers `workflow_run` (workflow `CodeQL`, types `completed`), `schedule` daily at `23 5 * * *`, `workflow_dispatch`; one job `dismiss`; `actions/checkout` with `ref: main` and `persist-credentials: false`; job permissions `contents: read`, `security-events: write` and `actions: write` (needed by T012's rerun); no checkout of any `workflow_run.head_*`; a single `run:` calling `python .github/scripts/dismiss_decided_alerts.py` with env `GH_TOKEN` (`GITHUB_TOKEN`), `WING_COMMANDER_DECIDED_ALERTS_PAUSED` from `vars`; no `continue-on-error` (FR-002, FR-009, R1, R2, R7, R8)
+- [x] T021 [P] [US4] Create the gate `.github/scripts/verify-dismiss-decided-alerts.py` per the contract Gate section: `security-events: write` appears in exactly one job; no checkout of `github.event.workflow_run.head_*` or PR refs; `.github/decided-alert-classes.json` validates through the script's validator; the workflow `run:` has no inline dismissal logic (a single script call); no `continue-on-error` on the script step
+- [x] T022 [US4] Register the gate in the gate registry (find it with Grep for a sibling `verify-*.py` name, then add the entry the same way) and add a mutation test per check in the gate showing each fails on a broken copy, so the gate can fail its subject
+- [x] T023 [P] [US4] Add the docs row to `docs/reference.md`: workflow name, triggers and daily schedule, kill switch `WING_COMMANDER_DECIDED_ALERTS_PAUSED`, register location `.github/decided-alert-classes.json`, and the rerun default; follow that document's own update rule (FR-018)
+- [x] T024 [US4] Add a test in `.github/scripts/test_dismiss_decided_alerts.py` that the shipped register `[]` yields exit 0 with the empty-register summary (FR-012)
 
 **Checkpoint**: workflow, gate, docs and register complete.
 
@@ -94,8 +94,8 @@
 
 ## Phase 7: Polish
 
-- [ ] T025 [P] Run the gates for every changed file by name, including the new gate and any workflow-comment or reference-doc gates, and fix failures; the workflow touches `permissions` and has no `if:`, so confirm whether the `review-step-gating` skill applies and apply it if any `if:` was added
-- [ ] T026 Walk `quickstart.md` against the fixtures and confirm each scenario is covered by a test; add any missing fixture
+- [x] T025 [P] Run the gates for every changed file by name, including the new gate and any workflow-comment or reference-doc gates, and fix failures; the workflow touches `permissions` and has no `if:`, so confirm whether the `review-step-gating` skill applies and apply it if any `if:` was added
+- [x] T026 Walk `quickstart.md` against the fixtures and confirm each scenario is covered by a test; add any missing fixture
 
 ---
 
