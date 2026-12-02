@@ -269,6 +269,20 @@ class GitBacked(unittest.TestCase):
         self.assertEqual((history[1]["attributable"], history[1]["self_inflicted"]), (2, 2))
         self.assertEqual(history[2]["churn"], 1)
 
+    def test_c_quoted_paths_are_unquoted_in_removed_ranges(self):
+        # git quotes names with quotes or control characters even under
+        # core.quotePath=false; such a file's rewritten lines must still count.
+        name = 'q"t\tb.txt'
+        self.run_git("init", "-q", "-b", "main")
+        self.write("a\n")
+        self.commit("main")
+        self.write("x\ny\n", name)
+        h1 = self.commit("add")
+        self.write("x\nz\n", name)
+        h2 = self.commit("rewrite")
+        self.assertEqual(wc.removed_ranges(h1, h2, self.repo), [(name, 2, 1)])
+        self.assertEqual(wc._unquote_c('"a\\303\\251\\\\"'), "aé\\")
+
     def test_measure_matches_skill_self_test(self):
         base, h0, h1, h2 = self.build()
         report = wc.measure(base, [h0, h1, h2], ["f.py:4", "f.py:6", "f.py:5", "f.py:2"],
