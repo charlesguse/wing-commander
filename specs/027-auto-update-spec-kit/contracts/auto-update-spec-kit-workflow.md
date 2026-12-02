@@ -207,8 +207,10 @@ global/system config switched off (`_shared/git-push-hardening.sh`).
 Gate 152 fails a job, in any workflow of this repository, that runs
 candidate code and holds any of those credentials; a job elsewhere that
 runs the Spec Kit CLI is held to the same rule unless it is registered as
-running only an adopted release (`auto-release.yml`'s `verify-e2e`). `verify` still runs the prepared candidate's scripts in a
-credentialed job; that is the one recorded deferral (#1350).
+running only an adopted release (`auto-release.yml`'s `verify-e2e`).
+`verify`, which runs the prepared candidate's scripts, is held to the
+same rule; it keeps the `environment:` binding Gate 152's
+`CREDENTIAL_FREE_JOBS` registration allows it.
 
 ### `prepare-candidate` (`needs: evaluate-path` when `clean-bump`)
 

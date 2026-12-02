@@ -272,6 +272,14 @@ def main():
         if r.returncode != 0 or r.stdout.strip() != case["want"]:
             errors.append(f"next-number {case['name']!r}: rc={r.returncode} got={r.stdout.strip()!r} "
                           f"want={case['want']!r} err={r.stderr.strip()!r}")
+    with tempfile.TemporaryDirectory() as tmp:
+        work = scratch_repo(tmp, [], ["spec-draft/001-a"])
+        git(work, "remote", "set-url", "origin", os.path.join(tmp, "missing.git"))
+        r = subprocess.run(["bash", SCRIPT, "next-number", ""], cwd=work, capture_output=True,
+                           text=True, env={**os.environ, **env}, check=False)
+        if r.returncode == 0 or r.stdout.strip():
+            errors.append(f"next-number with a failed ls-remote: rc={r.returncode} "
+                          f"got={r.stdout.strip()!r}, want a non-zero exit and no number")
     for case in data["reserve"]:
         err = check_reserve(case, env)
         if err:

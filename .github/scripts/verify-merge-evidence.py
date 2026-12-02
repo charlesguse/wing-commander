@@ -234,6 +234,10 @@ def check_audits(base_doc):
             problems.append("{0}: mark {1}, expected {2}".format(name, entry["mark"], exp["mark"]))
         if "first_unmet" in exp and verdict["first_unmet"] != exp["first_unmet"]:
             problems.append("{0}: first unmet {1}".format(name, verdict["first_unmet"]))
+        if "reason_contains" in exp:
+            first = {c["name"]: c for c in verdict["conditions"]}.get(verdict["first_unmet"] or "", {})
+            if exp["reason_contains"] not in first.get("reason", ""):
+                problems.append("{0}: reason {1!r} lacks {2!r}".format(name, first.get("reason"), exp["reason_contains"]))
         if "prior_result" in exp and (entry["prior_record_result"] or {}).get("result") != exp["prior_result"]:
             problems.append("{0}: prior record result {1}".format(name, entry["prior_record_result"]))
         if "left_out" in exp and cut["left_out"] != exp["left_out"]:

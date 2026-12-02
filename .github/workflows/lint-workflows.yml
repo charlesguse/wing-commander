@@ -4729,8 +4729,13 @@ jobs:
       # holding read-only permissions and no App token, and the job that acts
       # waits for and reads its verdict; no credential-bearing job in the
       # covered workflows runs the suite except a recorded deferral, and an
-      # undeterminable job graph fails loud. Path triggers: .github/
-      # workflows/**, .github/actions/** and .github/scripts/** above.
+      # undeterminable job graph fails loud. The same credential-free rule
+      # holds each job in its CREDENTIAL_FREE_JOBS (auto-update-spec-kit's
+      # verify, which runs the prepared candidate's own scripts) to no App
+      # token, no id-token and no secret named but the image pull (its
+      # environment: binding stays, so that environment's secrets remain in
+      # its secrets context). Path triggers: .github/workflows/**,
+      # .github/actions/** and .github/scripts/** above.
       # Numbered 152, not 144: 141-146 were taken by spec 110's PR #982 and
       # 147-148 by spec 112's PR #1003.
       - name: "Gate 152 — the gate suite runs only in a credential-free job at every covered site"

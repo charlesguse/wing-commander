@@ -158,6 +158,7 @@ jobs:
           mkdir -p input
           gh pr view "$PR" -R "$REPO" --json headRefOid,headRefName,state,body,title,labels,mergedAt > input/pr.json
           jq -r '.body // ""' input/pr.json > input/pr-body.md
+          jq -r '.title // ""' input/pr.json > input/pr-title.txt
           {
             echo "head-sha=$(jq -r .headRefOid input/pr.json)"
             echo "reviewer-commit=$REVIEWER_COMMIT"
@@ -222,7 +223,7 @@ jobs:
         run: |
           set -euo pipefail
           py="python3 -I reviewer/.github/scripts/wc_shared_review.py"
-          $py prepare --pr "$PR" --body-file input/pr-body.md \
+          $py prepare --pr "$PR" --body-file input/pr-body.md --title-file input/pr-title.txt \
             --head-branch "$(cat input/head-branch.txt)" --labels "$(cat input/labels.txt)" > input/prepared.json
           kind="$(jq -r .kind input/prepared.json)"
           # The dismissals are read from the environment, never argv: as an
@@ -244,7 +245,19 @@ jobs:
           pref="$(jq -r '.purpose_source.ref // empty' input/prepared.json)"
           case "$ptype" in
             issue)
-              gh issue view "$pref" -R "$REPO" --json title,body --jq '"# " + .title + "\n\n" + (.body // "")' > input/purpose.md || true ;;
+              # A tracking issue (the Maintenance backlog) is no purpose as a
+              # whole: spec 127's FR-006 names the backlog line. Cite its
+              # `bl-` line from the PR body and read only that line; with no
+              # line cited the tracker is refused, so the round reads as no
+              # source of purpose rather than against an unrelated body.
+              if gh issue view "$pref" -R "$REPO" --json labels --jq '.labels[].name' | grep -qx 'disposition:tracking'; then
+                line_id="$(grep -ioE 'backlog line[: ]+(#[0-9]+[: ]+)?bl-[a-z0-9-]+' input/pr-body.md | head -n1 | grep -oE 'bl-[a-z0-9-]+' || true)"
+                if [ -n "$line_id" ]; then
+                  gh issue view "$pref" -R "$REPO" --json body --jq '.body // ""' | grep -F -- "$line_id" > input/purpose.md || true
+                fi
+              else
+                gh issue view "$pref" -R "$REPO" --json title,body --jq '"# " + .title + "\n\n" + (.body // "")' > input/purpose.md || true
+              fi ;;
             run)
               GH_TOKEN="$RUN_TOKEN" gh run view "$pref" -R "$REPO" --log-failed 2>/dev/null | tail -c 20000 > input/purpose.md || true ;;
             backlog)
@@ -252,9 +265,12 @@ jobs:
                 --json body --jq ".[0].body // \"\"" | grep -F -- "$pref" > input/purpose.md || true ;;
           esac
           # An empty fetch is no source of purpose, whatever the resolver said.
-          if ! grep -q '[^[:space:]]' input/purpose.md; then
+          # No citation at all skips the fetch and leaves the placeholder,
+          # which the grep alone would read as a purpose that was found.
+          if [ -z "$ptype" ] || ! grep -q '[^[:space:]]' input/purpose.md; then
             printf 'no source of purpose\n' > input/purpose.md
             echo null > input/purpose.json
+            echo "::warning::$($py no-purpose-note --type "$ptype" --ref "$pref")"
           fi
           echo "ready=true" >> "$GITHUB_OUTPUT"
           echo "spent=$(jq -r .spent input/state.json)" >> "$GITHUB_OUTPUT"

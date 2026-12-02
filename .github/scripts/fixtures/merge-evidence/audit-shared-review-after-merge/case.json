@@ -21,6 +21,7 @@
  },
  "expect": {
   "mark": "reconstructed",
-  "first_unmet": "review_round_record"
+  "first_unmet": "review_round_record",
+  "reason_contains": "round 1 at this head (its comment reads clean) was posted after the merge"
  }
 }
