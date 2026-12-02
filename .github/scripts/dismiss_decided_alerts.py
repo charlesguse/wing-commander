@@ -26,8 +26,13 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# The register path has one home (CLAUDE.md "Shared logic has exactly one
+# home"; Gate 112 refuses a second copy of it).
+from wc_decided_alert_register import REGISTER_PATH  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_REGISTER = REPO_ROOT / ".github" / "decided-alert-classes.json"
+DEFAULT_REGISTER = REPO_ROOT / REGISTER_PATH
 PRECONDITION_TIMEOUT = 600
 GH_TIMEOUT = 120
 REASONS = ("false positive", "won't fix", "used in tests")

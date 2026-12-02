@@ -4,6 +4,9 @@
 
 Path `.github/decided-alert-classes.json`; JSON array; entry shape as in
 `data-model.md`. Ships as `[]`. Any change to it is owner-merged (FR-011).
+The path has one home, `REGISTER_PATH` in
+`.github/scripts/wc_decided_alert_register.py`; the script and the gate import
+it, and no other script or workflow quotes it (Gate 112).
 
 ## Script `.github/scripts/dismiss_decided_alerts.py`
 

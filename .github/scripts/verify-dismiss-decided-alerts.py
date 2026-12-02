@@ -31,9 +31,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
 sys.path.insert(0, HERE)
 import dismiss_decided_alerts as dda  # noqa: E402
+from wc_decided_alert_register import REGISTER_PATH  # noqa: E402
 
 WORKFLOW = os.path.join(ROOT, ".github", "workflows", "dismiss-decided-alerts.yml")
-REGISTER = os.path.join(ROOT, ".github", "decided-alert-classes.json")
+REGISTER = os.path.join(ROOT, *REGISTER_PATH.split("/"))
 CALL = re.compile(r"^python3? \.github/scripts/dismiss_decided_alerts\.py$")
 GUARD_USES = "./.github/actions/wing-commander-watch-guard"
 GUARD_BRANCH = "${{ github.event.repository.default_branch }}"

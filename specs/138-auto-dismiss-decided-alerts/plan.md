@@ -34,7 +34,9 @@ names them):
 - IX Deterministic decisions: pass; a script decides, no agent.
 - X Lifecycle merge conditions: pass; the register-path refusal is
   prerequisite work already on main (FR-011e), and the final PR is owner-merged.
-- Single-home rule (CLAUDE.md): pass; logic lives in one script.
+- Single-home rule (CLAUDE.md): pass; logic lives in one script, and the
+  register path is read from `wc_decided_alert_register.REGISTER_PATH`
+  (Gate 112 refuses a second quoted copy).
 
 Post-design re-check: no violations; Complexity Tracking is empty.
 
