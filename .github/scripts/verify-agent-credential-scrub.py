@@ -96,7 +96,7 @@ EXEMPT_PROC_DENY = {}
 # the self-test drops each /proc deny from each and expects a failure.
 LITERAL_DENY_STEPS = (
     ("auto-update-spec-kit.yml", "evaluate-path", "Decide upgrade path"),
-    ("auto-update-spec-kit.yml", "e2e-stage", "Run e2e agent-driven stage"),
+    ("auto-update-spec-kit.yml", "e2e-agent", "Run e2e agent-driven stage"),
     ("auto-update-spec-kit.yml", "comment-reply",
      "Interpret the maintainer's reply"),
 )

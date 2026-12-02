@@ -3,7 +3,11 @@
 # (.specify/init-options.json's speckit_version, plus the matching
 # SPECKIT_SUPPORTED_VERSION constant in wing-commander-preflight/action.yml)
 # current with upstream github/spec-kit releases. on: workflow_call only.
-# Ten jobs:
+# Thirteen jobs. Code from the candidate release (its CLI, its scripts)
+# runs only in the four that hold no App token, App key, scratch token or
+# id-token -- prepare-candidate, e2e-scaffold, e2e-agent and verify -- and
+# reaches the credentialed jobs as git bundles, or as verify's verdict,
+# read as data (owner decision, 2026-12-01; Gate 152):
 #   - health-check: re-verifies the CURRENTLY PINNED version first
 #     (scheduled/dispatch only); a failure here skips straight to act's
 #     rollback branch.
@@ -13,12 +17,19 @@
 #                    detected candidate never adopts the same day it appears.
 #   - evaluate-path: one claude-sonnet-5-5 judgment step deciding clean-bump /
 #                    needs-migration / ambiguous-options.
-#   - prepare:      deterministic version-bump diff, no push yet.
-#   - e2e-stage:    (minor/major only, specs/034) scaffolds the candidate
-#                    onto a force-reset branch of the pre-created scratch
-#                    repository and runs one bounded AI-driven
-#                    /speckit-specify-equivalent turn against it, read back
-#                    deterministically — gates verify's combined verdict.
+#   - prepare-candidate: runs the candidate's upgrade CLI and the two pin
+#                    edits on the default branch, credential-free.
+#   - prepare:      commits prepare-candidate's tree as the version-bump
+#                    diff, no push yet.
+#   - e2e-scaffold: (minor/major only, specs/034) runs the candidate's
+#                    `specify init`, credential-free.
+#   - e2e-agent:    one bounded AI-driven /speckit-specify-equivalent turn
+#                    against that scaffold, read back deterministically;
+#                    holds the model credential only.
+#   - e2e-stage:    pushes the scaffold and the agent's output onto a
+#                    force-reset branch of the pre-created scratch
+#                    repository and relays e2e-agent's verdict — gates
+#                    verify's combined verdict.
 #   - verify:       tiered smoke test: a lightweight tier always, plus (for
 #                    minor/major) the per-script assertion chain
 #                    (create-new-feature.sh/check-prerequisites.sh/
@@ -197,11 +208,13 @@ on:
         description: "Password or token for container-image's registry, if private. May be a short-lived token minted by the calling wrapper before its uses: call. Inert when container-image is empty (specs/038-runner-container-passthrough)."
         required: false
 
-# Top-level (not per-job): every job but `verify` needs the same write
-# surface (issues for the lifecycle issue, pull-requests/contents for the
-# version-bump/revert PRs); `verify` narrows it to `contents: read` in its
-# own permissions: block. Only one concurrency group needs to span the whole
-# file — there is only ever one active upgrade cycle at a time (FR-015).
+# Top-level (not per-job): every job but `verify` and the three
+# credential-free candidate jobs (prepare-candidate, e2e-scaffold,
+# e2e-agent) needs the same write surface (issues for the lifecycle issue,
+# pull-requests/contents for the version-bump/revert PRs); those four narrow
+# it to `contents: read` in their own permissions: blocks. Only one
+# concurrency group needs to span the whole file — there is only ever one
+# active upgrade cycle at a time (FR-015).
 permissions:
   contents: write
   issues: write
@@ -1525,19 +1538,22 @@ jobs:
   # Deterministic version-bump diff, materialized locally — no push yet
   # (the branch is handed to `verify`/`act` as a git-bundle artifact, since
   # each job is a fresh runner and nothing is pushed to origin until `act`).
-  prepare:
+  # The candidate's upgrade CLI runs here, not in `prepare` (owner decision,
+  # 2026-12-01): code from the upstream Spec Kit candidate release runs only
+  # in a job that holds no App token, App private key, scratch-repository
+  # token or id-token. Job-level `permissions: contents: read`, no
+  # `environment:`, no Wing Commander context, and no secret beyond the
+  # container image pull. What the CLI produced leaves this job as a git
+  # bundle, and `prepare` reads it as data
+  # (.github/actions/_shared/candidate-output.sh). Gate 152's candidate-code
+  # check holds the shape.
+  prepare-candidate:
     needs: [evaluate-path, verify-image-prerequisites]
-    # `always() &&` is load-bearing. `evaluate-path` needs both `settle` and
-    # `comment-reply` and only survives the skipped one via its own
-    # `always()`; a skipped ancestor keeps suppressing descendants through
-    # the needs graph, so without a status-check function of its own this job
-    # is skipped before its `if` is read. Gate 15 checks this fleet-wide.
-    #
-    # The guards below still do all the gating — prepare runs only when
-    # evaluate-path genuinely succeeded and emitted clean-bump, and a
-    # cancelled run leaves result=cancelled.
+    # `prepare`'s guards (it says why a status-check function is
+    # load-bearing), with `!cancelled()` rather than its `always()`: a
+    # cancelled run starts no candidate code.
     if: >-
-      always() &&
+      !cancelled() &&
       needs.verify-image-prerequisites.result != 'failure' &&
       needs.evaluate-path.result == 'success' &&
       needs.evaluate-path.outputs.outcome == 'clean-bump'
@@ -1555,71 +1571,33 @@ jobs:
         GIT_CONFIG_COUNT: "1"
         GIT_CONFIG_KEY_0: safe.directory
         GIT_CONFIG_VALUE_0: "*"
-    environment:
-      name: ${{ inputs.environment }}
-      deployment: ${{ inputs.environment-deployment }}
-    outputs:
-      branch: ${{ steps.diff.outputs.branch }}
-      candidate-version: ${{ needs.evaluate-path.outputs.candidate-version }}
-      release-type: ${{ needs.evaluate-path.outputs.release-type }}
-      issue-number: ${{ needs.evaluate-path.outputs.issue-number }}
+    permissions:
+      contents: read
     steps:
-      - name: Checkout consumer repository (bootstrap, default token)
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      - name: Resolve pipeline ref
-        id: pipeline-ref
-        env:
-          JOB_WORKFLOW_SHA: ${{ github.job_workflow_sha }}
-          PIPELINE_REF_INPUT: ${{ inputs.pipeline-ref }}
-        run: |
-          ref="${PIPELINE_REF_INPUT:-$JOB_WORKFLOW_SHA}"
-          if [ -z "$ref" ] && [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
-            payload=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=wing-commander-pipeline-ref" | jq -r '.value' | cut -d. -f2 | tr '_-' '/+')
-            while [ $(( ${#payload} % 4 )) -ne 0 ]; do payload="$payload="; done
-            ref=$(printf '%s' "$payload" | base64 -d 2>/dev/null | jq -r '.job_workflow_sha // empty' || true)
-          fi
-          if [ -z "$ref" ]; then
-            echo "::error::wing-commander stage: cannot determine the pipeline commit to check out — github.job_workflow_sha is empty and no OIDC token is available. Grant the calling job id-token: write, or set the pipeline-ref input to the same ref as your uses: pin."
-            exit 1
-          fi
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-
-      - name: Checkout pipeline repository (shared composite actions)
-        uses: actions/checkout@v7
-        with:
-          repository: ${{ inputs.pipeline-repo }}
-          ref: ${{ steps.pipeline-ref.outputs.ref }}
-          token: ${{ github.token }}
-          path: .wing-commander-pipeline
-          persist-credentials: false
-
-      - name: Wing Commander context
-        id: ctx
-        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-context
-        with:
-          app-id: ${{ secrets.speckit-app-id }}
-          private-key: ${{ secrets.speckit-app-private-key }}
-
+      # The job's own read-only token, for this one lookup, before any
+      # candidate code runs. `prepare` resolves the branch again with its
+      # own token and checks that the candidate's base is on it.
       - name: Resolve default branch
         id: defbranch
         shell: bash
         env:
-          GH_TOKEN: ${{ steps.ctx.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ inputs.default-branch }}
         run: |
           set -euo pipefail
           db="${DEFAULT_BRANCH:-}"
           [ -n "$db" ] || db="$(gh repo view "$GITHUB_REPOSITORY" --json defaultBranchRef --jq .defaultBranchRef.name)"
-          git fetch --no-tags --quiet origin "$db:refs/remotes/origin/$db"
           echo "name=$db" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout consumer repository (default branch, no credential kept)
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.defbranch.outputs.name }}
+          persist-credentials: false
 
       # The step below drives Spec Kit through `uvx`, which is not on the
       # GitHub-hosted ubuntu image and was never installed here — so `prepare`
-      # could not have succeeded on any real candidate (run 31658562063).
+      # (whose CLI step this job now runs) could not have succeeded on any real candidate (run 31658562063).
       #
       # Pinned to a full version, NOT the `@v10` major this repository uses
       # everywhere else: astral-sh/setup-uv publishes floating major tags only
@@ -1632,20 +1610,16 @@ jobs:
         with:
           enable-cache: false
 
-      - name: Write version-bump diff
-        id: diff
+      - name: Write version-bump diff (candidate CLI, no credentials)
+        id: candidate
         shell: bash
         env:
-          DB: ${{ steps.defbranch.outputs.name }}
           CANDIDATE: ${{ needs.evaluate-path.outputs.candidate-version }}
-          BOT_SLUG: ${{ steps.ctx.outputs.bot-slug }}
         run: |
           set -euo pipefail
-          git config user.name "${BOT_SLUG}[bot]"
-          git config user.email "${BOT_SLUG}[bot]@users.noreply.github.com"
-
-          branch="auto-update-spec-kit/v$CANDIDATE"
-          git checkout -B "$branch" "refs/remotes/origin/$DB"
+          # The checkout above is the default branch's tip; `prepare` builds
+          # the version-bump commit on this exact commit.
+          base="$(git rev-parse HEAD)"
 
           # Regenerate .specify/ artifacts at the candidate version using Spec
           # Kit's own dedicated upgrade command. This answers the open question
@@ -1742,6 +1716,8 @@ jobs:
           sed -i -E "s/SPECKIT_SUPPORTED_VERSION: \"[^\"]+\"/SPECKIT_SUPPORTED_VERSION: \"$CANDIDATE\"/" \
             .github/actions/wing-commander-preflight/action.yml
 
+          # This job has no pipeline checkout, and the exclusion stays: the
+          # pathspec is what keeps one out of the commit wherever it appears.
           # Excluding the pipeline checkout is correctness, not tidiness. Every
           # job in this file checks the pipeline repository out to
           # `.wing-commander-pipeline` INSIDE the consumer's working tree — it
@@ -1755,39 +1731,50 @@ jobs:
           # repository"), in a step log nobody had read — because `act` had
           # never got far enough to open a PR for anyone to look at the diff of.
           git add -A -- . ':(exclude).wing-commander-pipeline'
-          git commit -m "chore: bump Spec Kit to v$CANDIDATE" --quiet
+          # `prepare` reads only this commit's tree and writes its own commit
+          # around it (author, message, parent), so the identity here is a
+          # placeholder nothing downstream sees.
+          git -c user.name=prepare-candidate -c user.email=prepare-candidate@localhost \
+            commit --quiet --no-verify -m "candidate output for Spec Kit v$CANDIDATE"
 
-          git bundle create "$RUNNER_TEMP/prepare.bundle" "$branch"
-          echo "branch=$branch" >> "$GITHUB_OUTPUT"
-          echo "prepare: bumped Spec Kit to v$CANDIDATE on $branch (bundled for verify/act)." >> "$GITHUB_STEP_SUMMARY"
+          git bundle create --quiet "$RUNNER_TEMP/candidate.bundle" "$base..HEAD" HEAD
+          echo "prepare-candidate: ran Spec Kit v$CANDIDATE's upgrade CLI on $base (bundled for prepare)." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload prepared branch bundle
+      # The bundle is the only thing this job hands on. `overwrite: true` --
+      # see pr-conversation.yml: a "Re-run all jobs" keeps the run id.
+      - name: Upload the candidate's upgrade output
         uses: actions/upload-artifact@v7
         with:
-          name: auto-update-spec-kit-prepare-bundle
-          path: ${{ runner.temp }}/prepare.bundle
+          name: auto-update-spec-kit-prepare-candidate
+          path: ${{ runner.temp }}/candidate.bundle
+          if-no-files-found: error
+          overwrite: true
           retention-days: 1
 
-  # New AI-driven stage (FR-017/018/019): one real e2e agent-driven smoke
-  # test against the candidate's own regenerated .specify/ artifacts, run
-  # inside a scratch GitHub repository created for this run. Gates verify's
-  # combined verdict as a fourth check
-  # (contracts/e2e-verification-tier.md). Never runs for a patch jump — the
-  # deeper tier only applies to minor/major, unchanged gating condition from
-  # the lightweight tier's own end-to-end step.
-  e2e-stage:
-    needs: [prepare, verify-image-prerequisites]
-    # Two guards, both load-bearing. `always()` because a skipped ancestor
-    # keeps suppressing descendants through the needs graph, so without a
-    # status-check function this job is skipped before its `if` is read.
-    # `result == 'success'` BECAUSE of that always(): a failed `prepare`
-    # publishes no outputs, so `release-type` reads as '' and `'' != 'patch'`
-    # is TRUE — the stage would scaffold a candidate that was never prepared.
+  prepare:
+    needs: [evaluate-path, verify-image-prerequisites, prepare-candidate]
+    # `always() &&` is load-bearing. `evaluate-path` needs both `settle` and
+    # `comment-reply` and only survives the skipped one via its own
+    # `always()`; a skipped ancestor keeps suppressing descendants through
+    # the needs graph, so without a status-check function of its own this job
+    # is skipped before its `if` is read. Gate 15 checks this fleet-wide.
+    #
+    # The guards below still do all the gating — prepare runs only when
+    # evaluate-path genuinely succeeded and emitted clean-bump, and a
+    # cancelled run leaves result=cancelled.
+    #
+    # prepare-candidate must have RUN, but not necessarily succeeded: a
+    # failed candidate job still ends here as a failed `prepare`, because
+    # that is what act's prepare-failure arm reads ("Require the candidate
+    # job" below fails it). A skipped or cancelled one -- a cancelled run --
+    # leaves prepare skipped, as a cancelled prepare always did: act does
+    # not narrate a cancellation as a failure.
     if: >-
       always() &&
       needs.verify-image-prerequisites.result != 'failure' &&
-      needs.prepare.result == 'success' &&
-      needs.prepare.outputs.release-type != 'patch'
+      needs.evaluate-path.result == 'success' &&
+      needs.evaluate-path.outputs.outcome == 'clean-bump' &&
+      (needs.prepare-candidate.result == 'success' || needs.prepare-candidate.result == 'failure')
     runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
     container:
       image: ${{ inputs.container-image }}
@@ -1805,30 +1792,31 @@ jobs:
     environment:
       name: ${{ inputs.environment }}
       deployment: ${{ inputs.environment-deployment }}
-    # #736: the read-back's failure detail is NOT here. It is diagnostic
-    # text, and a job output must never carry it -- see implement.yml's
-    # implement job outputs: block (#309) for the runner's job-output
-    # masker and what a withheld output costs. It travels in the
-    # e2e-stage-diagnostics artifact instead ("Upload e2e-stage
-    # diagnostics" below; verify downloads it). diagnostics-attempt is the
-    # run attempt that wrote it, stamped into the file too: artifacts
-    # outlive a re-run, so when this attempt's upload fails, a by-name
-    # download finds an earlier attempt's file, and the stamp is how the
-    # loader tells. A job output, not the reader's own run_attempt,
-    # because "Re-run failed jobs" carries a passed job's outputs and
-    # artifact into the next attempt without re-running it.
     outputs:
-      passed: ${{ steps.readback.outputs.passed }}
-      diagnostics-attempt: ${{ github.run_attempt }}
-      scratch-repo: ${{ steps.scratch-repo.outputs.full-name }}
-      scratch-branch: ${{ steps.scratch-repo.outputs.branch }}
-      agent-ran: ${{ steps.agent-ran.outputs.ran }}
-      agent-conclusion: ${{ steps.agent-ran.outputs.conclusion }}
+      branch: ${{ steps.diff.outputs.branch }}
+      candidate-version: ${{ needs.evaluate-path.outputs.candidate-version }}
+      release-type: ${{ needs.evaluate-path.outputs.release-type }}
+      issue-number: ${{ needs.evaluate-path.outputs.issue-number }}
+      # For the credential-free e2e jobs, which cannot run the context
+      # action or the OIDC fallback themselves.
+      pipeline-ref: ${{ steps.pipeline-ref.outputs.ref }}
+      bot-slug: ${{ steps.ctx.outputs.bot-slug }}
     steps:
+      - name: Require the candidate job
+        shell: bash
+        env:
+          CANDIDATE_RESULT: ${{ needs.prepare-candidate.result }}
+        run: |
+          if [ "$CANDIDATE_RESULT" != "success" ]; then
+            echo "::error::wing-commander auto-update-spec-kit prepare: the prepare-candidate job, which runs the candidate's upgrade CLI with no credentials, ended '${CANDIDATE_RESULT:-unknown}'. Its own ::error:: line names the cause; nothing was committed or pushed."
+            exit 1
+          fi
+
       - name: Checkout consumer repository (bootstrap, default token)
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Resolve pipeline ref
         id: pipeline-ref
@@ -1857,8 +1845,6 @@ jobs:
           path: .wing-commander-pipeline
           persist-credentials: false
 
-      # Credential re-establishment (the env.WC_BOT_TOKEN relay and
-      # post-agent refresh) -- see clarify.yml.
       - name: Wing Commander context
         id: ctx
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-context
@@ -1866,186 +1852,161 @@ jobs:
           app-id: ${{ secrets.speckit-app-id }}
           private-key: ${{ secrets.speckit-app-private-key }}
 
-      # T008 (FR-019/022): resolve the ONE pre-created scratch repository this
-      # feature is configured with. It is never created and never deleted
-      # here — see the e2e-scratch-repo input for why. Per-run isolation comes
-      # from the branch (named deterministically from the lifecycle issue
-      # number, force-reset below), not from a per-run repository, so no
-      # name-to-issue mapping is stored anywhere (research.md).
-      #
-      # The scratch repository needs a SECOND App token, minted here rather
-      # than reused from `steps.ctx`. `wing-commander-context` calls
-      # actions/create-github-app-token@v3 with neither `owner` nor
-      # `repositories` set, which that action documents as "access will be
-      # scoped to only the current repository" — so the shared context token
-      # cannot see, clone, or push to the scratch repository no matter how the
-      # App is installed. Proved live on run 31679204393: `gh repo view` 404'd
-      # against a scratch repository that demonstrably exists. Widening the
-      # shared token is not the fix — `e2e-scratch-repo` is an arbitrary
-      # OWNER/NAME and one installation token cannot span two owners — so this
-      # token is scoped to the scratch repository alone and used for exactly
-      # three things: the visibility preflight below, the scaffold
-      # clone/force-push, and the best-effort agent-output push. Nothing in
-      # the consuming repository ever runs under it.
-      - name: Split the scratch repository into owner and name
-        id: scratch-parts
+      - name: Resolve default branch
+        id: defbranch
         shell: bash
         env:
-          SCRATCH_REPO: ${{ inputs.e2e-scratch-repo }}
+          GH_TOKEN: ${{ steps.ctx.outputs.token }}
+          DEFAULT_BRANCH: ${{ inputs.default-branch }}
         run: |
-          set -uo pipefail
-          if [ -z "$SCRATCH_REPO" ]; then
-            echo "::error::wing-commander auto-update-spec-kit e2e-stage: no scratch repository is configured, so this candidate cannot be verified end to end and is not adopted. Create one empty private repository, install the wing-commander App on it, and set the repository variable WING_COMMANDER_AUTO_UPDATE_SPEC_KIT_E2E_SCRATCH_REPO to its OWNER/NAME (docs/setup.md). Only minor and major candidates need it; patch candidates never reach this job."
-            exit 1
-          fi
-          # Exactly two non-empty segments. A malformed value would otherwise
-          # reach the token mint as a nonsense owner and fail there with the
-          # action's own generic message instead of a fixable one.
-          case "$SCRATCH_REPO" in
-            */*/*|/*|*/|*[[:space:]]*) shape=bad ;;
-            */*)                       shape=ok ;;
-            *)                         shape=bad ;;
-          esac
-          if [ "$shape" = "bad" ]; then
-            echo "::error::wing-commander auto-update-spec-kit e2e-stage: WING_COMMANDER_AUTO_UPDATE_SPEC_KIT_E2E_SCRATCH_REPO is set to '$SCRATCH_REPO', which is not an OWNER/NAME pair (docs/setup.md)."
-            exit 1
-          fi
-          echo "owner=${SCRATCH_REPO%%/*}" >> "$GITHUB_OUTPUT"
-          echo "name=${SCRATCH_REPO#*/}" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          db="${DEFAULT_BRANCH:-}"
+          [ -n "$db" ] || db="$(gh repo view "$GITHUB_REPOSITORY" --json defaultBranchRef --jq .defaultBranchRef.name)"
+          git fetch --no-tags --quiet origin "$db:refs/remotes/origin/$db"
+          echo "name=$db" >> "$GITHUB_OUTPUT"
 
-      # specs/049-single-home-release-idioms: the mint-then-verify idiom
-      # this pair of steps used to re-type is now the shared
-      # _shared/scoped-app-token composite -- see
-      # specs/049-single-home-release-idioms/contracts/scoped-app-token.md.
-      # `id: scratch-token` is kept (not
-      # renamed) so steps.scratch-token.outputs.token below and at the
-      # scaffold/agent-push steps still resolves the same way it always has.
-      - name: Mint a scratch-repository App token
-        id: scratch-token
-        uses: ./.wing-commander-pipeline/.github/actions/_shared/scoped-app-token
+      - name: Download the candidate's upgrade output
+        uses: actions/download-artifact@v8
         with:
-          app-id: ${{ secrets.speckit-app-id }}
-          private-key: ${{ secrets.speckit-app-private-key }}
-          owner: ${{ steps.scratch-parts.outputs.owner }}
-          repo-name: ${{ steps.scratch-parts.outputs.name }}
+          name: auto-update-spec-kit-prepare-candidate
+          path: ${{ runner.temp }}/prepare-candidate
 
-      # Relayed into a job-scoped env var (not amended into
-      # _shared/scoped-app-token itself, which auto-release.yml also uses for
-      # an unrelated purpose and has no reason to know about WC_SCRATCH_TOKEN)
-      # so the post-agent re-mint below can refresh it for every step after
-      # the agent with no further per-step edits -- see clarify.yml.
-      - name: Relay scratch token to the job environment
+      # The version-bump commit, built from prepare-candidate's bundle as
+      # data (.github/actions/_shared/candidate-output.sh): its HEAD's tree
+      # becomes this commit's tree, on the candidate's base, which must be on
+      # the default branch. Nothing from the bundle is checked out or run,
+      # and every git call here runs with hooks, fsmonitor and global/system
+      # config switched off. The CLI, its post-condition (#191) and the two
+      # pin edits are prepare-candidate's "Write version-bump diff" step.
+      - name: Write version-bump diff
+        id: diff
         shell: bash
         env:
-          TOKEN: ${{ steps.scratch-token.outputs.token }}
+          DB: ${{ steps.defbranch.outputs.name }}
+          CANDIDATE: ${{ needs.evaluate-path.outputs.candidate-version }}
+          BOT_SLUG: ${{ steps.ctx.outputs.bot-slug }}
         run: |
-          echo "WC_SCRATCH_TOKEN=$TOKEN" >> "$GITHUB_ENV"
+          set -euo pipefail
+          git config user.name "${BOT_SLUG}[bot]"
+          git config user.email "${BOT_SLUG}[bot]@users.noreply.github.com"
 
-      - name: Resolve the scratch repository
-        id: scratch-repo
-        shell: bash
-        env:
-          OK: ${{ steps.scratch-token.outputs.ok }}
-          FAILURE_REASON: ${{ steps.scratch-token.outputs.failure-reason }}
-          SCRATCH_REPO: ${{ inputs.e2e-scratch-repo }}
-          ISSUE: ${{ needs.prepare.outputs.issue-number }}
-        run: |
-          set -uo pipefail
-          if [ "$OK" != "true" ]; then
-            if [ "$FAILURE_REASON" = "token-mint-failed" ]; then
-              echo "::error::wing-commander auto-update-spec-kit e2e-stage: the wing-commander App could not mint a token for the configured scratch repository $SCRATCH_REPO. Install the App on that repository (Contents: read and write is all it needs) — if it lives under a different owner than this repository, the App needs its own installation there — then re-dispatch."
-            else
-              echo "::error::wing-commander auto-update-spec-kit e2e-stage: the configured scratch repository $SCRATCH_REPO is not visible to the wing-commander App token. Create it, or install the App on it (Contents: read and write is all it needs), then re-dispatch."
-            fi
+          branch="auto-update-spec-kit/v$CANDIDATE"
+          # shellcheck source=/dev/null
+          . .wing-commander-pipeline/.github/actions/_shared/candidate-output.sh
+          wc_harden_git_env
+          head="$(wc_candidate_import "$RUNNER_TEMP/prepare-candidate/candidate.bundle")"
+          # Exactly one commit on one parent, and that parent on the default
+          # branch: anything else is not what prepare-candidate's step writes.
+          read -r _ parent extra <<<"$(git rev-list --parents -n 1 "$head")"
+          if [ -z "${parent:-}" ] || [ -n "${extra:-}" ]; then
+            echo "::error::wing-commander auto-update-spec-kit prepare: the candidate's output is not one commit on one parent; nothing was committed."
             exit 1
           fi
-          echo "full-name=$SCRATCH_REPO" >> "$GITHUB_OUTPUT"
-          echo "branch=auto-update-spec-kit/e2e-$ISSUE" >> "$GITHUB_OUTPUT"
+          if ! git merge-base --is-ancestor "$parent" "refs/remotes/origin/$DB"; then
+            echo "::error::wing-commander auto-update-spec-kit prepare: the candidate's output is not based on $DB; nothing was committed."
+            exit 1
+          fi
+          commit="$(wc_candidate_commit "$head" "$parent" "chore: bump Spec Kit to v$CANDIDATE")"
+          git update-ref "refs/heads/$branch" "$commit"
 
-      # T009: scaffolds the candidate into the scratch repository's own
-      # clone, so the branch reflects "candidate scaffolded and ready"
-      # (FR-022) even if the agent step below never completes. This is
-      # `specify init` rather than the `specify integration upgrade` that
-      # `prepare` runs — the two are not interchangeable; see the note on the
-      # invocation itself for why each job needs the command it uses.
-      # Cloned into a subdirectory of this job's own workspace (rather than
-      # $RUNNER_TEMP) so the claude-code-action step below — which operates
-      # relative to $GITHUB_WORKSPACE — can be scoped to it by path.
-      #
-      # The scratch repository outlives the run, so the branch is reset to an
-      # EMPTY tree before scaffolding and force-pushed afterwards: whatever a
-      # previous cycle left behind (or the repository's own README) must
-      # never be able to satisfy the read-back's non-empty-spec.md assertion
-      # and make a broken candidate look like it scaffolded correctly.
-      #
-      # Cloned and pushed over an explicitly tokenised URL rather than
-      # `gh repo clone` + `git push`: this is a DIFFERENT repository from the
-      # one actions/checkout credentialed, and `gh` only lends its
-      # credentials to git after `gh auth setup-git`. The token is kept out
-      # of .git/config (the remote is rewritten immediately) and off every
-      # later command line.
-      # The scaffold step drives Spec Kit through `uvx`, which is not on the
-      # GitHub-hosted ubuntu image — the same missing dependency `prepare` hit
-      # on run 31658562063. Pinned to a full version for the same reason as
-      # `prepare`'s copy: there is no floating `@v10` tag to resolve.
+          git bundle create "$RUNNER_TEMP/prepare.bundle" "$branch"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          echo "prepare: bumped Spec Kit to v$CANDIDATE on $branch (bundled for verify/act)." >> "$GITHUB_STEP_SUMMARY"
+
+      # `overwrite: true` -- see pr-conversation.yml: a "Re-run all jobs"
+      # keeps the run id, and upload-artifact v4+ refuses a name that
+      # already exists in it, which would fail prepare and hold the version.
+      - name: Upload prepared branch bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: auto-update-spec-kit-prepare-bundle
+          path: ${{ runner.temp }}/prepare.bundle
+          overwrite: true
+          retention-days: 1
+
+  # New AI-driven stage (FR-017/018/019): one real e2e agent-driven smoke
+  # test against the candidate's own regenerated .specify/ artifacts, run
+  # inside a scratch GitHub repository created for this run. Gates verify's
+  # combined verdict as a fourth check
+  # (contracts/e2e-verification-tier.md). Never runs for a patch jump — the
+  # deeper tier only applies to minor/major, unchanged gating condition from
+  # the lightweight tier's own end-to-end step.
+  # The candidate's `specify init` runs here, not in e2e-stage (owner
+  # decision, 2026-12-01 -- see prepare-candidate): no App token, App key,
+  # scratch-repository token or id-token, no model credential, no
+  # `environment:`. Its scaffold leaves as a git bundle that e2e-agent
+  # clones and e2e-stage pushes to the scratch repository as data.
+  e2e-scaffold:
+    needs: [prepare, verify-image-prerequisites]
+    # e2e-stage's guards (it says why each is load-bearing; a cancelled run
+    # starts no candidate code), plus a configured scratch repository: with none,
+    # e2e-stage fails on that alone, so neither this job nor the agent
+    # behind it spends a run.
+    if: >-
+      !cancelled() &&
+      needs.verify-image-prerequisites.result != 'failure' &&
+      needs.prepare.result == 'success' &&
+      needs.prepare.outputs.release-type != 'patch' &&
+      inputs.e2e-scratch-repo != ''
+    runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
+    container:
+      image: ${{ inputs.container-image }}
+      credentials: >-
+        ${{
+          (secrets.container-registry-username != '' && secrets.container-registry-password != '')
+            && fromJSON(format('{{"username":{0},"password":{1}}}', toJSON(secrets.container-registry-username), toJSON(secrets.container-registry-password)))
+            || fromJSON('{}')
+        }}
+      # Git safe.directory for the caller's container image -- see clarify.yml.
+      env:
+        GIT_CONFIG_COUNT: "1"
+        GIT_CONFIG_KEY_0: safe.directory
+        GIT_CONFIG_VALUE_0: "*"
+    permissions:
+      contents: read
+    steps:
+      # `uvx` is not on the GitHub-hosted ubuntu image -- the same missing
+      # dependency `prepare` hit on run 31658562063. Pinned to a full
+      # version for the reason prepare-candidate's copy gives.
       - name: Install uv (provides uvx for the Spec Kit CLI)
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         # Gate 170: no Actions cache (setup-uv's default restores and saves one).
         with:
           enable-cache: false
 
-      # specs/049-single-home-release-idioms: the detach-through-push
-      # portion of this step (through the first empty commit) is now the
-      # shared _shared/orphan-branch-reset composite -- see
-      # specs/049-single-home-release-idioms/contracts/orphan-branch-reset.md.
-      # This leaves e2e-scratch cloned,
-      # reset, and pushed with one placeholder commit; the follow-up step
-      # scaffolds real content onto it and pushes a SECOND time -- two
-      # pushes to the same branch in sequence, per the composite's own
-      # contract, in place of today's single combined clone-reset-scaffold-
-      # push. The empty-tree-first-then-real-content-then-unborn-branch
-      # detach/orphan reasoning that used to live inline here now lives at
-      # the composite's own definition, the one home for it.
-      - name: Reset the scratch repository branch to an empty tree
-        id: scaffold-reset
-        uses: ./.wing-commander-pipeline/.github/actions/_shared/orphan-branch-reset
-        with:
-          token: ${{ env.WC_SCRATCH_TOKEN }}
-          repo: ${{ steps.scratch-repo.outputs.full-name }}
-          branch: ${{ steps.scratch-repo.outputs.branch }}
-          bot-name: "${{ steps.ctx.outputs.bot-slug }}[bot]"
-          bot-email: "${{ steps.ctx.outputs.bot-slug }}[bot]@users.noreply.github.com"
-          workdir: e2e-scratch
-          commit-message: "chore: reset for a fresh end-to-end scaffold attempt"
-
-      - name: Scaffold and force-push the candidate into the scratch repository
+      # T009: scaffolds the candidate into a fresh repository holding one
+      # empty commit -- the state the scratch branch's reset leaves, which is
+      # where this step used to run -- so `specify init` lays down exactly
+      # what it did there. This is `specify init` rather than the
+      # `specify integration upgrade` that prepare-candidate runs -- the two
+      # are not interchangeable; see the note on the invocation itself.
+      # Bundled whole (two commits): e2e-agent clones it, and e2e-stage
+      # reads only the scaffold commit's tree.
+      - name: Scaffold the candidate
         id: scaffold
         shell: bash
         env:
-          # The scratch-scoped token, not steps.ctx's — see the mint step.
-          GH_TOKEN: ${{ env.WC_SCRATCH_TOKEN }}
-          FULL_NAME: ${{ steps.scratch-repo.outputs.full-name }}
-          BRANCH: ${{ steps.scratch-repo.outputs.branch }}
           CANDIDATE: ${{ needs.prepare.outputs.candidate-version }}
-          RESET_OK: ${{ steps.scaffold-reset.outputs.ok }}
-          RESET_FAILURE_STAGE: ${{ steps.scaffold-reset.outputs.failure-stage }}
         run: |
           set -euo pipefail
-          if [ "$RESET_OK" != "true" ]; then
-            echo "::error::wing-commander auto-update-spec-kit e2e-stage: resetting the scratch repository branch to an empty tree failed (stage: $RESET_FAILURE_STAGE)."
-            exit 1
-          fi
-          auth_url="https://x-access-token:${GH_TOKEN}@github.com/${FULL_NAME}.git"
+          rm -rf e2e-scratch
+          git init --quiet e2e-scratch
           (
             cd e2e-scratch
+            git symbolic-ref HEAD refs/heads/e2e-scaffold
+            # A placeholder identity: e2e-stage writes its own commits
+            # around these trees, so nothing downstream sees it.
+            export GIT_AUTHOR_NAME=e2e-scaffold GIT_AUTHOR_EMAIL=e2e-scaffold@localhost
+            export GIT_COMMITTER_NAME=e2e-scaffold GIT_COMMITTER_EMAIL=e2e-scaffold@localhost
+            git commit --quiet --no-verify --allow-empty -m "chore: reset for a fresh end-to-end scaffold attempt"
 
             if ! command -v uvx >/dev/null 2>&1; then
               echo "::error::wing-commander auto-update-spec-kit e2e-stage: 'uvx' is not available on this runner — cannot scaffold Spec Kit v$CANDIDATE."
               exit 1
             fi
             # `init` is the right command here (unlike `prepare`, which
-            # upgrades an existing install): the branch was just reset to an
-            # empty tree, so there is nothing to upgrade. A positional `.` is
+            # upgrades an existing install): the repository holds one empty
+            # commit, so there is nothing to upgrade. A positional `.` is
             # normalised to here-mode by the CLI, so `--here` would be
             # redundant. `--ai`/`--ai-skills` are NOT options of `specify init`
             # at any version in range — the flags are `--integration` and
@@ -2075,17 +2036,118 @@ jobs:
               }
 
             git add -A
-            git commit -m "chore: scaffold Spec Kit v$CANDIDATE for e2e verification" --quiet --allow-empty
-            git push --force --quiet "$auth_url" "HEAD:refs/heads/$BRANCH"
+            git commit -m "chore: scaffold Spec Kit v$CANDIDATE for e2e verification" --quiet --no-verify --allow-empty
+            git bundle create --quiet "$RUNNER_TEMP/e2e-scaffold.bundle" HEAD refs/heads/e2e-scaffold
           )
 
-      # Recorded after the scaffold's own commit+push, so a later publish
-      # call (specs/071-agent-push-credential) rescues only what lands in
-      # e2e-scratch after this point -- see clarify.yml.
-      - name: Record pre-agent SHA (scratch)
-        id: pre-agent-scratch
+      # `overwrite: true` -- see pr-conversation.yml: a "Re-run all jobs"
+      # keeps the run id.
+      - name: Upload the scaffold
+        uses: actions/upload-artifact@v7
+        with:
+          name: auto-update-spec-kit-e2e-scaffold
+          path: ${{ runner.temp }}/e2e-scaffold.bundle
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  # The e2e agent step runs here, not in e2e-stage (owner decision,
+  # 2026-12-01): it runs the candidate's own create-new-feature.sh, so its
+  # job holds no App token, App key, scratch-repository token or id-token
+  # -- only the model credential and the job's read-only github.token. It
+  # works on a clone of e2e-scaffold's bundle and hands e2e-stage its
+  # verdict (job outputs, relayed by e2e-stage for verify) and a bundle of
+  # e2e-scratch, which e2e-stage pushes as data.
+  e2e-agent:
+    needs: [prepare, e2e-scaffold, verify-image-prerequisites]
+    # `!cancelled()`: a cancelled run starts no agent.
+    if: >-
+      !cancelled() &&
+      needs.verify-image-prerequisites.result != 'failure' &&
+      needs.prepare.result == 'success' &&
+      needs.e2e-scaffold.result == 'success'
+    runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
+    container:
+      image: ${{ inputs.container-image }}
+      credentials: >-
+        ${{
+          (secrets.container-registry-username != '' && secrets.container-registry-password != '')
+            && fromJSON(format('{{"username":{0},"password":{1}}}', toJSON(secrets.container-registry-username), toJSON(secrets.container-registry-password)))
+            || fromJSON('{}')
+        }}
+      # Git safe.directory for the caller's container image -- see clarify.yml.
+      env:
+        GIT_CONFIG_COUNT: "1"
+        GIT_CONFIG_KEY_0: safe.directory
+        GIT_CONFIG_VALUE_0: "*"
+    permissions:
+      contents: read
+    # #736: the read-back's failure detail is NOT here -- see e2e-stage's
+    # outputs: block, which relays these for verify.
+    outputs:
+      passed: ${{ steps.readback.outputs.passed }}
+      diagnostics-attempt: ${{ github.run_attempt }}
+      agent-ran: ${{ steps.agent-ran.outputs.ran }}
+      agent-conclusion: ${{ steps.agent-ran.outputs.conclusion }}
+      # 'true' only when THIS attempt uploaded the agent's output. The
+      # artifact name is fixed and a re-run sees earlier attempts'
+      # artifacts, so e2e-stage downloads it only on this.
+      output-uploaded: ${{ steps.upload-agent-output.outcome == 'success' }}
+    steps:
+      - name: Checkout consumer repository (bootstrap, default token)
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # This job holds no id-token for the OIDC fallback, so the last resort
+      # is the commit prepare resolved: every job in the run checks out the
+      # same one.
+      - name: Resolve pipeline ref
+        id: pipeline-ref
         shell: bash
-        run: echo "before-sha=$(git -C e2e-scratch rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        env:
+          JOB_WORKFLOW_SHA: ${{ github.job_workflow_sha }}
+          PIPELINE_REF_INPUT: ${{ inputs.pipeline-ref }}
+          PREPARE_REF: ${{ needs.prepare.outputs.pipeline-ref }}
+        run: |
+          ref="${PIPELINE_REF_INPUT:-${JOB_WORKFLOW_SHA:-$PREPARE_REF}}"
+          if [ -z "$ref" ]; then
+            echo "::error::wing-commander auto-update-spec-kit e2e-agent: cannot determine the pipeline commit to check out — github.job_workflow_sha is empty, prepare resolved none, and this credential-free job holds no id-token for the OIDC fallback. Set the pipeline-ref input to the same ref as your uses: pin."
+            exit 1
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout pipeline repository (shared composite actions)
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.pipeline-repo }}
+          ref: ${{ steps.pipeline-ref.outputs.ref }}
+          token: ${{ github.token }}
+          path: .wing-commander-pipeline
+          persist-credentials: false
+
+      # In-job paths for the agent's tool grants -- see wing-commander-
+      # context's "Resolve in-job runner paths", which this job cannot run.
+      - name: Resolve in-job runner paths
+        id: paths
+        shell: bash
+        run: echo "workspace=$GITHUB_WORKSPACE" >> "$GITHUB_OUTPUT"
+
+      - name: Download the scaffold
+        uses: actions/download-artifact@v8
+        with:
+          name: auto-update-spec-kit-e2e-scaffold
+          path: ${{ runner.temp }}/e2e-scaffold
+
+      # A subdirectory of the workspace (rather than $RUNNER_TEMP) so the
+      # claude-code-action step below -- which operates relative to
+      # $GITHUB_WORKSPACE -- can be scoped to it by path.
+      - name: Clone the scaffold into e2e-scratch
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf e2e-scratch
+          git clone --quiet "$RUNNER_TEMP/e2e-scaffold/e2e-scaffold.bundle" e2e-scratch
 
       # T010: one throwaway /speckit-specify-equivalent turn. Prompt is a
       # fixed, hardcoded throwaway feature description — never issue/comment
@@ -2093,7 +2155,8 @@ jobs:
       # V). least-privilege --allowedTools scoped to the candidate's own
       # create-new-feature.sh plus Write/Edit inside e2e-scratch/ only;
       # --disallowedTools blocks web tools and any agent-issued push — the
-      # workflow's own deterministic steps (T009/T012) do all pushing.
+      # workflow's own deterministic steps (T009/T012) do all pushing, in
+      # e2e-stage.
       - name: Compute agent turn ceiling
         id: decide-ceiling
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-turn-ceiling
@@ -2102,8 +2165,8 @@ jobs:
 
       # FR-025 exclusion (specs/071-agent-push-credential): this step's own
       # --disallowedTools below explicitly lists Bash(git push:*), and its
-      # prompt (below) instructs it not to push at all -- the workflow's
-      # own deterministic steps (T009/T012 above) do all pushing. The
+      # prompt (below) instructs it not to push at all -- e2e-stage's
+      # deterministic steps (T009/T012) do all pushing. The
       # retry-bound prompt paragraph does not apply to this step itself.
       - name: Run e2e agent-driven stage
         id: decide
@@ -2111,7 +2174,6 @@ jobs:
         timeout-minutes: 15
         uses: anthropics/claude-code-action@v1
         env:
-          GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'
           # Without this the stage verifies the WRONG REPOSITORY. The
           # candidate's `create-new-feature.sh` resolves its project root with
@@ -2135,13 +2197,19 @@ jobs:
           # `.specify/scripts/bash/common.sh` at v0.12.4, the pin, and v0.16.4,
           # the candidate. Absolute, not `e2e-scratch`: a relative value is
           # resolved against `$(pwd)`, and the agent's shell need not start
-          # where we think it does.
-          SPECIFY_INIT_DIR: ${{ github.workspace }}/e2e-scratch
+          # where we think it does. The in-job workspace (steps.paths), like
+          # the Write/Edit grants below: in a container job the expression
+          # `github.workspace` is the host's path, which does not exist there.
+          SPECIFY_INIT_DIR: ${{ steps.paths.outputs.workspace }}/e2e-scratch
         with:
           claude_code_oauth_token: ${{ secrets.claude-code-oauth-token }}
           anthropic_api_key: ${{ secrets.anthropic-api-key }}
-          github_token: ${{ env.WC_BOT_TOKEN }}
-          allowed_bots: "github-actions,${{ steps.ctx.outputs.bot-slug }}"
+          # The job's own read-only token, never the App token: this job
+          # mints none, and the agent neither pushes nor calls gh -- its one
+          # Bash grant is the candidate's create-new-feature.sh, and every
+          # push is e2e-stage's.
+          github_token: ${{ github.token }}
+          allowed_bots: "github-actions,${{ needs.prepare.outputs.bot-slug }}"
           prompt: |
             Run this command, exactly as written, from the directory you
             start in — do not `cd` first, and do not prefix it with `bash`:
@@ -2195,7 +2263,7 @@ jobs:
           claude_args: |
             --model ${{ inputs.e2e-stage-model }}
             --max-turns ${{ steps.decide-ceiling.outputs.ceiling }}
-            --allowedTools "Bash(e2e-scratch/.specify/scripts/bash/create-new-feature.sh:*),Bash(bash e2e-scratch/.specify/scripts/bash/create-new-feature.sh:*),Write(e2e-scratch/**),Edit(e2e-scratch/**),Write(${{ steps.ctx.outputs.workspace }}/e2e-scratch/**),Edit(${{ steps.ctx.outputs.workspace }}/e2e-scratch/**)"
+            --allowedTools "Bash(e2e-scratch/.specify/scripts/bash/create-new-feature.sh:*),Bash(bash e2e-scratch/.specify/scripts/bash/create-new-feature.sh:*),Write(e2e-scratch/**),Edit(e2e-scratch/**),Write(${{ steps.paths.outputs.workspace }}/e2e-scratch/**),Edit(${{ steps.paths.outputs.workspace }}/e2e-scratch/**)"
             --disallowedTools "WebSearch,WebFetch,Bash(git push:*),Read(//proc/**),Bash(*proc/*)"
 
       # Spec 114 (MF-46): replace the agent-writable pipeline checkout before
@@ -2216,82 +2284,13 @@ jobs:
           path: .wing-commander-pipeline
           persist-credentials: false
 
-      # !cancelled(), not always() (spec 052, should-fix per maintainer
-      # review of PR #407): a run cancelled during the agent step must not
-      # still perform a network mint in the cancel window -- see clarify.yml.
+      # !cancelled(), not always() -- see clarify.yml.
       - name: Record agent-ran signal
         if: "!cancelled() && steps.decide.outcome != 'skipped'"
         id: agent-ran
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-ran-signal
         with:
           agent-outcome: ${{ steps.decide.outcome }}
-
-      - name: Re-establish Wing Commander context (post-agent)
-        id: reestablish
-        if: "!cancelled() && steps.decide.outcome != 'skipped'"
-        continue-on-error: true
-        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-context
-        with:
-          app-id: ${{ secrets.speckit-app-id }}
-          private-key: ${{ secrets.speckit-app-private-key }}
-
-      # Independent of the WC_BOT_TOKEN refresh above -- this scratch-scoped
-      # credential authenticates a different repository entirely (D8, see the
-      # mint step). Neither token is embedded in a persisted git remote in
-      # this job (every push builds its authenticated URL fresh from the env
-      # var at push time), so only the relay needs refreshing, not a remote.
-      - name: Re-mint scratch-repository App token (post-agent)
-        if: "!cancelled() && steps.decide.outcome != 'skipped'"
-        continue-on-error: true
-        id: scratch-token-post-agent
-        uses: ./.wing-commander-pipeline/.github/actions/_shared/scoped-app-token
-        with:
-          app-id: ${{ secrets.speckit-app-id }}
-          private-key: ${{ secrets.speckit-app-private-key }}
-          owner: ${{ steps.scratch-parts.outputs.owner }}
-          repo-name: ${{ steps.scratch-parts.outputs.name }}
-
-      # FR-005/FR-004 (spec 052, second maintainer review of PR #407):
-      # guarded on the composite's own `ok` output, not `.outcome` --
-      # `scoped-app-token`'s "Confirm the target repository is reachable"
-      # step always `exit 0`s regardless of whether the mint actually
-      # succeeded (it reports failure only through `ok`/`failure-reason`
-      # outputs), so the calling step's `.outcome` reads "success"
-      # unconditionally and can never distinguish a real mint failure.
-      # Without this guard reading `ok`, a failed re-mint (empty token
-      # output) would blank an otherwise-still-valid WC_SCRATCH_TOKEN ahead
-      # of the step-21 push, instead of simply leaving it unrefreshed.
-      - name: Relay scratch token to the job environment (post-agent)
-        if: "!cancelled() && steps.decide.outcome != 'skipped' && steps.scratch-token-post-agent.outputs.ok == 'true'"
-        continue-on-error: true
-        shell: bash
-        env:
-          TOKEN: ${{ steps.scratch-token-post-agent.outputs.token }}
-        run: |
-          echo "WC_SCRATCH_TOKEN=$TOKEN" >> "$GITHUB_ENV"
-
-      # Deterministic rescue for scratch-repository work that landed after
-      # the scaffold commit but never reached the remote -- parallel to
-      # T014's placement, positioned alongside the re-mint above and ahead
-      # of "Push agent-produced spec.md" below -- see clarify.yml. workdir/
-      # push-token/push-repo used because e2e-scratch is a separate clone
-      # pushed via an explicit authenticated URL, never `origin` as-is (see
-      # the scaffold and best-effort push steps above) -- see this run's
-      # wing-commander-findings for the mechanism tension this call site
-      # diverges to work around (same tension T014 already flagged). Reads
-      # env.WC_SCRATCH_TOKEN AFTER the relay above (code review of this PR)
-      # -- reading it before the relay used the pre-agent token even when
-      # the re-mint above had already succeeded.
-      - name: Publish stranded commits (scratch, post-agent)
-        id: publish-stranded-scratch
-        if: "!cancelled() && steps.decide.outcome != 'skipped'"
-        continue-on-error: true
-        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-publish-stranded-commits
-        with:
-          before-sha: ${{ steps.pre-agent-scratch.outputs.before-sha }}
-          workdir: e2e-scratch
-          push-token: ${{ env.WC_SCRATCH_TOKEN }}
-          push-repo: ${{ steps.scratch-repo.outputs.full-name }}
 
       - name: Compute agent run verdict
         id: decide-verdict
@@ -2323,7 +2322,9 @@ jobs:
       # the agent step failed and the log is the only record of why. The
       # read-back below reports the agent's non-success as a stage problem
       # without ever seeing inside it, so this artifact is the maintainer's
-      # only route to the cause.
+      # only route to the cause. `overwrite: true` -- see pr-conversation.yml:
+      # a re-run keeps the run id, and a refused upload here would skip the
+      # read-back below.
       - name: Upload Claude execution log
         if: always() && steps.decide.outcome != 'skipped'
         uses: actions/upload-artifact@v7
@@ -2331,6 +2332,7 @@ jobs:
           name: claude-execution-output-e2e-stage
           path: ${{ runner.temp }}/claude-execution-output.json
           if-no-files-found: ignore
+          overwrite: true
           retention-days: 90
 
       # T011: deterministic read-back — never trusts agent narration,
@@ -2391,7 +2393,7 @@ jobs:
       # verify does not download on a pass. continue-on-error because
       # verify's combine step already synthesizes a stage-did-not-complete
       # message when the detail is missing; a failed upload must not also
-      # strand "Determine post-agent credential status" below.
+      # strand the agent-output bundle below.
       - name: Upload e2e-stage diagnostics
         if: steps.readback.outputs.passed == 'false'
         continue-on-error: true
@@ -2403,48 +2405,375 @@ jobs:
           overwrite: true
           retention-days: 90
 
+      # e2e-scratch as the agent left it, bundled for e2e-stage's best-effort
+      # push (T012). Committed under the hardened git environment (no hooks,
+      # no fsmonitor, no global/system config): the agent could write
+      # anywhere under e2e-scratch/, its .git included.
+      - name: Bundle the agent's output
+        id: agent-output
+        if: steps.readback.outputs.passed == 'true'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null
+          . .wing-commander-pipeline/.github/actions/_shared/git-push-hardening.sh
+          wc_harden_git_env
+          cd e2e-scratch
+          git add -A
+          # Nothing staged is the one case with no commit to make; any other
+          # commit failure fails this step rather than bundling the scaffold
+          # alone as if the agent had written nothing.
+          if ! git diff --cached --quiet; then
+            git -c user.name=e2e-agent -c user.email=e2e-agent@localhost \
+              commit --quiet --no-verify -m "chore: e2e-stage agent output"
+          fi
+          git bundle create --quiet "$RUNNER_TEMP/e2e-agent-output.bundle" HEAD
+
+      - name: Upload the agent's output
+        id: upload-agent-output
+        if: steps.agent-output.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: auto-update-spec-kit-e2e-agent-output
+          path: ${{ runner.temp }}/e2e-agent-output.bundle
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  e2e-stage:
+    needs: [prepare, e2e-scaffold, e2e-agent, verify-image-prerequisites]
+    # Two guards, both load-bearing. `!cancelled()` because a skipped
+    # ancestor keeps suppressing descendants through the needs graph, so
+    # without a status-check function this job is skipped before its `if` is
+    # read; `!cancelled()` rather than `always()` because this job now starts
+    # after e2e-agent, and a run cancelled during the agent must not go on to
+    # mint tokens and push to the scratch repository (verify still runs and
+    # reports the skipped stage).
+    # `result == 'success'` BECAUSE of that status-check function: a failed `prepare`
+    # publishes no outputs, so `release-type` reads as '' and `'' != 'patch'`
+    # is TRUE — the stage would scaffold a candidate that was never prepared.
+    #
+    # Deliberately NOT gated on e2e-scaffold or e2e-agent: a failed
+    # credential-free job must still end here as a failed e2e-stage, which
+    # is what verify reads ("Require the scaffold job" / "Require the agent
+    # job" below fail it), and the scaffold must still reach the scratch
+    # branch when only the agent failed (FR-022).
+    if: >-
+      !cancelled() &&
+      needs.verify-image-prerequisites.result != 'failure' &&
+      needs.prepare.result == 'success' &&
+      needs.prepare.outputs.release-type != 'patch'
+    runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
+    container:
+      image: ${{ inputs.container-image }}
+      credentials: >-
+        ${{
+          (secrets.container-registry-username != '' && secrets.container-registry-password != '')
+            && fromJSON(format('{{"username":{0},"password":{1}}}', toJSON(secrets.container-registry-username), toJSON(secrets.container-registry-password)))
+            || fromJSON('{}')
+        }}
+      # Git safe.directory for the caller's container image -- see clarify.yml.
+      env:
+        GIT_CONFIG_COUNT: "1"
+        GIT_CONFIG_KEY_0: safe.directory
+        GIT_CONFIG_VALUE_0: "*"
+    environment:
+      name: ${{ inputs.environment }}
+      deployment: ${{ inputs.environment-deployment }}
+    # #736: the read-back's failure detail is NOT here. It is diagnostic
+    # text, and a job output must never carry it -- see implement.yml's
+    # implement job outputs: block (#309) for the runner's job-output
+    # masker and what a withheld output costs. It travels in the
+    # e2e-stage-diagnostics artifact instead (e2e-agent's "Upload e2e-stage
+    # diagnostics"; verify downloads it). passed, diagnostics-attempt and
+    # the agent-ran pair are e2e-agent's, relayed here because verify
+    # reads them from this job. diagnostics-attempt is the
+    # run attempt that wrote it, stamped into the file too: artifacts
+    # outlive a re-run, so when this attempt's upload fails, a by-name
+    # download finds an earlier attempt's file, and the stamp is how the
+    # loader tells. A job output, not the reader's own run_attempt,
+    # because "Re-run failed jobs" carries a passed job's outputs and
+    # artifact into the next attempt without re-running it.
+    outputs:
+      passed: ${{ needs.e2e-agent.outputs.passed }}
+      diagnostics-attempt: ${{ needs.e2e-agent.outputs.diagnostics-attempt }}
+      scratch-repo: ${{ steps.scratch-repo.outputs.full-name }}
+      scratch-branch: ${{ steps.scratch-repo.outputs.branch }}
+      agent-ran: ${{ needs.e2e-agent.outputs.agent-ran }}
+      agent-conclusion: ${{ needs.e2e-agent.outputs.agent-conclusion }}
+    steps:
+      - name: Checkout consumer repository (bootstrap, default token)
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Resolve pipeline ref
+        id: pipeline-ref
+        env:
+          JOB_WORKFLOW_SHA: ${{ github.job_workflow_sha }}
+          PIPELINE_REF_INPUT: ${{ inputs.pipeline-ref }}
+        run: |
+          ref="${PIPELINE_REF_INPUT:-$JOB_WORKFLOW_SHA}"
+          if [ -z "$ref" ] && [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+            payload=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=wing-commander-pipeline-ref" | jq -r '.value' | cut -d. -f2 | tr '_-' '/+')
+            while [ $(( ${#payload} % 4 )) -ne 0 ]; do payload="$payload="; done
+            ref=$(printf '%s' "$payload" | base64 -d 2>/dev/null | jq -r '.job_workflow_sha // empty' || true)
+          fi
+          if [ -z "$ref" ]; then
+            echo "::error::wing-commander stage: cannot determine the pipeline commit to check out — github.job_workflow_sha is empty and no OIDC token is available. Grant the calling job id-token: write, or set the pipeline-ref input to the same ref as your uses: pin."
+            exit 1
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout pipeline repository (shared composite actions)
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.pipeline-repo }}
+          ref: ${{ steps.pipeline-ref.outputs.ref }}
+          token: ${{ github.token }}
+          path: .wing-commander-pipeline
+          persist-credentials: false
+
+      # No agent runs in this job (e2e-agent does), so there is no
+      # post-agent refresh here.
+      - name: Wing Commander context
+        id: ctx
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-context
+        with:
+          app-id: ${{ secrets.speckit-app-id }}
+          private-key: ${{ secrets.speckit-app-private-key }}
+
+      # T008 (FR-019/022): resolve the ONE pre-created scratch repository this
+      # feature is configured with. It is never created and never deleted
+      # here — see the e2e-scratch-repo input for why. Per-run isolation comes
+      # from the branch (named deterministically from the lifecycle issue
+      # number, force-reset below), not from a per-run repository, so no
+      # name-to-issue mapping is stored anywhere (research.md).
+      #
+      # The scratch repository needs a SECOND App token, minted here rather
+      # than reused from `steps.ctx`. `wing-commander-context` calls
+      # actions/create-github-app-token@v3 with neither `owner` nor
+      # `repositories` set, which that action documents as "access will be
+      # scoped to only the current repository" — so the shared context token
+      # cannot see, clone, or push to the scratch repository no matter how the
+      # App is installed. Proved live on run 31679204393: `gh repo view` 404'd
+      # against a scratch repository that demonstrably exists. Widening the
+      # shared token is not the fix — `e2e-scratch-repo` is an arbitrary
+      # OWNER/NAME and one installation token cannot span two owners — so this
+      # token is scoped to the scratch repository alone and used for exactly
+      # three things: the visibility preflight below, the scaffold
+      # clone/force-push, and the best-effort agent-output push. Nothing in
+      # the consuming repository ever runs under it, and no candidate code
+      # runs in this job at all: the scaffold and the agent's output arrive
+      # from e2e-scaffold and e2e-agent as bundles, read as data.
+      - name: Split the scratch repository into owner and name
+        id: scratch-parts
+        shell: bash
+        env:
+          SCRATCH_REPO: ${{ inputs.e2e-scratch-repo }}
+        run: |
+          set -uo pipefail
+          if [ -z "$SCRATCH_REPO" ]; then
+            echo "::error::wing-commander auto-update-spec-kit e2e-stage: no scratch repository is configured, so this candidate cannot be verified end to end and is not adopted. Create one empty private repository, install the wing-commander App on it, and set the repository variable WING_COMMANDER_AUTO_UPDATE_SPEC_KIT_E2E_SCRATCH_REPO to its OWNER/NAME (docs/setup.md). Only minor and major candidates need it; patch candidates never reach this job."
+            exit 1
+          fi
+          # Exactly two non-empty segments. A malformed value would otherwise
+          # reach the token mint as a nonsense owner and fail there with the
+          # action's own generic message instead of a fixable one.
+          case "$SCRATCH_REPO" in
+            */*/*|/*|*/|*[[:space:]]*) shape=bad ;;
+            */*)                       shape=ok ;;
+            *)                         shape=bad ;;
+          esac
+          if [ "$shape" = "bad" ]; then
+            echo "::error::wing-commander auto-update-spec-kit e2e-stage: WING_COMMANDER_AUTO_UPDATE_SPEC_KIT_E2E_SCRATCH_REPO is set to '$SCRATCH_REPO', which is not an OWNER/NAME pair (docs/setup.md)."
+            exit 1
+          fi
+          echo "owner=${SCRATCH_REPO%%/*}" >> "$GITHUB_OUTPUT"
+          echo "name=${SCRATCH_REPO#*/}" >> "$GITHUB_OUTPUT"
+
+      # specs/049-single-home-release-idioms: the mint-then-verify idiom
+      # this pair of steps used to re-type is now the shared
+      # _shared/scoped-app-token composite -- see
+      # specs/049-single-home-release-idioms/contracts/scoped-app-token.md.
+      # `id: scratch-token` is kept (not
+      # renamed) so steps.scratch-token.outputs.token below still resolves
+      # the same way it always has.
+      - name: Mint a scratch-repository App token
+        id: scratch-token
+        uses: ./.wing-commander-pipeline/.github/actions/_shared/scoped-app-token
+        with:
+          app-id: ${{ secrets.speckit-app-id }}
+          private-key: ${{ secrets.speckit-app-private-key }}
+          owner: ${{ steps.scratch-parts.outputs.owner }}
+          repo-name: ${{ steps.scratch-parts.outputs.name }}
+
+      # Relayed into a job-scoped env var (not amended into
+      # _shared/scoped-app-token itself, which auto-release.yml also uses for
+      # an unrelated purpose and has no reason to know about WC_SCRATCH_TOKEN)
+      # so every push below reads it from one place.
+      - name: Relay scratch token to the job environment
+        shell: bash
+        env:
+          TOKEN: ${{ steps.scratch-token.outputs.token }}
+        run: |
+          echo "WC_SCRATCH_TOKEN=$TOKEN" >> "$GITHUB_ENV"
+
+      - name: Resolve the scratch repository
+        id: scratch-repo
+        shell: bash
+        env:
+          OK: ${{ steps.scratch-token.outputs.ok }}
+          FAILURE_REASON: ${{ steps.scratch-token.outputs.failure-reason }}
+          SCRATCH_REPO: ${{ inputs.e2e-scratch-repo }}
+          ISSUE: ${{ needs.prepare.outputs.issue-number }}
+        run: |
+          set -uo pipefail
+          if [ "$OK" != "true" ]; then
+            if [ "$FAILURE_REASON" = "token-mint-failed" ]; then
+              echo "::error::wing-commander auto-update-spec-kit e2e-stage: the wing-commander App could not mint a token for the configured scratch repository $SCRATCH_REPO. Install the App on that repository (Contents: read and write is all it needs) — if it lives under a different owner than this repository, the App needs its own installation there — then re-dispatch."
+            else
+              echo "::error::wing-commander auto-update-spec-kit e2e-stage: the configured scratch repository $SCRATCH_REPO is not visible to the wing-commander App token. Create it, or install the App on it (Contents: read and write is all it needs), then re-dispatch."
+            fi
+            exit 1
+          fi
+          echo "full-name=$SCRATCH_REPO" >> "$GITHUB_OUTPUT"
+          echo "branch=auto-update-spec-kit/e2e-$ISSUE" >> "$GITHUB_OUTPUT"
+
+      # The candidate's scaffold comes from e2e-scaffold, which runs
+      # `specify init` with no credentials. Checked after the scratch
+      # repository above, so an unconfigured one is reported as that.
+      - name: Require the scaffold job
+        shell: bash
+        env:
+          SCAFFOLD_RESULT: ${{ needs.e2e-scaffold.result }}
+        run: |
+          if [ "$SCAFFOLD_RESULT" != "success" ]; then
+            echo "::error::wing-commander auto-update-spec-kit e2e-stage: the e2e-scaffold job, which runs 'specify init' for the candidate with no credentials, ended '${SCAFFOLD_RESULT:-unknown}'. Its own ::error:: line names the cause; nothing was pushed to the scratch repository."
+            exit 1
+          fi
+
+      # specs/049-single-home-release-idioms: the detach-through-push
+      # portion of this step (through the first empty commit) is now the
+      # shared _shared/orphan-branch-reset composite -- see
+      # specs/049-single-home-release-idioms/contracts/orphan-branch-reset.md.
+      # This leaves e2e-scratch cloned,
+      # reset, and pushed with one placeholder commit; the follow-up step
+      # commits e2e-scaffold's tree onto it and pushes a SECOND time -- two
+      # pushes to the same branch in sequence, per the composite's own
+      # contract, in place of today's single combined clone-reset-scaffold-
+      # push. The empty-tree-first-then-real-content-then-unborn-branch
+      # detach/orphan reasoning that used to live inline here now lives at
+      # the composite's own definition, the one home for it.
+      - name: Reset the scratch repository branch to an empty tree
+        id: scaffold-reset
+        uses: ./.wing-commander-pipeline/.github/actions/_shared/orphan-branch-reset
+        with:
+          token: ${{ env.WC_SCRATCH_TOKEN }}
+          repo: ${{ steps.scratch-repo.outputs.full-name }}
+          branch: ${{ steps.scratch-repo.outputs.branch }}
+          bot-name: "${{ steps.ctx.outputs.bot-slug }}[bot]"
+          bot-email: "${{ steps.ctx.outputs.bot-slug }}[bot]@users.noreply.github.com"
+          workdir: e2e-scratch
+          commit-message: "chore: reset for a fresh end-to-end scaffold attempt"
+
+      - name: Download the scaffold
+        uses: actions/download-artifact@v8
+        with:
+          name: auto-update-spec-kit-e2e-scaffold
+          path: ${{ runner.temp }}/e2e-scaffold
+
+      # T009: the branch reflects "candidate scaffolded and ready" (FR-022)
+      # even if the agent never completes. e2e-scaffold's tree is committed
+      # onto the reset commit as data (.github/actions/_shared/
+      # candidate-output.sh): nothing from the bundle is checked out or run,
+      # and every git call runs with hooks, fsmonitor and global/system
+      # config switched off. The push goes from a shim repository to an
+      # explicit URL, the token in a header (wc_push_from_shim), the way
+      # wing-commander-publish-stranded-commits pushes.
+      #
+      # The scratch repository outlives the run, so the branch was reset to
+      # an EMPTY tree above: whatever a previous cycle left behind (or the
+      # repository's own README) must never reach the read-back -- which now
+      # runs in e2e-agent, on a clone of the scaffold alone.
+      - name: Push the scaffolded candidate to the scratch repository
+        id: scaffold
+        shell: bash
+        env:
+          # The scratch-scoped token, not steps.ctx's — see the mint step.
+          GH_TOKEN: ${{ env.WC_SCRATCH_TOKEN }}
+          FULL_NAME: ${{ steps.scratch-repo.outputs.full-name }}
+          BRANCH: ${{ steps.scratch-repo.outputs.branch }}
+          CANDIDATE: ${{ needs.prepare.outputs.candidate-version }}
+          RESET_OK: ${{ steps.scaffold-reset.outputs.ok }}
+          RESET_FAILURE_STAGE: ${{ steps.scaffold-reset.outputs.failure-stage }}
+        run: |
+          set -euo pipefail
+          if [ "$RESET_OK" != "true" ]; then
+            echo "::error::wing-commander auto-update-spec-kit e2e-stage: resetting the scratch repository branch to an empty tree failed (stage: $RESET_FAILURE_STAGE)."
+            exit 1
+          fi
+          # shellcheck source=/dev/null
+          . .wing-commander-pipeline/.github/actions/_shared/candidate-output.sh
+          wc_harden_git_env
+          cd e2e-scratch
+          head="$(wc_candidate_import "$RUNNER_TEMP/e2e-scaffold/e2e-scaffold.bundle")"
+          commit="$(wc_candidate_commit "$head" "$(git rev-parse HEAD)" "chore: scaffold Spec Kit v$CANDIDATE for e2e verification")"
+          git update-ref HEAD "$commit"
+          wc_push_from_shim "$commit" "$BRANCH" "$FULL_NAME" "$GH_TOKEN"
+
+      - name: Download the agent's output
+        # output-uploaded, not passed alone: see e2e-agent's outputs: block.
+        if: needs.e2e-agent.outputs.passed == 'true' && needs.e2e-agent.outputs.output-uploaded == 'true'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: auto-update-spec-kit-e2e-agent-output
+          path: ${{ runner.temp }}/e2e-agent-output
+
       # T012: best-effort — a push failure here must never flip `passed`,
-      # since the gating assertion already happened against the local
-      # working tree above.
+      # since the gating assertion already happened in e2e-agent, against
+      # its own working tree. The agent's tree goes onto the scaffold commit
+      # as data, the way the scaffold did.
       - name: Push agent-produced spec.md to the scratch repository (best-effort)
         shell: bash
-        if: steps.readback.outputs.passed == 'true'
+        if: needs.e2e-agent.outputs.passed == 'true' && needs.e2e-agent.outputs.output-uploaded == 'true'
         continue-on-error: true
         env:
           # The scratch-scoped token, not steps.ctx's — see the mint step.
           GH_TOKEN: ${{ env.WC_SCRATCH_TOKEN }}
           FULL_NAME: ${{ steps.scratch-repo.outputs.full-name }}
           BRANCH: ${{ steps.scratch-repo.outputs.branch }}
-          BOT_SLUG: ${{ steps.ctx.outputs.bot-slug }}
         run: |
           set -uo pipefail
           (
-            cd e2e-scratch
-            git config user.name "${BOT_SLUG}[bot]"
-            git config user.email "${BOT_SLUG}[bot]@users.noreply.github.com"
-            git add -A
-            git commit -m "chore: e2e-stage agent output" --quiet || exit 0
-            git push --quiet "https://x-access-token:${GH_TOKEN}@github.com/${FULL_NAME}.git" "HEAD:refs/heads/$BRANCH"
+            # shellcheck source=/dev/null
+            . .wing-commander-pipeline/.github/actions/_shared/candidate-output.sh || exit 1
+            wc_harden_git_env
+            cd e2e-scratch || exit 1
+            head="$(wc_candidate_import "$RUNNER_TEMP/e2e-agent-output/e2e-agent-output.bundle")" || exit 1
+            parent="$(git rev-parse HEAD)" || exit 1
+            # Nothing written: nothing to push.
+            [ "$(git rev-parse "$head^{tree}")" != "$(git rev-parse "$parent^{tree}")" ] || exit 0
+            commit="$(wc_candidate_commit "$head" "$parent" "chore: e2e-stage agent output")" || exit 1
+            wc_push_from_shim "$commit" "$BRANCH" "$FULL_NAME" "$GH_TOKEN"
           ) || echo "::warning::wing-commander auto-update-spec-kit e2e-stage: best-effort push of the agent-produced spec.md failed — the gating assertion already ran against the local working tree, so this does not affect the verdict."
 
-      # Deferred to the job's last step, after "Read back stage result" and
-      # the best-effort scratch push -- see clarify.yml's copy of this note
-      # (review-step-gating skill, spec 052 self-review after the
-      # maintainer review of PR #407). No remote-refresh step for
-      # env.WC_BOT_TOKEN in this job (it never persists a credential in a
-      # git remote -- the scratch-token mint above is the one credential
-      # this job pushes with). refresh-outcome carries the scratch-token
-      # mint's own `ok` output instead (second maintainer review of PR
-      # #407, FR-004): this job's WC_SCRATCH_TOKEN is a second, independent
-      # credential the composite's two-input shape does not otherwise see,
-      # so a failed scratch re-mint would previously go unattributed here.
-      - name: Determine post-agent credential status
-        id: credential-status
-        if: "!cancelled() && steps.decide.outcome != 'skipped'"
-        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-post-agent-credential-status
-        with:
-          mint-outcome: ${{ steps.reestablish.outcome }}
-          refresh-outcome: ${{ steps.scratch-token-post-agent.outputs.ok == 'true' && 'success' || 'failure' }}
+      # Last, so the scaffold reaches the scratch branch even when the agent
+      # job failed (FR-022). A job-level failure there (a step before its
+      # read-back) leaves `passed` empty; this makes it a failed e2e-stage,
+      # which verify reports as a stage problem, not a candidate defect.
+      - name: Require the agent job
+        shell: bash
+        env:
+          AGENT_RESULT: ${{ needs.e2e-agent.result }}
+        run: |
+          if [ "$AGENT_RESULT" != "success" ]; then
+            echo "::error::wing-commander auto-update-spec-kit e2e-stage: the e2e-agent job ended '${AGENT_RESULT:-unknown}' before it could read back a result."
+            exit 1
+          fi
 
   # Tiered smoke test against the prepared candidate.
   verify:

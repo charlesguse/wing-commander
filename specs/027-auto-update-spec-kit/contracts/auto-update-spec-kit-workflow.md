@@ -51,6 +51,7 @@ jobs:
       e2e-scratch-repo: ${{ vars.WING_COMMANDER_AUTO_UPDATE_SPEC_KIT_E2E_SCRATCH_REPO || '' }}
       runner: ${{ vars.WING_COMMANDER_RUNNER || 'ubuntu-latest' }}
       container-image: ${{ vars.WING_COMMANDER_CONTAINER_IMAGE || '' }}
+      pipeline-ref: ${{ github.sha }}
     secrets:
       claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -188,13 +189,48 @@ convention every comment-triggered stage already uses for issue bodies.
   option labels, as data the `comment-reply` read-back reads.
 - `outcome: clean-bump` → continue to `prepare`.
 
-### `prepare` (`needs: evaluate-path` when `clean-bump`)
+### Candidate code runs only in credential-free jobs (owner decision, 2026-12-01)
+
+Code from the candidate release — its CLI, its scripts, and the agent that
+drives a scaffold built from it — runs only in a job that holds no App
+token, App private key, scratch-repository token or `id-token`:
+job-level `permissions: contents: read`, no `environment:`, no Wing
+Commander context step, no secret beyond the container image pull (and,
+for the e2e agent, the model credential). Those jobs are
+`prepare-candidate`, `e2e-scaffold` and `e2e-agent` (specs/034's
+contract). Each hands its output on as a git bundle. The credentialed
+job that acts on it downloads it into a directory of its own, reads only
+its HEAD commit's tree, writes its own commit around that tree with git
+plumbing (`.github/actions/_shared/candidate-output.sh`), never checks it
+out or runs anything from it, and runs git with hooks, fsmonitor and
+global/system config switched off (`_shared/git-push-hardening.sh`).
+Gate 152 fails a job, in any workflow of this repository, that runs
+candidate code and holds any of those credentials; a job elsewhere that
+runs the Spec Kit CLI is held to the same rule unless it is registered as
+running only an adopted release (`auto-release.yml`'s `verify-e2e`).
+`verify`, which runs the prepared candidate's scripts, is held to the
+same rule, `environment:` included: it binds none (Gate 152's
+`CREDENTIAL_FREE_JOBS`; Gate 7 registers it as unbound).
+
+### `prepare-candidate` (`needs: evaluate-path` when `clean-bump`)
+
+Credential-free. On a checkout of the default branch, runs the
+candidate's `specify integration upgrade claude --script sh --force`,
+fails when it changed no Spec Kit artifact (#191), applies the two pin
+edits (`.specify/init-options.json`'s `speckit_version`,
+`wing-commander-preflight`'s `SPECKIT_SUPPORTED_VERSION` constant), commits
+the result on the default branch's tip, and uploads it as a bundle
+(`auto-update-spec-kit-prepare-candidate`).
+
+### `prepare` (`needs: evaluate-path, prepare-candidate` when `clean-bump`)
 
 Deterministic: writes the version-bump diff to a fresh branch —
 `.specify/init-options.json`'s `speckit_version`,
 `wing-commander-preflight`'s `SPECKIT_SUPPORTED_VERSION` constant, and
-whatever the candidate's own artifact regeneration produces (research.md
-flags the exact regeneration command as a maintainer-confirmation item).
+whatever the candidate's own artifact regeneration produces — by
+committing `prepare-candidate`'s tree, as data, on its parent, which must
+be one commit on the default branch. It runs on `prepare-candidate`'s
+failure too, and fails, so `act`'s prepare-failure arm reports it.
 No `git push` yet — the diff is materialized locally for `verify` to
 validate against before anything is proposed.
 

@@ -28,7 +28,9 @@ For every job in `.github/workflows/*.yml` that can push, i.e. one that
   (a) runs `git push` in one of its own `run:` steps (comment lines and
       print-only `echo`/`printf` lines stripped first, so a runbook that
       prints the command for a human is not a pusher; a print line that
-      continues into another command with `&&`, `;` or `|` is kept),
+      continues into another command with `&&`, `;` or `|` is kept), or
+      calls `wc_push_from_shim` there (git-push-hardening.sh's push, which
+      a step sources -- auto-update-spec-kit's e2e-stage pushes this way),
   (b) grants its agent `Bash(git push:*)` through `wing-commander-tool-args`
       (the agent stages push through the agent, not a `run:` step), or
   (c) calls a local composite whose own `run:` steps push -- directly, or
@@ -80,6 +82,8 @@ import tempfile
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from wc_regex_probe import finishes  # noqa: E402
+
 # A grant of `Bash(git push:*)` is read by the one regex the push gates
 # share; Gate 121 fails on a copy of it under .github/scripts/.
 from wc_push_grant import PUSH_GRANT_RE  # noqa: E402
@@ -140,6 +144,17 @@ def _composite_name(uses):
     return m.group(1) if m else None
 
 
+# A shell line that calls wc_push_from_shim as a command (not a string that
+# names it, the way a gate's own source does): at the line's start or after
+# a shell separator (`;`, `&&`, `||`, `|`, `(`, `$(`, a backquote), never
+# after a comment's `#`. Each prefix starts with its own character and owns
+# the whitespace after it, so a long run of prefixes cannot backtrack
+# exponentially (the self-test times them).
+SHIM_PUSH_RE = re.compile(
+    r"^[^#\n]*?(?:^|[;&|(`])\s*(?:(?:if|then|elif|else|do)\s+|!\s*|\(\s*|\{\s*)*"
+    r"wc_push_from_shim\s", re.MULTILINE)
+
+
 SHARED_SCRIPT_RE = re.compile(r"_shared/([\w.-]+\.sh)\b")
 # A shared script's push may carry git's own options first
 # (`git --git-dir="$shim/.git" push`, hardened-push.sh).
@@ -182,7 +197,8 @@ def push_reasons(job, composites):
         if not isinstance(step, dict):
             continue
         name = step.get("name") or step.get("id") or "<unnamed step>"
-        if PUSH_RE.search(_run_text(step)):
+        text = _run_text(step)
+        if PUSH_RE.search(text) or SHIM_PUSH_RE.search(text):
             reasons.append("run step {0!r}".format(name))
         uses = str(step.get("uses") or "")
         with_ = step.get("with") or {}
@@ -298,6 +314,11 @@ RUN_PUSH = ("      - name: Publish" + _NL +
             "        run: |" + _NL +
             "          git commit -am x" + _NL +
             "          git push origin HEAD" + _NL)
+RUN_SHIM_PUSH = ("      - name: Publish" + _NL +
+                 "        run: |" + _NL +
+                 "          . .wing-commander-pipeline/.github/actions/_shared/"
+                 "git-push-hardening.sh" + _NL +
+                 "          wc_push_from_shim \"$sha\" \"$BRANCH\" \"$REPO\" \"$TOKEN\"" + _NL)
 RUN_ECHO_ONLY = ("      - name: Runbook" + _NL +
                  "        run: |" + _NL +
                  "          # git push origin --delete x" + _NL +
@@ -465,6 +486,29 @@ def self_test():
     case("a run-step pusher outside the group fails, naming the job and the group",
          _job("a", BAD_GROUP, RUN_PUSH), ["a"],
          expect_substrings=[BAD_GROUP, "run step 'Publish'"])
+    case("a run step that pushes through wc_push_from_shim outside the group fails",
+         _job("a", BAD_GROUP, RUN_SHIM_PUSH), ["a"],
+         expect_substrings=[BAD_GROUP, "run step 'Publish'"])
+    for line in ("wc_push_from_shim a b c d", "  if ! wc_push_from_shim a b",
+                 "then wc_push_from_shim a", "( wc_push_from_shim a",
+                 'cd e2e-scratch && wc_push_from_shim "$c" "$B" "$R" "$T"',
+                 "prep || wc_push_from_shim a", "x; wc_push_from_shim a",
+                 "out=\"$(wc_push_from_shim a)\"", "else wc_push_from_shim a"):
+        if not SHIM_PUSH_RE.search(line):
+            bad += 1
+            print("[FAIL] `{0}` not recognised as a wc_push_from_shim call".format(line))
+    for line in ('"wc_push_from_shim",  # a gate naming it', "# wc_push_from_shim a",
+                 "echo wc_push_from_shim", "true  # a; wc_push_from_shim a",
+                 "echo 'run wc_push_from_shim'"):
+        if SHIM_PUSH_RE.search(line):
+            bad += 1
+            print("[FAIL] `{0}` misread as a wc_push_from_shim call".format(line))
+    for probe in ("if " + "!if " * 40, "; " * 2000 + "x", "$(" * 2000):
+        if not finishes(SHIM_PUSH_RE, probe):
+            bad += 1
+            print("[FAIL] SHIM_PUSH_RE takes unbounded time on {0!r}...".format(probe[:12]))
+        else:
+            print("[ok] SHIM_PUSH_RE finishes on {0!r}...".format(probe[:12]))
     case("a run-step pusher with no concurrency at all fails",
          _job("a", None, RUN_PUSH), ["a"], expect_substrings=["None"])
     case("a group that merely starts with the per-spec spelling is not the group",

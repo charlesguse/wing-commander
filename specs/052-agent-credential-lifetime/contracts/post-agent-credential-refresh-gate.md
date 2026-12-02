@@ -30,10 +30,13 @@ is in scope the day it ships, with zero edits to this gate.
 A checked-in `SUBJECT_FLOOR` (`workflow_path -> job_names`) is asserted to
 be a subset of the derived set on every run, so a subject's last agent step
 disappearing still fails loudly (derivation alone cannot notice an
-absence). Sixteen jobs are floor members today: the original eight FR-007
+absence). Fifteen jobs are floor members today: the original FR-007
 stages (`intake.yml`, `clarify.yml`, `plan.yml`, `tasks.yml`,
 `implement.yml`, `finalize.yml`, `pr-conversation.yml`'s
-`classify-and-announce`/`act`, `auto-update-spec-kit.yml`'s `e2e-stage`),
+`classify-and-announce`/`act`; `auto-update-spec-kit.yml`'s `e2e-stage`
+left the floor when its agent step moved to the credential-free
+`e2e-agent` job, an `EXEMPT_JOBS` entry, on the owner's decision of
+2026-12-01),
 plus `rebase.yml`'s `rebase`, `cleanup.yml`'s `teardown-done`,
 `watchdog.yml`'s `diagnose`, and `board-loop.yml`'s `triage`/`route`/
 `fix`/`review` (spec 073).

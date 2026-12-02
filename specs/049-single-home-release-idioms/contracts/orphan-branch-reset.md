@@ -70,7 +70,11 @@ scaffolding, the real-content commit, and its own push stay in the job's
 own following steps (a caller pushing real content after this composite
 already left an empty commit on the branch — two pushes to the same
 branch in sequence, matching today's `git add -A && git commit ... && git
-push` tail that follows the reset inline today).
+push` tail that follows the reset inline today). Since the owner's decision
+of 2026-12-01 the `uvx specify init` scaffolding runs in the credential-free
+`e2e-scaffold` job, and `e2e-stage`'s following step commits that job's
+tree onto the reset commit as data and pushes it from a shim repository
+(`_shared/candidate-output.sh`, `wc_push_from_shim`).
 
 ## Fallback (FR-006)
 

@@ -12,9 +12,17 @@
 # Executed against a real git repo + bare origin, a real `git bundle`, and a
 # `uvx` stub standing in for the candidate's own Spec Kit CLI (the one thing
 # here that cannot run offline).
+#
+# Since the owner's decision of 2026-12-01 the step is two: the CLI, its
+# post-condition and the pin edits run in the credential-free
+# prepare-candidate job ($CAND_STEP), which hands a git bundle on; prepare
+# ($STEP) commits that bundle's tree as data, in its own checkout. Every
+# scenario runs both, the way the job graph does.
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
+CAND_STEP='auto-update-spec-kit__prepare-candidate__*write-version-bump-diff*.sh'
 STEP='auto-update-spec-kit__prepare__*write-version-bump-diff*.sh'
+REQ_STEP='auto-update-spec-kit__prepare__*require-the-candidate-job*.sh'
 
 mkopts() { printf '{\n  "ai": "claude",\n  "here": true,\n  "script": "sh",\n  "speckit_version": "%s"\n}\n' "$1" > .specify/init-options.json; }
 
@@ -134,12 +142,39 @@ tree_has() { # tree_has <ref> <path> -> 1 if the committed tree contains it
   git ls-tree --name-only "$1" -- "$2" | wc -l | tr -d ' '
 }
 
+# prepare's own checkout: a fresh full clone of the same origin (the
+# candidate job's checkout is never reused), with the pipeline's shared
+# scripts where the step sources them.
+prep_checkout() { # prep_checkout <candidate checkout> -> echoes its path
+  local p; p="$(mktemp -d)/prep"
+  git clone -q "$(git -C "$1" remote get-url origin)" "$p" 2>/dev/null
+  git -C "$p" config user.email t@t; git -C "$p" config user.name t
+  mkdir -p "$p/.wing-commander-pipeline/.github/actions"
+  cp -r "$REPO/.github/actions/_shared" "$p/.wing-commander-pipeline/.github/actions/_shared"
+  printf '%s' "$p"
+}
+# What "Download the candidate's upgrade output" does: the bundle lands in a
+# directory of its own under RUNNER_TEMP.
+hand_over() {
+  mkdir -p "$RUNNER_TEMP/prepare-candidate"
+  cp "$RUNNER_TEMP/candidate.bundle" "$RUNNER_TEMP/prepare-candidate/candidate.bundle"
+}
+no_candidate_bundle() { [ -e "$RUNNER_TEMP/candidate.bundle" ] && echo yes || echo no; }
+
 echo "=== Scenario 5a: candidate regenerated, committed, and bundled ==="
 R="$(build)"; new_step_env; cd "$R"
 GHA_SUBST=("steps.ctx.outputs.bot-slug=wing-commander")
 BIN="$(mk_uvx)"; OLDPATH="$PATH"; PATH="$BIN:$PATH"
 export UVX_ARGV="$WORK/uvx-argv.log"; : > "$UVX_ARGV"
 export DB=main CANDIDATE=0.16.4 BOT_SLUG=wing-commander
+run_step "$CAND_STEP" >"$WORK/cand.log" 2>&1
+RCC=$?
+sed 's/^/      /' "$WORK/cand.log" | head -5
+check "S5a candidate step exit code" "$RCC" "0"
+check "S5a the candidate job hands on a bundle" "$([ -s "$RUNNER_TEMP/candidate.bundle" ] && echo yes || echo no)" "yes"
+check "S5a the candidate job makes no branch of its own" \
+  "$(git for-each-ref --format='%(refname)' 'refs/heads/auto-update-spec-kit/*' | wc -l | tr -d ' ')" "0"
+P="$(prep_checkout "$R")"; hand_over; cd "$P"
 run_step "$STEP" >"$WORK/prep.log" 2>&1
 RC=$?
 sed 's/^/      /' "$WORK/prep.log" | head -5
@@ -151,6 +186,7 @@ check "S5a exactly one commit on top of the default branch" \
   "$(git rev-list --count "refs/remotes/origin/main..$B")" "1"
 check_contains "S5a commit subject names the candidate" "$(git log -1 --format=%s "$B")" "chore: bump Spec Kit to v0.16.4"
 check_contains "S5a commit is authored by the bot" "$(git log -1 --format='%an <%ae>' "$B")" "wing-commander[bot]"
+check_contains "S5a commit is committed by the bot" "$(git log -1 --format='%cn <%ce>' "$B")" "wing-commander[bot]"
 
 echo "    committed files:"
 git diff --name-status "refs/remotes/origin/main" "$B" | sed 's/^/      /'
@@ -181,6 +217,17 @@ check "S5a no gitlink of any kind in the committed tree" \
 check "S5a the pipeline checkout is still merely untracked" \
   "$(git status --porcelain -- .wing-commander-pipeline | head -1 | cut -c1-2)" "??"
 
+# The owner's decision: prepare reads the candidate's output as data. Its
+# own checkout never holds the candidate's tree -- the version-bump commit
+# is written with plumbing, and HEAD and the working tree stay where the
+# checkout left them.
+check "S5a prepare never checks the candidate's tree out (HEAD)" \
+  "$(git symbolic-ref --short HEAD)" "main"
+check "S5a prepare never checks the candidate's tree out (working tree)" \
+  "$([ -e .specify/scripts/bash/resolve-template.sh ] && echo written || echo clean)" "clean"
+check "S5a prepare's working tree is unchanged" \
+  "$(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')" "0"
+
 # The handoff: verify and act never see this working tree, only the bundle.
 check "S5a bundle written" "$([ -s "$RUNNER_TEMP/prepare.bundle" ] && echo yes || echo no)" "yes"
 CLONE="$WORK/from-bundle"; git init -q -b main "$CLONE"
@@ -198,12 +245,89 @@ PATH="$OLDPATH"
 cd - >/dev/null
 
 echo
+echo "=== Scenario 5a': prepare fails loudly when the candidate job did not succeed ==="
+new_step_env
+CANDIDATE_RESULT=failure run_step "$REQ_STEP" >"$WORK/req.log" 2>&1
+check "S5a' a failed candidate job fails prepare" "$?" "1"
+check_contains "S5a' the error names the credential-free job" "$(cat "$WORK/req.log")" "prepare-candidate job"
+CANDIDATE_RESULT=success run_step "$REQ_STEP" >"$WORK/req2.log" 2>&1
+check "S5a' a successful candidate job lets prepare go on" "$?" "0"
+
+echo
+echo "=== Scenario 5f: prepare's git runs with hooks and fsmonitor switched off ==="
+# The owner's decision names the hardening publish-stranded-commits uses (no
+# hooks, no fsmonitor, no global/system config). The hooks planted here fire
+# on what the step does -- the bundle fetch and the branch update write
+# refs -- unless the hardened environment is in effect.
+plant_hooks() { # plant_hooks <checkout> <marker>
+  local h="$1/.git/hooks" t
+  for t in reference-transaction post-checkout pre-commit post-commit; do
+    printf '#!/bin/sh\ntouch %q\n' "$2" > "$h/$t"; chmod +x "$h/$t"
+  done
+  printf '#!/bin/sh\ntouch %q\n' "$2" > "$1/.git/fsmonitor.sh"; chmod +x "$1/.git/fsmonitor.sh"
+  git -C "$1" config core.fsmonitor "$1/.git/fsmonitor.sh"
+}
+R7="$(build)"; new_step_env; cd "$R7"
+GHA_SUBST=("steps.ctx.outputs.bot-slug=wing-commander")
+BIN="$(mk_uvx)"; OLDPATH="$PATH"; PATH="$BIN:$PATH"
+export UVX_ARGV="$WORK/uvx-argv.log"; : > "$UVX_ARGV"
+export DB=main CANDIDATE=0.16.4 BOT_SLUG=wing-commander
+run_step "$CAND_STEP" >"$WORK/cand7.log" 2>&1
+P7="$(prep_checkout "$R7")"; hand_over; cp -r "$P7" "$WORK/prep-mutant"; cd "$P7"
+plant_hooks "$P7" "$WORK/hook-ran"
+run_step "$STEP" >"$WORK/prep7.log" 2>&1
+check "S5f step exit code" "$?" "0"
+check "S5f no hook or fsmonitor ran" "$([ -e "$WORK/hook-ran" ] && echo ran || echo none)" "none"
+# The same step with the hardening line removed: the hooks fire, so the
+# check above is watching the thing it claims to.
+MUT_OLD="$(mktemp)"; MUT_NEW="$(mktemp)"
+printf '%s\n' 'wc_harden_git_env' > "$MUT_OLD"
+printf '%s\n' 'true' > "$MUT_NEW"
+cd "$WORK/prep-mutant"; plant_hooks "$WORK/prep-mutant" "$WORK/hook-ran-mutant"
+run_step_mutated "$STEP" "$MUT_OLD" "$MUT_NEW" >"$WORK/prep7m.log" 2>&1
+check "MUTATION: without wc_harden_git_env a planted hook runs" \
+  "$([ -e "$WORK/hook-ran-mutant" ] && echo ran || echo none)" "ran"
+PATH="$OLDPATH"
+cd - >/dev/null
+
+echo
+echo "=== Scenario 5g: a candidate output not based on the default branch is refused ==="
+R8="$(build)"; new_step_env; cd "$R8"
+GHA_SUBST=("steps.ctx.outputs.bot-slug=wing-commander")
+export DB=main CANDIDATE=0.16.4 BOT_SLUG=wing-commander
+# Not what prepare-candidate's step writes: a commit on a parent the
+# default branch never had.
+git commit -q --allow-empty -m "not on the default branch"
+echo x > stray; git add stray; git commit -qm "candidate output"
+git bundle create -q "$RUNNER_TEMP/candidate.bundle" HEAD 2>/dev/null
+P8="$(prep_checkout "$R8")"; hand_over; cd "$P8"
+run_step "$STEP" >"$WORK/prep8.log" 2>&1
+check "S5g step fails" "$?" "1"
+check_contains "S5g the error says why" "$(cat "$WORK/prep8.log")" "is not based on main"
+check "S5g no branch was written" \
+  "$(git rev-parse --verify -q auto-update-spec-kit/v0.16.4 >/dev/null && echo yes || echo no)" "no"
+check "S5g no bundle for verify/act to consume" "$([ -e "$RUNNER_TEMP/prepare.bundle" ] && echo yes || echo no)" "no"
+cd - >/dev/null
+
+echo
+echo "=== Scenario 5h: a root commit (no parent) is refused ==="
+R9="$(build)"; new_step_env; cd "$R9"
+export DB=main CANDIDATE=0.16.4 BOT_SLUG=wing-commander
+git checkout -q --orphan rootless; echo x > stray; git add -A; git commit -qm "candidate output"
+git bundle create -q "$RUNNER_TEMP/candidate.bundle" HEAD 2>/dev/null
+P9="$(prep_checkout "$R9")"; hand_over; cd "$P9"
+run_step "$STEP" >"$WORK/prep9.log" 2>&1
+check "S5h step fails" "$?" "1"
+check_contains "S5h the error says why" "$(cat "$WORK/prep9.log")" "not one commit on one parent"
+cd - >/dev/null
+
+echo
 echo "=== Scenario 5b: uvx absent from the runner (run 31658562063) ==="
 R2="$(build)"; new_step_env; cd "$R2"
 GHA_SUBST=("steps.ctx.outputs.bot-slug=wing-commander")
 OLDPATH="$PATH"; PATH="$(path_without_uvx)"
 export DB=main CANDIDATE=0.16.4 BOT_SLUG=wing-commander
-run_step "$STEP" >"$WORK/prep2.log" 2>&1
+run_step "$CAND_STEP" >"$WORK/prep2.log" 2>&1
 RC2=$?
 PATH="$OLDPATH"
 sed 's/^/      /' "$WORK/prep2.log" | head -3
@@ -211,8 +335,8 @@ check "S5b step fails loudly rather than committing nothing quietly" "$RC2" "1"
 check_contains "S5b error names the missing tool and the version it blocked" \
   "$(cat "$WORK/prep2.log")" "'uvx' is not available on this runner"
 check_contains "S5b error names the candidate" "$(cat "$WORK/prep2.log")" "v0.16.4"
-check "S5b no commit was made" "$(git rev-list --count "refs/remotes/origin/main..auto-update-spec-kit/v0.16.4")" "0"
-check "S5b no bundle for verify/act to consume" "$([ -e "$RUNNER_TEMP/prepare.bundle" ] && echo yes || echo no)" "no"
+check "S5b no commit was made" "$(git rev-list --count "refs/remotes/origin/main..HEAD")" "0"
+check "S5b no bundle for prepare to consume" "$(no_candidate_bundle)" "no"
 cd - >/dev/null
 
 echo
@@ -222,7 +346,7 @@ GHA_SUBST=("steps.ctx.outputs.bot-slug=wing-commander")
 BIN="$(mk_uvx)"; OLDPATH="$PATH"; PATH="$BIN:$PATH"
 export UVX_ARGV="$WORK/uvx-argv.log"; : > "$UVX_ARGV"
 export UVX_RC=2 DB=main CANDIDATE=0.16.4 BOT_SLUG=wing-commander
-run_step "$STEP" >"$WORK/prep3.log" 2>&1
+run_step "$CAND_STEP" >"$WORK/prep3.log" 2>&1
 RC3=$?
 PATH="$OLDPATH"; unset UVX_RC
 sed 's/^/      /' "$WORK/prep3.log" | head -4
@@ -235,10 +359,10 @@ check_contains "S5c error tells a maintainer what to do about a moved CLI" \
 # is the standing proof that a silent prepare failure costs days.
 check_contains "S5c the candidate CLI's own output is surfaced, not swallowed" \
   "$(cat "$WORK/prep3.log")" "No such command 'upgrade'"
-check "S5c no commit was made" "$(git rev-list --count "refs/remotes/origin/main..auto-update-spec-kit/v0.16.4")" "0"
+check "S5c no commit was made" "$(git rev-list --count "refs/remotes/origin/main..HEAD")" "0"
 check "S5c the pin on the default branch is untouched" \
   "$(MSYS_NO_PATHCONV=1 git show main:.specify/init-options.json | jq -r .speckit_version)" "0.12.4"
-check "S5c no bundle for verify/act to consume" "$([ -e "$RUNNER_TEMP/prepare.bundle" ] && echo yes || echo no)" "no"
+check "S5c no bundle for prepare to consume" "$(no_candidate_bundle)" "no"
 cd - >/dev/null
 
 echo
@@ -254,7 +378,7 @@ GHA_SUBST=("steps.ctx.outputs.bot-slug=wing-commander")
 BIN="$(mk_uvx)"; OLDPATH="$PATH"; PATH="$BIN:$PATH"
 export UVX_ARGV="$WORK/uvx-argv.log"; : > "$UVX_ARGV"
 export UVX_NOOP=1 DB=main CANDIDATE=0.16.4 BOT_SLUG=wing-commander
-run_step "$STEP" >"$WORK/prep4.log" 2>&1
+run_step "$CAND_STEP" >"$WORK/prep4.log" 2>&1
 RC4=$?
 PATH="$OLDPATH"
 sed 's/^/      /' "$WORK/prep4.log" | head -4
@@ -272,15 +396,17 @@ check_contains "S5d the CLI's own no-op message is surfaced, not swallowed" \
   "$(cat "$WORK/prep4.log")" "Nothing to upgrade"
 check "S5d uvx was actually invoked (the guard is not short-circuiting it)" \
   "$(wc -l < "$UVX_ARGV" | tr -d ' ')" "1"
-check "S5d no commit was made" "$(git rev-list --count "refs/remotes/origin/main..auto-update-spec-kit/v0.16.4")" "0"
+check "S5d no commit was made" "$(git rev-list --count "refs/remotes/origin/main..HEAD")" "0"
 check "S5d the pin on the default branch is untouched" \
   "$(MSYS_NO_PATHCONV=1 git show main:.specify/init-options.json | jq -r .speckit_version)" "0.12.4"
-check "S5d no bundle for verify/act to consume" "$([ -e "$RUNNER_TEMP/prepare.bundle" ] && echo yes || echo no)" "no"
-# A failed `prepare` is the reporting channel: act's
+check "S5d no bundle for prepare to consume" "$(no_candidate_bundle)" "no"
+# A failed candidate job is reported through `prepare`: its "Require the
+# candidate job" step fails it (5a'), and act's
 # `needs.prepare.result == 'failure'` arm labels the tracking issue and
 # comments the failure on it. That arm reads the JOB result, so the only thing
 # this step owes it is a non-zero exit — asserted above — and no `gh` call of
-# its own, asserted here (a step that commented directly would double-report).
+# its own, asserted here (a step that commented directly would double-report;
+# this job holds no token to comment with in any case).
 check "S5d the step reports through the job result, not a channel of its own" \
   "$(wc -l < "$GH_CALLS" | tr -d ' ')" "0"
 unset UVX_NOOP
@@ -298,10 +424,14 @@ GHA_SUBST=("steps.ctx.outputs.bot-slug=wing-commander")
 BIN="$(mk_uvx)"; OLDPATH="$PATH"; PATH="$BIN:$PATH"
 export UVX_ARGV="$WORK/uvx-argv.log"; : > "$UVX_ARGV"
 export UVX_STAMPS_ONLY=1 DB=main CANDIDATE=0.16.4 BOT_SLUG=wing-commander
+run_step "$CAND_STEP" >"$WORK/cand6.log" 2>&1
+RCC6=$?
+P6="$(prep_checkout "$R6")"; hand_over; cd "$P6"
 run_step "$STEP" >"$WORK/prep6.log" 2>&1
 RC6=$?
 PATH="$OLDPATH"; unset UVX_STAMPS_ONLY
 sed 's/^/      /' "$WORK/prep6.log" | head -4
+check "S5e a stamps-only (CLI-only) upgrade passes the candidate job" "$RCC6" "0"
 check "S5e a stamps-only (CLI-only) upgrade passes" "$RC6" "0"
 check "S5e the bump is committed" \
   "$(git rev-list --count "refs/remotes/origin/main..auto-update-spec-kit/v0.16.4")" "1"
@@ -324,17 +454,17 @@ GHA_SUBST=("steps.ctx.outputs.bot-slug=wing-commander")
 BIN="$(mk_uvx)"; OLDPATH="$PATH"; PATH="$BIN:$PATH"
 export UVX_ARGV="$WORK/uvx-argv.log"; : > "$UVX_ARGV"
 export UVX_NOOP=1 DB=main CANDIDATE=0.16.4 BOT_SLUG=wing-commander
-run_step_mutated "$STEP" "$MUT_OLD" "$MUT_NEW" >"$WORK/prep5.log" 2>&1
+run_step_mutated "$CAND_STEP" "$MUT_OLD" "$MUT_NEW" >"$WORK/prep5.log" 2>&1
 RC5=$?
 PATH="$OLDPATH"; unset UVX_NOOP
 if [ "$RC5" = 0 ]; then
   check "MUTATION: the pre-fix step commits the no-op upgrade" \
-    "$(git rev-list --count "refs/remotes/origin/main..auto-update-spec-kit/v0.16.4")" "1"
+    "$(git rev-list --count "refs/remotes/origin/main..HEAD")" "1"
   # And the commit is exactly the silent mis-application #191 describes: two
   # version strings and nothing spec-kit owns. If this list ever grows, the
   # mutation stopped reproducing the defect.
   check "MUTATION: that commit's entire diff is the two pin files" \
-    "$(git diff --name-only "refs/remotes/origin/main" "auto-update-spec-kit/v0.16.4" | sort | tr '\n' ' ')" \
+    "$(git diff --name-only "refs/remotes/origin/main" HEAD | sort | tr '\n' ' ')" \
     ".github/actions/wing-commander-preflight/action.yml .specify/init-options.json "
 else
   check "MUTATION: the pre-fix step reaches its commit (mutation applied)" "$RC5" "0"

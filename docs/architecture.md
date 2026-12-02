@@ -169,15 +169,15 @@ bot-acting step that runs after an agent step whose own duration can approach
 or exceed that hour needs a credential newer than the one minted before the
 agent started. Every agent-bearing job in this feature's 8-stage sweep (spec
 052 FR-007: intake, clarify, plan, tasks, implement, finalize, pr-conversation,
-and `auto-update-spec-kit.yml`'s `e2e-stage` arm — NOT that workflow's
-`evaluate-path` or `comment-reply` jobs, whose own agent steps carry a
-10-minute `timeout-minutes`, an order of magnitude under this hour, so the
-defect below cannot reach them; research.md D5a) relays the mint into a
-job-scoped `WC_BOT_TOKEN` (`WC_SCRATCH_TOKEN` for the `e2e-stage` scratch-
-repository arm) environment variable — set by an internal step inside
+and, until the owner's decision of 2026-12-01 moved its agent into the
+credential-free `e2e-agent` job, `auto-update-spec-kit.yml`'s `e2e-stage`
+arm — NOT that workflow's `evaluate-path` or `comment-reply` jobs, whose
+own agent steps carry a 10-minute `timeout-minutes`, an order of magnitude
+under this hour, so the defect below cannot reach them; research.md D5a)
+relays the mint into a job-scoped `WC_BOT_TOKEN` environment variable — set by an internal step inside
 `wing-commander-context` immediately after minting, so every caller, not just
 the one composite output, sees it — and re-invokes `wing-commander-context`
-(or the scratch-token mint) immediately after each agent step to overwrite
+immediately after each agent step to overwrite
 that variable with a fresh mint before any step below reads it. The checkout's
 authenticated remote is refreshed in place — clearing the stale
 `http.https://github.com/.extraheader` config entry `actions/checkout`
@@ -1465,10 +1465,24 @@ one active upgrade cycle at a time):
   posted, the marker flagged `awaiting-decision=true`, the cycle paused).
   Fetched release notes are framed as untrusted data, never instructions
   (constitution V).
-- `prepare` writes the version-bump diff (both `speckit_version` **and**
+- **Candidate code runs only in credential-free jobs** (owner decision,
+  2026-12-01; Gate 152). The candidate's CLI and the agent that runs its
+  scripts run in `prepare-candidate`, `e2e-scaffold` and `e2e-agent`, which
+  hold `contents: read`, no App token, App key, scratch token or
+  `id-token`, and no `environment:` (`e2e-agent` holds the model
+  credential). Each hands its output on as a git bundle; `prepare` and
+  `e2e-stage` read only the bundle's HEAD tree, write their own commit
+  around it with plumbing (`_shared/candidate-output.sh`), never check it
+  out, and run git with hooks, fsmonitor and global/system config off.
+  `verify`, which runs the prepared candidate's scripts, holds
+  `contents: read` and no App token or `id-token` either, and no
+  `environment:` (Gate 152's `CREDENTIAL_FREE_JOBS`).
+- `prepare-candidate` runs the candidate's `specify integration upgrade`
+  and the two pin edits on the default branch; `prepare` writes the
+  version-bump diff (both `speckit_version` **and**
   `wing-commander-preflight`'s `SPECKIT_SUPPORTED_VERSION` in one commit, plus
-  the candidate's own `.specify/` artifact regeneration) to a fresh branch —
-  bundled as an artifact, never pushed until `act`.
+  the candidate's own `.specify/` artifact regeneration) from that tree to a
+  fresh branch — bundled as an artifact, never pushed until `act`.
 - `verify` runs **tiered** verification against the prepared candidate in an
   isolated worktree: a lightweight tier always (`check-prerequisites.sh` +
   `create-new-feature.sh --json` exit 0 and produce the documented JSON
@@ -1479,13 +1493,15 @@ one active upgrade cycle at a time):
   gating result of `e2e-stage` (below). No fallback content of any kind — a
   missing expected artifact fails the same single path as any other defect
   (FR-004).
-- `e2e-stage` (minor/major only) scaffolds the candidate's own regenerated
-  `.specify/` artifacts onto a branch of a **pre-created** scratch
-  repository and runs one bounded `claude-code-action@v1` turn producing a
-  throwaway feature spec — read back deterministically (never trusting agent
-  narration, matching `evaluate-path`'s own convention) as "did the stage
-  complete, and did it produce a non-empty `specs/*/spec.md`." Its result is
-  one of `verify`'s gating checks.
+- The e2e tier (minor/major only): `e2e-scaffold` runs the candidate's
+  `specify init`; `e2e-agent` runs one bounded `claude-code-action@v1` turn
+  against that scaffold producing a throwaway feature spec — read back
+  deterministically (never trusting agent narration, matching
+  `evaluate-path`'s own convention) as "did the stage complete, and did it
+  produce a non-empty `specs/*/spec.md`"; `e2e-stage` pushes the scaffold
+  and the agent's output onto a branch of a **pre-created** scratch
+  repository and relays `e2e-agent`'s result, which is one of `verify`'s
+  gating checks.
 
   The repository comes from `WING_COMMANDER_AUTO_UPDATE_SPEC_KIT_E2E_SCRATCH_REPO`
   and this feature **never creates or deletes repositories**: a GitHub App

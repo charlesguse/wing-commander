@@ -835,13 +835,21 @@ jobs:
                           # holding `contents: read` and no App token, so
                           # it is unbound for the same reason; Gate 152
                           # holds it to that shape, environment: included.
-                          ("auto-update-spec-kit.yml", "verify")):
+                          ("auto-update-spec-kit.yml", "verify"),
+                          # The same shape for upstream code (owner decision,
+                          # 2026-12-01; Gate 152): the jobs that run a Spec Kit
+                          # candidate's CLI or scripts hold no credential,
+                          # environment secrets included.
+                          ("auto-update-spec-kit.yml", "prepare-candidate"),
+                          ("auto-update-spec-kit.yml", "e2e-scaffold"),
+                          ("auto-update-spec-kit.yml", "e2e-agent")):
                       # (canonical copy: credential-free-unbound; do not condense)
                       # specs/095-agent-code-credential-containment: the
                       # credential-free job that runs the spec branch's gate
                       # suite is deliberately unbound, file- and job-scoped,
-                      # and so is the Spec Kit updater's verify job, which
-                      # follows that precedent. Each holds `contents: read`
+                      # and so are the Spec Kit updater's verify,
+                      # prepare-candidate, e2e-scaffold and e2e-agent jobs,
+                      # which follow that precedent. Each holds `contents: read`
                       # and no App token, and executes code the pipeline did
                       # not write: binding an environment would bring that
                       # environment's secrets into the one job of the stage
@@ -850,7 +858,7 @@ jobs:
                       # acts on its result -- implement, or the updater's
                       # act -- stays bound. docs/adoption.md lists the
                       # implement jobs as the third registered exception and
-                      # the updater's verify as the fourth. Asserted in the
+                      # those four updater jobs as the fourth. Asserted in the
                       # deviating direction, like verify-image-prerequisites
                       # above.
                       if "environment" in job:

@@ -951,11 +951,22 @@ things to know before you bind one:
      job (specs/133-post-agent-gate-verdict) is the same shape and is
      unbound for the same reason: it runs the full suite on the head the
      cycle pushed, and the verdict it writes is read by the acting job.
-  4. **`auto-update-spec-kit`'s `verify` job.** It runs the candidate Spec
-     Kit version's own scripts holding `contents: read` and no App token,
-     and the `act` job reads its result. It is deliberately unbound for the
-     same reason as exception 3, so it costs no approval prompt. The `act` job,
-     which acts on the result, is bound normally.
+  4. **`auto-update-spec-kit`'s `prepare-candidate`, `e2e-scaffold`,
+     `e2e-agent` and `verify` jobs.** They run code from the Spec Kit
+     release being evaluated — its CLI, the agent that drives its scripts
+     (in `e2e-agent`) and its own scripts (in `verify`) — holding
+     read-only permissions and no App token, scratch token or `id-token`.
+     The first three hand their output on as git bundles that the bound
+     `prepare` and `e2e-stage` jobs read as data, and the bound `act` job
+     reads `verify`'s result. They are deliberately unbound for the reason
+     exception 3 gives: binding them would bring the environment's secrets
+     into the jobs built to hold none (Gate 152 holds that shape), so they
+     cost no approval prompt. The candidate's CLI therefore runs before
+     the `prepare` approval, not after it; nothing it produces is
+     committed or pushed until the bound jobs act on it. `e2e-agent` holds
+     the model credential, which it needs to run the agent, so its model
+     spend also comes before the `e2e-stage` approval: rejecting that
+     approval no longer prevents it.
 
   Counting the jobs that do run:
 
@@ -969,7 +980,7 @@ things to know before you bind one:
   | `rebase` | `discover` → one matrix leg per branch | 1 + N |
   | `watchdog` | `collect`, `diagnose`, `report-unhandled-failure` + one `triage` and one `act` leg per finding | 3 + 2N |
   | `pr-conversation` | `classify-and-announce` (bound by `environment`) + one `act` leg per classification (bound by `confirm-categories`, **not** by `environment` — see the exception above) + `dispatch-once` and `report-fold-outcomes` (both bound by `environment`, each running once per call, after the whole `act` matrix) | 1, plus one per confirm-gated `act` leg, plus 2 |
-  | `auto-update-spec-kit` (scheduled) | `health-check` → `detect` → `settle` → `evaluate-path` → `prepare` → `e2e-stage` (minor and major candidates only) → `verify` → `act` | 6 for a patch candidate, 7 for a minor or major one, sequentially (`verify` is unbound, exception 4 above) |
+  | `auto-update-spec-kit` (scheduled) | `health-check` → `detect` → `settle` → `evaluate-path` → `prepare-candidate` → `prepare` → `e2e-scaffold` → `e2e-agent` → `e2e-stage` (these three for minor and major candidates only) → `verify` → `act` | 6 for a patch candidate, 7 for a minor or major one, sequentially (`prepare-candidate`, `e2e-scaffold`, `e2e-agent` and `verify` are unbound, exception 4 above) |
 
   So the cheapest possible gate is a one-job stage (`intake`, `clarify`,
   `finalize`), and `auto-update-spec-kit` is the most expensive by an order of

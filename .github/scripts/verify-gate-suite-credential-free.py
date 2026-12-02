@@ -50,6 +50,43 @@ Fails LOUD when the job graph cannot be determined: a covered workflow that
 is missing or does not parse, a `needs:` naming a job that does not exist,
 a site whose jobs are missing.
 
+CANDIDATE CODE (owner decision, 2026-12-01; #1350)
+--------------------------------------------------
+Code from an upstream Spec Kit release this repository has not adopted yet
+(a candidate) runs only in a job that holds no App token, App private key,
+scratch-repository token or id-token. Every workflow is scanned (the owner's
+clarify answer on #1350: the rule covers any workflow that can run an
+unadopted release, not only the updater). A job runs candidate code when it
+  - installs uv (astral-sh/setup-uv) or a `run:` command is `uvx` (at a
+    line start or after `;`, `&&`, `||`, `|`, `(`, `$(` or a backquote) --
+    the Spec Kit CLI, unless the job is registered in
+    EXEMPT_ADOPTED_RELEASE_JOBS as running only an adopted release; or
+  - downloads a candidate artifact (CANDIDATE_ARTIFACTS: by name, by a
+    `pattern:` that matches one, or every artifact with neither) and a
+    `run:` line executes a `.specify/scripts/` script, or the job has an
+    agent step (whatever its tool grants) -- the candidate's scripts, and
+    the agent driving a scaffold.
+So a job that gains the CLI anywhere is held to the rule until someone
+classifies it. Every such job must have job-level `permissions:` with every scope `read`
+or `none` (so no id-token: write), no `environment:`, no step that mints
+an App token (create-github-app-token, wing-commander-context,
+scoped-app-token), no actions/checkout that persists a credential or uses
+a token other than the job's own github.token, and no reference to
+WC_BOT_TOKEN, WC_SCRATCH_TOKEN, the OIDC request variables, a token-named
+step or job output, or any secret except the model credentials
+(MODEL_SECRETS), each named whole -- in the job, its steps or the
+workflow's top-level env:, read the way rule 2 reads them (`secrets[...]`,
+a whole `secrets` context in a ${{ }}, any letter case);
+`container.credentials` may name the image-pull pair and nothing else. The job's own read-only github.token is allowed: the
+decision names the four above.
+No candidate job binds an environment, a CREDENTIAL_FREE_JOBS one
+included. A job in EXEMPT_CANDIDATE_JOBS is skipped while it still runs candidate
+code, and fails as stale once it no longer needs the entry; an
+EXEMPT_ADOPTED_RELEASE_JOBS entry fails as stale once its job no longer
+runs the CLI; an entry of either kind fails once its workflow file is gone.
+The updater (UPDATER_WORKFLOW) must have at least one
+candidate job, or the rule has nothing to hold.
+
 --self-test runs every fixture under fixtures/095-gate-suite/ (one per
 failure branch, plus a passing one) and a set of mutations of the shipped
 workflows, and asserts each is caught for its own reason.
@@ -62,6 +99,7 @@ lifecycle branches.
 Usage: python3 .github/scripts/verify-gate-suite-credential-free.py [--self-test]
 """
 import copy
+import fnmatch
 import os
 import re
 import sys
@@ -70,7 +108,7 @@ import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from wc_gate_suite_sites import (CONTAINED_COMPOSITE, COVERED_WORKFLOWS,  # noqa: E402
+from wc_gate_suite_sites import (CONTAINED_COMPOSITE, COVERED_WORKFLOWS, Exemption,  # noqa: E402
                                  EXEMPT_GATE_SUITE_SITES, SITES, SUITE_INVOCATION_RE, Site,
                                  suite_steps)
 from wc_gha_expr import segments  # noqa: E402
@@ -219,6 +257,261 @@ def credential_problems(job_id, job, workflow_env=None):
     return problems
 
 
+# --- candidate code (owner decision, 2026-12-01; #1350) ---------------------
+
+UPDATER_WORKFLOW = "auto-update-spec-kit.yml"
+# What a candidate job hands on: anything a later job downloads by these
+# names was produced by candidate code.
+CANDIDATE_ARTIFACTS = (
+    "auto-update-spec-kit-prepare-candidate",
+    "auto-update-spec-kit-prepare-bundle",
+    "auto-update-spec-kit-e2e-scaffold",
+    "auto-update-spec-kit-e2e-agent-output",
+)
+UV_ACTION = "astral-sh/setup-uv@"
+# A shell command that is `uvx` (not one that names it in an echo or a
+# comment): at the start of a line or after `;`, `&&`, `||`, `|`, `(`, `$(`
+# or a backquote, with optional `if`, `then`, `elif`, `do`, `!`, `(` or `{`
+# in front.
+UVX_RE = re.compile(
+    r"^[^#\n]*?(?:^|[;&|(`])\s*(?:(?:if|then|elif|do)\s+|!\s*|\(\s*|\{\s*)*uvx\b",
+    re.MULTILINE)
+# A shell line that executes a .specify script (bash <path>, or the path).
+SPECIFY_SCRIPT_RE = re.compile(
+    r"^[^#\n]*?(?:^|[\s;&|(])(?:bash\s+)?(?:\S*/)?\.specify/scripts/\S+\.sh\b", re.MULTILINE)
+MODEL_SECRETS = ("claude-code-oauth-token", "anthropic-api-key")
+CANDIDATE_MINTS = MINTS_TOKEN + ("scoped-app-token",)
+# Main's CREDENTIAL_RE, minus the job's own github.token (the decision
+# allows it), plus the scratch token and a token-named step or job output.
+# Read through main's _strings/_expressions the way names_credential is.
+CANDIDATE_CREDENTIAL_RE = re.compile(
+    r"(?i:secrets\s*(?:\.\s*[\w-]*|\[[^\]\n]*\]?))|WC_BOT_TOKEN|WC_SCRATCH_TOKEN|ACTIONS_ID_TOKEN_REQUEST"
+    r"|(?i:(?:steps|needs)\s*\.\s*[\w-]+\s*\.\s*outputs\s*(?:\.\s*[\w-]*|\[\s*'[^']*)token)")
+# The model credentials, each named whole (secrets.anthropic-api-key-admin
+# is another secret), in either form and any letter case.
+MODEL_SECRET_RE = re.compile(
+    r"(?i)secrets\s*(?:\.\s*(?:{0})(?![\w-])|\[\s*'(?:{0})'\s*\])".format(
+        "|".join(re.escape(m) for m in MODEL_SECRETS)))
+# A whole secrets context in a ${{ }} (toJSON(secrets)); a whole github
+# context carries only the job's own token, which the decision allows.
+WHOLE_SECRETS_RE = re.compile(r"(?i)(?<![\w.-])secrets(?![\w-]|\s*[.\[])")
+
+# (workflow, job) -> why a job that runs the Spec Kit CLI runs an ADOPTED
+# release, so the candidate rule does not apply to it.
+EXEMPT_ADOPTED_RELEASE_JOBS = {
+    ("auto-release.yml", "verify-e2e"): Exemption(
+        reason=(
+            "scaffolds the release-verification test repository with the "
+            "Spec Kit version read from SPECKIT_SUPPORTED_VERSION at the "
+            "wing-commander head under verification, a merged (adopted) pin"),
+        issue=(),
+        permanent=True,
+        permanent_reason=(
+            "An adopted release runs in every stage with credentials; the "
+            "rule covers only a release not yet adopted."),
+        decided_by=(1350,),
+    ),
+}
+
+# (workflow, job) -> why a job still runs candidate code beside a credential.
+EXEMPT_CANDIDATE_JOBS = {}
+
+
+def runs_spec_kit_cli(job):
+    """Why `job` runs the Spec Kit CLI ([] when it does not)."""
+    why = []
+    for step in _steps(job):
+        label = repr(step.get("name") or step.get("id") or "?")
+        if str(step.get("uses", "")).startswith(UV_ACTION):
+            why.append("step {0} installs uv for the Spec Kit CLI".format(label))
+        if UVX_RE.search(str(step.get("run", ""))):
+            why.append("step {0} runs uvx (the Spec Kit CLI)".format(label))
+    return why
+
+
+def _expand_braces(pattern):
+    """download-artifact's `pattern:` is a minimatch glob: expand its
+    {a,b} alternations (unnested) so fnmatch can read it."""
+    m = re.search(r"\{([^{}]*)\}", pattern)
+    if not m:
+        return [pattern]
+    out = []
+    for alt in m.group(1).split(","):
+        out += _expand_braces(pattern[:m.start()] + alt + pattern[m.end():])
+    return out
+
+
+def downloads_candidate(step):
+    """True when a download-artifact step can fetch a candidate artifact:
+    by name, by a `pattern:` that matches one, or with neither (every
+    artifact of the run)."""
+    if not str(step.get("uses", "")).startswith("actions/download-artifact@"):
+        return False
+    with_ = step.get("with") or {}
+    name, pattern = with_.get("name"), with_.get("pattern")
+    if name:
+        return str(name) in CANDIDATE_ARTIFACTS or "${{" in str(name)
+    if not pattern:
+        return True
+    return any(fnmatch.fnmatchcase(a, p) for p in _expand_braces(str(pattern))
+               for a in CANDIDATE_ARTIFACTS) or "${{" in str(pattern)
+
+
+def names_candidate_credential(node):
+    """The first credential the decision forbids that `node` names, or None.
+    The model credentials and the job's own github.token are allowed."""
+    for text in _strings(node):
+        text = MODEL_SECRET_RE.sub("", text)
+        hit = CANDIDATE_CREDENTIAL_RE.search(text)
+        if hit:
+            return hit.group(0)
+        for e in _expressions(text):
+            hit = WHOLE_SECRETS_RE.search(e)
+            if hit:
+                return hit.group(0)
+    return None
+
+
+def candidate_code(job, adopted=False):
+    """Why `job` runs candidate code ([] when it does not). `adopted`: the
+    job is registered as running only an adopted release's CLI."""
+    why = [] if adopted else runs_spec_kit_cli(job)
+    steps = _steps(job)
+    if not any(downloads_candidate(s) for s in steps):
+        return why
+    for step in steps:
+        label = repr(step.get("name") or step.get("id") or "?")
+        uses = str(step.get("uses", ""))
+        run = str(step.get("run", ""))
+        if SPECIFY_SCRIPT_RE.search(run):
+            why.append("step {0} runs a .specify script from a candidate artifact".format(label))
+        if uses.startswith("anthropics/claude-code-action@"):
+            # Whatever its tool grants say (a literal --allowedTools, or one
+            # built by wing-commander-tool-args): an agent in a job holding
+            # a candidate artifact is the agent driving a scaffold.
+            why.append("agent step {0} works beside a candidate artifact".format(label))
+    return why
+
+
+def candidate_credential_problems(job_id, job, workflow_env=None):
+    """Why a candidate-code job holds a credential the decision forbids.
+    `workflow_env` is the workflow's top-level env:, which every job gets."""
+    problems = []
+    hit = names_candidate_credential(workflow_env)
+    if hit:
+        problems.append("{0}: the workflow's top-level env: names {1!r}, and every job "
+                        "gets it".format(job_id, hit))
+    perms = job.get("permissions")
+    if not isinstance(perms, dict):
+        problems.append("{0}: no job-level permissions: map (it inherits the "
+                        "workflow's, id-token: write included)".format(job_id))
+    else:
+        for scope, level in perms.items():
+            if str(level) not in READ_SCOPES:
+                problems.append("{0}: permissions {1}: {2} is above read".format(
+                    job_id, scope, level))
+    if "environment" in job:
+        problems.append("{0}: binds an environment: (its secrets would be reachable)".format(
+            job_id))
+    scan = {k: v for k, v in job.items() if k != "steps"}
+    if isinstance(scan.get("container"), dict):
+        # The image pull, as rule 2 allows it: the pair and nothing else.
+        scan["container"] = {k: v for k, v in scan["container"].items() if k != "credentials"}
+        pull = [IMAGE_PULL_SECRET_RE.sub("", t)
+                for t in _strings(job["container"].get("credentials"))]
+        hit = names_candidate_credential(pull)
+        if hit:
+            problems.append("{0}: container.credentials names {1!r}, not only the "
+                            "image-pull pair".format(job_id, hit))
+    hit = names_candidate_credential(scan)
+    if hit:
+        problems.append("{0}: names {1!r} outside its steps".format(job_id, hit))
+    for step in _steps(job):
+        label = "{0}: step {1!r}".format(job_id, step.get("name") or step.get("id") or "?")
+        uses = str(step.get("uses", ""))
+        if any(m in uses for m in CANDIDATE_MINTS):
+            problems.append("{0} mints an App token ({1})".format(label, uses))
+        if uses.startswith("actions/checkout@"):
+            with_ = step.get("with") or {}
+            if str(with_.get("persist-credentials", "")).lower() != "false":
+                problems.append("{0}: actions/checkout without persist-credentials: "
+                                "false".format(label))
+            token = str(with_.get("token", "${{ github.token }}") or "")
+            if token.replace(" ", "") != "${{github.token}}":
+                problems.append("{0}: actions/checkout token {1!r} is not the job's own "
+                                "github.token".format(label, token))
+        hit = names_candidate_credential(step)
+        if hit:
+            problems.append("{0} names {1!r}".format(label, hit))
+    return problems
+
+
+def check_candidate_docs(docs, exempt, adopted=None):
+    """`docs`: {workflow name: parsed document}. Returns problems."""
+    adopted = EXEMPT_ADOPTED_RELEASE_JOBS if adopted is None else adopted
+    problems = []
+    if UPDATER_WORKFLOW not in docs:
+        raise Undeterminable("{0} not read".format(UPDATER_WORKFLOW))
+    for name, doc in docs.items():
+        jobs = (doc or {}).get("jobs")
+        if not isinstance(jobs, dict) or not jobs:
+            raise Undeterminable("{0}: no jobs: mapping".format(name))
+        runs_any = False
+        workflow_env = (doc or {}).get("env")
+        for job_id, job in jobs.items():
+            key = (name, job_id)
+            if key in adopted and not runs_spec_kit_cli(job or {}):
+                problems.append("{0}: adopted-release exemption for job {1!r} is stale -- "
+                                "it no longer runs the Spec Kit CLI; drop the "
+                                "entry".format(name, job_id))
+            why = candidate_code(job or {}, adopted=key in adopted)
+            runs_any = runs_any or bool(why)
+            if key in exempt:
+                if not why:
+                    problems.append("{0}: candidate exemption for job {1!r} is stale -- it "
+                                    "no longer runs candidate code; drop the entry".format(
+                                        name, job_id))
+                elif not candidate_credential_problems(job_id, job or {}, workflow_env):
+                    problems.append("{0}: candidate exemption for job {1!r} is stale -- it "
+                                    "is credential-free now; drop the entry".format(
+                                        name, job_id))
+                continue
+            if not why:
+                continue
+            for p in candidate_credential_problems(job_id, job or {}, workflow_env):
+                problems.append("{0}: job {1!r} runs candidate code ({2}) and {3} -- "
+                                "candidate code runs only in a job with no App token, "
+                                "App key, scratch-repository token or id-token".format(
+                                    name, job_id, why[0], p.split(": ", 1)[-1]))
+        for entry in list(exempt) + list(adopted):
+            if entry[0] == name and entry[1] not in jobs:
+                problems.append("{0}: exemption for job {1!r} names no job; drop the "
+                                "entry".format(*entry))
+        if name == UPDATER_WORKFLOW and not runs_any:
+            raise Undeterminable("{0}: no job runs candidate code, so the candidate "
+                                 "rule has nothing to hold".format(name))
+    # An entry whose workflow is gone matches no name above; it would
+    # exempt a job again the day a workflow by that name returns.
+    for entry in sorted(set(exempt) | set(adopted)):
+        if entry[0] not in docs:
+            problems.append("{0}: exemption for job {1!r} names a workflow that is not "
+                            "in the repository; drop the entry".format(*entry))
+    return problems
+
+
+def all_workflows(directory=WORKFLOWS):
+    """Every workflow file's name: the rule covers any workflow that can run
+    an unadopted release, today's and later ones alike."""
+    return tuple(sorted(n for n in os.listdir(directory) if n.endswith((".yml", ".yaml"))))
+
+
+def check_candidates(docs, exempt=EXEMPT_CANDIDATE_JOBS, adopted=None):
+    try:
+        return check_candidate_docs(docs, exempt, adopted)
+    except Undeterminable as exc:
+        return ["candidate jobs cannot be determined: {0}".format(exc)]
+
+
 def _uses_with_site(job, composite, site):
     for step in _steps(job):
         if composite in str(step.get("uses", "")) and \
@@ -320,13 +613,19 @@ def run():
         problems = ["job graph cannot be determined: {0}".format(exc)]
     else:
         problems = check(docs)
+    try:
+        problems += check_candidates(load(WORKFLOWS, all_workflows()))
+    except Undeterminable as exc:
+        problems.append("candidate jobs cannot be determined: {0}".format(exc))
     for p in problems:
         print("::error::Gate 152: " + p)
     if problems:
         return 1
     print("Gate 152: the gate suite runs only in credential-free jobs at {0} site(s); "
-          "{1} recorded deferral(s); {2} other credential-free job(s) hold.".format(
-              len(SITES), len(EXEMPT_GATE_SUITE_SITES), len(CREDENTIAL_FREE_JOBS)))
+          "{1} recorded deferral(s); {2} other credential-free job(s) hold. Candidate "
+          "Spec Kit code runs only in credential-free jobs; {3} recorded deferral(s).".format(
+              len(SITES), len(EXEMPT_GATE_SUITE_SITES), len(CREDENTIAL_FREE_JOBS),
+              len(EXEMPT_CANDIDATE_JOBS)))
     return 0
 
 
@@ -577,6 +876,273 @@ def _mutations():
     )
 
 
+def _candidate_mutations():
+    W = "auto-update-spec-kit.yml"
+
+    def jobs(docs):
+        return docs[W]["jobs"]
+
+    def step(job, name):
+        return next(s for s in job["steps"] if s.get("name") == name)
+
+    def agent(docs):
+        return next(s for s in jobs(docs)["e2e-agent"]["steps"]
+                    if str(s.get("uses", "")).startswith("anthropics/claude-code-action@"))
+
+    def cli_back_in_prepare(docs):
+        # The shape before the decision: prepare ran the CLI itself.
+        cand = jobs(docs)["prepare-candidate"]["steps"]
+        jobs(docs)["prepare"]["steps"][-1:-1] = [copy.deepcopy(s) for s in cand
+                                                 if "setup-uv" in str(s.get("uses", ""))
+                                                 or s.get("id") == "candidate"]
+
+    def scaffold_back_in_stage(docs):
+        jobs(docs)["e2e-stage"]["steps"].append({
+            "name": "Scaffold", "run": "cd e2e-scratch\nuvx --from \"git+https://github.com/"
+            "github/spec-kit.git@v${CANDIDATE}\" specify init . --force\n"})
+
+    def agent_app_token(docs):
+        agent(docs)["with"]["github_token"] = "${{ env.WC_BOT_TOKEN }}"
+
+    def agent_ctx(docs):
+        jobs(docs)["e2e-agent"]["steps"].insert(2, {
+            "name": "ctx", "id": "ctx",
+            "uses": "./.wing-commander-pipeline/.github/actions/wing-commander-context"})
+
+    def agent_scratch_mint(docs):
+        jobs(docs)["e2e-agent"]["steps"].insert(2, {
+            "name": "mint", "uses": "./.wing-commander-pipeline/.github/actions/_shared/"
+            "scoped-app-token"})
+
+    def candidate_id_token(docs):
+        jobs(docs)["prepare-candidate"]["permissions"]["id-token"] = "write"
+
+    def scaffold_environment(docs):
+        jobs(docs)["e2e-scaffold"]["environment"] = {"name": "${{ inputs.environment }}"}
+
+    def verify_environment(docs):
+        # A CREDENTIAL_FREE_JOBS job is held to the candidate rule whole,
+        # environment: included (#1442 removed the binding rule 2 allowed).
+        jobs(docs)["verify"]["environment"] = {
+            "name": "${{ inputs.environment }}",
+            "deployment": "${{ inputs.environment-deployment }}"}
+
+    def agent_no_permissions(docs):
+        del jobs(docs)["e2e-agent"]["permissions"]
+
+    def scaffold_scratch_token(docs):
+        step(jobs(docs)["e2e-scaffold"], "Scaffold the candidate")["env"]["GH_TOKEN"] = \
+            "${{ env.WC_SCRATCH_TOKEN }}"
+
+    def agent_app_key(docs):
+        agent(docs)["env"]["KEY"] = "${{ secrets.speckit-app-private-key }}"
+
+    def scaffold_container_secret(docs):
+        jobs(docs)["e2e-scaffold"]["container"]["env"]["T"] = "${{ secrets.speckit-app-id }}"
+
+    def agent_pat_checkout(docs):
+        step(jobs(docs)["e2e-agent"], "Checkout pipeline repository (shared composite "
+             "actions)")["with"]["token"] = "${{ secrets.pipeline-repo-token }}"
+
+    def agent_relayed_token(docs):
+        agent(docs)["env"]["T"] = "${{ needs.prepare.outputs.scratch-token }}"
+
+    def candidate_persists(docs):
+        step(jobs(docs)["prepare-candidate"], "Checkout consumer repository (default branch, "
+             "no credential kept)")["with"]["persist-credentials"] = True
+
+    def cli_in_another_workflow(docs):
+        # A later workflow gains the CLI beside the App token: held to the
+        # rule until someone classifies it.
+        docs["watchdog.yml"]["jobs"]["speckit-probe"] = {"steps": [
+            {"name": "ctx", "uses": "./.wing-commander-pipeline/.github/actions/"
+             "wing-commander-context"},
+            {"name": "Install uv", "uses": "astral-sh/setup-uv@v0"},
+            {"name": "Probe", "run": "uvx --from git+https://github.com/github/spec-kit.git@v9 "
+             "specify version\n"}]}
+
+    def adopted_job_without_cli(docs):
+        job = docs["auto-release.yml"]["jobs"]["verify-e2e"]
+        job["steps"] = [s for s in job["steps"]
+                        if "setup-uv" not in str(s.get("uses", ""))
+                        and "uvx" not in str(s.get("run", ""))]
+
+    def adopted_job_renamed(docs):
+        jobs = docs["auto-release.yml"]["jobs"]
+        jobs["verify-e2e-renamed"] = jobs.pop("verify-e2e")
+
+    def no_candidate_job(docs):
+        for name in ("prepare-candidate", "e2e-scaffold", "e2e-agent", "verify"):
+            jobs(docs)[name] = {"steps": []}
+
+    # main's matcher forms (#1432), held for candidate jobs too.
+    def agent_indexed_app_key(docs):
+        agent(docs)["env"]["KEY"] = "${{ secrets['speckit-app-private-key'] }}"
+
+    def agent_whole_secrets(docs):
+        agent(docs)["env"]["ALL"] = "${{ toJSON(secrets) }}"
+
+    def agent_near_model_secret(docs):
+        agent(docs)["env"]["K"] = "${{ secrets.anthropic-api-key-admin }}"
+
+    def agent_upper_case_secret(docs):
+        agent(docs)["env"]["K"] = "${{ SECRETS.speckit-app-id }}"
+
+    def workflow_env_secret(docs):
+        docs[W]["env"] = {"K": "${{ secrets.speckit-app-id }}"}
+
+    def scaffold_pull_credentials_app_key(docs):
+        jobs(docs)["e2e-scaffold"]["container"]["credentials"] = \
+            "${{ secrets.speckit-app-private-key }}"
+
+    def uvx_in_substitution(docs):
+        jobs(docs)["e2e-stage"]["steps"].append({
+            "name": "Probe", "run": "ver=\"$(uvx --from git+https://github.com/github/"
+            "spec-kit.git@v${CANDIDATE} specify version)\"\n"})
+
+    def uvx_after_and(docs):
+        jobs(docs)["e2e-stage"]["steps"].append({
+            "name": "Probe", "run": "cd e2e-scratch && uvx --from x specify init .\n"})
+
+    def unnamed_download_runs_script(docs):
+        jobs(docs)["pr-merged"]["steps"] += [
+            {"name": "Fetch everything", "uses": "actions/download-artifact@v8"},
+            {"name": "Check", "run": "bash .specify/scripts/bash/check-prerequisites.sh\n"}]
+
+    def pattern_download_runs_script(docs):
+        jobs(docs)["pr-merged"]["steps"] += [
+            {"name": "Fetch", "uses": "actions/download-artifact@v8",
+             "with": {"pattern": "auto-update-spec-kit-{e2e-scaffold,other}"}},
+            {"name": "Check", "run": "bash .specify/scripts/bash/check-prerequisites.sh\n"}]
+
+    def agent_beside_candidate_artifact(docs):
+        jobs(docs)["act"]["steps"].append({
+            "name": "Agent", "uses": "anthropics/claude-code-action@v1",
+            "with": {"claude_args": "--allowedTools ${{ steps.tools.outputs.allowed }}"}})
+
+    return (
+        ("the candidate CLI back in prepare (the shape before the decision)",
+         cli_back_in_prepare, "job 'prepare' runs candidate code"),
+        ("e2e-stage runs specify init itself again", scaffold_back_in_stage,
+         "job 'e2e-stage' runs candidate code"),
+        ("e2e-agent's github_token is the App token", agent_app_token, "WC_BOT_TOKEN"),
+        ("e2e-agent mints the App token", agent_ctx, "mints an App token"),
+        ("e2e-agent mints the scratch token", agent_scratch_mint, "mints an App token"),
+        ("prepare-candidate granted id-token: write", candidate_id_token, "above read"),
+        ("e2e-scaffold bound to an environment", scaffold_environment, "binds an environment"),
+        ("the registered credential-free verify bound to an environment",
+         verify_environment, "job 'verify' runs candidate code"),
+        ("e2e-agent inherits the workflow's permissions", agent_no_permissions,
+         "no job-level permissions"),
+        ("e2e-scaffold handed the scratch token", scaffold_scratch_token, "WC_SCRATCH_TOKEN"),
+        ("e2e-agent handed the App key", agent_app_key, "secrets.speckit-app-private-key"),
+        ("an App secret in e2e-scaffold's container env", scaffold_container_secret,
+         "outside its steps"),
+        ("e2e-agent checks the pipeline out with pipeline-repo-token", agent_pat_checkout,
+         "is not the job's own github.token"),
+        ("e2e-agent handed a token another job relays", agent_relayed_token,
+         "outputs.scratch-token"),
+        ("prepare-candidate persists its checkout credential", candidate_persists,
+         "persist-credentials"),
+        ("no job runs candidate code", no_candidate_job, "cannot be determined"),
+        ("another workflow's job runs the Spec Kit CLI beside the App token",
+         cli_in_another_workflow, "job 'speckit-probe' runs candidate code"),
+        ("the adopted-release exemption outlives its job's CLI", adopted_job_without_cli,
+         "adopted-release exemption for job 'verify-e2e' is stale"),
+        ("the adopted-release exemption's job renamed: the renamed job is held to "
+         "the rule", adopted_job_renamed, "job 'verify-e2e-renamed' runs candidate code"),
+        ("e2e-agent handed the App key by index", agent_indexed_app_key,
+         "secrets['speckit-app-private-key']"),
+        ("e2e-agent handed every secret at once", agent_whole_secrets, "names 'secrets'"),
+        ("e2e-agent handed a secret whose name starts with a model credential's",
+         agent_near_model_secret, "secrets.anthropic-api-key-admin"),
+        ("e2e-agent handed an App secret in upper case", agent_upper_case_secret,
+         "SECRETS.speckit-app-id"),
+        ("an App secret in the updater's top-level env:", workflow_env_secret,
+         "top-level env:"),
+        ("e2e-scaffold's image-pull credentials name the App key",
+         scaffold_pull_credentials_app_key, "container.credentials names"),
+        ("e2e-stage runs uvx in a command substitution", uvx_in_substitution,
+         "job 'e2e-stage' runs candidate code"),
+        ("e2e-stage runs uvx after &&", uvx_after_and, "job 'e2e-stage' runs candidate code"),
+        ("pr-merged downloads every artifact and runs a .specify script",
+         unnamed_download_runs_script, "job 'pr-merged' runs candidate code"),
+        ("pr-merged downloads by a pattern and runs a .specify script",
+         pattern_download_runs_script, "job 'pr-merged' runs candidate code"),
+        ("act runs an agent beside the prepared candidate, its tools granted indirectly",
+         agent_beside_candidate_artifact, "job 'act' runs candidate code (agent step"),
+    )
+
+
+def candidate_self_test():
+    failures = []
+    base = load(WORKFLOWS, all_workflows())
+    shipped = check_candidates(base)
+    if shipped:
+        failures += ["the shipped workflow already fails: " + p for p in shipped]
+    # An exemption outliving its need, both ways it can: the job is
+    # credential-free already, or runs no candidate code at all.
+    for job_id, expect in (("e2e-agent", "is credential-free now"),
+                           ("detect", "no longer runs candidate code")):
+        got = check_candidates(base, exempt={("auto-update-spec-kit.yml", job_id): None})
+        if not any(expect in p for p in got):
+            failures.append("a stale candidate exemption for {0!r} not caught for {1!r}: "
+                            "{2}".format(job_id, expect, got))
+    # The workflow an adopted-release entry names is renamed away.
+    renamed = {("auto-release-renamed.yml" if k == "auto-release.yml" else k): v
+               for k, v in base.items()}
+    got = check_candidates(renamed)
+    if not any("adopted-release" not in p and "names a workflow that is not in the "
+               "repository" in p and "'verify-e2e'" in p for p in got):
+        failures.append("an exemption naming a workflow that is gone not caught: "
+                        "{0}".format(got))
+    for label, mutate, expect in _candidate_mutations():
+        docs = copy.deepcopy(base)
+        mutate(docs)
+        got = check_candidates(docs)
+        if any(expect in p for p in got):
+            print("note: candidate mutation caught ({0}): {1}".format(
+                label, next(p for p in got if expect in p)[:200]))
+        else:
+            failures.append("candidate mutation {0!r} not caught for {1!r}: {2}".format(
+                label, expect, got))
+    for line in ("uvx --from x specify init .", "  if ! uvx --from x", "( uvx x",
+                 "then uvx x", "! uvx x", 'ver="$(uvx --from x specify version)"',
+                 "cd d && uvx x", "true || uvx x", "cmd; uvx x", "a | uvx x", "x=`uvx y`",
+                 "while true; do uvx x; done"):
+        if not UVX_RE.search(line):
+            failures.append("`{0}` not recognised as a uvx invocation".format(line))
+    for line in ("echo \"'uvx' is not available\"", "# uvx --from x",
+                 "  echo 'uvx --from x failed'", "command -v uvxx", "true  # a; uvx x"):
+        if UVX_RE.search(line):
+            failures.append("`{0}` misread as a uvx invocation".format(line))
+    for line in ('out="$(cd "$w" && bash .specify/scripts/bash/check-prerequisites.sh --json)"',
+                 "e2e-scratch/.specify/scripts/bash/create-new-feature.sh --json x"):
+        if not SPECIFY_SCRIPT_RE.search(line):
+            failures.append("`{0}` not recognised as a .specify script run".format(line))
+    for line in ("# bash .specify/scripts/bash/x.sh", "cat .specify/init-options.json"):
+        if SPECIFY_SCRIPT_RE.search(line):
+            failures.append("`{0}` misread as a .specify script run".format(line))
+    for text in ("${{ secrets.claude-code-oauth-token }}", "${{ secrets['anthropic-api-key'] }}",
+                 "${{ Secrets.Anthropic-Api-Key }}", "${{ github.token }}",
+                 "${{ toJSON(github) }}", "${{ format('secrets') }}", "no secrets here",
+                 "${{ steps.x.outputs.passed }}"):
+        if names_candidate_credential(text):
+            failures.append("`{0}` misread as a credential the decision forbids".format(text))
+    for label, rx, line in (("UVX_RE", UVX_RE, "if " + "!if " * 40),
+                            ("UVX_RE", UVX_RE, "; " * 2000 + "x"),
+                            ("UVX_RE", UVX_RE, "$(" * 2000),
+                            ("CANDIDATE_CREDENTIAL_RE", CANDIDATE_CREDENTIAL_RE,
+                             "secrets [" * 2000),
+                            ("CANDIDATE_CREDENTIAL_RE", CANDIDATE_CREDENTIAL_RE,
+                             "steps . x . outputs . " * 2000),
+                            ("SPECIFY_SCRIPT_RE", SPECIFY_SCRIPT_RE,
+                             " x/.specify/scripts/" * 400)):
+        if not finishes(rx, line):
+            failures.append("{0} takes unbounded time on a long line".format(label))
+    return failures
+
+
 def self_test():
     failures = []
     for name, expect in FIXTURE_CASES:
@@ -630,12 +1196,14 @@ def self_test():
             ("credential", CREDENTIAL_RE, "github [ " * 2000)):
         if not finishes(pattern, line):
             failures.append("{0} regex takes unbounded time on a long input".format(label))
+    failures += candidate_self_test()
     for f in failures:
         print("::error::Gate 152 self-test: " + f)
     if failures:
         return 1
     print("Gate 152 self-test: {0} fixture(s) and {1} mutation(s), each caught for its own "
-          "reason.".format(len(FIXTURE_CASES), len(_mutations())))
+          "reason; {2} candidate-code mutation(s), each caught for its own reason.".format(
+              len(FIXTURE_CASES), len(_mutations()), len(_candidate_mutations())))
     return 0
 
 

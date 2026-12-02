@@ -46,7 +46,9 @@ against a real git repository. See "Gate 123 — behavioural" below.
 The 8 workflow files FR-007 names, by literal path: `intake.yml`,
 `clarify.yml`, `plan.yml`, `tasks.yml`, `implement.yml`, `finalize.yml`,
 `pr-conversation.yml`, `auto-update-spec-kit.yml` (scoped to its
-`e2e-stage` job only). Push-capable agent steps are identified
+`e2e-agent` job only, where its e2e agent step has run since the owner's
+decision of 2026-12-01; that job holds no credential, so it must carry no
+publish call -- e2e-stage pushes the agent's output as data). Push-capable agent steps are identified
 structurally: a step whose `uses:` resolves to
 `anthropics/claude-code-action@*` (the existing marker every gate that
 locates an agent step already keys on) AND whose composed allowed-tools
@@ -98,7 +100,7 @@ steps.
    feature must not spend anything where the spec says it must not).
 5. **Loud failure on an unreachable subject** (FR-022, Constitution
    Principle VIII): if any of the 8 named files does not exist, or a named
-   file's expected job (`e2e-stage` in `auto-update-spec-kit.yml`) cannot
+   file's expected job (`e2e-agent` in `auto-update-spec-kit.yml`) cannot
    be located, or zero push-capable agent steps are found across all 8
    files combined, the gate exits non-zero naming which file/job it could
    not reach — never a silent pass over an empty result set.

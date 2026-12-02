@@ -27,6 +27,7 @@ STAGE = os.path.join(REPO, ".github", "workflows", "auto-update-spec-kit.yml")
 WRAP = os.path.join(REPO, ".github", "workflows", "wing-commander-auto-update-spec-kit.yml")
 CONTRACT = os.path.join(REPO, "specs", "027-auto-update-spec-kit", "contracts",
                         "auto-update-spec-kit-workflow.md")
+ARCHITECTURE = os.path.join(REPO, "docs", "architecture.md")
 
 PASS = FAIL = 0
 FAILED = []
@@ -55,15 +56,16 @@ class _Ctx(dict):
         return lookup(key, self)
 
 
-def evaluate(expr, ctx):
-    """Whether an `if:` lets its job or step run, by wc_gha_expr."""
+def evaluate(expr, ctx, cancelled=False):
+    """Whether an `if:` lets its job or step run, by wc_gha_expr.
+    `cancelled`: the run itself was cancelled (cancelled() holds)."""
     if not expr:
-        return True  # no `if:` == runs (subject to needs succeeding)
+        return not cancelled  # no `if:` == implicit success(), false once cancelled
     # `known`: a reference outside these contexts fails loud, as the
     # retired eval's NameError did, never a guessed "" (code review of
     # #954, round 14).
     return gha_evaluate_if(
-        expr, _Ctx(ctx, **{"always()": True, "cancelled()": False}),
+        expr, _Ctx(ctx, **{"always()": True, "cancelled()": cancelled}),
         known=_KNOWN)
 
 
@@ -73,6 +75,13 @@ _KNOWN = ("inputs.", "needs.", "vars.", "steps.", "github.")
 def lookup(ref, ctx):
     if ref in ctx:
         return ctx[ref]
+    if ref == "needs.prepare-candidate.result":
+        # The owner's decision of 2026-12-01 put prepare's CLI step in its
+        # own credential-free job, which runs exactly when prepare's own
+        # guards hold. A scenario that names no result for it models the
+        # job as having succeeded; the scenarios that test its failure,
+        # cancellation or skip name one.
+        return "success"
     if ref == "needs.verify-image-prerequisites.result":
         # spec 058: the check job now carries a job-level
         # `if: inputs.container-image != ''`, so on the default
@@ -89,12 +98,12 @@ def lookup(ref, ctx):
     return ""
 
 
-def scenario(label, ifs, ctx, expected):
-    """expected: {job: True/False}"""
+def scenario(label, ifs, ctx, expected, cancelled=False):
+    """expected: {job: True/False}; `cancelled`: the run was cancelled."""
     global PASS, FAIL
     print("\n--- %s ---" % label)
     for job, want in expected.items():
-        got = evaluate(ifs[job], ctx)
+        got = evaluate(ifs[job], ctx, cancelled)
         ok = got == want
         if ok:
             PASS += 1
@@ -209,6 +218,28 @@ def contract_checks(text, stage_doc):
     out.append(("comment-reply step 3 names the step's --model",
                 bool(run_model) and doc_model == run_model,
                 "contract %r != workflow %r" % (doc_model, run_model)))
+    out.extend(binding_checks(text, stage_doc, "contract"))
+    return out
+
+
+# A sentence that names a job and says it keeps its `environment:` binding.
+KEEPS_BINDING_RE = re.compile(
+    r"`([a-z][a-z0-9-]*)`[^.]*?\bkeeps\s+(?:its|the)\s+`environment:`\s+binding", re.S)
+
+
+def binding_checks(text, stage_doc, where):
+    """[(label, ok, detail)]: every job `text` says keeps its environment:
+    binding binds one in the workflow. #1442 unbound verify; a document
+    still saying it keeps the binding sends a maintainer to restore it,
+    which Gate 152 fails."""
+    jobs = stage_doc["jobs"]
+    out = []
+    for m in KEEPS_BINDING_RE.finditer(text):
+        job = m.group(1)
+        if job in jobs:
+            out.append(("%s: `%s` keeps its environment: binding, as the workflow does"
+                        % (where, job), "environment" in jobs[job],
+                        "the workflow's %s job binds no environment" % job))
     return out
 
 
@@ -445,6 +476,102 @@ def main():
         "needs.evaluate-path.result": "success", "needs.evaluate-path.outputs.outcome": "clean-bump",
         "needs.prepare.result": "cancelled", "needs.verify.result": "skipped",
     }, {"prepare": True, "verify": False, "act": False})
+
+    # ---- the credential-free candidate jobs (owner decision, 2026-12-01) --
+    # A failed credential-free job must not strand the reporting below it:
+    # prepare and e2e-stage still run (their "Require ..." steps then fail
+    # them), so act's prepare-failure arm and verify's stage arm report.
+    cand = {
+        "inputs.trigger": "scheduled",
+        "needs.health-check.result": "success", "needs.health-check.outputs.pinned-ok": "true",
+        "needs.detect.result": "success", "needs.detect.outputs.newer": "true",
+        "needs.settle.result": "success", "needs.settle.outputs.settled": "true",
+        "needs.comment-reply.result": "skipped",
+        "needs.evaluate-path.result": "success", "needs.evaluate-path.outputs.outcome": "clean-bump",
+    }
+    scenario("prepare-candidate runs exactly when prepare would", ifs, dict(cand),
+             {"prepare-candidate": True, "prepare": True})
+    scenario("prepare-candidate does not run without a clean-bump", ifs, dict(
+        cand, **{"needs.evaluate-path.outputs.outcome": "ambiguous-options"}),
+        {"prepare-candidate": False, "prepare": False})
+    scenario("prepare-candidate FAILS: prepare still runs, so act's prepare arm reports",
+             ifs, dict(cand, **{"needs.prepare-candidate.result": "failure",
+                                "needs.prepare.result": "failure",
+                                "needs.verify.result": "skipped"}),
+             {"prepare": True, "verify": False, "act": True})
+    # A cancelled run is not a failure: a cancelled (or skipped) candidate
+    # job leaves prepare skipped, so act narrates nothing -- as "prepare
+    # CANCELLED: act does not run" below holds for prepare itself.
+    scenario("prepare-candidate CANCELLED: prepare does not run, act does not report",
+             ifs, dict(cand, **{"needs.prepare-candidate.result": "cancelled",
+                                "needs.prepare.result": "skipped",
+                                "needs.verify.result": "skipped"}),
+             {"prepare": False, "verify": False, "act": False})
+    scenario("prepare-candidate skipped: prepare does not run either", ifs, dict(
+        cand, **{"needs.prepare-candidate.result": "skipped"}), {"prepare": False})
+    e2e = {"needs.prepare.result": "success", "needs.prepare.outputs.release-type": "minor",
+           "inputs.e2e-scratch-repo": "o/scratch"}
+    scenario("e2e-scaffold and e2e-agent run for a minor bump with a scratch repository",
+             ifs, dict(e2e, **{"needs.e2e-scaffold.result": "success"}),
+             {"e2e-scaffold": True, "e2e-agent": True, "e2e-stage": True})
+    scenario("e2e-scaffold does NOT run for a patch bump", ifs, dict(
+        e2e, **{"needs.prepare.outputs.release-type": "patch"}),
+        {"e2e-scaffold": False, "e2e-stage": False})
+    scenario("no scratch repository: no scaffold or agent run, e2e-stage still reports it",
+             ifs, dict(e2e, **{"inputs.e2e-scratch-repo": "",
+                               "needs.e2e-scaffold.result": "skipped",
+                               "needs.e2e-agent.result": "skipped"}),
+             {"e2e-scaffold": False, "e2e-agent": False, "e2e-stage": True})
+    scenario("e2e-scaffold FAILS: no agent run, e2e-stage still runs and fails for it",
+             ifs, dict(e2e, **{"needs.e2e-scaffold.result": "failure",
+                               "needs.e2e-agent.result": "skipped"}),
+             {"e2e-agent": False, "e2e-stage": True})
+    scenario("e2e-agent FAILS: e2e-stage still runs, so the scaffold still reaches the "
+             "scratch branch (FR-022)", ifs, dict(
+                 e2e, **{"needs.e2e-scaffold.result": "success",
+                         "needs.e2e-agent.result": "failure"}),
+             {"e2e-stage": True})
+    scenario("verify still runs when e2e-agent failed behind e2e-stage", ifs, dict(
+        e2e, **{"needs.e2e-agent.result": "failure", "needs.e2e-stage.result": "failure"}),
+        {"verify": True})
+    # A run cancelled while e2e-agent runs: e2e-stage, which mints the App
+    # and scratch tokens and pushes to the scratch repository, must not start
+    # (code review pass 2 of #1433); verify still runs and reports.
+    scenario("run CANCELLED during e2e-agent: e2e-stage does not start, verify reports",
+             ifs, dict(e2e, **{"needs.e2e-scaffold.result": "success",
+                               "needs.e2e-agent.result": "cancelled",
+                               "needs.e2e-stage.result": "skipped"}),
+             {"e2e-scaffold": False, "e2e-agent": False, "e2e-stage": False,
+              "verify": True}, cancelled=True)
+
+    # Step level: e2e-stage's guards. Only the agent-output pair is gated on
+    # a pass; every other step -- the scaffold push and both "Require ..."
+    # steps included -- runs on the default success() gate, so the scaffold
+    # is pushed and a failed agent job then fails e2e-stage.
+    stage_steps = load_step_ifs(STAGE, "e2e-stage")
+    passed_only = {"Download the agent's output",
+                   "Push agent-produced spec.md to the scratch repository (best-effort)"}
+    always_on = [n for n, _ in stage_steps if n not in passed_only]
+    for need in ("Require the scaffold job", "Require the agent job",
+                 "Push the scaffolded candidate to the scratch repository"):
+        assert need in always_on, "e2e-stage lost its step %r" % need
+    step_scenario("e2e-stage, agent job failed: the scaffold is pushed, the agent's output "
+                  "is not, and 'Require the agent job' runs", stage_steps,
+                  {"needs.e2e-agent.outputs.passed": ""}, always_on)
+    step_scenario("e2e-stage, agent passed: its output is pushed too", stage_steps,
+                  {"needs.e2e-agent.outputs.passed": "true",
+                   "needs.e2e-agent.outputs.output-uploaded": "true"},
+                  always_on + sorted(passed_only))
+    # A re-run sees earlier attempts' artifacts under the same name: when
+    # this attempt's bundle or upload failed, an earlier attempt's output
+    # must not be pushed as this one's (code review pass 5 of #1433).
+    step_scenario("e2e-stage, agent passed but this attempt uploaded no output: "
+                  "nothing is downloaded or pushed", stage_steps,
+                  {"needs.e2e-agent.outputs.passed": "true",
+                   "needs.e2e-agent.outputs.output-uploaded": "false"}, always_on)
+    prep_first = load_step_ifs(STAGE, "prepare")[0]
+    step_scenario("prepare's first step is 'Require the candidate job', ungated",
+                  [prep_first], {}, ["Require the candidate job"])
 
     # ---- e2e-stage / verify gating (US3/US4, T027) ----------------------
     scenario("e2e-stage runs for a minor bump (contract's e2e-stage job)", ifs, {
@@ -740,7 +867,18 @@ def main():
             FAIL += 1
             FAILED.append("contract drift: %s" % label)
             print("    FAIL %s: %s" % (label, detail))
+    arch_text = open(ARCHITECTURE, encoding="utf-8").read()
+    for label, ok, detail in binding_checks(arch_text, stage_doc, "architecture.md"):
+        if ok:
+            PASS += 1
+            print("    ok   %s" % label)
+        else:
+            FAIL += 1
+            FAILED.append("architecture.md drift: %s" % label)
+            print("    FAIL %s: %s" % (label, detail))
     for label, mutate in (
+            ("a contract saying verify keeps its environment: binding",
+             lambda t: t + "\n`verify` keeps its `environment:` binding.\n"),
             ("a contract wrapper `if:` with only the pause check",
              lambda t: t.replace("vars.WING_COMMANDER_AUTO_UPDATE_SPEC_KIT_PAUSED != 'true' &&",
                                  "vars.WING_COMMANDER_AUTO_UPDATE_SPEC_KIT_PAUSED != 'true'", 1)),
@@ -754,6 +892,27 @@ def main():
             FAIL += 1
             FAILED.append("contract check missed: %s" % label)
             print("    FAIL not caught: %s" % label)
+
+    # ---- re-run safety of the candidate pipeline's uploads ----------------
+    # "Re-run all jobs" keeps the run id and upload-artifact v4+ refuses a
+    # name that already exists in it (see pr-conversation.yml), so every
+    # upload in the jobs from prepare-candidate to verify carries
+    # `overwrite: true`: a refused upload fails prepare (act then holds the
+    # version) or skips e2e-agent's read-back.
+    print("\n--- candidate pipeline uploads survive a re-run ---")
+    for job in ("prepare-candidate", "prepare", "e2e-scaffold", "e2e-agent",
+                "e2e-stage", "verify"):
+        for step in stage_doc["jobs"][job].get("steps") or []:
+            if not str(step.get("uses", "")).startswith("actions/upload-artifact@"):
+                continue
+            label = "%s / %s" % (job, step.get("name"))
+            if (step.get("with") or {}).get("overwrite") is True:
+                PASS += 1
+                print("    ok   %s has overwrite: true" % label)
+            else:
+                FAIL += 1
+                FAILED.append("upload without overwrite: %s" % label)
+                print("    FAIL %s has no overwrite: true" % label)
 
     print("\n==================== T7 job gating ====================")
     print("passed: %d   failed: %d" % (PASS, FAIL))
