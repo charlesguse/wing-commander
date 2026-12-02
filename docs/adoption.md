@@ -969,11 +969,11 @@ things to know before you bind one:
   | `rebase` | `discover` → one matrix leg per branch | 1 + N |
   | `watchdog` | `collect`, `diagnose`, `report-unhandled-failure` + one `triage` and one `act` leg per finding | 3 + 2N |
   | `pr-conversation` | `classify-and-announce` (bound by `environment`) + one `act` leg per classification (bound by `confirm-categories`, **not** by `environment` — see the exception above) + `dispatch-once` and `report-fold-outcomes` (both bound by `environment`, each running once per call, after the whole `act` matrix) | 1, plus one per confirm-gated `act` leg, plus 2 |
-  | `auto-update-spec-kit` (scheduled) | `health-check` → `detect` → `settle` → `evaluate-path` → `prepare` → `verify` → `act` | 6, sequentially (`verify` is unbound, exception 4 above) |
+  | `auto-update-spec-kit` (scheduled) | `health-check` → `detect` → `settle` → `evaluate-path` → `prepare` → `e2e-stage` (minor and major candidates only) → `verify` → `act` | 6 for a patch candidate, 7 for a minor or major one, sequentially (`verify` is unbound, exception 4 above) |
 
   So the cheapest possible gate is a one-job stage (`intake`, `clarify`,
   `finalize`), and `auto-update-spec-kit` is the most expensive by an order of
-  magnitude — six serial approvals, each blocking the next. Every row of
+  magnitude — six or seven serial approvals, each blocking the next. Every row of
   that table also carries a `verify-image-prerequisites` job, but no prompt
   for it, per exception 2 above — and no job at all when you set no
   `container-image`.

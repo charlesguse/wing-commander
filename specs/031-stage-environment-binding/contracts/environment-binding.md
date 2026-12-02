@@ -127,7 +127,7 @@ is an available context for this key and each leg gates independently. Across
 the ten stages that means 1 prompt (`intake`, `clarify`, `finalize`,
 `implement`), 2 (`plan`, `tasks`, `cleanup`), `1 + N` (`rebase`, N branches),
 `3 + 2N` (`watchdog`, N findings), and 6 sequential (`auto-update-spec-kit`'s
-scheduled path). `docs/adoption.md#deployment-environments` carries this table
+scheduled path; 7 when a minor or major candidate also runs `e2e-stage`). `docs/adoption.md#deployment-environments` carries this table
 for adopters (FR-012); it is recorded here because it follows from the
 binding mechanism rather than from any documentation choice.
 
