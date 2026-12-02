@@ -908,7 +908,7 @@ things to know before you bind one:
   timer is paid once per job, not once per call. A job skipped by its own
   `if:` never prompts.
 
-  **Three documented exceptions, all registered and machine-checked by Gate
+  **Four documented exceptions, all registered and machine-checked by Gate
   7 — not oversights.**
 
   1. **`pr-conversation`'s `act` job.** It does **not** honour
@@ -951,6 +951,11 @@ things to know before you bind one:
      job (specs/133-post-agent-gate-verdict) is the same shape and is
      unbound for the same reason: it runs the full suite on the head the
      cycle pushed, and the verdict it writes is read by the acting job.
+  4. **`auto-update-spec-kit`'s `verify` job.** It runs the candidate Spec
+     Kit version's own scripts holding `contents: read` and no App token,
+     and the `act` job reads its result. It is deliberately unbound for the
+     same reason as exception 3, so it costs no approval prompt. The `act` job,
+     which acts on the result, is bound normally.
 
   Counting the jobs that do run:
 
@@ -964,11 +969,11 @@ things to know before you bind one:
   | `rebase` | `discover` → one matrix leg per branch | 1 + N |
   | `watchdog` | `collect`, `diagnose`, `report-unhandled-failure` + one `triage` and one `act` leg per finding | 3 + 2N |
   | `pr-conversation` | `classify-and-announce` (bound by `environment`) + one `act` leg per classification (bound by `confirm-categories`, **not** by `environment` — see the exception above) + `dispatch-once` and `report-fold-outcomes` (both bound by `environment`, each running once per call, after the whole `act` matrix) | 1, plus one per confirm-gated `act` leg, plus 2 |
-  | `auto-update-spec-kit` (scheduled) | `health-check` → `detect` → `settle` → `evaluate-path` → `prepare` → `verify` → `act` | 7, sequentially |
+  | `auto-update-spec-kit` (scheduled) | `health-check` → `detect` → `settle` → `evaluate-path` → `prepare` → `verify` → `act` | 6, sequentially (`verify` is unbound, exception 4 above) |
 
   So the cheapest possible gate is a one-job stage (`intake`, `clarify`,
   `finalize`), and `auto-update-spec-kit` is the most expensive by an order of
-  magnitude — seven serial approvals, each blocking the next. Every row of
+  magnitude — six serial approvals, each blocking the next. Every row of
   that table also carries a `verify-image-prerequisites` job, but no prompt
   for it, per exception 2 above — and no job at all when you set no
   `container-image`.
