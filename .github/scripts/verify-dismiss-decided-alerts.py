@@ -16,9 +16,12 @@ Five things, each of which can fail its subject (mutation-tested below):
              job-level `if:` (a skipped job writes no message); the script
              step is one call to the script and has no `continue-on-error`;
              every `env:` variable (workflow, job or step) that carries the
-             token or a secret is named in the script's TOKEN_VARS.
-  token      dismiss_decided_alerts.py: every Popen call (the precondition
-             launch) passes `env=precondition_env()`, and TOKEN_VARS names
+             token or a secret (Gate 152's names_credential) is named in
+             the script's TOKEN_VARS; the job's timeout, and the script
+             step's if it has one, leave room after RUN_BUDGET.
+  token      dismiss_decided_alerts.py: every process launch (subprocess.*,
+             os.system/popen/exec*/spawn*) outside Api._gh, the one `gh`
+             call, passes `env=precondition_env()`, and TOKEN_VARS names
              GH_TOKEN and GITHUB_TOKEN, so a precondition never carries the
              job's token (owner decision, 2026-12-02). The fixture tests
              hold precondition_env's behaviour.
@@ -54,12 +57,16 @@ PERM = "security-events"
 TRIGGERS = {"schedule", "workflow_dispatch"}
 JOB_PERMISSIONS = {"contents": "read", "security-events": "write"}
 LINT = os.path.join(ROOT, ".github", "workflows", "lint-workflows.yml")
-# The job's timeout leaves this much room after the script's precondition
-# budget (dda.RUN_BUDGET) for the listing, the writes and the summary.
+# The job's timeout leaves this much room after the script's run budget
+# (dda.RUN_BUDGET) for startup, the checkout and the summary.
 TIMEOUT_MARGIN = 5 * 60
-# An env value that hands a credential to the step.
-CREDENTIAL = re.compile(r"github\.token|secrets\.")
 REQUIRED_TOKEN_VARS = {"GH_TOKEN", "GITHUB_TOKEN"}
+SUBPROCESS_LAUNCHERS = {"Popen", "run", "call", "check_call", "check_output",
+                        "getoutput", "getstatusoutput"}
+OS_LAUNCHER = re.compile(r"^(system|popen|exec\w*|spawn\w*|posix_spawn\w*|fork\w*)$")
+# The one function allowed to launch without precondition_env(): the
+# script's own `gh` call, which needs the token.
+GH_CALLER = "_gh"
 HEAD_REF = re.compile(r"workflow_run\.head_|pull_request\.head|github\.head_ref|refs/pull/")
 
 failures = []
@@ -114,12 +121,32 @@ def _gate_wiring():
     return mod
 
 
+def _credential_free():
+    """Gate 152's credential matcher, the one home of what names a secret
+    or the job token in workflow text."""
+    spec = importlib.util.spec_from_file_location(
+        "verify_gate_suite_credential_free",
+        os.path.join(HERE, "verify-gate-suite-credential-free.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def register_trigger_problems(patterns):
     """patterns: lint-workflows.yml's pull_request paths (None: no filter,
-    so every PR runs the suite)."""
+    so every PR runs the suite). Read in order, as GitHub does: a later
+    `!pattern` excludes what an earlier pattern included."""
     if patterns is None:
         return []
-    if any(_gate_wiring()._pattern_matches(p, REGISTER_PATH) for p in patterns):
+    included = False
+    for p in patterns:
+        p = str(p)
+        if p.startswith("!"):
+            if _gate_wiring()._pattern_matches(p[1:], REGISTER_PATH):
+                included = False
+        elif _gate_wiring()._pattern_matches(p, REGISTER_PATH):
+            included = True
+    if included:
         return []
     return ["no pattern in lint-workflows.yml's pull_request paths: filter "
             "matches the register, so a PR editing only the register does "
@@ -158,8 +185,19 @@ def workflow_problems(text):
         if not isinstance(minutes, int) or \
                 minutes * 60 < dda.RUN_BUDGET + TIMEOUT_MARGIN:
             out.append("job {0} timeout-minutes {1!r} leaves under {2} s "
-                       "after the script's {3} s precondition budget".format(
+                       "after the script's {3} s run budget".format(
                            jid, minutes, TIMEOUT_MARGIN, dda.RUN_BUDGET))
+        for step in body.get("steps") or []:
+            if "dismiss_decided_alerts.py" not in str(step.get("run", "")) \
+                    or "timeout-minutes" not in step:
+                continue
+            minutes = step.get("timeout-minutes")
+            if not isinstance(minutes, int) or \
+                    minutes * 60 < dda.RUN_BUDGET + TIMEOUT_MARGIN:
+                out.append("job {0} script step timeout-minutes {1!r} leaves "
+                           "under {2} s after the script's {3} s run "
+                           "budget".format(jid, minutes, TIMEOUT_MARGIN,
+                                           dda.RUN_BUDGET))
         if body.get("permissions") != JOB_PERMISSIONS:
             out.append("job {0} permissions are {1!r}, want exactly {2!r}".format(
                 jid, body.get("permissions"), JOB_PERMISSIONS))
@@ -193,6 +231,7 @@ def workflow_problems(text):
 def token_env_problems(wf):
     """Every env variable carrying the token or a secret is stripped from
     the precondition's environment (dda.TOKEN_VARS)."""
+    names_credential = _credential_free().names_credential
     out = []
     blocks = [("workflow", wf.get("env"))]
     for jid, body in (wf.get("jobs") or {}).items():
@@ -205,7 +244,7 @@ def token_env_problems(wf):
                        "checked against TOKEN_VARS".format(where))
             continue
         for name, value in (env or {}).items():
-            if CREDENTIAL.search(str(value)) and name not in dda.TOKEN_VARS:
+            if names_credential(value) and name not in dda.TOKEN_VARS:
                 out.append("{0} env {1} carries a credential and is not in "
                            "TOKEN_VARS, so a precondition would get it".format(
                                where, name))
@@ -219,19 +258,32 @@ def script_token_problems(source):
     except SyntaxError as exc:
         return ["script does not parse: {0}".format(exc)]
     out = []
-    popens = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and (
-        getattr(n.func, "attr", None) == "Popen"
-        or getattr(n.func, "id", None) == "Popen")]
-    if not popens:
+    exempt = set()
+    for fn in ast.walk(tree):
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                and fn.name == GH_CALLER:
+            exempt.update(id(n) for n in ast.walk(fn))
+    launches = []
+    for n in ast.walk(tree):
+        if not isinstance(n, ast.Call) or id(n) in exempt:
+            continue
+        attr = getattr(n.func, "attr", None)
+        owner = getattr(getattr(n.func, "value", None), "id", None)
+        if (attr in SUBPROCESS_LAUNCHERS and owner == "subprocess") or (
+                attr and owner == "os" and OS_LAUNCHER.match(attr)) or (
+                getattr(n.func, "id", None) in SUBPROCESS_LAUNCHERS):
+            launches.append(n)
+    if not any(getattr(n.func, "attr", getattr(n.func, "id", None)) == "Popen"
+               for n in launches):
         out.append("no Popen call found: the precondition launch moved, so "
                    "this rule no longer sees it")
-    for call in popens:
+    for call in launches:
         env = [k.value for k in call.keywords if k.arg == "env"]
         if not (env and isinstance(env[0], ast.Call)
                 and getattr(env[0].func, "id", None) == "precondition_env"):
-            out.append("Popen call on line {0} does not pass "
-                       "env=precondition_env(), so the precondition inherits "
-                       "the token".format(call.lineno))
+            out.append("process launch on line {0} outside {1}() does not "
+                       "pass env=precondition_env(), so what it runs inherits "
+                       "the token".format(call.lineno, GH_CALLER))
     names = None
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(
@@ -284,6 +336,19 @@ def main():
             script_text.replace("env=precondition_env(),",
                                 "env=dict(os.environ),", 1),
             "does not pass env=precondition_env()"),
+        "a second launch path without the scrubbed env": (
+            script_text.replace(
+                "def _parse_ts(value):",
+                "def quick_check(argv):\n"
+                "    return subprocess.run(argv, cwd=REPO_ROOT).returncode\n\n\n"
+                "def _parse_ts(value):", 1),
+            "does not pass env=precondition_env()"),
+        "os.system launch": (
+            script_text.replace(
+                "def _parse_ts(value):",
+                "def quick_check(cmd):\n    return os.system(cmd)\n\n\n"
+                "def _parse_ts(value):", 1),
+            "does not pass env=precondition_env()"),
         "GITHUB_TOKEN dropped from TOKEN_VARS": (
             script_text.replace('"GH_TOKEN", "GITHUB_TOKEN", ', '"GH_TOKEN", ', 1),
             "TOKEN_VARS lacks GITHUB_TOKEN"),
@@ -305,6 +370,12 @@ def main():
                      if not _gate_wiring()._pattern_matches(p, REGISTER_PATH)]
         check("trigger check fails on: the register's pattern removed",
               bool(register_trigger_problems(unmatched)))
+        check("trigger check fails on: a later ! pattern excluding it",
+              bool(register_trigger_problems(
+                  list(patterns) + ["!.github/decided-*.json"])))
+        check("trigger check passes: a ! pattern re-included later",
+              not register_trigger_problems(
+                  list(patterns) + ["!.github/*.json", ".github/*.json"]))
 
     job_tail = "    runs-on: ubuntu-latest\n"
     trigger_tail = "  workflow_dispatch: {}"
@@ -391,7 +462,7 @@ def main():
         "second run step beside the script call": (
             wf_text + "      - run: echo hi\n",
             "2 run steps, want only the script call"),
-        "job timeout under the precondition budget": (wf_text.replace(
+        "job timeout under the run budget": (wf_text.replace(
             "    timeout-minutes: 20\n", "    timeout-minutes: 15\n"),
             "leaves under"),
         "token under a name the script does not strip": (wf_text.replace(
@@ -399,6 +470,26 @@ def main():
             "          GH_TOKEN: ${{ github.token }}\n"
             "          API_TOKEN: ${{ github.token }}\n"),
             "env API_TOKEN carries a credential"),
+        "secret by bracket access": (wf_text.replace(
+            "          GH_TOKEN: ${{ github.token }}\n",
+            "          GH_TOKEN: ${{ github.token }}\n"
+            "          API_KEY: ${{ secrets['PAT'] }}\n"),
+            "env API_KEY carries a credential"),
+        "every secret through toJSON": (wf_text.replace(
+            "          GH_TOKEN: ${{ github.token }}\n",
+            "          GH_TOKEN: ${{ github.token }}\n"
+            "          ALL: ${{ toJSON(secrets) }}\n"),
+            "env ALL carries a credential"),
+        "token by bracket access": (wf_text.replace(
+            "          GH_TOKEN: ${{ github.token }}\n",
+            "          GH_TOKEN: ${{ github.token }}\n"
+            "          T: ${{ github['token'] }}\n"),
+            "env T carries a credential"),
+        "script step timeout under the run budget": (wf_text.replace(
+            "      - name: Dismiss decided alert classes\n",
+            "      - name: Dismiss decided alert classes\n"
+            "        timeout-minutes: 10\n"),
+            "script step timeout-minutes 10"),
         "secret in the job env": (wf_text.replace(
             job_tail, job_tail + "    env:\n      PAT: ${{ secrets.PAT }}\n", 1),
             "job dismiss env PAT carries a credential"),

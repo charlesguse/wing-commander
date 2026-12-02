@@ -34,9 +34,10 @@ from wc_decided_alert_register import REGISTER_PATH  # noqa: E402
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_REGISTER = REPO_ROOT / REGISTER_PATH
 PRECONDITION_TIMEOUT = 600
-# The whole run's precondition time stays under the job's 20-minute timeout
-# (verify-dismiss-decided-alerts.py holds the two together), so a hanging
-# precondition ends as unevaluable and the summary is still written.
+# The whole run's precondition and GitHub time stays under the job's
+# 20-minute timeout (verify-dismiss-decided-alerts.py holds the two
+# together), so a hanging precondition ends as unevaluable, a hanging `gh`
+# call as a failed one, and the summary is still written.
 RUN_BUDGET = 15 * 60
 GH_TIMEOUT = 120
 REASONS = ("false positive", "won't fix", "used in tests")
@@ -144,15 +145,22 @@ def _problem(i, entry, message):
 class Api:
     """The only place that talks to GitHub (through `gh`)."""
 
-    def __init__(self, repo, alerts_json=None):
+    def __init__(self, repo, alerts_json=None, deadline=None):
         self.repo = repo
         self.alerts_json = alerts_json
         self._fixture = None
+        # time.monotonic() after which no `gh` call starts (RUN_BUDGET)
+        self.deadline = deadline
 
     def _gh(self, args):
+        limit = GH_TIMEOUT
+        if self.deadline is not None:
+            limit = min(limit, self.deadline - time.monotonic())
+            if limit <= 0:
+                return 1, "", "not called: the run's time budget is spent"
         try:
             proc = subprocess.run(["gh", *args], capture_output=True,
-                                  text=True, check=False, timeout=GH_TIMEOUT)
+                                  text=True, check=False, timeout=limit)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return 1, "", str(exc)
         return proc.returncode, proc.stdout, proc.stderr
@@ -251,8 +259,10 @@ def check_state(runs):
 
 def precondition_env(base=None):
     """The environment a precondition runs with: this process's, without
-    any TOKEN_VARS. A precondition that needs the token cannot read it, so
-    it fails or is unevaluable and the run fails."""
+    any TOKEN_VARS. A precondition that needs the token does not find it
+    there, so it fails or is unevaluable and the run fails. This keeps the
+    token out of a precondition's way, not out of its reach: the child runs
+    as the same user as this process, whose environment still holds it."""
     base = os.environ if base is None else base
     return {k: v for k, v in base.items() if k not in TOKEN_VARS}
 
@@ -288,12 +298,15 @@ def run_precondition(argv, timeout=PRECONDITION_TIMEOUT):
             timed_out = True
             break
         time.sleep(0.05)
+    if lost:
+        # The leader is gone and its pid may already be another process's,
+        # so no group kill: it could hit an unrelated process group.
+        proc.returncode = -1  # nothing left for Popen to wait on
+        return "unevaluable"
     try:  # also reaps grandchildren a normally-exiting precondition left
         os.killpg(proc.pid, signal.SIGKILL)
     except OSError:
         proc.kill()
-    if lost:
-        return "unevaluable"
     code = proc.wait()
     if timed_out:
         return "unevaluable"
@@ -503,7 +516,7 @@ def main(argv=None, env=None, api=None, timeout=PRECONDITION_TIMEOUT):
     if api is None and not repo and not args.alerts_json:
         emit(render(None, error="GITHUB_REPOSITORY is empty"), env)
         return 1
-    api = api or Api(repo, args.alerts_json)
+    api = api or Api(repo, args.alerts_json, deadline)
     try:
         alerts = api.list_alerts()
     except ListingError as exc:

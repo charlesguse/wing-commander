@@ -42,11 +42,17 @@ variables `gh` reads a token from (`TOKEN_VARS`: `GH_TOKEN`,
 precondition never carries the job's token (owner decision, 2026-12-02).
 Preconditions are offline gates; one that needs the token fails or is
 unevaluable, and the run fails. The script's own API calls keep the token.
+The precondition runs as the same user as the script, whose environment
+still holds the token, so this keeps the token out of a precondition's way,
+not out of its reach.
 
 Time: each precondition runs for at most 600 s, and all of a run's
-preconditions together for at most 15 minutes (`RUN_BUDGET`); a precondition
-reached after that is not run and is unevaluable, so the summary is still
-written before the job's 20-minute timeout.
+preconditions and `gh` calls together for at most 15 minutes (`RUN_BUDGET`,
+counted from the script's start); a precondition reached after that is not
+run and is unevaluable, and a `gh` call reached after it is not made and
+fails (a listing, re-read or dismissal failure; the check report line reads
+"not readable"), so the summary is still written before the job's 20-minute
+timeout.
 
 ## Workflow `.github/workflows/dismiss-decided-alerts.yml`
 
@@ -75,8 +81,10 @@ validates; the workflow has no inline dismissal logic and no
 step, with no `if:` on the step, passing the default branch and not narrowed by
 `refuse-on`, and the job has no job-level `if:`; the job's timeout leaves
 at least 5 minutes after the script's precondition budget; every
-`env:` variable in the workflow that carries the token or a secret is in
-`TOKEN_VARS`, and the script's precondition launch passes
-`env=precondition_env()` with `TOKEN_VARS` naming `GH_TOKEN` and
-`GITHUB_TOKEN`; and lint-workflows.yml's `pull_request: paths:` filter matches the register. Each rule has a mutation that fails without it.
+`env:` variable in the workflow that carries the token or a secret (Gate
+152's matcher) is in `TOKEN_VARS`; every process launch in the script other
+than `Api._gh` passes `env=precondition_env()`, with `TOKEN_VARS` naming
+`GH_TOKEN` and `GITHUB_TOKEN`; the script step's own `timeout-minutes`, if
+any, leaves the same room; and lint-workflows.yml's `pull_request: paths:` filter matches the register, read in order so a
+later `!` entry excludes it. Each rule has a mutation that fails without it.
 Registered in the gate registry.

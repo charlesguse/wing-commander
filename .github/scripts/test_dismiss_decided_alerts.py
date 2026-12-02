@@ -512,6 +512,47 @@ class Untouched(Base):
             signal.signal(signal.SIGCHLD, old)
         self.assertEqual(got, "unevaluable")
 
+    def test_lost_exit_status_sends_no_group_kill(self):
+        # The leader's pid may already be reused when its status is lost.
+        import os
+        import signal
+        from unittest import mock
+        old = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+        try:
+            with mock.patch.object(os, "killpg") as killpg:
+                got = d.run_precondition(["false"])
+        finally:
+            signal.signal(signal.SIGCHLD, old)
+        self.assertEqual(got, "unevaluable")
+        killpg.assert_not_called()
+
+    def test_gh_calls_stop_when_the_run_budget_is_spent(self):
+        import subprocess
+        from unittest import mock
+        with mock.patch.object(subprocess, "run") as run:
+            rc, _, err = d.Api("o/r", deadline=time.monotonic() - 1)._gh(
+                ["api", "x"])
+            self.assertEqual(rc, 1)
+            self.assertIn("time budget is spent", err)
+            run.assert_not_called()
+            run.return_value = subprocess.CompletedProcess([], 0, "", "")
+            d.Api("o/r", deadline=time.monotonic() + 5)._gh(["api", "x"])
+            self.assertLessEqual(run.call_args.kwargs["timeout"], 5)
+
+    def test_main_bounds_the_listing_by_the_run_budget(self):
+        import subprocess
+        from unittest import mock
+        reg = Path(self.tmp.name) / "register.json"
+        reg.write_text(json.dumps([entry()]))
+        with mock.patch.object(d, "RUN_BUDGET", -1), \
+                mock.patch.object(subprocess, "run") as run:
+            rc = d.main(["--register", str(reg)],
+                        env={"GITHUB_REPOSITORY": "o/r",
+                             "GITHUB_STEP_SUMMARY": str(self.summary)})
+        self.assertEqual(rc, 1)
+        run.assert_not_called()
+        self.assertIn("time budget is spent", self.summary.read_text())
+
     def test_hanging_preconditions_stay_within_the_run_budget(self):
         from unittest import mock
         slow = [sys.executable, "-c", "import time; time.sleep(30)"]
@@ -520,7 +561,7 @@ class Untouched(Base):
                      precondition=slow)]
         api = FakeApi([alert(1), alert(2, rule="py/two")])
         start = time.monotonic()
-        with mock.patch.object(d, "RUN_BUDGET", 1, create=True):
+        with mock.patch.object(d, "RUN_BUDGET", 1):
             rc, text = self.run_main(reg, api, timeout=4)
         self.assertLess(time.monotonic() - start, 3.5)
         self.assertEqual(rc, 1)
