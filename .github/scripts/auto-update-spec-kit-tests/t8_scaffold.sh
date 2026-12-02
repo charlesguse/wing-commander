@@ -145,14 +145,20 @@ scaffold_run() { # scaffold_run <marker-file-name>  -> echoes the push step's ex
 # e2e-agent's clone of the scaffold, a spec.md written into it the way the
 # agent writes one (or nothing), its "Bundle the agent's output" step, then
 # e2e-stage's best-effort push from the workspace scaffold_run left.
-agent_run() { # agent_run <write|nothing> -> echoes the push step's exit code
+agent_run() { # agent_run <write|nothing|commitfail> -> echoes the push step's exit code
   (
     unset GH_TOKEN
     workspace "$RUNDIR/a"; cd "$RUNDIR/a"
     git clone -q "$RUNNER_TEMP/e2e-scaffold/e2e-scaffold.bundle" e2e-scratch
-    if [ "$1" = write ]; then
+    if [ "$1" != nothing ]; then
       mkdir -p e2e-scratch/specs/001-smoke
       echo "A disposable smoke-test feature." > e2e-scratch/specs/001-smoke/spec.md
+    fi
+    if [ "$1" = commitfail ]; then
+      # A commit that fails for a reason other than "nothing to commit":
+      # signing demanded through a signer that always fails.
+      git -C e2e-scratch config commit.gpgsign true
+      git -C e2e-scratch config gpg.program false
     fi
     GHA_SUBST=()
     run_step "$AGENT_BUNDLE_STEP"
@@ -222,6 +228,13 @@ echo "--- an agent that wrote nothing pushes nothing ---"
 rc="$(agent_run nothing)"
 check "empty agent-output push exit code" "$rc" "0"
 check "empty agent output adds no commit" "$(remote rev-list --count "$BRANCH" 2>/dev/null || echo missing)" "2"
+
+echo
+echo "--- an agent output whose commit fails is not bundled as the scaffold alone ---"
+rc="$(agent_run commitfail)"
+check "a failed agent-output commit fails the bundle step" "$rc" "agent-bundle-failed"
+check "and nothing reaches the scratch branch" \
+  "$(remote rev-list --count "$BRANCH" 2>/dev/null || echo missing)" "2"
 
 echo
 echo "--- third scaffold: the failure was not a one-off, so neither is the check ---"
@@ -344,7 +357,11 @@ for step in wf["jobs"]["e2e-agent"]["steps"]:
 PY
 )"
 check_contains "the agent step declares SPECIFY_INIT_DIR" "$DECIDE_ENV" "e2e-scratch"
-check_contains "and it is absolute, not resolved against the agent's cwd" "$DECIDE_ENV" "github.workspace"
+check_contains "and it is absolute, not resolved against the agent's cwd" "$DECIDE_ENV" "steps.paths.outputs.workspace"
+# The in-job path: in a container job the github.workspace expression is the
+# host's path, which does not exist inside the container.
+check "and it is the in-job path, not the host's github.workspace" \
+  "$(printf '%s' "$DECIDE_ENV" | grep -c 'github\.workspace')" "0"
 
 
 # The owner's decision (2026-12-01): the agent step runs in e2e-agent with the

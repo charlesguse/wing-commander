@@ -2186,8 +2186,10 @@ jobs:
           # `.specify/scripts/bash/common.sh` at v0.12.4, the pin, and v0.16.4,
           # the candidate. Absolute, not `e2e-scratch`: a relative value is
           # resolved against `$(pwd)`, and the agent's shell need not start
-          # where we think it does.
-          SPECIFY_INIT_DIR: ${{ github.workspace }}/e2e-scratch
+          # where we think it does. The in-job workspace (steps.paths), like
+          # the Write/Edit grants below: in a container job the expression
+          # `github.workspace` is the host's path, which does not exist there.
+          SPECIFY_INIT_DIR: ${{ steps.paths.outputs.workspace }}/e2e-scratch
         with:
           claude_code_oauth_token: ${{ secrets.claude-code-oauth-token }}
           anthropic_api_key: ${{ secrets.anthropic-api-key }}
@@ -2405,8 +2407,13 @@ jobs:
           wc_harden_git_env
           cd e2e-scratch
           git add -A
-          git -c user.name=e2e-agent -c user.email=e2e-agent@localhost \
-            commit --quiet --no-verify -m "chore: e2e-stage agent output" || true
+          # Nothing staged is the one case with no commit to make; any other
+          # commit failure fails this step rather than bundling the scaffold
+          # alone as if the agent had written nothing.
+          if ! git diff --cached --quiet; then
+            git -c user.name=e2e-agent -c user.email=e2e-agent@localhost \
+              commit --quiet --no-verify -m "chore: e2e-stage agent output"
+          fi
           git bundle create --quiet "$RUNNER_TEMP/e2e-agent-output.bundle" HEAD
 
       - name: Upload the agent's output
