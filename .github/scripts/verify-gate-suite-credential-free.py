@@ -36,12 +36,10 @@ For every site in wc_gate_suite_sites.SITES:
 For every job in CREDENTIAL_FREE_JOBS -- a job outside the gate-suite
 sites that runs code it did not write, such as auto-update-spec-kit.yml's
 `verify`, which runs the prepared candidate's own .specify/scripts -- rule
-2 holds as well, except that the job keeps the `environment:` binding
-every job of a published stage carries (specs/031, Gate 7): no App-token
-mint, no id-token, and no secret named but the image pull. The binding
-itself still puts that environment's secrets in the job's `secrets`
-context and holds the job to its protection rules; whether `verify` keeps
-it is the owner's decision. Each such workflow is loaded beside the
+2 holds as well, `environment:` included: no binding (it would put that
+environment's secrets in the job's `secrets` context), no App-token mint,
+no id-token, and no secret named but the image pull. Gate 7 registers such
+a job as unbound by design. Each such workflow is loaded beside the
 covered workflows, so the paragraph below covers its other jobs too.
 For every job in the covered workflows (wc_gate_suite_sites
 .COVERED_WORKFLOWS) that is NOT credential-free by rule 2, no `run:` step
@@ -81,9 +79,8 @@ workflow's top-level env:, read the way rule 2 reads them (`secrets[...]`,
 a whole `secrets` context in a ${{ }}, any letter case);
 `container.credentials` may name the image-pull pair and nothing else. The job's own read-only github.token is allowed: the
 decision names the four above.
-A job in CREDENTIAL_FREE_JOBS (rule 2 above already holds it) keeps the
-environment: binding that registration allows; every other candidate job
-binds none. A job in EXEMPT_CANDIDATE_JOBS is skipped while it still runs candidate
+No candidate job binds an environment, a CREDENTIAL_FREE_JOBS one
+included. A job in EXEMPT_CANDIDATE_JOBS is skipped while it still runs candidate
 code, and fails as stale once it no longer needs the entry; an
 EXEMPT_ADOPTED_RELEASE_JOBS entry fails as stale once its job no longer
 runs the CLI. The updater (UPDATER_WORKFLOW) must have at least one
@@ -138,7 +135,7 @@ IMAGE_PULL_SECRET_RE = re.compile(
     r"secrets\s*\.\s*container-registry-(?:username|password)(?![\w-])")
 
 # (workflow, job) -> why the job must stay credential-free. Each is held to
-# rule 2 with its environment: binding allowed (see the module docstring).
+# the whole of rule 2 (see the module docstring).
 CREDENTIAL_FREE_JOBS = {
     ("auto-update-spec-kit.yml", "verify"): (
         "runs the prepared candidate's own .specify/scripts; no step reads the "
@@ -196,9 +193,8 @@ def names_credential(node):
     return False
 
 
-def credential_problems(job_id, job, allow_environment=False, workflow_env=None):
+def credential_problems(job_id, job, workflow_env=None):
     """Rule 2: why `job` is not credential-free ([] when it is).
-    `allow_environment` keeps a published stage's environment: binding.
     `workflow_env` is the workflow's top-level env:, which every job gets."""
     problems = []
     if names_credential(workflow_env):
@@ -218,7 +214,7 @@ def credential_problems(job_id, job, allow_environment=False, workflow_env=None)
             job_id, perms))
     if "secrets" in job:
         problems.append("{0}: passes secrets: to a called workflow".format(job_id))
-    if "environment" in job and not allow_environment:
+    if "environment" in job:
         problems.append("{0}: binds an environment: (its secrets would be reachable)".format(
             job_id))
     scan = {k: v for k, v in job.items() if k != "steps"}
@@ -396,10 +392,8 @@ def candidate_code(job, adopted=False):
     return why
 
 
-def candidate_credential_problems(job_id, job, allow_environment=False, workflow_env=None):
+def candidate_credential_problems(job_id, job, workflow_env=None):
     """Why a candidate-code job holds a credential the decision forbids.
-    `allow_environment`: the job is in CREDENTIAL_FREE_JOBS, whose rule 2
-    already holds it and leaves its environment: binding to the owner.
     `workflow_env` is the workflow's top-level env:, which every job gets."""
     problems = []
     hit = names_candidate_credential(workflow_env)
@@ -415,7 +409,7 @@ def candidate_credential_problems(job_id, job, allow_environment=False, workflow
             if str(level) not in READ_SCOPES:
                 problems.append("{0}: permissions {1}: {2} is above read".format(
                     job_id, scope, level))
-    if "environment" in job and not allow_environment:
+    if "environment" in job:
         problems.append("{0}: binds an environment: (its secrets would be reachable)".format(
             job_id))
     scan = {k: v for k, v in job.items() if k != "steps"}
@@ -470,21 +464,20 @@ def check_candidate_docs(docs, exempt, adopted=None):
                                 "it no longer runs the Spec Kit CLI; drop the "
                                 "entry".format(name, job_id))
             why = candidate_code(job or {}, adopted=key in adopted)
-            env_ok = key in CREDENTIAL_FREE_JOBS
             runs_any = runs_any or bool(why)
             if key in exempt:
                 if not why:
                     problems.append("{0}: candidate exemption for job {1!r} is stale -- it "
                                     "no longer runs candidate code; drop the entry".format(
                                         name, job_id))
-                elif not candidate_credential_problems(job_id, job or {}, env_ok, workflow_env):
+                elif not candidate_credential_problems(job_id, job or {}, workflow_env):
                     problems.append("{0}: candidate exemption for job {1!r} is stale -- it "
                                     "is credential-free now; drop the entry".format(
                                         name, job_id))
                 continue
             if not why:
                 continue
-            for p in candidate_credential_problems(job_id, job or {}, env_ok, workflow_env):
+            for p in candidate_credential_problems(job_id, job or {}, workflow_env):
                 problems.append("{0}: job {1!r} runs candidate code ({2}) and {3} -- "
                                 "candidate code runs only in a job with no App token, "
                                 "App key, scratch-repository token or id-token".format(
@@ -529,7 +522,7 @@ def check_docs(docs, sites, exempt, cf_jobs=None):
         if not isinstance(jobs, dict) or not isinstance(jobs.get(job_id), dict):
             raise Undeterminable("{0}: credential-free job {1!r} not found".format(
                 name, job_id))
-        for p in credential_problems(job_id, jobs[job_id], allow_environment=True,
+        for p in credential_problems(job_id, jobs[job_id],
                                      workflow_env=docs[name].get("env")):
             problems.append("{0}: {1} -- this job must stay credential-free: it {2}".format(
                 name, p, why))
@@ -755,10 +748,15 @@ def _mutations():
         _verify(docs)["steps"][0]["with"].pop("persist-credentials")
 
     def site_binds_environment(docs):
-        # allow_environment is for CREDENTIAL_FREE_JOBS only: a gate-suite
-        # site job that binds one is still caught.
+        # Rule 2 holds a gate-suite site job to no environment: binding.
         docs["board-loop.yml"]["jobs"]["gate-suite-fix"]["environment"] = {
             "name": "${{ inputs.environment }}"}
+
+    def updater_verify_binds_environment(docs):
+        # The shape verify carried before it was held to rule 2 whole.
+        _verify(docs)["environment"] = {
+            "name": "${{ inputs.environment }}",
+            "deployment": "${{ inputs.environment-deployment }}"}
 
     def updater_verify_whole_context(docs):
         _verify(docs)["steps"][-1].setdefault("env", {})["ALL"] = "${{ toJSON(secrets) }}"
@@ -818,6 +816,9 @@ def _mutations():
         ("updater verify's checkout persists credentials", updater_verify_persisted_checkout,
          "verify: step 'Checkout consumer repository (bootstrap, default token)': "
          "actions/checkout without persist-credentials"),
+        ("updater verify binds an environment", updater_verify_binds_environment,
+         "verify: binds an environment: (its secrets would be reachable) -- this job must "
+         "stay credential-free"),
         ("gate-suite-fix binds an environment", site_binds_environment,
          "site board-fix: gate-suite-fix: binds an environment"),
         ("updater verify dumps the whole secrets context", updater_verify_whole_context,
@@ -911,6 +912,13 @@ def _candidate_mutations():
 
     def scaffold_environment(docs):
         jobs(docs)["e2e-scaffold"]["environment"] = {"name": "${{ inputs.environment }}"}
+
+    def verify_environment(docs):
+        # A CREDENTIAL_FREE_JOBS job is held to the candidate rule whole,
+        # environment: included (#1442 removed the binding rule 2 allowed).
+        jobs(docs)["verify"]["environment"] = {
+            "name": "${{ inputs.environment }}",
+            "deployment": "${{ inputs.environment-deployment }}"}
 
     def agent_no_permissions(docs):
         del jobs(docs)["e2e-agent"]["permissions"]
@@ -1015,6 +1023,8 @@ def _candidate_mutations():
         ("e2e-agent mints the scratch token", agent_scratch_mint, "mints an App token"),
         ("prepare-candidate granted id-token: write", candidate_id_token, "above read"),
         ("e2e-scaffold bound to an environment", scaffold_environment, "binds an environment"),
+        ("the registered credential-free verify bound to an environment",
+         verify_environment, "job 'verify' runs candidate code"),
         ("e2e-agent inherits the workflow's permissions", agent_no_permissions,
          "no job-level permissions"),
         ("e2e-scaffold handed the scratch token", scaffold_scratch_token, "WC_SCRATCH_TOKEN"),

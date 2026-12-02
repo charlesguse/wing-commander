@@ -268,6 +268,24 @@ CASES = [
      {"stage.yml": stage(job("gate-suite-implement-cycle", UNBOUND))},
      True, ("'gate-suite-implement-cycle'", "no environment")),
 
+    # The Spec Kit updater's verify job: the same credential-free shape.
+    ("registered exemption: an unbound verify in auto-update-spec-kit.yml "
+     "passes beside bound siblings",
+     {"auto-update-spec-kit.yml": stage(job("act", BOUND),
+                                        job("verify", UNBOUND))},
+     False, ()),
+
+    ("the verify exemption is asserted, not merely skipped: binding verify "
+     "back fails",
+     {"auto-update-spec-kit.yml": stage(job("act", BOUND),
+                                        job("verify", BOUND))},
+     True, ("'verify'", "environment:")),
+
+    ("the verify exemption is file-scoped: the same unbound job in another "
+     "stage still fails",
+     {"stage.yml": stage(job("verify", UNBOUND))},
+     True, ("'verify'", "no environment")),
+
     ("the exemption is job-name-scoped: a differently named unbound job in "
      "a file that also has the exempt one still fails",
      {"stage.yml": stage(job("verify-image-prerequisites", UNBOUND),

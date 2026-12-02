@@ -830,6 +830,12 @@ jobs:
                           # specs/133-post-agent-gate-verdict: the same shape,
                           # the full suite after the agent.
                           ("implement.yml", "gate-suite-implement-post"),
+                          # The Spec Kit updater's verify job runs the
+                          # prepared candidate's own .specify/scripts
+                          # holding `contents: read` and no App token, so
+                          # it is unbound for the same reason; Gate 152
+                          # holds it to that shape, environment: included.
+                          ("auto-update-spec-kit.yml", "verify"),
                           # The same shape for upstream code (owner decision,
                           # 2026-12-01; Gate 152): the jobs that run a Spec Kit
                           # candidate's CLI or scripts hold no credential,
@@ -837,25 +843,30 @@ jobs:
                           ("auto-update-spec-kit.yml", "prepare-candidate"),
                           ("auto-update-spec-kit.yml", "e2e-scaffold"),
                           ("auto-update-spec-kit.yml", "e2e-agent")):
+                      # (canonical copy: credential-free-unbound; do not condense)
                       # specs/095-agent-code-credential-containment: the
                       # credential-free job that runs the spec branch's gate
-                      # suite is deliberately unbound, file- and job-scoped.
-                      # It holds `contents: read` and no App token, and it
-                      # executes agent-authored code: binding an environment
-                      # would bring that environment's secrets into the one
-                      # job of the stage built to hold none, and cost an
-                      # approval prompt per cycle for a job that writes
-                      # nothing. The job that acts -- implement -- stays
-                      # bound. docs/adoption.md lists it as the third
-                      # registered exception. Asserted in the deviating
-                      # direction, like verify-image-prerequisites above.
+                      # suite is deliberately unbound, file- and job-scoped,
+                      # and so are the Spec Kit updater's verify,
+                      # prepare-candidate, e2e-scaffold and e2e-agent jobs,
+                      # which follow that precedent. Each holds `contents: read`
+                      # and no App token, and executes code the pipeline did
+                      # not write: binding an environment would bring that
+                      # environment's secrets into the one job of the stage
+                      # built to hold none, and cost an approval prompt per
+                      # call for a job that writes nothing. The job that
+                      # acts on its result -- implement, or the updater's
+                      # act -- stays bound. docs/adoption.md lists the
+                      # implement jobs as the third registered exception and
+                      # those four updater jobs as the fourth. Asserted in the
+                      # deviating direction, like verify-image-prerequisites
+                      # above.
                       if "environment" in job:
                           print(f"::error file={f}::job '{jname}' "
                                 f"carries an environment: block. It is deliberately "
-                                f"unbound (specs/095; Gate 152): it runs agent-authored "
-                                f"or upstream candidate code and "
-                                f"must hold no credential, environment secrets "
-                                f"included. Remove the block, or change this gate and "
+                                f"unbound (specs/095): it runs code the pipeline did "
+                                f"not write and must hold no credential, environment "
+                                f"secrets included. Remove the block, or change this gate and "
                                 f"docs/adoption.md's registered-exception list "
                                 f"together.")
                           failures += 1
@@ -4732,9 +4743,8 @@ jobs:
       # undeterminable job graph fails loud. The same credential-free rule
       # holds each job in its CREDENTIAL_FREE_JOBS (auto-update-spec-kit's
       # verify, which runs the prepared candidate's own scripts) to no App
-      # token, no id-token and no secret named but the image pull (its
-      # environment: binding stays, so that environment's secrets remain in
-      # its secrets context). Path triggers: .github/workflows/**,
+      # token, no id-token, no environment: binding and no secret named but
+      # the image pull. Path triggers: .github/workflows/**,
       # .github/actions/** and .github/scripts/** above.
       # Numbered 152, not 144: 141-146 were taken by spec 110's PR #982 and
       # 147-148 by spec 112's PR #1003.
