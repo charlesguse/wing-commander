@@ -198,3 +198,45 @@ MVP = Phases 1–3 (register validator, listing, runner, dismissal). However US2
   - .github/scripts/dismiss_decided_alerts.py
 
   Detail: Fail fast in main when GITHUB_REPOSITORY is empty and no fixture is supplied.
+
+## Review Gate Round 2 Findings
+
+- [ ] Review finding: Alert listing omits PR refs
+
+  code-scanning/alerts is called with no ref, so it defaults to the default branch and may miss alerts that exist only on refs/pull/N/merge, which the workflow exists to dismiss.
+
+  - .github/scripts/dismiss_decided_alerts.py
+
+  Detail: A PR-only alert is not listed, so the run reports 'Nothing to dismiss' and exits 0 while the PR check stays red.
+
+- [ ] Review finding: updated_at > created_at treated as possibly reopened
+
+  Any re-analysed alert has updated_at later than created_at, so it is skipped as 'possibly-reopened' and never dismissed, while the run stays green.
+
+  - .github/scripts/dismiss_decided_alerts.py
+
+  Detail: Needs a stronger reopen signal, such as the alert's state history, or the skip should count as a visible failure.
+
+- [ ] Review finding: Precondition exit 1 labelled precondition-failed
+
+  A crashing precondition script also exits 1, so a check that never ran is reported as a false repository fact.
+
+  - .github/scripts/dismiss_decided_alerts.py
+
+- [ ] Review finding: Process group reaped only on timeout
+
+  A precondition that exits normally can leave grandchildren running, because os.killpg runs only on timeout.
+
+  - .github/scripts/dismiss_decided_alerts.py
+
+- [ ] Review finding: Gate tests continue-on-error by substring
+
+  The text test over the whole workflow file also matches comments, so a comment mentioning it turns the gate red.
+
+  - .github/scripts/verify-dismiss-decided-alerts.py
+
+- [ ] Review finding: gh api calls have no timeout
+
+  Api._gh runs subprocess.run with no timeout, so a hung gh call blocks until the 20-minute job timeout.
+
+  - .github/scripts/dismiss_decided_alerts.py
