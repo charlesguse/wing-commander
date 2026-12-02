@@ -108,7 +108,7 @@ As a maintainer, I want a gate that fails when a job that runs candidate code is
 - **FR-009**: Runs with no candidate MUST NOT gain any job compared with today.
 - **FR-010**: The rule (FR-001 to FR-005) and its gate (FR-008) MUST cover every workflow in this repository that can execute an unadopted Spec Kit release. Today only the Spec Kit updater workflow does (`prepare`, `verify`, `e2e-stage`), so the wider scope changes no behaviour now; a workflow that later gains such a path is covered without a further change to the rule.
 - **FR-011**: Candidate runs MAY add any number of extra jobs and Actions minutes needed to isolate candidate code; isolation takes precedence over cost. Runs with no candidate still add nothing (FR-009).
-- **FR-012**: The reference documentation that lists the updater's jobs and switches MUST be updated in the same change to describe the candidate/credentialed split.
+- **FR-012**: The reference documentation that lists the updater's jobs and switches MUST be updated in the same change to describe the candidate/credentialed split. The live contracts that describe the jobs this feature splits (`specs/034-e2e-verification-tier/contracts/e2e-verification-tier.md`, whose `e2e-stage` today holds the bot token, clones the scratch repository with a token, resets and force-pushes the scaffold before the agent runs, and pushes the produced spec.md; and `specs/027-auto-update-spec-kit/contracts/auto-update-spec-kit-workflow.md` wherever it describes those jobs) MUST be amended in the same change. The scratch branch's reset and scaffold push move with the agent-result push into the credentialed scratch-push job (FR-007).
 
 ### Key Entities
 
@@ -137,3 +137,6 @@ As a maintainer, I want a gate that fails when a job that runs candidate code is
 - Once a release is adopted, its code runs in every stage with credentials as it does today; this feature does not change that.
 - Behaviour of the updater for consumers that call it as a reusable workflow stays compatible; the published contract does not change.
 - Starting point: #1432 (merged) already made the updater's `verify` job credential-free and put it under Gate 152; #1433 (open at 2026-12-01) proposes the same for `prepare` and `e2e-stage`. The plan builds on these rather than redoing them.
+
+[NEEDS CLARIFICATION: What must a credentialed job do differently to treat a candidate job's output as 'the candidate job's claim, never proof' (FR-003)?]
+[NEEDS CLARIFICATION: Does FR-009/SC-005's 'no added jobs' count a new job that is defined but skipped on a run with no candidate?]
