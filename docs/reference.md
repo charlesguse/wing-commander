@@ -94,8 +94,10 @@ clarification questions, merge the spec PR, merge the plan PR when
 | Kill switch | `WING_COMMANDER_SPEC_REVIEW_PAUSED` |
 
 [CLAUDE.md](../CLAUDE.md) separately tells sessions to give a spec PR at most
-three review rounds before the owner decides. That is a rule for sessions; the
-5 above is this workflow's own budget.
+four review rounds before the owner decides. That is a rule for sessions; the
+5 above is this workflow's own budget. A fix PR's review loop has the same
+two numbers: the session stops and asks when pass 4 is not clean, and the
+loop's budget is 5.
 
 ### Shared PR reviewer
 
