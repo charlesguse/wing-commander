@@ -538,6 +538,25 @@ def evaluate_if(expr, ctx, known=None):
     return truthy(evaluate(expr, ctx, known))
 
 
+STATUS_FUNCS = ("success", "failure", "cancelled", "always")
+
+
+def implicit_if(cond):
+    """`if: cond` as GitHub evaluates it: an absent if: is success(), and
+    one that CALLS no status function (read from its tokens, so
+    `'always()'` inside a string literal is not a call) is wrapped in
+    success() &&. Trimmed of white space and an optional ${{ }}."""
+    expr = str(cond).strip() if cond not in (None, "") else "success()"
+    m = re.fullmatch(r"\$\{\{(.*)\}\}", expr, re.S)
+    expr = m.group(1) if m else expr
+    toks = tokenize(expr)
+    if any(kind == "name" and val.lower() in STATUS_FUNCS
+           and i + 1 < len(toks) and toks[i + 1] == ("op", "(")
+           for i, (kind, val) in enumerate(toks)):
+        return expr
+    return "success() && (" + expr + ")"
+
+
 def segments(template):
     """A string field -> [("text", s) | ("expr", src), ...]. A `}}` inside a
     quoted literal does not end the expression, as on GitHub; an

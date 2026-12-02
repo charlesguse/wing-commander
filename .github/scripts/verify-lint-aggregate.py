@@ -11,11 +11,39 @@ reader matches. This gate holds the aggregate's behaviour (contract items 2,
     which jobs are PR-time) and nothing that is not a job;
   * its job `if:` and its step's `if:`, evaluated with wc_gha_expr over
     every event and every needs-result combination, on a run that was and
-    was not cancelled: on `pull_request` both are true in every state (so a
-    failed, cancelled or skipped unit, or a cancelled run, still runs the
-    step and turns the check red rather than leaving it skipped); on
-    `push`, `schedule` and `workflow_dispatch` the job is false, and so is
-    every unit's, so neither changes the run's conclusion;
+    was not cancelled, are true in every state (so a failed, cancelled or
+    skipped unit, or a cancelled run, still runs the step and turns the
+    check red rather than leaving it skipped), on `push`, `schedule` and
+    `workflow_dispatch` as on `pull_request`;
+  * every unit's job `if:` is true on every one of those events, so the
+    push to main and the daily schedule run the whole suite and a main that
+    two separately green pull requests broke turns red (#889, owner
+    decision 2026-12-02: a unit gated to pull_request left those runs with
+    names-and-tags alone). Report-only: nothing here blocks on that run;
+  * the workflow keeps a schedule: trigger and a push: trigger filtered to
+    branches: [main] alone (_trigger_problems), the two triggers that
+    reasoning rests on;
+  * every unit's job `if:` and the aggregate's are false on a dispatch on
+    any ref but main (OFF_MAIN_DISPATCH; code review of #1453, pass 1):
+    that run's checks land on the ref's head commit, which a pull request's
+    readiness reads as its own, so a dispatch on a PR's branch would hold
+    the PR red or set aside its cancelled run with a verdict on the head's
+    tree, not on its merge with main;
+  * no unit step reads the pull request (PR_CONTEXT_RE: its number, base or
+    head ref, the event payload, a refs/pull/ ref) unless its own `if:` is
+    `github.event_name == 'pull_request'`, alone or as the first operand of
+    an `&&` with no `||` outside parentheses after it (_pr_guard_problem;
+    Gate 174 also wants `!cancelled()` there, so the form to write is
+    `github.event_name == 'pull_request' && !cancelled()`), so a step that would compare against a PR base is skipped on push and
+    schedule rather than running against nothing and passing vacuously.
+    That is a rule about the if:'s shape, read from wc_gha_expr's tokens,
+    not about how it would evaluate: any other if:, however it would
+    evaluate, fails with the form to write (owner decision 2026-12-02,
+    after four review passes of #1453 each found an if: that evaluating
+    every context misjudged). No unit sets a job-level key (env,
+    container, defaults, strategy...) from it at all. A script that reads
+    $GITHUB_BASE_REF or the event file itself is not scanned here (no
+    unit's script does, as of #1453);
   * its step, run for real under the shell CI gives it (`bash -e`, via
     wc_shell_harness.production_shell) with `NEEDS` set the way
     `toJSON(needs)` renders it, exits non-zero unless every result is
@@ -56,10 +84,26 @@ AGGREGATE = "lint"
 EVENTS = ("pull_request", "push", "schedule", "workflow_dispatch")
 RESULTS = ("success", "failure", "cancelled", "skipped")
 NEEDS_ENV = "${{ toJSON(needs) }}"
-STATUS_FUNCS = ("success", "failure", "cancelled", "always")
+# github.ref per run: a pull_request run's merge ref; every other event of
+# this workflow runs on main (push is branches: [main], schedule runs on the
+# default branch) or on the ref a dispatch names.
+MAIN_REF = "refs/heads/main"
+PR_REF = "refs/pull/5/merge"
+# A dispatch on another branch: no unit and no aggregate may run there.
+OFF_MAIN_DISPATCH = ("workflow_dispatch", "refs/heads/feature")
+# What a unit step reads of the pull request. Off pull_request each is empty
+# (github.base_ref, the payload's pull_request) or absent (refs/pull/), so a
+# step reading one must be kept to pull_request by its own `if:`.
+# github.event with no property after it is the whole payload (toJSON, an
+# index, a bare ${{ github.event }}), and github.event_path its file.
+PR_CONTEXT_RE = re.compile(
+    r"github\.event\.pull_request|github\.event\.number|github\.(?:base|head)_ref"
+    r"|github\.event(?![\w.-])|github\.event_path"
+    r"|GITHUB_(?:BASE|HEAD)_REF|GITHUB_EVENT_PATH"
+    r"|refs/pull/")
 
 
-def _ctx(event, results, run_cancelled, job_level):
+def _ctx(event, results, run_cancelled, job_level, ref=None):
     """The status functions GitHub resolves for an `if:`.
 
     Job level: success()/failure() read the needed jobs' results. Step
@@ -77,28 +121,16 @@ def _ctx(event, results, run_cancelled, job_level):
         failed = any(r == "failure" for r in vals)
     else:
         ok, failed = not run_cancelled, False
-    return {"github.event_name": event, "always()": True,
+    if ref is None:
+        ref = PR_REF if event == "pull_request" else MAIN_REF
+    return {"github.event_name": event, "github.ref": ref, "always()": True,
             "cancelled()": run_cancelled, "success()": ok,
             "failure()": failed}
 
 
 def _runs(cond, ctx):
-    """Whether a job/step with `if: cond` runs. An absent if: is success()."""
-    expr = str(cond).strip() if cond not in (None, "") else "success()"
-    if not _has_status_call(expr):
-        expr = "success() && (" + expr.replace("${{", "").replace("}}", "") + ")"
-    return gha.evaluate_if(expr, ctx, known=("github.",))
-
-
-def _has_status_call(expr):
-    """Whether `expr` CALLS a status function, read from its tokens as
-    GitHub parses it: `'always()'` inside a string literal is not a call,
-    and GitHub still wraps such an if: in the implicit success() &&."""
-    m = re.fullmatch(r"\$\{\{(.*)\}\}", expr.strip(), re.S)
-    toks = gha.tokenize(m.group(1) if m else expr)
-    return any(kind == "name" and val.lower() in STATUS_FUNCS
-               and i + 1 < len(toks) and toks[i + 1] == ("op", "(")
-               for i, (kind, val) in enumerate(toks))
+    """Whether a job/step with `if: cond` runs."""
+    return gha.evaluate_if(gha.implicit_if(cond), ctx, known=("github.",))
 
 
 def _names(text, unit):
@@ -161,6 +193,114 @@ def _timeout_problem(agg):
     return None
 
 
+# A unit's keys that hold no step: its env, container, services, defaults,
+# strategy and the rest all apply to every step, on every event.
+_JOB_OWN_KEYS = ("steps", "if", "name", "needs")
+# What a failure says to a step that only names PR context as text.
+AS_TEXT_HINT = ("; a step that only names it as text (a gate scanning other "
+                "workflows) moves that text into a script under "
+                ".github/scripts/, which this check does not read")
+
+
+# The one if: a unit step that reads the pull request may carry: this
+# comparison alone, or as the first operand of a top-level && chain. Off
+# pull_request it is false, so && is false whatever follows it.
+PR_GUARD = (("name", "github.event_name"), ("op", "=="),
+            ("str", "'pull_request'"))
+# The form to write passes Gate 174 too, which wants !cancelled() on every
+# unit step (contract item 7); the bare guard alone would fail it.
+PR_GUARD_HINT = ("write `if: github.event_name == 'pull_request' && "
+                 "!cancelled()` (anything more follows with && and no || "
+                 "outside parentheses)")
+
+
+def _pr_guard_problem(cond):
+    """None when `if: cond`, trimmed of white space and an optional ${{ }},
+    is PR_GUARD alone or PR_GUARD && more with no `||` outside parentheses
+    in the more; otherwise what it is instead. Read from wc_gha_expr's
+    tokens, so spacing and quoting cannot fool it; nothing is evaluated,
+    so an if: that would only happen to stay on pull_request fails too."""
+    if not isinstance(cond, str) or not cond.strip():
+        return "it has no if:" if cond in (None, "") else \
+            "its if: is {0!r}".format(cond)
+    expr = cond.strip()
+    m = re.fullmatch(r"\$\{\{(.*)\}\}", expr, re.S)
+    try:
+        toks = gha.tokenize(m.group(1) if m else expr)
+    except ValueError as err:
+        return "its if: {0!r}: {1}".format(cond, err)
+    if tuple(toks[:3]) != PR_GUARD:
+        return "its if: {0!r} does not begin with that comparison".format(
+            cond)
+    rest = toks[3:]
+    if rest and rest[0] != ("op", "&&"):
+        return "its if: {0!r} follows that comparison with {1}, not " \
+            "&&".format(cond, rest[0][1])
+    depth = 0
+    for tok in rest[1:]:
+        depth += {("op", "("): 1, ("op", ")"): -1}.get(tok, 0)
+        if tok == ("op", "||") and depth <= 0:
+            return "its if: {0!r} has an || outside parentheses, which " \
+                "runs the step without that comparison".format(cond)
+    return None
+
+
+def _pr_context_problems(job_id, job):
+    """A unit step that reads the pull request (or a unit-level key that
+    does: its env, container, defaults, strategy...) runs only under
+    PR_GUARD (_pr_guard_problem): off pull_request that context is empty,
+    and the step would compare against nothing and pass."""
+    out = []
+    job_keys = yaml.safe_dump({k: v for k, v in (job or {}).items()
+                               if k not in _JOB_OWN_KEYS})
+    hit = PR_CONTEXT_RE.search(job_keys)
+    if hit:
+        out.append("unit '{0}' sets a job-level key from the pull request "
+                   "({1}), which is empty on push and schedule{2}".format(
+                       job_id, hit.group(0), AS_TEXT_HINT))
+    for i, step in enumerate(job.get("steps") or []):
+        body = yaml.safe_dump({k: v for k, v in (step or {}).items()
+                               if k not in ("name", "if")})
+        hit = PR_CONTEXT_RE.search(body)
+        if not hit:
+            continue
+        problem = _pr_guard_problem(step.get("if"))
+        if problem:
+            out.append("unit '{0}' step {1!r} reads the pull request ({2}), "
+                       "which is empty on push and schedule, and {3}; {4}"
+                       "{5}".format(job_id,
+                                    step.get("name") or "step {0}".format(i),
+                                    hit.group(0), problem, PR_GUARD_HINT,
+                                    AS_TEXT_HINT))
+    return out
+
+
+def _trigger_problems(doc):
+    """The triggers item 9 rests on (code review of #1453, pass 4): a
+    schedule, so main gets its daily run, and a push filtered to main
+    alone, since a unit's if: lets every push through and _ctx tries push
+    at MAIN_REF only. A push to any other branch would put the units'
+    checks and `lint` on that branch's head, which a pull request's
+    readiness reads as its own."""
+    on = doc.get(True, doc.get("on"))
+    on = on if isinstance(on, dict) else {}
+    out = []
+    if not on.get("schedule"):
+        out.append("the workflow has no schedule: trigger; main's daily run "
+                   "of the whole suite needs one")
+    push = on.get("push")
+    keys = sorted(set(push) - {"branches", "paths"}) \
+        if isinstance(push, dict) else []
+    if not isinstance(push, dict) or push.get("branches") != ["main"] \
+            or keys:
+        out.append("the push: trigger must be filtered to branches: [main] "
+                   "alone (it has {0!r}); a push to another branch runs "
+                   "every unit and lands `lint` on that branch's head, "
+                   "which a pull request's readiness reads as its "
+                   "own".format(push))
+    return out
+
+
 def check(doc, bash=None):
     """Failures (list of strings) for a parsed lint-workflows.yml."""
     bash = bash or harness.resolve_bash()
@@ -193,13 +333,24 @@ def check(doc, bash=None):
     if fails:
         return fails
 
-    # Item 9: on every other event no unit runs.
+    # Item 9: every unit runs on every event, not on pull_request alone,
+    # and none on a dispatch off main.
+    fails += _trigger_problems(doc)
+    off_event, off_ref = OFF_MAIN_DISPATCH
     for k in units:
-        for event in EVENTS[1:]:
-            if _runs(jobs[k].get("if"), _ctx(event, {}, False, True)):
-                fails.append("unit '{0}' runs on {1}; units must be skipped "
-                             "off pull_request".format(k, event))
+        for event in EVENTS:
+            if not _runs(jobs[k].get("if"), _ctx(event, {}, False, True)):
+                fails.append("unit '{0}' is skipped on {1}; every unit runs "
+                             "on push, schedule and dispatch too, so main's "
+                             "own runs run the suite".format(k, event))
                 break
+        if _runs(jobs[k].get("if"), _ctx(off_event, {}, False, True,
+                                         ref=off_ref)):
+            fails.append("unit '{0}' runs on a dispatch on a branch other "
+                         "than main; its checks would land on that branch's "
+                         "head, which a pull request's readiness reads as "
+                         "its own".format(k))
+        fails += _pr_context_problems(k, jobs[k])
 
     steps = agg.get("steps") or []
     if len(steps) != 1:
@@ -221,28 +372,43 @@ def check(doc, bash=None):
             for cancelled in (False, True):
                 runs = _runs(agg.get("if"),
                              _ctx(event, results, cancelled, True))
-                if event != "pull_request":
-                    if runs and job_bad is None:
-                        job_bad = ("the aggregate runs on {0}; it must be "
-                                   "skipped off pull_request".format(event))
-                    continue
                 state = "{0}{1}".format(
                     ", ".join("{0}={1}".format(k, v)
                               for k, v in results.items() if v != "success")
                     or "every unit success",
                     " on a cancelled run" if cancelled else "")
                 if not runs and job_bad is None:
-                    job_bad = ("the aggregate's job if: skips it on "
-                               "pull_request when {0}, which reads as green "
-                               "by omission; it needs always()".format(state))
+                    if all(v == "success" for v in results.values()) \
+                            and not cancelled:
+                        job_bad = ("the aggregate is skipped on {0}; it runs "
+                                   "on every event, so a run on main says "
+                                   "whether every shard passed".format(event))
+                    else:
+                        job_bad = ("the aggregate's job if: skips it on {0} "
+                                   "when {1}, which reads as green by "
+                                   "omission; it needs always()".format(
+                                       event, state))
                 if runs and not _runs(step.get("if"),
                                       _ctx(event, results, cancelled, False)):
                     if step_bad is None:
-                        step_bad = ("the aggregate step is skipped on "
-                                    "pull_request when {0}; its if: needs "
-                                    "always() so the check fails instead "
-                                    "of skipping".format(state))
+                        step_bad = ("the aggregate step is skipped on {0} "
+                                    "when {1}; its if: needs always() so the "
+                                    "check fails instead of skipping".format(
+                                        event, state))
     fails += [f for f in (job_bad, step_bad) if f]
+    # ...and never on a dispatch off main, where every unit is skipped.
+    for results in _combos(needs):
+        for cancelled in (False, True):
+            if _runs(agg.get("if"), _ctx(off_event, results, cancelled, True,
+                                         ref=off_ref)):
+                fails.append("the aggregate runs on a dispatch on a branch "
+                             "other than main, where the units are skipped; "
+                             "its `lint` check would land on that branch's "
+                             "head as a pull request's own")
+                break
+        else:
+            continue
+        break
 
     # Item 5 and SC-005: run the step itself.
     if not bash:
@@ -296,16 +462,17 @@ def _base():
     """The shipped `lint` job (parsed from lint-workflows.yml, so the
     mutation cases test the real step, never a copy) over synthetic units
     named from its own `needs`."""
-    pr = "github.event_name == 'pull_request'"
     with open(WORKFLOW, encoding="utf-8") as fh:
-        real = (yaml.safe_load(fh) or {}).get("jobs") or {}
+        doc = yaml.safe_load(fh) or {}
+    real = doc.get("jobs") or {}
     lint = copy.deepcopy(real[AGGREGATE])
-    jobs = {n: {"if": pr, "steps": []} for n in lint.get("needs") or []}
+    jobs = {n: {"if": (real.get(n) or {}).get("if"), "steps": []}
+            for n in lint.get("needs") or []}
     jobs["harness-tests"]["name"] = "harness tests"
     jobs["names-and-tags"] = {"if": "github.event_name != 'pull_request'",
                               "steps": []}
     jobs[AGGREGATE] = lint
-    return {"jobs": jobs}
+    return {"on": doc.get(True, doc.get("on")), "jobs": jobs}
 
 
 def self_test():
@@ -334,9 +501,13 @@ def self_test():
     case("a job if: with !cancelled() fails on a cancelled run",
          lambda d: j(d).update({"if": "${{ !cancelled() && " + pr + " }}"}),
          "on a cancelled run")
-    case("an aggregate that also runs on push fails",
-         lambda d: j(d).update({"if": "${{ always() }}"}),
-         "the aggregate runs on push")
+    case("an aggregate back to pull-request-only fails",
+         lambda d: j(d).update({"if": "${{ always() && " + pr + " }}"}),
+         "the aggregate is skipped on push")
+    case("an aggregate skipped on the schedule fails",
+         lambda d: j(d).update({"if": "${{ always() && github.event_name "
+                                "!= 'schedule' }}"}),
+         "the aggregate is skipped on schedule")
     case("a step with no if: fails on a cancelled run",
          lambda d: s(d).pop("if"), "aggregate step is skipped")
     case("a step guarded !cancelled() fails on a cancelled run",
@@ -387,9 +558,145 @@ def self_test():
     case("an unlisted PR-time shard fails",
          lambda d: d["jobs"].update({"lint-shard-99": {"if": pr, "steps": []}}),
          "'lint-shard-99' is not in")
-    case("a unit that also runs on push fails",
-         lambda d: d["jobs"]["lint-shard-2"].pop("if"),
-         "unit 'lint-shard-2' runs on push")
+    case("a shard back to pull-request-only fails",
+         lambda d: d["jobs"]["lint-shard-2"].update({"if": pr}),
+         "unit 'lint-shard-2' is skipped on push")
+    case("harness-tests back to pull-request-only fails",
+         lambda d: d["jobs"]["harness-tests"].update({"if": pr}),
+         "unit 'harness-tests' is skipped on push")
+    case("a shard skipped on the schedule alone fails",
+         lambda d: d["jobs"]["lint-shard-3"].update(
+             {"if": "github.event_name != 'schedule'"}),
+         "unit 'lint-shard-3' is skipped on schedule")
+    # PR context: what reads the pull request (PR_CONTEXT_RE), each under
+    # an if: that is not the guard.
+    def diff_step(cond, name="diff", **extra):
+        def mutate(d):
+            step = dict({"name": name,
+                         "run": "git diff origin/${{ github.base_ref }}"},
+                        **extra)
+            if cond is not None:
+                step["if"] = cond
+            d["jobs"]["lint-shard-4"]["steps"].append(step)
+        return mutate
+
+    unkept = "step 'diff' reads the pull request (github.base_ref)"
+    case("a unit step reading the PR base under !cancelled() alone fails",
+         diff_step("${{ !cancelled() }}"), unkept)
+    case("a unit step reading the event payload with no if: fails",
+         diff_step(None, name="n", run="echo $N",
+                   env={"N": "${{ github.event.pull_request.number }}"}),
+         "reads the pull request (github.event.pull_request)")
+    case("a step reading the whole event payload fails",
+         diff_step("${{ !cancelled() }}", name="ev", run="echo \"$EV\"",
+                   env={"EV": "${{ toJSON(github.event) }}"}),
+         "step 'ev' reads the pull request (github.event)")
+    case("a step reading the payload by index fails",
+         diff_step("${{ !cancelled() }}", name="ev", run="echo \"$N\"",
+                   env={"N": "${{ github.event['pull_request'].number }}"}),
+         "step 'ev' reads the pull request (github.event)")
+    case("a step reading the bare event payload fails",
+         diff_step("${{ !cancelled() }}", name="ev", run="echo \"$EV\"",
+                   env={"EV": "${{ github.event }}"}),
+         "step 'ev' reads the pull request (github.event)")
+    case("a step reading the event file through github.event_path fails",
+         diff_step("${{ !cancelled() }}", name="ev",
+                   run="jq .pull_request.base.sha ${{ github.event_path }}"),
+         "step 'ev' reads the pull request (github.event_path)")
+    case("a PR-context failure says where a step naming it as text goes",
+         diff_step("${{ !cancelled() }}", name="scan",
+                   run="grep -l 'refs/pull/' .github/workflows/*.yml"),
+         "moves that text into a script under .github/scripts/")
+    case("a PR-context failure says exactly what if: to write",
+         diff_step("${{ !cancelled() }}"),
+         "write `if: github.event_name == 'pull_request' && !cancelled()`")
+    case("a unit job env from the pull request fails",
+         lambda d: d["jobs"]["lint-shard-4"].update(
+             {"env": {"BASE": "${{ github.base_ref }}"}}),
+         "sets a job-level key from the pull request")
+    case("a unit container from the pull request fails",
+         lambda d: d["jobs"]["lint-shard-4"].update(
+             {"container": {"image": "x:${{ github.head_ref }}"}}),
+         "sets a job-level key from the pull request (github.head_ref)")
+    case("a unit defaults: from the pull request fails",
+         lambda d: d["jobs"]["harness-tests"].update(
+             {"defaults": {"run": {"working-directory":
+                                   "${{ github.event.pull_request.title }}"}}}),
+         "unit 'harness-tests' sets a job-level key from the pull request")
+    # The guard (_pr_guard_problem): exactly PR_GUARD, or PR_GUARD && more
+    # with no || outside parentheses after it. Each pass below fails
+    # without one part of that rule; each fail is an if: that is not it.
+    case("a step reading the PR base under the guard written exactly passes",
+         diff_step(pr), None)
+    case("a step reading the PR base under the guard in ${{ }} with && "
+         "continuation passes",
+         diff_step("${{ " + pr + " && !cancelled() }}"), None)
+    case("a step reading the PR base under the guard, unspaced, passes",
+         diff_step("${{github.event_name=='pull_request'&&!cancelled()}}"),
+         None)
+    case("a step reading the PR base under the guard && a parenthesised || "
+         "passes",
+         diff_step("${{ " + pr + " && (steps.g1.outcome == 'failure' || "
+                   "failure()) }}"), None)
+    case("the guard inside parentheses with an || beside it fails",
+         diff_step("${{ (" + pr + " || always()) && !cancelled() }}"),
+         "if: \"${{ (github.event_name == 'pull_request' || always()) && "
+         "!cancelled() }}\" does not begin with that comparison")
+    case("the guard on the right of && fails",
+         diff_step("${{ !cancelled() && " + pr + " }}"),
+         "does not begin with that comparison")
+    case("the guard under || fails",
+         diff_step("${{ " + pr + " || failure() }}"),
+         "follows that comparison with ||, not &&")
+    case("the guard && more with an || outside parentheses after it fails",
+         diff_step("${{ " + pr + " && !cancelled() || failure() }}"),
+         "has an || outside parentheses")
+    case("the guard && more with an || after a stray ) fails",
+         diff_step("${{ " + pr + " && a) || (b }}"),
+         "has an || outside parentheses")
+    case("the guard written != fails",
+         diff_step("${{ github.event_name != 'push' && !cancelled() }}"),
+         "does not begin with that comparison")
+    case("the guard on a different event name fails",
+         diff_step("github.event_name == 'pull_request_target'"),
+         "does not begin with that comparison")
+    case("a step with no if: fails",
+         diff_step(None), unkept + ", which is empty on push and schedule, "
+         "and it has no if:")
+    case("a guard on a different context fails",
+         diff_step("${{ github.base_ref != '' && !cancelled() }}"),
+         "does not begin with that comparison")
+    case("an if: it cannot tokenize fails, not a traceback",
+         diff_step("${{ " + pr + " && steps.g1['outcome'] == 'failure' }}"),
+         "cannot tokenize")
+    case("a workflow with no schedule fails",
+         lambda d: d["on"].pop("schedule"), "no schedule: trigger")
+    case("a push to every branch fails",
+         lambda d: d["on"]["push"].pop("branches"),
+         "push: trigger must be filtered to branches: [main]")
+    case("a push to main and release branches fails",
+         lambda d: d["on"]["push"].update(
+             {"branches": ["main", "release/**"]}),
+         "push: trigger must be filtered to branches: [main]")
+    case("a push with a branches-ignore filter too fails",
+         lambda d: d["on"]["push"].update({"branches-ignore": ["x"]}),
+         "push: trigger must be filtered to branches: [main]")
+    case("a workflow with no push trigger fails",
+         lambda d: d["on"].pop("push"),
+         "push: trigger must be filtered to branches: [main]")
+    case("a unit that also runs on a dispatch off main fails",
+         lambda d: d["jobs"]["lint-shard-5"].pop("if"),
+         "unit 'lint-shard-5' runs on a dispatch on a branch other than main")
+    case("harness-tests running on a dispatch off main fails",
+         lambda d: d["jobs"]["harness-tests"].update({"if": "${{ true }}"}),
+         "unit 'harness-tests' runs on a dispatch on a branch other than main")
+    case("a unit skipped on a dispatch on main too fails",
+         lambda d: d["jobs"]["lint-shard-6"].update(
+             {"if": "github.event_name != 'workflow_dispatch'"}),
+         "unit 'lint-shard-6' is skipped on workflow_dispatch")
+    case("an aggregate that runs on a dispatch off main fails",
+         lambda d: j(d).update({"if": "${{ always() }}"}),
+         "the aggregate runs on a dispatch on a branch other than main")
     case("an aggregate with no timeout-minutes fails",
          lambda d: j(d).pop("timeout-minutes", None), "timeout-minutes")
     case("an aggregate timeout past the bound fails",
@@ -425,9 +732,11 @@ def main(argv):
         print("::error file={0}::Gate 173: {1}".format(WORKFLOW, f))
     if fails:
         return 1
-    print("Gate 173: the `lint` aggregate runs on every pull_request state, "
-          "cancelled runs included, needs every PR-time unit and fails "
-          "unless each is success.")
+    print("Gate 173: the `lint` aggregate runs on every event and state, "
+          "cancelled runs included, needs every unit and fails unless each "
+          "is success; every unit runs on push, schedule and dispatch too, "
+          "none on a dispatch off main, and none reads the pull request off "
+          "pull_request.")
     return 0
 
 
