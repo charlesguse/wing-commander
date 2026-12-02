@@ -169,11 +169,76 @@ on:
       # verify-convergence-single-home.py scans every skill script, and its
       # fixtures run thrash_signals.py's parity with wc_convergence.py.
       - ".claude/skills/*/scripts/**"
-  # Gate 1 only — it reads how GitHub actually registered the workflows on
-  # the default branch, which a PR's files cannot tell us.
+  # The gate suite again on the default branch, report-only: two pull
+  # requests that are each green can merge into a main whose gates fail,
+  # and only a run on main itself shows it. names-and-tags (Gates 1, 26 and
+  # 124, the checks of repository state a PR's files cannot show) runs here
+  # too. Each merge gets a verdict of its own (see the concurrency block).
+  #
+  # The same paths as pull_request's list above, which is the one that
+  # says why each entry is there. The list is written out twice rather
+  # than shared, so verify-gate-wiring.py fails when the two differ.
   push:
     branches: [main]
-    paths: [".github/workflows/**"]
+    paths:
+      - ".github/workflows/**"
+      - ".github/actions/**"
+      - ".github/scripts/**"
+      - ".github/zizmor.yml"
+      - ".github/dependabot.yml"
+      - ".specify/scripts/**"
+      - "specs/010-reusable-pipeline/contracts/stage-interfaces.md"
+      - "specs/026-configurable-tool-lists/contracts/tool-composition-action.md"
+      - "specs/032-structured-clarification-gate/contracts/clarification-schema.md"
+      - "specs/038-runner-container-passthrough/contracts/runner-container-passthrough.md"
+      - ".github/docker/e2e-reference-image/**"
+      - ".github/prompts/**"
+      - "specs/043-durable-metrics-record/contracts/metrics-record-schema.md"
+      - "docs/setup.md"
+      - "CONTRIBUTING.md"
+      - "docs/agent-friendly-workflows.md"
+      - "docs/**"
+      - "*.md"
+      - ".github/schemas/**"
+      - "specs/058-per-job-minute-floor/contracts/metrics-persist-sweep-delta.md"
+      - "specs/058-per-job-minute-floor/contracts/gate-coverage-058.md"
+      - "specs/043-durable-metrics-record/contracts/wrapper-contract.md"
+      - ".specify/memory/constitution.md"
+      - "specs/097-recorded-stop-point/contracts/gate-135-stop-point-recording.md"
+      - "docs/adoption.md"
+      - "specs/057-autonomous-board-loop/contracts/board-loop-workflow.md"
+      - "specs/057-autonomous-board-loop/contracts/labels-and-cross-links.md"
+      - "specs/057-autonomous-board-loop/contracts/readiness-report.md"
+      - "specs/061-marker-owned-in-flight/contracts/in-flight-detection.md"
+      - "specs/061-marker-owned-in-flight/contracts/resume-recovery.md"
+      - "specs/062-lifecycle-review-gate/contracts/readiness-and-merge.md"
+      - "specs/115-board-loop-self-merge/contracts/board-merge.md"
+      - "specs/060-self-redrive-concurrency/contracts/concurrency-groups.md"
+      - "specs/055-unattended-e2e-gates/research.md"
+      - "specs/055-unattended-e2e-gates/spec.md"
+      - "specs/056-stage-found-defect-filing/data-model.md"
+      - "specs/059-converged-means-tasks-done/contracts/convergence-signal.md"
+      - "specs/123-implement-task-completion/contracts/buildable-classification.md"
+      - "specs/022-gate-closed-lifecycle/contracts/lifecycle-gate-points.md"
+      - "specs/027-auto-update-spec-kit/contracts/auto-update-spec-kit-workflow.md"
+      - "specs/029-intake-issue-comments/contracts/comment-trust-gate.md"
+      - "specs/029-intake-issue-comments/contracts/notice-callout.md"
+      - "specs/032-structured-clarification-gate/contracts/decision-points.md"
+      - "specs/033-pr-conversation-commands/contracts/reusable-pr-conversation.md"
+      - "specs/033-pr-conversation-commands/contracts/wrapper-gate.md"
+      - "specs/055-unattended-e2e-gates/contracts/gate-decision-scripts.md"
+      - "specs/057-autonomous-board-loop/contracts/triage.md"
+      - "specs/063-stage-clarify-label/contracts/e2e-clarification-label-assertion.md"
+      - "specs/134-maintainer-only-comments/contracts/comment-author-rule.md"
+      - "specs/114-subfolder-project-lifecycles/contracts/routing-and-intake.md"
+      - "specs/013-serialize-rebase-stages/contracts/concurrency-groups.md"
+      - ".claude/skills/spec-cross-reference/SKILL.md"
+      - ".claude/skills/review-until-clean/SKILL.md"
+      - ".claude/skills/prove-after-merge/SKILL.md"
+      - ".claude/skills/answer-from-precedent/SKILL.md"
+      - ".claude/skills/*/scripts/**"
+  # The whole suite daily on main, report-only, whatever merged, plus
+  # names-and-tags; a dispatch runs the same on the ref it names.
   schedule:
     - cron: "43 5 * * *"
   workflow_dispatch:
@@ -185,7 +250,10 @@ on:
 # would read again (readiness and the review gate read the head's checks
 # only). Runs that are not for a pull request (the push to main, the daily
 # schedule, a dispatch) each get a group of their own, keyed by run id, so
-# none of them is ever cancelled or queued behind another. Gate 172
+# none of them is ever cancelled or queued behind another. That is the
+# point on main: when several merges land minutes apart, each push run
+# finishes the full suite on its own commit, so a red one says which merge
+# broke the branch rather than being cancelled by the next. Gate 172
 # (verify-lint-supersedes-pr-runs.py) evaluates this group for both kinds.
 concurrency:
   group: lint-workflows-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
@@ -201,8 +269,17 @@ jobs:
   # across shards for timing, so original order is not preserved; cut
   # between a gate and the next gate's comment); the `lint` aggregate below
   # is the single required check.
+  #
+  # The shards and harness-tests carry no event `if:`: they run on every
+  # trigger, the push to main and the daily schedule included, so a main
+  # that two separately green PRs broke turns red there (report-only:
+  # nothing reads a main run's verdict to block, refuse or file anything).
+  # No unit step reads the pull request (its number, base or head ref, the
+  # merge ref, its changed files) or posts to it, so none has anything to
+  # skip off pull_request; Gate 173 (verify-lint-aggregate.py) fails a unit
+  # that goes back to pull-request-only, and a unit step that reads the
+  # pull request without an `if:` keeping it to pull_request.
   lint-shard-1:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -1572,7 +1649,6 @@ jobs:
         run: python3 .github/scripts/verify-lifecycle-merge-preconditions.py --self-test
 
   lint-shard-2:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -3011,7 +3087,6 @@ jobs:
         run: python3 .github/scripts/verify-sentinel-collector.py
 
   lint-shard-3:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -3317,7 +3392,6 @@ jobs:
         run: python3 .github/scripts/verify-sync-from-main.py
 
   lint-shard-4:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -3795,7 +3869,6 @@ jobs:
         run: python3 .github/scripts/verify-board-review-fixup-push.py
 
   lint-shard-5:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -4126,7 +4199,6 @@ jobs:
         run: python3 .github/scripts/verify-constitution-merge-class-parity.py --self-test
 
   lint-shard-6:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -4584,7 +4656,6 @@ jobs:
         run: python3 .github/scripts/verify-fold-dispatch-once.py
 
   lint-shard-7:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -5009,7 +5080,6 @@ jobs:
         run: python3 .github/scripts/verify-board-triage.py
 
   lint-shard-8:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -5495,7 +5565,6 @@ jobs:
     # here is that stage's behavioral TEST SUITE (Gate 4) - names audit,
     # 2026-08-25.
     name: harness tests
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -5523,8 +5592,15 @@ jobs:
   # skipped aggregate would read as green by omission. It passes only when
   # every unit's result is exactly `success`, and names each one that is
   # not. Gate: verify-lint-aggregate.py.
+  #
+  # It runs on every trigger, so a push or scheduled run on main means
+  # "every shard passed" there too. Readers of a PR's `lint` check read the
+  # PR head's rollup, and a run on main checks main's own commit (a merge
+  # always makes a new one), so a main run is never read as a PR's check.
+  # A dispatch on a PR's branch runs the suite on that head and counts
+  # with the PR's own run there, as any run on a head does.
   lint:
-    if: ${{ always() && github.event_name == 'pull_request' }}
+    if: ${{ always() }}
     needs:
       - lint-shard-1
       - lint-shard-2

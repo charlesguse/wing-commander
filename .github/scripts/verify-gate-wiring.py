@@ -45,7 +45,11 @@ This closes it generally, in both directions:
             anything that only walks .github/scripts. Both the pattern and
             the heredoc reader are themselves read by a second, dumber
             reader, because a discovery rule cannot fail on a subject it
-            has been told not to look at.
+            has been told not to look at. The push: trigger's paths: list
+            (the suite on main, report-only) names exactly the same
+            entries as pull_request's: the list is written out twice, and
+            a path in only one of them would run the gates on a PR that
+            edits it and never on the main that merges it, or the reverse.
 
 The rule is a naming convention read off the directory, not a list of gate
 names — see wc_gate_registry.py for why a list would recreate issue #149.
@@ -411,15 +415,54 @@ def _pattern_matches(pattern, path):
 
 def pull_request_paths(workflow=LINT_WORKFLOW):
     """The pull_request paths: filter, or None if there is no filter."""
-    doc = yaml.safe_load(open(workflow, encoding="utf-8")) or {}
+    return trigger_paths("pull_request", workflow)
+
+
+def trigger_paths(event, workflow=LINT_WORKFLOW):
+    """`event`'s paths: filter in `workflow`, or None if it has none."""
+    with open(workflow, encoding="utf-8") as fh:
+        doc = yaml.safe_load(fh) or {}
     on = doc.get(True, doc.get("on"))
     if not isinstance(on, dict):
         return None
-    pr = on.get("pull_request")
-    if not isinstance(pr, dict):
+    trigger = on.get(event)
+    if not isinstance(trigger, dict):
         return None
-    paths = pr.get("paths")
+    paths = trigger.get("paths")
     return list(paths) if isinstance(paths, list) else None
+
+
+def check_push_paths_match(workflow=LINT_WORKFLOW):
+    """-> list of failure strings: lint-workflows.yml's push: paths: list
+    names the same entries as its pull_request one (order and a repeated
+    entry aside). Both triggers run the whole suite; the list is written
+    out twice because one trigger cannot point at the other's."""
+    pr, push = trigger_paths("pull_request", workflow), trigger_paths("push", workflow)
+    if pr is None and push is None:
+        return []
+    if pr is None or push is None:
+        which = "push" if push is None else "pull_request"
+        return [f"lint-workflows.yml's {which} trigger has no paths: list but "
+                f"the other one has; give both the same list, so the suite on "
+                f"main fires for exactly the paths it fires for on a PR"]
+    only_pr = sorted(set(pr) - set(push))
+    only_push = sorted(set(push) - set(pr))
+    failures = []
+    if only_pr:
+        failures.append(
+            f"lint-workflows.yml's push paths: list lacks {only_pr}, which its "
+            f"pull_request list names: a merge touching only those runs the "
+            f"gates on its PR and never on main. Copy them across.")
+    if only_push:
+        failures.append(
+            f"lint-workflows.yml's push paths: list names {only_push}, which "
+            f"its pull_request list does not: a PR touching only those runs "
+            f"no gate before it merges. Add them to the pull_request list "
+            f"(with the comment saying which gate reads them) or drop them.")
+    if not failures:
+        print(f"ok    lint-workflows.yml's push and pull_request paths: lists "
+              f"name the same {len(set(pr))} entries")
+    return failures
 
 
 def check_subject_triggers():
@@ -650,6 +693,7 @@ def main():
 
     # --- triggers: every subject document a gate reads fires the suite ----
     failures.extend(check_subject_triggers())
+    failures.extend(check_push_paths_match())
 
     print()
     for f in failures:
@@ -1242,6 +1286,40 @@ def _fixture_actions_self_checkout_dedup():
 # Each entry: (name, fixture_fn), fixture_fn() -> (ok: bool, detail: str).
 # A fixture builds and tears down its own tempdir, so a FAILing fixture never
 # leaves scratch state for the next one to trip over.
+def _fixture_push_paths_match():
+    """#889 (owner decision 2026-12-02): the push: list names exactly the
+    pull_request list's entries. Equal lists (order and a repeat aside)
+    pass; an entry missing from either side, or a push trigger with no
+    list, fails and names the entry."""
+    root = tempfile.mkdtemp(prefix="wc-gate-wiring-")
+    head = "on:\n  pull_request:\n    paths:\n      - \"a/**\"\n      - \"b.md\"\n"
+    cases = {
+        "equal": (head + "      - \"a/**\"\n  push:\n    branches: [main]\n"
+                  "    paths:\n      - \"b.md\"\n      - \"a/**\"\n", None),
+        "push lacks": (head + "  push:\n    paths:\n      - \"a/**\"\n",
+                       "lacks ['b.md']"),
+        "push extra": (head + "  push:\n    paths:\n      - \"a/**\"\n"
+                       "      - \"b.md\"\n      - \"c/**\"\n", "names ['c/**']"),
+        "push unfiltered": (head + "  push:\n    branches: [main]\n",
+                            "push trigger has no paths: list"),
+    }
+    got = {}
+    try:
+        for label, (text, expect) in cases.items():
+            wf = os.path.join(root, label.replace(" ", "-") + ".yml")
+            with open(wf, "w", encoding="utf-8") as fh:
+                fh.write(text + "jobs: {}\n")
+            failures = check_push_paths_match(wf)
+            got[label] = failures
+            ok = (not failures) if expect is None else (
+                len(failures) == 1 and expect in failures[0])
+            if not ok:
+                return False, f"{label}: expected {expect!r}, got {failures!r}"
+        return True, f"got {got!r}"
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 FIXTURES = [
     ("a PR-time step running a script the local runner does not derive is "
      "reported (#825)", _fixture_uncovered_script_call),
@@ -1279,6 +1357,8 @@ FIXTURES = [
      _fixture_missing_actions_path),
     ("the self-checkout .github/actions/ prefix dedups to one path",
      _fixture_actions_self_checkout_dedup),
+    ("lint-workflows.yml's push paths: list names exactly its pull_request "
+     "list's entries (#889)", _fixture_push_paths_match),
 ]
 
 
