@@ -36,12 +36,11 @@ reader matches. This gate holds the aggregate's behaviour (contract items 2,
     skipped on push and schedule rather than running against nothing and
     passing vacuously. A step `if:` is evaluated with each `steps.`
     reference it reads, and each github. one other than the event name,
-    the ref and the pull request's own, at every value that can change
-    it, and failure()
-    and cancelled() at both; one reading a context this gate does not
-    model is reported, never a traceback. A
-    script that reads $GITHUB_BASE_REF or the event file itself is not
-    scanned here (no unit's script does, as of #1453);
+    the ref and the pull request's own, at every value that can change it,
+    and failure() and cancelled() at both; one reading a context this gate
+    does not model is reported, never a traceback. A script that reads
+    $GITHUB_BASE_REF or the event file itself is not scanned here (no
+    unit's script does, as of #1453);
   * its step, run for real under the shell CI gives it (`bash -e`, via
     wc_shell_harness.production_shell) with `NEEDS` set the way
     `toJSON(needs)` renders it, exits non-zero unless every result is
