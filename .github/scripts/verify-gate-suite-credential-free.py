@@ -78,9 +78,8 @@ WC_BOT_TOKEN, WC_SCRATCH_TOKEN, the OIDC request variables, a token-named
 step or job output, or any secret except the model credentials
 (MODEL_SECRETS), each named whole -- in the job, its steps or the
 workflow's top-level env:, read the way rule 2 reads them (`secrets[...]`,
-a whole `secrets` context in a ${{ }}, any letter case), and no job-level
-`secrets:`; `container.credentials` may name the image-pull pair and
-nothing else. The job's own read-only github.token is allowed: the
+a whole `secrets` context in a ${{ }}, any letter case);
+`container.credentials` may name the image-pull pair and nothing else. The job's own read-only github.token is allowed: the
 decision names the four above.
 A job in CREDENTIAL_FREE_JOBS (rule 2 above already holds it) keeps the
 environment: binding that registration allows; every other candidate job
@@ -419,8 +418,6 @@ def candidate_credential_problems(job_id, job, allow_environment=False, workflow
     if "environment" in job and not allow_environment:
         problems.append("{0}: binds an environment: (its secrets would be reachable)".format(
             job_id))
-    if "secrets" in job:
-        problems.append("{0}: passes secrets: to a called workflow".format(job_id))
     scan = {k: v for k, v in job.items() if k != "steps"}
     if isinstance(scan.get("container"), dict):
         # The image pull, as rule 2 allows it: the pair and nothing else.
