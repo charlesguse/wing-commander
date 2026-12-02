@@ -3711,6 +3711,14 @@ jobs:
         if: "!cancelled()"
         run: python3 .github/scripts/verify-merge-evidence.py
 
+      # The decided-alert dismissal path (specs/138-auto-dismiss-decided-alerts)
+      # keeps its one write permission in one main-only job and its logic in
+      # one script. Not numbered: gate numbers are allocated by hand and
+      # collide (#773).
+      - name: Decided-alert dismissal stays one constrained job calling one script
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-dismiss-decided-alerts.py
+
       - name: Feature health puts every feature in exactly one state, decided by code
         if: "!cancelled()"
         run: python3 .github/scripts/verify-feature-health.py

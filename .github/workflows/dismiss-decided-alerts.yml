@@ -1,0 +1,50 @@
+name: "dismiss-decided-alerts"
+
+# Dismisses code-scanning alerts of owner-decided classes (spec 138). The
+# register is .github/decided-alert-classes.json; all logic lives in
+# .github/scripts/dismiss_decided_alerts.py, which this job calls once.
+# verify-dismiss-decided-alerts.py keeps the permission in this one job and
+# keeps pull-request code out of it.
+#
+# workflow_run always runs this file from the default branch, so a pull
+# request cannot change what runs with security-events: write. The daily
+# schedule is the safety net if GitHub does not fire workflow_run for the
+# dynamic CodeQL workflow. Kill switch: WING_COMMANDER_DECIDED_ALERTS_PAUSED
+# (read by the script so the summary can say it is paused).
+on:
+  workflow_run:
+    workflows: ["CodeQL"]
+    types: [completed]
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  group: wing-commander-dismiss-decided-alerts
+  cancel-in-progress: false
+
+jobs:
+  dismiss:
+    permissions:
+      # actions: write is only for the rerun of a still-red check run.
+      actions: write
+      contents: read
+      security-events: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Dismiss decided alert classes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DECIDED_ALERTS_PAUSED: ${{ vars.WING_COMMANDER_DECIDED_ALERTS_PAUSED == 'true' }}
+        run: python3 .github/scripts/dismiss_decided_alerts.py

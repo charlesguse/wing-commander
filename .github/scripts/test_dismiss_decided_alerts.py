@@ -1,0 +1,325 @@
+#!/usr/bin/env python3
+"""Fixture tests for dismiss_decided_alerts.py (spec 138, FR-015).
+
+Run: python .github/scripts/test_dismiss_decided_alerts.py
+"""
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dismiss_decided_alerts as d  # noqa: E402
+
+RULE = "py/example"
+OLD = "2026-01-01T00:00:00Z"
+
+
+def entry(**kw):
+    base = {"id": "ex", "rule_id": RULE, "precondition": ["true"],
+            "reason": "false positive", "note": "ex: decided by owner"}
+    base.update(kw)
+    return base
+
+
+def alert(n, rule=RULE, state="open", created=OLD, updated=OLD,
+          dismissed_at=None, ref="refs/heads/main"):
+    return {"number": n, "state": state, "rule": {"id": rule},
+            "created_at": created, "updated_at": updated,
+            "dismissed_at": dismissed_at,
+            "most_recent_instance": {"ref": ref}}
+
+
+class FakeApi:
+    def __init__(self, alerts=None, list_error=None, refuse=(),
+                 check=("success", "9")):
+        self.alerts = alerts or []
+        self.list_error = list_error
+        self.refuse = set(refuse)
+        self.patches = []
+        self.reruns = []
+        self.check = check
+        self.current = {}
+
+    def list_alerts(self):
+        if self.list_error:
+            raise d.ListingError(self.list_error)
+        return self.alerts
+
+    def get_alert(self, n):
+        if n in self.current:
+            return self.current[n]
+        return next((a for a in self.alerts if a["number"] == n), None)
+
+    def dismiss(self, n, reason, note):
+        self.patches.append((n, reason, note))
+        return (n not in self.refuse), "refused"
+
+    def pr_check_state(self, pr):
+        return self.check
+
+    def rerun_failed(self, run_id):
+        self.reruns.append(run_id)
+        return True
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.summary = Path(self.tmp.name) / "summary.md"
+
+    def run_main(self, register, api, env=None, timeout=5, extra=()):
+        reg = Path(self.tmp.name) / "register.json"
+        if isinstance(register, str):
+            reg.write_text(register, encoding="utf-8")
+        else:
+            reg.write_text(json.dumps(register), encoding="utf-8")
+        e = {"GITHUB_STEP_SUMMARY": str(self.summary)}
+        e.update(env or {})
+        rc = d.main(["--register", str(reg), *extra], env=e, api=api,
+                    timeout=timeout)
+        text = self.summary.read_text() if self.summary.exists() else ""
+        return rc, text
+
+
+class RegisterValidation(unittest.TestCase):
+    def check(self, data):
+        return d.validate_register(data)
+
+    def test_valid(self):
+        valid, problems = self.check([entry()])
+        self.assertEqual(len(valid), 1)
+        self.assertEqual(problems, [])
+
+    def test_missing_and_wrong_type(self):
+        for bad in ({"id": "x"}, entry(precondition="true"),
+                    entry(note=5), entry(rule_id=None)):
+            valid, problems = self.check([bad])
+            self.assertEqual(valid, [], bad)
+            self.assertTrue(problems, bad)
+
+    def test_bad_reason(self):
+        self.assertEqual(self.check([entry(reason="whatever")])[0], [])
+
+    def test_note_without_id(self):
+        self.assertEqual(self.check([entry(note="no name here")])[0], [])
+
+    def test_note_too_long(self):
+        self.assertEqual(
+            self.check([entry(note="ex " + "x" * 300)])[0], [])
+
+    def test_duplicate_id_invalidates_both(self):
+        valid, problems = self.check([entry(), entry(rule_id="py/other")])
+        self.assertEqual(valid, [])
+        self.assertEqual(len(problems), 2)
+
+    def test_duplicate_rule_invalidates_both(self):
+        valid, problems = self.check([entry(), entry(id="two",
+                                                     note="two ok")])
+        self.assertEqual(valid, [])
+        self.assertEqual(len(problems), 2)
+
+    def test_not_an_object(self):
+        self.assertEqual(self.check(["x"])[0], [])
+
+
+class Foundations(Base):
+    def test_unreadable_register_fails_and_dismisses_nothing(self):
+        api = FakeApi([alert(1)])
+        rc, text = self.run_main("{not json", api)
+        self.assertEqual(rc, 1)
+        self.assertEqual(api.patches, [])
+        self.assertIn("FAILED", text)
+
+    def test_register_not_array_fails(self):
+        rc, _ = self.run_main({"a": 1}, FakeApi())
+        self.assertEqual(rc, 1)
+
+    def test_listing_failure_is_not_nothing_to_dismiss(self):
+        api = FakeApi(list_error="boom")
+        rc, text = self.run_main([entry()], api)
+        self.assertEqual(rc, 1)
+        self.assertNotIn("Nothing to dismiss", text)
+        self.assertIn("alert listing failed", text)
+
+    def test_paused(self):
+        api = FakeApi([alert(1)])
+        rc, text = self.run_main(
+            [entry()], api,
+            env={"DECIDED_ALERTS_PAUSED": "true"})
+        self.assertEqual(rc, 0)
+        self.assertIn("paused", text)
+        self.assertEqual(api.patches, [])
+
+    def test_empty_register(self):
+        rc, text = self.run_main([], FakeApi([alert(1)]))
+        self.assertEqual(rc, 0)
+        self.assertIn("register is empty", text)
+
+    def test_shipped_register_is_empty_array_and_ok(self):
+        shipped = d.DEFAULT_REGISTER
+        self.assertEqual(json.loads(shipped.read_text()), [])
+        rc = d.main(["--register", str(shipped)],
+                    env={"GITHUB_STEP_SUMMARY": str(self.summary)},
+                    api=FakeApi([alert(1)]))
+        self.assertEqual(rc, 0)
+        self.assertIn("register is empty", self.summary.read_text())
+
+    def test_summary_lists_rule_alerts_and_unregistered_count(self):
+        api = FakeApi([alert(1), alert(2, rule="py/else")])
+        rc, text = self.run_main([entry()], api)
+        self.assertEqual(rc, 0)
+        self.assertIn("alert #1: dismissed", text)
+        self.assertIn("precondition pass", text)
+        self.assertIn("Unregistered open alerts left untouched: 1", text)
+
+    def test_alerts_json_replaces_listing(self):
+        path = Path(self.tmp.name) / "alerts.json"
+        path.write_text(json.dumps([alert(1)]))
+        api = d.Api("o/r", str(path))
+        self.assertEqual(api.list_alerts()[0]["number"], 1)
+        rc, text = self.run_main([entry()], api, extra=["--dry-run"])
+        self.assertEqual(rc, 0)
+        self.assertIn("dry-run", text)
+
+
+class Dismissal(Base):
+    def test_passing_precondition_dismisses_all_open_with_entry_fields(self):
+        api = FakeApi([alert(1), alert(2), alert(3, state="dismissed")])
+        rc, _ = self.run_main([entry()], api)
+        self.assertEqual(rc, 0)
+        self.assertEqual(api.patches, [
+            (1, "false positive", "ex: decided by owner"),
+            (2, "false positive", "ex: decided by owner")])
+
+    def test_dry_run_writes_nothing(self):
+        api = FakeApi([alert(1)])
+        rc, text = self.run_main([entry()], api, extra=["--dry-run"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(api.patches, [])
+        self.assertIn("dry-run", text)
+
+    def test_concurrently_dismissed_alert_is_not_overwritten(self):
+        api = FakeApi([alert(1)])
+        api.current[1] = alert(1, state="dismissed")
+        rc, text = self.run_main([entry()], api)
+        self.assertEqual(rc, 0)
+        self.assertEqual(api.patches, [])
+        self.assertIn("untouched:not-open", text)
+
+    def test_stale_pr_check_triggers_rerun(self):
+        api = FakeApi([alert(1, ref="refs/pull/7/merge")],
+                      check=("failure", "55"))
+        rc, text = self.run_main([entry()], api)
+        self.assertEqual(rc, 0)
+        self.assertEqual(api.reruns, ["55"])
+        self.assertIn("PR #7", text)
+
+    def test_stale_pr_check_rerun_off(self):
+        api = FakeApi([alert(1, ref="refs/pull/7/merge")],
+                      check=("failure", "55"))
+        rc, text = self.run_main([entry()], api,
+                                 env={"RERUN_ON_STALE_CHECK": "0"})
+        self.assertEqual(api.reruns, [])
+        self.assertIn("no rerun done", text)
+
+    def test_green_pr_check_no_rerun(self):
+        api = FakeApi([alert(1, ref="refs/pull/7/merge")])
+        self.run_main([entry()], api)
+        self.assertEqual(api.reruns, [])
+
+    def test_non_pr_ref_not_checked(self):
+        api = FakeApi([alert(1)], check=("failure", "55"))
+        self.run_main([entry()], api)
+        self.assertEqual(api.reruns, [])
+
+
+class Failures(Base):
+    def assert_left_open(self, pre, label, **kw):
+        api = FakeApi([alert(1), alert(2)])
+        rc, text = self.run_main([entry(precondition=pre)], api, **kw)
+        self.assertEqual(rc, 1)
+        self.assertEqual(api.patches, [])
+        self.assertIn(label, text)
+        self.assertIn(RULE, text)
+        self.assertIn("alert #1", text)
+
+    def test_precondition_fails(self):
+        self.assert_left_open(["false"], "left-open:precondition-failed")
+
+    def test_precondition_missing_program(self):
+        self.assert_left_open(["/nonexistent/prog"],
+                              "left-open:precondition-unevaluable")
+
+    def test_precondition_crashes(self):
+        self.assert_left_open(
+            [sys.executable, "-c", "import os; os._exit(70)"],
+            "left-open:precondition-unevaluable")
+
+    def test_precondition_times_out(self):
+        self.assert_left_open(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            "left-open:precondition-unevaluable", timeout=0.3)
+
+    def test_other_rules_still_processed_after_failure(self):
+        api = FakeApi([alert(1), alert(2, rule="py/b")])
+        reg = [entry(precondition=["false"]),
+               entry(id="b", rule_id="py/b", note="b ok")]
+        rc, _ = self.run_main(reg, api)
+        self.assertEqual(rc, 1)
+        self.assertEqual([p[0] for p in api.patches], [2])
+
+    def test_refused_dismissal_fails_and_continues(self):
+        api = FakeApi([alert(1), alert(2)], refuse=[1])
+        rc, text = self.run_main([entry()], api)
+        self.assertEqual(rc, 1)
+        self.assertEqual([p[0] for p in api.patches], [1, 2])
+        self.assertIn("alert #1: left-open:dismissal-refused", text)
+        self.assertIn("alert #2: dismissed", text)
+
+    def test_malformed_entry_dismisses_nothing_for_its_rule(self):
+        api = FakeApi([alert(1), alert(2, rule="py/b")])
+        reg = [entry(reason="nope"),
+               entry(id="b", rule_id="py/b", note="b ok")]
+        rc, text = self.run_main(reg, api)
+        self.assertEqual(rc, 1)
+        self.assertEqual([p[0] for p in api.patches], [2])
+        self.assertIn("left-open:malformed-entry", text)
+
+    def test_duplicate_entries_dismiss_nothing(self):
+        api = FakeApi([alert(1)])
+        reg = [entry(), entry(id="two", note="two ok")]
+        rc, _ = self.run_main(reg, api)
+        self.assertEqual(rc, 1)
+        self.assertEqual(api.patches, [])
+
+
+class Untouched(Base):
+    def test_unregistered_open_alert_untouched_and_counted(self):
+        api = FakeApi([alert(1, rule="py/other")])
+        rc, text = self.run_main([entry()], api)
+        self.assertEqual(rc, 0)
+        self.assertEqual(api.patches, [])
+        self.assertIn("untouched: 1", text)
+
+    def test_non_open_alerts_never_written(self):
+        api = FakeApi([alert(1), alert(2, state="dismissed"),
+                       alert(3, state="fixed")])
+        self.run_main([entry()], api)
+        self.assertEqual([p[0] for p in api.patches], [1])
+
+    def test_possibly_reopened_is_skipped_and_not_a_failure(self):
+        api = FakeApi([alert(1, updated="2026-02-01T00:00:00Z")])
+        rc, text = self.run_main([entry()], api)
+        self.assertEqual(rc, 0)
+        self.assertEqual(api.patches, [])
+        self.assertIn("left-open:possibly-reopened", text)
+
+    def test_fresh_alert_is_dismissable(self):
+        self.assertFalse(d.possibly_reopened(alert(1)))
+
+
+if __name__ == "__main__":
+    unittest.main()
