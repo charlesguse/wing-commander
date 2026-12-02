@@ -836,18 +836,23 @@ jobs:
                           # it is unbound for the same reason; Gate 152
                           # holds it to that shape, environment: included.
                           ("auto-update-spec-kit.yml", "verify")):
+                      # (canonical copy: credential-free-unbound; do not condense)
                       # specs/095-agent-code-credential-containment: the
                       # credential-free job that runs the spec branch's gate
-                      # suite is deliberately unbound, file- and job-scoped.
-                      # It holds `contents: read` and no App token, and it
-                      # executes agent-authored code: binding an environment
-                      # would bring that environment's secrets into the one
-                      # job of the stage built to hold none, and cost an
-                      # approval prompt per cycle for a job that writes
-                      # nothing. The job that acts -- implement -- stays
-                      # bound. docs/adoption.md lists it as the third
-                      # registered exception. Asserted in the deviating
-                      # direction, like verify-image-prerequisites above.
+                      # suite is deliberately unbound, file- and job-scoped,
+                      # and so is the Spec Kit updater's verify job, which
+                      # follows that precedent. Each holds `contents: read`
+                      # and no App token, and executes code the pipeline did
+                      # not write: binding an environment would bring that
+                      # environment's secrets into the one job of the stage
+                      # built to hold none, and cost an approval prompt per
+                      # call for a job that writes nothing. The job that
+                      # acts on its result -- implement, or the updater's
+                      # act -- stays bound. docs/adoption.md lists the
+                      # implement jobs as the third registered exception and
+                      # the updater's verify as the fourth. Asserted in the
+                      # deviating direction, like verify-image-prerequisites
+                      # above.
                       if "environment" in job:
                           print(f"::error file={f}::job '{jname}' "
                                 f"carries an environment: block. It is deliberately "

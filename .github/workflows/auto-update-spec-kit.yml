@@ -2477,11 +2477,10 @@ jobs:
     # CREDENTIAL_FREE_JOBS holds this job to that shape.
     permissions:
       contents: read
-    # No `environment:` binding either: a binding would bring that
-    # environment's secrets into the one job built to hold none, and cost an
-    # approval prompt for a job that writes nothing. `act`, which acts on
-    # the verdict, stays bound. Gate 7 registers this job as unbound and
-    # Gate 152 fails the job if the binding returns.
+    # No `environment:` binding either; `act`, which acts on the verdict,
+    # stays bound. Gate 7 registers this credential-free job as deliberately
+    # unbound, and Gate 152 fails CI if the binding returns -- see
+    # lint-workflows.yml.
     # #736: the composed failure detail is NOT here, for the reason
     # e2e-stage's is not -- see the e2e-stage job's outputs: block above in
     # this file. It folds in e2e-stage's read-back detail, so it travels on
