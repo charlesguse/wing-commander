@@ -2431,7 +2431,13 @@ jobs:
               command yourself. A later, deterministic step appends this
               file, flips `spec-meta.json.stage` back to "implement",
               records `pending_re_review_from`, and commits + pushes both —
-              your only job is to produce the section's content. Do NOT run
+              your only job is to produce the section's content. When the
+              request asks to finish a task that tasks.md already lists
+              unchecked, still write the section: one checkbox item that
+              names that task's id and the maintainer's request, so the
+              fold commits and implement is dispatched for it. If you
+              write no section, state the reason in your final summary —
+              never end silently. Do NOT run
               `gh workflow run` yourself either — a later job
               (`dispatch-once`) dispatches implement exactly once, after
               every item in this review has folded.
