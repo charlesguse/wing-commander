@@ -27,6 +27,7 @@ STAGE = os.path.join(REPO, ".github", "workflows", "auto-update-spec-kit.yml")
 WRAP = os.path.join(REPO, ".github", "workflows", "wing-commander-auto-update-spec-kit.yml")
 CONTRACT = os.path.join(REPO, "specs", "027-auto-update-spec-kit", "contracts",
                         "auto-update-spec-kit-workflow.md")
+ARCHITECTURE = os.path.join(REPO, "docs", "architecture.md")
 
 PASS = FAIL = 0
 FAILED = []
@@ -217,6 +218,28 @@ def contract_checks(text, stage_doc):
     out.append(("comment-reply step 3 names the step's --model",
                 bool(run_model) and doc_model == run_model,
                 "contract %r != workflow %r" % (doc_model, run_model)))
+    out.extend(binding_checks(text, stage_doc, "contract"))
+    return out
+
+
+# A sentence that names a job and says it keeps its `environment:` binding.
+KEEPS_BINDING_RE = re.compile(
+    r"`([a-z][a-z0-9-]*)`[^.]*?\bkeeps\s+(?:its|the)\s+`environment:`\s+binding", re.S)
+
+
+def binding_checks(text, stage_doc, where):
+    """[(label, ok, detail)]: every job `text` says keeps its environment:
+    binding binds one in the workflow. #1442 unbound verify; a document
+    still saying it keeps the binding sends a maintainer to restore it,
+    which Gate 152 fails."""
+    jobs = stage_doc["jobs"]
+    out = []
+    for m in KEEPS_BINDING_RE.finditer(text):
+        job = m.group(1)
+        if job in jobs:
+            out.append(("%s: `%s` keeps its environment: binding, as the workflow does"
+                        % (where, job), "environment" in jobs[job],
+                        "the workflow's %s job binds no environment" % job))
     return out
 
 
@@ -536,8 +559,16 @@ def main():
                   "is not, and 'Require the agent job' runs", stage_steps,
                   {"needs.e2e-agent.outputs.passed": ""}, always_on)
     step_scenario("e2e-stage, agent passed: its output is pushed too", stage_steps,
-                  {"needs.e2e-agent.outputs.passed": "true"},
+                  {"needs.e2e-agent.outputs.passed": "true",
+                   "needs.e2e-agent.outputs.output-uploaded": "true"},
                   always_on + sorted(passed_only))
+    # A re-run sees earlier attempts' artifacts under the same name: when
+    # this attempt's bundle or upload failed, an earlier attempt's output
+    # must not be pushed as this one's (code review pass 5 of #1433).
+    step_scenario("e2e-stage, agent passed but this attempt uploaded no output: "
+                  "nothing is downloaded or pushed", stage_steps,
+                  {"needs.e2e-agent.outputs.passed": "true",
+                   "needs.e2e-agent.outputs.output-uploaded": "false"}, always_on)
     prep_first = load_step_ifs(STAGE, "prepare")[0]
     step_scenario("prepare's first step is 'Require the candidate job', ungated",
                   [prep_first], {}, ["Require the candidate job"])
@@ -836,7 +867,18 @@ def main():
             FAIL += 1
             FAILED.append("contract drift: %s" % label)
             print("    FAIL %s: %s" % (label, detail))
+    arch_text = open(ARCHITECTURE, encoding="utf-8").read()
+    for label, ok, detail in binding_checks(arch_text, stage_doc, "architecture.md"):
+        if ok:
+            PASS += 1
+            print("    ok   %s" % label)
+        else:
+            FAIL += 1
+            FAILED.append("architecture.md drift: %s" % label)
+            print("    FAIL %s: %s" % (label, detail))
     for label, mutate in (
+            ("a contract saying verify keeps its environment: binding",
+             lambda t: t + "\n`verify` keeps its `environment:` binding.\n"),
             ("a contract wrapper `if:` with only the pause check",
              lambda t: t.replace("vars.WING_COMMANDER_AUTO_UPDATE_SPEC_KIT_PAUSED != 'true' &&",
                                  "vars.WING_COMMANDER_AUTO_UPDATE_SPEC_KIT_PAUSED != 'true'", 1)),

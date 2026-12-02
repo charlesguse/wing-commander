@@ -1475,8 +1475,8 @@ one active upgrade cycle at a time):
   around it with plumbing (`_shared/candidate-output.sh`), never check it
   out, and run git with hooks, fsmonitor and global/system config off.
   `verify`, which runs the prepared candidate's scripts, holds
-  `contents: read` and no App token or `id-token` either; it keeps its
-  `environment:` binding (Gate 152's `CREDENTIAL_FREE_JOBS`).
+  `contents: read` and no App token or `id-token` either, and no
+  `environment:` (Gate 152's `CREDENTIAL_FREE_JOBS`).
 - `prepare-candidate` runs the candidate's `specify integration upgrade`
   and the two pin edits on the default branch; `prepare` writes the
   version-bump diff (both `speckit_version` **and**

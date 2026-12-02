@@ -2089,6 +2089,10 @@ jobs:
       diagnostics-attempt: ${{ github.run_attempt }}
       agent-ran: ${{ steps.agent-ran.outputs.ran }}
       agent-conclusion: ${{ steps.agent-ran.outputs.conclusion }}
+      # 'true' only when THIS attempt uploaded the agent's output. The
+      # artifact name is fixed and a re-run sees earlier attempts'
+      # artifacts, so e2e-stage downloads it only on this.
+      output-uploaded: ${{ steps.upload-agent-output.outcome == 'success' }}
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
         uses: actions/checkout@v7
@@ -2427,6 +2431,7 @@ jobs:
           git bundle create --quiet "$RUNNER_TEMP/e2e-agent-output.bundle" HEAD
 
       - name: Upload the agent's output
+        id: upload-agent-output
         if: steps.agent-output.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@v7
@@ -2720,7 +2725,8 @@ jobs:
           wc_push_from_shim "$commit" "$BRANCH" "$FULL_NAME" "$GH_TOKEN"
 
       - name: Download the agent's output
-        if: needs.e2e-agent.outputs.passed == 'true'
+        # output-uploaded, not passed alone: see e2e-agent's outputs: block.
+        if: needs.e2e-agent.outputs.passed == 'true' && needs.e2e-agent.outputs.output-uploaded == 'true'
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
@@ -2733,7 +2739,7 @@ jobs:
       # as data, the way the scaffold did.
       - name: Push agent-produced spec.md to the scratch repository (best-effort)
         shell: bash
-        if: needs.e2e-agent.outputs.passed == 'true'
+        if: needs.e2e-agent.outputs.passed == 'true' && needs.e2e-agent.outputs.output-uploaded == 'true'
         continue-on-error: true
         env:
           # The scratch-scoped token, not steps.ctx's — see the mint step.

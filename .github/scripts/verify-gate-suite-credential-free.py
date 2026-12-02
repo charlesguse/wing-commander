@@ -83,7 +83,8 @@ No candidate job binds an environment, a CREDENTIAL_FREE_JOBS one
 included. A job in EXEMPT_CANDIDATE_JOBS is skipped while it still runs candidate
 code, and fails as stale once it no longer needs the entry; an
 EXEMPT_ADOPTED_RELEASE_JOBS entry fails as stale once its job no longer
-runs the CLI. The updater (UPDATER_WORKFLOW) must have at least one
+runs the CLI; an entry of either kind fails once its workflow file is gone.
+The updater (UPDATER_WORKFLOW) must have at least one
 candidate job, or the rule has nothing to hold.
 
 --self-test runs every fixture under fixtures/095-gate-suite/ (one per
@@ -489,6 +490,12 @@ def check_candidate_docs(docs, exempt, adopted=None):
         if name == UPDATER_WORKFLOW and not runs_any:
             raise Undeterminable("{0}: no job runs candidate code, so the candidate "
                                  "rule has nothing to hold".format(name))
+    # An entry whose workflow is gone matches no name above; it would
+    # exempt a job again the day a workflow by that name returns.
+    for entry in sorted(set(exempt) | set(adopted)):
+        if entry[0] not in docs:
+            problems.append("{0}: exemption for job {1!r} names a workflow that is not "
+                            "in the repository; drop the entry".format(*entry))
     return problems
 
 
@@ -1081,6 +1088,14 @@ def candidate_self_test():
         if not any(expect in p for p in got):
             failures.append("a stale candidate exemption for {0!r} not caught for {1!r}: "
                             "{2}".format(job_id, expect, got))
+    # The workflow an adopted-release entry names is renamed away.
+    renamed = {("auto-release-renamed.yml" if k == "auto-release.yml" else k): v
+               for k, v in base.items()}
+    got = check_candidates(renamed)
+    if not any("adopted-release" not in p and "names a workflow that is not in the "
+               "repository" in p and "'verify-e2e'" in p for p in got):
+        failures.append("an exemption naming a workflow that is gone not caught: "
+                        "{0}".format(got))
     for label, mutate, expect in _candidate_mutations():
         docs = copy.deepcopy(base)
         mutate(docs)

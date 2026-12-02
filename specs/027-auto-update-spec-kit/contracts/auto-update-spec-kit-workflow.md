@@ -209,8 +209,8 @@ candidate code and holds any of those credentials; a job elsewhere that
 runs the Spec Kit CLI is held to the same rule unless it is registered as
 running only an adopted release (`auto-release.yml`'s `verify-e2e`).
 `verify`, which runs the prepared candidate's scripts, is held to the
-same rule; it keeps the `environment:` binding Gate 152's
-`CREDENTIAL_FREE_JOBS` registration allows it.
+same rule, `environment:` included: it binds none (Gate 152's
+`CREDENTIAL_FREE_JOBS`; Gate 7 registers it as unbound).
 
 ### `prepare-candidate` (`needs: evaluate-path` when `clean-bump`)
 
