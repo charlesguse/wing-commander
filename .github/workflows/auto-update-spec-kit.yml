@@ -4,10 +4,10 @@
 # SPECKIT_SUPPORTED_VERSION constant in wing-commander-preflight/action.yml)
 # current with upstream github/spec-kit releases. on: workflow_call only.
 # Thirteen jobs. Code from the candidate release (its CLI, its scripts)
-# runs only in the three that hold no App token, App key, scratch token or
-# id-token -- prepare-candidate, e2e-scaffold, e2e-agent -- and reaches the
-# credentialed jobs as git bundles read as data (owner decision,
-# 2026-12-01; Gate 152):
+# runs only in the four that hold no App token, App key, scratch token or
+# id-token -- prepare-candidate, e2e-scaffold, e2e-agent and verify -- and
+# reaches the credentialed jobs as git bundles, or as verify's verdict,
+# read as data (owner decision, 2026-12-01; Gate 152):
 #   - health-check: re-verifies the CURRENTLY PINNED version first
 #     (scheduled/dispatch only); a failure here skips straight to act's
 #     rollback branch.
@@ -152,10 +152,9 @@ on:
         description: >
           Name of a GitHub deployment environment (in the consuming
           repository) to bind this stage's jobs to, applying its
-          protection rules before any step in the job runs. Five jobs stay
+          protection rules before any step in the job runs. Two jobs stay
           unbound: verify-image-prerequisites and the credential-free
-          prepare-candidate, e2e-scaffold, e2e-agent and verify
-          (docs/adoption.md, "Deployment environments"). Empty (default)
+          verify (docs/adoption.md, "Deployment environments"). Empty (default)
           is a verified true no-op — no environment applied, no gate, no
           deployment record (FR-001, FR-003).
         type: string
