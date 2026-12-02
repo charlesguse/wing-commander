@@ -435,7 +435,9 @@ def trigger_paths(event, workflow=LINT_WORKFLOW):
 def check_push_paths_match(workflow=LINT_WORKFLOW):
     """-> list of failure strings: lint-workflows.yml's push: paths: list
     names the same entries as its pull_request one (order and a repeated
-    entry aside). Both triggers run the whole suite; the list is written
+    entry aside, unless either list holds a `!` entry: GitHub applies a
+    negation to the entries before it, so then the lists must be the same
+    in order; code review of #1453, pass 5). Both triggers run the whole suite; the list is written
     out twice, not shared through a YAML anchor, so every gate that reads
     the workflow's text sees both lists as written."""
     pr, push = trigger_paths("pull_request", workflow), trigger_paths("push", workflow)
@@ -460,6 +462,14 @@ def check_push_paths_match(workflow=LINT_WORKFLOW):
             f"its pull_request list does not: a PR touching only those runs "
             f"no gate before it merges. Add them to the pull_request list "
             f"(with the comment saying which gate reads them) or drop them.")
+    if not failures and any(str(p).startswith("!") for p in pr + push) \
+            and list(pr) != list(push):
+        failures.append(
+            f"lint-workflows.yml's push and pull_request paths: lists name "
+            f"the same entries in a different order, and one holds a `!` "
+            f"entry, which negates only the entries before it, so the two "
+            f"triggers can select different files. Write them in the same "
+            f"order.")
     if not failures:
         print(f"ok    lint-workflows.yml's push and pull_request paths: lists "
               f"name the same {len(set(pr))} entries")
@@ -1286,8 +1296,8 @@ def _fixture_actions_self_checkout_dedup():
 
 def _fixture_push_paths_match():
     """#889 (owner decision 2026-12-02): the push: list names exactly the
-    pull_request list's entries. Equal lists (order and a repeat aside)
-    pass; an entry missing from either side, or a push trigger with no
+    pull_request list's entries. Equal lists (order and a repeat aside,
+    unless a `!` entry makes order matter) pass; an entry missing from either side, or a push trigger with no
     list, fails and names the entry."""
     root = tempfile.mkdtemp(prefix="wc-gate-wiring-")
     head = "on:\n  pull_request:\n    paths:\n      - \"a/**\"\n      - \"b.md\"\n"
@@ -1300,6 +1310,14 @@ def _fixture_push_paths_match():
                        "      - \"b.md\"\n      - \"c/**\"\n", "names ['c/**']"),
         "push unfiltered": (head + "  push:\n    branches: [main]\n",
                             "push trigger has no paths: list"),
+        "negation reordered": (
+            head + "      - \"!a/x/**\"\n  push:\n    paths:\n"
+            "      - \"!a/x/**\"\n      - \"a/**\"\n      - \"b.md\"\n",
+            "in a different order"),
+        "negation in order": (
+            head + "      - \"!a/x/**\"\n  push:\n    paths:\n"
+            "      - \"a/**\"\n      - \"b.md\"\n      - \"!a/x/**\"\n",
+            None),
     }
     got = {}
     try:
