@@ -126,13 +126,11 @@ on one of its fix PRs; it posts one round record and writes nothing else.
 | Findings | in-scope findings are folded into `tasks.md` and built by one more implement cycle; the next round reviews the new head |
 | Rounds | 5. A round that fails to parse does not count |
 | Stops early | from round 3, as `not-converging`, when the count of findings is not falling, half or more are in code an earlier round wrote, a folded finding comes back, the diff churns two rounds running, or the diff grew by more than half. The PR is handed to a human |
-| Merges | only when `WING_COMMANDER_LIFECYCLE_AUTO_MERGE` is `true` (default off), and only when all eight conditions hold on the exact head: checks green (as defined under [Board loop](#board-loop)), gate suite green, mergeable, reviewed at this head, kill switch clear, round clean, no open findings, no unresolved human changes-requested review |
+| Merges | only when `WING_COMMANDER_LIFECYCLE_AUTO_MERGE` is `true` (default off), and only when all nine conditions hold on the exact head: checks green (as defined under [Board loop](#board-loop)), gate suite green, mergeable, reviewed at this head, kill switch clear, round clean, no open findings, no unresolved human changes-requested review, and no change to the decided-alert register (`.github/decided-alert-classes.json`, a rename to or from it counting), read from the PR's changed files at merge time, a list that cannot be read in full refusing. Every merge also needs Principle X, read from the default branch at merge time, to name that register condition. A PR that touches the register is left to the owner |
 | Kill switch | `WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED` stops the review and the merge |
 
-The constitution names two more conditions that are not in the code on
-`main` yet: no hold label on the lifecycle issue, which arrives with spec 119,
-and no change to the decided-alert register (`.github/decided-alert-classes.json`),
-which arrives with the register-path refusal ahead of spec 138.
+The constitution names one more condition, no hold label on the lifecycle
+issue. It arrives with spec 119 and is not in the code on `main` yet.
 
 ### PR conversation
 
@@ -170,16 +168,11 @@ A comment on a lifecycle *issue* is not handled here: it starts clarify.
 | Stalled | `board:stalled` after the round budget is spent, a review that stops converging, a backstop breach, a fix it cannot push, or three not-ready outcomes on one PR. Only a human removing the label re-admits the issue |
 | Checks green | every check's newest result on the PR's head is a success, neutral or skipped; an earlier attempt of the same workflow run (one that was re-run) does not count, but a separate run of the same workflow on that head (another event, a reopened PR) is its own check and must be green too, except that a cancelled job of the gate suite's workflow (lint-workflows) is decided by a later run of the same job that did not skip (a PR closed and reopened mid-run); another workflow's later run answers a different event, so it never sets a cancelled one aside. A cancelled check is not green, but it is not a failure either: the not-ready outcome clears when the check is re-run, instead of holding the item until a new commit. The lifecycle review gate and the merge audit use the same rule |
 | Model | `claude-sonnet-5-5` (`WING_COMMANDER_BOARD_LOOP_MODEL`); a `model:opus` label on the issue opts in to Opus |
-| Fix PR merge needs | switch on, kill switch clear, a complete snapshot of the head, an eligible fix PR (the App's own, `fix/<number>-…` → `main`, not touching the constitution), checks green, gate suite green, review converged, backstop holds |
-| Spec Kit bump merge needs | switch on, kill switch clear, a complete snapshot, the updater's own PR, checks green, gate suite green, verification passed at that head. No size limit |
+| Fix PR merge needs | switch on, kill switch clear, a complete snapshot of the head, an eligible fix PR (the App's own, `fix/<number>-…` → `main`, not touching the constitution), no change to the decided-alert register (`.github/decided-alert-classes.json`, a rename to or from it counting), checks green, gate suite green, review converged, backstop holds |
+| Spec Kit bump merge needs | switch on, kill switch clear, a complete snapshot, the updater's own PR, no change to the decided-alert register, checks green, gate suite green, verification passed at that head. No size limit. A PR that touches the register is left to the owner, as one that touches the constitution is |
 | Merge switch | `WING_COMMANDER_BOARD_AUTO_MERGE`, default off. Off, the loop still fixes, reviews and reports, and a human merges |
 | Maintenance backlog lines | off. With `WING_COMMANDER_BOARD_BACKLOG_LINES` set to `true`, the loop takes one unchecked line from the "Maintenance backlog" issue when no issue is eligible. A held line is released with `python .github/scripts/board_backlog_edit.py --issue N --op release --line-id ID` or by deleting its hold annotation; the next run closes the held attempt's open PR (its branch is kept) before it claims anything, and the line is then claimed fresh under a new id and branch |
 | Kill switch | `WING_COMMANDER_BOARD_LOOP_PAUSED` |
-
-The constitution also bars both merges from a pull request that touches the
-decided-alert register (`.github/decided-alert-classes.json`). That refusal
-arrives with the register-path refusal ahead of spec 138 and is not in the
-code on `main` yet.
 
 ## Watchdog
 
