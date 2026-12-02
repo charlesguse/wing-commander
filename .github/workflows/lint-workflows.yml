@@ -238,7 +238,8 @@ on:
       - ".claude/skills/answer-from-precedent/SKILL.md"
       - ".claude/skills/*/scripts/**"
   # The whole suite daily on main, report-only, whatever merged, plus
-  # names-and-tags; a dispatch runs the same on the ref it names.
+  # names-and-tags; a dispatch on main runs the same, and one on any other
+  # ref runs names-and-tags alone (why: the comment above lint-shard-1).
   schedule:
     - cron: "43 5 * * *"
   workflow_dispatch:
@@ -270,16 +271,23 @@ jobs:
   # between a gate and the next gate's comment); the `lint` aggregate below
   # is the single required check.
   #
-  # The shards and harness-tests carry no event `if:`: they run on every
-  # trigger, the push to main and the daily schedule included, so a main
-  # that two separately green PRs broke turns red there (report-only:
-  # nothing reads a main run's verdict to block, refuse or file anything).
-  # No unit step reads the pull request (its number, base or head ref, the
+  # The shards and harness-tests run on every trigger, the push to main and
+  # the daily schedule included (why: the push trigger's comment above),
+  # with one exception their `if:` makes: a dispatch on any ref but main.
+  # Its results would land on that ref's head commit, and a pull request's
+  # readiness, review gate and merge evidence read every run on its head as
+  # the PR's own, so a dispatch on a PR's branch (that head's tree, never
+  # its merge with main) could hold the PR red or stand in for its own
+  # cancelled run. Such a dispatch runs names-and-tags alone, as every
+  # dispatch did before; a run on main is report-only, and nothing reads
+  # its verdict to block, refuse or file anything. No unit step reads the pull request (its number, base or head ref, the
   # merge ref, its changed files) or posts to it, so none has anything to
   # skip off pull_request; Gate 173 (verify-lint-aggregate.py) fails a unit
-  # that goes back to pull-request-only, and a unit step that reads the
-  # pull request without an `if:` keeping it to pull_request.
+  # that goes back to pull-request-only or runs on a dispatch off main, and
+  # a unit step that reads the pull request without an `if:` keeping it to
+  # pull_request.
   lint-shard-1:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -1649,6 +1657,7 @@ jobs:
         run: python3 .github/scripts/verify-lifecycle-merge-preconditions.py --self-test
 
   lint-shard-2:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -3087,6 +3096,7 @@ jobs:
         run: python3 .github/scripts/verify-sentinel-collector.py
 
   lint-shard-3:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -3392,6 +3402,7 @@ jobs:
         run: python3 .github/scripts/verify-sync-from-main.py
 
   lint-shard-4:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -3869,6 +3880,7 @@ jobs:
         run: python3 .github/scripts/verify-board-review-fixup-push.py
 
   lint-shard-5:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -4199,6 +4211,7 @@ jobs:
         run: python3 .github/scripts/verify-constitution-merge-class-parity.py --self-test
 
   lint-shard-6:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -4656,6 +4669,7 @@ jobs:
         run: python3 .github/scripts/verify-fold-dispatch-once.py
 
   lint-shard-7:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -5080,6 +5094,7 @@ jobs:
         run: python3 .github/scripts/verify-board-triage.py
 
   lint-shard-8:
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -5565,6 +5580,7 @@ jobs:
     # here is that stage's behavioral TEST SUITE (Gate 4) - names audit,
     # 2026-08-25.
     name: harness tests
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -5593,14 +5609,14 @@ jobs:
   # every unit's result is exactly `success`, and names each one that is
   # not. Gate: verify-lint-aggregate.py.
   #
-  # It runs on every trigger, so a push or scheduled run on main means
-  # "every shard passed" there too. Readers of a PR's `lint` check read the
-  # PR head's rollup, and a run on main checks main's own commit (a merge
-  # always makes a new one), so a main run is never read as a PR's check.
-  # A dispatch on a PR's branch runs the suite on that head and counts
-  # with the PR's own run there, as any run on a head does.
+  # It runs wherever the units do (their `if:`, and why, at lint-shard-1),
+  # so a push or scheduled run on main means "every shard passed" there
+  # too. A PR's readers read its head's rollup, and a run on main checks
+  # main's own commit: a merge makes a new one, and the pipeline syncs a
+  # branch with --no-ff, so a main run lands on a PR's head only when that
+  # branch was fast-forwarded onto main, where both check the same tree.
   lint:
-    if: ${{ always() }}
+    if: ${{ always() && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') }}
     needs:
       - lint-shard-1
       - lint-shard-2

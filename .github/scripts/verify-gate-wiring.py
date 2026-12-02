@@ -436,7 +436,8 @@ def check_push_paths_match(workflow=LINT_WORKFLOW):
     """-> list of failure strings: lint-workflows.yml's push: paths: list
     names the same entries as its pull_request one (order and a repeated
     entry aside). Both triggers run the whole suite; the list is written
-    out twice because one trigger cannot point at the other's."""
+    out twice, not shared through a YAML anchor, so every gate that reads
+    the workflow's text sees both lists as written."""
     pr, push = trigger_paths("pull_request", workflow), trigger_paths("push", workflow)
     if pr is None and push is None:
         return []
@@ -1283,9 +1284,6 @@ def _fixture_actions_self_checkout_dedup():
         shutil.rmtree(root, ignore_errors=True)
 
 
-# Each entry: (name, fixture_fn), fixture_fn() -> (ok: bool, detail: str).
-# A fixture builds and tears down its own tempdir, so a FAILing fixture never
-# leaves scratch state for the next one to trip over.
 def _fixture_push_paths_match():
     """#889 (owner decision 2026-12-02): the push: list names exactly the
     pull_request list's entries. Equal lists (order and a repeat aside)
@@ -1320,6 +1318,9 @@ def _fixture_push_paths_match():
         shutil.rmtree(root, ignore_errors=True)
 
 
+# Each entry: (name, fixture_fn), fixture_fn() -> (ok: bool, detail: str).
+# A fixture builds and tears down its own tempdir, so a FAILing fixture never
+# leaves scratch state for the next one to trip over.
 FIXTURES = [
     ("a PR-time step running a script the local runner does not derive is "
      "reported (#825)", _fixture_uncovered_script_call),
