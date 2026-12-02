@@ -4,11 +4,13 @@
 Reads the register `.github/decided-alert-classes.json`. For every entry
 whose rule has open alerts, runs the entry's precondition (argv, no shell);
 only a passing precondition lets the alerts of that rule be dismissed with
-the entry's reason and note. Stdlib only. All Alert I/O goes through the
-`Api` class so tests replace it.
+the entry's reason and note. Stdlib only. All GitHub I/O goes through the
+`Api` class so tests replace it. The dismissal is the only write. After
+dismissing, the script reads each affected pull request's code-scanning
+check and reports its state in the summary; it re-runs nothing.
 
-Exit 0: ok, paused, or empty register. Exit 1: any failure (see
-`overall_failed`). Contract: specs/138-auto-dismiss-decided-alerts/
+Exit 0: ok, paused, or empty register. Exit 1: any failure (see the
+`failed` flag in `process`). Contract: specs/138-auto-dismiss-decided-alerts/
 contracts/register-and-script.md.
 """
 from __future__ import annotations
@@ -29,7 +31,6 @@ REASONS = ("false positive", "won't fix", "used in tests")
 NOTE_MAX = 280
 ID_RE = re.compile(r"^[a-z0-9-]+$")
 CHECK_NAME = "Code scanning results"
-ANALYSIS_WORKFLOW = "CodeQL"
 PR_REF_RE = re.compile(r"^refs/pull/(\d+)/merge$")
 
 
@@ -173,29 +174,20 @@ class Api:
             "-f", f"dismissed_comment={note}"])
         return rc == 0, err.strip()[:200]
 
-    def pr_check_state(self, pr):
-        """Return (conclusion or None, analysis_run_id or None)."""
+    def pr_check_conclusion(self, pr):
+        """Return the conclusion of the PR head's code-scanning check run,
+        or None when it cannot be read. Read-only."""
         rc, out, _ = self._gh(["api", f"repos/{self.repo}/pulls/{pr}",
                                "--jq", ".head.sha"])
         sha = out.strip()
         if rc != 0 or not sha:
-            return None, None
+            return None
         rc, out, _ = self._gh([
             "api", f"repos/{self.repo}/commits/{sha}/check-runs?per_page=100",
             "--jq", f'[.check_runs[] | select(.name == "{CHECK_NAME}")]'
                     " | .[0].conclusion"])
-        conclusion = out.strip() if rc == 0 and out.strip() != "null" else None
-        rc, out, _ = self._gh([
-            "api", f"repos/{self.repo}/actions/runs?head_sha={sha}",
-            "--jq", f'[.workflow_runs[] | select(.name == "{ANALYSIS_WORKFLOW}")]'
-                    " | .[0].id"])
-        run_id = out.strip() if rc == 0 and out.strip() not in ("", "null") else None
-        return conclusion, run_id
-
-    def rerun_failed(self, run_id):
-        rc, _, _ = self._gh(["run", "rerun", str(run_id), "--failed",
-                             "--repo", self.repo])
-        return rc == 0
+        value = out.strip()
+        return value if rc == 0 and value not in ("", "null") else None
 
 
 def run_precondition(argv, timeout=PRECONDITION_TIMEOUT):
@@ -239,40 +231,30 @@ def _rule(alert):
     return rule.get("id") if isinstance(rule, dict) else None
 
 
-def rerun_enabled(env):
-    return env.get("RERUN_ON_STALE_CHECK", "1").strip().lower() not in (
-        "0", "false", "off", "no")
-
-
-def stale_check_step(api, dismissed, env, notes):
-    """FR-016: after dismissals, re-read the PR's code-scanning check and
-    re-run the analysis when it is still red. Non-fatal; reports in notes."""
-    prs = {}
+def check_report_step(api, dismissed, notes):
+    """After dismissals, read each affected PR's code-scanning check and
+    report its state in the summary. Report only: it never re-runs or
+    writes anything, and never changes the run's outcome."""
+    prs = set()
     for alert in dismissed:
         ref = (alert.get("most_recent_instance") or {}).get("ref") or ""
         m = PR_REF_RE.match(ref)
         if m:
-            prs.setdefault(int(m.group(1)), []).append(alert["number"])
+            prs.add(int(m.group(1)))
     for pr in sorted(prs):
-        conclusion, run_id = api.pr_check_state(pr)
-        if conclusion != "failure":
+        conclusion = api.pr_check_conclusion(pr)
+        if conclusion == "failure":
+            notes.append(f"PR #{pr}: `{CHECK_NAME}` check still failing "
+                         "after dismissal (reported only)")
+        else:
             notes.append(f"PR #{pr}: `{CHECK_NAME}` check is "
                          f"{conclusion or 'not readable'}")
-            continue
-        if not rerun_enabled(env) or not run_id:
-            notes.append(f"PR #{pr}: `{CHECK_NAME}` check still failing after "
-                         "dismissal; no rerun done")
-            continue
-        ok = api.rerun_failed(run_id)
-        notes.append(f"PR #{pr}: `{CHECK_NAME}` check still failing after "
-                     f"dismissal; rerun of run {run_id} "
-                     f"{'requested' if ok else 'FAILED to start'}")
 
 
-def process(entries, problems, alerts, api, dry_run, timeout, env):
+def process(entries, problems, alerts, api, dry_run, timeout):
     """Return the run result dict (no I/O besides api and preconditions)."""
     result = {"rules": [], "problems": problems, "unregistered": 0,
-              "failed": bool(problems), "stale_notes": []}
+              "failed": bool(problems), "check_notes": []}
     registered = {e["rule_id"] for e in entries}
     malformed_rules = {p["rule_id"] for p in problems if p["rule_id"]}
     dismissed_alerts = []
@@ -328,7 +310,7 @@ def process(entries, problems, alerts, api, dry_run, timeout, env):
             if not _is_open(alert):
                 row["alerts"].append((alert["number"], "untouched:not-open"))
     if dismissed_alerts:
-        stale_check_step(api, dismissed_alerts, env, result["stale_notes"])
+        check_report_step(api, dismissed_alerts, result["check_notes"])
     return result
 
 
@@ -353,7 +335,7 @@ def render(result, paused=False, error=None):
                      f"precondition {row['precondition']}")
         for n, disp in row["alerts"]:
             lines.append(f"- alert #{n}: {disp}")
-    for note in result["stale_notes"]:
+    for note in result["check_notes"]:
         lines.append(f"- {note}")
     lines.append("")
     lines.append(f"Unregistered open alerts left untouched: "
@@ -391,7 +373,7 @@ def main(argv=None, env=None, api=None, timeout=PRECONDITION_TIMEOUT):
     entries, problems = validate_register(data)
     if not data:
         emit(render({"rules": [], "problems": [], "unregistered": 0,
-                     "failed": False, "stale_notes": []}), env)
+                     "failed": False, "check_notes": []}), env)
         return 0
     api = api or Api(env.get("GITHUB_REPOSITORY", ""), args.alerts_json)
     try:
@@ -399,8 +381,7 @@ def main(argv=None, env=None, api=None, timeout=PRECONDITION_TIMEOUT):
     except ListingError as exc:
         emit(render(None, error=f"alert listing failed: {exc}"), env)
         return 1
-    result = process(entries, problems, alerts, api, args.dry_run, timeout,
-                     env)
+    result = process(entries, problems, alerts, api, args.dry_run, timeout)
     emit(render(result), env)
     return 1 if result["failed"] else 0
 

@@ -5,11 +5,13 @@ Four things, each of which can fail its subject (mutation-tested below):
 
   tests      test_dismiss_decided_alerts.py passes (every failure branch of
              dismiss_decided_alerts.py has a fixture, FR-015).
-  workflow   dismiss-decided-alerts.yml: `security-events: write` is held by
-             exactly one job and never at workflow level; no checkout of
-             `workflow_run.head_*` or a pull-request ref; no pull_request
-             trigger; the script step is one call to the script and has no
-             `continue-on-error`.
+  workflow   dismiss-decided-alerts.yml: triggered by `schedule` and
+             `workflow_dispatch` and nothing else (owner decision,
+             2026-12-02); `permissions: {}` at workflow level and one job,
+             whose permissions are exactly `contents: read` and
+             `security-events: write`; no checkout of `workflow_run.head_*`
+             or a pull-request ref; the script step is one call to the
+             script and has no `continue-on-error`.
   register   .github/decided-alert-classes.json validates through the
              script's own validator.
   mutations  each workflow and register check fails on a broken copy.
@@ -31,6 +33,8 @@ WORKFLOW = os.path.join(ROOT, ".github", "workflows", "dismiss-decided-alerts.ym
 REGISTER = os.path.join(ROOT, ".github", "decided-alert-classes.json")
 CALL = re.compile(r"^python3? \.github/scripts/dismiss_decided_alerts\.py$")
 PERM = "security-events"
+TRIGGERS = {"schedule", "workflow_dispatch"}
+JOB_PERMISSIONS = {"contents": "read", "security-events": "write"}
 HEAD_REF = re.compile(r"workflow_run\.head_|pull_request\.head|github\.head_ref|refs/pull/")
 
 failures = []
@@ -52,20 +56,29 @@ def workflow_problems(text):
     except yaml.YAMLError as exc:
         return ["workflow does not parse: {0}".format(exc)]
     on = wf.get(True, wf.get("on")) or {}
-    for bad in ("pull_request", "pull_request_target"):
-        if bad in on:
-            out.append("triggered by " + bad)
-    for need in ("workflow_run", "schedule", "workflow_dispatch"):
-        if need not in on:
-            out.append("missing trigger " + need)
-    top = wf.get("permissions") or {}
-    if isinstance(top, dict) and top.get(PERM) == "write":
-        out.append("{0}: write granted at workflow level".format(PERM))
+    if isinstance(on, str):
+        on = {on: None}
+    elif isinstance(on, list):
+        on = {name: None for name in on}
+    for extra in sorted(set(on) - TRIGGERS):
+        out.append("triggered by {0}; only {1} are allowed".format(
+            extra, " and ".join(sorted(TRIGGERS))))
+    for need in sorted(TRIGGERS - set(on)):
+        out.append("missing trigger " + need)
+    if "permissions" not in wf or wf.get("permissions") != {}:
+        out.append("workflow-level permissions are not `{}`")
     jobs = wf.get("jobs") or {}
+    if len(jobs) != 1:
+        out.append("{0} jobs, want exactly one".format(len(jobs)))
     holders = [j for j, body in jobs.items()
-               if ((body.get("permissions") or {}).get(PERM) == "write")]
+               if isinstance(body.get("permissions"), dict)
+               and body["permissions"].get(PERM) == "write"]
     if len(holders) != 1:
         out.append("{0}: write held by {1} jobs, want 1".format(PERM, len(holders)))
+    for jid, body in jobs.items():
+        if body.get("permissions") != JOB_PERMISSIONS:
+            out.append("job {0} permissions are {1!r}, want exactly {2!r}".format(
+                jid, body.get("permissions"), JOB_PERMISSIONS))
     if "continue-on-error" in text:
         out.append("continue-on-error present")
     for jid, body in jobs.items():
@@ -114,28 +127,67 @@ def main():
           "; ".join(register_problems(reg_text)))
 
     job_tail = "    runs-on: ubuntu-latest\n"
+    trigger_tail = "  workflow_dispatch: {}"
+    job_perms = "      contents: read\n      security-events: write\n"
+    # name: (mutated workflow text, the problem its own rule must report).
+    # Matching the message means each mutation is caught by the rule it
+    # tests, not by another rule it happens to trip.
     mutations = {
-        "second job holding the permission": wf_text + (
+        "second job holding the permission": (wf_text + (
             "  other:\n    permissions:\n      security-events: write\n"
             "    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n"),
-        "permission at workflow level": wf_text.replace(
+            "held by 2 jobs"),
+        "second job with no permissions": (wf_text + (
+            "  other:\n    runs-on: ubuntu-latest\n    steps:\n"
+            "      - uses: actions/checkout@v7\n"),
+            "2 jobs, want exactly one"),
+        "permission at workflow level": (wf_text.replace(
             "permissions: {}", "permissions:\n  security-events: write", 1),
-        "no job holds the permission": wf_text.replace(
+            "workflow-level permissions are not"),
+        "workflow-level read beside the job's": (wf_text.replace(
+            "permissions: {}", "permissions:\n  actions: read", 1),
+            "workflow-level permissions are not"),
+        "no job holds the permission": (wf_text.replace(
             "      security-events: write\n", "      security-events: read\n"),
-        "checkout of the run's head": wf_text.replace(
+            "held by 0 jobs"),
+        "actions: write in the job": (wf_text.replace(
+            job_perms, "      actions: write\n" + job_perms),
+            "job dismiss permissions are"),
+        "contents: write in the job": (wf_text.replace(
+            job_perms, "      contents: write\n      security-events: write\n"),
+            "job dismiss permissions are"),
+        "job permissions write-all": (wf_text.replace(
+            "    permissions:\n" + job_perms, "    permissions: write-all\n"),
+            "job dismiss permissions are"),
+        "checkout of the run's head": (wf_text.replace(
             "ref: main", "ref: ${{ github.event.workflow_run.head_sha }}"),
-        "pull_request trigger": wf_text.replace(
-            "  workflow_dispatch: {}", "  workflow_dispatch: {}\n  pull_request: {}"),
-        "continue-on-error": wf_text.replace(
+            "checks out"),
+        "pull_request trigger": (wf_text.replace(
+            trigger_tail, trigger_tail + "\n  pull_request: {}"),
+            "triggered by pull_request"),
+        "workflow_run trigger": (wf_text.replace(
+            trigger_tail, trigger_tail + "\n  workflow_run:\n"
+            "    workflows: [\"lint · workflows\"]\n    types: [completed]"),
+            "triggered by workflow_run"),
+        "push trigger": (wf_text.replace(
+            trigger_tail, trigger_tail + "\n  push: {}"),
+            "triggered by push"),
+        "dispatch trigger dropped": (wf_text.replace(trigger_tail + "\n", ""),
+            "missing trigger workflow_dispatch"),
+        "continue-on-error": (wf_text.replace(
             job_tail, job_tail + "    continue-on-error: true\n", 1),
-        "inline logic in the run step": wf_text.replace(
+            "continue-on-error present"),
+        "inline logic in the run step": (wf_text.replace(
             "run: python3 .github/scripts/dismiss_decided_alerts.py",
             "run: |\n          python3 .github/scripts/dismiss_decided_alerts.py\n"
             "          gh api -X PATCH repos/x/code-scanning/alerts/1"),
+            "not a single call"),
     }
-    for name, mutated in mutations.items():
+    for name, (mutated, expected) in mutations.items():
+        got = workflow_problems(mutated)
         check("workflow check fails on: " + name,
-              mutated != wf_text and bool(workflow_problems(mutated)))
+              mutated != wf_text and any(expected in g for g in got),
+              "want a problem containing {0!r}, got {1!r}".format(expected, got))
     reg_mutations = {
         "bad reason": json.dumps([{"id": "a", "rule_id": "r", "precondition": ["true"],
                                    "reason": "x", "note": "a"}]),

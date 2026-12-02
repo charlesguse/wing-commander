@@ -14,7 +14,9 @@ Prerequisite: FR-011e's prerequisite PRs are on main.
 3. After the owner merges the final PR, `gh workflow run
    dismiss-decided-alerts.yml` with the empty register: expect a green run
    saying nothing to dismiss.
-4. Live proof (`prove-after-merge`), once the owner adds an entry: check the
-   run was triggered by the analysis (settles R1), the alert shows a
+4. Live proof (`prove-after-merge`), once the owner adds an entry: dispatch
+   the workflow (or wait for the daily run) and check the alert shows a
    dismissal with the entry id in its note, reopening it keeps it open on
-   the next run, and a PR's red check turned green (settles FR-016 / R5).
+   the next run, and the summary's line for the pull request reports its
+   code-scanning check state (green by itself, per R5; the run re-runs
+   nothing).

@@ -32,14 +32,17 @@ def alert(n, rule=RULE, state="open", created=OLD, updated=OLD,
 
 
 class FakeApi:
+    """Has only the methods the script may call: a call to anything else
+    (a re-run, any other write) raises AttributeError and fails the test."""
+
     def __init__(self, alerts=None, list_error=None, refuse=(),
-                 check=("success", "9")):
+                 check="success"):
         self.alerts = alerts or []
         self.list_error = list_error
         self.refuse = set(refuse)
         self.patches = []
-        self.reruns = []
         self.check = check
+        self.check_reads = []
         self.current = {}
 
     def list_alerts(self):
@@ -56,12 +59,9 @@ class FakeApi:
         self.patches.append((n, reason, note))
         return (n not in self.refuse), "refused"
 
-    def pr_check_state(self, pr):
+    def pr_check_conclusion(self, pr):
+        self.check_reads.append(pr)
         return self.check
-
-    def rerun_failed(self, run_id):
-        self.reruns.append(run_id)
-        return True
 
 
 class Base(unittest.TestCase):
@@ -209,31 +209,46 @@ class Dismissal(Base):
         self.assertEqual(api.patches, [])
         self.assertIn("untouched:not-open", text)
 
-    def test_stale_pr_check_triggers_rerun(self):
-        api = FakeApi([alert(1, ref="refs/pull/7/merge")],
-                      check=("failure", "55"))
+    def test_red_pr_check_is_reported_and_nothing_else_happens(self):
+        api = FakeApi([alert(1, ref="refs/pull/7/merge")], check="failure")
         rc, text = self.run_main([entry()], api)
         self.assertEqual(rc, 0)
-        self.assertEqual(api.reruns, ["55"])
-        self.assertIn("PR #7", text)
+        self.assertEqual(api.check_reads, [7])
+        self.assertIn("PR #7: `Code scanning results` check still failing "
+                      "after dismissal (reported only)", text)
+        self.assertNotIn("rerun", text.lower())
 
-    def test_stale_pr_check_rerun_off(self):
-        api = FakeApi([alert(1, ref="refs/pull/7/merge")],
-                      check=("failure", "55"))
-        rc, text = self.run_main([entry()], api,
-                                 env={"RERUN_ON_STALE_CHECK": "0"})
-        self.assertEqual(api.reruns, [])
-        self.assertIn("no rerun done", text)
-
-    def test_green_pr_check_no_rerun(self):
+    def test_green_pr_check_is_reported(self):
         api = FakeApi([alert(1, ref="refs/pull/7/merge")])
-        self.run_main([entry()], api)
-        self.assertEqual(api.reruns, [])
+        rc, text = self.run_main([entry()], api)
+        self.assertEqual(rc, 0)
+        self.assertIn("PR #7: `Code scanning results` check is success", text)
+
+    def test_unreadable_pr_check_is_reported_not_failed(self):
+        api = FakeApi([alert(1, ref="refs/pull/7/merge")], check=None)
+        rc, text = self.run_main([entry()], api)
+        self.assertEqual(rc, 0)
+        self.assertIn("check is not readable", text)
 
     def test_non_pr_ref_not_checked(self):
-        api = FakeApi([alert(1)], check=("failure", "55"))
-        self.run_main([entry()], api)
-        self.assertEqual(api.reruns, [])
+        api = FakeApi([alert(1)], check="failure")
+        rc, text = self.run_main([entry()], api)
+        self.assertEqual(rc, 0)
+        self.assertEqual(api.check_reads, [])
+        self.assertNotIn("PR #", text)
+
+    def test_no_check_read_without_a_dismissal(self):
+        api = FakeApi([alert(1, ref="refs/pull/7/merge")], check="failure")
+        self.run_main([entry(precondition=["false"])], api)
+        self.assertEqual(api.check_reads, [])
+
+    def test_script_has_no_rerun_path(self):
+        # The job holds no actions: write (owner decision, 2026-12-02), so
+        # the script must not carry a re-run call or its switch.
+        source = Path(d.__file__).read_text(encoding="utf-8")
+        for needle in ('"rerun"', "/rerun", "/actions/runs", "RERUN_ON",
+                       "def rerun"):
+            self.assertFalse(needle in source, needle)
 
 
 class Failures(Base):

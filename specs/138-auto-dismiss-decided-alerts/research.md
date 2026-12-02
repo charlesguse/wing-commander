@@ -4,32 +4,40 @@ No `[NEEDS CLARIFICATION]` markers remain in spec.md. Decisions below are
 the plan stage's own; those marked **(plan decision)** were made without
 clarification and are listed on the lifecycle issue.
 
-## R1. Trigger after analysis (FR-002)
+## R1. When the workflow runs (FR-002)
 
-- Decision: `workflow_run` on the code-scanning analysis workflow
-  (`completed`), plus `schedule` (daily, 05:23 UTC, off the hour) and
-  `workflow_dispatch`. **(plan decision)**
-- Rationale: `workflow_run` always executes the workflow file from the
-  default branch, with a token the pull request cannot influence. This is
-  what FR-009 needs. The repository has no CodeQL workflow file (a search of
-  `.github/` finds none), so analysis is the default setup, which runs as a
-  dynamic workflow named `CodeQL`. The `workflow_run.workflows` list names
-  it. Whether GitHub fires `workflow_run` for dynamic workflows is
-  verified after merge (`prove-after-merge`); the daily schedule is the
-  safety net either way (FR-002 already says so).
-- Alternatives: `check_suite`/`code_scanning_alert` events (the latter has
-  no PR-head context and fires per alert, so it multiplies runs); schedule
-  only (slow: red PR check for up to a day).
+- Decision: `schedule` (daily, 05:23 UTC, off the hour) and
+  `workflow_dispatch`, and no other trigger. A session or the owner
+  dispatches the workflow when a pull request's code-scanning check is
+  red; otherwise the daily run catches the alert. **(owner decision,
+  2026-12-02)**
+- Rationale: this repository uses GitHub's default code-scanning setup,
+  which has no workflow file (a search of `.github/` finds none), so there
+  is no analysis workflow for a `workflow_run` trigger to name: Gate 2
+  fails on `workflows: ["CodeQL"]` because no workflow has that name, the
+  zizmor gate flags `workflow_run` as a dangerous trigger with no waiver,
+  and nobody knows whether the event fires for the default setup's
+  dynamic workflow. The plan's first decision (`workflow_run` on `CodeQL`,
+  plus the schedule as a safety net) could not pass the gate suite, and the
+  implement stage hit its cycle cap on it. Whether `workflow_run` fires for
+  the default setup may be tested later, separately; this feature does not
+  depend on it.
+- Alternatives: `workflow_run` on the analysis (rejected above);
+  `check_suite`/`code_scanning_alert` events (the latter has no PR-head
+  context and fires per alert, so it multiplies runs); schedule only
+  (rejected: a red pull request would wait up to a day with no way to
+  start a run).
 
 ## R2. Single job, main only, own token (FR-009)
 
 - Decision: one job `dismiss`, `actions/checkout` of the default branch
-  (`ref: main`, `persist-credentials: false`), permissions
-  `contents: read`, `security-events: write`, `actions: write` only if R5's
-  fallback is needed. Dismissal uses `GITHUB_TOKEN`. Summary-only steps
-  need nothing else. **(plan decision)**
-- Rationale: matches the owner decision in FR-009. A `workflow_run` job
-  never checks out `github.event.workflow_run.head_*`.
+  (`ref: main`, `persist-credentials: false`), permissions exactly
+  `contents: read` and `security-events: write`, nothing at workflow level
+  (`permissions: {}`). Dismissal uses `GITHUB_TOKEN`. **(owner decision,
+  2026-12-01; narrowed 2026-12-02: no `actions: write`)**
+- Rationale: matches the owner decision in FR-009. No pull-request event
+  starts the workflow, and the job checks out `main`, so the script and
+  register that run with the write permission are main's.
 - Alternatives: a second reporting job (rejected: FR-009 says no other job
   holds the permission, and one job keeps the summary and the writes in the
   same run).
@@ -69,23 +77,23 @@ clarification and are listed on the lifecycle issue.
 
 ## R5. Does a dismissal re-evaluate the PR's red check? (FR-016)
 
-- Decision: assume yes, then prove it, with a built-in fallback.
-  **(plan decision)** GitHub documents that the "Code scanning results"
-  check on a pull request reflects the state of the alerts it reports, and
-  that dismissing an alert there stops it counting. It cannot be proven from
-  this checkout without live alerts, so the plan makes proof part of the
-  deliverable: after dismissing, the script re-reads the check runs named
-  "Code scanning results" on the PR heads of the dismissed alerts (alert
-  `most_recent_instance.ref` of the form `refs/pull/N/merge`). If one is
-  still `failure`, it reports it in the summary (visible, non-fatal) and
-  `RERUN_ON_STALE_CHECK` (default on) re-runs the analysis run via
-  `gh run rerun --failed`, which needs `actions: write` in that same job.
-  Quickstart records the live run that settles which path happens.
-- Rationale: FR-016 requires the workflow to cause re-evaluation if
-  dismissal alone does not. Doing the check and rerun in code settles it
-  without a manual step.
-- Alternatives: always rerun (costly, unneeded if GitHub re-evaluates);
-  never rerun (may leave PRs red, violating FR-016).
+- Decision: yes, observed; the workflow re-runs nothing. **(owner
+  decision, 2026-12-02)** On 2026-12-01 and 2026-12-02, after the alerts on
+  a pull request's head were dismissed, that pull request's "Code scanning
+  results" check turned green by itself, with no re-run and no new push.
+  After dismissing, the script reads the check run named "Code scanning
+  results" on the head of each pull request whose alerts it dismissed
+  (alert `most_recent_instance.ref` of the form `refs/pull/N/merge`) and
+  reports its state in the summary. A still-red check is reported only:
+  it never changes what the run does or its outcome.
+- Rationale: the owner approved `security-events: write` for this job and
+  nothing more, so the re-run fallback the plan first chose
+  (`RERUN_ON_STALE_CHECK`, `gh run rerun --failed`, which needed
+  `actions: write`) is removed. The summary line costs two read calls and
+  keeps the observation checkable on every run.
+- Alternatives: re-run the analysis when the check is still red (rejected
+  by the owner: it needs `actions: write`); no report (rejected: the report
+  is cheap and shows if the observation ever stops holding).
 
 ## R6. Sticky reopen (FR-011a, Story 3.3)
 
