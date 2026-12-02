@@ -177,7 +177,7 @@ under this hour, so the defect below cannot reach them; research.md D5a)
 relays the mint into a job-scoped `WC_BOT_TOKEN` environment variable — set by an internal step inside
 `wing-commander-context` immediately after minting, so every caller, not just
 the one composite output, sees it — and re-invokes `wing-commander-context`
-(or the scratch-token mint) immediately after each agent step to overwrite
+immediately after each agent step to overwrite
 that variable with a fresh mint before any step below reads it. The checkout's
 authenticated remote is refreshed in place — clearing the stale
 `http.https://github.com/.extraheader` config entry `actions/checkout`

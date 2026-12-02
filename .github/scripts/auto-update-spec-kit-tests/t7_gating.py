@@ -851,6 +851,27 @@ def main():
             FAILED.append("contract check missed: %s" % label)
             print("    FAIL not caught: %s" % label)
 
+    # ---- re-run safety of the candidate pipeline's uploads ----------------
+    # "Re-run all jobs" keeps the run id and upload-artifact v4+ refuses a
+    # name that already exists in it (see pr-conversation.yml), so every
+    # upload in the jobs from prepare-candidate to verify carries
+    # `overwrite: true`: a refused upload fails prepare (act then holds the
+    # version) or skips e2e-agent's read-back.
+    print("\n--- candidate pipeline uploads survive a re-run ---")
+    for job in ("prepare-candidate", "prepare", "e2e-scaffold", "e2e-agent",
+                "e2e-stage", "verify"):
+        for step in stage_doc["jobs"][job].get("steps") or []:
+            if not str(step.get("uses", "")).startswith("actions/upload-artifact@"):
+                continue
+            label = "%s / %s" % (job, step.get("name"))
+            if (step.get("with") or {}).get("overwrite") is True:
+                PASS += 1
+                print("    ok   %s has overwrite: true" % label)
+            else:
+                FAIL += 1
+                FAILED.append("upload without overwrite: %s" % label)
+                print("    FAIL %s has no overwrite: true" % label)
+
     print("\n==================== T7 job gating ====================")
     print("passed: %d   failed: %d" % (PASS, FAIL))
     for f in FAILED:

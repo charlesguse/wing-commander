@@ -1911,11 +1911,15 @@ jobs:
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
           echo "prepare: bumped Spec Kit to v$CANDIDATE on $branch (bundled for verify/act)." >> "$GITHUB_STEP_SUMMARY"
 
+      # `overwrite: true` -- see pr-conversation.yml: a "Re-run all jobs"
+      # keeps the run id, and upload-artifact v4+ refuses a name that
+      # already exists in it, which would fail prepare and hold the version.
       - name: Upload prepared branch bundle
         uses: actions/upload-artifact@v7
         with:
           name: auto-update-spec-kit-prepare-bundle
           path: ${{ runner.temp }}/prepare.bundle
+          overwrite: true
           retention-days: 1
 
   # New AI-driven stage (FR-017/018/019): one real e2e agent-driven smoke
@@ -2312,7 +2316,9 @@ jobs:
       # the agent step failed and the log is the only record of why. The
       # read-back below reports the agent's non-success as a stage problem
       # without ever seeing inside it, so this artifact is the maintainer's
-      # only route to the cause.
+      # only route to the cause. `overwrite: true` -- see pr-conversation.yml:
+      # a re-run keeps the run id, and a refused upload here would skip the
+      # read-back below.
       - name: Upload Claude execution log
         if: always() && steps.decide.outcome != 'skipped'
         uses: actions/upload-artifact@v7
@@ -2320,6 +2326,7 @@ jobs:
           name: claude-execution-output-e2e-stage
           path: ${{ runner.temp }}/claude-execution-output.json
           if-no-files-found: ignore
+          overwrite: true
           retention-days: 90
 
       # T011: deterministic read-back — never trusts agent narration,
