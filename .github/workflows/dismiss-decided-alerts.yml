@@ -13,6 +13,12 @@ name: "dismiss-decided-alerts"
 # dispatches this workflow when a pull request's code-scanning check is red.
 # No pull-request event starts it, and the job checks out main, so the
 # script and register that run with security-events: write are main's.
+# A dispatch from any other branch is refused with a one-line error before
+# the script step: the refusal is the wing-commander-watch-guard composite
+# (its one home, shared with the watcher workflows), which runs from the
+# checkout of main and reads nothing from GitHub. The job carries no `if:`,
+# because a skipped job writes no message; a refused run fails at the guard
+# and every later step is skipped by the default success().
 # It re-runs no check: a pull request's code-scanning check has been seen
 # to turn green by itself once its alerts were dismissed (2026-12-01 and
 # 2026-12-02). Kill switch: WING_COMMANDER_DECIDED_ALERTS_PAUSED
@@ -30,9 +36,6 @@ concurrency:
 
 jobs:
   dismiss:
-    # A dispatch from any other branch would run that branch's YAML with the
-    # write-scoped token; only main's workflow file may run (the gate checks).
-    if: github.ref == 'refs/heads/main'
     permissions:
       contents: read
       security-events: write
@@ -42,8 +45,18 @@ jobs:
       - name: Checkout the default branch
         uses: actions/checkout@v7
         with:
-          ref: main
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
+
+      # No switch-value: the script reads the pause switch itself (below),
+      # so the summary can say it is paused; the guard's job here is the
+      # refusal alone.
+      - name: Refuse a run off the default branch
+        uses: ./.github/actions/wing-commander-watch-guard
+        with:
+          what: the decided-alert dismissal runs
+          default-branch: ${{ github.event.repository.default_branch }}
+          switch-name: WING_COMMANDER_DECIDED_ALERTS_PAUSED
 
       - name: Dismiss decided alert classes
         shell: bash

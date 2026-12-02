@@ -31,7 +31,7 @@ clarification and are listed on the lifecycle issue.
 ## R2. Single job, main only, own token (FR-009)
 
 - Decision: one job `dismiss`, `actions/checkout` of the default branch
-  (`ref: main`, `persist-credentials: false`), permissions exactly
+  (`ref: ${{ github.event.repository.default_branch }}`, `persist-credentials: false`), permissions exactly
   `contents: read` and `security-events: write`, nothing at workflow level
   (`permissions: {}`). Dismissal uses `GITHUB_TOKEN`. **(owner decision,
   2026-12-01; narrowed 2026-12-02: no `actions: write`)**

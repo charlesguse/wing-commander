@@ -14,6 +14,10 @@ Prerequisite: FR-011e's prerequisite PRs are on main.
 3. After the owner merges the final PR, `gh workflow run
    dismiss-decided-alerts.yml` with the empty register: expect a green run
    saying nothing to dismiss.
+   Then dispatch it from another branch (`gh workflow run
+   dismiss-decided-alerts.yml --ref <other-branch>`): expect the run to fail at
+   its "Refuse a run off the default branch" step with the one-line error
+   naming the ref, and no later step to run.
 4. Live proof (`prove-after-merge`), once the owner adds an entry: dispatch
    the workflow (or wait for the daily run) and check the alert shows a
    dismissal with the entry id in its note, reopening it keeps it open on

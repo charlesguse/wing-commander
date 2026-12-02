@@ -20,7 +20,7 @@ the Principle X amendment are out of scope (FR-011e).
 - Storage: `.github/decided-alert-classes.json` (ships `[]`).
 - Testing: fixture-driven unit tests, one per failure branch, plus a verify gate.
 - Platform: GitHub Actions, `GITHUB_TOKEN` with exactly `contents: read` and `security-events: write` on one job.
-- Triggers: `schedule` (daily) and `workflow_dispatch` only; the default code-scanning setup has no workflow file to follow (research R1).
+- Triggers: `schedule` (daily) and `workflow_dispatch` only; the default code-scanning setup has no workflow file to follow (research R1). A dispatch from a branch other than the default branch is refused by the `wing-commander-watch-guard` composite, the step after the checkout and before the script call; the job carries no `if:`, since a skipped job writes no message. No second job or permission is needed (the composite reads nothing from GitHub).
 - Constraints: no PR code checkout; no model invocation; summary in `GITHUB_STEP_SUMMARY`.
 - Unknowns: none open. R1 and R5 were settled by the owner on 2026-12-02; R6 is verified after merge.
 

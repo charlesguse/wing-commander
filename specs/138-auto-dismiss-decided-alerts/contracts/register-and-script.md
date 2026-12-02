@@ -36,6 +36,12 @@ Triggers: `schedule` daily and `workflow_dispatch`, and no other.
 `permissions: {}` at workflow level. One job, checkout of main, no PR code;
 its permissions are exactly `contents: read` and `security-events: write`.
 `run:` is a single script call.
+A dispatch from a branch other than the default branch is refused: the step
+after the checkout is `./.github/actions/wing-commander-watch-guard`
+(`default-branch: ${{ github.event.repository.default_branch }}`, no `refuse-on`,
+no `switch-value`; the script reads the kill switch itself), and it ends the run
+with a one-line error before the script step, so nothing is dismissed. The job
+has no job-level `if:`, because a skipped job writes no message.
 Kill switch `WING_COMMANDER_DECIDED_ALERTS_PAUSED`.
 
 ## Gate
@@ -46,5 +52,8 @@ the workflow has one job, and its permissions are exactly `contents: read`
 and `security-events: write`; no checkout of
 `github.event.workflow_run.head_*` or a pull-request ref; the register
 validates; the workflow has no inline dismissal logic and no
-`continue-on-error`. Each rule has a mutation that fails without it.
+`continue-on-error`; the job refuses a run off the default branch with the
+`wing-commander-watch-guard` step, once, after the checkout, before the script
+step, with no `if:` on the step, passing the default branch and not narrowed by
+`refuse-on`, and the job has no job-level `if:`. Each rule has a mutation that fails without it.
 Registered in the gate registry.

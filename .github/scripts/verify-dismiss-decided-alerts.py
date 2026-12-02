@@ -10,8 +10,11 @@ Four things, each of which can fail its subject (mutation-tested below):
              2026-12-02); `permissions: {}` at workflow level and one job,
              whose permissions are exactly `contents: read` and
              `security-events: write`; no checkout of `workflow_run.head_*`
-             or a pull-request ref; the script step is one call to the
-             script and has no `continue-on-error`.
+             or a pull-request ref; the job refuses a run off the default
+             branch with the shared wing-commander-watch-guard composite,
+             after the checkout and before the script step, and carries no
+             job-level `if:` (a skipped job writes no message); the script
+             step is one call to the script and has no `continue-on-error`.
   register   .github/decided-alert-classes.json validates through the
              script's own validator.
   mutations  each workflow and register check fails on a broken copy.
@@ -32,6 +35,8 @@ import dismiss_decided_alerts as dda  # noqa: E402
 WORKFLOW = os.path.join(ROOT, ".github", "workflows", "dismiss-decided-alerts.yml")
 REGISTER = os.path.join(ROOT, ".github", "decided-alert-classes.json")
 CALL = re.compile(r"^python3? \.github/scripts/dismiss_decided_alerts\.py$")
+GUARD_USES = "./.github/actions/wing-commander-watch-guard"
+GUARD_BRANCH = "${{ github.event.repository.default_branch }}"
 PERM = "security-events"
 TRIGGERS = {"schedule", "workflow_dispatch"}
 JOB_PERMISSIONS = {"contents": "read", "security-events": "write"}
@@ -46,6 +51,38 @@ def check(name, cond, detail=""):
     else:
         failures.append(name)
         print("::error::verify-dismiss-decided-alerts: {0} -- {1}".format(name, detail))
+
+
+def guard_problems(jid, body):
+    """The refusal of a run off the default branch is the shared composite,
+    after the checkout and before the script step, and nothing skips it."""
+    out = []
+    if "if" in body:
+        out.append("job {0} has a job-level if: a skipped job writes no "
+                   "refusal message".format(jid))
+    steps = body.get("steps") or []
+    at = [i for i, s in enumerate(steps) if s.get("uses") == GUARD_USES]
+    if len(at) != 1:
+        out.append("job {0} has {1} wing-commander-watch-guard refusal steps, "
+                   "want 1".format(jid, len(at)))
+        return out
+    guard = steps[at[0]]
+    script = [i for i, s in enumerate(steps)
+              if "dismiss_decided_alerts.py" in str(s.get("run", ""))]
+    if not script or at[0] > min(script):
+        out.append("job {0} refusal does not run before the script step".format(jid))
+    if not any(str(s.get("uses", "")).startswith("actions/checkout@")
+               for s in steps[:at[0]]):
+        out.append("job {0} refusal runs before the checkout the composite "
+                   "needs".format(jid))
+    if "if" in guard:
+        out.append("job {0} refusal step has an if".format(jid))
+    args = guard.get("with") or {}
+    if str(args.get("default-branch", "")).strip() != GUARD_BRANCH:
+        out.append("job {0} refusal does not pass the default branch".format(jid))
+    if str(args.get("refuse-on", "every-run")) != "every-run":
+        out.append("job {0} refusal is narrowed by refuse-on".format(jid))
+    return out
 
 
 def workflow_problems(text):
@@ -88,8 +125,7 @@ def workflow_problems(text):
             if HEAD_REF.search(ref):
                 out.append("job {0} checks out {1}".format(jid, ref))
     for jid, body in jobs.items():
-        if "refs/heads/main" not in str(body.get("if", "")):
-            out.append("job {0} has no refs/heads/main guard".format(jid))
+        out.extend(guard_problems(jid, body))
         for step in body.get("steps") or []:
             scanned = [str(step.get("run", ""))] + [
                 str(v) for v in (step.get("with") or {}).values()]
@@ -137,6 +173,9 @@ def main():
     job_tail = "    runs-on: ubuntu-latest\n"
     trigger_tail = "  workflow_dispatch: {}"
     job_perms = "      contents: read\n      security-events: write\n"
+    # The whole refusal step, from its comment to the blank line after it.
+    guard_step = wf_text[wf_text.index("      # No switch-value"):
+                         wf_text.index("      - name: Dismiss")]
     # name: (mutated workflow text, the problem its own rule must report).
     # Matching the message means each mutation is caught by the rule it
     # tests, not by another rule it happens to trip.
@@ -168,11 +207,32 @@ def main():
             "    permissions:\n" + job_perms, "    permissions: write-all\n"),
             "job dismiss permissions are"),
         "checkout of the run's head": (wf_text.replace(
-            "ref: main", "ref: ${{ github.event.workflow_run.head_sha }}"),
+            "ref: ${{ github.event.repository.default_branch }}",
+            "ref: ${{ github.event.workflow_run.head_sha }}"),
             "checks out"),
-        "ref guard removed": (wf_text.replace(
-            "    if: github.ref == 'refs/heads/main'\n", ""),
-            "no refs/heads/main guard"),
+        "refusal step removed": (wf_text.replace(guard_step, ""),
+            "refusal steps, want 1"),
+        "refusal after the script step": (wf_text.replace(guard_step, "")
+            + guard_step, "does not run before the script step"),
+        "refusal before the checkout": (wf_text.replace(guard_step, "").replace(
+            "    steps:\n", "    steps:\n" + guard_step.lstrip("\n"), 1),
+            "before the checkout"),
+        "refusal step skipped by an if": (wf_text.replace(
+            "        uses: " + GUARD_USES + "\n",
+            "        if: github.event_name == 'schedule'\n        uses: "
+            + GUARD_USES + "\n"), "refusal step has an if"),
+        "refusal without the default branch": (wf_text.replace(
+            "          default-branch: " + GUARD_BRANCH + "\n",
+            "          default-branch: ''\n"),
+            "does not pass the default branch"),
+        "refusal narrowed to a trigger it never sees": (wf_text.replace(
+            "          default-branch: " + GUARD_BRANCH + "\n",
+            "          default-branch: " + GUARD_BRANCH + "\n          refuse-on: never\n"),
+            "narrowed by refuse-on"),
+        "job-level main guard instead of the refusal": (wf_text.replace(
+            guard_step, "").replace(job_tail,
+            job_tail + "    if: github.ref == 'refs/heads/main'\n", 1),
+            "has a job-level if"),
         "run step fetching a pull ref": (wf_text.replace(
             "run: python3 .github/scripts/dismiss_decided_alerts.py",
             "run: git fetch origin refs/pull/1/merge"),
