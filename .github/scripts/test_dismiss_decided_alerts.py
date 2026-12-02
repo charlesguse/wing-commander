@@ -4,8 +4,10 @@
 Run: python .github/scripts/test_dismiss_decided_alerts.py
 """
 import json
+import re
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -44,8 +46,10 @@ class FakeApi:
         self.check = check
         self.check_reads = []
         self.current = {}
+        self.list_calls = 0
 
     def list_alerts(self):
+        self.list_calls += 1
         if self.list_error:
             raise d.ListingError(self.list_error)
         return self.alerts
@@ -154,18 +158,33 @@ class Foundations(Base):
         self.assertEqual(api.patches, [])
 
     def test_empty_register(self):
-        rc, text = self.run_main([], FakeApi([alert(1)]))
+        api = FakeApi([alert(1)])
+        rc, text = self.run_main([], api)
         self.assertEqual(rc, 0)
         self.assertIn("register is empty", text)
+        # no GitHub call at all, so no write either
+        self.assertEqual(api.list_calls, 0)
+        self.assertEqual(api.patches, [])
 
-    def test_shipped_register_is_empty_array_and_ok(self):
-        shipped = d.DEFAULT_REGISTER
-        self.assertEqual(json.loads(shipped.read_text()), [])
-        rc = d.main(["--register", str(shipped)],
-                    env={"GITHUB_STEP_SUMMARY": str(self.summary)},
-                    api=FakeApi([alert(1)]))
-        self.assertEqual(rc, 0)
-        self.assertIn("register is empty", self.summary.read_text())
+    def check_shipped(self, path):
+        """The shipped register validates; while it is `[]` it is an ok,
+        empty run. An owner-merged entry must not turn this test red."""
+        data = json.loads(Path(path).read_text())
+        self.assertEqual(d.validate_register(data)[1], [])
+        if data == []:
+            rc = d.main(["--register", str(path)],
+                        env={"GITHUB_STEP_SUMMARY": str(self.summary)},
+                        api=FakeApi([alert(1)]))
+            self.assertEqual(rc, 0)
+            self.assertIn("register is empty", self.summary.read_text())
+
+    def test_shipped_register_validates(self):
+        self.check_shipped(d.DEFAULT_REGISTER)
+
+    def test_shipped_check_accepts_a_valid_entry(self):
+        reg = Path(self.tmp.name) / "owner-added.json"
+        reg.write_text(json.dumps([entry()]), encoding="utf-8")
+        self.check_shipped(reg)
 
     def test_summary_lists_rule_alerts_and_unregistered_count(self):
         api = FakeApi([alert(1), alert(2, rule="py/else")])
@@ -241,6 +260,39 @@ class Dismissal(Base):
         api = FakeApi([alert(1, ref="refs/pull/7/merge")], check="failure")
         self.run_main([entry(precondition=["false"])], api)
         self.assertEqual(api.check_reads, [])
+
+    def test_check_report_reads_the_code_scanning_app_runs(self):
+        # The check runs are named after the tool ("CodeQL"), never
+        # "Code scanning results"; that is only the checks-list heading.
+        runs = [{"name": "Analyze (python)", "conclusion": "success",
+                 "app": {"slug": "github-actions"}},
+                {"name": "CodeQL", "conclusion": "failure",
+                 "app": {"slug": "github-advanced-security"}}]
+
+        class Gh(d.Api):
+            def _gh(self, args):
+                path = next(a for a in args if a.startswith("repos/"))
+                if path.endswith("/pulls/7"):
+                    return 0, "abc\n", ""
+                m = re.search(r"check_name=([^&]+)", path)
+                mine = [r for r in runs if not m or
+                        r["name"] == m.group(1).replace("%20", " ")]
+                if "--slurp" in args:
+                    return 0, json.dumps([{"check_runs": mine}]), ""
+                first = mine[0]["conclusion"] if mine else None
+                return 0, json.dumps(first), ""
+        self.assertEqual(Gh("o/r").pr_check_conclusion(7), "failure")
+        self.assertIsNone(d.check_state(runs[:1]))
+        self.assertEqual(d.check_state(
+            [dict(runs[1], conclusion=None)]), "in progress")
+
+    def test_reopened_between_listing_and_reread_is_not_dismissed(self):
+        api = FakeApi([alert(1)])
+        api.current[1] = alert(1, updated="2026-02-01T00:00:00Z")
+        rc, text = self.run_main([entry()], api)
+        self.assertEqual(rc, 0)
+        self.assertEqual(api.patches, [])
+        self.assertIn("alert #1: left-open:possibly-reopened", text)
 
     def test_script_has_no_rerun_path(self):
         # The job holds no actions: write (owner decision, 2026-12-02), so
@@ -450,6 +502,31 @@ class Untouched(Base):
                 return
             time.sleep(0.1)
         self.fail("grandchild still running")
+
+    def test_lost_exit_status_is_unevaluable_not_pass(self):
+        import signal
+        old = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+        try:
+            got = d.run_precondition(["false"])
+        finally:
+            signal.signal(signal.SIGCHLD, old)
+        self.assertEqual(got, "unevaluable")
+
+    def test_hanging_preconditions_stay_within_the_run_budget(self):
+        from unittest import mock
+        slow = [sys.executable, "-c", "import time; time.sleep(30)"]
+        reg = [entry(precondition=slow),
+               entry(id="two", rule_id="py/two", note="two: x",
+                     precondition=slow)]
+        api = FakeApi([alert(1), alert(2, rule="py/two")])
+        start = time.monotonic()
+        with mock.patch.object(d, "RUN_BUDGET", 1, create=True):
+            rc, text = self.run_main(reg, api, timeout=4)
+        self.assertLess(time.monotonic() - start, 3.5)
+        self.assertEqual(rc, 1)
+        self.assertEqual(api.patches, [])
+        self.assertIn("time budget is spent", text)
+        self.assertEqual(text.count("left-open:precondition-unevaluable"), 2)
 
     def test_fresh_alert_is_dismissable(self):
         self.assertFalse(d.possibly_reopened(alert(1)))

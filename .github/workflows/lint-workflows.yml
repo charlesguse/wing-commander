@@ -31,6 +31,11 @@ on:
       # Gate 179 also checks that Dependabot's directories cover every
       # composite action.
       - ".github/dependabot.yml"
+      # verify-dismiss-decided-alerts.py validates the decided-alert
+      # register at the top of .github/. Its path has one home,
+      # wc_decided_alert_register.py, so this glob matches it rather than
+      # quoting it; the gate fails if no pattern here matches the path.
+      - ".github/*.json"
       - ".specify/scripts/**"
       # Four gates check a published document rather than code. Without
       # these, a PR editing only the document - the change most likely to

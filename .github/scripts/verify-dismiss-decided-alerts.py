@@ -16,9 +16,12 @@ Four things, each of which can fail its subject (mutation-tested below):
              job-level `if:` (a skipped job writes no message); the script
              step is one call to the script and has no `continue-on-error`.
   register   .github/decided-alert-classes.json validates through the
-             script's own validator.
+             script's own validator, and lint-workflows.yml's pull_request
+             paths: filter matches it, so a PR editing only the register
+             runs this gate.
   mutations  each workflow and register check fails on a broken copy.
 """
+import importlib.util
 import json
 import os
 import re
@@ -41,6 +44,10 @@ GUARD_BRANCH = "${{ github.event.repository.default_branch }}"
 PERM = "security-events"
 TRIGGERS = {"schedule", "workflow_dispatch"}
 JOB_PERMISSIONS = {"contents": "read", "security-events": "write"}
+LINT = os.path.join(ROOT, ".github", "workflows", "lint-workflows.yml")
+# The job's timeout leaves this much room after the script's precondition
+# budget (dda.RUN_BUDGET) for the listing, the writes and the summary.
+TIMEOUT_MARGIN = 5 * 60
 HEAD_REF = re.compile(r"workflow_run\.head_|pull_request\.head|github\.head_ref|refs/pull/")
 
 failures = []
@@ -86,6 +93,27 @@ def guard_problems(jid, body):
     return out
 
 
+def _gate_wiring():
+    """verify-gate-wiring.py, the one home of the paths: glob matching."""
+    spec = importlib.util.spec_from_file_location(
+        "verify_gate_wiring", os.path.join(HERE, "verify-gate-wiring.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def register_trigger_problems(patterns):
+    """patterns: lint-workflows.yml's pull_request paths (None: no filter,
+    so every PR runs the suite)."""
+    if patterns is None:
+        return []
+    if any(_gate_wiring()._pattern_matches(p, REGISTER_PATH) for p in patterns):
+        return []
+    return ["no pattern in lint-workflows.yml's pull_request paths: filter "
+            "matches the register, so a PR editing only the register does "
+            "not run this gate"]
+
+
 def workflow_problems(text):
     """Return a list of problems with the workflow text (empty = fine)."""
     out = []
@@ -114,6 +142,12 @@ def workflow_problems(text):
     if len(holders) != 1:
         out.append("{0}: write held by {1} jobs, want 1".format(PERM, len(holders)))
     for jid, body in jobs.items():
+        minutes = body.get("timeout-minutes")
+        if not isinstance(minutes, int) or \
+                minutes * 60 < dda.RUN_BUDGET + TIMEOUT_MARGIN:
+            out.append("job {0} timeout-minutes {1!r} leaves under {2} s "
+                       "after the script's {3} s precondition budget".format(
+                           jid, minutes, TIMEOUT_MARGIN, dda.RUN_BUDGET))
         if body.get("permissions") != JOB_PERMISSIONS:
             out.append("job {0} permissions are {1!r}, want exactly {2!r}".format(
                 jid, body.get("permissions"), JOB_PERMISSIONS))
@@ -170,6 +204,15 @@ def main():
     reg_text = read(REGISTER)
     check("register validates", not register_problems(reg_text),
           "; ".join(register_problems(reg_text)))
+    patterns = _gate_wiring().pull_request_paths(LINT)
+    check("a PR editing the register runs this gate",
+          not register_trigger_problems(patterns),
+          "; ".join(register_trigger_problems(patterns)))
+    if patterns is not None:
+        unmatched = [p for p in patterns
+                     if not _gate_wiring()._pattern_matches(p, REGISTER_PATH)]
+        check("trigger check fails on: the register's pattern removed",
+              bool(register_trigger_problems(unmatched)))
 
     job_tail = "    runs-on: ubuntu-latest\n"
     trigger_tail = "  workflow_dispatch: {}"
@@ -253,6 +296,12 @@ def main():
         "continue-on-error": (wf_text.replace(
             job_tail, job_tail + "    continue-on-error: true\n", 1),
             "continue-on-error present"),
+        "second run step beside the script call": (
+            wf_text + "      - run: echo hi\n",
+            "2 run steps, want only the script call"),
+        "job timeout under the precondition budget": (wf_text.replace(
+            "    timeout-minutes: 20\n", "    timeout-minutes: 15\n"),
+            "leaves under"),
         "inline logic in the run step": (wf_text.replace(
             "run: python3 .github/scripts/dismiss_decided_alerts.py",
             "run: |\n          python3 .github/scripts/dismiss_decided_alerts.py\n"

@@ -34,11 +34,19 @@ from wc_decided_alert_register import REGISTER_PATH  # noqa: E402
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_REGISTER = REPO_ROOT / REGISTER_PATH
 PRECONDITION_TIMEOUT = 600
+# The whole run's precondition time stays under the job's 20-minute timeout
+# (verify-dismiss-decided-alerts.py holds the two together), so a hanging
+# precondition ends as unevaluable and the summary is still written.
+RUN_BUDGET = 15 * 60
 GH_TIMEOUT = 120
 REASONS = ("false positive", "won't fix", "used in tests")
 NOTE_MAX = 280
 ID_RE = re.compile(r"^[a-z0-9-]+$")
+# The pull request's checks list shows the code-scanning check under the
+# heading "Code scanning results"; its check runs are named after the tool
+# ("CodeQL") and belong to this app.
 CHECK_NAME = "Code scanning results"
+CHECK_APP = "github-advanced-security"
 PR_REF_RE = re.compile(r"^refs/pull/(\d+)/merge$")
 
 
@@ -198,20 +206,40 @@ class Api:
         return rc == 0, err.strip()[:200]
 
     def pr_check_conclusion(self, pr):
-        """Return the conclusion of the PR head's code-scanning check run,
-        or None when it cannot be read. Read-only."""
+        """Return the state of the PR head's code-scanning check runs (see
+        check_state), or None when it cannot be read. Read-only."""
         rc, out, _ = self._gh(["api", f"repos/{self.repo}/pulls/{pr}",
                                "--jq", ".head.sha"])
         sha = out.strip()
         if rc != 0 or not sha:
             return None
         rc, out, _ = self._gh([
-            "api", f"repos/{self.repo}/commits/{sha}/check-runs"
-                   f"?per_page=100&filter=latest&check_name="
-                   f"{CHECK_NAME.replace(' ', '%20')}",
-            "--jq", ".check_runs[0].conclusion"])
-        value = out.strip()
-        return value if rc == 0 and value not in ("", "null") else None
+            "api", "--paginate", "--slurp",
+            f"repos/{self.repo}/commits/{sha}/check-runs"
+            "?per_page=100&filter=latest"])
+        if rc != 0:
+            return None
+        try:
+            runs = [r for page in json.loads(out)
+                    for r in (page.get("check_runs") or [])]
+        except (ValueError, TypeError, AttributeError):
+            return None
+        return check_state(runs)
+
+
+def check_state(runs):
+    """The code-scanning state from a head's check runs: those of CHECK_APP.
+    "failure" when any failed, "in progress" while one has no conclusion,
+    else their conclusion(s); None when there is none."""
+    mine = [r.get("conclusion") for r in runs if isinstance(r, dict)
+            and (r.get("app") or {}).get("slug") == CHECK_APP]
+    if not mine:
+        return None
+    if "failure" in mine:
+        return "failure"
+    if None in mine:
+        return "in progress"
+    return ", ".join(sorted(set(mine)))
 
 
 def run_precondition(argv, timeout=PRECONDITION_TIMEOUT):
@@ -229,13 +257,15 @@ def run_precondition(argv, timeout=PRECONDITION_TIMEOUT):
     # Wait for the leader to exit WITHOUT reaping it (WNOWAIT), so its pid
     # cannot be reused before the group kill below.
     deadline = time.monotonic() + timeout
-    timed_out = False
+    timed_out = lost = False
     while True:
         try:
             done = os.waitid(os.P_PID, proc.pid,
                              os.WEXITED | os.WNOHANG | os.WNOWAIT)
         except ChildProcessError:
-            done = True
+            # Reaped elsewhere (e.g. SIGCHLD ignored): its exit status is
+            # gone, and Popen would report it as 0.
+            done = lost = True
         if done:
             break
         if time.monotonic() >= deadline:
@@ -246,6 +276,8 @@ def run_precondition(argv, timeout=PRECONDITION_TIMEOUT):
         os.killpg(proc.pid, signal.SIGKILL)
     except OSError:
         proc.kill()
+    if lost:
+        return "unevaluable"
     code = proc.wait()
     if timed_out:
         return "unevaluable"
@@ -305,8 +337,10 @@ def check_report_step(api, dismissed, notes):
                          f"{conclusion or 'not readable'}")
 
 
-def process(entries, problems, alerts, api, dry_run, timeout):
-    """Return the run result dict (no I/O besides api and preconditions)."""
+def process(entries, problems, alerts, api, dry_run, timeout,
+            deadline=None):
+    """Return the run result dict (no I/O besides api and preconditions).
+    `deadline` (time.monotonic()) bounds all precondition time together."""
     result = {"rules": [], "problems": problems, "unregistered": 0,
               "failed": bool(problems), "check_notes": []}
     registered = {e["rule_id"] for e in entries}
@@ -331,7 +365,12 @@ def process(entries, problems, alerts, api, dry_run, timeout):
         opened = [a for a in mine if _is_open(a)]
         if not opened:
             continue
-        outcome = run_precondition(entry["precondition"], timeout)
+        left = timeout if deadline is None else min(
+            timeout, deadline - time.monotonic())
+        if left <= 0:
+            outcome = "unevaluable (not run: the run's time budget is spent)"
+        else:
+            outcome = run_precondition(entry["precondition"], left)
         row = {"entry": entry["id"], "rule_id": entry["rule_id"],
                "precondition": outcome, "alerts": []}
         result["rules"].append(row)
@@ -354,6 +393,9 @@ def process(entries, problems, alerts, api, dry_run, timeout):
                     continue
                 if fresh is None or not _is_open(fresh):
                     row["alerts"].append((n, "untouched:not-open"))
+                elif possibly_reopened(fresh):
+                    # reopened between the listing and this re-read
+                    row["alerts"].append((n, "left-open:possibly-reopened"))
                 elif dry_run:
                     row["alerts"].append((n, "dismissed (dry-run)"))
                 else:
@@ -424,6 +466,7 @@ def main(argv=None, env=None, api=None, timeout=PRECONDITION_TIMEOUT):
     ap.add_argument("--alerts-json")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
+    deadline = time.monotonic() + RUN_BUDGET
 
     # The workflow hands over GitHub's `vars.X == 'true'` (docs/reference.md
     # switch rule), so only the exact string "true" pauses.
@@ -450,7 +493,8 @@ def main(argv=None, env=None, api=None, timeout=PRECONDITION_TIMEOUT):
     except ListingError as exc:
         emit(render(None, error=f"alert listing failed: {exc}"), env)
         return 1
-    result = process(entries, problems, alerts, api, args.dry_run, timeout)
+    result = process(entries, problems, alerts, api, args.dry_run, timeout,
+                     deadline)
     emit(render(result), env)
     return 1 if result["failed"] else 0
 

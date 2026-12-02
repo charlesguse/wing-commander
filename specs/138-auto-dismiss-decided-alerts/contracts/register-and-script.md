@@ -29,9 +29,17 @@ No other write call, and no re-run of any check or workflow. Alerts not
 
 Check report: after dismissing, for each pull request whose alerts were
 dismissed (`most_recent_instance.ref` = `refs/pull/N/merge`), the script
-reads that pull request's head and the conclusion of its "Code scanning
-results" check run, and adds one summary line with that state (or "not
-readable"). The line never changes the exit code.
+reads that pull request's head and the conclusions of its code-scanning
+check runs (those of the `github-advanced-security` app, named after the
+tool, e.g. `CodeQL`, and shown under the "Code scanning results" heading),
+and adds one summary line with that state ("failure" when any failed, "in
+progress" while one has no conclusion, or "not readable"). The line never
+changes the exit code.
+
+Time: each precondition runs for at most 600 s, and all of a run's
+preconditions together for at most 15 minutes (`RUN_BUDGET`); a precondition
+reached after that is not run and is unevaluable, so the summary is still
+written before the job's 20-minute timeout.
 
 ## Workflow `.github/workflows/dismiss-decided-alerts.yml`
 
@@ -58,5 +66,7 @@ validates; the workflow has no inline dismissal logic and no
 `continue-on-error`; the job refuses a run off the default branch with the
 `wing-commander-watch-guard` step, once, after the checkout, before the script
 step, with no `if:` on the step, passing the default branch and not narrowed by
-`refuse-on`, and the job has no job-level `if:`. Each rule has a mutation that fails without it.
+`refuse-on`, and the job has no job-level `if:`; the job's timeout leaves
+at least 5 minutes after the script's precondition budget; and
+lint-workflows.yml's `pull_request: paths:` filter matches the register. Each rule has a mutation that fails without it.
 Registered in the gate registry.
