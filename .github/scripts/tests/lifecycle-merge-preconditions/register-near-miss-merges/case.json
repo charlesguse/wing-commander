@@ -4,13 +4,13 @@
     "statusCheckRollup": [
       {
         "name": "lint",
-        "workflowName": "lint · workflows",
+        "workflowName": "lint \u00b7 workflows",
         "status": "COMPLETED",
         "conclusion": "SUCCESS"
       },
       {
         "name": "harness-tests",
-        "workflowName": "lint · workflows",
+        "workflowName": "lint \u00b7 workflows",
         "status": "COMPLETED",
         "conclusion": "SUCCESS"
       }
@@ -26,10 +26,13 @@
       {
         "path": ".github/decided-alert-classes.jsonc",
         "previousPath": ".github/decided-alert-classes"
+      },
+      {
+        "path": ".github/Decided-Alert-Classes.json"
       }
     ],
     "counts": {
-      "files": 3,
+      "files": 4,
       "head_sha": "aaaa111"
     }
   },

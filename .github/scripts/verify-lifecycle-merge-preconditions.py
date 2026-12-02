@@ -151,15 +151,17 @@ def _evaluate_with(files=None, files_error=False, constitution="names"):
          register.fetch_files, register.fetch_constitution) = saved
 
 
-def _fetch_files_with_heads(heads, changed_files=1):
+def _fetch_files_with_heads(heads, changed_files=1, names=("a.py",)):
     """fetch_files() with gh stubbed: the pull reads return `heads` in turn
-    (the read before the file pages, then the one after), the pages one
-    file."""
+    (the read before the file pages, then the one after), the pages
+    `names`, 100 to a page, every page only when the call asks gh to
+    paginate (as REST does)."""
     seq = list(heads)
 
     def fake_gh(args):
         if any("/files" in str(a) for a in args):
-            return json.dumps({"filename": "a.py"}) + "\n"
+            shown = names if "--paginate" in args else names[:100]
+            return "".join(json.dumps({"filename": n}) + "\n" for n in shown)
         return json.dumps({"changed_files": changed_files,
                            "head": {"sha": seq.pop(0)}})
 
@@ -724,6 +726,20 @@ def self_test():
           wc_decided_alert_register.whole_file_list(
               dict(steady, headRefOid="aaaa111")) == [{"path": "a.py"}],
           "got {0!r}".format(steady))
+
+    # A pull with more files than one REST page: every page is read, so a
+    # register on the second page is seen and a list without it is whole.
+    many = ["f{0}.py".format(i) for i in range(150)]
+    paged = _fetch_files_with_heads(["aaaa111", "aaaa111"], 150, many)
+    check("fetch-files-reads-every-page",
+          wc_decided_alert_register.whole_file_list(
+              dict(paged, headRefOid="aaaa111")) is not None,
+          "got {0} of 150 files".format(len(paged["files"])))
+    paged_register = _fetch_files_with_heads(
+        ["aaaa111", "aaaa111"], 150, many[:-1] + [REGISTER_PATH])
+    check("fetch-files-register-on-second-page-refuses",
+          not wc_decided_alert_register.register_untouched(
+              dict(paged_register, headRefOid="aaaa111")))
 
     # One home for the register path, the file entry and the whole-list rule.
     home_sources = _register_home_sources()
