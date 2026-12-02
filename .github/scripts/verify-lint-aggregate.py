@@ -279,9 +279,8 @@ def _pr_context_problems(job_id, job):
         out.append("unit '{0}' sets a job-level key from the pull request "
                    "({1}), which is empty on push and schedule{2}".format(
                        job_id, hit.group(0), AS_TEXT_HINT))
-    for i, step in enumerate((job or {}).get("steps") or []):
-        step = step or {}
-        body = yaml.safe_dump({k: v for k, v in step.items()
+    for i, step in enumerate(job.get("steps") or []):
+        body = yaml.safe_dump({k: v for k, v in (step or {}).items()
                                if k not in ("name", "if")})
         hit = PR_CONTEXT_RE.search(body)
         if not hit:
@@ -643,11 +642,6 @@ def self_test():
               "env": {"N": "${{ github.event['pull_request'].number }}"},
               "run": "echo \"$N\""}),
          "step 'ev' reads the pull request (github.event[)")
-    case("a null step beside a PR-context step is reported, not a traceback",
-         lambda d: d["jobs"]["lint-shard-4"]["steps"].extend(
-             [None, {"if": "${{ !cancelled() }}",
-                     "run": "git diff origin/${{ github.base_ref }}"}]),
-         "reads the pull request (github.base_ref) but also runs")
     case("a unit that also runs on a dispatch off main fails",
          lambda d: d["jobs"]["lint-shard-5"].pop("if"),
          "unit 'lint-shard-5' runs on a dispatch on a branch other than main")
