@@ -45,12 +45,15 @@ TWO THINGS LIVE HERE
    (#1204). That file says where its hashes came from.
 """
 import hashlib
+import http.client
 import io
 import os
 import stat
 import sys
 import tarfile
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -154,6 +157,65 @@ def host():
     return "linux", arch
 
 
+# A cold cache downloads on every CI run and every credential-free agent
+# gate-suite job (board-loop's fixer and review-fixup, implement's suites),
+# several at once: this gate and its --self-test start together, and Gate
+# 48 fetches shellcheck beside them. One refused or reset connection used
+# to end the gate in about 0.1s with nothing linted (#889, 2026-12-01:
+# three fixer stalls on Gate 46 between passing runs on the same commits),
+# the same flake the install-actionlint composite retries for (#395). A
+# retry does not weaken the pin: whatever arrives is still sha256-checked
+# before anything is extracted.
+DOWNLOAD_ATTEMPTS = 3
+# Seconds before the 2nd and 3rd attempts, unless the server's own
+# Retry-After asks for longer (capped at RETRY_AFTER_CAP).
+DOWNLOAD_BACKOFF = (3, 8)
+RETRY_AFTER_CAP = 30
+
+
+def _transient(err):
+    """True for a failure worth another attempt: no HTTP answer at all
+    (refused, reset, timed out, name lookup), a body cut short, or an HTTP
+    408, 429 or 5xx. Any other HTTP status (a 404 for a pin naming a
+    release that does not exist) fails at once."""
+    if isinstance(err, urllib.error.HTTPError):
+        return err.code in (408, 429) or err.code >= 500
+    return isinstance(err, (OSError, http.client.HTTPException))
+
+
+def _retry_after(err):
+    """The server's Retry-After in whole seconds, capped; None if absent."""
+    headers = getattr(err, "headers", None)
+    value = headers.get("Retry-After") if headers is not None else None
+    if value is None or not str(value).strip().isdigit():
+        return None
+    return min(int(str(value).strip()), RETRY_AFTER_CAP)
+
+
+def _download(url, exe_name, sleep=None):
+    """The archive's bytes, trying up to DOWNLOAD_ATTEMPTS times on a
+    transient failure. Exits naming every attempt's error otherwise.
+    `sleep` is injectable for self-tests; it defaults to time.sleep,
+    looked up at call time."""
+    sleep = sleep or time.sleep
+    errors = []
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as resp:
+                return resp.read()
+        except (OSError, http.client.HTTPException) as e:
+            errors.append(f"attempt {attempt}: {e}")
+            if attempt == DOWNLOAD_ATTEMPTS or not _transient(e):
+                break
+            wait = DOWNLOAD_BACKOFF[min(attempt, len(DOWNLOAD_BACKOFF)) - 1]
+            ra = _retry_after(e)
+            sleep(max(wait, ra) if ra is not None else wait)
+    sys.exit(f"could not download {exe_name} ({url}) after "
+             f"{len(errors)} attempt(s): {'; '.join(errors)}. If this "
+             f"machine is offline, note that CI runs this gate "
+             f"regardless -- it is not skippable by being unreachable.")
+
+
 def ensure_pinned_tool(cache_name, exe_name, url, member, sha256,
                        cache_root=None, home="wc_actionlint.py"):
     """Path to a pinned binary, downloading `url` into the temp cache once.
@@ -179,13 +241,7 @@ def ensure_pinned_tool(cache_name, exe_name, url, member, sha256,
     if os.path.exists(target):
         return target
     os.makedirs(cache, exist_ok=True)
-    try:
-        with urllib.request.urlopen(url, timeout=60) as resp:
-            payload = resp.read()
-    except OSError as e:
-        sys.exit(f"could not download {exe_name} ({url}): {e}. If this "
-                 f"machine is offline, note that CI runs this gate "
-                 f"regardless -- it is not skippable by being unreachable.")
+    payload = _download(url, exe_name)
     digest = hashlib.sha256(payload).hexdigest()
     if digest != sha256:
         sys.exit(f"sha256 mismatch for {url}: expected {sha256}, got "

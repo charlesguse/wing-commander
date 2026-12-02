@@ -47,6 +47,7 @@ this gate's subject the schema/expression pass alone, byte-identical
 between CI and run-local-gates.py.
 """
 import contextlib
+import email.message
 import glob
 import io
 import os
@@ -57,6 +58,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import wc_actionlint  # noqa: E402
 from wc_actionlint import (  # noqa: E402
     COUNTED, CRED_SCALAR, CRED_USERPASS, IGNORED, KNOWN, ensure_actionlint)
 
@@ -434,8 +436,85 @@ def self_test():
           "(username/password half missing)",
           any("going unlinted" in e for e in errors))
 
+    for name, problem in _download_retry_cases():
+        check(name, problem is None, problem or "")
+
     print(f"{failures} failure(s).")
     return 1 if failures else 0
+
+
+def _download_retry_cases():
+    """-> [(name, problem or None)]: wc_actionlint._download's retry, with
+    urlopen and sleep faked, so no network is touched. A transient error
+    is retried and the bytes that then arrive are returned; a 404 fails
+    at once; three transient errors exit naming all three."""
+    import urllib.error
+
+    class _Resp:
+        def __init__(self, body):
+            self.body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            return self.body
+
+    def http_error(code, retry_after=None):
+        headers = email.message.Message()
+        if retry_after is not None:
+            headers["Retry-After"] = retry_after
+        return urllib.error.HTTPError("https://x.invalid/a", code, "fake",
+                                      headers, None)
+
+    def run(script):
+        calls, slept = [], []
+
+        def fake_urlopen(url, timeout=None):
+            calls.append(url)
+            item = script[len(calls) - 1]
+            if isinstance(item, BaseException):
+                raise item
+            return _Resp(item)
+
+        real = wc_actionlint.urllib.request.urlopen
+        wc_actionlint.urllib.request.urlopen = fake_urlopen
+        try:
+            try:
+                out = wc_actionlint._download("https://x.invalid/a", "tool",
+                                              sleep=slept.append)
+            except SystemExit as e:
+                out = e
+        finally:
+            wc_actionlint.urllib.request.urlopen = real
+        return out, calls, slept
+
+    cases = []
+    out, calls, slept = run([http_error(429, "12"),
+                             ConnectionResetError("reset"), b"payload"])
+    cases.append((
+        "a 429 then a reset are retried and the third answer is used, "
+        "honouring Retry-After",
+        None if out == b"payload" and len(calls) == 3 and slept == [12, 8]
+        else f"out={out!r} calls={len(calls)} slept={slept!r}"))
+    out, calls, slept = run([http_error(404), b"never"])
+    cases.append((
+        "a 404 is not retried",
+        None if isinstance(out, SystemExit) and len(calls) == 1 and not slept
+        and "after 1 attempt(s)" in str(out)
+        else f"out={out!r} calls={len(calls)} slept={slept!r}"))
+    out, calls, slept = run([http_error(503), http_error(502),
+                             urllib.error.URLError("refused")])
+    cases.append((
+        "three transient failures exit naming each attempt",
+        None if isinstance(out, SystemExit) and len(calls) == 3
+        and all(f"attempt {n}:" in str(out) for n in (1, 2, 3))
+        and "could not download tool" in str(out)
+        else f"out={out!r} calls={len(calls)} slept={slept!r}"))
+    return cases
 
 
 def main(argv):
