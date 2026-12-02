@@ -192,8 +192,10 @@ prove. Each step has a rule.
   The stage-findings composite drops findings that cite only those files
   for the same reason. Contracts under `specs/*/contracts/` are the
   exception: they are live and fixed like code.
-- A spec PR gets at most three review rounds before the owner decides to
-  merge it. A finding that only names a file, a literal, a regex or a
+- A spec PR gets at most four review rounds before the owner decides to
+  merge it (owner decision, 2026-12-02: the same count as a fix PR's
+  review passes, where the session stops and asks when pass 4 is not
+  clean). A finding that only names a file, a literal, a regex or a
   step's shape is a plan-level finding. Record it on the lifecycle issue
   for the plan stage instead of spending another spec round on it. Prefer
   smaller specs: when a spec needs more rounds than that, it is usually
