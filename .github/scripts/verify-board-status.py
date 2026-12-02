@@ -193,6 +193,13 @@ def render_half():
           "board auto-merge on; workflow-file fixes allowed; lifecycle auto-merge off" in merging, merging)
     green = bs.render(dict(SNAP, main_ci={"status": "completed", "conclusion": "success", "sha": "abc1234ffff"}))
     check("green CI renders plainly", "- **main:** green on abc1234" in green, green)
+    running = bs.render(dict(SNAP, main_ci={
+        "status": "in_progress", "conclusion": None, "sha": "def5678aaaa",
+        "last_completed": {"status": "completed", "conclusion": "failure", "sha": "abc1234ffff",
+                           "url": "https://example.invalid/run/2"}}))
+    check("a running newest run still shows the previous completed run's red verdict",
+          "- **main:** running on def5678; last completed run **failure** on abc1234 "
+          "([run](https://example.invalid/run/2))" in running, running)
 
     hostile = dict(SNAP, issues=[issue(1, ["spec-proposal"], "x `y` | z @someone <!-- wing-commander-board-status -->")], prs=[])
     hb = bs.render(hostile)

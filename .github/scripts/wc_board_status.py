@@ -214,6 +214,12 @@ def render(snap):
         ci_text = "unknown (no `lint · workflows` run on main found)"
     elif ci.get("status") != "completed":
         ci_text = "running on {0}".format(ci.get("sha", "")[:7])
+        prev = ci.get("last_completed")
+        if prev and prev.get("conclusion") == "success":
+            ci_text += "; last completed run green on {0}".format(prev.get("sha", "")[:7])
+        elif prev:
+            ci_text += "; last completed run **{0}** on {1} ([run]({2}))".format(
+                prev.get("conclusion") or "unknown", prev.get("sha", "")[:7], prev.get("url", ""))
     elif ci.get("conclusion") == "success":
         ci_text = "green on {0}".format(ci.get("sha", "")[:7])
     else:
@@ -570,13 +576,20 @@ def snapshot(repo, switches):
     # so the first run on this repository's main that is not a PR run.
     runs = _gh_json("repos/{0}/actions/workflows/{1}/runs?branch=main&per_page=20".format(
         repo, LINT_WORKFLOW)) or {}
-    run = next((r for r in runs.get("workflow_runs") or []
-                if r.get("event") != "pull_request"
-                and (r.get("head_repository") or {}).get("full_name") == repo), None)
-    main_ci = None
-    if run:
-        main_ci = {"status": run.get("status"), "conclusion": run.get("conclusion"),
-                   "sha": run.get("head_sha", ""), "url": run.get("html_url", "")}
+    own = [r for r in runs.get("workflow_runs") or []
+           if r.get("event") != "pull_request"
+           and (r.get("head_repository") or {}).get("full_name") == repo]
+
+    def ci_of(r):
+        return {"status": r.get("status"), "conclusion": r.get("conclusion"),
+                "sha": r.get("head_sha", ""), "url": r.get("html_url", "")}
+
+    main_ci = ci_of(own[0]) if own else None
+    if main_ci and main_ci["status"] != "completed":
+        # The newest run is still going: keep the newest finished run's
+        # verdict beside it, so a red one is not hidden.
+        done = next((r for r in own if r.get("status") == "completed"), None)
+        main_ci["last_completed"] = ci_of(done) if done else None
     rel = _gh_json("repos/{0}/releases/latest".format(repo), absent_on_404=True)
     release = {"tag": rel["tag_name"], "published_at": rel.get("published_at")} if rel else None
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
