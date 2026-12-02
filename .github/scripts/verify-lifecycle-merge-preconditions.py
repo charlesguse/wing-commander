@@ -6,7 +6,7 @@ resolves every FR-026/FR-027/data-model.md §5 branch correctly
 WHY THIS EXISTS
 ---------------
 Auto-merge is the one thing this feature does that a human action has to
-undo. Eight conditions stand between a lifecycle PR and a squash merge,
+undo. Ten conditions stand between a lifecycle PR and a squash merge,
 and each one has to fail for its OWN stated reason: a round that was clean
 at a DIFFERENT head SHA, a round that came back with findings, and a
 maintainer's standing CHANGES_REQUESTED are three different refusals, and
