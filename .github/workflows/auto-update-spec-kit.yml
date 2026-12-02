@@ -140,8 +140,10 @@ on:
       environment:
         description: >
           Name of a GitHub deployment environment (in the consuming
-          repository) to bind every job in this stage to, applying its
-          protection rules before any step in the job runs. Empty (default)
+          repository) to bind this stage's jobs to, applying its
+          protection rules before any step in the job runs. Two jobs stay
+          unbound: verify-image-prerequisites and the credential-free
+          verify (docs/adoption.md, "Deployment environments"). Empty (default)
           is a verified true no-op — no environment applied, no gate, no
           deployment record (FR-001, FR-003).
         type: string
@@ -2475,9 +2477,10 @@ jobs:
     # CREDENTIAL_FREE_JOBS holds this job to that shape.
     permissions:
       contents: read
-    environment:
-      name: ${{ inputs.environment }}
-      deployment: ${{ inputs.environment-deployment }}
+    # No `environment:` binding either; `act`, which acts on the verdict,
+    # stays bound. Gate 7 registers this credential-free job as deliberately
+    # unbound, and Gate 152 fails CI if the binding returns -- see
+    # lint-workflows.yml.
     # #736: the composed failure detail is NOT here, for the reason
     # e2e-stage's is not -- see the e2e-stage job's outputs: block above in
     # this file. It folds in e2e-stage's read-back detail, so it travels on

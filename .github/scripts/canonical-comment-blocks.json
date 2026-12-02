@@ -2,6 +2,7 @@
   "_comment": "The named canonical comment blocks Gate 47 holds the workflows to -- see verify-comment-canonical-pointers.py, part (d), for what it checks and why. Retiring a block removes its row here together with every pointer that relied on it.",
   "blocks": [
     {"file": "clarify.yml", "name": "image-prerequisites-skip"},
+    {"file": "lint-workflows.yml", "name": "credential-free-unbound"},
     {"file": "clarify.yml", "name": "credential-reestablishment"},
     {"file": "clarify.yml", "name": "push-credential-retry"},
     {"file": "clarify.yml", "name": "synchronous-subagents"},

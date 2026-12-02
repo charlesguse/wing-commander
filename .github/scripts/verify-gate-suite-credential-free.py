@@ -36,12 +36,10 @@ For every site in wc_gate_suite_sites.SITES:
 For every job in CREDENTIAL_FREE_JOBS -- a job outside the gate-suite
 sites that runs code it did not write, such as auto-update-spec-kit.yml's
 `verify`, which runs the prepared candidate's own .specify/scripts -- rule
-2 holds as well, except that the job keeps the `environment:` binding
-every job of a published stage carries (specs/031, Gate 7): no App-token
-mint, no id-token, and no secret named but the image pull. The binding
-itself still puts that environment's secrets in the job's `secrets`
-context and holds the job to its protection rules; whether `verify` keeps
-it is the owner's decision. Each such workflow is loaded beside the
+2 holds as well, `environment:` included: no binding (it would put that
+environment's secrets in the job's `secrets` context), no App-token mint,
+no id-token, and no secret named but the image pull. Gate 7 registers such
+a job as unbound by design. Each such workflow is loaded beside the
 covered workflows, so the paragraph below covers its other jobs too.
 For every job in the covered workflows (wc_gate_suite_sites
 .COVERED_WORKFLOWS) that is NOT credential-free by rule 2, no `run:` step
@@ -100,7 +98,7 @@ IMAGE_PULL_SECRET_RE = re.compile(
     r"secrets\s*\.\s*container-registry-(?:username|password)(?![\w-])")
 
 # (workflow, job) -> why the job must stay credential-free. Each is held to
-# rule 2 with its environment: binding allowed (see the module docstring).
+# the whole of rule 2 (see the module docstring).
 CREDENTIAL_FREE_JOBS = {
     ("auto-update-spec-kit.yml", "verify"): (
         "runs the prepared candidate's own .specify/scripts; no step reads the "
@@ -158,9 +156,8 @@ def names_credential(node):
     return False
 
 
-def credential_problems(job_id, job, allow_environment=False, workflow_env=None):
+def credential_problems(job_id, job, workflow_env=None):
     """Rule 2: why `job` is not credential-free ([] when it is).
-    `allow_environment` keeps a published stage's environment: binding.
     `workflow_env` is the workflow's top-level env:, which every job gets."""
     problems = []
     if names_credential(workflow_env):
@@ -180,7 +177,7 @@ def credential_problems(job_id, job, allow_environment=False, workflow_env=None)
             job_id, perms))
     if "secrets" in job:
         problems.append("{0}: passes secrets: to a called workflow".format(job_id))
-    if "environment" in job and not allow_environment:
+    if "environment" in job:
         problems.append("{0}: binds an environment: (its secrets would be reachable)".format(
             job_id))
     scan = {k: v for k, v in job.items() if k != "steps"}
@@ -239,7 +236,7 @@ def check_docs(docs, sites, exempt, cf_jobs=None):
         if not isinstance(jobs, dict) or not isinstance(jobs.get(job_id), dict):
             raise Undeterminable("{0}: credential-free job {1!r} not found".format(
                 name, job_id))
-        for p in credential_problems(job_id, jobs[job_id], allow_environment=True,
+        for p in credential_problems(job_id, jobs[job_id],
                                      workflow_env=docs[name].get("env")):
             problems.append("{0}: {1} -- this job must stay credential-free: it {2}".format(
                 name, p, why))
@@ -459,10 +456,15 @@ def _mutations():
         _verify(docs)["steps"][0]["with"].pop("persist-credentials")
 
     def site_binds_environment(docs):
-        # allow_environment is for CREDENTIAL_FREE_JOBS only: a gate-suite
-        # site job that binds one is still caught.
+        # Rule 2 holds a gate-suite site job to no environment: binding.
         docs["board-loop.yml"]["jobs"]["gate-suite-fix"]["environment"] = {
             "name": "${{ inputs.environment }}"}
+
+    def updater_verify_binds_environment(docs):
+        # The shape verify carried before it was held to rule 2 whole.
+        _verify(docs)["environment"] = {
+            "name": "${{ inputs.environment }}",
+            "deployment": "${{ inputs.environment-deployment }}"}
 
     def updater_verify_whole_context(docs):
         _verify(docs)["steps"][-1].setdefault("env", {})["ALL"] = "${{ toJSON(secrets) }}"
@@ -522,6 +524,9 @@ def _mutations():
         ("updater verify's checkout persists credentials", updater_verify_persisted_checkout,
          "verify: step 'Checkout consumer repository (bootstrap, default token)': "
          "actions/checkout without persist-credentials"),
+        ("updater verify binds an environment", updater_verify_binds_environment,
+         "verify: binds an environment: (its secrets would be reachable) -- this job must "
+         "stay credential-free"),
         ("gate-suite-fix binds an environment", site_binds_environment,
          "site board-fix: gate-suite-fix: binds an environment"),
         ("updater verify dumps the whole secrets context", updater_verify_whole_context,

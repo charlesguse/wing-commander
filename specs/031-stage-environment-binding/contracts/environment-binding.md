@@ -21,7 +21,10 @@ of any stage — this is a strictly additive interface change.
 
 ## Binding mechanism (research D2)
 
-Every job in every one of the ten stage files gains:
+Every job in every one of the ten stage files gains (the registered
+exceptions Gate 7 names are the ones that do not -- among them the Spec Kit
+updater's credential-free `verify` job, which Gate 152 holds to no
+`environment:` binding):
 
 ```yaml
 jobs:
@@ -123,8 +126,8 @@ own `if:` skips never prompt; matrix jobs prompt **per leg**, since `matrix`
 is an available context for this key and each leg gates independently. Across
 the ten stages that means 1 prompt (`intake`, `clarify`, `finalize`,
 `implement`), 2 (`plan`, `tasks`, `cleanup`), `1 + N` (`rebase`, N branches),
-`3 + 2N` (`watchdog`, N findings), and 7 sequential (`auto-update-spec-kit`'s
-scheduled path). `docs/adoption.md#deployment-environments` carries this table
+`3 + 2N` (`watchdog`, N findings), and 6 sequential (`auto-update-spec-kit`'s
+scheduled path; 7 when a minor or major candidate also runs `e2e-stage`). `docs/adoption.md#deployment-environments` carries this table
 for adopters (FR-012); it is recorded here because it follows from the
 binding mechanism rather than from any documentation choice.
 
