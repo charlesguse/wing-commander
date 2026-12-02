@@ -1970,10 +1970,20 @@ jobs:
           issue-number: ${{ needs.select.outputs.issue }}
           token: ${{ steps.ctx.outputs.token }}
 
-      # T051/FR-026: every one of the eight conditions is re-derived HERE,
+      # T051/FR-026: every one of the ten conditions is re-derived HERE,
       # against a `gh pr view` fetched in this step, never the SHA the
       # `review` job evaluated -- the head may have moved since (spec.md
       # Edge Cases: "the head SHA moves mid-round").
+      #
+      # Spec 138 FR-011/FR-011d (Principle X): the PR's changed files and
+      # the default branch's constitution are read in this step too
+      # (lifecycle_merge_preconditions.evaluate(); the register path, the
+      # rename rule and the Principle X reading live in
+      # wc_decided_alert_register.py). A PR touching the decided-alert
+      # register, or one whose file list cannot be read in full, is refused
+      # by name and left to the owner; so is every PR while Principle X
+      # does not name that refusal. The path is fixed in this repository,
+      # never an input or a variable (constitution VII).
       #
       # This step's own `env:` is also the kill switch's re-check
       # (contracts job 7's "re-checks the kill switch... immediately before
@@ -2029,14 +2039,14 @@ jobs:
           import sys
 
           sys.path.insert(0, ".wc-pristine-repo/.github/scripts")
-          from lifecycle_merge_preconditions import evaluate
+          from lifecycle_merge_preconditions import CONDITIONS, evaluate
 
           review_gate = json.loads(os.environ["REVIEW_GATE_JSON"] or "{}") or None
 
           decision = evaluate(
               os.environ["PR_NUMBER"], review_gate,
               os.environ.get("KILL_SWITCH_PAUSED") == "true",
-              os.environ["BOT_SLUG"])
+              os.environ["BOT_SLUG"], repo=os.environ["GITHUB_REPOSITORY"])
 
           print(json.dumps(decision, indent=2))
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
@@ -2046,6 +2056,7 @@ jobs:
               fh.write("pending={0}\n".format(
                   "true" if decision["pending"] else "false"))
               fh.write("head-sha={0}\n".format(decision["head_sha"] or ""))
+              fh.write("conditions={0}\n".format(", ".join(CONDITIONS)))
           PYEOF
 
       # T051/T053: the merge itself, and the ONE refusal this gate is
@@ -2130,6 +2141,9 @@ jobs:
           MERGED: ${{ steps.merge.outputs.merged }}
           FAILURE_KIND: ${{ steps.merge.outputs.failure-kind }}
           FAILURE_DETAIL: ${{ steps.merge.outputs.failure-detail }}
+          # The condition names, in order, from CONDITIONS (their one home);
+          # every branch that prints them runs only after that step did.
+          CONDITIONS: ${{ steps.preconditions.outputs.conditions }}
         run: |
           set -uo pipefail
 
@@ -2138,7 +2152,7 @@ jobs:
           # code span in the issue comment, and inside single quotes each
           # one reads as an expansion that never expands (SC2016). No
           # format carries a `$`, so double-quoting expands nothing.
-          conditions="checks_green, gate_suite_green, mergeable, reviewed_at_this_head, kill_switch_clear, round_clean, no_open_findings, no_unresolved_human_review"
+          conditions="$CONDITIONS"
 
           if [ "$MERGED" = "true" ]; then
             body="$(printf "lifecycle-review-gate **merged** PR #%s at %s (review round %s).\n\nA squash commit on \`main\`, which one human action reverts.\n\nConditions checked: %s.\n" \

@@ -67,8 +67,9 @@ The owner guides this repository and does not gate it (owner decision,
 2026-11-10). Sort a choice by the first of these that fits:
 
 1. **Ask first** when it is the owner's by kind: a break in the published
-   contract, a security boundary, a constitution amendment, spend or model
-   tier, a credential, a permission, any repository variable or setting,
+   contract, a security boundary, a constitution amendment, a change to
+   the decided-alert register (`.github/decided-alert-classes.json`),
+   spend or model tier, a credential, a permission, any repository variable or setting,
    deleted history, a reversal of a decision the owner made, an answer to
    a clarification question no earlier decision settles, or a change to
    the rules agents run under (this file, `.claude/`, `.specify/memory/`).
