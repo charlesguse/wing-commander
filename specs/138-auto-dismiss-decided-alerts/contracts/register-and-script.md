@@ -8,7 +8,9 @@ Path `.github/decided-alert-classes.json`; JSON array; entry shape as in
 ## Script `.github/scripts/dismiss_decided_alerts.py`
 
 Environment: `GH_TOKEN` (the workflow's `GITHUB_TOKEN`), `GITHUB_REPOSITORY`,
-`WING_COMMANDER_DECIDED_ALERTS_PAUSED`, `GITHUB_STEP_SUMMARY`.
+`DECIDED_ALERTS_PAUSED` (the workflow sets it from
+`vars.WING_COMMANDER_DECIDED_ALERTS_PAUSED == 'true'`; only `true` pauses),
+`GITHUB_STEP_SUMMARY`.
 Flags (test-only): `--register PATH`, `--alerts-json PATH` (replaces the
 API listing), `--dry-run` (no writes).
 
@@ -19,18 +21,30 @@ alert's disposition, plus the unregistered-untouched count (FR-012).
 
 Writes: only `PATCH /repos/{repo}/code-scanning/alerts/{n}` with
 `state=dismissed`, `dismissed_reason`, `dismissed_comment` = entry `note`.
-No other write call. Alerts not `open` or of unregistered rules get none.
+No other write call, and no re-run of any check or workflow. Alerts not
+`open` or of unregistered rules get none.
+
+Check report: after dismissing, for each pull request whose alerts were
+dismissed (`most_recent_instance.ref` = `refs/pull/N/merge`), the script
+reads that pull request's head and the conclusion of its "Code scanning
+results" check run, and adds one summary line with that state (or "not
+readable"). The line never changes the exit code.
 
 ## Workflow `.github/workflows/dismiss-decided-alerts.yml`
 
-Triggers: `workflow_run` (CodeQL, completed), `schedule` daily,
-`workflow_dispatch`. One job, checkout of main, no PR code.
-`security-events: write` on that job only. `run:` is a single script call.
+Triggers: `schedule` daily and `workflow_dispatch`, and no other.
+`permissions: {}` at workflow level. One job, checkout of main, no PR code;
+its permissions are exactly `contents: read` and `security-events: write`.
+`run:` is a single script call.
 Kill switch `WING_COMMANDER_DECIDED_ALERTS_PAUSED`.
 
 ## Gate
 
-A new `verify-dismiss-decided-alerts.py` checks: the permission appears in
-one job only; no checkout of `github.event.workflow_run.head_*`; the
-register validates; the workflow has no inline dismissal logic. Registered
-in the gate registry.
+A new `verify-dismiss-decided-alerts.py` checks: the triggers are exactly
+`schedule` and `workflow_dispatch`; workflow-level permissions are `{}`;
+the workflow has one job, and its permissions are exactly `contents: read`
+and `security-events: write`; no checkout of
+`github.event.workflow_run.head_*` or a pull-request ref; the register
+validates; the workflow has no inline dismissal logic and no
+`continue-on-error`. Each rule has a mutation that fails without it.
+Registered in the gate registry.

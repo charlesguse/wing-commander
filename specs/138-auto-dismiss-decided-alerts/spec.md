@@ -29,8 +29,9 @@ no dismissal trail. Running the same script by hand would not be automatic.
 ### User Story 1 - A decided alert is dismissed while its reason still holds (Priority: P1)
 
 A pull request or a push to main raises a code-scanning alert whose rule the
-owner has already decided. The dismissal workflow runs after the analysis,
-finds the rule in the register, and runs that class's precondition, which
+owner has already decided. The dismissal workflow's next run (its daily
+run, or a dispatch when a pull request's code-scanning check is red) finds
+the rule in the register, and runs that class's precondition, which
 passes. The workflow then dismisses the alert with the registered reason and
 note. The owner never has to touch it, and the alert carries an ordinary
 dismissal record that anyone can read and reopen.
@@ -135,14 +136,14 @@ merge and the lifecycle review gate's auto-merge.
 ### Functional Requirements
 
 - **FR-001**: The system MUST keep a register of decided alert classes. Each entry names exactly one code-scanning rule id, a precondition that must pass, a dismissal reason from the set the code-scanning service accepts, and a dismissal note.
-- **FR-002**: The system MUST run after each code-scanning analysis of this repository completes and on a recurring schedule. The schedule catches alerts whose analysis-completion run was missed.
+- **FR-002**: The system MUST run on a recurring daily schedule and on manual dispatch, and on no other trigger (owner decision, 2026-12-02). This repository uses GitHub's default code-scanning setup, which has no workflow file, so the system does not follow the analysis: a session or the owner dispatches it when a pull request's code-scanning check is red, and the daily run catches every other alert.
 - **FR-003**: On each run the system MUST read every open code-scanning alert of this repository. A listing that fails or is incomplete MUST fail the run visibly rather than be read as "no alerts".
 - **FR-004**: For each open alert whose rule is in the register, the system MUST run that entry's precondition, and dismiss the alert with the registered reason and note only when the precondition passes in that same run.
 - **FR-005**: When a precondition fails, or cannot be evaluated, the system MUST leave every alert of that rule open. It MUST name the rule, the alerts and the precondition outcome in the run summary, and MUST make the run's result visibly unsuccessful.
 - **FR-006**: The system MUST NOT write to any alert whose rule is not in the register, and MUST NOT modify an alert that is not open.
 - **FR-007**: Every dismissal MUST be an ordinary dismissal record on the alert, reversible by reopening the alert, with the registered note identifying it as made by this workflow under a named register entry.
 - **FR-008**: The decision about whether to dismiss MUST be made by deterministic code reading the register and the precondition's exit status (Principle IX). No agent or model invocation decides a dismissal.
-- **FR-009**: The workflow MUST run in a single job that checks out main only and never checks out, builds or executes pull-request code. Preconditions run against main. That job, and only that job, is granted `security-events: write`, and it dismisses with the workflow's own token, not the pipeline's GitHub App (owner decision, 2026-12-01). No other job in the workflow holds that permission.
+- **FR-009**: The workflow MUST run in a single job that checks out main only and never checks out, builds or executes pull-request code. Preconditions run against main. That job, and only that job, is granted `security-events: write`, and it dismisses with the workflow's own token, not the pipeline's GitHub App (owner decision, 2026-12-01). No other job in the workflow holds that permission. The job holds `contents: read` and `security-events: write` and no other permission (owner decision, 2026-12-02).
 - **FR-010**: The register MUST live in a checked-in file in this repository, so every entry is reviewable in a pull request (owner decision, 2026-12-01). Because the file is public, each entry's dismissal note MUST state only a fact about this repository that the entry's precondition proves, and nothing else about the alert.
 - **FR-011**: A new register entry takes effect only on the owner's word, as for a rules file: no session or board-loop merge may add a class (owner decision, 2026-12-01). A change to the register file is governed like a change to the rules agents run under. This is enforced deterministically (owner decision, 2026-12-01): the board loop's merge and the lifecycle review gate's auto-merge both refuse any pull request that touches the register file, as the board loop's merge already does for the constitution (the lifecycle review gate's merge has no path refusal today, so the prerequisite feature of FR-011e adds one), and CLAUDE.md lists the register file under "Ask first". The refusal binds the lifecycle auto-merge of this feature's own final PR as well, so that PR waits for the owner to merge it.
 - **FR-011c**: The register-path refusal in both merge paths (board-loop merge and lifecycle review gate auto-merge), together with the CLAUDE.md "Ask first" line for the register file, MUST land in a separate pull request that the owner merges before this feature's final PR (owner decision, 2026-12-01). Because the lifecycle review gate runs from the default branch, that order is what holds this feature's own final PR: the refusal is already on the default branch when the final PR, which creates the register file, reaches the gate. The final PR creates the register file and does not itself add the refusal.
@@ -154,7 +155,7 @@ merge and the lifecycle review gate's auto-merge.
 - **FR-013**: A malformed or duplicate register entry MUST cause no dismissal for the rule it names and MUST be reported as a failure in the run summary.
 - **FR-014**: The system MUST have a repository-level kill switch in the `WING_COMMANDER_*_PAUSED` family. While it is set the workflow dismisses nothing and says so in the run summary.
 - **FR-015**: Every failure branch (failed precondition, unevaluable precondition, malformed register, failed listing, refused dismissal, unregistered rule) MUST be exercised by a checked-in fixture (Principle VIII).
-- **FR-016**: The plan MUST settle whether a dismissal turns a pull request's red code-scanning check green without a new push. If it does not, the workflow MUST also cause the check to be re-evaluated, so that a dismissal actually unblocks the pull request.
+- **FR-016**: The system MUST NOT re-run any check or analysis (owner decision, 2026-12-02). A pull request's red code-scanning check was observed to turn green by itself, with no re-run and no new push, once its alerts were dismissed (2026-12-01 and 2026-12-02). After dismissing, the run summary reports the state of each affected pull request's code-scanning check; that report never changes what the run does or its outcome.
 - **FR-017**: The feature MUST NOT turn any query off or change which alerts are raised.
 - **FR-018**: docs/reference.md MUST list the new workflow, its schedule, its kill switch and its register location, per that document's own update rule.
 
@@ -168,7 +169,7 @@ merge and the lifecycle review gate's auto-merge.
 
 ### Measurable Outcomes
 
-- **SC-001**: For a registered class whose precondition holds, a new alert is dismissed within one workflow run of its analysis completing, with no owner action, in every observed case.
+- **SC-001**: For a registered class whose precondition holds, a new alert is dismissed by the first workflow run after its analysis completes (a dispatch, or at the latest the next daily run), with no owner dismissal, in every observed case.
 - **SC-002**: The owner's manual dismissals of alerts from registered classes drop to zero.
 - **SC-003**: Zero alerts of unregistered rules change state because of this workflow, verifiable from the dismissal records of every alert.
 - **SC-004**: When a registered class's precondition stops passing, the first run after that leaves its alerts open and is visibly unsuccessful, so the owner learns within one scheduled interval.
@@ -180,7 +181,7 @@ merge and the lifecycle review gate's auto-merge.
 - Each class's precondition is an existing gate (a `verify-*.py` or similar) already in the gate registry. This feature reuses that gate instead of writing a second copy of the check.
 - Preconditions run on main, not on the pull request that raised the alert. A precondition proves a fact about the repository, and the pull request's own gate run already covers a pull request that would break that fact.
 - The schedule interval is daily unless the plan finds a reason for another value, matching other daily jobs in this repository.
-- The open question in the issue (whether a dismissal re-evaluates a pull request's code-scanning check without a new push) is a plan-stage research item, captured as FR-016, not an owner question.
+- The open question in the issue (whether a dismissal re-evaluates a pull request's code-scanning check without a new push) was a plan-stage research item. It was settled by observation on 2026-12-01 and 2026-12-02 (the check turned green by itself), and the owner removed the re-run path (FR-016).
 - A maintainer reopening an alert is a decision about that alert. Re-dismissing it automatically would reverse the owner, so a reopen is sticky. Undo: the maintainer dismisses the alert by hand.
 - The initial register contents are the classes that motivated the issue. Each entry is still added only on the owner's word (FR-011). Because this feature's own final PR creates the register file, and the register-path refusal is already on the default branch by then (FR-011c), the lifecycle review gate refuses to auto-merge it, and the owner merges it.
 - Delivery takes three pull requests in order, each merged by the owner: the Principle X amendment (FR-011d), the register-path refusal with the CLAUDE.md "Ask first" line, the Principle X check and FR-011b's fixtures (FR-011c), then this feature's final PR. The first two are a second feature written by an owner session outside this lifecycle (FR-011e); this lifecycle's tasks cover only the workflow and the register file.
@@ -197,3 +198,8 @@ merge and the lifecycle review gate's auto-merge.
 - Q: Which PR carries FR-011d's check that reads Principle X, and what is it for, given the final PR is owner-merged and never decided by the lifecycle gate? → A: **The FR-011c refusal PR** (option 1). Its purpose is parity: no lifecycle auto-merge enforces the register refusal until Principle X names it, as in spec 119 (FR-011d).
 - Q: Who writes the amendment PR and the refusal PR, and do FR-011b's fixtures ship with the refusal PR? → A: **An owner session, outside the lifecycle** (option 1), as spec 062's amendment contract was. The refusal PR carries FR-011b's fixtures. Plan and tasks treat FR-011, FR-011b and FR-011d as already on main (FR-011e).
 - Scope (owner, same reply): the prerequisites are a second feature; this lifecycle's tasks cover only the workflow and the register file (FR-011e).
+
+### Session 2026-12-02 (final PR, owner decision)
+
+- Q: The implement stage could not converge because the `workflow_run` trigger names no workflow (the default code-scanning setup has none) and is an unwaived dangerous trigger. Which triggers does the workflow keep? → A: **`schedule` and `workflow_dispatch` only.** A session or the owner dispatches it when a pull request's code-scanning check is red; otherwise the daily run catches it. Whether `workflow_run` fires for the default setup may be tested later, separately; this feature does not depend on it (FR-002).
+- Q: Does the job keep `actions: write` to re-run a still-red check? → A: **No.** The job holds `contents: read` and `security-events: write` only, and the script re-runs nothing; a still-red check is at most a line in the run summary (FR-009, FR-016).

@@ -35,5 +35,9 @@ written.
 
 Per rule: entry id, precondition result (`pass`/`fail`/`unevaluable`), and
 the alerts with dispositions. Per run: unregistered-untouched count, paused
-flag, overall `ok`/`failed`. `failed` if any disposition is a `left-open:`
+flag, overall `ok`/`failed`, and, for each pull request whose alerts were
+dismissed (`most_recent_instance.ref` = `refs/pull/N/merge`), its "Code
+scanning results" check state as read after the dismissals (`success`,
+`failure`, another conclusion, or not readable). The check state is a
+report only: it never changes the outcome, and nothing is re-run. `failed` if any disposition is a `left-open:`
 other than `possibly-reopened`, or the listing failed.

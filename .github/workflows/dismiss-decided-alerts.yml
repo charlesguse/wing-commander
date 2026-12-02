@@ -3,18 +3,21 @@ name: "dismiss-decided-alerts"
 # Dismisses code-scanning alerts of owner-decided classes (spec 138). The
 # register is .github/decided-alert-classes.json; all logic lives in
 # .github/scripts/dismiss_decided_alerts.py, which this job calls once.
-# verify-dismiss-decided-alerts.py keeps the permission in this one job and
-# keeps pull-request code out of it.
+# verify-dismiss-decided-alerts.py keeps the triggers to schedule and
+# workflow_dispatch, keeps security-events: write (with contents: read) in
+# this one job, and keeps pull-request code out of it.
 #
-# workflow_run always runs this file from the default branch, so a pull
-# request cannot change what runs with security-events: write. The daily
-# schedule is the safety net if GitHub does not fire workflow_run for the
-# dynamic CodeQL workflow. Kill switch: WING_COMMANDER_DECIDED_ALERTS_PAUSED
+# This repository uses GitHub's default code-scanning setup, which has no
+# workflow file, so there is no analysis workflow to follow (owner decision,
+# 2026-12-02). The daily schedule catches new alerts; a session or the owner
+# dispatches this workflow when a pull request's code-scanning check is red.
+# No pull-request event starts it, and the job checks out main, so the
+# script and register that run with security-events: write are main's.
+# It re-runs no check: a pull request's code-scanning check has been seen
+# to turn green by itself once its alerts were dismissed (2026-12-01 and
+# 2026-12-02). Kill switch: WING_COMMANDER_DECIDED_ALERTS_PAUSED
 # (read by the script so the summary can say it is paused).
 on:
-  workflow_run:
-    workflows: ["CodeQL"]
-    types: [completed]
   schedule:
     - cron: "23 5 * * *"
   workflow_dispatch: {}
@@ -27,9 +30,10 @@ concurrency:
 
 jobs:
   dismiss:
+    # A dispatch from any other branch would run that branch's YAML with the
+    # write-scoped token; only main's workflow file may run (the gate checks).
+    if: github.ref == 'refs/heads/main'
     permissions:
-      # actions: write is only for the rerun of a still-red check run.
-      actions: write
       contents: read
       security-events: write
     runs-on: ubuntu-latest

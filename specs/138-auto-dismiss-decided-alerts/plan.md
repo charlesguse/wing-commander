@@ -5,11 +5,13 @@
 ## Summary
 
 One workflow, `dismiss-decided-alerts.yml`, with one job on main only, runs a
-stdlib Python script after each code-scanning analysis and daily. The script
+stdlib Python script daily and on dispatch, and on no other trigger. The script
 validates a checked-in JSON register of decided classes, lists open alerts,
 runs each registered rule's precondition (an existing gate, as argv), and
 dismisses only on a pass, with the registered reason and note. Every failure
-branch leaves alerts open and turns the job red. The merge-path refusals and
+branch leaves alerts open and turns the job red. The script re-runs nothing;
+it reports each affected pull request's code-scanning check state in the
+summary (research R5). The merge-path refusals and
 the Principle X amendment are out of scope (FR-011e).
 
 ## Technical Context
@@ -17,9 +19,10 @@ the Principle X amendment are out of scope (FR-011e).
 - Language: Python 3 (stdlib), GitHub Actions YAML; `gh api` for alert I/O.
 - Storage: `.github/decided-alert-classes.json` (ships `[]`).
 - Testing: fixture-driven unit tests, one per failure branch, plus a verify gate.
-- Platform: GitHub Actions, `GITHUB_TOKEN` with `security-events: write` on one job.
+- Platform: GitHub Actions, `GITHUB_TOKEN` with exactly `contents: read` and `security-events: write` on one job.
+- Triggers: `schedule` (daily) and `workflow_dispatch` only; the default code-scanning setup has no workflow file to follow (research R1).
 - Constraints: no PR code checkout; no model invocation; summary in `GITHUB_STEP_SUMMARY`.
-- Unknowns: none open. See research.md R1, R5, R6 for the verified-after-merge items.
+- Unknowns: none open. R1 and R5 were settled by the owner on 2026-12-02; R6 is verified after merge.
 
 ## Constitution Check
 

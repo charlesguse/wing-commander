@@ -41,7 +41,7 @@
 - [x] T009 [US1] Write failing tests in `.github/scripts/test_dismiss_decided_alerts.py`: passing precondition dismisses all open alerts of the rule (acceptance 1 and 3); PATCH body is `state=dismissed`, `dismissed_reason` from `Register entry.reason`, `dismissed_comment` from `Register entry.note`; no other write call is made (FR-004, FR-007)
 - [x] T010 [US1] Implement in `.github/scripts/dismiss_decided_alerts.py` the precondition runner: argv from `Register entry.precondition`, no shell, repo-root cwd, 600 s timeout, exit 0 = pass; evaluated once per rule per run (FR-004, FR-008)
 - [x] T011 [US1] Implement the dismissal write: only `PATCH /repos/{repo}/code-scanning/alerts/{n}`, replaceable seam for tests, honouring `--dry-run`; skip an alert whose state is no longer open when re-read just before the write, so a maintainer's concurrent dismissal is not overwritten (edge case, FR-006)
-- [x] T012 [US1] Implement the post-dismissal check-staleness step from research R5: for dismissed alerts whose `most_recent_instance.ref` is `refs/pull/N/merge`, re-read the "Code scanning results" check run; if still `failure`, report it in the summary and, when `RERUN_ON_STALE_CHECK` is on (default), run `gh run rerun --failed` on the analysis run; add tests with a fake runner (FR-016)
+- [x] T012 [US1] Implement the post-dismissal check report from research R5: for dismissed alerts whose `most_recent_instance.ref` is `refs/pull/N/merge`, read that pull request's "Code scanning results" check run and add its state to the summary (still failing, another conclusion, or not readable); report only, never re-run anything or change the outcome; add tests with a fake API that has no re-run method, plus a test that the script carries no re-run call (FR-016, owner decision 2026-12-02)
 
 **Checkpoint**: US1 works end to end against fixtures.
 
@@ -82,10 +82,10 @@
 
 **Independent Test**: Workflow dispatch with a register entry takes effect; the verify gate passes on the repo and fails on mutated copies.
 
-- [x] T020 [US4] Create `.github/workflows/dismiss-decided-alerts.yml`: triggers `workflow_run` (workflow `CodeQL`, types `completed`), `schedule` daily at `23 5 * * *`, `workflow_dispatch`; one job `dismiss`; `actions/checkout` with `ref: main` and `persist-credentials: false`; job permissions `contents: read`, `security-events: write` and `actions: write` (needed by T012's rerun); no checkout of any `workflow_run.head_*`; a single `run:` calling `python .github/scripts/dismiss_decided_alerts.py` with env `GH_TOKEN` (`GITHUB_TOKEN`), `WING_COMMANDER_DECIDED_ALERTS_PAUSED` from `vars`; no `continue-on-error` (FR-002, FR-009, R1, R2, R7, R8)
-- [x] T021 [P] [US4] Create the gate `.github/scripts/verify-dismiss-decided-alerts.py` per the contract Gate section: `security-events: write` appears in exactly one job; no checkout of `github.event.workflow_run.head_*` or PR refs; `.github/decided-alert-classes.json` validates through the script's validator; the workflow `run:` has no inline dismissal logic (a single script call); no `continue-on-error` on the script step
-- [x] T022 [US4] Register the gate in the gate registry (find it with Grep for a sibling `verify-*.py` name, then add the entry the same way) and add a mutation test per check in the gate showing each fails on a broken copy, so the gate can fail its subject
-- [x] T023 [P] [US4] Add the docs row to `docs/reference.md`: workflow name, triggers and daily schedule, kill switch `WING_COMMANDER_DECIDED_ALERTS_PAUSED`, register location `.github/decided-alert-classes.json`, and the rerun default; follow that document's own update rule (FR-018)
+- [x] T020 [US4] Create `.github/workflows/dismiss-decided-alerts.yml`: triggers `schedule` daily at `23 5 * * *` and `workflow_dispatch`, and no other (owner decision 2026-12-02); `permissions: {}` at workflow level; one job `dismiss`; `actions/checkout` with `ref: main` and `persist-credentials: false`; job permissions exactly `contents: read` and `security-events: write`; no checkout of any pull-request ref; a single `run:` calling `python .github/scripts/dismiss_decided_alerts.py` with env `GH_TOKEN` (`GITHUB_TOKEN`), `WING_COMMANDER_DECIDED_ALERTS_PAUSED` from `vars`; no `continue-on-error` (FR-002, FR-009, R1, R2, R7, R8)
+- [x] T021 [P] [US4] Create the gate `.github/scripts/verify-dismiss-decided-alerts.py` per the contract Gate section: triggers are exactly `schedule` and `workflow_dispatch`; workflow-level permissions are `{}`; one job, whose permissions are exactly `contents: read` and `security-events: write`; `security-events: write` appears in exactly one job; no checkout of `github.event.workflow_run.head_*` or PR refs; `.github/decided-alert-classes.json` validates through the script's validator; the workflow `run:` has no inline dismissal logic (a single script call); no `continue-on-error` on the script step
+- [x] T022 [US4] Register the gate in the gate registry (find it with Grep for a sibling `verify-*.py` name, then add the entry the same way) and add a mutation test per check in the gate showing each fails on a broken copy with that check's own message, so the gate can fail its subject
+- [x] T023 [P] [US4] Add the docs row to `docs/reference.md`: workflow name, triggers and daily schedule, kill switch `WING_COMMANDER_DECIDED_ALERTS_PAUSED`, register location `.github/decided-alert-classes.json`, that a session or the owner dispatches it when a pull request's code-scanning check is red, and that it re-runs nothing; follow that document's own update rule (FR-018)
 - [x] T024 [US4] Add a test in `.github/scripts/test_dismiss_decided_alerts.py` that the shipped register `[]` yields exit 0 with the empty-register summary (FR-012)
 
 **Checkpoint**: workflow, gate, docs and register complete.
@@ -101,8 +101,8 @@
 
 ## Phase 8: Maintainer follow-up
 
-- [ ] T027 [maintainer] After merge, re-drive one run with `gh workflow run dismiss-decided-alerts.yml` and record whether the `workflow_run` trigger fires for the dynamic CodeQL workflow (R1), per the `prove-after-merge` skill
-- [ ] T028 [maintainer] Record on a live alert whether `updated_at` moves after a new analysis instance (R6, Risk R-1) and whether a dismissal turns a PR's code-scanning check green (R5), as quickstart describes
+- [ ] T027 [maintainer] After merge, dispatch one run with `gh workflow run dismiss-decided-alerts.yml` and record, per the `prove-after-merge` skill, that it ran green on `main` with the empty register and said nothing to dismiss (quickstart step 3). Whether `workflow_run` fires for the default code-scanning setup is not part of this feature (R1)
+- [ ] T028 [maintainer] Record on a live alert whether `updated_at` moves after a new analysis instance (R6, Risk R-1), and that the summary's check line for a pull request whose alerts were dismissed reports its code-scanning check state (R5), as quickstart describes
 - [ ] T029 [maintainer] Merge this feature's final PR (the register file is owner-merged by FR-011)
 
 ---
@@ -124,3 +124,119 @@
 MVP = Phases 1–3 (register validator, listing, runner, dismissal). However US2 and US3 are P1 safety bounds, so do not ship the workflow (T020) before Phases 4 and 5 are complete. Then US4 (workflow, gate, docs), polish, and the maintainer proof.
 
 **Totals**: 29 tasks. Setup 2, Foundational 6, US1 4, US2 4, US3 3, US4 5, Polish 2, Maintainer 3.
+
+## Review Gate Round 1 Findings
+
+- [x] Review finding: Dispatch from a non-default branch runs that branch's workflow YAML with security-events: write
+
+  The workflow has no guard that github.ref is refs/heads/main, so a branch-edited run step executes with the write-scoped token, and the verify gate only inspects main's file.
+
+  - .github/workflows/dismiss-decided-alerts.yml
+
+  Detail: Other wrappers refuse non-default-branch dispatch; add a ref guard and have verify-dismiss-decided-alerts.py check for it.
+
+- [x] Review finding: possibly_reopened treats any updated_at > created_at as a maintainer reopen
+
+  Later analysis instances can bump updated_at, so alerts get labelled left-open:possibly-reopened, skipped, and the run exits 0 with the PR check still red.
+
+  - .github/scripts/dismiss_decided_alerts.py
+
+  Detail: The spec marks this field's behaviour as unverified (R6 Risk R-1).
+
+- [x] Review finding: Failed get_alert re-read is reported as untouched:not-open
+
+  A transient API error returns None, which is labelled 'not open'. The run stays green and the alert is never dismissed.
+
+  - .github/scripts/dismiss_decided_alerts.py
+
+  Detail: Distinguish read failure from not-open and set failed=True with left-open:reread-failed.
+
+- [x] Review finding: Summary lists every historical non-open alert of a rule
+
+  The unbounded list of untouched:not-open lines can exceed the step-summary size cap and hide the real dispositions.
+
+  - .github/scripts/dismiss_decided_alerts.py
+
+  Detail: Count non-open alerts instead of listing them.
+
+- [x] Review finding: Precondition timeout can hang on grandchild processes holding the pipes
+
+  subprocess.run with timeout kills only the direct child, so communicate() can block until the grandchildren exit and the job hits its 20-minute limit.
+
+  - .github/scripts/dismiss_decided_alerts.py
+
+  Detail: Use Popen with start_new_session=True and kill the process group, or redirect output to a file.
+
+- [x] Review finding: pr_check_conclusion reads only the first page and takes the first match
+
+  With more than 100 check runs, or with re-runs, the check may be missing or stale, so the report says 'not readable' or shows an old state.
+
+  - .github/scripts/dismiss_decided_alerts.py
+
+  Detail: Paginate, or use ?check_name= with filter=latest.
+
+- [x] Review finding: ID_RE with $ accepts a trailing newline
+
+  The pattern ^[a-z0-9-]+$ lets an id like 'ex\n' validate, against the [a-z0-9-]+ rule in the data model.
+
+  - .github/scripts/dismiss_decided_alerts.py
+
+  Detail: Use re.fullmatch or \Z.
+
+- [x] Review finding: Head-ref gate strips refs/pull/ before scanning, so the HEAD_REF alternative never matches
+
+  A run step that fetches refs/pull/N/merge is not caught, and comments mentioning the banned patterns trip the gate.
+
+  - .github/scripts/verify-dismiss-decided-alerts.py
+
+  Detail: Scan run: strings and with: values separately, and don't strip the pattern being searched for.
+
+- [x] Review finding: Empty GITHUB_REPOSITORY is not rejected
+
+  Without the env var, calls go to repos//code-scanning/..., and get_alert and pr_check_conclusion turn the errors into misleading not-open or not-readable lines.
+
+  - .github/scripts/dismiss_decided_alerts.py
+
+  Detail: Fail fast in main when GITHUB_REPOSITORY is empty and no fixture is supplied.
+
+## Review Gate Round 2 Findings
+
+- [x] Review finding: Alert listing omits PR refs
+
+  code-scanning/alerts is called with no ref, so it defaults to the default branch and may miss alerts that exist only on refs/pull/N/merge, which the workflow exists to dismiss.
+
+  - .github/scripts/dismiss_decided_alerts.py
+
+  Detail: A PR-only alert is not listed, so the run reports 'Nothing to dismiss' and exits 0 while the PR check stays red.
+
+- [x] Review finding: updated_at > created_at treated as possibly reopened (spec-bound: FR-011a/T019 fix the heuristic and make it non-failing; the summary already notes the PR check may stay red; a stronger signal needs the live R-1 evidence in T028)
+
+  Any re-analysed alert has updated_at later than created_at, so it is skipped as 'possibly-reopened' and never dismissed, while the run stays green.
+
+  - .github/scripts/dismiss_decided_alerts.py
+
+  Detail: Needs a stronger reopen signal, such as the alert's state history, or the skip should count as a visible failure.
+
+- [x] Review finding: Precondition exit 1 labelled precondition-failed (contract: exit 1 is "the reason does not hold"; any other status, a timeout or a missing program is unevaluable; a crash that exits 1 cannot be told apart, and both outcomes leave alerts open and fail the run)
+
+  A crashing precondition script also exits 1, so a check that never ran is reported as a false repository fact.
+
+  - .github/scripts/dismiss_decided_alerts.py
+
+- [x] Review finding: Process group reaped only on timeout
+
+  A precondition that exits normally can leave grandchildren running, because os.killpg runs only on timeout.
+
+  - .github/scripts/dismiss_decided_alerts.py
+
+- [x] Review finding: Gate tests continue-on-error by substring
+
+  The text test over the whole workflow file also matches comments, so a comment mentioning it turns the gate red.
+
+  - .github/scripts/verify-dismiss-decided-alerts.py
+
+- [x] Review finding: gh api calls have no timeout
+
+  Api._gh runs subprocess.run with no timeout, so a hung gh call blocks until the 20-minute job timeout.
+
+  - .github/scripts/dismiss_decided_alerts.py
