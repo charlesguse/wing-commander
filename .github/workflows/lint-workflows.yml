@@ -5612,9 +5612,10 @@ jobs:
   # It runs wherever the units do (their `if:`, and why, at lint-shard-1),
   # so a push or scheduled run on main means "every shard passed" there
   # too. A PR's readers read its head's rollup, and a run on main checks
-  # main's own commit: a merge makes a new one, and the pipeline syncs a
-  # branch with --no-ff, so a main run lands on a PR's head only when that
-  # branch was fast-forwarded onto main, where both check the same tree.
+  # main's own commit: a merge makes a new one, and a sync (a rebase or a
+  # --no-ff merge) leaves the branch's own commits on top, so a main run
+  # lands on a PR's head only when that branch holds nothing but main's
+  # commits, where both check the same tree.
   lint:
     if: ${{ always() && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main') }}
     needs:

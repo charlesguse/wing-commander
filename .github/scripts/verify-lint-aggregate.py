@@ -31,9 +31,10 @@ reader matches. This gate holds the aggregate's behaviour (contract items 2,
     job-level key from it, unless the step's own `if:` is false off
     pull_request, so a step that would compare against a PR base is
     skipped on push and schedule rather than running against nothing and
-    passing vacuously. A step `if:` that reads `steps.` is evaluated with
-    every earlier step's outcome at success and at failure; one reading a
-    context this gate does not model is reported, never a traceback. A
+    passing vacuously. A step `if:` is evaluated with each `steps.`
+    reference it reads at every value that can change it, and failure()
+    and cancelled() at both; one reading a context this gate does not
+    model is reported, never a traceback. A
     script that reads $GITHUB_BASE_REF or the event file itself is not
     scanned here (no unit's script does, as of #1453);
   * its step, run for real under the shell CI gives it (`bash -e`, via
@@ -87,9 +88,12 @@ OFF_MAIN_DISPATCH = ("workflow_dispatch", "refs/heads/feature")
 # What a unit step reads of the pull request. Off pull_request each is empty
 # (github.base_ref, the payload's pull_request) or absent (refs/pull/), so a
 # step reading one must be kept to pull_request by its own `if:`.
+# github.event with no property after it is the whole payload (toJSON, an
+# index, a bare ${{ github.event }}), and github.event_path its file.
 PR_CONTEXT_RE = re.compile(
     r"github\.event\.pull_request|github\.event\.number|github\.(?:base|head)_ref"
-    r"|github\.event\s*[\[)]|GITHUB_(?:BASE|HEAD)_REF|GITHUB_EVENT_PATH"
+    r"|github\.event(?![\w.-])|github\.event_path"
+    r"|GITHUB_(?:BASE|HEAD)_REF|GITHUB_EVENT_PATH"
     r"|refs/pull/")
 
 
@@ -132,57 +136,68 @@ def _runs(cond, ctx):
     return gha.evaluate_if(_if_expr(cond), ctx, known=("github.",))
 
 
-class _StepCtx(dict):
-    """A step-level context in which every `steps.<id>.outcome` and
-    `.conclusion` reads one value (an earlier gate's result) and every
-    `steps.<id>.outputs.<name>` reads another."""
-
-    def __init__(self, base, outcome, output=""):
-        super().__init__(base)
-        self.outcome = outcome
-        self.output = output
-
-    def get(self, key, default=None):
-        key_s = str(key)
-        if key_s.startswith("steps."):
-            if key_s.endswith((".outcome", ".conclusion")):
-                return self.outcome
-            if ".outputs." in key_s:
-                return self.output
-        return super().get(key, default)
+# The most contexts _step_off_pr tries for one step if:; past it the if:
+# is reported as one it cannot show stays on pull_request.
+STEP_TRIES_MAX = 4096
 
 
-def _output_values(expr):
-    """The values a step output is tried at: empty, 'true', and every
-    string literal the if: compares against, so an if: such as
-    `steps.detect.outputs.run == 'yes'` is tried where it holds."""
-    m = re.fullmatch(r"\$\{\{(.*)\}\}", expr.strip(), re.S)
+def _step_values(toks, ref):
+    """The values a `steps.` reference is tried at. An outcome or
+    conclusion: every result. Anything else (an output): empty, 'true',
+    every string literal the if: names, and every number it names with one
+    either side, so `== 'yes'` and `> 0` are each tried where they hold."""
+    if ref.lower().endswith((".outcome", ".conclusion")):
+        return list(RESULTS)
     vals = ["", "true"]
-    for kind, val in gha.tokenize(m.group(1) if m else expr):
-        lit = val[1:-1].replace("''", "'") if kind == "str" else None
-        if lit is not None and lit not in vals:
-            vals.append(lit)
+    for kind, val in toks:
+        if kind == "str":
+            new = [val[1:-1].replace("''", "'")]
+        elif kind == "num":
+            n = gha.str_to_num(val)
+            new = [gha.to_str(n + d) for d in (-1, 0, 1)]
+        else:
+            new = []
+        vals += [v for v in new if v not in vals]
     return vals
 
 
 def _step_off_pr(cond):
     """(the first event other than pull_request on which a unit step with
-    `if: cond` runs, or None; the unmodelled reference, or None). An if:
-    reading `steps.` runs if it does with every earlier step's outcome at
-    any result and every step output at any value _output_values tries;
-    one reading any other context this gate does not model (env., inputs.,
-    matrix.) cannot be shown to stay on pull_request, and is reported as
-    that rather than a traceback."""
-    expr = _if_expr(cond)
-    for event in EVENTS[1:]:
-        for outcome, output in itertools.product(RESULTS,
-                                                 _output_values(expr)):
-            ctx = _StepCtx(_ctx(event, {}, False, False), outcome, output)
-            try:
-                if gha.evaluate_if(expr, ctx, known=("github.", "steps.")):
-                    return event, None
-            except ValueError as err:
-                return None, str(err)
+    `if: cond` runs, or None; the unmodelled reference, or None). Each
+    `steps.` reference the if: reads is tried at every value _step_values
+    gives it, independently of the others, and failure() and cancelled()
+    each at true and false (a step the if: does not name may have failed),
+    so the step is found running wherever any earlier steps' results can
+    make it. An if: reading any other context this gate does not model
+    (env., inputs., matrix.), or one it cannot tokenize, cannot be shown to
+    stay on pull_request, and is reported as that rather than a
+    traceback."""
+    try:
+        expr = _if_expr(cond)
+        m = re.fullmatch(r"\$\{\{(.*)\}\}", expr.strip(), re.S)
+        toks = gha.tokenize(m.group(1) if m else expr)
+        refs = sorted({v for k, v in toks
+                       if k == "name" and v.lower().startswith("steps.")})
+        values = [_step_values(toks, r) for r in refs]
+        tries = 1
+        for v in values:
+            tries *= len(v)
+        if tries > STEP_TRIES_MAX:
+            return None, "{0} step results to try".format(tries)
+        for event in EVENTS[1:]:
+            for cancelled, failed in itertools.product((False, True),
+                                                       repeat=2):
+                ctx = {"github.event_name": event, "github.ref": MAIN_REF,
+                       "always()": True, "cancelled()": cancelled,
+                       "failure()": failed,
+                       "success()": not (cancelled or failed)}
+                for combo in itertools.product(*values):
+                    ctx.update(zip(refs, combo))
+                    if gha.evaluate_if(expr, ctx,
+                                       known=("github.", "steps.")):
+                        return event, None
+    except ValueError as err:
+        return None, str(err)
     return None, None
 
 
@@ -641,7 +656,53 @@ def self_test():
              {"name": "ev", "if": "${{ !cancelled() }}",
               "env": {"N": "${{ github.event['pull_request'].number }}"},
               "run": "echo \"$N\""}),
-         "step 'ev' reads the pull request (github.event[)")
+         "step 'ev' reads the pull request (github.event)")
+    case("a step reading the bare event payload fails",
+         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
+             {"name": "ev", "if": "${{ !cancelled() }}",
+              "env": {"EV": "${{ github.event }}"}, "run": "echo \"$EV\""}),
+         "step 'ev' reads the pull request (github.event)")
+    case("a step reading the event file through github.event_path fails",
+         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
+             {"name": "ev", "if": "${{ !cancelled() }}",
+              "run": "jq .pull_request.base.sha ${{ github.event_path }}"}),
+         "step 'ev' reads the pull request (github.event_path)")
+    case("a step reading the PR base only after a failure fails",
+         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
+             {"name": "diag", "if": "${{ failure() }}",
+              "run": "git diff origin/${{ github.base_ref }}"}),
+         "step 'diag' reads the pull request (github.base_ref) but also runs")
+    case("a step reading the PR base only on a cancelled run fails",
+         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
+             {"name": "diag", "if": "${{ cancelled() }}",
+              "run": "git diff origin/${{ github.base_ref }}"}),
+         "step 'diag' reads the pull request (github.base_ref) but also runs")
+    case("a step reading the PR base when two gates differ fails",
+         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
+             {"name": "diff", "if": "${{ !cancelled() && steps.g1.outcome "
+              "== 'success' && steps.g2.outcome == 'failure' }}",
+              "run": "git diff origin/${{ github.base_ref }}"}),
+         "step 'diff' reads the pull request (github.base_ref) but also runs")
+    case("a step reading the PR base under a numeric output if: fails",
+         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
+             {"name": "diff", "if": "${{ !cancelled() && "
+              "steps.count.outputs.n > 0 }}",
+              "run": "git diff origin/${{ github.base_ref }}"}),
+         "step 'diff' reads the pull request (github.base_ref) but also runs")
+    case("a step reading the PR base under an if: it cannot tokenize is "
+         "reported, not a traceback",
+         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
+             {"name": "diff", "if": "${{ steps.g1['outcome'] == 'failure' }}",
+              "run": "git diff origin/${{ github.base_ref }}"}),
+         "cannot be shown to keep it to pull_request (cannot tokenize")
+    case("a step reading the PR base under too many step outputs is "
+         "reported",
+         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
+             {"name": "diff", "if": "${{ " + " && ".join(
+                 "steps.s{0}.outputs.v == 'x{0}'".format(i)
+                 for i in range(8)) + " }}",
+              "run": "git diff origin/${{ github.base_ref }}"}),
+         "step results to try")
     case("a unit that also runs on a dispatch off main fails",
          lambda d: d["jobs"]["lint-shard-5"].pop("if"),
          "unit 'lint-shard-5' runs on a dispatch on a branch other than main")
