@@ -129,8 +129,10 @@ on one of its fix PRs; it posts one round record and writes nothing else.
 | Merges | only when `WING_COMMANDER_LIFECYCLE_AUTO_MERGE` is `true` (default off), and only when all eight conditions hold on the exact head: checks green (as defined under [Board loop](#board-loop)), gate suite green, mergeable, reviewed at this head, kill switch clear, round clean, no open findings, no unresolved human changes-requested review |
 | Kill switch | `WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED` stops the review and the merge |
 
-The constitution names a ninth condition, no hold label on the lifecycle
-issue. It arrives with spec 119 and is not in the code on `main` yet.
+The constitution names two more conditions that are not in the code on
+`main` yet: no hold label on the lifecycle issue, which arrives with spec 119,
+and no change to the decided-alert register (`.github/decided-alert-classes.json`),
+which arrives with the register-path refusal ahead of spec 138.
 
 ### PR conversation
 
@@ -173,6 +175,11 @@ A comment on a lifecycle *issue* is not handled here: it starts clarify.
 | Merge switch | `WING_COMMANDER_BOARD_AUTO_MERGE`, default off. Off, the loop still fixes, reviews and reports, and a human merges |
 | Maintenance backlog lines | off. With `WING_COMMANDER_BOARD_BACKLOG_LINES` set to `true`, the loop takes one unchecked line from the "Maintenance backlog" issue when no issue is eligible. A held line is released with `python .github/scripts/board_backlog_edit.py --issue N --op release --line-id ID` or by deleting its hold annotation; the next run closes the held attempt's open PR (its branch is kept) before it claims anything, and the line is then claimed fresh under a new id and branch |
 | Kill switch | `WING_COMMANDER_BOARD_LOOP_PAUSED` |
+
+The constitution also bars both merges from a pull request that touches the
+decided-alert register (`.github/decided-alert-classes.json`). That refusal
+arrives with the register-path refusal ahead of spec 138 and is not in the
+code on `main` yet.
 
 ## Watchdog
 

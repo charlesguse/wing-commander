@@ -99,6 +99,11 @@ EXPECTED_CASES = {
     # review after pr-conversation's group cancelled a pending one) never
     # sets aside the cancelled run's dropped request.
     "cancelled-pending-other-workflow-run-self-clearing",
+    # #889 (found by the code review of #1233, round 7): a cancelled run's
+    # always() `lint` aggregate concludes FAILURE; a later run's result
+    # supersedes it, but only beside a cancelled unit of that run.
+    "cancelled-run-aggregate-superseded-ready",
+    "failed-aggregate-no-cancelled-unit-durable",
 }
 
 BOARD_LOOP_FILE = ".github/workflows/board-loop.yml"
