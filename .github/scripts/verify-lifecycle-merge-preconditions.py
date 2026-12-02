@@ -70,6 +70,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lifecycle_merge_preconditions  # noqa: E402
 from lifecycle_merge_preconditions import (  # noqa: E402
     CONDITIONS, evaluate_from_snapshot)
+import wc_decided_alert_register  # noqa: E402
 from wc_decided_alert_register import (  # noqa: E402
     PRINCIPLE_X_PHRASE, REGISTER_PATH, principle_x_names_register)
 from wc_shell_harness import ensure_jq, resolve_bash, run_step  # noqa: E402
@@ -148,6 +149,69 @@ def _evaluate_with(files=None, files_error=False, constitution="names"):
     finally:
         (lifecycle_merge_preconditions.subprocess.run,
          register.fetch_files, register.fetch_constitution) = saved
+
+
+def _fetch_files_with_heads(heads, changed_files=1):
+    """fetch_files() with gh stubbed: the pull reads return `heads` in turn
+    (the read before the file pages, then the one after), the pages one
+    file."""
+    seq = list(heads)
+
+    def fake_gh(args):
+        if any("/files" in str(a) for a in args):
+            return json.dumps({"filename": "a.py"}) + "\n"
+        return json.dumps({"changed_files": changed_files,
+                           "head": {"sha": seq.pop(0)}})
+
+    saved = wc_decided_alert_register._gh
+    wc_decided_alert_register._gh = fake_gh
+    try:
+        return wc_decided_alert_register.fetch_files("example/example", "7")
+    finally:
+        wc_decided_alert_register._gh = saved
+
+
+# Code review of #1454, pass 1: the register path, the REST file entry with
+# its rename, and the whole-file-list rule each have one home,
+# wc_decided_alert_register.py (CLAUDE.md "Shared logic has exactly one
+# home"). A quoted register path or a built `previousPath` key anywhere else
+# in the scripts or workflows is a second copy; board_merge's
+# snapshot_complete must read its files through whole_file_list().
+REGISTER_HOME = "wc_decided_alert_register.py"
+_REGISTER_LITERAL_RE = re.compile(r"""["']\.github/decided-alert-classes\.json["']""")
+_FILE_ENTRY_BUILD_RE = re.compile(r"""["']previousPath["']\s*(?::|\]\s*=(?!=))""")
+
+
+def register_home_problems(sources):
+    """sources: {relative path: text} for .github/scripts/*.py (never the
+    verify-* gates, which name the path to test it) and the workflows."""
+    problems = []
+    for rel, text in sorted(sources.items()):
+        if os.path.basename(rel) == REGISTER_HOME:
+            continue
+        if _REGISTER_LITERAL_RE.search(text):
+            problems.append("{0} carries its own copy of the register path; "
+                            "import REGISTER_PATH".format(rel))
+        if _FILE_ENTRY_BUILD_RE.search(text):
+            problems.append("{0} builds a `previousPath` file entry of its "
+                            "own; use file_entry()".format(rel))
+    board = sources.get(os.path.join(".github", "scripts", "board_merge.py"), "")
+    body = re.search(r"\ndef snapshot_complete\(.*?(?=\ndef )", board, re.S)
+    if not body or "whole_file_list(snapshot)" not in body.group(0):
+        problems.append("board_merge.snapshot_complete does not read its "
+                        "files through whole_file_list()")
+    return problems
+
+
+def _register_home_sources(root="."):
+    out = {}
+    for sub, ext in ((os.path.join(".github", "scripts"), ".py"),
+                     (os.path.join(".github", "workflows"), ".yml")):
+        for name in sorted(os.listdir(os.path.join(root, sub))):
+            if name.endswith(ext) and not name.startswith("verify-"):
+                with open(os.path.join(root, sub, name), encoding="utf-8") as fh:
+                    out[os.path.join(sub, name)] = fh.read()
+    return out
 
 
 def _needs(job):
@@ -515,6 +579,10 @@ EXPECTED_CASES = {
     "register-file-list-truncated", "register-file-list-unreadable",
     "register-file-list-other-head", "register-near-miss-merges",
     "principle-x-silent", "principle-x-unreadable",
+    # Principle X names the register only for the board loop's merges and
+    # under "What stays human", not among the lifecycle merge's gates: no
+    # lifecycle merge (code review of #1454, pass 1).
+    "principle-x-board-loop-only",
 }
 
 
@@ -627,6 +695,55 @@ def self_test():
     check("principle-x-without-phrase-refuses",
           not principle_x_names_register(
               shipped_constitution.replace(PRINCIPLE_X_PHRASE, "register")))
+
+    # Code review of #1454, pass 1: Principle X names the register for the
+    # board loop's merges and under "What stays human" too; with only those
+    # left, the lifecycle merge's own gate is not named, and nothing merges.
+    lifecycle_clause = re.search(
+        r"; and the pull request does not touch the decided-alert register.*?failing this gate",
+        shipped_constitution, re.S)
+    without_clause = shipped_constitution.replace(
+        lifecycle_clause.group(0), "", 1) if lifecycle_clause else ""
+    check("principle-x-lifecycle-clause-only-is-read",
+          lifecycle_clause is not None
+          and "touches the decided-alert register" in
+          (wc_decided_alert_register.wc_constitution.principle_section(without_clause, "X") or "")
+          and not principle_x_names_register(without_clause),
+          "found the clause: {0}".format(lifecycle_clause is not None))
+
+    # Code review of #1454, pass 1: a head that moves while the file pages
+    # are read leaves no head beside the list, so it is not whole.
+    moved = _fetch_files_with_heads(["aaaa111", "bbbb222"])
+    check("fetch-files-head-moved-mid-read-is-not-whole",
+          moved["counts"]["head_sha"] is None
+          and wc_decided_alert_register.whole_file_list(
+              dict(moved, headRefOid="aaaa111")) is None,
+          "got {0!r}".format(moved))
+    steady = _fetch_files_with_heads(["aaaa111", "aaaa111"])
+    check("fetch-files-steady-head-is-whole",
+          wc_decided_alert_register.whole_file_list(
+              dict(steady, headRefOid="aaaa111")) == [{"path": "a.py"}],
+          "got {0!r}".format(steady))
+
+    # One home for the register path, the file entry and the whole-list rule.
+    home_sources = _register_home_sources()
+    check("register-one-home-shipped-clean",
+          register_home_problems(home_sources) == [],
+          "got {0!r}".format(register_home_problems(home_sources)))
+    board_rel = os.path.join(".github", "scripts", "board_merge.py")
+    for label, mutate in (
+            ("pasted-register-path",
+             lambda t: t + '\nREGISTER = ".github/decided-alert-classes.json"\n'),
+            ("pasted-file-entry",
+             lambda t: t + '\nENTRY = {"path": f["filename"], "previousPath": f["previous_filename"]}\n'),
+            ("own-files-count-rule",
+             lambda t: t.replace("if whole_file_list(snapshot) is None:",
+                                 "if len(snapshot[\"files\"]) != counts[\"files\"]:", 1))):
+        mutated = dict(home_sources)
+        mutated[board_rel] = mutate(mutated[board_rel])
+        check("mutation-register-one-home-{0}-caught".format(label),
+              register_home_problems(mutated) != [],
+              "got {0!r}".format(register_home_problems(mutated)))
 
     # The runtime wrapper: the file list is read fresh after the head, and a
     # failed read fails the register condition by name, never the step.

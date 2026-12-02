@@ -10,20 +10,24 @@ does (owner decision, 2026-12-01). So no bot merge may land a pull request
 that touches it: neither the board loop's fix-PR merge nor its Spec Kit bump
 merge (board_merge.py), nor the lifecycle review gate's auto-merge
 (lifecycle_merge_preconditions.py). Both read the path, the rename rule and
-the whole-list rule from here, never from a copy.
+the whole-file-list rule from here, never from a copy: the board loop's
+`snapshot_complete` decides its files list through whole_file_list() too.
 
 - A pull request touches the register when one of its changed files has the
   register's path, or was renamed from it (REST `previous_filename`, carried
   as `previousPath`): a rename to or from the path counts.
 - The lifecycle review gate fails the condition when the changed-file list
   cannot be read in full (whole_file_list()). The board loop's own
-  `snapshot_complete` condition already refuses a partial snapshot before
-  this one is read.
+  `snapshot_complete` condition, which reads whole_file_list() for its
+  files, already refuses a partial snapshot before this one is read.
 - principle_x_names_register() is the parity check FR-011d asks for, the
   same shape spec 119 chose for its hold label: the lifecycle auto-merge
   refuses while Principle X on the default branch does not name the
-  register refusal, so the code never enforces a merge condition the
-  constitution does not name. Principle X is read only through
+  register refusal among the lifecycle merge's gates, so the code never
+  enforces a merge condition the constitution does not name for that class.
+  The literal is the lifecycle gate's own clause: Principle X also names the
+  register for the board loop's merges and under "What stays human", and
+  neither of those names it as a lifecycle gate. Principle X is read only through
   wc_constitution.principle_section().
 
 The register path is a fixed path in this repository, not a setting: a
@@ -37,12 +41,14 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wc_constitution  # noqa: E402
+from wc_constitution import CONSTITUTION_PATH  # noqa: E402,F401
 
 REGISTER_PATH = ".github/decided-alert-classes.json"
-# The literal Principle X carries once the amendment (#1451, constitution
-# 3.1.0) is on the default branch.
-PRINCIPLE_X_PHRASE = "decided-alert register"
-CONSTITUTION_PATH = ".specify/memory/constitution.md"
+# The lifecycle gate clause Principle X carries once the amendment (#1451,
+# constitution 3.1.0) is on the default branch. Only that clause has it: the
+# board-loop sentence and "What stays human" say "touches the decided-alert
+# register", which a check for the bare name would accept.
+PRINCIPLE_X_PHRASE = "does not touch the decided-alert register"
 
 
 def file_entry(rest_file):
@@ -92,8 +98,9 @@ def register_untouched(snapshot):
 
 def principle_x_names_register(constitution_text):
     """FR-011d: Principle X's own section (never the Sync Impact Reports
-    above it, never a later section) names the register refusal. An
-    unreadable constitution (None) does not."""
+    above it, never a later section) names the register refusal as a
+    lifecycle merge gate (PRINCIPLE_X_PHRASE). An unreadable constitution
+    (None) does not."""
     if not isinstance(constitution_text, str):
         return False
     section = wc_constitution.principle_section(constitution_text, "X")
@@ -107,15 +114,20 @@ def _gh(args):
 def fetch_files(repo, pr):
     """The pull's changed files over REST, every page, with its own
     `changed_files` count and head beside them: `{"files": [...],
-    "counts": {"files": N, "head_sha": sha}}`. Raises on a failed read;
-    whole_file_list() decides whether what came back is whole."""
-    pull = json.loads(_gh(["api", "repos/{0}/pulls/{1}".format(repo, pr)]))
-    out = _gh(["api", "repos/{0}/pulls/{1}/files?per_page=100".format(repo, pr),
+    "counts": {"files": N, "head_sha": sha}}`. The pull is read again after
+    the pages: a head that moved while they were read leaves `head_sha`
+    None, since the pages may come from either head. Raises on a failed
+    read; whole_file_list() decides whether what came back is whole."""
+    pull_path = "repos/{0}/pulls/{1}".format(repo, pr)
+    pull = json.loads(_gh(["api", pull_path]))
+    out = _gh(["api", pull_path + "/files?per_page=100",
                "--paginate", "--jq", ".[] | tojson"])
     files = [file_entry(json.loads(line)) for line in out.splitlines() if line.strip()]
+    head = (pull.get("head") or {}).get("sha")
+    after = (json.loads(_gh(["api", pull_path])).get("head") or {}).get("sha")
     return {"files": files,
             "counts": {"files": pull.get("changed_files"),
-                       "head_sha": (pull.get("head") or {}).get("sha")}}
+                       "head_sha": head if head and head == after else None}}
 
 
 def fetch_constitution(repo):

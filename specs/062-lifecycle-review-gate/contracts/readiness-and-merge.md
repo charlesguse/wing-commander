@@ -89,17 +89,20 @@ def evaluate(pr_number: int) -> LifecycleMergePreconditions:
 9. **The decided-alert register is untouched**
    (`decided_alert_register_untouched`; spec 138 FR-011, Principle X): the
    pull request's changed files, read fresh over REST after the head
-   (every page, beside the pull's own `changed_files` count and head), name
-   no file at `.github/decided-alert-classes.json` and none renamed from
-   it. A file list that cannot be read, is not exactly its count long, or
-   was counted at another head fails this condition. Such a pull request
+   (every page, beside the pull's own `changed_files` count and head, the
+   pull read again after the pages), name no file at
+   `.github/decided-alert-classes.json` and none renamed from it. A file
+   list that cannot be read, is not exactly its count long, was counted at
+   another head, or was paged while the head moved fails this condition. Such a pull request
    is left to the owner. The path is fixed in this repository, never an
    input or a variable (constitution VII).
 10. **Principle X names the register condition**
     (`principle_x_names_register`; spec 138 FR-011d): the constitution read
-    from the default branch at merge time carries the literal
-    "decided-alert register" in Principle X's own section (read through
-    `wc_constitution.principle_section`). An unreadable constitution fails
+    from the default branch at merge time carries the literal "does not
+    touch the decided-alert register", the lifecycle gate's own clause, in
+    Principle X's own section (read through
+    `wc_constitution.principle_section`). The register named only for the
+    board loop's merges or under "What stays human" does not count. An unreadable constitution fails
     it. This is the parity check spec 119 chose for its hold label: no
     lifecycle auto-merge happens while the code enforces a condition
     Principle X does not name.
@@ -172,6 +175,8 @@ Fixtures:
    counted at another head. A path that only resembles the register
    merges.
 6. Everything else holds, but Principle X's own section does not carry
-   "decided-alert register" (the phrase only in a Sync Impact Report above
-   it or in a later section), or the constitution could not be read →
+   "does not touch the decided-alert register" (the phrase only in a Sync
+   Impact Report above it or in a later section, or the register named only
+   for the board loop's merges and under "What stays human"), or the
+   constitution could not be read →
    `may_merge: false`, reason `principle_x_names_register`.

@@ -36,7 +36,9 @@ from board_item_marker import (BUMP_VERIFICATION_MARKER, is_loop_marker_author, 
                                render_bump_verification, render_marker)
 from board_prove import actions_only  # noqa: E402
 from board_readiness import _checks_green, _gate_suite_green  # noqa: E402
-from wc_decided_alert_register import file_entry, touches, touches_register  # noqa: E402
+from wc_constitution import CONSTITUTION_PATH  # noqa: E402
+from wc_decided_alert_register import (file_entry, touches, touches_register,  # noqa: E402
+                                       whole_file_list)
 
 CONDITIONS_FIX = ("switch_on", "kill_switch_clear", "snapshot_complete", "eligible_class",
                   "decided_alert_register_untouched", "checks_green", "gate_suite_green", "review_converged",
@@ -79,7 +81,6 @@ BUMP_VERIFICATION_ARTIFACT_PREFIX = "wc-bump-verification-"
 # every hourly run, and what releases a refused bump PR until its head moves.
 MERGE_OUTCOME_MARKER = "wc-board-merge-outcome"
 
-CONSTITUTION_PATH = ".specify/memory/constitution.md"
 # FR-005: every autonomous merge is a squash commit on main. `gh pr merge`
 # merges into whatever base the PR targets now, so a PR retargeted at any
 # other branch is in neither class.
@@ -130,17 +131,19 @@ def snapshot_complete(snapshot):
     head; a list shorter than its count (REST stops at 3000 files and 250
     commits), a missing count, or lists read at another head is not a
     snapshot any condition may be decided from. A comment posted after the
-    count was read only lengthens its list."""
+    count was read only lengthens its list. The files list's own rule is
+    wc_decided_alert_register.whole_file_list(), the lifecycle review gate's
+    too."""
     counts = snapshot.get("counts")
     head = snapshot.get("headRefOid")
-    if not isinstance(counts, dict) or not head or counts.get("head_sha") != head:
+    if whole_file_list(snapshot) is None:
         return False
-    lists = {name: snapshot.get(name) for name in ("files", "commits", "comments")}
+    lists = {name: snapshot.get(name) for name in ("commits", "comments")}
     if not all(isinstance(value, list) for value in lists.values()):
         return False
     if not all(isinstance(counts.get(name), int) for name in lists):
         return False
-    if len(lists["files"]) != counts["files"] or len(lists["commits"]) != counts["commits"]:
+    if len(lists["commits"]) != counts["commits"]:
         return False
     if len(lists["comments"]) < counts["comments"]:
         return False
