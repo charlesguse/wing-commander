@@ -20,6 +20,9 @@ reader matches. This gate holds the aggregate's behaviour (contract items 2,
     two separately green pull requests broke turns red (#889, owner
     decision 2026-12-02: a unit gated to pull_request left those runs with
     names-and-tags alone). Report-only: nothing here blocks on that run;
+  * the workflow keeps a schedule: trigger and a push: trigger filtered to
+    branches: [main] alone (_trigger_problems), the two triggers that
+    reasoning rests on;
   * every unit's job `if:` and the aggregate's are false on a dispatch on
     any ref but main (OFF_MAIN_DISPATCH; code review of #1453, pass 1):
     that run's checks land on the ref's head commit, which a pull request's
@@ -32,7 +35,9 @@ reader matches. This gate holds the aggregate's behaviour (contract items 2,
     pull_request, so a step that would compare against a PR base is
     skipped on push and schedule rather than running against nothing and
     passing vacuously. A step `if:` is evaluated with each `steps.`
-    reference it reads at every value that can change it, and failure()
+    reference it reads, and each github. one other than the event name,
+    the ref and the pull request's own, at every value that can change
+    it, and failure()
     and cancelled() at both; one reading a context this gate does not
     model is reported, never a traceback. A
     script that reads $GITHUB_BASE_REF or the event file itself is not
@@ -95,6 +100,15 @@ PR_CONTEXT_RE = re.compile(
     r"|github\.event(?![\w.-])|github\.event_path"
     r"|GITHUB_(?:BASE|HEAD)_REF|GITHUB_EVENT_PATH"
     r"|refs/pull/")
+# The github. references a step if: is NOT tried at several values off
+# pull_request: the event name and ref _step_off_pr sets, and what the pull
+# request alone fills in (null or empty on every other event). Every other
+# github. value (repository, actor, sha, the payload's inputs...) is tried
+# like a step output, so a guard such as `github.repository == 'o/r'` is not
+# read as false on push (code review of #1453, pass 4).
+FIXED_GITHUB_RE = re.compile(
+    r"github\.(?:event_name|ref|base_ref|head_ref|event\.number"
+    r"|event\.pull_request(?:\..*)?)", re.I)
 
 
 def _ctx(event, results, run_cancelled, job_level, ref=None):
@@ -145,7 +159,8 @@ def _step_values(toks, ref):
     """The values a `steps.` reference is tried at. An outcome or
     conclusion: every result. Anything else (an output): empty, 'true',
     every string literal the if: names, and every number it names with one
-    either side, so `== 'yes'` and `> 0` are each tried where they hold."""
+    either side, so `== 'yes'` and `> 0` are each tried where they hold. A github.
+    value FIXED_GITHUB_RE does not name is tried like an output."""
     if ref.lower().endswith((".outcome", ".conclusion")):
         return list(RESULTS)
     vals = ["", "true"]
@@ -164,8 +179,8 @@ def _step_values(toks, ref):
 def _step_off_pr(cond):
     """(the first event other than pull_request on which a unit step with
     `if: cond` runs, or None; the unmodelled reference, or None). Each
-    `steps.` reference the if: reads is tried at every value _step_values
-    gives it, independently of the others, and failure() and cancelled()
+    `steps.` reference the if: reads, and each github. one FIXED_GITHUB_RE
+    does not name, is tried at every value _step_values gives it, independently of the others, and failure() and cancelled()
     each at true and false (a step the if: does not name may have failed),
     so the step is found running wherever any earlier steps' results can
     make it. An if: reading any other context this gate does not model
@@ -177,7 +192,10 @@ def _step_off_pr(cond):
         m = re.fullmatch(r"\$\{\{(.*)\}\}", expr.strip(), re.S)
         toks = gha.tokenize(m.group(1) if m else expr)
         refs = sorted({v for k, v in toks
-                       if k == "name" and v.lower().startswith("steps.")})
+                       if k == "name" and (
+                           v.lower().startswith("steps.")
+                           or (v.lower().startswith("github.")
+                               and not FIXED_GITHUB_RE.fullmatch(v)))})
         values = [_step_values(toks, r) for r in refs]
         tries = 1
         for v in values:
@@ -317,6 +335,32 @@ def _pr_context_problems(job_id, job):
     return out
 
 
+def _trigger_problems(doc):
+    """The triggers item 9 rests on (code review of #1453, pass 4): a
+    schedule, so main gets its daily run, and a push filtered to main
+    alone, since a unit's if: lets every push through and _ctx tries push
+    at MAIN_REF only. A push to any other branch would put the units'
+    checks and `lint` on that branch's head, which a pull request's
+    readiness reads as its own."""
+    on = doc.get(True, doc.get("on"))
+    on = on if isinstance(on, dict) else {}
+    out = []
+    if not on.get("schedule"):
+        out.append("the workflow has no schedule: trigger; main's daily run "
+                   "of the whole suite needs one")
+    push = on.get("push")
+    keys = sorted(set(push) - {"branches", "paths"}) \
+        if isinstance(push, dict) else []
+    if not isinstance(push, dict) or push.get("branches") != ["main"] \
+            or keys:
+        out.append("the push: trigger must be filtered to branches: [main] "
+                   "alone (it has {0!r}); a push to another branch runs "
+                   "every unit and lands `lint` on that branch's head, "
+                   "which a pull request's readiness reads as its "
+                   "own".format(push))
+    return out
+
+
 def check(doc, bash=None):
     """Failures (list of strings) for a parsed lint-workflows.yml."""
     bash = bash or harness.resolve_bash()
@@ -351,6 +395,7 @@ def check(doc, bash=None):
 
     # Item 9: every unit runs on every event, not on pull_request alone,
     # and none on a dispatch off main.
+    fails += _trigger_problems(doc)
     off_event, off_ref = OFF_MAIN_DISPATCH
     for k in units:
         for event in EVENTS:
@@ -479,7 +524,8 @@ def _base():
     named from its own `needs`."""
     pr = "github.event_name == 'pull_request'"
     with open(WORKFLOW, encoding="utf-8") as fh:
-        real = (yaml.safe_load(fh) or {}).get("jobs") or {}
+        doc = yaml.safe_load(fh) or {}
+    real = doc.get("jobs") or {}
     lint = copy.deepcopy(real[AGGREGATE])
     jobs = {n: {"if": (real.get(n) or {}).get("if"), "steps": []}
             for n in lint.get("needs") or []}
@@ -487,7 +533,7 @@ def _base():
     jobs["names-and-tags"] = {"if": "github.event_name != 'pull_request'",
                               "steps": []}
     jobs[AGGREGATE] = lint
-    return {"jobs": jobs}
+    return {"on": doc.get(True, doc.get("on")), "jobs": jobs}
 
 
 def self_test():
@@ -703,6 +749,33 @@ def self_test():
                  for i in range(8)) + " }}",
               "run": "git diff origin/${{ github.base_ref }}"}),
          "step results to try")
+    case("a step reading the PR base under a github.repository if: fails",
+         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
+             {"name": "diff", "if": "${{ github.repository == "
+              "'charlesguse/wing-commander' }}",
+              "run": "git diff origin/${{ github.base_ref }}"}),
+         "step 'diff' reads the pull request (github.base_ref) but also runs")
+    case("a step reading the PR base kept to a set base_ref passes",
+         lambda d: d["jobs"]["lint-shard-4"]["steps"].append(
+             {"name": "diff", "if": "${{ !cancelled() && github.base_ref "
+              "!= '' && github.actor != 'x' }}",
+              "run": "git diff origin/${{ github.base_ref }}"}),
+         None)
+    case("a workflow with no schedule fails",
+         lambda d: d["on"].pop("schedule"), "no schedule: trigger")
+    case("a push to every branch fails",
+         lambda d: d["on"]["push"].pop("branches"),
+         "push: trigger must be filtered to branches: [main]")
+    case("a push to main and release branches fails",
+         lambda d: d["on"]["push"].update(
+             {"branches": ["main", "release/**"]}),
+         "push: trigger must be filtered to branches: [main]")
+    case("a push with a branches-ignore filter too fails",
+         lambda d: d["on"]["push"].update({"branches-ignore": ["x"]}),
+         "push: trigger must be filtered to branches: [main]")
+    case("a workflow with no push trigger fails",
+         lambda d: d["on"].pop("push"),
+         "push: trigger must be filtered to branches: [main]")
     case("a unit that also runs on a dispatch off main fails",
          lambda d: d["jobs"]["lint-shard-5"].pop("if"),
          "unit 'lint-shard-5' runs on a dispatch on a branch other than main")
