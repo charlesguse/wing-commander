@@ -595,9 +595,9 @@ class BoardRound(LoopRepo):
         # most 8 findings; a round that reports 8, malformed ones included,
         # was cut short, and its record says so for the next round.
         important = dict(finding("A", "f.py", 5), severity="important")
-        self.assertTrue(self.lifecycle_record([important], dropped="7")[0]["capped"])
-        self.assertTrue(self.lifecycle_record([finding("T%d" % i, "f.py", 5)
-                                               for i in range(8)])[0]["capped"])
+        self.assertIs(self.lifecycle_record([important], dropped="7")[0].get("capped"), True)
+        self.assertIs(self.lifecycle_record([finding("T%d" % i, "f.py", 5)
+                                             for i in range(8)])[0].get("capped"), True)
         record = self.lifecycle_record([important], dropped="6")[0]
         self.assertNotIn("capped", record)
         self.assertEqual(record["important"], 1)
