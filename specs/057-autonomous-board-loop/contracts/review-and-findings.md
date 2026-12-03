@@ -91,4 +91,5 @@ Prompt check (#889): every reviewer prompt under `.github/workflows/` or
 `.github/actions/` that asks for a `wing-commander-review-findings` block states, in its example
 `title`, the schema's title `maxLength` ("at most 120 characters"). A prompt
 that leaves the limit out, or names another number, fails the gate, as does
-finding no such prompt at all.
+finding no such prompt at all, or a file that parses the block holding no
+fence line the check recognises.
