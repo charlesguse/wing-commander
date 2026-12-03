@@ -1,0 +1,157 @@
+# Feature Specification: Close the untrusted-checkout gate's fail-open gaps
+
+**Feature Branch**: `142-untrusted-checkout-gate-gaps`
+
+**Created**: 2026-12-03
+
+**Status**: Draft
+
+**Input**: User description: "Spec 132's untrusted-checkout gate (`verify-untrusted-checkout-local-uses.py`, PR #1271) has four latent fail-open gaps. None is live today. (a) Placements that do not clean (download-artifact or extraction at `.`, `cp`, cache restore, a `clean: false` checkout) leave nested trusted trees (`.wing-commander-pipeline/`, `.wc-pristine-repo/`) trusted, and its self-test expects this (FR-016a). (b) `git fetch && git reset --hard FETCH_HEAD`, `git -C . checkout`, a `cp` after a `tar` in the same step (the elif chain stops at the first match), a mixed-case `Actions/Checkout`, and `path: ${{ github.workspace }}` are not seen as placements. (c) Local composites' own steps are never walked, so a composite that checks out at `.` does not change the caller's trees (FR-016a bullet 3). (d) Entries in the repo-only register are not checked to exist and declare `workflow_call`. Taint every tree at or below an untrusted placement, and add a self-test case for each (found by the lead session's review of #1271, 2026-11-26)." Routed from Maintenance backlog #889 (line `bl-7489e875`) to lifecycle issue #1316 because it reverses a self-test expectation recorded under spec 132's FR-016a and touches a security boundary.
+
+## Context
+
+Gate 178 (`verify-untrusted-checkout-local-uses.py`, spec 132 FR-016a/FR-016b) fails a job when a `./` action reference resolves inside a tree that untrusted code supplied, and passes it when the reference resolves inside a **trusted copy** (the running repository at the run's own commit, or the pipeline repository at the resolved pipeline ref). It follows each job's steps in order and keeps a list of the trees placed in the workspace and whether each is trusted.
+
+The gate is the only control that keeps this rule true as workflows change, so any step it fails to read as a placement, or any placement whose effect it underestimates, lets an exposed job reach main with a green gate. The four gaps below are all of that silent kind. The issue reports that no workflow on main exercises any of them today. This feature closes them before one does.
+
+The live contract this feature changes is `specs/132-workflow-trigger-security/contracts/untrusted-checkout-gate.md`. Spec 132's own spec.md, plan.md and tasks.md are historical records and are not edited.
+
+## User Scenarios & Testing *(mandatory)*
+
+### User Story 1 - An untrusted placement over a trusted copy is caught (Priority: P1)
+
+A maintainer or pipeline agent adds a step that writes untrusted content into the workspace at a path that encloses a trusted copy, for example an artifact downloaded to the workspace root after the pipeline sidecar was checked out, followed by a `./.wing-commander-pipeline/.github/actions/...` step. That content can overwrite files inside the trusted copy, so the `./` step may run code the untrusted author wrote. Today the gate still treats the nested copy as trusted, and its self-test asserts that it should. With this feature the gate fails and names the job and the step.
+
+**Why this priority**: This is the gap whose fix reverses an expectation the gate's self-test records today. It is the widest of the four: every non-cleaning placement kind (artifact download, archive extraction, copy, cache restore, a checkout with `clean: false`, a `run:` step that checks out another ref) reaches it.
+
+**Independent Test**: Build a fixture workflow that checks out the trusted copy into a subdirectory, places untrusted content at the root with a non-cleaning placement, and then uses a `./` reference into the subdirectory. The gate fails on it. Remove the placement and the gate passes.
+
+**Acceptance Scenarios**:
+
+1. **Given** a job that checks out a trusted copy at `.wing-commander-pipeline/` and then downloads an artifact to `.`, **When** a later `./.wing-commander-pipeline/...` step runs and the gate runs, **Then** the gate fails and names the job, the step and the enclosing untrusted placement.
+2. **Given** the same job with the artifact downloaded to a sibling directory that does not enclose the trusted copy, **When** the gate runs, **Then** it passes.
+3. **Given** a job that checks out a trusted copy at `.` and later places an untrusted tree at a nested path (for example `art/`), **When** a `./` step resolves outside `art/`, **Then** the gate passes, because the placement cannot reach outside its own path.
+4. **Given** the gate's self-test, **When** it runs, **Then** the case that today expects a nested trusted tree to stay trusted after a non-cleaning placement at an enclosing path expects the opposite, and one case exists per non-cleaning placement kind.
+5. **Given** a non-cleaning placement at an enclosing path followed by a step that restores trust in the nested copy as FR-003 defines it, **When** the gate runs, **Then** it judges the nested copy as FR-003 decides.
+
+---
+
+### User Story 2 - Every placement form the gate claims to cover is recognised (Priority: P1)
+
+A step places untrusted content in the workspace using a form the gate does not read today: `git fetch` followed by `git reset --hard FETCH_HEAD`, `git -C . checkout`, an archive extraction and a copy in the same `run:` block, an `actions/checkout` reference written in another letter case, or a checkout whose `path:` is written as the workspace expression rather than `.`. With this feature each of these is read as a placement at the path it actually writes to.
+
+**Why this priority**: Each form is a way for an exposed job to pass the gate with no change in its effect, and the fix is mechanical once the forms are listed.
+
+**Independent Test**: For each form, a self-test fixture places untrusted content with that form and follows it with a `./` reference into the placed path. The gate reports each as exposed. The same fixtures with the placement aimed elsewhere pass.
+
+**Acceptance Scenarios**:
+
+1. **Given** a `run:` step `git fetch origin <pr-ref> && git reset --hard FETCH_HEAD` at the workspace root, **When** a later `./` step runs and the gate runs, **Then** the gate fails.
+2. **Given** a `run:` step `git -C . checkout <ref>` (or `git -C <dir>` naming another path), **When** the gate runs, **Then** the placement is read at that directory.
+3. **Given** a single `run:` step that both extracts an archive and copies files, **When** the gate runs, **Then** every placement in the step is applied, not only the first one recognised.
+4. **Given** a checkout written as `Actions/Checkout@v5` or any other letter case, **When** the gate runs, **Then** it is treated exactly as `actions/checkout@v5`; the same holds for every other action the gate recognises by name.
+5. **Given** a placement whose path is `${{ github.workspace }}`, `${{ github.workspace }}/sub`, `$GITHUB_WORKSPACE` or an equivalent spelling, **When** the gate runs, **Then** it is read as the matching workspace-relative path (`.` or `sub`).
+
+---
+
+### User Story 3 - A composite that places a tree changes its caller's workspace (Priority: P2)
+
+A local composite action contains its own checkout, artifact download or extraction step (for example `wing-commander-chain-stop-notice`, which checks out a spec branch with `clean: false`). When a job calls it, that composite's placements happen in the job's workspace. Today the gate does not walk a composite's steps, so a composite that checks out untrusted code at `.` leaves the caller's trees unchanged in the gate's model. With this feature the gate applies each called composite's placements to the calling job's trees, at the point of the call.
+
+**Why this priority**: Spec 132 FR-016a already requires composites to be judged in the context of each calling job. Only one composite on main places a tree today, so the exposure is narrow, but the gate's own docstring states the gap.
+
+**Independent Test**: A fixture composite checks out a pull request's head at `.`. A fixture job checks out the trusted copy, calls the composite, and then runs a `./` step. The gate fails and names the job, the composite call and the `./` step.
+
+**Acceptance Scenarios**:
+
+1. **Given** a job that calls a local composite whose steps check out untrusted code at `.`, **When** a later `./` step in the job runs and the gate runs, **Then** the gate fails.
+2. **Given** a local composite that calls another local composite that places a tree, **When** the gate runs, **Then** the nested composite's placements are applied too, and a composite that (directly or indirectly) calls itself is reported as an error rather than looping.
+3. **Given** a composite's own `./` references, **When** the gate walks it on behalf of a calling job, **Then** those references are judged against that job's trees at that point.
+4. **Given** a `./` reference to a composite the gate cannot read or parse, **When** the gate runs, **Then** it fails closed and names the composite, rather than treating the call as placing nothing.
+
+---
+
+### User Story 4 - The repo-only register cannot list a workflow that is not repo-only (Priority: P3)
+
+The register `.github/scripts/repo-only-reusable-workflows.json` tells the gate which `workflow_call` workflows run with this repository's own commit as their trusted copy. An entry that names a missing file, or a workflow that does not declare `workflow_call`, is a stale or mistaken entry. It changes no judgement today, but a later file with that name would inherit repo-only trust silently. With this feature the gate fails on such an entry.
+
+**Why this priority**: Narrowest gap: a register with one entry, which no current mistake affects.
+
+**Independent Test**: Add a register entry naming a workflow that does not exist, then one naming a workflow without a `workflow_call` trigger. The gate fails on each and names the entry.
+
+**Acceptance Scenarios**:
+
+1. **Given** a register entry naming a file absent from `.github/workflows/`, **When** the gate runs, **Then** it fails and names the entry.
+2. **Given** a register entry naming a workflow that does not declare `workflow_call`, **When** the gate runs, **Then** it fails and names the entry.
+3. **Given** the register on main, **When** the gate runs, **Then** it passes.
+
+---
+
+### Edge Cases
+
+- A placement at a path that is itself inside a trusted copy (for example an extraction into `.wing-commander-pipeline/tmp`) taints that sub-path and everything below it, not the rest of the trusted copy.
+- A cleaning checkout at `.` (the default `clean: true`) still replaces every tree below it, as today. Only its trust decides the result.
+- A placement whose target the gate cannot determine (a computed path, a variable the gate cannot resolve) is treated as a placement at the step's working directory, the widest path it could reach that the gate can name, so the gate fails closed.
+- A `run:` step that copies or extracts to an absolute path outside the workspace (for example under `runner.temp`) places nothing a `./` reference can resolve into, as spec 132 FR-016a already says.
+- A conditional or `continue-on-error` placement step is treated as having run: the gate does not try to evaluate `if:` expressions.
+- A local composite referenced from several jobs is judged separately in each job's context.
+- Absolute or `..` paths that leave the workspace after normalisation are not placements in the workspace.
+
+## Requirements *(mandatory)*
+
+### Functional Requirements
+
+**Placements reach every tree they enclose (gap a)**
+
+- **FR-001**: A placement of untrusted content at a path MUST make every tree at or below that path untrusted, whether or not the placement cleans the directory first. Trees placed earlier at a path that does not lie at or below the placement keep their trust.
+- **FR-002**: FR-001 MUST apply to every placement kind the gate recognises: artifact download, archive extraction, copy, cache restore, `actions/checkout` with `clean: false`, and a `run:` step that checks out or switches to another ref or run's files.
+- **FR-003**: A nested trusted copy tainted by FR-001 MUST be judged as follows after the enclosing placement: [NEEDS CLARIFICATION: What, if anything, restores trust in a nested trusted copy after a non-cleaning untrusted placement at an enclosing path? Live stage workflows run `git checkout`/`git switch` at the workspace root while the `.wing-commander-pipeline/` sidecar is present, and some re-verify the sidecar afterwards with the pipeline-checkout guard (#611). Options: (A) nothing restores it, so those workflows must be restructured; (B) a later step running the recognised sidecar integrity guard, or a fresh cleaning checkout of the trusted copy, restores it; (C) only artifact, archive, copy and cache placements taint nested trees, while a `run:` git checkout/switch is assumed unable to overwrite them.]
+- **FR-004**: The gate's self-test MUST replace each case that today expects a nested trusted tree to stay trusted after a non-cleaning enclosing placement with a case expecting the tree to be untrusted (or trust restored, per FR-003), and MUST carry one failing case per placement kind in FR-002.
+
+**Placement forms recognised (gap b)**
+
+- **FR-005**: A `run:` step MUST be read as a placement when it changes the working tree to another ref's or run's content by any of: `git checkout`, `git switch`, `git reset --hard`, `git restore --source`, `git pull`, `git merge`, `git rebase`, `git am`, `git apply`, `git stash pop`/`apply`, `gh pr checkout`, `gh run download`, `gh release download`, archive extraction, or recursive copy. The placement path MUST honour `git -C <dir>`, a leading `cd <dir>`, the step's `working-directory`, and an explicit extraction or copy target.
+- **FR-006**: Every placement a single `run:` step makes MUST be applied, in the order they appear in the step; recognising one placement MUST NOT stop the gate from reading the rest of the step.
+- **FR-007**: Action names the gate recognises (`actions/checkout`, `actions/download-artifact`, `actions/cache`, `actions/cache/restore`) MUST be matched without regard to letter case, as GitHub resolves them.
+- **FR-008**: A placement path written with the workspace expression or variable (`${{ github.workspace }}`, `$GITHUB_WORKSPACE`, `${GITHUB_WORKSPACE}`), alone or followed by a sub-path, MUST be read as the corresponding workspace-relative path.
+
+**Composites walked in the calling job (gap c)**
+
+- **FR-009**: When a job step uses a local composite action (`./...` resolving to a directory with an `action.yml` or `action.yaml`), the gate MUST walk that composite's steps in order, applying their placements to the calling job's trees and judging their `./` references against those trees, at the point of the call. Nested local composites MUST be walked the same way.
+- **FR-010**: A local composite the gate cannot read or parse, or a cycle of local composites, MUST fail the gate and name the composite. Composite resolution MUST read the composite from this repository's checked-in tree, the tree the gate is run on.
+- **FR-011**: An exposure found inside a composite MUST name the calling workflow, job and step, and the composite step that placed or used the tree.
+
+**Repo-only register validated (gap d)**
+
+- **FR-012**: Each entry in the repo-only register MUST name a workflow file that exists under `.github/workflows/` and declares a `workflow_call` trigger. The gate MUST fail on any entry that does not, naming the entry and the reason.
+
+**Rollout**
+
+- **FR-013**: When this feature merges, the gate MUST pass on main. Any job on main that the tightened gate flags MUST be fixed under this feature, or, if fixing it would add an input, secret or output to a published stage, raised to the owner (spec 132 FR-015 applies unchanged). A flagged job MUST NOT be waived to make the gate pass.
+- **FR-014**: The gate's live contract (`specs/132-workflow-trigger-security/contracts/untrusted-checkout-gate.md`), its docstring, and the Gate 178 entry in `docs/reference.md` MUST describe the new rules: enclosing placements taint nested trees, the recognised placement forms, composite walking, and the register checks.
+- **FR-015**: Every new failure branch (FR-001 per placement kind, FR-005 to FR-008 per form, FR-009 to FR-011, FR-012 per reason) MUST be exercised by a self-test case that fails when its rule is removed. The real-tree mutations the self-test already runs MUST keep passing.
+
+### Key Entities
+
+- **Tree**: a workspace path with the trust of whatever last placed content there; a placement at a path affects every tree at or below it.
+- **Placement**: a step, or one command inside a `run:` step, or a step of a called local composite, that writes content into the workspace at a path.
+- **Trusted copy**: as spec 132 FR-016a defines it, unchanged by this feature.
+- **Repo-only register entry**: a workflow file name that must exist and declare `workflow_call`.
+
+## Success Criteria *(mandatory)*
+
+### Measurable Outcomes
+
+- **SC-001**: All 4 gap classes named in the request (a to d) and each of the 5 forms listed under (b) have at least one self-test case that the gate before this feature would have passed and the gate after it fails.
+- **SC-002**: The gate passes on main at merge, with no new waiver, allowlist entry or exemption added to make it pass.
+- **SC-003**: 100% of the local composites on main that contain a placement step are walked by the gate, as shown by an audit listing that the gate can print.
+- **SC-004**: Removing any single new rule from the gate makes at least one self-test case fail.
+
+## Assumptions
+
+- The issue's claim that no workflow on main is exposed through these gaps today is taken as the starting point; FR-013 handles any job the tightened gate flags anyway.
+- `git checkout` of another ref at an enclosing path can overwrite ignored files, so it is not assumed unable to reach a nested trusted copy unless the owner chooses FR-003 option C.
+- The fixed list of git and gh commands in FR-005 is read as the working-tree-changing set. A command outside that list is not treated as a placement; widening to "any unrecognised `run:` step" would flag nearly every job and is out of scope.
+- Composite walking covers local composites only (`./` references). Remote actions and reusable workflows are not walked; a reusable workflow runs in its own job with its own workspace.
+- Gates 104 and 125 keep only their own trusted-copy step checks, as spec 132 left them; this feature does not move rules between gates.
+- This feature does not change the published contract: no stage workflow input, secret or output changes. A required restructuring that would is raised to the owner (FR-013).
