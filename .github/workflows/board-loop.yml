@@ -939,7 +939,8 @@ jobs:
       # feature is dark (FR-020), so it continues on error and sets its
       # outputs only once every write it needs has landed. A failure is
       # still never read as "no line claimed": the item step below starts
-      # no item unless this step succeeded (#557).
+      # no item unless this step succeeded, and the job's last step then
+      # fails the run so the stand-down is seen (#557).
       - name: Take a Maintenance backlog line when no issue is waiting (FR-001)
         id: line
         if: steps.killswitch.outputs.status != 'paused' && steps.stand-down.outputs.status != 'in-flight' && steps.select.outcome == 'success'
@@ -1120,12 +1121,14 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       # #557 (fail closed, owner decision of 2026-12-03): the one home of
-      # this run's item, which select's outputs and Resume read. The line
-      # step continues on error (FR-020) and a failed step's outputs read
-      # as empty, so without this a failed line read fell through to the
-      # selected issue and could start it beside a line still in flight.
-      # Anything but success stands down: no item, a warning, and the
-      # metrics label says why. The select job itself stays green.
+      # this run's item, which select's outputs, Resume and the metrics
+      # label read. The line step continues on error (FR-020) and writes
+      # its outputs only at its end, so a failure left them unset and, before
+      # this, a failed line read fell through to the selected issue and
+      # could start it beside a line still in flight. Anything but success
+      # stands down: no item, a warning, stood-down=true, and the job's last
+      # step fails the run, as a failed select read does (#557), so a line
+      # step that keeps failing is not a board gone quiet behind green runs.
       - name: Settle this run's item, standing down when the line step failed (#557)
         id: item
         if: steps.killswitch.outputs.status != 'paused' && steps.stand-down.outputs.status != 'in-flight' && steps.select.outcome == 'success'
@@ -1139,6 +1142,7 @@ jobs:
           if [ "$LINE_OUTCOME" != "success" ]; then
             echo "::warning::board-loop: the Maintenance backlog line step ended '$LINE_OUTCOME' -- a backlog line may be in flight, so no item is started this run (#557)."
             echo "board-loop: no item started -- the backlog line step ended '$LINE_OUTCOME', and a failed line read is not \"no line claimed\" (#557)." >> "$GITHUB_STEP_SUMMARY"
+            echo "stood-down=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           {
@@ -1824,10 +1828,11 @@ jobs:
           STAND_DOWN_STATUS: ${{ steps.stand-down.outputs.status }}
           SELECT_OUTCOME: ${{ steps.select.outcome }}
           RESUME_OUTCOME: ${{ steps.resume.outcome }}
-          LINE_OUTCOME: ${{ steps.line.outcome }}
-          LINE_ID: ${{ steps.line.outputs.line-id }}
-          LINE_ISSUE: ${{ steps.line.outputs.issue-number }}
-          SELECTED_ISSUE: ${{ steps.select.outputs.issue-number }}
+          # #557: the item step is the one home of this run's item.
+          ITEM_OUTCOME: ${{ steps.item.outcome }}
+          ITEM_STOOD_DOWN: ${{ steps.item.outputs.stood-down }}
+          ITEM_ISSUE: ${{ steps.item.outputs.issue-number }}
+          ITEM_LINE_ID: ${{ steps.item.outputs.line-id }}
         run: |
           set -uo pipefail
           if [ "$KILLSWITCH_STATUS" = "paused" ]; then
@@ -1837,19 +1842,23 @@ jobs:
           elif [ "$SELECT_OUTCOME" = "failure" ]; then
             # #557: a failed read is not "no eligible issue".
             label="selection failed"
-          elif [ "$LINE_OUTCOME" = "failure" ]; then
+          elif [ "$ITEM_STOOD_DOWN" = "true" ]; then
             # #557: a failed line read is not "no line claimed" either.
             label="backlog line step failed"
-          elif [ "$RESUME_OUTCOME" = "failure" ] && [ -n "$LINE_ID" ]; then
-            label="resume failed for backlog line $LINE_ID on #$LINE_ISSUE"
+          elif [ "$ITEM_OUTCOME" != "success" ]; then
+            # No item was settled (a cancelled step, or the item step
+            # failed), so name none rather than one this run never started.
+            label="no item settled (item step ${ITEM_OUTCOME:-not run})"
+          elif [ "$RESUME_OUTCOME" = "failure" ] && [ -n "$ITEM_LINE_ID" ]; then
+            label="resume failed for backlog line $ITEM_LINE_ID on #$ITEM_ISSUE"
           elif [ "$RESUME_OUTCOME" = "failure" ]; then
-            label="resume failed for issue #$SELECTED_ISSUE"
-          elif [ -n "$LINE_ID" ]; then
-            label="selected backlog line $LINE_ID on #$LINE_ISSUE"
-          elif [ -z "$SELECTED_ISSUE" ]; then
+            label="resume failed for issue #$ITEM_ISSUE"
+          elif [ -n "$ITEM_LINE_ID" ]; then
+            label="selected backlog line $ITEM_LINE_ID on #$ITEM_ISSUE"
+          elif [ -z "$ITEM_ISSUE" ]; then
             label="no eligible issue"
           else
-            label="selected issue #$SELECTED_ISSUE"
+            label="selected issue #$ITEM_ISSUE"
           fi
           echo "label=$label" >> "$GITHUB_OUTPUT"
 
@@ -1875,6 +1884,17 @@ jobs:
           path: ${{ runner.temp }}/wing-commander-metrics-record-select.json
           if-no-files-found: ignore
           retention-days: 90
+
+      # #557: a run the item step stood down ends red, last, after the
+      # metrics record is out, as a failed select read does, and every
+      # later job then skips (needs.select.result). The line step still
+      # continues on error (FR-020), so the recovery steps above run;
+      # !cancelled() so a failed step above cannot hide the stand-down.
+      - name: Fail the run when the backlog line step stood it down (#557)
+        if: ${{ !cancelled() && steps.item.outputs.stood-down == 'true' }}
+        run: |
+          echo "::error::board-loop: no item was started because the Maintenance backlog line step failed -- a claimed line may be in flight, so the whole board waits until that step succeeds again (#557)."
+          exit 1
 
   # research.md D18: model tier resolution for the item this run selected --
   # default vars.WING_COMMANDER_BOARD_LOOP_MODEL (fallback claude-sonnet-5-5),

@@ -694,10 +694,12 @@ def board_loop_wiring(path=BOARD_LOOP):
 # line step's outputs or select's issue-number directly.
 ITEM_OUTPUTS = {"issue-number": "${{ steps.item.outputs.issue-number }}",
                 "line-id": "${{ steps.item.outputs.line-id }}"}
-ITEM_READERS = ("line", "item", "outcome")
+ITEM_READERS = ("line", "item")
+ITEM_FAIL_IF = "${{ !cancelled() && steps.item.outputs.stood-down == 'true' }}"
 ITEM_RAW_RE = re.compile(r"steps\.line\.outputs\.|steps\.select\.outputs\.issue-number")
 # (line outcome, line issue, line id, selected issue) -> expected
-# (issue-number, line-id); None means no item is started.
+# (issue-number, line-id); None means no item is started, and the step
+# then says stood-down=true so the job's last step fails the run.
 ITEM_CASES = (
     (("failure", "", "", "42"), None),
     (("failure", "889", "bl-1", "42"), None),
@@ -707,6 +709,24 @@ ITEM_CASES = (
     (("success", "889", "bl-1", "42"), ("889", "bl-1")),
     (("success", "889", "bl-1", ""), ("889", "bl-1")),
     (("success", "", "", ""), ("", "")),
+)
+# The metrics label names only the item the item step settled.
+LABEL_WIRED = {"ITEM_OUTCOME": "${{ steps.item.outcome }}",
+               "ITEM_STOOD_DOWN": "${{ steps.item.outputs.stood-down }}",
+               "ITEM_ISSUE": "${{ steps.item.outputs.issue-number }}",
+               "ITEM_LINE_ID": "${{ steps.item.outputs.line-id }}"}
+LABEL_ENV = {"KILLSWITCH_STATUS": "ok", "STAND_DOWN_STATUS": "idle", "SELECT_OUTCOME": "success",
+             "RESUME_OUTCOME": "success", "ITEM_OUTCOME": "success", "ITEM_STOOD_DOWN": "",
+             "ITEM_ISSUE": "", "ITEM_LINE_ID": ""}
+LABEL_CASES = (
+    ({"ITEM_STOOD_DOWN": "true"}, "backlog line step failed"),
+    ({"ITEM_OUTCOME": "failure"}, "no item settled (item step failure)"),
+    ({"ITEM_OUTCOME": "skipped", "RESUME_OUTCOME": "skipped"}, "no item settled (item step skipped)"),
+    ({"ITEM_OUTCOME": "", "RESUME_OUTCOME": ""}, "no item settled (item step not run)"),
+    ({"ITEM_ISSUE": "42", "RESUME_OUTCOME": "skipped"}, "selected issue #42"),
+    ({"ITEM_ISSUE": "889", "ITEM_LINE_ID": "bl-1"}, "selected backlog line bl-1 on #889"),
+    ({"ITEM_ISSUE": "42", "RESUME_OUTCOME": "failure"}, "resume failed for issue #42"),
+    ({"RESUME_OUTCOME": "skipped"}, "no eligible issue"),
 )
 # (action, backlog, line_id) -> the line step's decision check exits 0.
 DECISION_CASES = (
@@ -768,6 +788,12 @@ def item_wiring(jobs):
             or renv.get("BOARD_LINE_ID") != ITEM_OUTPUTS["line-id"]):
         errors.append("select's resume step does not take its item from the item step (#557)")
     item = next((st for st in steps if st.get("id") == "item"), None)
+    outcome = next((st for st in steps if st.get("id") == "outcome"), {})
+    outcome_run = outcome.get("run") or ""
+    oenv = outcome.get("env") or {}
+    for key, want in LABEL_WIRED.items():
+        if oenv.get(key) != want:
+            errors.append("select's metrics label does not take {0} from {1} (#557)".format(key, want))
     if item is None:
         errors.append("select has no `item` step (#557)")
     else:
@@ -785,10 +811,22 @@ def item_wiring(jobs):
             code, got = _bash(item.get("run") or "", {"LINE_OUTCOME": outcome, "LINE_ISSUE": line_issue,
                                                       "LINE_ID": line_id, "SELECTED_ISSUE": selected})
             seen = None if "issue-number" not in got else (got["issue-number"], got.get("line-id"))
-            if code != 0 or seen != want:
+            if code != 0 or seen != want or (got.get("stood-down") == "true") != (want is None):
                 errors.append("select's item step with line outcome {0!r}, line #{1!r} {2!r} and "
                               "selected #{3!r} gives {4!r} (exit {5}), not {6!r} (#557)".format(
                                   outcome, line_issue, line_id, selected, seen, code, want))
+        for env, want in LABEL_CASES:
+            code, got = _bash(outcome_run, dict(LABEL_ENV, **env))
+            if code != 0 or got.get("label") != want:
+                errors.append("select's metrics label with {0} is {1!r}, not {2!r} (#557)".format(
+                    env, got.get("label"), want))
+    # A stood-down run ends red, as a failed select read does, so a line
+    # step that keeps failing is never a board gone quiet behind green runs.
+    fail_at = next((i for i, st in enumerate(steps) if st.get("if") == ITEM_FAIL_IF), None)
+    if (fail_at is None or fail_at != len(steps) - 1
+            or _bash(steps[fail_at].get("run") or "", {})[0] == 0):
+        errors.append("select does not end a stood-down run red in its last step, gated "
+                      "{0} (#557)".format(ITEM_FAIL_IF))
     line = next((st for st in steps if st.get("id") == "line"), {})
     run = line.get("run") or ""
     check = _decision_check(run)
@@ -1032,6 +1070,17 @@ def self_test():
         "the decision check accepts any action":
             ('              echo "::error::board-loop: the backlog line decision is unreadable',
              '              exit 0\n              echo "::error::board-loop: the backlog line decision is unreadable'),
+        "the item step does not say it stood down":
+            ('            echo "stood-down=true" >> "$GITHUB_OUTPUT"\n', ""),
+        "a stood-down run stays green":
+            ("the whole board waits until that step succeeds again (#557).\"\n          exit 1\n",
+             "the whole board waits until that step succeeds again (#557).\"\n          exit 0\n"),
+        "the metrics label reads the selected issue past the item step":
+            ("          ITEM_ISSUE: ${{ steps.item.outputs.issue-number }}\n          ITEM_LINE_ID",
+             "          ITEM_ISSUE: ${{ steps.line.outputs.issue-number || steps.select.outputs.issue-number }}\n"
+             "          ITEM_LINE_ID"),
+        "the metrics label names an item the item step never settled":
+            ('          elif [ "$ITEM_OUTCOME" != "success" ]; then\n', '          elif false; then\n'),
         "the decision check accepts a resume naming no line":
             ('if [ -z "$backlog" ] || [ -z "$line_id" ]; then', 'if [ -z "$backlog" ]; then'),
     }
