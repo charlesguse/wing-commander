@@ -35,11 +35,13 @@ For every site in wc_gate_suite_sites.SITES:
      same `site:`.
 For every job in CREDENTIAL_FREE_JOBS -- a job outside the gate-suite
 sites that runs code it did not write, such as auto-update-spec-kit.yml's
-`verify`, which runs the prepared candidate's own .specify/scripts -- rule
-2 holds as well, `environment:` included: no binding (it would put that
-environment's secrets in the job's `secrets` context), no App-token mint,
-no id-token, and no secret named but the image pull. Gate 7 registers such
-a job as unbound by design. Each such workflow is loaded beside the
+`verify`, which runs the prepared candidate's own .specify/scripts, and
+dismiss-decided-alerts.yml's `preconditions`, which runs the decided-alert
+register's commands -- rule 2 holds as well, `environment:` included: no
+binding (it would put that environment's secrets in the job's `secrets`
+context), no App-token mint, no id-token, and no secret named but the
+image pull. Gate 7 registers such a job in a published stage as unbound by
+design. Each such workflow is loaded beside the
 covered workflows, so the paragraph below covers its other jobs too.
 For every job in the covered workflows (wc_gate_suite_sites
 .COVERED_WORKFLOWS) that is NOT credential-free by rule 2, no `run:` step
@@ -141,6 +143,11 @@ CREDENTIAL_FREE_JOBS = {
     ("auto-update-spec-kit.yml", "verify"): (
         "runs the prepared candidate's own .specify/scripts; no step reads the "
         "App token, the pipeline checkout or an id-token"),
+    ("dismiss-decided-alerts.yml", "preconditions"): (
+        "runs each decided-alert register entry's precondition (spec 138); "
+        "only the dismiss job beside it holds security-events: write, so a "
+        "precondition never runs where the write token is (owner decision, "
+        "2026-12-03)"),
 }
 CREDENTIAL_FREE_WORKFLOWS = tuple(sorted({wf for wf, _ in CREDENTIAL_FREE_JOBS}
                                          - set(COVERED_WORKFLOWS)))

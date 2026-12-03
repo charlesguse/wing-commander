@@ -159,6 +159,14 @@
     "signal": null
   },
   {
+    "name": "decided-alert dismissal",
+    "reference_names": ["dismiss-decided-alerts.yml"],
+    "workflows": [{"file": "dismiss-decided-alerts.yml", "cadence": "schedule"}],
+    "kill_switch": "WING_COMMANDER_DECIDED_ALERTS_PAUSED",
+    "requires_var": null,
+    "signal": null
+  },
+  {
     "name": "gate suite",
     "reference_names": ["lint-workflows.yml", "the gate suite on main", "workflow-security gates in lint-workflows.yml", "token-permission gate in lint-workflows.yml (gate 12)"],
     "workflows": [{"file": "lint-workflows.yml", "cadence": "schedule", "events": ["schedule", "push"]}],

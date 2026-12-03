@@ -33,9 +33,19 @@ the whole-file-list rule from here, never from a copy: the board loop's
 The register path is a fixed path in this repository, not a setting: a
 published stage may not read `vars.*` (constitution VII), and no stage input
 carries it.
+
+It is also the one home of the register's format (read_register(),
+validate_register()) and of the verdicts file the dismissal workflow's
+`preconditions` job hands its `dismiss` job (verdicts_document(),
+read_verdicts()), so the two halves of the dismissal
+(decided_alert_preconditions.py, dismiss_decided_alerts.py) read the
+register the same way and agree on the file between them
+(specs/138-auto-dismiss-decided-alerts/data-model.md).
 """
+import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -138,3 +148,193 @@ def fetch_constitution(repo):
                     "-H", "Accept: application/vnd.github.raw+json"])
     except (subprocess.CalledProcessError, OSError):
         return None
+
+
+# --- the register's format (spec 138 data-model.md) ------------------------
+
+REASONS = ("false positive", "won't fix", "used in tests")
+NOTE_MAX = 280
+ID_RE = re.compile(r"^[a-z0-9-]+$")
+
+
+class RegisterError(Exception):
+    """The register cannot be read or is not a JSON array."""
+
+
+def read_register(path):
+    """(entries as parsed, sha256 hex of the file's bytes). The digest is
+    what the verdicts file is tied to. Raises RegisterError."""
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+    except OSError as exc:
+        raise RegisterError("register unreadable: {0}".format(exc)) from exc
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError as exc:
+        raise RegisterError("register unreadable: {0}".format(exc)) from exc
+    if not isinstance(data, list):
+        raise RegisterError("register is not a JSON array")
+    return data, hashlib.sha256(raw).hexdigest()
+
+
+def _entry_problems(entry):
+    if not isinstance(entry, dict):
+        return ["entry is not an object"]
+    out = []
+    for key, typ in (("id", str), ("rule_id", str), ("reason", str),
+                     ("note", str), ("precondition", list)):
+        if not isinstance(entry.get(key), typ):
+            out.append("field `{0}` missing or not a {1}".format(key, typ.__name__))
+    if out:
+        return out
+    if not ID_RE.fullmatch(entry["id"]):
+        out.append("`id` must match [a-z0-9-]+")
+    if not entry["rule_id"]:
+        out.append("`rule_id` is empty")
+    pre = entry["precondition"]
+    if not pre or not all(isinstance(a, str) and a for a in pre):
+        out.append("`precondition` must be a non-empty list of strings")
+    if entry["reason"] not in REASONS:
+        out.append("`reason` is outside the allowed set")
+    if entry["id"] and entry["id"] not in entry["note"]:
+        out.append("`note` does not contain `id`")
+    if len(entry["note"]) > NOTE_MAX:
+        out.append("`note` is longer than {0} characters".format(NOTE_MAX))
+    return out
+
+
+def _problem(i, entry, message):
+    rule = entry.get("rule_id") if isinstance(entry, dict) else None
+    ident = entry.get("id") if isinstance(entry, dict) else None
+    return {
+        "rule_id": rule if isinstance(rule, str) and rule else None,
+        "entry": ident if isinstance(ident, str) and ident else "#{0}".format(i),
+        "message": message,
+    }
+
+
+def validate_register(data):
+    """Return (valid_entries, problems). problems: list of dicts with
+    `rule_id` (str or None), `entry` (id or index label) and `message`.
+    Both entries of a duplicate `id` or `rule_id` are invalid."""
+    problems = []
+    bad = set()
+    for i, entry in enumerate(data):
+        msgs = _entry_problems(entry)
+        for m in msgs:
+            problems.append(_problem(i, entry, m))
+        if msgs:
+            bad.add(i)
+    for field in ("id", "rule_id"):
+        seen = {}
+        for i, entry in enumerate(data):
+            if isinstance(entry, dict) and isinstance(entry.get(field), str):
+                seen.setdefault(entry[field], []).append(i)
+        for value, idxs in seen.items():
+            if len(idxs) > 1:
+                for i in idxs:
+                    bad.add(i)
+                    problems.append(_problem(
+                        i, data[i], "duplicate `{0}` {1!r}".format(field, value)))
+    valid = [e for i, e in enumerate(data) if i not in bad]
+    return valid, problems
+
+
+# --- the verdicts file (preconditions job -> dismiss job) -------------------
+#
+# {"register_sha256": "<64 hex>", "commit": "<40 hex>",
+#  "verdicts": [{"rule_id": str, "verdict": "pass"|"fail"|"unevaluable",
+#                "detail": one of DETAIL_RE's forms}, ...]}
+#
+# The dismiss job reads it strictly as data: every key and type is checked,
+# nothing in it is executed, and `detail` is limited to the fixed forms
+# run_precondition() writes, so it is safe to print in the summary.
+# `commit` is the commit the preconditions job checked out: both jobs check
+# out the default branch by name, so main can move between them, and a
+# "Re-run failed jobs" hands an earlier attempt's artifact to a dismiss job
+# that checks out main as it is days later. The dismiss job accepts the
+# verdicts only for the commit it checked out itself (a re-run with main
+# unmoved accepts them: they are that commit's).
+
+VERDICTS_FILE = "verdicts.json"
+VERDICTS = ("pass", "fail", "unevaluable")
+BUDGET_SPENT = "not run: the run's time budget is spent"
+DETAIL_RE = re.compile(
+    r"^(?:exit status -?[0-9]{1,3}|timed out|could not start|"
+    r"exit status lost|" + re.escape(BUDGET_SPENT) + r")$")
+_DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
+COMMIT_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+
+
+class VerdictsError(Exception):
+    """The verdicts file is missing, unreadable, malformed, or not for this
+    register: every entry is then unevaluable."""
+
+
+def verdicts_document(digest, commit, records):
+    """The verdicts file's content. records: (rule_id, verdict, detail)."""
+    return {"register_sha256": digest, "commit": commit,
+            "verdicts": [{"rule_id": r, "verdict": v, "detail": d}
+                         for r, v, d in records]}
+
+
+def read_verdicts(path, digest, commit, valid_entries):
+    """{rule_id: (verdict, detail)} from the verdicts file at `path`, which
+    must have been computed from a register whose bytes hash to `digest`,
+    at `commit` (the reader's own checkout). Raises VerdictsError for a
+    missing or unreadable file, any key or type outside the schema, a
+    duplicate record, a record whose rule is not a valid entry in
+    `valid_entries`, a digest mismatch, a commit mismatch, or a `commit`
+    that is not a commit SHA. A valid entry with no record is absent from
+    the result (that entry is unevaluable)."""
+    if not isinstance(commit, str) or not COMMIT_RE.fullmatch(commit):
+        raise VerdictsError("this job's checkout commit is unknown "
+                            "(CHECKOUT_COMMIT is not a commit SHA)")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise VerdictsError("verdicts file unreadable: {0}".format(exc)) from exc
+    if not isinstance(doc, dict) or \
+            set(doc) != {"register_sha256", "commit", "verdicts"}:
+        raise VerdictsError("verdicts file is not an object with exactly "
+                            "`register_sha256`, `commit` and `verdicts`")
+    got = doc["register_sha256"]
+    if not isinstance(got, str) or not _DIGEST_RE.fullmatch(got):
+        raise VerdictsError("`register_sha256` is not a sha256 hex digest")
+    if got != digest:
+        raise VerdictsError("the verdicts were computed from another register "
+                            "(register_sha256 does not match this run's "
+                            "register)")
+    got = doc["commit"]
+    if not isinstance(got, str) or not COMMIT_RE.fullmatch(got):
+        raise VerdictsError("`commit` is not a commit SHA")
+    if got != commit:
+        raise VerdictsError("the verdicts were computed at another commit "
+                            "of the default branch (it moved between the "
+                            "two jobs, or this is a re-run of the dismiss "
+                            "job alone): dispatch the workflow again")
+    records = doc["verdicts"]
+    if not isinstance(records, list):
+        raise VerdictsError("`verdicts` is not an array")
+    known = {e["rule_id"] for e in valid_entries}
+    out = {}
+    for i, rec in enumerate(records):
+        if not isinstance(rec, dict) or set(rec) != {"rule_id", "verdict", "detail"}:
+            raise VerdictsError("record #{0} does not have exactly `rule_id`, "
+                                "`verdict` and `detail`".format(i))
+        rule, verdict, detail = rec["rule_id"], rec["verdict"], rec["detail"]
+        if not isinstance(rule, str) or rule not in known:
+            raise VerdictsError("record #{0} names no valid register "
+                                "entry".format(i))
+        if not isinstance(verdict, str) or verdict not in VERDICTS:
+            raise VerdictsError("record #{0} verdict is not one of "
+                                "{1}".format(i, ", ".join(VERDICTS)))
+        if not isinstance(detail, str) or not DETAIL_RE.fullmatch(detail):
+            raise VerdictsError("record #{0} detail is not one the "
+                                "preconditions job writes".format(i))
+        if rule in out:
+            raise VerdictsError("record #{0} repeats a rule".format(i))
+        out[rule] = (verdict, detail)
+    return out

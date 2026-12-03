@@ -71,6 +71,7 @@ jobs:
           PROOF_LIST_PAUSED: ${{ vars.WING_COMMANDER_PROOF_LIST_PAUSED }}
           MERGE_EVIDENCE_PAUSED: ${{ vars.WING_COMMANDER_MERGE_EVIDENCE_PAUSED }}
           FEATURE_HEALTH_PAUSED: ${{ vars.WING_COMMANDER_FEATURE_HEALTH_PAUSED }}
+          DECIDED_ALERTS_PAUSED: ${{ vars.WING_COMMANDER_DECIDED_ALERTS_PAUSED }}
           PRIVATE_IMAGE_DOGFOOD_IMAGE: ${{ vars.WING_COMMANDER_PRIVATE_IMAGE_DOGFOOD_IMAGE }}
         run: python3 .github/scripts/wc_feature_health.py build --out feature-health-section.md
 
