@@ -757,6 +757,22 @@ _case("R20: pr-conversation lists only a spec-proposal the App opened; the agent
       _case_r20_reported_issue_must_be_the_bots_proposal)
 
 
+def _case_r21_app_login_rule_has_one_home():
+    """Code review of #1481, pass 2: bot_filed_proposal() compares App
+    logins through board_merge._slug(), never a pasted copy of it, so a fix
+    to the `app/<slug>` / `<slug>[bot]` rule reaches both (CLAUDE.md
+    "Shared logic has exactly one home")."""
+    import re
+    import board_merge
+    with open(brm.__file__, encoding="utf-8") as fh:
+        source = fh.read()
+    return brm._slug is board_merge._slug and not re.search(r"^def _slug\(", source, re.MULTILINE)
+
+
+_case("R21: board_roadmap reads App logins through board_merge._slug(), its one home",
+      _case_r21_app_login_rule_has_one_home)
+
+
 def run(verbose=True):
     failures = 0
     for name, fn in CASES:

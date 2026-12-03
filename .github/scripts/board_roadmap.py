@@ -48,6 +48,10 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import board_backlog_edit as bbe  # noqa: E402
 import board_backlog_lines as bbl  # noqa: E402
+# `app/<slug>` (gh's GraphQL author), `<slug>[bot]` (REST) and `<slug>` name
+# the same App: board_merge._slug() is that rule's one home (code review of
+# #1481, pass 2).
+from board_merge import _slug  # noqa: E402
 
 TITLE_PREFIX = "Roadmap"
 # Matches "### Proposed (waiting on the owner's `spec-request`)" and a
@@ -188,17 +192,6 @@ def _gh_text(run, args):
     if proc.returncode != 0:
         raise RuntimeError("gh {0} failed: {1}".format(" ".join(args[:2]), (proc.stderr or "").strip()))
     return proc.stdout
-
-
-def _slug(login):
-    """`app/<slug>` (gh's GraphQL author), `<slug>[bot]` (REST) and `<slug>`
-    name the same App -- board_merge._slug()'s rule."""
-    login = (login or "").strip()
-    if login.startswith("app/"):
-        login = login[len("app/"):]
-    if login.endswith("[bot]"):
-        login = login[:-len("[bot]")]
-    return login.lower()
 
 
 def bot_filed_proposal(run, repository, number, bot_login):
