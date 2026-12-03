@@ -4613,8 +4613,9 @@ jobs:
           exit 1
 
       # T041: extract, then filter every finding through
-      # verify-board-review-finding-schema.py's validate_finding() --
-      # dropped and logged, same discipline as spec 056's D5/D11.
+      # verify-board-review-finding-schema.py's admit_finding() (its
+      # validate_finding() plus the #889 title clip) -- dropped and logged,
+      # same discipline as spec 056's D5/D11.
       - name: Extract and validate the review findings
         id: extract
         env:
@@ -4637,7 +4638,7 @@ jobs:
                            "verify-board-review-finding-schema.py"))
           _vbrfs = importlib.util.module_from_spec(_spec)
           _spec.loader.exec_module(_vbrfs)
-          validate_finding = _vbrfs.validate_finding
+          admit_finding = _vbrfs.admit_finding
 
           path = os.path.join(os.environ["RUNNER_TEMP"], "claude-execution-output.json")
           raw = []
@@ -4709,15 +4710,21 @@ jobs:
 
           kept = []
           dropped = 0
+          # #889: a finding whose only fault is an over-long title is kept,
+          # clipped -- see spec-pr-review.yml's extract step.
+          clipped = []
           for item in raw:
               # #583: a title is one line. A tab or line break in it becomes
               # a space here rather than getting the finding dropped as
               # malformed; the schema's single-line pattern backs this up.
               if isinstance(item, dict) and isinstance(item.get("title"), str):
                   item["title"] = clean_output_value(item["title"], " ").strip()
-              ok, reason = validate_finding(item)
+              ok, reason, clipped_from = admit_finding(item)
               if ok:
                   kept.append(item)
+                  if clipped_from is not None:
+                      clipped.append(clipped_from)
+                      print("::warning::board-loop review: {0}".format(_vbrfs.clip_log_line(clipped_from)))
               else:
                   dropped += 1
                   print("board-loop review: dropping a malformed finding -- {0}".format(reason))
@@ -4741,6 +4748,7 @@ jobs:
               fh.write("in-scope-count={0}\n".format(len(in_scope)))
               fh.write("out-of-scope-count={0}\n".format(len(out_of_scope)))
               fh.write("dropped-count={0}\n".format(dropped))
+              fh.write("title-clip-note={0}\n".format(_vbrfs.clipped_titles_note(clipped)))
               fh.write("parse-failed={0}\n".format("true" if parse_failed else "false"))
           PYEOF
 
@@ -4788,6 +4796,7 @@ jobs:
         env:
           PARSE_FAILED: ${{ steps.extract.outputs.parse-failed }}
           DROPPED_COUNT: ${{ steps.extract.outputs.dropped-count }}
+          TITLE_CLIP_NOTE: ${{ steps.extract.outputs.title-clip-note }}
           ISSUE_NUMBER: ${{ needs.select.outputs.issue-number || inputs.directed-issue }}
           ROUND: ${{ steps.pr.outputs.round }}
           HEAD_SHA: ${{ steps.checkout-pr.outputs.head-sha }}
@@ -4866,6 +4875,9 @@ jobs:
                   "{0} further finding(s) failed validation and were "
                   "dropped; they are not shown, and this round is not read "
                   "as a clean review.".format(dropped))
+          if os.environ.get("TITLE_CLIP_NOTE"):
+              lines.append("")
+              lines.append(os.environ["TITLE_CLIP_NOTE"])
           # #580: every finding's text is the reviewer agent's own output,
           # so it is posted inside a fence (fenced_section(), #562's one
           # fencing helper); only the heading line is code-rendered. At

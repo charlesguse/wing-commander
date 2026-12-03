@@ -68,9 +68,14 @@ string.
 ## Round loop (FR-030/FR-031)
 
 1. Reviewer runs against the current head.
-2. `verify-board-review-finding-schema.py`'s `validate_finding()` filters
+2. `verify-board-review-finding-schema.py`'s `admit_finding()` filters
    malformed entries (dropped, logged — same discipline as spec 056's
-   D5/D11).
+   D5/D11). The log names the failing field and its length, never its
+   text. An entry whose only violation is a `title` longer than the
+   schema's `maxLength` is kept instead, its title clipped to the limit
+   (ending in `…`, never mid-code-point); the step logs the original length
+   and the round's review body notes how many titles were clipped (#889).
+   The clipped title is the one fingerprinted.
 3. In-scope findings (`in_scope: true`) → fixer makes a follow-up commit →
    round count increments → reviewer re-runs against the new head (FR-031).
 4. Out-of-scope findings (`in_scope: false`) → filed per research.md D12,
@@ -92,4 +97,10 @@ Prompt check (#889): every reviewer prompt under `.github/workflows/` or
 `title`, the schema's title `maxLength` ("at most 120 characters"). A prompt
 that leaves the limit out, or names another number, fails the gate, as does
 finding no such prompt at all, or a file that parses the block holding no
-fence line the check recognises.
+fence line the check recognises, or one that never calls `admit_finding()`.
+
+Title clip fixtures (#889), run through `admit_finding()`: an over-long
+ASCII title and an over-long multi-byte title (with an astral character)
+are kept, clipped to exactly the limit; a title at exactly the limit is
+untouched; an over-long title beside a missing `what`, or with a control
+character past the clip point, is rejected.

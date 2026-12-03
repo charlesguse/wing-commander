@@ -26,6 +26,16 @@ object (required/additionalProperties/properties), array
 (minItems/items), and string (maxLength, pattern). Not a general-purpose
 validator.
 
+TITLE CLIP (#889)
+----------------
+`admit_finding()` is what the three consumers (spec-pr-review.yml,
+lifecycle-review-gate.yml, board-loop.yml) apply to each finding. A
+finding whose only schema violation is a title longer than the schema's
+title maxLength is kept, its title clipped to the limit and ending in an
+ellipsis; every other violation still rejects it, exactly as
+`validate_finding()` does. The consumers log each clip with the original
+length and post `clipped_titles_note()` in the round's review body.
+
 It also checks every reviewer prompt under .github/workflows/ and
 .github/actions/ that asks for a `wing-commander-review-findings` block: the prompt's example title must
 state the schema's title maxLength ("at most 120 characters"), so the
@@ -48,6 +58,15 @@ SCHEMA_PATH = os.path.join(
 with open(SCHEMA_PATH, encoding="utf-8") as _fh:
     SCHEMA = json.load(_fh)
 ITEM_SCHEMA = SCHEMA["items"]
+TITLE_MAX_LENGTH = ITEM_SCHEMA["properties"]["title"]["maxLength"]
+# The item schema with the title's maxLength removed: admit_finding() holds
+# an over-long title to every other rule (type, pattern) unclipped, so the
+# clip can never cut off the part of a title that breaks another rule.
+ITEM_SCHEMA_UNBOUNDED_TITLE = dict(ITEM_SCHEMA, properties=dict(
+    ITEM_SCHEMA["properties"],
+    title=dict((k, v) for k, v in ITEM_SCHEMA["properties"]["title"].items()
+               if k != "maxLength")))
+ELLIPSIS = "\u2026"
 
 
 def _validate_string(value, spec, where):
@@ -58,13 +77,16 @@ def _validate_string(value, spec, where):
     except UnicodeEncodeError:
         # #583: a lone surrogate (JSON "\ud800") parses but cannot be
         # written back out as UTF-8.
-        return "{0} is not valid Unicode text (a lone surrogate)".format(where)
+        return "{0} is not valid Unicode text (a lone surrogate; it is {1} character(s) long)".format(
+            where, len(value))
     max_length = spec.get("maxLength")
     if max_length is not None and len(value) > max_length:
-        return "{0} must be at most {1} character(s) long".format(where, max_length)
+        return "{0} must be at most {1} character(s) long (it is {2})".format(
+            where, max_length, len(value))
     pattern = spec.get("pattern")
     if pattern is not None and re.search(python_pattern(pattern), value) is None:
-        return "{0} does not match the required pattern {1!r}".format(where, pattern)
+        return "{0} does not match the required pattern {1!r} (it is {2} character(s) long)".format(
+            where, pattern, len(value))
     return None
 
 
@@ -134,9 +156,10 @@ def _validate_value(value, spec, where):
     return None
 
 
-def validate_finding(obj):
+def validate_finding(obj, item_schema=ITEM_SCHEMA):
     """-> (True, "") if `obj` conforms to board-review-finding.schema.json's
-    item shape, else (False, reason) naming the first field that failed."""
+    item shape, else (False, reason) naming the first field that failed
+    and, for a string, its length (never its text)."""
     if not isinstance(obj, dict):
         return False, "finding must be a JSON object, got {0}".format(type(obj).__name__)
     # spec 116 FR-005: an invalid optional `line` makes the finding
@@ -147,10 +170,60 @@ def validate_finding(obj):
     if "line" in obj and _validate_value(
             obj["line"], ITEM_SCHEMA["properties"]["line"], "finding.line"):
         del obj["line"]
-    err = _validate_value(obj, ITEM_SCHEMA, "finding")
+    err = _validate_value(obj, item_schema, "finding")
     if err:
         return False, err
     return True, ""
+
+
+def clip_title(title, limit=TITLE_MAX_LENGTH):
+    """`title` cut to at most `limit` characters (code points, as the
+    schema's maxLength counts them), ending in an ellipsis when cut. Python
+    slices whole code points, so a multi-byte character is never split."""
+    if len(title) <= limit:
+        return title
+    return title[:limit - len(ELLIPSIS)] + ELLIPSIS
+
+
+def admit_finding(obj):
+    """-> (ok, reason, clipped_from): what a consumer applies to each
+    reviewer finding (#889).
+
+    As validate_finding(), except that a finding whose ONLY violation is a
+    title over the schema's maxLength is kept, with `obj["title"]` clipped
+    in place by clip_title(); `clipped_from` is then the title's original
+    length, else None. The over-long title is held to every other rule
+    before it is clipped, and any other violation rejects the finding."""
+    title = obj.get("title") if isinstance(obj, dict) else None
+    if not isinstance(title, str) or len(title) <= TITLE_MAX_LENGTH:
+        ok, reason = validate_finding(obj)
+        return ok, reason, None
+    ok, reason = validate_finding(obj, ITEM_SCHEMA_UNBOUNDED_TITLE)
+    if not ok:
+        return False, reason, None
+    obj["title"] = clip_title(title)
+    ok, reason = validate_finding(obj)
+    return ok, reason, (len(title) if ok else None)
+
+
+def clip_log_line(original_length):
+    """The log line a consumer prints for one clipped title (its length,
+    never its text)."""
+    return ("a finding title was {0} characters, over the schema's {1}-character "
+            "limit; it was clipped to {1} and the finding kept".format(
+                original_length, TITLE_MAX_LENGTH))
+
+
+def clipped_titles_note(lengths):
+    """The one-line note a round's review body carries when any title was
+    clipped, or "" when none was. `lengths` is the original lengths."""
+    lengths = [n for n in lengths if isinstance(n, int) and not isinstance(n, bool)]
+    if not lengths:
+        return ""
+    return ("{0} finding title(s) were longer than the schema's {1}-character limit "
+            "({2} characters) and were clipped to it, ending in \u2026; the findings "
+            "were kept.".format(len(lengths), TITLE_MAX_LENGTH,
+                                ", ".join(str(n) for n in lengths)))
 
 
 # ----------------------------------------------------------------------------
@@ -165,7 +238,6 @@ def validate_finding(obj):
 # ----------------------------------------------------------------------------
 GITHUB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 FINDINGS_FENCE = "```wing-commander-review-findings"
-TITLE_MAX_LENGTH = ITEM_SCHEMA["properties"]["title"]["maxLength"]
 _PROMPT_TITLE_LIMIT_RE = re.compile(r'"title":\s*"[^"\n]*\bat most (\d+) characters\b')
 # A file that parses the reviewer's block (the workflow step that reads the
 # agent's output) carries its own prompt, so it must hold at least one fence
@@ -174,6 +246,10 @@ _PROMPT_TITLE_LIMIT_RE = re.compile(r'"title":\s*"[^"\n]*\bat most (\d+) charact
 # out of the check while the other prompts kept it green.
 _FINDINGS_CONSUMER_RE = re.compile(
     r'extract_fenced_json\([^)]*["\']wing-commander-review-findings["\']')
+# A file that parses the block admits each finding through admit_finding()
+# (#889), the clip's one home: a consumer that called validate_finding()
+# itself would fail or drop a finding over its title's length alone.
+_ADMIT_CALL_RE = re.compile(r'\badmit_finding\(')
 
 
 def prompt_title_limit_errors(text, label, limit=TITLE_MAX_LENGTH):
@@ -230,6 +306,10 @@ def check_prompts(github_dir=GITHUB_DIR):
             errors.append("{0}: parses a wing-commander-review-findings block but "
                           "holds no line that is exactly {1} -- its prompt was not "
                           "checked for the title limit".format(label, FINDINGS_FENCE))
+        if _FINDINGS_CONSUMER_RE.search(text) and not _ADMIT_CALL_RE.search(text):
+            errors.append("{0}: parses a wing-commander-review-findings block but "
+                          "never calls admit_finding() -- its findings miss the "
+                          "title clip (#889)".format(label))
     if seen == 0:
         errors.append("no ```wing-commander-review-findings prompt found under "
                       "{0} -- the prompt check matched nothing".format(github_dir))
@@ -279,6 +359,7 @@ def _consumer_prompt_self_test():
         FINDINGS_FENCE, TITLE_MAX_LENGTH)
     drifted = ("Reply with {0} json\n[{{\"title\": \"one line\"}}]\n```\n"
                "parsed, err = extract_fenced_json(text, \"wing-commander-review-findings\")\n"
+               "ok, reason, clipped_from = admit_finding(item)\n"
                ).format(FINDINGS_FENCE)
     with tempfile.TemporaryDirectory() as root:
         os.makedirs(os.path.join(root, "workflows"))
@@ -296,8 +377,37 @@ def _consumer_prompt_self_test():
     return 1
 
 
+def _consumer_admit_self_test():
+    """A file that parses the findings block and validates each finding
+    with validate_finding() instead of admit_finding() is rejected, naming
+    that file: its findings would miss the title clip (#889)."""
+    import tempfile
+    consumer = ("{0}\n[{{\"title\": \"one line, at most {1} characters\"}}]\n```\n"
+                "parsed, err = extract_fenced_json(text, \"wing-commander-review-findings\")\n"
+                "{{call}}\n").format(FINDINGS_FENCE, TITLE_MAX_LENGTH)
+    bad = 0
+    for call, expect_ok in (("ok, reason, clipped_from = admit_finding(item)", True),
+                            ("ok, reason = validate_finding(item)", False)):
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "workflows"))
+            with open(os.path.join(root, "workflows", "consumer.yml"), "w", encoding="utf-8") as fh:
+                fh.write(consumer.replace("{call}", call))
+            errors = check_prompts(root)
+        ok = not errors
+        want = os.path.join("workflows", "consumer.yml")
+        if ok != expect_ok or (errors and not errors[0].startswith(want + ":")):
+            bad += 1
+            print("[FAIL] consumer mutant {0!r}: expected {1}, got {2}".format(
+                call, "pass" if expect_ok else "a rejection naming " + want, errors or "pass"))
+        else:
+            print("[ok] consumer mutant {0!r}: {1}".format(
+                call, "passes" if ok else "rejected ({0})".format(errors[0])))
+    return bad
+
+
 def prompt_self_test():
-    bad = _composite_prompt_self_test() + _consumer_prompt_self_test()
+    bad = (_composite_prompt_self_test() + _consumer_prompt_self_test()
+           + _consumer_admit_self_test())
     for label, title_line, expect_ok in _PROMPT_MUTANTS:
         text = "          prompt: |\n            {0}\n            {1}\n            ```\n".format(
             FINDINGS_FENCE, title_line)
@@ -328,7 +438,12 @@ def prompt_self_test():
 # are not a single line (#583): an embedded LF, and a trailing LF alone;
 # and a lone surrogate in `what`, which cannot be encoded as UTF-8; plus
 # spec 116's optional `line`: present and valid, and zero or not an
-# integer -- both kept, with the bad line dropped (FR-005).
+# integer -- both kept, with the bad line dropped (FR-005). Every fixture
+# goes through admit_finding(), the consumers' path, so the title clip
+# (#889) is covered too: an over-long title (ASCII, and multi-byte with an
+# astral character) is kept and clipped (`-clipped.json`), a title at
+# exactly the limit is untouched, and an over-long title beside a missing
+# `what`, or with a control character past the clip point, is rejected.
 # ----------------------------------------------------------------------------
 FIXTURES_DIR = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "tests", "board-review-finding-schema")
@@ -338,11 +453,39 @@ def _fixture_files():
     if not os.path.isdir(FIXTURES_DIR):
         return []
     found = sorted(glob.glob(os.path.join(FIXTURES_DIR, "*.json")))
-    if len(found) != 13:
-        sys.exit("::error::board-review-finding-schema: expected exactly 13 "
+    if len(found) != 18:
+        sys.exit("::error::board-review-finding-schema: expected exactly 18 "
                  "fixtures under {0}, found {1} -- a fixture was added or "
                  "removed without updating this pin.".format(FIXTURES_DIR, len(found)))
     return found
+
+
+def _clip_problem(name, ok, finding, original, clipped_from):
+    """-> a problem with a fixture's title clip (#889), or None. A
+    `valid-*-clipped.json` fixture must be kept with its title clipped to
+    exactly the limit: the original's leading characters, then the
+    ellipsis, valid UTF-8, and clipped_from its original length. Every
+    other kept fixture keeps its title byte for byte."""
+    if not ok:
+        return None
+    title = finding.get("title")
+    if name.endswith("-clipped.json"):
+        if clipped_from != len(original) or len(original) <= TITLE_MAX_LENGTH:
+            return "expected a clip from {0} characters, got clipped_from={1!r}".format(
+                len(original), clipped_from)
+        if len(title) != TITLE_MAX_LENGTH or not title.endswith(ELLIPSIS):
+            return "clipped title is {0} characters, expected {1} ending in {2!r}: {3!r}".format(
+                len(title), TITLE_MAX_LENGTH, ELLIPSIS, title[-8:])
+        if not original.startswith(title[:-len(ELLIPSIS)]):
+            return "clipped title is not the original's leading characters"
+        try:
+            title.encode("utf-8").decode("utf-8")
+        except UnicodeError:
+            return "clipped title is not valid UTF-8"
+        return None
+    if clipped_from is not None or title != original:
+        return "expected the title untouched, got clipped_from={0!r}".format(clipped_from)
+    return None
 
 
 def self_test():
@@ -354,7 +497,13 @@ def self_test():
         expect_valid = name.startswith("valid-")
         with open(path, encoding="utf-8") as fh:
             finding = json.load(fh)
-        ok, reason = validate_finding(finding)
+        original_title = finding.get("title") if isinstance(finding, dict) else None
+        ok, reason, clipped_from = admit_finding(finding)
+        clip_problem = expect_valid and _clip_problem(name, ok, finding, original_title, clipped_from)
+        if clip_problem:
+            bad += 1
+            print("[FAIL] {0}: {1}".format(name, clip_problem))
+            continue
         if ok and name.endswith("-dropped.json") and "line" in finding:
             bad += 1
             print("[FAIL] {0}: expected its invalid line dropped, still {1!r}".format(
