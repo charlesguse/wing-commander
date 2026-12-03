@@ -813,6 +813,14 @@ def _run_compose_with_tail(script, tmproot, stem, env):
         shutil.rmtree(runner_temp, ignore_errors=True)
 
 
+def lifecycle_findings_cap():
+    """lifecycle-review-gate.yml's env.LIFECYCLE_REVIEW_FINDINGS_CAP, which
+    its compose step reads as FINDINGS_CAP (the round record's `capped`)."""
+    import yaml
+    with open(LIFECYCLE_WORKFLOW, encoding="utf-8") as fh:
+        return str(yaml.safe_load(fh)["env"]["LIFECYCLE_REVIEW_FINDINGS_CAP"])
+
+
 def check_review_body_cap_with_tail(compose_scripts, tmproot):
     """compose_scripts: [(label, script, stem, env)]. Each body, with a
     full round record (and every finding recurring), stays under
@@ -2481,7 +2489,8 @@ def main():
             ("board-loop compose", compose_script, "board-review",
              {"ISSUE_NUMBER": "1", "ROUND": "2"}),
             ("lifecycle-review-gate compose", str(lifecycle_compose_step["run"]),
-             "lifecycle-review", {"ISSUE": LIFECYCLE_ISSUE, "ROUND": "3"})]
+             "lifecycle-review", {"ISSUE": LIFECYCLE_ISSUE, "ROUND": "3",
+                                  "FINDINGS_CAP": lifecycle_findings_cap()})]
         failures += check_review_body_cap_with_tail(tail_scripts, tmproot)
         failures += check_review_body_cap_with_tail_mutation(tail_scripts, tmproot)
         failures += check_583(extract_script, round_script, compose_script,
