@@ -43,7 +43,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # (CLAUDE.md "Shared logic has exactly one home").
 from wc_decided_alert_register import (  # noqa: E402
     BUDGET_SPENT, COMMIT_RE, REGISTER_PATH, VERDICTS_FILE, RegisterError,
-    read_register, validate_register, verdicts_document)
+    emit, is_paused, read_register, validate_register, verdicts_document)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_REGISTER = REPO_ROOT / REGISTER_PATH
@@ -153,14 +153,6 @@ def render(records=None, problems=(), paused=False, error=None):
     return "\n".join(lines) + "\n"
 
 
-def emit(text, env):
-    sys.stdout.write(text)
-    path = env.get("GITHUB_STEP_SUMMARY")
-    if path:
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(text)
-
-
 def main(argv=None, env=None, timeout=PRECONDITION_TIMEOUT):
     env = os.environ if env is None else env
     ap = argparse.ArgumentParser(description=__doc__)
@@ -176,9 +168,7 @@ def main(argv=None, env=None, timeout=PRECONDITION_TIMEOUT):
     if not out:
         emit(render(error="no verdicts path (VERDICTS_DIR is empty)"), env)
         return 1
-    # The workflow hands over GitHub's `vars.X == 'true'` (docs/reference.md
-    # switch rule), so only the exact string "true" pauses.
-    paused = env.get("DECIDED_ALERTS_PAUSED", "") == "true"
+    paused = is_paused(env)
     commit = env.get("CHECKOUT_COMMIT", "")
     if not COMMIT_RE.fullmatch(commit):
         if not paused:

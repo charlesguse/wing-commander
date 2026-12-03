@@ -267,6 +267,22 @@ _DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
 COMMIT_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 
 
+def is_paused(env):
+    """The workflow hands over GitHub's `vars.X == 'true'` (docs/reference.md
+    switch rule), so only the exact string "true" pauses. The one home of
+    the pause test for both halves."""
+    return env.get("DECIDED_ALERTS_PAUSED", "") == "true"
+
+
+def emit(text, env):
+    """Write a report to stdout and to $GITHUB_STEP_SUMMARY when set."""
+    sys.stdout.write(text)
+    path = env.get("GITHUB_STEP_SUMMARY")
+    if path:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(text)
+
+
 class VerdictsError(Exception):
     """The verdicts file is missing, unreadable, malformed, or not for this
     register: every entry is then unevaluable."""
