@@ -65,9 +65,10 @@ runs:
       run: |
         set -uo pipefail
         wanted() { case " $LABELS " in *" $1 "*) return 0 ;; esac; return 1; }
+        known=" board:stalled board:owned spec-proposal disposition:duplicate "
         for name in $LABELS; do
-          case "$name" in
-            board:stalled|board:owned|spec-proposal|disposition:duplicate) ;;
+          case "$known" in
+            *" $name "*) ;;
             *) echo "::warning::wing-commander-board-labels: unknown label '$name' in the labels input -- it is not one of the four this composite creates." ;;
           esac
         done
