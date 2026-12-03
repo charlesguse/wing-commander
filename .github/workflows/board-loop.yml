@@ -2661,8 +2661,9 @@ jobs:
             one key: "trade-off" lists two or more options the owner must
             choose between; "stages" lists two or more of the stage names
             above that the change spans; "questions" lists the clarify
-            questions, each ending in "?". They are shown on the spec
-            proposal. "file-changes" is your best draft of the actual
+            questions, each of three or more words ending in "?". They
+            are shown on the spec proposal. "file-changes" is your best
+            draft of the actual
             change, for a "spec" as well as a "fix" (a refused spec is
             measured by it before any fix is attempted); it is never
             applied to the repository by you or by this step -- it exists

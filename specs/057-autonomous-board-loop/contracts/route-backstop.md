@@ -79,23 +79,29 @@ optional. `spec_grounds()` accepts a trade-off of two or more distinct
 options, two or more distinct stage names from `PIPELINE_STAGES` (each a
 workflow under `.github/workflows/`; jobs or steps of one workflow are not
 stages), and questions that each end in `?` after at least
-`QUESTION_MIN_WORDS` (3) words; the prompt's own schema placeholders
-(`GROUND_PLACEHOLDERS`: `option`, `stage`, `question?`) are never an item.
+`QUESTION_MIN_WORDS` (3) words, each holding a letter or digit; the
+prompt's own schema placeholders (`GROUND_PLACEHOLDERS`: `option`,
+`stage`, `question?`, `...`, `?`) are never an item.
 The route-propose prompt lists the stages from `PIPELINE_STAGES` itself,
 through the route job's `route-stages` step, and asks for a
 `file-changes` draft for a `spec` as well as a `fix`, so a refused spec
-is measured by the pre-push backstop (FR-018) like any fix. A `spec` proposal with no accepted ground, and no
+is measured by the pre-push backstop (FR-018) like any fix: by its draft,
+so an empty or understated draft measures as such, and the fix job's own
+checks on the real diff (the pre-push `workflow_scope` hold and
+`route_final_diff()`) are what catch it, as for a fix. A `spec` proposal
+with no accepted ground, and no
 backstop condition firing, is refused: FR-017's "never widens" yields to
 the repository's route-by-shape rule here, and only here. The refused
 spec is routed as any fix is -- `fix`, reason `spec_ungrounded`, or held
 under `workflow_scope` when its drafted diff edits a workflow file this
 loop cannot push -- and the decision carries `spec_refused: true`. Nothing
 is filed. The fix job's `route_final_diff()` still files the spec when the
-real change breaches the size or contract backstop. An accepted spec
-records its grounds as `spec_grounds`, and the spec-proposal's footer
-shows them (`grounds_line()`, the same sanitiser as the rationale). A
-default spec (no usable proposal) and a spec on which a backstop condition
-fired are not checked for grounds.
+real change breaches the size or contract backstop. An extracted spec
+records the grounds `spec_grounds()` accepted as `spec_grounds`, and the
+spec-proposal's footer shows them (`grounds_line()`, the same sanitiser
+as the rationale). A spec on which a backstop condition fired is filed
+whatever its grounds, and records any it names; a default spec (no usable
+proposal) is not checked for grounds.
 
 ## Decision table
 

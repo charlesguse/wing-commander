@@ -116,6 +116,9 @@ SPEC_GROUNDS_CASES = [
     ({"questions": ["?", " ? ", "Why?", "Which one?"]}, {}),
     ({"trade-off": ["option", "keep the per-stage copies"]}, {}),
     ({"trade-off": ["...", "keep the per-stage copies"]}, {}),
+    # Punctuation is not words: "? ? ? ?" or "... ... ...?" is no question.
+    ({"questions": ["? ? ? ?", "... ... ...?", "- - - ?"]}, {}),
+    ({"questions": ["Is v2 ok?"]}, {"questions": ["Is v2 ok?"]}),
 ]
 
 # (accepted grounds, expected grounds_line()).

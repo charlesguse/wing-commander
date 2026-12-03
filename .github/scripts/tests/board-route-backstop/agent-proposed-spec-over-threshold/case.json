@@ -1,9 +1,12 @@
 {
+  "_note": "bl-d9e2306f: a spec a backstop condition also flagged still records the grounds its agent named, so the spec-proposal footer shows them.",
   "agent_proposal": "spec",
+  "grounds": {"trade-off": ["keep the per-stage copies", "move them into one composite"]},
   "board_max_files": 6,
   "board_max_lines": 120,
   "measure": {"over_threshold": true, "files": 9, "lines": 40},
   "diff_paths": [],
   "diff_text": "",
-  "expected": {"backstop_verdict": "spec", "reason": "over_threshold"}
+  "expected": {"backstop_verdict": "spec", "reason": "over_threshold",
+               "spec_grounds": {"trade-off": ["keep the per-stage copies", "move them into one composite"]}}
 }

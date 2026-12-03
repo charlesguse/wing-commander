@@ -454,7 +454,8 @@ PIPELINE_STAGES = ("intake", "clarify", "plan", "tasks", "implement", "finalize"
 SPEC_GROUND_KEYS = ("trade-off", "stages", "questions")
 # The route-propose prompt's own schema placeholders: an agent that copies
 # the template literally names no ground. A question needs this many words
-# before its "?", so a bare "?" or "Why?" is not a clarify question.
+# (each holding a letter or digit) before its "?", so a bare "?", "Why?"
+# or "? ? ? ?" is not a clarify question.
 GROUND_PLACEHOLDERS = frozenset(("option", "stage", "question?", "...", "?"))
 QUESTION_MIN_WORDS = 3
 
@@ -478,13 +479,20 @@ def _ground_items(value):
     return items
 
 
+def _word_count(text):
+    """Words in `text` that hold a letter or digit, so "? ? ?" or
+    "... ... ..." is no words at all."""
+    return sum(1 for word in text.split() if any(c.isalnum() for c in word))
+
+
 def spec_grounds(grounds):
     """The grounds in the route agent's `spec-grounds` object that this
     module accepts, as {key: [items]} -- {} when it names none, which is a
     refused spec. A trade-off needs two or more distinct options; stages
     two or more distinct names from PIPELINE_STAGES (case and surrounding
     whitespace ignored, unknown names dropped); questions one or more items
-    that each end in "?" after at least QUESTION_MIN_WORDS words. The
+    that each end in "?" after at least QUESTION_MIN_WORDS words that hold
+    a letter or digit. The
     prompt's own placeholders (GROUND_PLACEHOLDERS) are never an item.
     Anything that is not such an object names no ground."""
     if not isinstance(grounds, dict):
@@ -498,7 +506,7 @@ def spec_grounds(grounds):
     if len(stages) >= 2:
         accepted["stages"] = stages
     questions = [q for q in _ground_items(grounds.get("questions"))
-                 if q.endswith("?") and len(q[:-1].split()) >= QUESTION_MIN_WORDS]
+                 if q.endswith("?") and _word_count(q[:-1]) >= QUESTION_MIN_WORDS]
     if questions:
         accepted["questions"] = questions
     return accepted
@@ -522,8 +530,8 @@ def route(agent_proposal, file_changes, board_max_files, board_max_lines,
     `spec_ungrounded` (or held under `workflow_scope`, as any fix it
     cannot push), so nothing is filed. The fix job's own final-diff check
     (route_final_diff()) still files the spec if the real change breaches
-    the size or contract backstop. An accepted spec records its grounds as
-    `spec_grounds`. `widened_paths_override`, when not None,
+    the size or contract backstop. An extracted spec records the grounds
+    spec_grounds() accepted as `spec_grounds`, whichever reason wins. `widened_paths_override`, when not None,
     is used instead of calling contract_widened() internally -- the
     pre-push route job passes drafted_contract_widened()'s result here
     (the drafted diff's hunks located against main's file content), and
@@ -569,6 +577,10 @@ def route(agent_proposal, file_changes, board_max_files, board_max_lines,
 
     accepted_grounds = {}
     spec_refused = False
+    if agent_proposal == "spec" and proposal_extracted:
+        # Read whatever reason wins below, so a spec a backstop condition
+        # also flagged still shows the grounds its agent named.
+        accepted_grounds = spec_grounds(grounds)
     if agent_proposal == "spec":
         backstop_verdict = "spec"
         # #534: when no backstop condition fired, the spec verdict is the
@@ -585,7 +597,6 @@ def route(agent_proposal, file_changes, board_max_files, board_max_lines,
             # bl-d9e2306f: the agent's own spec stands only on a ground it
             # named (spec_grounds()); one naming none is refused and routed
             # as the fix it is by default, below.
-            accepted_grounds = spec_grounds(grounds)
             if accepted_grounds:
                 reason = "agent_proposed_spec"
             else:
