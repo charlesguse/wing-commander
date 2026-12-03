@@ -150,7 +150,8 @@ once, after the checkout, before its script step, passing the default
 branch and not narrowed by `refuse-on`; no `continue-on-error`; each job's
 timeout (and its script step's, if any) leaves at least 5 minutes after
 its half's time budget; each job's script step takes `CHECKOUT_COMMIT` from
-that job's own checkout step's `commit` output; the upload has
+that job's own checkout step's `commit` output, its one checkout of the
+default branch by name (never `github.sha`, which a re-run keeps); the upload has
 `overwrite: true`; `dismiss_decided_alerts.py` launches no process
 outside `Api._gh`, which launches only `gh`, and neither imports the
 preconditions half nor names `run_precondition`; neither half defines its

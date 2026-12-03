@@ -28,7 +28,8 @@ Five things, each of which can fail its subject (mutation-tested below):
              before its script step; no `continue-on-error`; each job's
              timeout leaves room after its half's time budget; each job's
              script step gets CHECKOUT_COMMIT from that job's own checkout
-             step's `commit` output, so the verdicts are tied to the
+             (one, of the default branch by name, never github.sha, which a
+             re-run keeps) step's `commit` output, so the verdicts are tied to the
              commit both halves read; the upload overwrites, so a "Re-run
              all jobs" can upload again.
   script     dismiss_decided_alerts.py (the dismissal half) launches no
@@ -161,8 +162,15 @@ def commit_problems(jid, body):
     """The job's script step reads CHECKOUT_COMMIT from the job's own
     checkout step, never from the event (a re-run keeps github.sha)."""
     steps = body.get("steps") or []
-    ids = [s.get("id") for s in steps
-           if str(s.get("uses", "")).startswith(CHECKOUT)]
+    checkouts = [s for s in steps
+                 if str(s.get("uses", "")).startswith(CHECKOUT)]
+    # main as it is when the job starts: a re-run keeps github.sha, so a
+    # checkout of it would match a re-run's old verdicts.
+    if len(checkouts) != 1 or str((checkouts[0].get("with") or {}).get(
+            "ref", "")).strip() != GUARD_BRANCH:
+        return ["job {0} does not check out the default branch by name, "
+                "once".format(jid)]
+    ids = [s.get("id") for s in checkouts]
     want = {"${{{{ steps.{0}.outputs.commit }}}}".format(i) for i in ids if i}
     for step in _run_steps(body):
         got = str((step.get("env") or {}).get("CHECKOUT_COMMIT", "")).strip()
@@ -584,6 +592,10 @@ def workflow_mutations(wf_text):
         "dismiss checkout without its id": (wf_text.replace(
             dis_job, dis_job.replace("        id: checkout\n", "", 1)),
             "job dismiss's script step does not take CHECKOUT_COMMIT"),
+        "both checkouts pinned to the event's commit": (wf_text.replace(
+            "ref: ${{ github.event.repository.default_branch }}",
+            "ref: ${{ github.sha }}"),
+            "job preconditions does not check out the default branch"),
         "upload without overwrite": (wf_text.replace(
             "          overwrite: true\n", "", 1),
             "uploads the verdicts without overwrite: true"),
