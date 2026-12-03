@@ -71,6 +71,28 @@ def route_final_diff(route_decision: RouteDecision, final_diff: dict) -> RouteDe
 |---|---|---|---|
 | fix | under threshold, no contract change, drafted diff edits a file under `.github/workflows/`, `WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS` off | `workflow_scope` | held: `board:stalled` and a comment naming the files, for a maintainer whose token has the `workflow` scope; any path in the held change whose drafted diff could not be applied to main, a composite as well as a workflow, is named in that comment as contract-unchecked. Never filed as a spec. The fix job's pre-push check holds the same way when the fixer's real diff edits one, and review-fixup's on its follow-up commit; each lists the real diff itself (`diff_name_list()`: NUL-separated, so a non-ASCII path is never C-quoted, and `--no-renames`, so a rename is its deleted path and its added one), whatever route drafted, and its comment names whether that diff changes a published contract (`contract_widened()` against the base), since a held change never reaches `route_final_diff()`. An unreadable or malformed route decision is an `::error::` naming the site, and nothing is held (#889) |
 
+## Grounds for the agent's own spec (owner decision of 2026-12-03, backlog line `bl-d9e2306f`)
+
+The route agent's proposal carries `spec-grounds`:
+`{"trade-off": [...], "stages": [...], "questions": [...]}`, each key
+optional. `spec_grounds()` accepts a trade-off of two or more distinct
+options, two or more distinct stage names from `PIPELINE_STAGES` (each a
+workflow under `.github/workflows/`; jobs or steps of one workflow are not
+stages), and questions that each end in `?`. The route-propose prompt
+lists the stages from `PIPELINE_STAGES` itself, through the route job's
+`route-stages` step. A `spec` proposal with no accepted ground, and no
+backstop condition firing, is refused: FR-017's "never widens" yields to
+the repository's route-by-shape rule here, and only here. The refused
+spec is routed as any fix is -- `fix`, reason `spec_ungrounded`, or held
+under `workflow_scope` when its drafted diff edits a workflow file this
+loop cannot push -- and the decision carries `spec_refused: true`. Nothing
+is filed. The fix job's `route_final_diff()` still files the spec when the
+real change breaches the size or contract backstop. An accepted spec
+records its grounds as `spec_grounds`, and the spec-proposal's footer
+shows them (`grounds_line()`, the same sanitiser as the rationale). A
+default spec (no usable proposal) and a spec on which a backstop condition
+fired are not checked for grounds.
+
 ## Decision table
 
 | agent_proposal | backstop verdict | `reason` | Outcome |
@@ -78,7 +100,8 @@ def route_final_diff(route_decision: RouteDecision, final_diff: dict) -> RouteDe
 | fix | under threshold, no contract touch | `under_threshold` | proceeds to fix |
 | fix | over threshold | `over_threshold` | re-routed to `spec-request`, before any push |
 | fix | contract-widening | `contract_widening` | re-routed to `spec-request` regardless of size (FR-019) |
-| spec | under threshold, no contract touch | `agent_proposed_spec` | stays `spec-request`; backstop never widens (FR-017). Reported as "Route sent this issue to a spec request (the route agent judged this spec-shaped; …)", not "re-routed", with the agent's one-line rationale after the marker when it gave one (#534) |
+| spec, no accepted `spec-grounds` | under threshold, no contract touch | `spec_ungrounded` (or `workflow_scope`) | refused: proceeds to fix (or is held), nothing filed; `spec_refused: true` (bl-d9e2306f) |
+| spec, with an accepted ground | under threshold, no contract touch | `agent_proposed_spec` | stays `spec-request`; backstop never widens (FR-017). Reported as "Route sent this issue to a spec request (the route agent judged this spec-shaped; …)", not "re-routed", with the agent's one-line rationale after the marker when it gave one (#534) |
 | spec (default: no usable proposal), route agent's own verdict `rate-limited` | under threshold, no contract touch | `agent_rate_limited` | verdict `defer`: nothing is filed, closed or labelled. The issue's `route` marker keeps it in flight, and the next run triages it again (a rate-limited triage defers as well and posts nothing, `board_triage.defer_on_rate_limit()`) and routes it once the usage window resets. Filing the default spec instead closed the original as a duplicate during the 2026-10-01 usage outage (#902 → #907, #906 → #908) |
 | spec (default: no usable proposal) | under threshold, no contract touch | `no_usable_proposal` | stays `spec-request`; reported as "sent", naming the missing proposal (#534). A parsed proposal whose `category` is missing or not `fix`/`spec` counts as no usable proposal. The category is read through `normalize_category()` (whitespace stripped, lowercased), in both the extract step's `extracted` and `route()`, so `SPEC`/` spec ` are the agent's spec and `Fix` its fix; any other value (a typo, `null`, a non-string) is no usable proposal and routes to spec whatever the caller passed as `proposal_extracted` (#548) |
 | spec | over threshold / contract-widening | `over_threshold` / `contract_widening` | stays `spec-request`; the backstop condition that also fired is the reason. Reported as "sent … (the route agent judged this spec-shaped; the backstop also flagged: `<reason>`, measured=…)" -- never "re-routed", which is kept for a `fix` proposal the backstop narrowed |
@@ -100,3 +123,9 @@ Fixtures (FR-064 bullet 3):
 6. Category spelling (#548): `"SPEC"` and `" spec "` → `spec`,
    `agent_proposed_spec`; `"Fix"` → `fix`; `"banana"` and `null` → `spec`,
    `no_usable_proposal`.
+7. Grounds (bl-d9e2306f): a spec naming no ground, or only weak ones (one
+   option, one stage, jobs named as stages, a question with no `?`,
+   options that differ only in case or spacing) → `fix`,
+   `spec_ungrounded`; the same with a workflow file this loop cannot push
+   → `hold`, `workflow_scope`; two stages or a question → `spec`,
+   `agent_proposed_spec`, with the accepted grounds recorded.

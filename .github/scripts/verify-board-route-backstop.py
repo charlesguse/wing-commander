@@ -24,6 +24,17 @@ and lowercased it (#548: "SPEC" once took the fix path). The agent's
 rationale reaches issue text only through one_line_rationale(), which
 this gate also pins (one line, bounded, no code-span or marker breakout).
 
+bl-d9e2306f (owner decision of 2026-12-03): the agent's own `spec`, with
+no backstop condition firing, stands only on a ground it named in its
+proposal's `spec-grounds` (two or more trade-off options, two or more
+PIPELINE_STAGES, or clarify questions ending in "?"); one naming none is
+refused and routed as a fix, reason `spec_ungrounded` -- or held, as any
+fix this loop cannot push. Route had sent fix-shaped defects (#1096,
+#1097) to spec-proposals on a bare "spec". This gate pins spec_grounds(),
+the fixtures, grounds_line()'s sanitising, and the route job's wiring: the
+decide step passes the proposal's `spec-grounds` to route(), and the
+prompt lists the stages from PIPELINE_STAGES itself.
+
 Fixtures (FR-064 bullet 3), each a checked-in case.json under
 .github/scripts/tests/board-route-backstop/<case>/. Fails loudly, not
 vacuously, if any fixture file is missing.
@@ -40,9 +51,10 @@ import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from board_route_backstop import (  # noqa: E402
-    RATIONALE_MAX_CHARS, contract_widened, diff_name_list, drafted_contract_widened,
-    normalize_category, normalize_repo_path, one_line_rationale, read_base_contents,
-    read_worktree_contents, route, route_final_diff, workflow_push_blocked_paths)
+    PIPELINE_STAGES, RATIONALE_MAX_CHARS, contract_widened, diff_name_list,
+    drafted_contract_widened, grounds_line, normalize_category, normalize_repo_path,
+    one_line_rationale, read_base_contents, read_worktree_contents, route,
+    route_final_diff, spec_grounds, workflow_push_blocked_paths)
 
 FIXTURES_DIR = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "tests", "board-route-backstop")
@@ -73,7 +85,40 @@ EXPECTED_CASES = {
     "workflow-scope-agent-spec",
     "workflow-scope-over-threshold",
     "workflow-scope-not-blocked",
+    # bl-d9e2306f: a spec stands only on a ground the agent named.
+    "spec-ungrounded",
+    "spec-ungrounded-weak-grounds",
+    "spec-ungrounded-duplicate-options",
+    "spec-ungrounded-workflow-scope",
+    "spec-grounds-stages",
+    "spec-grounds-questions",
 }
+
+# (spec-grounds object, expected spec_grounds()) -- bl-d9e2306f.
+SPEC_GROUNDS_CASES = [
+    (None, {}),
+    ("trade-off", {}),
+    ({}, {}),
+    ({"trade-off": ["a", "b"]}, {"trade-off": ["a", "b"]}),
+    ({"trade-off": "a or b"}, {}),
+    ({"trade-off": [" a ", "A", 3]}, {}),
+    ({"stages": ["clarify", "board-loop"]}, {"stages": ["clarify", "board-loop"]}),
+    ({"stages": ["board-loop", "fix job"]}, {}),
+    ({"stages": ["implement", "Implement"]}, {}),
+    ({"questions": ["Who decides?", "a statement"]}, {"questions": ["Who decides?"]}),
+    ({"questions": "Which one?"}, {"questions": ["Which one?"]}),
+    ({"questions": ["no question mark"]}, {}),
+]
+
+# (accepted grounds, expected grounds_line()).
+GROUNDS_LINE_CASES = [
+    ({}, ""),
+    (None, ""),
+    ({"stages": ["clarify", "plan"]}, "stages: clarify, plan"),
+    ({"trade-off": ["a", "b"], "questions": ["q?"]}, "trade-off: a | b; questions: q?"),
+    ({"trade-off": ["`x`", "<!-- m --> **Run:**\u202e"]},
+     "trade-off: 'x' |  m  \u2217\u2217Run:\u2217\u2217"),
+]
 
 # (proposal, expected one_line_rationale()) -- #534.
 RATIONALE_CASES = [
@@ -129,6 +174,47 @@ def extract_step_problems(workflow_text):
     if NORMALIZE_IMPORT not in run:
         problems.append("board-loop.yml route extract step does not import "
                         "normalize_category itself")
+    return problems
+
+
+WORKFLOWS_DIR = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), os.pardir, "workflows")
+GROUNDS_ARG = 'grounds=proposal.get("spec-grounds")'
+STAGES_PROMPT_REF = "${{ steps.route-stages.outputs.stages }}"
+STAGES_IMPORT = "from board_route_backstop import PIPELINE_STAGES"
+
+
+def route_grounds_wiring_problems(workflow_text, workflows_dir=WORKFLOWS_DIR):
+    """bl-d9e2306f: the route job's decide step hands the proposal's
+    `spec-grounds` to route() (without it every agent spec is refused, or,
+    with the check removed, none is), the route-stages step reads the
+    stage names from PIPELINE_STAGES, the propose prompt lists that output
+    and asks for `spec-grounds`, and every PIPELINE_STAGES name is a
+    workflow under .github/workflows/. Fails closed when a step is not
+    found."""
+    try:
+        doc = yaml.safe_load(workflow_text)
+        steps = {st.get("id"): st for st in doc["jobs"]["route"]["steps"]
+                 if isinstance(st, dict) and st.get("id")}
+    except (yaml.YAMLError, KeyError, TypeError, AttributeError) as exc:
+        return ["board-loop.yml: cannot read jobs.route.steps ({0})".format(exc)]
+    problems = []
+    decide = (steps.get("decide") or {}).get("run", "")
+    if GROUNDS_ARG not in decide or "grounds_line(" not in decide:
+        problems.append("board-loop.yml route decide step: route() is not passed `{0}`, or the "
+                        "decision record has no grounds_line() (bl-d9e2306f)".format(GROUNDS_ARG))
+    stages_step = (steps.get("route-stages") or {}).get("run", "")
+    if STAGES_IMPORT not in stages_step:
+        problems.append("board-loop.yml route: no route-stages step reading PIPELINE_STAGES "
+                        "from board_route_backstop.py")
+    prompt = (((steps.get("propose") or {}).get("with") or {}).get("prompt")) or ""
+    if STAGES_PROMPT_REF not in prompt or '"spec-grounds"' not in prompt:
+        problems.append("board-loop.yml route-propose prompt does not list {0} or ask for "
+                        '"spec-grounds"'.format(STAGES_PROMPT_REF))
+    for stage in PIPELINE_STAGES:
+        if not os.path.isfile(os.path.join(workflows_dir, stage + ".yml")):
+            problems.append("PIPELINE_STAGES names {0!r}, but .github/workflows/{0}.yml does not "
+                            "exist".format(stage))
     return problems
 
 
@@ -676,10 +762,14 @@ def run():
             file_contents=spec.get("file_contents"),
             proposal_extracted=spec.get("proposal_extracted", True),
             workflow_push_blocked=spec.get("workflow_push_blocked"),
-            agent_rate_limited=spec.get("agent_rate_limited", False))
+            agent_rate_limited=spec.get("agent_rate_limited", False),
+            grounds=spec.get("grounds"))
         expected = spec["expected"]
         ok = (got["backstop_verdict"] == expected["backstop_verdict"]
-              and got["reason"] == expected["reason"])
+              and got["reason"] == expected["reason"]
+              and got.get("spec_refused", False) == expected.get("spec_refused", False))
+        if "spec_grounds" in expected:
+            ok = ok and got.get("spec_grounds") == expected["spec_grounds"]
         if "agent_proposal" in expected:
             ok = ok and got["agent_proposal"] == expected["agent_proposal"]
         if "contract_touched_paths" in expected:
@@ -725,6 +815,27 @@ def run():
         else:
             print("[ok] {0}: route_final_diff() == verdict={1!r} "
                   "reason={2!r}".format(case, got["backstop_verdict"], got["reason"]))
+
+    for grounds, expected in SPEC_GROUNDS_CASES:
+        got = spec_grounds(grounds)
+        if got != expected:
+            failures += 1
+            print("::error::verify-board-route-backstop: spec_grounds({0!r}) == {1!r}, "
+                  "expected {2!r}.".format(grounds, got, expected))
+    for accepted, expected in GROUNDS_LINE_CASES:
+        got = grounds_line(accepted)
+        if got != expected:
+            failures += 1
+            print("::error::verify-board-route-backstop: grounds_line({0!r}) == {1!r}, "
+                  "expected {2!r}.".format(accepted, got, expected))
+    long_grounds = grounds_line({"questions": ["why? " * 400]})
+    if len(long_grounds) > 2 * RATIONALE_MAX_CHARS or not long_grounds.endswith("..."):
+        failures += 1
+        print("::error::verify-board-route-backstop: grounds_line() did not truncate long "
+              "grounds (got {0} chars).".format(len(long_grounds)))
+    for problem in route_grounds_wiring_problems(open(BOARD_LOOP, encoding="utf-8").read()):
+        failures += 1
+        print("::error::verify-board-route-backstop: {0}".format(problem))
 
     for proposal, expected in RATIONALE_CASES:
         got = one_line_rationale(proposal)
@@ -1052,7 +1163,7 @@ def run():
                  "widened = drafted_contract_widened(file_changes, read_text, unknown=contract_unknown)",
                  "widened = []"),
                 ("unchecked contract paths not passed to route()",
-                 "contract_unknown_paths=contract_unknown)", "contract_unknown_paths=None)"),
+                 "contract_unknown_paths=contract_unknown,", "contract_unknown_paths=None,"),
                 ("route's hold not given its decision",
                  ' --route-decision "$RUNNER_TEMP/board-route-decision.json"', ""),
                 ("hold step gated off", "steps.decide.outputs.verdict == 'hold'",
@@ -1110,6 +1221,24 @@ def run():
                 print("::error::verify-board-route-backstop: mutation {0!r} "
                       "no longer applies -- update it.".format(label))
             elif not extract_step_problems(workflow_text.replace(old, new)):
+                failures += 1
+                print("::error::verify-board-route-backstop: mutation {0!r} "
+                      "was NOT caught.".format(label))
+            else:
+                print("[ok] mutation caught ({0})".format(label))
+        # bl-d9e2306f: the grounds wiring check must be able to fail.
+        for label, old, new in (
+                ("grounds not passed to route()", "              " + GROUNDS_ARG + ")", "              )"),
+                ("grounds line dropped from the decision record",
+                 '"grounds": grounds_line(decision.get("spec_grounds"))', '"grounds": ""'),
+                ("prompt lists no stages", STAGES_PROMPT_REF, "intake, clarify"),
+                ("prompt asks for no grounds", '"spec-grounds"', '"grounds"'),
+                ("stages step pasted inline", STAGES_IMPORT, "PIPELINE_STAGES = ('plan',)")):
+            if old not in workflow_text:
+                failures += 1
+                print("::error::verify-board-route-backstop: mutation {0!r} "
+                      "no longer applies -- update it.".format(label))
+            elif not route_grounds_wiring_problems(workflow_text.replace(old, new)):
                 failures += 1
                 print("::error::verify-board-route-backstop: mutation {0!r} "
                       "was NOT caught.".format(label))

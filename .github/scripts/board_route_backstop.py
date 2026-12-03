@@ -12,7 +12,10 @@ own thresholds, ORs in `contract_widened()`'s structural verdict, and
 re-applies the same decision to the pushed branch's final diff
 (`route_final_diff()`, FR-021). A fix this loop cannot push (a workflow
 file, while this loop is not set to push workflow files) is narrowed to "hold"
-rather than to "spec": see `workflow_push_blocked_paths()`.
+rather than to "spec": see `workflow_push_blocked_paths()`. The one
+proposal code does not take at its word is a bare "spec": the agent must
+name its ground (`spec_grounds()`), or the spec is refused and the item
+routed as a fix (owner decision of 2026-12-03, backlog line bl-d9e2306f).
 
 `contract_widened()` (research.md D6) is a structural check, not a size
 check: it asks "did this diff touch the exact YAML keys that define a
@@ -430,17 +433,89 @@ def normalize_category(category):
     return category if category in PROPOSAL_CATEGORIES else None
 
 
+# Route by shape (CLAUDE.md "Working the issue board"; owner decision of
+# 2026-12-03, Maintenance backlog line bl-d9e2306f): deterministic,
+# gate-shaped work with no design trade-off is a fix, even when it edits a
+# workflow. A spec-proposal is filed only on one of three grounds, and the
+# route agent must name it in its proposal's `spec-grounds`:
+#   trade-off -- the options the owner must choose between (two or more);
+#   stages    -- the pipeline stages the change spans (two or more names
+#                from PIPELINE_STAGES, each a workflow under
+#                .github/workflows/; jobs or steps of one workflow are not
+#                stages);
+#   questions -- the clarify-stage questions it would need answered (each
+#                ending in "?").
+# A `spec` proposal naming none of them is refused (spec_grounds() is the
+# check, route() the refusal): the loop sent fix-shaped defects such as
+# #1096/#1097 to spec-proposals on a bare "spec" before this existed.
+PIPELINE_STAGES = ("intake", "clarify", "plan", "tasks", "implement", "finalize",
+                   "cleanup", "watchdog", "pr-conversation", "board-loop")
+SPEC_GROUND_KEYS = ("trade-off", "stages", "questions")
+
+
+def _ground_items(value):
+    """`value` as a list of distinct one-line strings (whitespace
+    collapsed, empties dropped, compared case-insensitively); a lone
+    string counts as a one-item list, anything else as none."""
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return []
+    items, seen = [], set()
+    for item in value:
+        if not isinstance(item, str):
+            continue
+        text = " ".join(item.split())
+        if text and text.lower() not in seen:
+            seen.add(text.lower())
+            items.append(text)
+    return items
+
+
+def spec_grounds(grounds):
+    """The grounds in the route agent's `spec-grounds` object that this
+    module accepts, as {key: [items]} -- {} when it names none, which is a
+    refused spec. A trade-off needs two or more distinct options; stages
+    two or more distinct names from PIPELINE_STAGES (case and surrounding
+    whitespace ignored, unknown names dropped); questions one or more items
+    that each end in "?". Anything that is not such an object names no
+    ground."""
+    if not isinstance(grounds, dict):
+        return {}
+    accepted = {}
+    options = _ground_items(grounds.get("trade-off"))
+    if len(options) >= 2:
+        accepted["trade-off"] = options
+    stages = [s.lower() for s in _ground_items(grounds.get("stages"))
+              if s.lower() in PIPELINE_STAGES]
+    if len(stages) >= 2:
+        accepted["stages"] = stages
+    questions = [q for q in _ground_items(grounds.get("questions")) if q.endswith("?")]
+    if questions:
+        accepted["questions"] = questions
+    return accepted
+
+
 def route(agent_proposal, file_changes, board_max_files, board_max_lines,
           measure_backstop, diff_paths=None, diff_text=None, file_contents=None,
           widened_paths_override=None, proposal_extracted=True,
           workflow_push_blocked=None, base_contents=None,
-          agent_rate_limited=False, contract_unknown_paths=None):
+          agent_rate_limited=False, contract_unknown_paths=None, grounds=None):
     """FR-016..FR-020. `measure_backstop` is a callable
     (file_changes, max_files, max_lines) -> (over_threshold, files, lines)
     -- the runtime caller (board-loop.yml) supplies one that shells out to
     wing-commander-size-path-backstop; the gate supplies a pure fixture
-    stand-in. Narrows agent_proposal ("fix" -> "spec") only, never widens
-    ("spec" stays "spec", FR-017). `widened_paths_override`, when not None,
+    stand-in. Narrows agent_proposal ("fix" -> "spec") on size or contract
+    (FR-017), with one exception: the agent's own `spec`, when no backstop
+    condition fired, stands only on a ground it named -- `grounds`, its
+    proposal's `spec-grounds` object, read by spec_grounds(). One naming
+    none is refused (bl-d9e2306f, owner decision of 2026-12-03): the
+    decision carries `spec_refused`, and it is routed as a fix, reason
+    `spec_ungrounded` (or held under `workflow_scope`, as any fix it
+    cannot push), so nothing is filed. The fix job's own final-diff check
+    (route_final_diff()) still files the spec if the real change breaches
+    the size or contract backstop. An accepted spec records its grounds as
+    `spec_grounds`. `widened_paths_override`, when not None,
     is used instead of calling contract_widened() internally -- the
     pre-push route job passes drafted_contract_widened()'s result here
     (the drafted diff's hunks located against main's file content), and
@@ -484,6 +559,8 @@ def route(agent_proposal, file_changes, board_max_files, board_max_lines,
         widened_paths = contract_widened(diff_paths or [], diff_text or "", file_contents,
                                          base_contents)
 
+    accepted_grounds = {}
+    spec_refused = False
     if agent_proposal == "spec":
         backstop_verdict = "spec"
         # #534: when no backstop condition fired, the spec verdict is the
@@ -497,24 +574,32 @@ def route(agent_proposal, file_changes, board_max_files, board_max_lines,
         elif over_threshold:
             reason = "over_threshold"
         elif proposal_extracted:
-            reason = "agent_proposed_spec"
+            # bl-d9e2306f: the agent's own spec stands only on a ground it
+            # named (spec_grounds()); one naming none is refused and routed
+            # as the fix it is by default, below.
+            accepted_grounds = spec_grounds(grounds)
+            if accepted_grounds:
+                reason = "agent_proposed_spec"
+            else:
+                spec_refused = True
         elif agent_rate_limited:
             backstop_verdict = "defer"
             reason = "agent_rate_limited"
         else:
             reason = "no_usable_proposal"
-    elif widened_paths:
-        backstop_verdict = "spec"
-        reason = "contract_widening"
-    elif over_threshold:
-        backstop_verdict = "spec"
-        reason = "over_threshold"
-    elif workflow_push_blocked:
-        backstop_verdict = "hold"
-        reason = "workflow_scope"
-    else:
-        backstop_verdict = "fix"
-        reason = "under_threshold"
+    if agent_proposal == "fix" or spec_refused:
+        if widened_paths:
+            backstop_verdict = "spec"
+            reason = "contract_widening"
+        elif over_threshold:
+            backstop_verdict = "spec"
+            reason = "over_threshold"
+        elif workflow_push_blocked:
+            backstop_verdict = "hold"
+            reason = "workflow_scope"
+        else:
+            backstop_verdict = "fix"
+            reason = "spec_ungrounded" if spec_refused else "under_threshold"
 
     measured = {"files": files, "lines": lines}
     if reason == "contract_widening":
@@ -527,12 +612,17 @@ def route(agent_proposal, file_changes, board_max_files, board_max_lines,
         if unchecked:
             measured["contract_unknown_paths"] = unchecked
 
-    return {
+    decision = {
         "agent_proposal": agent_proposal,
         "backstop_verdict": backstop_verdict,
         "reason": reason,
         "measured": measured,
     }
+    if accepted_grounds:
+        decision["spec_grounds"] = accepted_grounds
+    if spec_refused:
+        decision["spec_refused"] = True
+    return decision
 
 
 RATIONALE_MAX_CHARS = 200
@@ -556,6 +646,29 @@ def one_line_rationale(proposal, limit=RATIONALE_MAX_CHARS):
     text = proposal.get("reasoning")
     if not isinstance(text, str) or not text.strip():
         text = proposal.get("rationale")
+    return _safe_one_line(text, limit)
+
+
+def grounds_line(accepted, limit=RATIONALE_MAX_CHARS * 2):
+    """bl-d9e2306f: the grounds spec_grounds() accepted for the agent's
+    own spec, as one line for the spec-proposal's footer -- e.g.
+    `trade-off: A | B; stages: clarify, plan` -- or "" for none. The items
+    are agent-authored DATA and pass through the same sanitiser as
+    one_line_rationale(), so they render inside a code span the same way."""
+    if not isinstance(accepted, dict):
+        return ""
+    parts = []
+    for key in SPEC_GROUND_KEYS:
+        items = accepted.get(key)
+        if isinstance(items, list) and items:
+            sep = ", " if key == "stages" else " | "
+            parts.append("{0}: {1}".format(key, sep.join(str(i) for i in items)))
+    return _safe_one_line("; ".join(parts), limit)
+
+
+def _safe_one_line(text, limit):
+    """The one sanitiser for agent text rendered in a code span after the
+    board item marker (one_line_rationale(), grounds_line())."""
     if not isinstance(text, str):
         return ""
     text = "".join(c for c in text if unicodedata.category(c) != "Cf")
