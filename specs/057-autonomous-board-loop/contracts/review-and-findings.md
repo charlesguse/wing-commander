@@ -87,8 +87,8 @@ Fixture set: one well-formed finding (validates); one per omitted required
 field (`title`, `what`, `evidence.file_paths`, `in_scope`,
 `fingerprint_basis`) — each must be rejected with the missing field named.
 
-Prompt check (#889): every reviewer prompt under `.github/workflows/` that
-asks for a `wing-commander-review-findings` block states, in its example
+Prompt check (#889): every reviewer prompt under `.github/workflows/` or
+`.github/actions/` that asks for a `wing-commander-review-findings` block states, in its example
 `title`, the schema's title `maxLength` ("at most 120 characters"). A prompt
 that leaves the limit out, or names another number, fails the gate, as does
 finding no such prompt at all.
