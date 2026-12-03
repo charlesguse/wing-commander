@@ -813,8 +813,9 @@ def item_wiring(jobs):
             seen = None if "issue-number" not in got else (got["issue-number"], got.get("line-id"))
             if code != 0 or seen != want or (got.get("stood-down") == "true") != (want is None):
                 errors.append("select's item step with line outcome {0!r}, line #{1!r} {2!r} and "
-                              "selected #{3!r} gives {4!r} (exit {5}), not {6!r} (#557)".format(
-                                  outcome, line_issue, line_id, selected, seen, code, want))
+                              "selected #{3!r} gives {4!r} (exit {5}, stood-down {7!r}), not {6!r} "
+                              "(#557)".format(outcome, line_issue, line_id, selected, seen, code, want,
+                                              got.get("stood-down")))
         for env, want in LABEL_CASES:
             code, got = _bash(outcome_run, dict(LABEL_ENV, **env))
             if code != 0 or got.get("label") != want:
