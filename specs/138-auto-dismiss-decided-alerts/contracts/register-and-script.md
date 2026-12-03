@@ -149,7 +149,9 @@ a run off the default branch with the `wing-commander-watch-guard` step,
 once, after the checkout, before its script step, passing the default
 branch and not narrowed by `refuse-on`; no `continue-on-error`; each job's
 timeout (and its script step's, if any) leaves at least 5 minutes after
-its half's time budget; `dismiss_decided_alerts.py` launches no process
+its half's time budget; each job's script step takes `CHECKOUT_COMMIT` from
+that job's own checkout step's `commit` output; the upload has
+`overwrite: true`; `dismiss_decided_alerts.py` launches no process
 outside `Api._gh`, which launches only `gh`, and neither imports the
 preconditions half nor names `run_precondition`; neither half defines its
 own register reader or validator; the register validates; and
