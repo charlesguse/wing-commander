@@ -129,6 +129,21 @@ def condition_name_copies(run_code):
     return sorted(name for name in names if name in run_code)
 
 
+def workflow_copy_problems(run_codes):
+    """(path, run code) pairs -> one problem per workflow that carries a copy
+    of a merge condition name or of classify_refusal()'s refusal regex, whose
+    one home is board_merge.py (CLAUDE.md). Every workflow is checked, not
+    only the last one read (pass 2 of the review of #1484)."""
+    problems = []
+    for path, body in run_codes:
+        for name in condition_name_copies(body):
+            problems.append("{0} carries the merge condition name {1}; it lives in board_merge.py only".format(
+                path, name))
+        if "not mergeable" in body or "approving review" in body:
+            problems.append("{0} carries a refusal regex; classify_refusal() is its one home".format(path))
+    return problems
+
+
 def check_bump_evidence_fixtures():
     passes = sorted(glob.glob(os.path.join(FIXTURES_DIR, "bump-evidence-pass*.json")))
     if not passes:
@@ -859,16 +874,21 @@ def check_board_loop():
         ok("merge runs as the App and prove-gate takes its closed event")
 
     # The decision logic has one home: board_merge.py (CLAUDE.md).
+    run_codes = []
     for path in sorted(glob.glob(os.path.join(WORKFLOWS_DIR, "*.yml"))):
         with open(path, encoding="utf-8") as fh:
-            body = _run_blocks_text(fh.read().splitlines())
-        for name in condition_name_copies(body):
-            fail("{0} carries the merge condition name {1}; it lives in board_merge.py only".format(path, name))
+            run_codes.append((path, _run_blocks_text(fh.read().splitlines())))
+    for problem in workflow_copy_problems(run_codes):
+        fail(problem)
     for name in ("attributed_to_auto_update", "verification_passed_at_head"):
         if name not in condition_name_copies("python3 -c 'print({0})'".format(name)):
             fail("the single-home scan no longer sees the bump evidence name {0} in a workflow".format(name))
-        if "not mergeable" in body or "approving review" in body:
-            fail("{0} carries a refusal regex; classify_refusal() is its one home".format(path))
+    probe = workflow_copy_problems([("a.yml", "grep -q 'not mergeable' \"$err\""), ("z.yml", "echo ok")])
+    if not any(p.startswith("a.yml carries a refusal regex") for p in probe):
+        fail("the single-home scan no longer sees a refusal regex in a workflow that is not read last: "
+             "{0}".format(probe))
+    else:
+        ok("the single-home scan reads every workflow for a refusal regex, not only the last")
 
 
 def check_readiness_head_binding():
