@@ -1,0 +1,36 @@
+# Specification Quality Checklist: After Each Merge, Re-drive One Run That Reaches the Change and Record It as a Candidate Proof
+
+**Purpose**: Validate specification completeness and quality before proceeding to planning
+**Created**: 2026-12-03
+**Feature**: [spec.md](../spec.md)
+
+## Content Quality
+
+- [x] No implementation details (languages, frameworks, APIs)
+- [x] Focused on user value and business needs
+- [x] Written for non-technical stakeholders
+- [x] All mandatory sections completed
+
+## Requirement Completeness
+
+- [ ] No [NEEDS CLARIFICATION] markers remain
+- [x] Requirements are testable and unambiguous
+- [x] Success criteria are measurable
+- [x] Success criteria are technology-agnostic (no implementation details)
+- [x] All acceptance scenarios are defined
+- [x] Edge cases are identified
+- [x] Scope is clearly bounded
+- [x] Dependencies and assumptions identified
+
+## Feature Readiness
+
+- [x] All functional requirements have clear acceptance criteria
+- [x] User scenarios cover primary flows
+- [x] Feature meets measurable outcomes defined in Success Criteria
+- [x] No implementation details leak into specification
+
+## Notes
+
+- Three [NEEDS CLARIFICATION] markers remain (FR-006 agent-bearing dispatch, FR-012 unconfirmed-candidate threshold, FR-016 credential and job scope); they are posted to lifecycle issue #1444 for the clarify stage.
+- The issue's fifth clarify item (show set-apart attempts in the proof list) is resolved by FR-011 from the owner's stated wish (2026-12-02); its fourth (sharing one home with the board loop's prove step) is given a default in FR-003 and Assumptions.
+- Names of existing shared helpers (`board_prove.actions_only`, `reaching_workflows`, `redrive_target`, `is_safe_redrive_target`) are cited only to require reuse from their one home, as spec 124 does; this is accepted in this repository's specs.

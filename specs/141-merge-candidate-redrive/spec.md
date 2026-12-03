@@ -1,0 +1,184 @@
+# Feature Specification: After Each Merge, Re-drive One Run That Reaches the Change and Record It as a Candidate Proof
+
+**Feature Branch**: `141-merge-candidate-redrive`
+
+**Created**: 2026-12-03
+
+**Status**: Draft
+
+**Input**: User description: "After each merge, re-drive one run that reaches the change and record it as a candidate proof" (lifecycle issue #1444)
+
+**Layer**: consuming instrument (Principle VII). The feature is repository-only behaviour of this repository's own proof list and board status report; it adds nothing to the published contract of `workflow_call` stage workflows.
+
+## Background
+
+A fix to behaviour that only runs in Actions is proven after merge by re-driving one run and recording the evidence on the PR or the issue (constitution Principle X, CLAUDE.md). The board loop's `prove` step does this for the fix PRs the board loop merges itself. For a merge by a session or by the owner, nothing does it: the daily proof list (spec 124) classifies the merge, and a person or session has to come back to it. In practice "proof pending" records accumulate, and the proof is done late or not at all.
+
+Spec 124 made the proof list read-only on purpose: it starts no run (its FR-014) and writes nothing but its report section (its FR-015). This feature adds a separate, per-merge step beside it that re-drives one run and records it as a **candidate**: a run of a workflow that reaches the change finished, on the merged commit. It never says the change is proven. A session, or the owner, reads the run and records the proof as today.
+
+Decided by the owner (2026-12-02): the step records a candidate run and no more. Having an agent read the run and decide the proof is to be reconsidered after a few weeks of this approach, not built now. The owner also wants the proof list to show an entry whose proof attempt was made and set apart, so it does not read the same as one never tried.
+
+## User Scenarios & Testing *(mandatory)*
+
+### User Story 1 - A merge that needs a run gets one dispatched and a candidate recorded (Priority: P1)
+
+A session or the owner merges a pull request that changes behaviour only Actions runs. Without anyone coming back to it, one run of a workflow that reaches the change is dispatched on the merged commit, and when that run finishes a record appears on the merged pull request. The record links the run, names the workflow, gives its conclusion, and says plainly that it is a candidate: a run that reaches the change finished on the merged commit, and nobody has yet checked that it took the changed path. The person who confirms the proof reads that run instead of finding and dispatching one.
+
+**Why this priority**: This is the gap the issue names. The proof list already shows which merges have nothing on record; a candidate run on each removes the slowest part of proving one, finding and starting the run.
+
+**Independent Test**: Merge a pull request that changes a path a dispatchable wrapper reaches; confirm exactly one run of that wrapper is dispatched on the merge commit, and that once it finishes the pull request carries one candidate record linking it, with the wording that it is a candidate and not a proof.
+
+**Acceptance Scenarios**:
+
+1. **Given** a merge to the default branch whose changed paths need a run by the shared rule and are reached by a wrapper that can be dispatched unattended, **When** the merge lands, **Then** exactly one run of one such wrapper is dispatched on the merge commit, chosen by the same rule the board loop's `prove` step uses.
+2. **Given** that dispatched run finishes, whatever its conclusion, **When** the step reads it, **Then** the merged pull request carries one candidate record that links the run, names its workflow, its conclusion and the commit it ran on, and states that it is a candidate and not a proof.
+3. **Given** the dispatched run finishes with a failure, **When** the record is posted, **Then** the record still calls it a candidate run and gives the conclusion; it gives no verdict on the change (FR-009).
+4. **Given** a merge whose changed paths need no run by the shared rule (for example only `docs/` or `specs/`), **When** the merge lands, **Then** nothing is dispatched and nothing is posted.
+
+---
+
+### User Story 2 - Where nothing can be dispatched, the PR says so (Priority: P1)
+
+When a merge needs a run but no wrapper can dispatch one that reaches it — the change is reached only by an event, the only reaching wrapper cannot be dispatched unattended, or the reaching workflow is paused — the merged pull request says so once, with the reason, and the proof stays manual.
+
+**Why this priority**: Without it, a merge where nothing was dispatched reads the same as one the step never looked at, which is the confusion the proof list exists to remove.
+
+**Independent Test**: Merge a change reached only by a workflow with no dispatch trigger; confirm nothing is dispatched and the pull request carries one notice naming that reason.
+
+**Acceptance Scenarios**:
+
+1. **Given** a merge that needs a run and whose reaching workflows have no unattended dispatch path, **When** the step runs, **Then** nothing is dispatched and the pull request carries one notice saying no run could be dispatched, which reaching workflows exist, and that the proof stays manual.
+2. **Given** a merge whose only dispatchable reaching wrapper is paused by its kill switch, **When** the step runs, **Then** nothing is dispatched and the notice names the pause as the reason.
+3. **Given** a merge that needs a run and that no workflow reaches at all, **When** the step runs, **Then** nothing is dispatched and the notice says no workflow reaches the change.
+
+---
+
+### User Story 3 - The proof list shows candidates and set-apart attempts apart from untried entries (Priority: P2)
+
+A reader of the proof list sees, among entries with nothing on record, which have a candidate run waiting to be confirmed, which had an attempt that was made and set apart (a run never started, displaced, uncorrelated, nothing dispatchable), and which were never tried. The Board status report shows the candidates nobody has confirmed, oldest first.
+
+**Why this priority**: The owner asked for set-apart attempts to be visible (2026-12-02). Without this, the candidate records pile up unseen exactly as the "proof pending" records do today.
+
+**Independent Test**: Build the proof list over a window holding one entry with a candidate record, one with a board-loop `prove` notice and one with neither; confirm each is shown with its own attempt status and none of the three counts as a proof.
+
+**Acceptance Scenarios**:
+
+1. **Given** an entry whose pull request carries a candidate record, **When** the proof list is built, **Then** the entry is not in state 2 by that record alone, and the report shows it as having a candidate run, linking it.
+2. **Given** an entry whose pull request or board item carries a `prove`-step notice or a "could not dispatch" notice from this step, **When** the proof list is built, **Then** the report shows that an attempt was made and set apart, with its reason, distinct from an entry with no attempt.
+3. **Given** a candidate record older than the unconfirmed-candidate threshold and no record comment naming a run for that entry, **When** the Board status report is built, **Then** it lists that candidate among what waits on a person.
+
+---
+
+### User Story 4 - One merge is driven once, whoever merged it (Priority: P2)
+
+A merge the board loop made is driven by the board loop's `prove` step and not again by this step; a merge made by anyone else is driven by this step. Both use one rule, kept in one place, for what needs a run, which workflows reach it and which wrapper to dispatch.
+
+**Why this priority**: Two dispatches of the same merge spend Actions minutes twice and leave two records that disagree about which run to read.
+
+**Independent Test**: Merge one fix PR through the board loop and one by hand; confirm each gets exactly one dispatched run across both mechanisms.
+
+**Acceptance Scenarios**:
+
+1. **Given** a merge the board loop's `prove` step drives, **When** this step runs on the same merge, **Then** it dispatches nothing and posts nothing.
+2. **Given** a merge made by a session or the owner, **When** this step runs, **Then** it dispatches at most one run, and the board loop's `prove` step dispatches none for it.
+3. **Given** the same merge is seen twice by this step (a re-run, a retried trigger), **When** the second sees a dispatch or record already made for it, **Then** it dispatches nothing more and posts nothing more.
+
+---
+
+### User Story 5 - It is safe to leave running (Priority: P2)
+
+The owner can leave the step on: it stops when its kill switch is set, acts only on merges to the default branch, never claims a proof, never starts a pipeline run with its comments, and holds write permission only where it needs it.
+
+**Why this priority**: The step is the first part of the proof machinery outside the board loop that dispatches runs and posts comments, both of which spend and both of which can start other runs.
+
+**Independent Test**: Set the kill switch and merge a change that needs a run; confirm nothing is dispatched or posted. Unset it and merge a final PR; confirm the record does not start a pipeline run.
+
+**Acceptance Scenarios**:
+
+1. **Given** the kill switch is set, **When** a merge lands, **Then** the step stands down with no dispatch and no comment.
+2. **Given** a push to a branch other than the default branch, **When** it would trigger the step, **Then** the step does nothing.
+3. **Given** a merged pull request where a comment would start a pipeline run (for example a final PR), **When** the step records a candidate or a notice, **Then** no pipeline run starts because of it.
+
+---
+
+### Edge Cases
+
+- **Several merges land close together.** Each merge gets at most one dispatch of its own; a run dispatched for one merge is never recorded as the candidate of another, even when a later merge's commit contains it.
+- **A later merge lands before the dispatched run starts.** The record names the commit the run actually ran on; when that is not the merge commit, the record says so, and it is still only a candidate.
+- **The dispatched run never starts, is displaced, or cannot be correlated.** The pull request gets one notice with that reason (the reasons the board loop's `prove` step already distinguishes), and no candidate is recorded.
+- **The dispatched run is still unfinished when the step stops waiting.** The pull request gets one notice that the run is unfinished, linking it; no candidate is recorded by the step.
+- **The reaching wrapper runs an agent.** Whether it may be dispatched is FR-006's question; when it may not, the step treats it as not dispatchable and says so (Story 2).
+- **The merged change is the step itself, or the proof list.** It is handled like any other merge by the rule as it stands in the merge's own tree.
+- **A direct push to the default branch with no pull request.** There is no pull request to record on; the step dispatches nothing and the proof list shows it as today.
+- **The merge is reverted before the run finishes.** The candidate is still recorded on the original pull request; it is a fact about a run, not a verdict.
+- **A record comment from a person names the same run as a candidate.** The person's comment counts as a record under spec 124's rule; the candidate record itself never does.
+
+## Requirements *(mandatory)*
+
+### Functional Requirements
+
+#### Deciding and dispatching
+
+- **FR-001**: On each merge of a pull request to the default branch, the system MUST decide whether the change needs a run and which workflows reach it by the rule the board loop's `prove` step and the proof list already share (`board_prove.actions_only`, `reaching_workflows`), reused from its one home and not copied.
+- **FR-002**: When a change needs a run, the system MUST pick the wrapper to dispatch by the same rule the board loop's `prove` step uses (`redrive_target`, narrowed to targets `is_safe_redrive_target` accepts), and MUST dispatch at most one run per merge, on the merge commit.
+- **FR-003**: The system MUST NOT act on a merge the board loop's `prove` step drives, and the board loop's `prove` step MUST NOT act on a merge this step drives. Which mechanism drives a merge MUST be decided by one rule in one home that both consult.
+- **FR-004**: The system MUST NOT dispatch a second run, or post a second record or notice, for a merge it has already acted on, including when the same merge is seen again by a re-run or retried trigger.
+- **FR-005**: When no run can be dispatched — no workflow reaches the change, the change is reached only by an event, no reaching wrapper can be dispatched unattended, the reaching wrapper is paused, or FR-006 rules it out — the system MUST dispatch nothing and post one notice on the merged pull request that names the reason and the reaching workflows, and says the proof stays manual.
+- **FR-006**: A reaching wrapper whose run would invoke an agent MUST be dispatched only if [NEEDS CLARIFICATION: Is a dispatched run of a stage that has an agent allowed, given it spends usage, or only runs with no agent?]. When it is not allowed, it is treated as not dispatchable under FR-005.
+
+#### Recording
+
+- **FR-007**: When the dispatched run finishes, the system MUST post one record on the merged pull request that links the run and names its workflow, its conclusion and the commit it ran on, and that states it is a **candidate**: a run of a workflow that reaches this change finished on the merged commit (or, when the run's commit differs, on which commit), and nobody has yet confirmed it took the changed path.
+- **FR-008**: When the dispatched run never starts, is displaced, cannot be correlated, or is still unfinished when the step stops waiting, the system MUST post one notice on the merged pull request naming that reason (using the board loop's outcome reasons, from their one home) and MUST NOT post a candidate record.
+- **FR-009**: The system MUST NEVER claim a proof: no record or notice it posts says a change is proven or not proven, and none reads a run's conclusion as a verdict. The candidate record MUST carry a marker that the proof list sets apart, so that under spec 124's record rule (its FR-007) it never counts as a proof.
+- **FR-010**: No record or notice the system posts MUST start a pipeline run. Where a comment on the merged pull request would start one, the record goes where it starts none and the pull request is named in it.
+
+#### The proof list and Board status
+
+- **FR-011**: The proof list's report MUST show, for each entry in its states 4 and 5, whether a proof attempt is on record and what it was: a candidate run (linked), an attempt set apart with its reason (this step's notices of FR-005 and FR-008, and the board loop's `prove`-step notices), or no attempt. The report MUST give the count of entries in each of those three groups. The classification into spec 124's five states does not change.
+- **FR-012**: The Board status report MUST list, oldest first, every candidate run that no record comment (spec 124's rule) has followed and that is older than [NEEDS CLARIFICATION: After how long does an unconfirmed candidate show on the Board status report as waiting on a person — at once, after one day, after a week?], with the merged pull request, the run and the candidate's age.
+
+#### Running and safety
+
+- **FR-013**: The system MUST act only on merges to the default branch and MUST refuse any run whose ref is not the default branch before it dispatches or posts anything.
+- **FR-014**: The system MUST carry a kill switch in the `WING_COMMANDER_*_PAUSED` family that stands it down with no dispatch and no comment. Creating the repository variable is the owner's.
+- **FR-015**: The system MUST use no agent of its own; every decision it makes is deterministic code (Principle IX).
+- **FR-016**: The dispatch and the comments MUST use [NEEDS CLARIFICATION: Which credential does the dispatch and the comment use — the pipeline's App token, `GITHUB_TOKEN` with `actions: write` and `pull-requests: write`, or another — and to which job is it scoped?], and that write permission MUST be granted only to the job that dispatches or posts; every other job of the step runs read-only.
+- **FR-017**: The daily proof list build keeps spec 124's FR-014 and FR-015 unchanged: it starts no run and writes nothing but its report section. Dispatching and posting belong only to this step.
+- **FR-018**: `docs/reference.md` MUST list the new step with its trigger, kill switch, credential and what it posts, and its description of the board loop's prove step and of the proof list MUST be corrected where this feature changes them.
+
+### Key Entities
+
+- **Merge**: a pull request merged to the default branch — its merge commit, changed paths, who merged it, and whether the board loop drives it.
+- **Dispatch**: the one run this step started for a merge — workflow, run id, the commit it ran on, the correlation it was found by.
+- **Candidate record**: the comment that links a finished dispatched run and says it is a candidate, not a proof — the merge it belongs to, the run, its conclusion, its marker.
+- **Set-apart notice**: a comment saying no candidate was recorded and why (nothing dispatchable, paused, never started, displaced, uncorrelated, unfinished).
+- **Attempt status**: per proof-list entry, one of candidate, set apart (with reason), or none.
+
+## Success Criteria *(mandatory)*
+
+### Measurable Outcomes
+
+- **SC-001**: Every merge by a session or the owner that needs a run ends with exactly one of: a candidate record, or one set-apart notice — on 100% of such merges over the first two weeks after the step is turned on.
+- **SC-002**: No merge receives more than one dispatched run across this step and the board loop's `prove` step combined.
+- **SC-003**: Zero records or notices posted by the step say a change is proven or not proven, and zero of them count as a proof in the proof list.
+- **SC-004**: Zero pipeline runs are started by a comment the step posts.
+- **SC-005**: A reader of the proof list can tell, for every entry in its states 4 and 5, whether it has a candidate, an attempt set apart, or no attempt, without opening a run or a pull request.
+- **SC-006**: The rules for needing a run, reaching workflows, picking a wrapper and choosing which mechanism drives a merge each exist in exactly one place, and a gate fails if a copy of any reappears (CLAUDE.md "Shared logic has exactly one home").
+- **SC-007**: A set kill switch, a non-default ref, a merge needing no run, a merge with nothing dispatchable, and a merge already acted on each end with no dispatch; each has a checked-in fixture.
+
+## Assumptions
+
+- **Trigger**: the step runs on each merge to the default branch (a push event per merge), separate from the proof list's daily build, which stays read-only as spec 124 requires. The issue's "extend the proof list" is read as extending the proof machinery and its report, not as giving the daily build write access.
+- **Which merges**: only merges of a pull request; a direct push has nowhere to record and is left to the proof list as today.
+- **Waiting**: how the step waits for the dispatched run to finish (in the same job, or by a later run that picks it up) is the plan's choice; the step stops waiting after a bounded time and then posts FR-008's "unfinished" notice.
+- **Board-loop merges**: the default split is that the board loop keeps driving its own merges and this step drives everyone else's (FR-003); the plan decides how the shared "who drives this merge" rule reads that.
+- **Outcome reasons** reuse the board loop's `prove`-step taxonomy (`OUTCOME_REASONS`) rather than inventing new ones, adding only what this step needs (for example "paused", "agent-bearing").
+- **Proof confirmation** stays manual: a session or the owner reads the candidate run (for example with the `prove-after-merge` skill) and records the proof in the fixed form as today.
+
+### Out of scope
+
+- Deciding whether a run proves the change, by code or by agent (owner decision, 2026-12-02; to be reconsidered after a few weeks).
+- Re-dispatching after a failed, displaced or unfinished candidate run.
+- Changing spec 124's five states or its record rule, beyond setting the candidate marker apart (FR-009) and showing attempt status (FR-011).
+- Proving direct pushes to the default branch.
