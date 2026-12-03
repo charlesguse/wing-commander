@@ -956,8 +956,11 @@ jobs:
                   dropped += 1
                   print("lifecycle-review-gate review: dropping a malformed finding -- {0}".format(reason))
 
-          if dropped > 0 and not kept:
-              print("::warning::lifecycle-review-gate reviewer: {0} finding(s) were extracted but all were malformed -- the round will be treated as not completed, not as zero findings".format(dropped))
+          # A dropped finding may have been in scope, so a round with none
+          # kept in scope cannot resolve clean (an out-of-scope survivor
+          # does not make it so) -- the same rule as board-loop.yml's #583.
+          if dropped > 0 and not any(f.get("in_scope") is True for f in kept):
+              print("::warning::lifecycle-review-gate reviewer: {0} finding(s) were malformed and dropped, and none kept is in scope -- the round will be treated as not completed, not as zero findings".format(dropped))
               parse_failed = True
 
           # specs/128: annotate each finding with its triage outcome; the
