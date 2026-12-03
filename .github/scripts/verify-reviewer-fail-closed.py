@@ -1445,6 +1445,12 @@ LIFECYCLE_EXTRACT_SCENARIOS = [
     ("every extracted finding malformed",
      dict(transcript=_fenced_transcript('[{"not": "a valid finding"}]'), review_verdict="healthy"),
      "true"),
+    # #889: a dropped finding may have been in scope; an out-of-scope
+    # survivor must not let the round resolve clean.
+    ("a malformed finding beside a valid out-of-scope one",
+     dict(transcript=_fenced_transcript(json.dumps(
+         [_oos_finding("fine", path="f.py"), {"not": "a valid finding"}])),
+         review_verdict="healthy"), "true"),
     ("control: genuinely zero findings, healthy verdict",
      dict(transcript=_fenced_transcript("[]"), review_verdict="healthy"), "false"),
 ]
