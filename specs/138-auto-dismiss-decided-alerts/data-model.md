@@ -15,6 +15,27 @@ the set, `note` lacks `id` or is too long, or `rule_id`/`id` repeats. An
 invalid entry (both entries, for a duplicate) dismisses nothing and is a
 failure (FR-013).
 
+## Verdicts file (`preconditions` job -> `dismiss` job, artifact `decided-alert-verdicts`)
+
+One JSON object, `verdicts.json`, written by `decided_alert_preconditions.py`
+and read by `dismiss_decided_alerts.py` strictly as data (schema and reader:
+`wc_decided_alert_register.read_verdicts`):
+
+| Field | Type | Rule |
+|-------|------|------|
+| `register_sha256` | string | sha256 hex of the register file's bytes the verdicts were computed from |
+| `verdicts` | array | one record per valid register entry; empty for an empty register or a paused run |
+| `verdicts[].rule_id` | string | names a valid entry in the `dismiss` job's own read of the register; unique |
+| `verdicts[].verdict` | string | `pass` (exit 0), `fail` (exit 1) or `unevaluable` |
+| `verdicts[].detail` | string | one of `exit status N`, `timed out`, `could not start`, `exit status lost`, `not run: the run's time budget is spent` |
+
+No other key, at either level. The `dismiss` job rejects the whole file
+(every entry `unevaluable`, nothing dismissed, run failed) when it is
+missing or unreadable, breaks any rule above, or its `register_sha256` is
+not the hash of the register that job read. A valid entry with no record is
+`unevaluable` on its own. `detail` is limited to those forms so the summary
+can print it.
+
 ## Alert (read from the API, never stored)
 
 `number`, `state`, `rule.id`, `created_at`, `updated_at`, `dismissed_at`,
@@ -33,11 +54,13 @@ written.
 
 ## Run outcome
 
-Per rule: entry id, precondition result (`pass`/`fail`/`unevaluable`), and
+Per rule: entry id, precondition result (`pass`/`fail`/`unevaluable`, read
+from the verdicts file), and
 the alerts with dispositions. Per run: unregistered-untouched count, paused
 flag, overall `ok`/`failed`, and, for each pull request whose alerts were
 dismissed (`most_recent_instance.ref` = `refs/pull/N/merge`), its "Code
 scanning results" check state as read after the dismissals (`success`,
 `failure`, another conclusion, or not readable). The check state is a
 report only: it never changes the outcome, and nothing is re-run. `failed` if any disposition is a `left-open:`
-other than `possibly-reopened`, or the listing failed.
+other than `possibly-reopened`, the verdicts file was rejected,
+or the listing failed.

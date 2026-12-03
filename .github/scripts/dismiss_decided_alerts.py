@@ -1,17 +1,30 @@
 #!/usr/bin/env python3
-"""Dismiss code-scanning alerts of owner-decided classes (spec 138).
+"""The dismissal half of the decided-alert dismissal (spec 138).
 
-Reads the register `.github/decided-alert-classes.json`. For every entry
-whose rule has open alerts, runs the entry's precondition (argv, no shell,
-no GitHub token in its environment); only a passing precondition lets the
-alerts of that rule be dismissed with the entry's reason and note. Stdlib only. All GitHub I/O goes through the
-`Api` class so tests replace it. The dismissal is the only write. After
-dismissing, the script reads each affected pull request's code-scanning
-check and reports its state in the summary; it re-runs nothing.
+Runs in dismiss-decided-alerts.yml's `dismiss` job, the only job that holds
+`security-events: write` (owner decision, 2026-12-03). It runs no register
+command: a precondition ran in the credential-free `preconditions` job,
+and its verdict reaches this job only as the verdicts file that job
+uploaded, read here strictly as data (wc_decided_alert_register
+.read_verdicts: every key and type checked, nothing executed). Its only
+process launch is the `gh` call in `Api._gh`
+(verify-dismiss-decided-alerts.py holds both).
 
-Exit 0: ok, paused, or empty register. Exit 1: any failure (see the
-`failed` flag in `process`). Contract: specs/138-auto-dismiss-decided-alerts/
-contracts/register-and-script.md.
+Reads the register `.github/decided-alert-classes.json` itself and
+validates it through wc_decided_alert_register. An open alert of a rule is
+dismissed, with its entry's reason and note, only when that entry is valid
+in this job's own read of the register, the verdicts file was computed
+from the same register (its sha256 matches) and records `pass` for the
+rule. A missing, unreadable, malformed or mismatching verdicts file makes
+every entry unevaluable: nothing is dismissed and the run fails. Stdlib
+only. All GitHub I/O goes through the `Api` class so tests replace it. The
+dismissal is the only write. After dismissing, the script reads each
+affected pull request's code-scanning check and reports its state in the
+summary; it re-runs nothing.
+
+Exit 0: ok, paused, or empty register with a valid verdicts file. Exit 1:
+any failure (see the `failed` flag in `process`). Contract:
+specs/138-auto-dismiss-decided-alerts/contracts/register-and-script.md.
 """
 from __future__ import annotations
 
@@ -19,7 +32,6 @@ import argparse
 import json
 import os
 import re
-import signal
 import subprocess
 import sys
 import time
@@ -27,39 +39,26 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-# The register path has one home (CLAUDE.md "Shared logic has exactly one
-# home"; Gate 112 refuses a second copy of it).
-from wc_decided_alert_register import REGISTER_PATH  # noqa: E402
+# The register path, its format and the verdicts file have one home
+# (CLAUDE.md "Shared logic has exactly one home"; Gate 112 refuses a second
+# copy of the path).
+from wc_decided_alert_register import (  # noqa: E402
+    REGISTER_PATH, VERDICTS_FILE, RegisterError, VerdictsError, read_register,
+    read_verdicts, validate_register)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_REGISTER = REPO_ROOT / REGISTER_PATH
-PRECONDITION_TIMEOUT = 600
-# The whole run's precondition and GitHub time stays under the job's
-# 20-minute timeout (verify-dismiss-decided-alerts.py holds the two
-# together), so a hanging precondition ends as unevaluable, a hanging `gh`
-# call as a failed one, and the summary is still written.
-RUN_BUDGET = 15 * 60
+# All of the run's `gh` calls stay under the `dismiss` job's timeout
+# (verify-dismiss-decided-alerts.py holds the two together), so a hanging
+# call ends as a failed one and the summary is still written.
+DISMISS_BUDGET = 10 * 60
 GH_TIMEOUT = 120
-REASONS = ("false positive", "won't fix", "used in tests")
-NOTE_MAX = 280
-ID_RE = re.compile(r"^[a-z0-9-]+$")
 # The pull request's checks list shows the code-scanning check under the
 # heading "Code scanning results"; its check runs are named after the tool
 # ("CodeQL") and belong to this app.
 CHECK_NAME = "Code scanning results"
 CHECK_APP = "github-advanced-security"
 PR_REF_RE = re.compile(r"^refs/pull/(\d+)/merge$")
-# Preconditions are offline gates: their environment carries no GitHub
-# token (owner decision, 2026-12-02). These are the variables `gh` reads a
-# token from; the step sets GH_TOKEN. The script's own `gh` calls keep it.
-# verify-dismiss-decided-alerts.py holds every token-carrying variable of
-# the workflow step to this list.
-TOKEN_VARS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
-              "GITHUB_ENTERPRISE_TOKEN")
-
-
-class RegisterError(Exception):
-    """The register cannot be read or is not a JSON array."""
 
 
 class ListingError(Exception):
@@ -70,78 +69,6 @@ class ReadError(Exception):
     """Re-reading a single alert failed (as opposed to it not being open)."""
 
 
-def load_register(path):
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise RegisterError(f"register unreadable: {exc}") from exc
-    if not isinstance(data, list):
-        raise RegisterError("register is not a JSON array")
-    return data
-
-
-def _entry_problems(entry):
-    if not isinstance(entry, dict):
-        return ["entry is not an object"]
-    out = []
-    for key, typ in (("id", str), ("rule_id", str), ("reason", str),
-                     ("note", str), ("precondition", list)):
-        if not isinstance(entry.get(key), typ):
-            out.append(f"field `{key}` missing or not a {typ.__name__}")
-    if out:
-        return out
-    if not ID_RE.fullmatch(entry["id"]):
-        out.append("`id` must match [a-z0-9-]+")
-    if not entry["rule_id"]:
-        out.append("`rule_id` is empty")
-    pre = entry["precondition"]
-    if not pre or not all(isinstance(a, str) and a for a in pre):
-        out.append("`precondition` must be a non-empty list of strings")
-    if entry["reason"] not in REASONS:
-        out.append("`reason` is outside the allowed set")
-    if entry["id"] and entry["id"] not in entry["note"]:
-        out.append("`note` does not contain `id`")
-    if len(entry["note"]) > NOTE_MAX:
-        out.append(f"`note` is longer than {NOTE_MAX} characters")
-    return out
-
-
-def validate_register(data):
-    """Return (valid_entries, problems). problems: list of dicts with
-    `rule_id` (str or None), `entry` (id or index label) and `message`."""
-    problems = []
-    bad = set()
-    for i, entry in enumerate(data):
-        msgs = _entry_problems(entry)
-        for m in msgs:
-            problems.append(_problem(i, entry, m))
-        if msgs:
-            bad.add(i)
-    for field in ("id", "rule_id"):
-        seen = {}
-        for i, entry in enumerate(data):
-            if isinstance(entry, dict) and isinstance(entry.get(field), str):
-                seen.setdefault(entry[field], []).append(i)
-        for value, idxs in seen.items():
-            if len(idxs) > 1:
-                for i in idxs:
-                    bad.add(i)
-                    problems.append(_problem(
-                        i, data[i], f"duplicate `{field}` {value!r}"))
-    valid = [e for i, e in enumerate(data) if i not in bad]
-    return valid, problems
-
-
-def _problem(i, entry, message):
-    rule = entry.get("rule_id") if isinstance(entry, dict) else None
-    ident = entry.get("id") if isinstance(entry, dict) else None
-    return {
-        "rule_id": rule if isinstance(rule, str) and rule else None,
-        "entry": ident if isinstance(ident, str) and ident else f"#{i}",
-        "message": message,
-    }
-
-
 class Api:
     """The only place that talks to GitHub (through `gh`)."""
 
@@ -149,7 +76,7 @@ class Api:
         self.repo = repo
         self.alerts_json = alerts_json
         self._fixture = None
-        # time.monotonic() after which no `gh` call starts (RUN_BUDGET)
+        # time.monotonic() after which no `gh` call starts (DISMISS_BUDGET)
         self.deadline = deadline
 
     def _gh(self, args):
@@ -257,66 +184,6 @@ def check_state(runs):
     return ", ".join(sorted(set(mine)))
 
 
-def precondition_env(base=None):
-    """The environment a precondition runs with: this process's, without
-    any TOKEN_VARS. A precondition that needs the token does not find it
-    there, so it fails or is unevaluable and the run fails. This keeps the
-    token out of a precondition's way, not out of its reach: the child runs
-    as the same user as this process, whose environment still holds it."""
-    base = os.environ if base is None else base
-    return {k: v for k, v in base.items() if k not in TOKEN_VARS}
-
-
-def run_precondition(argv, timeout=PRECONDITION_TIMEOUT):
-    """Return 'pass', 'fail' (exit 1) or 'unevaluable' (cannot run, timed
-    out, crashed or any other non-zero status). Never raises."""
-    try:
-        # Output goes to DEVNULL and the child leads its own process group,
-        # so a timeout kills grandchildren too and no pipe can keep us waiting.
-        proc = subprocess.Popen(argv, cwd=REPO_ROOT, shell=False,
-                                env=precondition_env(),
-                                stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL,
-                                start_new_session=True)
-    except (OSError, ValueError):
-        return "unevaluable"
-    # Wait for the leader to exit WITHOUT reaping it (WNOWAIT), so its pid
-    # cannot be reused before the group kill below.
-    deadline = time.monotonic() + timeout
-    timed_out = lost = False
-    while True:
-        try:
-            done = os.waitid(os.P_PID, proc.pid,
-                             os.WEXITED | os.WNOHANG | os.WNOWAIT)
-        except ChildProcessError:
-            # Reaped elsewhere (e.g. SIGCHLD ignored): its exit status is
-            # gone, and Popen would report it as 0.
-            done = lost = True
-        if done:
-            break
-        if time.monotonic() >= deadline:
-            timed_out = True
-            break
-        time.sleep(0.05)
-    if lost:
-        # The leader is gone and its pid may already be another process's,
-        # so no group kill: it could hit an unrelated process group.
-        proc.returncode = -1  # nothing left for Popen to wait on
-        return "unevaluable"
-    try:  # also reaps grandchildren a normally-exiting precondition left
-        os.killpg(proc.pid, signal.SIGKILL)
-    except OSError:
-        proc.kill()
-    code = proc.wait()
-    if timed_out:
-        return "unevaluable"
-    if code == 0:
-        return "pass"
-    if code == 1:
-        return "fail"
-    return "unevaluable"
-
-
 def _parse_ts(value):
     try:
         return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
@@ -366,12 +233,25 @@ def check_report_step(api, dismissed, notes):
                          f"{conclusion or 'not readable'}")
 
 
-def process(entries, problems, alerts, api, dry_run, timeout,
-            deadline=None):
-    """Return the run result dict (no I/O besides api and preconditions).
-    `deadline` (time.monotonic()) bounds all precondition time together."""
+def entry_verdict(entry, verdicts, verdicts_error):
+    """(verdict, detail) for a valid entry, from the verdicts file only.
+    A rejected file or a missing record is unevaluable."""
+    if verdicts_error:
+        return "unevaluable", "verdicts file rejected"
+    if entry["rule_id"] not in verdicts:
+        return "unevaluable", "no verdict for this entry"
+    return verdicts[entry["rule_id"]]
+
+
+def process(entries, problems, alerts, api, dry_run, verdicts,
+            verdicts_error=None):
+    """Return the run result dict (no I/O besides api). `verdicts` is
+    read_verdicts()' result; `verdicts_error` says why the file was
+    rejected (then every entry is unevaluable). No register command runs
+    here: a precondition's outcome is only ever read from `verdicts`."""
     result = {"rules": [], "problems": problems, "unregistered": 0,
-              "failed": bool(problems), "check_notes": []}
+              "failed": bool(problems) or bool(verdicts_error),
+              "verdicts_error": verdicts_error, "check_notes": []}
     registered = {e["rule_id"] for e in entries}
     malformed_rules = {p["rule_id"] for p in problems if p["rule_id"]}
     dismissed_alerts = []
@@ -394,14 +274,10 @@ def process(entries, problems, alerts, api, dry_run, timeout,
         opened = [a for a in mine if _is_open(a)]
         if not opened:
             continue
-        left = timeout if deadline is None else min(
-            timeout, deadline - time.monotonic())
-        if left <= 0:
-            outcome = "unevaluable (not run: the run's time budget is spent)"
-        else:
-            outcome = run_precondition(entry["precondition"], left)
+        outcome, detail = entry_verdict(entry, verdicts, verdicts_error)
         row = {"entry": entry["id"], "rule_id": entry["rule_id"],
-               "precondition": outcome, "alerts": []}
+               "precondition": outcome if outcome == "pass"
+               else f"{outcome} ({detail})", "alerts": []}
         result["rules"].append(row)
         for alert in opened:
             n = alert["number"]
@@ -451,6 +327,9 @@ def render(result, paused=False, error=None):
     if error:
         lines.append(f"**FAILED**: {error}")
         return "\n".join(lines) + "\n"
+    if result.get("verdicts_error"):
+        lines.append(f"- **verdicts file rejected**: {result['verdicts_error']}"
+                     "; every entry is unevaluable and nothing is dismissed")
     for p in result["problems"]:
         lines.append(f"- **malformed entry** `{p['entry']}`"
                      f"{' (rule `' + p['rule_id'] + '`)' if p['rule_id'] else ''}"
@@ -488,14 +367,32 @@ def emit(text, env):
             fh.write(text)
 
 
-def main(argv=None, env=None, api=None, timeout=PRECONDITION_TIMEOUT):
+def load_verdicts(path, digest, entries):
+    """(verdicts, None) or ({}, why the file was rejected)."""
+    if not path:
+        return {}, "no verdicts path (VERDICTS_DIR is empty)"
+    try:
+        return read_verdicts(path, digest, entries), None
+    except VerdictsError as exc:
+        return {}, str(exc)
+
+
+def empty_result(verdicts_error=None):
+    return {"rules": [], "problems": [], "unregistered": 0,
+            "failed": bool(verdicts_error), "verdicts_error": verdicts_error,
+            "check_notes": []}
+
+
+def main(argv=None, env=None, api=None):
     env = os.environ if env is None else env
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--register", default=str(DEFAULT_REGISTER))
+    ap.add_argument("--verdicts", help="verdicts file (default: "
+                    "$VERDICTS_DIR/" + VERDICTS_FILE + ")")
     ap.add_argument("--alerts-json")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
-    deadline = time.monotonic() + RUN_BUDGET
+    deadline = time.monotonic() + DISMISS_BUDGET
 
     # The workflow hands over GitHub's `vars.X == 'true'` (docs/reference.md
     # switch rule), so only the exact string "true" pauses.
@@ -503,15 +400,19 @@ def main(argv=None, env=None, api=None, timeout=PRECONDITION_TIMEOUT):
         emit(render(None, paused=True), env)
         return 0
     try:
-        data = load_register(args.register)
+        data, digest = read_register(args.register)
     except RegisterError as exc:
         emit(render(None, error=str(exc)), env)
         return 1
     entries, problems = validate_register(data)
+    path = args.verdicts
+    if not path and env.get("VERDICTS_DIR"):
+        path = os.path.join(env["VERDICTS_DIR"], VERDICTS_FILE)
+    verdicts, verdicts_error = load_verdicts(path, digest, entries)
     if not data:
-        emit(render({"rules": [], "problems": [], "unregistered": 0,
-                     "failed": False, "check_notes": []}), env)
-        return 0
+        result = empty_result(verdicts_error)
+        emit(render(result), env)
+        return 1 if result["failed"] else 0
     repo = env.get("GITHUB_REPOSITORY", "")
     if api is None and not repo and not args.alerts_json:
         emit(render(None, error="GITHUB_REPOSITORY is empty"), env)
@@ -522,8 +423,8 @@ def main(argv=None, env=None, api=None, timeout=PRECONDITION_TIMEOUT):
     except ListingError as exc:
         emit(render(None, error=f"alert listing failed: {exc}"), env)
         return 1
-    result = process(entries, problems, alerts, api, args.dry_run, timeout,
-                     deadline)
+    result = process(entries, problems, alerts, api, args.dry_run, verdicts,
+                     verdicts_error)
     emit(render(result), env)
     return 1 if result["failed"] else 0
 

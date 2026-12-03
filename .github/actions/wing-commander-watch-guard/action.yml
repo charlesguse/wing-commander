@@ -2,7 +2,7 @@ name: wing-commander-watch-guard
 description: >
   The two opening steps of a watcher job (wing-commander-merge-evidence.yml,
   both jobs, wing-commander-proof-list.yml and wing-commander-feature-health.yml)
-  and, for its refusal alone, of dismiss-decided-alerts.yml: refuse a run whose ref is
+  and, for its refusal alone, of both dismiss-decided-alerts.yml jobs: refuse a run whose ref is
   not the default branch (every run, or only a dispatch), then read
   the job's pause switch with wc_board_status._switch_on, the one home of
   that test, and say whether the job stands down. It reads nothing from

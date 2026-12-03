@@ -3811,11 +3811,13 @@ jobs:
         run: python3 .github/scripts/verify-merge-evidence.py
 
       # The decided-alert dismissal path (specs/138-auto-dismiss-decided-alerts)
-      # runs only on schedule and workflow_dispatch, keeps exactly
-      # contents: read and security-events: write in one main-only job, and
-      # keeps its logic in one script. Not numbered: gate numbers are
-      # allocated by hand and collide (#773).
-      - name: Decided-alert dismissal stays one constrained job calling one script
+      # runs only on schedule and workflow_dispatch, in two main-only jobs:
+      # preconditions, credential-free, runs the register's commands and
+      # uploads their verdicts; dismiss alone holds security-events: write
+      # (beside contents: read), runs no register command and reads the
+      # verdicts as data. Not numbered: gate numbers are allocated by hand
+      # and collide (#773).
+      - name: Decided-alert dismissal keeps its preconditions out of the job that holds the write
         if: "!cancelled()"
         run: python3 .github/scripts/verify-dismiss-decided-alerts.py
 
@@ -4850,9 +4852,10 @@ jobs:
       # covered workflows runs the suite except a recorded deferral, and an
       # undeterminable job graph fails loud. The same credential-free rule
       # holds each job in its CREDENTIAL_FREE_JOBS (auto-update-spec-kit's
-      # verify, which runs the prepared candidate's own scripts) to no App
-      # token, no id-token, no environment: binding and no secret named but
-      # the image pull. Path triggers: .github/workflows/**,
+      # verify, which runs the prepared candidate's own scripts, and
+      # dismiss-decided-alerts' preconditions, which runs the decided-alert
+      # register's commands) to no App token, no id-token, no environment:
+      # binding and no secret named but the image pull. Path triggers: .github/workflows/**,
       # .github/actions/** and .github/scripts/** above.
       # Numbered 152, not 144: 141-146 were taken by spec 110's PR #982 and
       # 147-148 by spec 112's PR #1003.

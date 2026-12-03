@@ -8,19 +8,70 @@ The path has one home, `REGISTER_PATH` in
 `.github/scripts/wc_decided_alert_register.py`; the script and the gate import
 it, and no other script or workflow quotes it (Gate 112).
 
-## Script `.github/scripts/dismiss_decided_alerts.py`
+## Scripts
+
+Two halves, one per job (owner decision, 2026-12-03). The register's path,
+its format (`read_register`, `validate_register`) and the verdicts file
+(`verdicts_document`, `read_verdicts`) have one home,
+`.github/scripts/wc_decided_alert_register.py`; neither half defines its
+own.
+
+### `.github/scripts/decided_alert_preconditions.py` (the `preconditions` job)
+
+Environment: `VERDICTS_DIR` (the workflow sets it under `runner.temp`),
+`DECIDED_ALERTS_PAUSED`, `GITHUB_STEP_SUMMARY`; no token.
+Flags (test-only): `--register PATH`, `--out PATH` (replaces
+`$VERDICTS_DIR/verdicts.json`).
+
+Runs every valid entry's precondition (argv, no shell, from the repository
+root, output discarded, its process group killed when it ends): exit 0 is
+`pass`, exit 1 is `fail`, and a program that cannot start, a timeout, a lost
+exit status or any other status is `unevaluable`. Each runs for at most
+600 s, and all of them together for at most 15 minutes
+(`PRECONDITION_BUDGET`); one reached after that is not run and is
+`unevaluable`, so the verdicts file and the summary are written before the
+job's 20-minute timeout. Invalid entries are not run. Writes the verdicts
+file (`data-model.md`) and a summary listing each verdict.
+
+Exit codes: `0` whenever the verdicts file was written, whatever the
+verdicts (a failed precondition is the `dismiss` job's to report; failing
+here would skip the dismissals other entries earned); also `0` while
+paused, when it runs nothing and writes an empty verdicts file. `1` when the
+register cannot be read (not paused) or the file cannot be written: the
+`dismiss` job is then skipped and the run is red.
+
+The boundary is the job, not the process: this job holds `contents: read`
+and no credential, so a precondition cannot reach the write token, which
+only the `dismiss` job holds. A precondition's verdict is only as
+trustworthy as the owner-merged command itself; what the split guarantees
+is that nothing the `preconditions` job produces reaches the write token
+except as validated data about entries in the `dismiss` job's own read of
+the register.
+
+### `.github/scripts/dismiss_decided_alerts.py` (the `dismiss` job)
 
 Environment: `GH_TOKEN` (the workflow's `GITHUB_TOKEN`), `GITHUB_REPOSITORY`,
-`DECIDED_ALERTS_PAUSED` (the workflow sets it from
+`VERDICTS_DIR`, `DECIDED_ALERTS_PAUSED` (the workflow sets it from
 `vars.WING_COMMANDER_DECIDED_ALERTS_PAUSED == 'true'`; only `true` pauses),
 `GITHUB_STEP_SUMMARY`.
-Flags (test-only): `--register PATH`, `--alerts-json PATH` (replaces the
-API listing), `--dry-run` (no writes).
+Flags (test-only): `--register PATH`, `--verdicts PATH`, `--alerts-json
+PATH` (replaces the API listing), `--dry-run` (no writes).
 
-Exit codes: `0` ok, paused or empty register; `1` any failure in
-`data-model.md`'s "failed" rule. Output: markdown run summary listing, per
-registered rule with open alerts, the alerts, precondition outcome and each
-alert's disposition, plus the unregistered-untouched count (FR-012).
+Runs no register command: its only process launch is the `gh` call in
+`Api._gh`. It reads the register itself, validates it, and reads the
+verdicts file with `read_verdicts`. An open alert is dismissed only when its
+entry is valid in this read, the file's `register_sha256` matches this
+read's register, and the entry's record says `pass`. A valid entry with no
+record is `unevaluable`. A missing, unreadable or malformed file, a record
+naming no valid entry, an extra key, a wrong type, a duplicate record or a
+hash mismatch rejects the whole file: every entry is `unevaluable`, nothing
+is dismissed, the summary says why and the run fails.
+
+Exit codes: `0` ok, paused, or empty register with a valid verdicts file;
+`1` any failure in `data-model.md`'s "failed" rule. Output: markdown run
+summary listing, per registered rule with open alerts, the alerts,
+precondition outcome (the verdict, with its detail when not `pass`) and
+each alert's disposition, plus the unregistered-untouched count (FR-012).
 
 Writes: only `PATCH /repos/{repo}/code-scanning/alerts/{n}` with
 `state=dismissed`, `dismissed_reason`, `dismissed_comment` = entry `note`.
@@ -36,55 +87,65 @@ and adds one summary line with that state ("failure" when any failed, "in
 progress" while one has no conclusion, or "not readable"). The line never
 changes the exit code.
 
-Precondition environment: the script's own environment without the
-variables `gh` reads a token from (`TOKEN_VARS`: `GH_TOKEN`,
-`GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`), so a
-precondition never carries the job's token (owner decision, 2026-12-02).
-Preconditions are offline gates; one that needs the token fails or is
-unevaluable, and the run fails. The script's own API calls keep the token.
-The precondition runs as the same user as the script, whose environment
-still holds the token, so this keeps the token out of a precondition's way,
-not out of its reach.
-
-Time: each precondition runs for at most 600 s, and all of a run's
-preconditions and `gh` calls together for at most 15 minutes (`RUN_BUDGET`,
-counted from the script's start); a precondition reached after that is not
-run and is unevaluable, and a `gh` call reached after it is not made and
-fails (a listing, re-read or dismissal failure; the check report line reads
-"not readable"), so the summary is still written before the job's 20-minute
-timeout.
+Time: all of the run's `gh` calls together take at most 10 minutes
+(`DISMISS_BUDGET`, counted from the script's start), each at most 120 s; a
+call reached after that is not made and fails (a listing, re-read or
+dismissal failure; the check report line reads "not readable"), so the
+summary is still written before the job's 15-minute timeout.
 
 ## Workflow `.github/workflows/dismiss-decided-alerts.yml`
 
 Triggers: `schedule` daily and `workflow_dispatch`, and no other.
-`permissions: {}` at workflow level. One job, checkout of main, no PR code;
-its permissions are exactly `contents: read` and `security-events: write`.
-`run:` is a single script call.
-A dispatch from a branch other than the default branch is refused: the step
-after the checkout is `./.github/actions/wing-commander-watch-guard`
-(`default-branch: ${{ github.event.repository.default_branch }}`, no `refuse-on`,
-no `switch-value`; the script reads the kill switch itself), and it ends the run
-with a one-line error before the script step, so nothing is dismissed. The job
-has no job-level `if:`, because a skipped job writes no message.
+`permissions: {}` at workflow level. Exactly two jobs, each checking out
+main (`ref: ${{ github.event.repository.default_branch }}`,
+`persist-credentials: false`), no PR code:
+
+- `preconditions`: permissions exactly `contents: read`; no token, secret
+  or id-token anywhere in it, no `environment:`, no `outputs:`. Steps:
+  checkout, refusal, one `run:` calling `decided_alert_preconditions.py`,
+  then `actions/upload-artifact` of `verdicts.json` as
+  `decided-alert-verdicts` (`if-no-files-found: error`). 20-minute timeout.
+- `dismiss`: `needs: preconditions`; permissions exactly `contents: read`
+  and `security-events: write`. Steps: checkout, refusal,
+  `actions/download-artifact` of `decided-alert-verdicts` into
+  `${{ runner.temp }}/decided-alert-verdicts` (never the checkout), one
+  `run:` calling `dismiss_decided_alerts.py`. 15-minute timeout. The
+  same-run download needs no `actions: read`: download-artifact reads the
+  current run's artifacts by default without `github-token` (its README),
+  as `auto-update-spec-kit.yml`'s `contents: read` `verify` job does.
+
+A dispatch from a branch other than the default branch is refused in each
+job: the step after the checkout is
+`./.github/actions/wing-commander-watch-guard`
+(`default-branch: ${{ github.event.repository.default_branch }}`, no
+`refuse-on`, no `switch-value`; the scripts read the kill switch
+themselves), and it ends the job with a one-line error before its script
+step, so nothing runs or is dismissed. No job and no step has an `if:`: a
+skipped job writes no message, and the default `success()` is what keeps
+`dismiss` from running after a failed or cancelled `preconditions` job.
 Kill switch `WING_COMMANDER_DECIDED_ALERTS_PAUSED`.
 
 ## Gate
 
-A new `verify-dismiss-decided-alerts.py` checks: the triggers are exactly
+`verify-dismiss-decided-alerts.py` checks: the triggers are exactly
 `schedule` and `workflow_dispatch`; workflow-level permissions are `{}`;
-the workflow has one job, and its permissions are exactly `contents: read`
-and `security-events: write`; no checkout of
-`github.event.workflow_run.head_*` or a pull-request ref; the register
-validates; the workflow has no inline dismissal logic and no
-`continue-on-error`; the job refuses a run off the default branch with the
-`wing-commander-watch-guard` step, once, after the checkout, before the script
-step, with no `if:` on the step, passing the default branch and not narrowed by
-`refuse-on`, and the job has no job-level `if:`; the job's timeout leaves
-at least 5 minutes after the script's precondition budget; every
-`env:` variable in the workflow that carries the token or a secret (Gate
-152's matcher) is in `TOKEN_VARS`; every process launch in the script other
-than `Api._gh` passes `env=precondition_env()`, with `TOKEN_VARS` naming
-`GH_TOKEN` and `GITHUB_TOKEN`; the script step's own `timeout-minutes`, if
-any, leaves the same room; and lint-workflows.yml's `pull_request: paths:` filter matches the register, read in order so a
-later `!` entry excludes it. Each rule has a mutation that fails without it.
-Registered in the gate registry.
+the jobs are exactly `preconditions` and `dismiss`, with exactly the
+permissions above, so only `dismiss` holds a write permission;
+`preconditions` is credential-free by Gate 152's own rule
+(`credential_problems`; Gate 152's `CREDENTIAL_FREE_JOBS` holds it too) and
+declares no `outputs:`; `dismiss` needs `preconditions`; no job and no step
+has an `if:`; each job's only `run:` step is one call to its own half;
+`dismiss` downloads under `${{ runner.temp }}`; no checkout of
+`github.event.workflow_run.head_*` or a pull-request ref; each job refuses
+a run off the default branch with the `wing-commander-watch-guard` step,
+once, after the checkout, before its script step, passing the default
+branch and not narrowed by `refuse-on`; no `continue-on-error`; each job's
+timeout (and its script step's, if any) leaves at least 5 minutes after
+its half's time budget; `dismiss_decided_alerts.py` launches no process
+outside `Api._gh`, which launches only `gh`, and neither imports the
+preconditions half nor names `run_precondition`; neither half defines its
+own register reader or validator; the register validates; and
+lint-workflows.yml's `pull_request: paths:` filter matches the register,
+read in order so a later `!` entry excludes it. Each rule has a mutation
+that fails without it, with that rule's own message. Registered in the
+gate registry.

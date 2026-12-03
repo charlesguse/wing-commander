@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Fixture tests for dismiss_decided_alerts.py (spec 138, FR-015).
+"""Fixture tests for the decided-alert dismissal (spec 138, FR-015):
+decided_alert_preconditions.py (the preconditions half),
+dismiss_decided_alerts.py (the dismissal half) and the register format and
+verdicts file in wc_decided_alert_register.py.
 
 Run: python .github/scripts/test_dismiss_decided_alerts.py
 """
+import hashlib
 import json
 import re
 import sys
@@ -12,7 +16,9 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import decided_alert_preconditions as pc  # noqa: E402
 import dismiss_decided_alerts as d  # noqa: E402
+import wc_decided_alert_register as reg_mod  # noqa: E402
 
 RULE = "py/example"
 OLD = "2026-01-01T00:00:00Z"
@@ -68,29 +74,68 @@ class FakeApi:
         return self.check
 
 
+def digest_of(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
 class Base(unittest.TestCase):
+    """Runs the dismissal half. Its verdicts file is, by default, what the
+    preconditions job would write for the register if every precondition
+    passed; `verdicts` replaces the records ({rule_id: verdict} or a list of
+    raw records), `doc` the whole file (a dict, or text)."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.summary = Path(self.tmp.name) / "summary.md"
+        self.verdicts_path = Path(self.tmp.name) / "verdicts.json"
 
-    def run_main(self, register, api, env=None, timeout=5, extra=()):
+    def write_register(self, register):
         reg = Path(self.tmp.name) / "register.json"
         if isinstance(register, str):
             reg.write_text(register, encoding="utf-8")
         else:
             reg.write_text(json.dumps(register), encoding="utf-8")
-        e = {"GITHUB_STEP_SUMMARY": str(self.summary)}
+        return reg
+
+    def write_verdicts(self, reg, register, verdicts=None, doc=None,
+                       digest=None):
+        if doc is None:
+            if isinstance(verdicts, list):
+                records = verdicts
+            else:
+                valid = reg_mod.validate_register(register)[0] \
+                    if isinstance(register, list) else []
+                given = verdicts or {}
+                records = [{"rule_id": e["rule_id"],
+                            "verdict": given.get(e["rule_id"], "pass"),
+                            "detail": "exit status 0"}
+                           for e in valid if given.get(e["rule_id"]) != "-"]
+            try:
+                real = digest_of(reg)
+            except OSError:
+                real = "0" * 64
+            doc = {"register_sha256": digest or real, "verdicts": records}
+        self.verdicts_path.write_text(
+            doc if isinstance(doc, str) else json.dumps(doc), encoding="utf-8")
+
+    def run_main(self, register, api, env=None, extra=(), verdicts=None,
+                 doc=None, digest=None, write=True):
+        reg = self.write_register(register)
+        if write:
+            self.write_verdicts(reg, register, verdicts, doc, digest)
+        self.summary.unlink(missing_ok=True)  # emit() appends
+        e = {"GITHUB_STEP_SUMMARY": str(self.summary),
+             "VERDICTS_DIR": self.tmp.name}
         e.update(env or {})
-        rc = d.main(["--register", str(reg), *extra], env=e, api=api,
-                    timeout=timeout)
+        rc = d.main(["--register", str(reg), *extra], env=e, api=api)
         text = self.summary.read_text() if self.summary.exists() else ""
         return rc, text
 
 
 class RegisterValidation(unittest.TestCase):
     def check(self, data):
-        return d.validate_register(data)
+        return reg_mod.validate_register(data)
 
     def test_valid(self):
         valid, problems = self.check([entry()])
@@ -170,9 +215,11 @@ class Foundations(Base):
         """The shipped register validates; while it is `[]` it is an ok,
         empty run. An owner-merged entry must not turn this test red."""
         data = json.loads(Path(path).read_text())
-        self.assertEqual(d.validate_register(data)[1], [])
+        self.assertEqual(reg_mod.validate_register(data)[1], [])
         if data == []:
-            rc = d.main(["--register", str(path)],
+            self.write_verdicts(path, data)
+            rc = d.main(["--register", str(path),
+                         "--verdicts", str(self.verdicts_path)],
                         env={"GITHUB_STEP_SUMMARY": str(self.summary)},
                         api=FakeApi([alert(1)]))
             self.assertEqual(rc, 0)
@@ -258,7 +305,7 @@ class Dismissal(Base):
 
     def test_no_check_read_without_a_dismissal(self):
         api = FakeApi([alert(1, ref="refs/pull/7/merge")], check="failure")
-        self.run_main([entry(precondition=["false"])], api)
+        self.run_main([entry()], api, verdicts={RULE: "fail"})
         self.assertEqual(api.check_reads, [])
 
     def test_check_report_reads_the_code_scanning_app_runs(self):
@@ -304,37 +351,39 @@ class Dismissal(Base):
 
 
 class Failures(Base):
-    def assert_left_open(self, pre, label, **kw):
+    def assert_left_open(self, label, **kw):
         api = FakeApi([alert(1), alert(2)])
-        rc, text = self.run_main([entry(precondition=pre)], api, **kw)
+        rc, text = self.run_main([entry()], api, **kw)
         self.assertEqual(rc, 1)
         self.assertEqual(api.patches, [])
         self.assertIn(label, text)
         self.assertIn(RULE, text)
         self.assertIn("alert #1", text)
+        return text
 
-    def test_precondition_fails(self):
-        self.assert_left_open(["false"], "left-open:precondition-failed")
+    def test_verdict_fail(self):
+        self.assert_left_open("left-open:precondition-failed",
+                              verdicts={RULE: "fail"})
 
-    def test_precondition_missing_program(self):
-        self.assert_left_open(["/nonexistent/prog"],
-                              "left-open:precondition-unevaluable")
+    def test_verdict_unevaluable(self):
+        text = self.assert_left_open("left-open:precondition-unevaluable",
+                                     verdicts=[{"rule_id": RULE,
+                                                "verdict": "unevaluable",
+                                                "detail": "timed out"}])
+        self.assertIn("precondition unevaluable (timed out)", text)
 
-    def test_precondition_crashes(self):
-        self.assert_left_open(
-            [sys.executable, "-c", "import os; os._exit(70)"],
-            "left-open:precondition-unevaluable")
-
-    def test_precondition_times_out(self):
-        self.assert_left_open(
-            [sys.executable, "-c", "import time; time.sleep(30)"],
-            "left-open:precondition-unevaluable", timeout=0.3)
+    def test_missing_record_is_unevaluable_and_others_proceed(self):
+        api = FakeApi([alert(1), alert(2, rule="py/b")])
+        reg = [entry(), entry(id="b", rule_id="py/b", note="b ok")]
+        rc, text = self.run_main(reg, api, verdicts={RULE: "-"})
+        self.assertEqual(rc, 1)
+        self.assertEqual([p[0] for p in api.patches], [2])
+        self.assertIn("unevaluable (no verdict for this entry)", text)
 
     def test_other_rules_still_processed_after_failure(self):
         api = FakeApi([alert(1), alert(2, rule="py/b")])
-        reg = [entry(precondition=["false"]),
-               entry(id="b", rule_id="py/b", note="b ok")]
-        rc, _ = self.run_main(reg, api)
+        reg = [entry(), entry(id="b", rule_id="py/b", note="b ok")]
+        rc, _ = self.run_main(reg, api, verdicts={RULE: "fail"})
         self.assertEqual(rc, 1)
         self.assertEqual([p[0] for p in api.patches], [2])
 
@@ -385,7 +434,7 @@ class Untouched(Base):
         self.assertIn("left-open:possibly-reopened", text)
 
     def test_trailing_newline_id_is_invalid(self):
-        valid, _ = d.validate_register([entry(id="ex\n", note="ex\n ok")])
+        valid, _ = reg_mod.validate_register([entry(id="ex\n", note="ex\n ok")])
         self.assertEqual(valid, [])
 
     def test_failed_reread_is_a_failure_not_not_open(self):
@@ -417,8 +466,9 @@ class Untouched(Base):
                 "subprocess.Popen([sys.executable,'-c','import time;"
                 "time.sleep(30)']);time.sleep(30)")
         start = time.time()
-        self.assertEqual(d.run_precondition([sys.executable, "-c", code],
-                                            timeout=0.5), "unevaluable")
+        self.assertEqual(pc.run_precondition([sys.executable, "-c", code],
+                                             timeout=0.5),
+                         ("unevaluable", "timed out"))
         self.assertLess(time.time() - start, 10)
 
     def test_listing_includes_pull_request_refs(self):
@@ -487,8 +537,8 @@ class Untouched(Base):
                 "p=subprocess.Popen([sys.executable,'-c','import time;"
                 "time.sleep(30)']);"
                 f"open({str(pidfile)!r},'w').write(str(p.pid))")
-        self.assertEqual(d.run_precondition([sys.executable, "-c", code]),
-                         "pass")
+        self.assertEqual(pc.run_precondition([sys.executable, "-c", code]),
+                         ("pass", "exit status 0"))
         pid = int(pidfile.read_text())
         self.addCleanup(lambda: _kill_quietly(pid))
         for _ in range(50):
@@ -507,10 +557,10 @@ class Untouched(Base):
         import signal
         old = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
         try:
-            got = d.run_precondition(["false"])
+            got = pc.run_precondition(["false"])
         finally:
             signal.signal(signal.SIGCHLD, old)
-        self.assertEqual(got, "unevaluable")
+        self.assertEqual(got, ("unevaluable", "exit status lost"))
 
     def test_lost_exit_status_sends_no_group_kill(self):
         # The leader's pid may already be reused when its status is lost.
@@ -520,10 +570,10 @@ class Untouched(Base):
         old = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
         try:
             with mock.patch.object(os, "killpg") as killpg:
-                got = d.run_precondition(["false"])
+                got = pc.run_precondition(["false"])
         finally:
             signal.signal(signal.SIGCHLD, old)
-        self.assertEqual(got, "unevaluable")
+        self.assertEqual(got, ("unevaluable", "exit status lost"))
         killpg.assert_not_called()
 
     def test_gh_calls_stop_when_the_run_budget_is_spent(self):
@@ -542,86 +592,284 @@ class Untouched(Base):
     def test_main_bounds_the_listing_by_the_run_budget(self):
         import subprocess
         from unittest import mock
-        reg = Path(self.tmp.name) / "register.json"
-        reg.write_text(json.dumps([entry()]))
-        with mock.patch.object(d, "RUN_BUDGET", -1), \
+        reg = self.write_register([entry()])
+        self.write_verdicts(reg, [entry()])
+        with mock.patch.object(d, "DISMISS_BUDGET", -1), \
                 mock.patch.object(subprocess, "run") as run:
-            rc = d.main(["--register", str(reg)],
+            rc = d.main(["--register", str(reg),
+                         "--verdicts", str(self.verdicts_path)],
                         env={"GITHUB_REPOSITORY": "o/r",
                              "GITHUB_STEP_SUMMARY": str(self.summary)})
         self.assertEqual(rc, 1)
         run.assert_not_called()
         self.assertIn("time budget is spent", self.summary.read_text())
 
-    def test_hanging_preconditions_stay_within_the_run_budget(self):
-        from unittest import mock
-        slow = [sys.executable, "-c", "import time; time.sleep(30)"]
-        reg = [entry(precondition=slow),
-               entry(id="two", rule_id="py/two", note="two: x",
-                     precondition=slow)]
-        api = FakeApi([alert(1), alert(2, rule="py/two")])
-        start = time.monotonic()
-        with mock.patch.object(d, "RUN_BUDGET", 1):
-            rc, text = self.run_main(reg, api, timeout=4)
-        self.assertLess(time.monotonic() - start, 3.5)
+    def test_fresh_alert_is_dismissable(self):
+        self.assertFalse(d.possibly_reopened(alert(1)))
+
+
+class TamperedVerdicts(Base):
+    """A verdicts file that is missing, unreadable, malformed or not for
+    this register: every entry is unevaluable, nothing is dismissed and the
+    run fails, with the rejection in the summary."""
+
+    def assert_rejected(self, why, register=None, **kw):
+        register = register or [entry()]
+        api = FakeApi([alert(1)])
+        rc, text = self.run_main(register, api, **kw)
+        self.assertEqual(rc, 1, text)
+        self.assertEqual(api.patches, [])
+        self.assertIn("verdicts file rejected", text)
+        self.assertIn(why, text)
+        self.assertIn("alert #1: left-open:precondition-unevaluable", text)
+        self.assertIn("precondition unevaluable (verdicts file rejected)", text)
+        self.assertIn("Outcome: failed", text)
+
+    def record(self, **kw):
+        base = {"rule_id": RULE, "verdict": "pass", "detail": "exit status 0"}
+        base.update(kw)
+        return base
+
+    def test_hash_mismatch(self):
+        self.assert_rejected("computed from another register",
+                             digest="a" * 64)
+
+    def test_stale_verdicts_from_an_older_register(self):
+        reg = self.write_register([entry(note="ex: an older note")])
+        self.write_verdicts(reg, [entry(note="ex: an older note")])
+        self.assert_rejected("computed from another register",
+                             write=False)
+
+    def test_missing_file(self):
+        self.assert_rejected("verdicts file unreadable", write=False)
+
+    def test_not_json(self):
+        self.assert_rejected("verdicts file unreadable", doc="{nope")
+
+    def test_no_verdicts_path(self):
+        api = FakeApi([alert(1)])
+        reg = self.write_register([entry()])
+        rc = d.main(["--register", str(reg)],
+                    env={"GITHUB_STEP_SUMMARY": str(self.summary)}, api=api)
         self.assertEqual(rc, 1)
         self.assertEqual(api.patches, [])
-        self.assertIn("time budget is spent", text)
-        self.assertEqual(text.count("left-open:precondition-unevaluable"), 2)
+        self.assertIn("VERDICTS_DIR is empty", self.summary.read_text())
 
-    def test_precondition_gets_no_token_while_the_script_keeps_it(self):
-        # Owner decision, 2026-12-02: the precondition's environment does
-        # not carry the job's token; the script's own gh calls still do.
+    def test_unknown_rule(self):
+        self.assert_rejected("names no valid register entry", verdicts=[
+            self.record(), self.record(rule_id="py/not-registered")])
+
+    def test_record_for_a_malformed_entry_is_unknown(self):
+        # Valid only in the dismissal half's own read counts.
+        reg = [entry(), entry(id="b", rule_id="py/b", note="b ok",
+                              reason="nope")]
+        self.assert_rejected("names no valid register entry", register=reg,
+                             verdicts=[self.record(),
+                                       self.record(rule_id="py/b")])
+
+    def test_extra_top_level_field(self):
+        reg = self.write_register([entry()])
+        self.assert_rejected("exactly `register_sha256` and `verdicts`", doc={
+            "register_sha256": digest_of(reg), "verdicts": [self.record()],
+            "dismiss": [1]})
+
+    def test_extra_record_field(self):
+        self.assert_rejected("exactly `rule_id`", verdicts=[
+            self.record(reason="won't fix")])
+
+    def test_wrong_types(self):
+        for rec, why in ((self.record(verdict=True), "verdict is not one of"),
+                         (self.record(verdict="PASS"), "verdict is not one of"),
+                         (self.record(rule_id=5), "names no valid register entry"),
+                         (self.record(detail=0), "detail is not one"),
+                         (self.record(detail="`rm -rf /`"), "detail is not one"),
+                         ("pass", "exactly `rule_id`")):
+            with self.subTest(rec=rec):
+                self.assert_rejected(why, verdicts=[rec])
+
+    def test_verdicts_not_a_list(self):
+        reg = self.write_register([entry()])
+        self.assert_rejected("`verdicts` is not an array", doc={
+            "register_sha256": digest_of(reg), "verdicts": {RULE: "pass"}})
+
+    def test_digest_not_hex(self):
+        self.assert_rejected("not a sha256 hex digest", doc={
+            "register_sha256": "x", "verdicts": [self.record()]})
+
+    def test_duplicate_record(self):
+        self.assert_rejected("repeats a rule",
+                             verdicts=[self.record(), self.record()])
+
+    def test_rejected_file_fails_the_run_with_no_registered_alert_open(self):
+        api = FakeApi([alert(1, rule="py/other")])
+        rc, text = self.run_main([entry()], api, digest="a" * 64)
+        self.assertEqual(rc, 1)
+        self.assertIn("verdicts file rejected", text)
+        self.assertEqual(api.patches, [])
+
+    def test_empty_register_with_a_rejected_file_fails(self):
+        api = FakeApi([alert(1)])
+        rc, text = self.run_main([], api, write=False)
+        self.assertEqual(rc, 1)
+        self.assertIn("verdicts file rejected", text)
+        self.assertEqual(api.list_calls, 0)
+
+
+class DismissalLaunchesNothing(Base):
+    def test_register_command_never_runs_in_the_dismissal_half(self):
+        # The register names a precondition; the dismissal half reads its
+        # verdict from the file and never runs it.
         import os
         import subprocess
         from unittest import mock
-        seen = Path(self.tmp.name) / "precondition-env.json"
+        marker = Path(self.tmp.name) / "ran"
         pre = [sys.executable, "-c",
-               "import json,os,sys; json.dump(dict(os.environ),"
-               f" open({str(seen)!r}, 'w'))"]
+               f"open({str(marker)!r}, 'w').write('x')"]
+        api = FakeApi([alert(1)])
+        boom = AssertionError("the dismissal half launched a process")
+        with mock.patch.object(subprocess, "Popen", side_effect=boom), \
+                mock.patch.object(subprocess, "run", side_effect=boom), \
+                mock.patch.object(os, "system", side_effect=boom):
+            rc, text = self.run_main([entry(precondition=pre)], api)
+        self.assertEqual(rc, 0, text)
+        self.assertFalse(marker.exists())
+        self.assertEqual([p[0] for p in api.patches], [1])
+
+    def test_failing_precondition_on_disk_does_not_override_a_verdict(self):
+        # A pass in the verdicts file is what counts here, never a re-run.
+        api = FakeApi([alert(1)])
+        rc, _ = self.run_main([entry(precondition=["false"])], api)
+        self.assertEqual(rc, 0)
+        self.assertEqual([p[0] for p in api.patches], [1])
+
+    def test_dismissal_module_has_no_precondition_runner(self):
+        self.assertFalse(hasattr(d, "run_precondition"))
+        self.assertFalse(hasattr(d, "precondition_env"))
+
+
+class Preconditions(unittest.TestCase):
+    """The preconditions half: runs every valid entry's precondition and
+    writes the verdicts file tied to the register's sha256."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.summary = Path(self.tmp.name) / "summary.md"
+        self.out = Path(self.tmp.name) / "out" / reg_mod.VERDICTS_FILE
+
+    def run_pc(self, register, env=None, timeout=5):
         reg = Path(self.tmp.name) / "register.json"
-        reg.write_text(json.dumps([entry(precondition=pre)]))
-        gh_tokens = []
-        listing = json.dumps([[alert(1)]])
+        reg.write_text(register if isinstance(register, str)
+                       else json.dumps(register), encoding="utf-8")
+        e = {"GITHUB_STEP_SUMMARY": str(self.summary),
+             "VERDICTS_DIR": str(self.out.parent)}
+        e.update(env or {})
+        self.summary.unlink(missing_ok=True)  # emit() appends
+        self.out.unlink(missing_ok=True)
+        rc = pc.main(["--register", str(reg)], env=e, timeout=timeout)
+        text = self.summary.read_text() if self.summary.exists() else ""
+        doc = json.loads(self.out.read_text()) if self.out.exists() else None
+        return rc, text, doc, reg
 
-        def fake_run(args, **kw):
-            env = kw.get("env")
-            env = os.environ if env is None else env
-            gh_tokens.append((env.get("GH_TOKEN"), env.get("GITHUB_TOKEN")))
-            path = next(a for a in args if a.startswith("repos/"))
-            if "pulls?" in path:
-                out = json.dumps([[]])
-            elif path.endswith("/alerts/1"):
-                out = json.dumps(alert(1))
-            else:
-                out = listing
-            return subprocess.CompletedProcess(args, 0, out, "")
-        tokens = {"GH_TOKEN": "t-gh", "GITHUB_TOKEN": "t-github",
-                  "GH_ENTERPRISE_TOKEN": "t-e1",
-                  "GITHUB_ENTERPRISE_TOKEN": "t-e2"}
-        with mock.patch.dict(os.environ, tokens), \
-                mock.patch.object(subprocess, "run", side_effect=fake_run):
-            rc = d.main(["--register", str(reg)],
-                        env={"GITHUB_REPOSITORY": "o/r",
-                             "GITHUB_STEP_SUMMARY": str(self.summary)})
-        self.assertEqual(rc, 0, self.summary.read_text())
-        got = json.loads(seen.read_text())
-        for name in tokens:
-            self.assertNotIn(name, got)
-        self.assertIn("PATH", got)
-        # listing, PR listing, re-read and the dismissal all had the token
-        self.assertGreaterEqual(len(gh_tokens), 4)
-        self.assertTrue(all(t == ("t-gh", "t-github") for t in gh_tokens),
-                        gh_tokens)
-        self.assertIn("alert #1: dismissed", self.summary.read_text())
+    def test_one_record_per_valid_entry_and_exit_0_whatever_the_verdicts(self):
+        crash = [sys.executable, "-c", "import os; os._exit(70)"]
+        register = [entry(),
+                    entry(id="b", rule_id="py/b", note="b", precondition=["false"]),
+                    entry(id="c", rule_id="py/c", note="c", precondition=crash),
+                    entry(id="e", rule_id="py/e", note="e",
+                          precondition=["/nonexistent/prog"])]
+        rc, text, doc, reg = self.run_pc(register)
+        self.assertEqual(rc, 0, text)
+        self.assertEqual(doc["register_sha256"], digest_of(reg))
+        self.assertEqual(doc["verdicts"], [
+            {"rule_id": RULE, "verdict": "pass", "detail": "exit status 0"},
+            {"rule_id": "py/b", "verdict": "fail", "detail": "exit status 1"},
+            {"rule_id": "py/c", "verdict": "unevaluable",
+             "detail": "exit status 70"},
+            {"rule_id": "py/e", "verdict": "unevaluable",
+             "detail": "could not start"}])
+        # what it writes, the dismissal half accepts
+        got = reg_mod.read_verdicts(str(self.out), digest_of(reg),
+                                    reg_mod.validate_register(register)[0])
+        self.assertEqual(got[RULE], ("pass", "exit status 0"))
 
-    def test_precondition_env_strips_only_the_token(self):
-        got = d.precondition_env({"GH_TOKEN": "a", "GITHUB_TOKEN": "b",
-                                  "PATH": "/bin", "HOME": "/h"})
-        self.assertEqual(got, {"PATH": "/bin", "HOME": "/h"})
+    def test_timeout_is_unevaluable(self):
+        slow = [sys.executable, "-c", "import time; time.sleep(30)"]
+        rc, _, doc, _ = self.run_pc([entry(precondition=slow)], timeout=0.3)
+        self.assertEqual(rc, 0)
+        self.assertEqual(doc["verdicts"][0]["verdict"], "unevaluable")
+        self.assertEqual(doc["verdicts"][0]["detail"], "timed out")
 
-    def test_fresh_alert_is_dismissable(self):
-        self.assertFalse(d.possibly_reopened(alert(1)))
+    def test_empty_register_writes_an_empty_verdicts_file(self):
+        rc, text, doc, reg = self.run_pc([])
+        self.assertEqual(rc, 0)
+        self.assertEqual(doc, {"register_sha256": digest_of(reg),
+                               "verdicts": []})
+
+    def test_malformed_entry_is_not_run(self):
+        marker = Path(self.tmp.name) / "ran"
+        pre = [sys.executable, "-c", f"open({str(marker)!r}, 'w')"]
+        rc, text, doc, _ = self.run_pc([entry(precondition=pre, reason="no")])
+        self.assertEqual(rc, 0)
+        self.assertFalse(marker.exists())
+        self.assertEqual(doc["verdicts"], [])
+        self.assertIn("malformed entry", text)
+
+    def test_paused_runs_nothing_and_writes_empty_verdicts(self):
+        marker = Path(self.tmp.name) / "ran"
+        pre = [sys.executable, "-c", f"open({str(marker)!r}, 'w')"]
+        rc, text, doc, reg = self.run_pc([entry(precondition=pre)],
+                                         env={"DECIDED_ALERTS_PAUSED": "true"})
+        self.assertEqual(rc, 0)
+        self.assertFalse(marker.exists())
+        self.assertIn("paused", text)
+        self.assertEqual(doc, {"register_sha256": digest_of(reg),
+                               "verdicts": []})
+
+    def test_unreadable_register_fails_and_writes_nothing(self):
+        rc, text, doc, _ = self.run_pc("{not json")
+        self.assertEqual(rc, 1)
+        self.assertIsNone(doc)
+        self.assertIn("FAILED", text)
+
+    def test_unreadable_register_while_paused_matches_no_register(self):
+        rc, _, doc, _ = self.run_pc("{not json",
+                                    env={"DECIDED_ALERTS_PAUSED": "true"})
+        self.assertEqual(rc, 0)
+        self.assertEqual(doc["register_sha256"], pc.NO_DIGEST)
+
+    def test_no_verdicts_path_fails(self):
+        rc, text, _, _ = self.run_pc([], env={"VERDICTS_DIR": ""})
+        self.assertEqual(rc, 1)
+        self.assertIn("VERDICTS_DIR is empty", text)
+
+    def test_unwritable_verdicts_fails(self):
+        blocker = Path(self.tmp.name) / "file"
+        blocker.write_text("x")
+        rc, text, _, _ = self.run_pc([], env={"VERDICTS_DIR": str(blocker)})
+        self.assertEqual(rc, 1)
+        self.assertIn("verdicts file not written", text)
+
+    def test_hanging_preconditions_stay_within_the_budget(self):
+        from unittest import mock
+        slow = [sys.executable, "-c", "import time; time.sleep(30)"]
+        register = [entry(precondition=slow),
+                    entry(id="two", rule_id="py/two", note="two: x",
+                          precondition=slow)]
+        start = time.monotonic()
+        with mock.patch.object(pc, "PRECONDITION_BUDGET", 1):
+            rc, text, doc, _ = self.run_pc(register, timeout=4)
+        self.assertLess(time.monotonic() - start, 3.5)
+        self.assertEqual(rc, 0)
+        self.assertEqual([r["verdict"] for r in doc["verdicts"]],
+                         ["unevaluable", "unevaluable"])
+        self.assertIn(reg_mod.BUDGET_SPENT, [r["detail"] for r in doc["verdicts"]])
+
+    def test_every_detail_it_writes_is_one_the_reader_accepts(self):
+        for detail in ("exit status 0", "exit status 1", "exit status -9",
+                       "exit status 255", "timed out", "could not start",
+                       "exit status lost", reg_mod.BUDGET_SPENT):
+            self.assertTrue(reg_mod.DETAIL_RE.fullmatch(detail), detail)
 
 
 def _kill_quietly(pid):

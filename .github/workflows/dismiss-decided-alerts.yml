@@ -1,28 +1,46 @@
 name: "dismiss-decided-alerts"
 
 # Dismisses code-scanning alerts of owner-decided classes (spec 138). The
-# register is .github/decided-alert-classes.json; all logic lives in
-# .github/scripts/dismiss_decided_alerts.py, which this job calls once.
-# verify-dismiss-decided-alerts.py keeps the triggers to schedule and
-# workflow_dispatch, keeps security-events: write (with contents: read) in
-# this one job, and keeps pull-request code out of it.
+# register is .github/decided-alert-classes.json. Two jobs (owner decision,
+# 2026-12-03), so a register entry's precondition never runs where the
+# write token is:
+#   preconditions  contents: read and no credential. Runs every valid
+#                  entry's precondition (decided_alert_preconditions.py)
+#                  and uploads the verdicts file, tied to the register's
+#                  sha256, as an artifact.
+#   dismiss        contents: read and security-events: write, and nothing
+#                  else. Runs no register command: it downloads the
+#                  verdicts file and reads it as data
+#                  (dismiss_decided_alerts.py), dismissing only for an
+#                  entry valid in its own read of the register whose
+#                  verdict is pass and whose register hash matches.
+# The same-run artifact download needs no actions: read: download-artifact
+# reads the current run's artifacts with the runner's own credentials, as
+# auto-update-spec-kit.yml's contents: read verify job does.
+# verify-dismiss-decided-alerts.py holds this shape: the triggers, these
+# two jobs and their permissions, no credential in preconditions (Gate
+# 152's matcher; Gate 152 holds the job too), one script call per job, no
+# job outputs, the download outside the checkout, and dismiss needing
+# preconditions with no if: anywhere, so dismiss runs only after
+# preconditions succeeded (a failed or cancelled preconditions job skips
+# it, and the run is red or cancelled, never a dismissal without verdicts).
 #
 # This repository uses GitHub's default code-scanning setup, which has no
 # workflow file, so there is no analysis workflow to follow (owner decision,
 # 2026-12-02). The daily schedule catches new alerts; a session or the owner
 # dispatches this workflow when a pull request's code-scanning check is red.
-# No pull-request event starts it, and the job checks out main, so the
-# script and register that run with security-events: write are main's.
+# No pull-request event starts it, and both jobs check out main, so the
+# scripts and register that run are main's.
 # A dispatch from any other branch is refused with a one-line error before
-# the script step: the refusal is the wing-commander-watch-guard composite
-# (its one home, shared with the watcher workflows), which runs from the
-# checkout of main and reads nothing from GitHub. The job carries no `if:`,
-# because a skipped job writes no message; a refused run fails at the guard
-# and every later step is skipped by the default success().
+# each job's script step: the refusal is the wing-commander-watch-guard
+# composite (its one home, shared with the watcher workflows), which runs
+# from the checkout of main and reads nothing from GitHub. No job carries
+# an `if:`, because a skipped job writes no message; a refused run fails at
+# the guard and every later step is skipped by the default success().
 # It re-runs no check: a pull request's code-scanning check has been seen
 # to turn green by itself once its alerts were dismissed (2026-12-01 and
-# 2026-12-02). Kill switch: WING_COMMANDER_DECIDED_ALERTS_PAUSED
-# (read by the script so the summary can say it is paused).
+# 2026-12-02). Kill switch: WING_COMMANDER_DECIDED_ALERTS_PAUSED (read by
+# both scripts so each summary can say it is paused).
 on:
   schedule:
     - cron: "23 5 * * *"
@@ -35,10 +53,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  dismiss:
+  preconditions:
     permissions:
       contents: read
-      security-events: write
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -48,9 +65,9 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
-      # No switch-value: the script reads the pause switch itself (below),
-      # so the summary can say it is paused; the guard's job here is the
-      # refusal alone.
+      # No switch-value: each script reads the pause switch itself, so its
+      # summary can say it is paused; the guard's job here is the refusal
+      # alone.
       - name: Refuse a run off the default branch
         uses: ./.github/actions/wing-commander-watch-guard
         with:
@@ -58,10 +75,56 @@ jobs:
           default-branch: ${{ github.event.repository.default_branch }}
           switch-name: WING_COMMANDER_DECIDED_ALERTS_PAUSED
 
+      - name: Run the register's preconditions
+        shell: bash
+        env:
+          VERDICTS_DIR: ${{ runner.temp }}/decided-alert-verdicts
+          DECIDED_ALERTS_PAUSED: ${{ vars.WING_COMMANDER_DECIDED_ALERTS_PAUSED == 'true' }}
+        run: python3 .github/scripts/decided_alert_preconditions.py
+
+      - name: Upload the verdicts
+        uses: actions/upload-artifact@v7
+        with:
+          name: decided-alert-verdicts
+          path: ${{ runner.temp }}/decided-alert-verdicts/verdicts.json
+          if-no-files-found: error
+          retention-days: 7
+
+  dismiss:
+    needs: preconditions
+    permissions:
+      contents: read
+      security-events: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      # No switch-value -- see the preconditions job above.
+      - name: Refuse a run off the default branch
+        uses: ./.github/actions/wing-commander-watch-guard
+        with:
+          what: the decided-alert dismissal runs
+          default-branch: ${{ github.event.repository.default_branch }}
+          switch-name: WING_COMMANDER_DECIDED_ALERTS_PAUSED
+
+      # Into the runner's temp directory, never the checkout: nothing the
+      # preconditions job produced may land beside the code this job runs.
+      - name: Download the verdicts
+        uses: actions/download-artifact@v8
+        with:
+          name: decided-alert-verdicts
+          path: ${{ runner.temp }}/decided-alert-verdicts
+
       - name: Dismiss decided alert classes
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          VERDICTS_DIR: ${{ runner.temp }}/decided-alert-verdicts
           DECIDED_ALERTS_PAUSED: ${{ vars.WING_COMMANDER_DECIDED_ALERTS_PAUSED == 'true' }}
         run: python3 .github/scripts/dismiss_decided_alerts.py

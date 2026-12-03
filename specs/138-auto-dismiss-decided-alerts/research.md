@@ -28,26 +28,51 @@ clarification and are listed on the lifecycle issue.
   (rejected: a red pull request would wait up to a day with no way to
   start a run).
 
-## R2. Single job, main only, own token (FR-009)
+## R2. Two jobs, main only, own token (FR-009)
 
-- Decision: one job `dismiss`, `actions/checkout` of the default branch
-  (`ref: ${{ github.event.repository.default_branch }}`, `persist-credentials: false`), permissions exactly
-  `contents: read` and `security-events: write`, nothing at workflow level
-  (`permissions: {}`). Dismissal uses `GITHUB_TOKEN`. **(owner decision,
-  2026-12-01; narrowed 2026-12-02: no `actions: write`)**
-- Rationale: matches the owner decision in FR-009. No pull-request event
-  starts the workflow, and the job checks out `main`, so the script and
-  register that run with the write permission are main's.
-- Alternatives: a second reporting job (rejected: FR-009 says no other job
-  holds the permission, and one job keeps the summary and the writes in the
-  same run).
+- Decision: two jobs, each with `actions/checkout` of the default branch
+  (`ref: ${{ github.event.repository.default_branch }}`, `persist-credentials: false`),
+  nothing at workflow level (`permissions: {}`). **(owner decision,
+  2026-12-01; narrowed 2026-12-02: no `actions: write`; split 2026-12-03)**
+  - `preconditions`: `contents: read` only, no token, secret or id-token
+    in any env, no `environment:`. Runs every valid entry's precondition
+    and uploads the verdicts file (data-model.md), tied to the register's
+    sha256, as the artifact `decided-alert-verdicts`.
+  - `dismiss`: `needs: preconditions`; exactly `contents: read` and
+    `security-events: write`. Runs no register command; downloads the
+    verdicts file into `runner.temp`, reads it strictly as data, and
+    dismisses with `GITHUB_TOKEN`. The same-run download needs no
+    `actions: read`: download-artifact's README says that by default it can
+    "only download Artifacts within the current workflow run", needing
+    `github-token` (with `actions: read`) only for another run or
+    repository, and `auto-update-spec-kit.yml`'s `contents: read` `verify`
+    job already downloads a same-run artifact that way.
+- Rationale: matches the owner decision in FR-009. In one job, a
+  precondition ran as the same user as the script holding the write token;
+  stripping the token variables from its environment (2026-12-02) kept the
+  token out of its way, not out of its reach. A job boundary does: the
+  `preconditions` job's runner never holds the write token. No
+  pull-request event starts the workflow, and both jobs check out `main`,
+  so the scripts and register that run are main's. A precondition's
+  verdict is only as trustworthy as the owner-merged command itself; the
+  `dismiss` job accepts the file only for entries in its own read of the
+  same register, so nothing the `preconditions` job produces can widen what
+  is dismissed beyond that register.
+- Alternatives: one job with the precondition's environment scrubbed
+  (rejected 2026-12-03: same user, same runner as the token); a third
+  reporting job (rejected: the two scripts write their own summaries, and
+  the default `success()` gating already ends a run red without verdicts).
 
-## R3. Shared logic home: one Python script
+## R3. Shared logic home: one script per job, one register module
 
-- Decision: all logic lives in `.github/scripts/dismiss_decided_alerts.py`
-  (stdlib only). The workflow's `run:` is one line invoking it. The script
-  does register validation, alert listing, precondition execution,
-  dismissal, and the summary. Alert I/O goes through `gh api` (the
+- Decision: the logic lives in two stdlib scripts, one per job:
+  `.github/scripts/decided_alert_preconditions.py` (register validation,
+  precondition execution, the verdicts file) and
+  `.github/scripts/dismiss_decided_alerts.py` (register validation, reading
+  the verdicts, alert listing, dismissal and the summary; its only process
+  launch is `gh`). The register's format and the verdicts file live in
+  `wc_decided_alert_register.py`, beside the register path. Each job's
+  `run:` is one line invoking its script. Alert I/O goes through `gh api` (the
   `GITHUB_TOKEN` is passed as `GH_TOKEN`), behind a small function that
   tests replace. **(plan decision)**
 - Rationale: CLAUDE.md "Shared logic has exactly one home"; Principle IX
@@ -127,9 +152,10 @@ clarification and are listed on the lifecycle issue.
 
 ## R8. Kill switch (FR-014)
 
-- Decision: `WING_COMMANDER_DECIDED_ALERTS_PAUSED`, read from `vars` in the
-  job's `if:`-free step env; the script prints "paused" to the summary and
-  exits 0. Reading it in the script (not a job `if:`) lets the summary say
+- Decision: `WING_COMMANDER_DECIDED_ALERTS_PAUSED`, read from `vars` in
+  each job's `if:`-free step env; each script prints "paused" to its
+  summary and exits 0 (the `preconditions` job runs nothing and uploads an
+  empty verdicts file). Reading it in the script (not a job `if:`) lets the summary say
   so. **(plan decision)**
 
 ## R9. Merge-path refusals (FR-011, FR-011b-e)
