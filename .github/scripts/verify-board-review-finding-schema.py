@@ -248,8 +248,10 @@ _FINDINGS_CONSUMER_RE = re.compile(
     r'extract_fenced_json\([^)]*["\']wing-commander-review-findings["\']')
 # A file that parses the block admits each finding through admit_finding()
 # (#889), the clip's one home: a consumer that called validate_finding()
-# itself would fail or drop a finding over its title's length alone.
-_ADMIT_CALL_RE = re.compile(r'\badmit_finding\(')
+# itself would fail or drop a finding over its title's length alone. Only
+# a call before any `#` on its line counts: every consumer also names
+# admit_finding() in a comment, which must not stand in for the call.
+_ADMIT_CALL_RE = re.compile(r'^[^#\n]*\badmit_finding\(', re.MULTILINE)
 
 
 def prompt_title_limit_errors(text, label, limit=TITLE_MAX_LENGTH):
@@ -380,14 +382,17 @@ def _consumer_prompt_self_test():
 def _consumer_admit_self_test():
     """A file that parses the findings block and validates each finding
     with validate_finding() instead of admit_finding() is rejected, naming
-    that file: its findings would miss the title clip (#889)."""
+    that file: its findings would miss the title clip (#889). So is one
+    that names admit_finding() only in a comment."""
     import tempfile
     consumer = ("{0}\n[{{\"title\": \"one line, at most {1} characters\"}}]\n```\n"
                 "parsed, err = extract_fenced_json(text, \"wing-commander-review-findings\")\n"
                 "{{call}}\n").format(FINDINGS_FENCE, TITLE_MAX_LENGTH)
     bad = 0
     for call, expect_ok in (("ok, reason, clipped_from = admit_finding(item)", True),
-                            ("ok, reason = validate_finding(item)", False)):
+                            ("ok, reason = validate_finding(item)", False),
+                            ("# admit_finding() admits each finding\n"
+                             "ok, reason = validate_finding(item)", False)):
         with tempfile.TemporaryDirectory() as root:
             os.makedirs(os.path.join(root, "workflows"))
             with open(os.path.join(root, "workflows", "consumer.yml"), "w", encoding="utf-8") as fh:

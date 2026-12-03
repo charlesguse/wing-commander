@@ -70,8 +70,8 @@ string.
 1. Reviewer runs against the current head.
 2. `verify-board-review-finding-schema.py`'s `admit_finding()` filters
    malformed entries (dropped, logged — same discipline as spec 056's
-   D5/D11). The log names the failing field and its length, never its
-   text. An entry whose only violation is a `title` longer than the
+   D5/D11). When the failing field is a string, the log gives its length,
+   never its text. An entry whose only violation is a `title` longer than the
    schema's `maxLength` is kept instead, its title clipped to the limit
    (ending in `…`, never mid-code-point); the step logs the original length
    and the round's review body notes how many titles were clipped (#889).
