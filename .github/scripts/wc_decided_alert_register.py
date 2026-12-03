@@ -243,13 +243,18 @@ def validate_register(data):
 
 # --- the verdicts file (preconditions job -> dismiss job) -------------------
 #
-# {"register_sha256": "<64 hex>",
+# {"register_sha256": "<64 hex>", "commit": "<40 hex>",
 #  "verdicts": [{"rule_id": str, "verdict": "pass"|"fail"|"unevaluable",
 #                "detail": one of DETAIL_RE's forms}, ...]}
 #
 # The dismiss job reads it strictly as data: every key and type is checked,
 # nothing in it is executed, and `detail` is limited to the fixed forms
 # run_precondition() writes, so it is safe to print in the summary.
+# `commit` is the commit the preconditions job checked out: both jobs check
+# out the default branch by name, so main can move between them, and a
+# "Re-run failed jobs" hands an earlier attempt's artifact to a dismiss job
+# that checks out main as it is days later. The dismiss job accepts the
+# verdicts only for the commit it checked out itself.
 
 VERDICTS_FILE = "verdicts.json"
 VERDICTS = ("pass", "fail", "unevaluable")
@@ -258,6 +263,7 @@ DETAIL_RE = re.compile(
     r"^(?:exit status -?[0-9]{1,3}|timed out|could not start|"
     r"exit status lost|" + re.escape(BUDGET_SPENT) + r")$")
 _DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
+COMMIT_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 
 
 class VerdictsError(Exception):
@@ -265,28 +271,34 @@ class VerdictsError(Exception):
     register: every entry is then unevaluable."""
 
 
-def verdicts_document(digest, records):
+def verdicts_document(digest, commit, records):
     """The verdicts file's content. records: (rule_id, verdict, detail)."""
-    return {"register_sha256": digest,
+    return {"register_sha256": digest, "commit": commit,
             "verdicts": [{"rule_id": r, "verdict": v, "detail": d}
                          for r, v, d in records]}
 
 
-def read_verdicts(path, digest, valid_entries):
+def read_verdicts(path, digest, commit, valid_entries):
     """{rule_id: (verdict, detail)} from the verdicts file at `path`, which
-    must have been computed from a register whose bytes hash to `digest`.
-    Raises VerdictsError for a missing or unreadable file, any key or type
-    outside the schema, a duplicate record, a record whose rule is not a
-    valid entry in `valid_entries`, or a digest mismatch. A valid entry with
-    no record is absent from the result (that entry is unevaluable)."""
+    must have been computed from a register whose bytes hash to `digest`,
+    at `commit` (the reader's own checkout). Raises VerdictsError for a
+    missing or unreadable file, any key or type outside the schema, a
+    duplicate record, a record whose rule is not a valid entry in
+    `valid_entries`, a digest mismatch, a commit mismatch, or a `commit`
+    that is not a commit SHA. A valid entry with no record is absent from
+    the result (that entry is unevaluable)."""
+    if not isinstance(commit, str) or not COMMIT_RE.fullmatch(commit):
+        raise VerdictsError("this job's checkout commit is unknown "
+                            "(CHECKOUT_COMMIT is not a commit SHA)")
     try:
         with open(path, encoding="utf-8") as fh:
             doc = json.load(fh)
     except (OSError, ValueError) as exc:
         raise VerdictsError("verdicts file unreadable: {0}".format(exc)) from exc
-    if not isinstance(doc, dict) or set(doc) != {"register_sha256", "verdicts"}:
+    if not isinstance(doc, dict) or \
+            set(doc) != {"register_sha256", "commit", "verdicts"}:
         raise VerdictsError("verdicts file is not an object with exactly "
-                            "`register_sha256` and `verdicts`")
+                            "`register_sha256`, `commit` and `verdicts`")
     got = doc["register_sha256"]
     if not isinstance(got, str) or not _DIGEST_RE.fullmatch(got):
         raise VerdictsError("`register_sha256` is not a sha256 hex digest")
@@ -294,6 +306,14 @@ def read_verdicts(path, digest, valid_entries):
         raise VerdictsError("the verdicts were computed from another register "
                             "(register_sha256 does not match this run's "
                             "register)")
+    got = doc["commit"]
+    if not isinstance(got, str) or not COMMIT_RE.fullmatch(got):
+        raise VerdictsError("`commit` is not a commit SHA")
+    if got != commit:
+        raise VerdictsError("the verdicts were computed at another commit "
+                            "of the default branch (it moved between the "
+                            "two jobs, or this is a re-run of the dismiss "
+                            "job alone): dispatch the workflow again")
     records = doc["verdicts"]
     if not isinstance(records, list):
         raise VerdictsError("`verdicts` is not an array")

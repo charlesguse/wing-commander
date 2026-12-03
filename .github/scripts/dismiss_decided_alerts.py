@@ -14,9 +14,13 @@ Reads the register `.github/decided-alert-classes.json` itself and
 validates it through wc_decided_alert_register. An open alert of a rule is
 dismissed, with its entry's reason and note, only when that entry is valid
 in this job's own read of the register, the verdicts file was computed
-from the same register (its sha256 matches) and records `pass` for the
-rule. A missing, unreadable, malformed or mismatching verdicts file makes
-every entry unevaluable: nothing is dismissed and the run fails. Stdlib
+from the same register (its sha256 matches) at the commit this job checked
+out ($CHECKOUT_COMMIT, the checkout step's `commit` output) and records
+`pass` for the rule. A missing, unreadable, malformed or mismatching verdicts file makes
+every entry unevaluable: nothing is dismissed and the run fails. A
+`fail` or `unevaluable` verdict fails the run whether or not its rule has
+an open alert, so a precondition that stops passing shows on the first run
+after (SC-004), not only once an alert of its rule appears. Stdlib
 only. All GitHub I/O goes through the `Api` class so tests replace it. The
 dismissal is the only write. After dismissing, the script reads each
 affected pull request's code-scanning check and reports its state in the
@@ -94,7 +98,9 @@ class Api:
 
     def _pages(self, path, empty_on_404=False):
         rc, out, err = self._gh(["api", "--paginate", "--slurp", path])
-        if rc != 0 and empty_on_404 and "404" in err:
+        # gh's own status marker, never a bare "404": a timeout's message
+        # quotes the path, and a pull request numbered 1404 is in it.
+        if rc != 0 and empty_on_404 and "HTTP 404" in err:
             return []  # e.g. a pull request with no analysis yet
         if rc != 0:
             raise ListingError(f"gh api failed: {err.strip()[:300]}")
@@ -272,9 +278,18 @@ def process(entries, problems, alerts, api, dry_run, verdicts,
     for entry in entries:
         mine = [a for a in alerts if _rule(a) == entry["rule_id"]]
         opened = [a for a in mine if _is_open(a)]
-        if not opened:
-            continue
         outcome, detail = entry_verdict(entry, verdicts, verdicts_error)
+        if not opened:
+            if outcome != "pass":
+                # Nothing to leave open, but the decided fact no longer
+                # holds (or cannot be shown): the run says so (FR-005,
+                # SC-004).
+                result["rules"].append({
+                    "entry": entry["id"], "rule_id": entry["rule_id"],
+                    "precondition": f"{outcome} ({detail})", "alerts": [],
+                    "not_open": sum(1 for a in mine if not _is_open(a))})
+                result["failed"] = True
+            continue
         row = {"entry": entry["id"], "rule_id": entry["rule_id"],
                "precondition": outcome if outcome == "pass"
                else f"{outcome} ({detail})", "alerts": []}
@@ -367,12 +382,12 @@ def emit(text, env):
             fh.write(text)
 
 
-def load_verdicts(path, digest, entries):
+def load_verdicts(path, digest, commit, entries):
     """(verdicts, None) or ({}, why the file was rejected)."""
     if not path:
         return {}, "no verdicts path (VERDICTS_DIR is empty)"
     try:
-        return read_verdicts(path, digest, entries), None
+        return read_verdicts(path, digest, commit, entries), None
     except VerdictsError as exc:
         return {}, str(exc)
 
@@ -408,7 +423,8 @@ def main(argv=None, env=None, api=None):
     path = args.verdicts
     if not path and env.get("VERDICTS_DIR"):
         path = os.path.join(env["VERDICTS_DIR"], VERDICTS_FILE)
-    verdicts, verdicts_error = load_verdicts(path, digest, entries)
+    verdicts, verdicts_error = load_verdicts(
+        path, digest, env.get("CHECKOUT_COMMIT", ""), entries)
     if not data:
         result = empty_result(verdicts_error)
         emit(render(result), env)

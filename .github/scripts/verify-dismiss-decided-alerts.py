@@ -26,7 +26,11 @@ Five things, each of which can fail its subject (mutation-tested below):
              a run off the default branch with the shared
              wing-commander-watch-guard composite, after the checkout and
              before its script step; no `continue-on-error`; each job's
-             timeout leaves room after its half's time budget.
+             timeout leaves room after its half's time budget; each job's
+             script step gets CHECKOUT_COMMIT from that job's own checkout
+             step's `commit` output, so the verdicts are tied to the
+             commit both halves read; the upload overwrites, so a "Re-run
+             all jobs" can upload again.
   script     dismiss_decided_alerts.py (the dismissal half) launches no
              process outside Api._gh, which launches only `gh`; it does not
              import the preconditions half or name run_precondition; and
@@ -79,6 +83,8 @@ WRITER = "dismiss"
 # for startup, the checkout, the artifact and the summary.
 TIMEOUT_MARGIN = 5 * 60
 DOWNLOAD = "actions/download-artifact@"
+UPLOAD = "actions/upload-artifact@"
+CHECKOUT = "actions/checkout@"
 TEMP_PREFIX = "${{ runner.temp }}/"
 SUBPROCESS_LAUNCHERS = {"Popen", "run", "call", "check_call", "check_output",
                         "getoutput", "getstatusoutput"}
@@ -149,6 +155,21 @@ def guard_problems(jid, body):
     if str(args.get("refuse-on", "every-run")) != "every-run":
         out.append("job {0} refusal is narrowed by refuse-on".format(jid))
     return out
+
+
+def commit_problems(jid, body):
+    """The job's script step reads CHECKOUT_COMMIT from the job's own
+    checkout step, never from the event (a re-run keeps github.sha)."""
+    steps = body.get("steps") or []
+    ids = [s.get("id") for s in steps
+           if str(s.get("uses", "")).startswith(CHECKOUT)]
+    want = {"${{{{ steps.{0}.outputs.commit }}}}".format(i) for i in ids if i}
+    for step in _run_steps(body):
+        got = str((step.get("env") or {}).get("CHECKOUT_COMMIT", "")).strip()
+        if got not in want:
+            return ["job {0}'s script step does not take CHECKOUT_COMMIT "
+                    "from its own checkout step's commit output".format(jid)]
+    return []
 
 
 def register_trigger_problems(patterns):
@@ -238,6 +259,7 @@ def workflow_problems(text):
                     "job {0} script step".format(jid),
                     step.get("timeout-minutes"), budget))
         out.extend(guard_problems(jid, body))
+        out.extend(commit_problems(jid, body))
     pre = jobs.get("preconditions")
     if isinstance(pre, dict):
         for p in _credential_free().credential_problems(
@@ -246,6 +268,13 @@ def workflow_problems(text):
         if "outputs" in pre:
             out.append("preconditions declares outputs: the verdicts reach "
                        "dismiss only as the artifact")
+        uploads = [s for s in pre.get("steps") or []
+                   if str(s.get("uses", "")).startswith(UPLOAD)]
+        if not uploads or any((s.get("with") or {}).get("overwrite") is not True
+                              for s in uploads):
+            out.append("preconditions uploads the verdicts without "
+                       "overwrite: true, so a \"Re-run all jobs\" fails at "
+                       "the upload")
     dis = jobs.get("dismiss")
     if isinstance(dis, dict):
         needs = dis.get("needs") or []
@@ -543,6 +572,21 @@ def workflow_mutations(wf_text):
         "dismiss timeout under its budget": (wf_text.replace(
             job_tail, job_tail.replace("15", "10"), 1),
             "job dismiss timeout-minutes 10 leaves under"),
+        "dismiss commit taken from the event": (wf_text.replace(
+            dis_job, dis_job.replace(
+                "CHECKOUT_COMMIT: ${{ steps.checkout.outputs.commit }}",
+                "CHECKOUT_COMMIT: ${{ github.sha }}", 1)),
+            "job dismiss's script step does not take CHECKOUT_COMMIT"),
+        "preconditions commit dropped": (wf_text.replace(
+            "          CHECKOUT_COMMIT: ${{ steps.checkout.outputs.commit }}\n",
+            "", 1),
+            "job preconditions's script step does not take CHECKOUT_COMMIT"),
+        "dismiss checkout without its id": (wf_text.replace(
+            dis_job, dis_job.replace("        id: checkout\n", "", 1)),
+            "job dismiss's script step does not take CHECKOUT_COMMIT"),
+        "upload without overwrite": (wf_text.replace(
+            "          overwrite: true\n", "", 1),
+            "uploads the verdicts without overwrite: true"),
         "dismiss script step timeout under its budget": (wf_text.replace(
             "      - name: Dismiss decided alert classes\n",
             "      - name: Dismiss decided alert classes\n"

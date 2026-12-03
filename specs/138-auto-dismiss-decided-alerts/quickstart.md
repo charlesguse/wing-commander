@@ -12,9 +12,9 @@ Prerequisite: FR-011e's prerequisite PRs are on main.
    hash mismatch, unknown rule, extra key, wrong type); and the dismissal
    half running no precondition even when the register names one.
 2. Both halves against fixtures:
-   `python .github/scripts/decided_alert_preconditions.py --register <fixture> --out <dir>/verdicts.json`,
+   `CHECKOUT_COMMIT=$(git rev-parse HEAD) python .github/scripts/decided_alert_preconditions.py --register <fixture> --out <dir>/verdicts.json`,
    then
-   `python .github/scripts/dismiss_decided_alerts.py --dry-run --register <fixture> --verdicts <dir>/verdicts.json --alerts-json <fixture>`,
+   `CHECKOUT_COMMIT=$(git rev-parse HEAD) python .github/scripts/dismiss_decided_alerts.py --dry-run --register <fixture> --verdicts <dir>/verdicts.json --alerts-json <fixture>`,
    and read both summaries against `contracts/register-and-script.md`.
 3. After the owner merges the final PR, `gh workflow run
    dismiss-decided-alerts.yml` with the empty register: expect a green run

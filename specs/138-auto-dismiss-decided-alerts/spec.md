@@ -127,7 +127,7 @@ merge and the lifecycle review gate's auto-merge.
 - The code-scanning alert listing fails or returns partial data (API error, pagination failure, rate limit): the run fails visibly and does not report "nothing to dismiss".
 - The register is empty: the run succeeds, dismisses nothing and says so.
 - The dismissal write is refused (permission, API error): the alert stays open and the run fails visibly, naming the alert.
-- The verdicts file the `preconditions` job hands the `dismiss` job is missing, unreadable, malformed, or computed from another version of the register: every entry is unevaluable, nothing is dismissed and the run fails visibly (FR-005, FR-009).
+- The verdicts file the `preconditions` job hands the `dismiss` job is missing, unreadable, malformed, or computed from another version of the register or another commit of main: every entry is unevaluable, nothing is dismissed and the run fails visibly (FR-005, FR-009).
 - An alert on a pull request's head that has not merged: the precondition is evaluated against main, never against the pull request's code (see FR-009). The alert is dismissed only when main proves the reason.
 - A precondition passes on main but the pull request itself breaks the proven fact: the pull request's own gate run for that fact goes red on the pull request, independently of this feature.
 - The register file cannot be read: the run fails visibly and dismisses nothing.

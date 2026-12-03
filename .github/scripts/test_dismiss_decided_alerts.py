@@ -21,6 +21,7 @@ import dismiss_decided_alerts as d  # noqa: E402
 import wc_decided_alert_register as reg_mod  # noqa: E402
 
 RULE = "py/example"
+COMMIT = "c" * 40  # the commit both jobs checked out
 OLD = "2026-01-01T00:00:00Z"
 
 
@@ -99,7 +100,7 @@ class Base(unittest.TestCase):
         return reg
 
     def write_verdicts(self, reg, register, verdicts=None, doc=None,
-                       digest=None):
+                       digest=None, commit=COMMIT):
         if doc is None:
             if isinstance(verdicts, list):
                 records = verdicts
@@ -115,18 +116,19 @@ class Base(unittest.TestCase):
                 real = digest_of(reg)
             except OSError:
                 real = "0" * 64
-            doc = {"register_sha256": digest or real, "verdicts": records}
+            doc = {"register_sha256": digest or real, "commit": commit,
+                   "verdicts": records}
         self.verdicts_path.write_text(
             doc if isinstance(doc, str) else json.dumps(doc), encoding="utf-8")
 
     def run_main(self, register, api, env=None, extra=(), verdicts=None,
-                 doc=None, digest=None, write=True):
+                 doc=None, digest=None, write=True, commit=COMMIT):
         reg = self.write_register(register)
         if write:
-            self.write_verdicts(reg, register, verdicts, doc, digest)
+            self.write_verdicts(reg, register, verdicts, doc, digest, commit)
         self.summary.unlink(missing_ok=True)  # emit() appends
         e = {"GITHUB_STEP_SUMMARY": str(self.summary),
-             "VERDICTS_DIR": self.tmp.name}
+             "VERDICTS_DIR": self.tmp.name, "CHECKOUT_COMMIT": COMMIT}
         e.update(env or {})
         rc = d.main(["--register", str(reg), *extra], env=e, api=api)
         text = self.summary.read_text() if self.summary.exists() else ""
@@ -220,7 +222,8 @@ class Foundations(Base):
             self.write_verdicts(path, data)
             rc = d.main(["--register", str(path),
                          "--verdicts", str(self.verdicts_path)],
-                        env={"GITHUB_STEP_SUMMARY": str(self.summary)},
+                        env={"GITHUB_STEP_SUMMARY": str(self.summary),
+                             "CHECKOUT_COMMIT": COMMIT},
                         api=FakeApi([alert(1)]))
             self.assertEqual(rc, 0)
             self.assertIn("register is empty", self.summary.read_text())
@@ -372,6 +375,32 @@ class Failures(Base):
                                                 "detail": "timed out"}])
         self.assertIn("precondition unevaluable (timed out)", text)
 
+    def test_failing_verdict_fails_the_run_with_no_open_alert(self):
+        # SC-004: a precondition that stops passing is seen on the first
+        # run after, not only once an alert of its rule appears.
+        for verdicts, shown in (
+                ({RULE: "fail"}, "precondition fail (exit status 0)"),
+                ([{"rule_id": RULE, "verdict": "unevaluable",
+                   "detail": "could not start"}],
+                 "precondition unevaluable (could not start)"),
+                ({RULE: "-"},
+                 "precondition unevaluable (no verdict for this entry)")):
+            with self.subTest(verdicts=verdicts):
+                api = FakeApi([alert(1, state="dismissed"),
+                               alert(2, rule="py/other")])
+                rc, text = self.run_main([entry()], api, verdicts=verdicts)
+                self.assertEqual(rc, 1, text)
+                self.assertEqual(api.patches, [])
+                self.assertIn(f"`ex` rule `{RULE}`: {shown}", text)
+                self.assertIn("Outcome: failed", text)
+                self.assertNotIn("Nothing to dismiss", text)
+
+    def test_passing_verdict_with_no_open_alert_is_ok(self):
+        api = FakeApi([alert(1, state="dismissed")])
+        rc, text = self.run_main([entry()], api)
+        self.assertEqual(rc, 0, text)
+        self.assertIn("Outcome: ok", text)
+
     def test_missing_record_is_unevaluable_and_others_proceed(self):
         api = FakeApi([alert(1), alert(2, rule="py/b")])
         reg = [entry(), entry(id="b", rule_id="py/b", note="b ok")]
@@ -502,6 +531,22 @@ class Untouched(Base):
                 return 0, json.dumps([[{"number": 1}]]), ""
         got = Gh("o/r").list_alerts()
         self.assertEqual([a["number"] for a in got], [1])
+
+    def test_pr_listing_failure_quoting_404_is_a_failure(self):
+        # A timed-out listing's message quotes its path, and pull request
+        # #1404's path contains "404": that is a failed listing (FR-003),
+        # not a pull request with no analysis.
+        class Gh(d.Api):
+            def _gh(self, args):
+                path = args[-1]
+                if "pulls?" in path:
+                    return 0, json.dumps([[{"number": 1404}]]), ""
+                if "ref=refs/pull/1404/merge" in path:
+                    return 1, "", (f"Command '['gh', 'api', '{path}']' "
+                                   "timed out after 120 seconds")
+                return 0, json.dumps([[{"number": 1}]]), ""
+        with self.assertRaises(d.ListingError):
+            Gh("o/r").list_alerts()
 
     def test_main_branch_copy_keeps_pr_ref_for_check_report(self):
         class Gh(d.Api):
@@ -650,7 +695,8 @@ class TamperedVerdicts(Base):
         api = FakeApi([alert(1)])
         reg = self.write_register([entry()])
         rc = d.main(["--register", str(reg)],
-                    env={"GITHUB_STEP_SUMMARY": str(self.summary)}, api=api)
+                    env={"GITHUB_STEP_SUMMARY": str(self.summary),
+                         "CHECKOUT_COMMIT": COMMIT}, api=api)
         self.assertEqual(rc, 1)
         self.assertEqual(api.patches, [])
         self.assertIn("VERDICTS_DIR is empty", self.summary.read_text())
@@ -669,9 +715,10 @@ class TamperedVerdicts(Base):
 
     def test_extra_top_level_field(self):
         reg = self.write_register([entry()])
-        self.assert_rejected("exactly `register_sha256` and `verdicts`", doc={
-            "register_sha256": digest_of(reg), "verdicts": [self.record()],
-            "dismiss": [1]})
+        self.assert_rejected("exactly `register_sha256`, `commit` and "
+                             "`verdicts`", doc={
+            "register_sha256": digest_of(reg), "commit": COMMIT,
+            "verdicts": [self.record()], "dismiss": [1]})
 
     def test_extra_record_field(self):
         self.assert_rejected("exactly `rule_id`", verdicts=[
@@ -690,11 +737,37 @@ class TamperedVerdicts(Base):
     def test_verdicts_not_a_list(self):
         reg = self.write_register([entry()])
         self.assert_rejected("`verdicts` is not an array", doc={
-            "register_sha256": digest_of(reg), "verdicts": {RULE: "pass"}})
+            "register_sha256": digest_of(reg), "commit": COMMIT,
+            "verdicts": {RULE: "pass"}})
 
     def test_digest_not_hex(self):
         self.assert_rejected("not a sha256 hex digest", doc={
-            "register_sha256": "x", "verdicts": [self.record()]})
+            "register_sha256": "x", "commit": COMMIT,
+            "verdicts": [self.record()]})
+
+    def test_verdicts_from_another_commit_of_main(self):
+        # main moved between the jobs, or "Re-run failed jobs" handed the
+        # dismiss job an earlier attempt's artifact: same register, other
+        # commit. The pass it records is not about the code this job read.
+        self.assert_rejected("computed at another commit", commit="d" * 40)
+
+    def test_verdicts_without_a_commit(self):
+        reg = self.write_register([entry()])
+        self.assert_rejected("exactly `register_sha256`, `commit` and "
+                             "`verdicts`", doc={
+            "register_sha256": digest_of(reg), "verdicts": [self.record()]})
+
+    def test_commit_not_a_sha(self):
+        for bad in ("main", "C" * 40, 40, None):
+            with self.subTest(commit=bad):
+                self.assert_rejected("`commit` is not a commit SHA",
+                                     commit=bad)
+
+    def test_own_checkout_commit_unknown(self):
+        for own in ("", "main"):
+            with self.subTest(own=own):
+                self.assert_rejected("checkout commit is unknown",
+                                     env={"CHECKOUT_COMMIT": own})
 
     def test_duplicate_record(self):
         self.assert_rejected("repeats a rule",
@@ -762,7 +835,7 @@ class Preconditions(unittest.TestCase):
         reg.write_text(register if isinstance(register, str)
                        else json.dumps(register), encoding="utf-8")
         e = {"GITHUB_STEP_SUMMARY": str(self.summary),
-             "VERDICTS_DIR": str(self.out.parent)}
+             "VERDICTS_DIR": str(self.out.parent), "CHECKOUT_COMMIT": COMMIT}
         e.update(env or {})
         self.summary.unlink(missing_ok=True)  # emit() appends
         self.out.unlink(missing_ok=True)
@@ -781,6 +854,7 @@ class Preconditions(unittest.TestCase):
         rc, text, doc, reg = self.run_pc(register)
         self.assertEqual(rc, 0, text)
         self.assertEqual(doc["register_sha256"], digest_of(reg))
+        self.assertEqual(doc["commit"], COMMIT)
         self.assertEqual(doc["verdicts"], [
             {"rule_id": RULE, "verdict": "pass", "detail": "exit status 0"},
             {"rule_id": "py/b", "verdict": "fail", "detail": "exit status 1"},
@@ -789,7 +863,7 @@ class Preconditions(unittest.TestCase):
             {"rule_id": "py/e", "verdict": "unevaluable",
              "detail": "could not start"}])
         # what it writes, the dismissal half accepts
-        got = reg_mod.read_verdicts(str(self.out), digest_of(reg),
+        got = reg_mod.read_verdicts(str(self.out), digest_of(reg), COMMIT,
                                     reg_mod.validate_register(register)[0])
         self.assertEqual(got[RULE], ("pass", "exit status 0"))
 
@@ -804,7 +878,7 @@ class Preconditions(unittest.TestCase):
         rc, text, doc, reg = self.run_pc([])
         self.assertEqual(rc, 0)
         self.assertEqual(doc, {"register_sha256": digest_of(reg),
-                               "verdicts": []})
+                               "commit": COMMIT, "verdicts": []})
 
     def test_malformed_entry_is_not_run(self):
         marker = Path(self.tmp.name) / "ran"
@@ -824,7 +898,7 @@ class Preconditions(unittest.TestCase):
         self.assertFalse(marker.exists())
         self.assertIn("paused", text)
         self.assertEqual(doc, {"register_sha256": digest_of(reg),
-                               "verdicts": []})
+                               "commit": COMMIT, "verdicts": []})
 
     def test_unreadable_register_fails_and_writes_nothing(self):
         rc, text, doc, _ = self.run_pc("{not json")
@@ -837,6 +911,21 @@ class Preconditions(unittest.TestCase):
                                     env={"DECIDED_ALERTS_PAUSED": "true"})
         self.assertEqual(rc, 0)
         self.assertEqual(doc["register_sha256"], pc.NO_DIGEST)
+
+    def test_no_checkout_commit_fails_and_writes_nothing(self):
+        for bad in ("", "main", "c" * 39):
+            with self.subTest(commit=bad):
+                rc, text, doc, _ = self.run_pc(
+                    [entry()], env={"CHECKOUT_COMMIT": bad})
+                self.assertEqual(rc, 1)
+                self.assertIsNone(doc)
+                self.assertIn("CHECKOUT_COMMIT is not a commit SHA", text)
+
+    def test_paused_without_a_commit_matches_no_commit(self):
+        rc, _, doc, _ = self.run_pc([entry()], env={
+            "DECIDED_ALERTS_PAUSED": "true", "CHECKOUT_COMMIT": ""})
+        self.assertEqual(rc, 0)
+        self.assertEqual(doc["commit"], pc.NO_COMMIT)
 
     def test_no_verdicts_path_fails(self):
         rc, text, _, _ = self.run_pc([], env={"VERDICTS_DIR": ""})

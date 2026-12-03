@@ -19,6 +19,7 @@ own.
 ### `.github/scripts/decided_alert_preconditions.py` (the `preconditions` job)
 
 Environment: `VERDICTS_DIR` (the workflow sets it under `runner.temp`),
+`CHECKOUT_COMMIT` (the checkout step's `commit` output),
 `DECIDED_ALERTS_PAUSED`, `GITHUB_STEP_SUMMARY`; no token.
 Flags (test-only): `--register PATH`, `--out PATH` (replaces
 `$VERDICTS_DIR/verdicts.json`).
@@ -37,8 +38,9 @@ Exit codes: `0` whenever the verdicts file was written, whatever the
 verdicts (a failed precondition is the `dismiss` job's to report; failing
 here would skip the dismissals other entries earned); also `0` while
 paused, when it runs nothing and writes an empty verdicts file. `1` when the
-register cannot be read (not paused) or the file cannot be written: the
-`dismiss` job is then skipped and the run is red.
+register cannot be read (not paused), `CHECKOUT_COMMIT` is not a commit SHA
+(not paused), or the file cannot be written: the `dismiss` job is then
+skipped and the run is red.
 
 The boundary is the job, not the process: this job holds `contents: read`
 and no credential, so a precondition cannot reach the write token, which
@@ -51,7 +53,8 @@ the register.
 ### `.github/scripts/dismiss_decided_alerts.py` (the `dismiss` job)
 
 Environment: `GH_TOKEN` (the workflow's `GITHUB_TOKEN`), `GITHUB_REPOSITORY`,
-`VERDICTS_DIR`, `DECIDED_ALERTS_PAUSED` (the workflow sets it from
+`VERDICTS_DIR`, `CHECKOUT_COMMIT` (the checkout step's `commit` output),
+`DECIDED_ALERTS_PAUSED` (the workflow sets it from
 `vars.WING_COMMANDER_DECIDED_ALERTS_PAUSED == 'true'`; only `true` pauses),
 `GITHUB_STEP_SUMMARY`.
 Flags (test-only): `--register PATH`, `--verdicts PATH`, `--alerts-json
@@ -61,10 +64,14 @@ Runs no register command: its only process launch is the `gh` call in
 `Api._gh`. It reads the register itself, validates it, and reads the
 verdicts file with `read_verdicts`. An open alert is dismissed only when its
 entry is valid in this read, the file's `register_sha256` matches this
-read's register, and the entry's record says `pass`. A valid entry with no
-record is `unevaluable`. A missing, unreadable or malformed file, a record
-naming no valid entry, an extra key, a wrong type, a duplicate record or a
-hash mismatch rejects the whole file: every entry is `unevaluable`, nothing
+read's register, its `commit` matches this job's own checkout, and the
+entry's record says `pass`. A valid entry with no record is `unevaluable`.
+A `fail` or `unevaluable` entry fails the run whether or not its rule has
+an open alert (FR-005, SC-004). A missing, unreadable or malformed file, a record
+naming no valid entry, an extra key, a wrong type, a duplicate record, a
+hash mismatch or a commit mismatch (`main` moved between the jobs, or a
+"Re-run failed jobs" handed this job an earlier attempt's verdicts)
+rejects the whole file: every entry is `unevaluable`, nothing
 is dismissed, the summary says why and the run fails.
 
 Exit codes: `0` ok, paused, or empty register with a valid verdicts file;
@@ -104,7 +111,8 @@ main (`ref: ${{ github.event.repository.default_branch }}`,
   or id-token anywhere in it, no `environment:`, no `outputs:`. Steps:
   checkout, refusal, one `run:` calling `decided_alert_preconditions.py`,
   then `actions/upload-artifact` of `verdicts.json` as
-  `decided-alert-verdicts` (`if-no-files-found: error`). 20-minute timeout.
+  `decided-alert-verdicts` (`if-no-files-found: error`, `overwrite: true`
+  so a "Re-run all jobs" can upload again under the same name). 20-minute timeout.
 - `dismiss`: `needs: preconditions`; permissions exactly `contents: read`
   and `security-events: write`. Steps: checkout, refusal,
   `actions/download-artifact` of `decided-alert-verdicts` into
