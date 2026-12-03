@@ -508,7 +508,7 @@ jobs:
             findings (an empty array when there are none):
 
             ```wing-commander-review-findings
-            [{"title": "one line", "what": "one line, no line breaks",
+            [{"title": "one line, at most 120 characters", "what": "one line, no line breaks",
               "evidence": {"file_paths": ["..."], "detail": "optional"},
               "in_scope": true|false,
               "fingerprint_basis": {"file_path": "...", "gate_or_artifact": "one line naming the requirement or artifact"}}]

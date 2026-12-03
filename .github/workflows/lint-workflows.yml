@@ -3940,7 +3940,9 @@ jobs:
       # board review finding schema carries in_scope as a required field
       # distinct from spec 056's stage-finding.schema.json -- a malformed
       # entry (any one required field missing) must be rejected, named,
-      # never defaulted.
+      # never defaulted. It also holds every reviewer prompt that asks for
+      # a wing-commander-review-findings block to state the schema's title
+      # limit (#889).
       - name: Gate 85 — board review finding schema rejects every malformed required field
         if: "!cancelled()"
         run: python3 .github/scripts/verify-board-review-finding-schema.py --self-test

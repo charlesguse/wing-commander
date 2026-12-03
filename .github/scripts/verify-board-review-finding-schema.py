@@ -25,6 +25,11 @@ Just enough of JSON Schema draft 2020-12 to express this one document:
 object (required/additionalProperties/properties), array
 (minItems/items), and string (maxLength, pattern). Not a general-purpose
 validator.
+
+It also checks every reviewer prompt under .github/workflows/ that asks for
+a `wing-commander-review-findings` block: the prompt's example title must
+state the schema's title maxLength ("at most 120 characters"), so the
+agent is told the limit its output is held to (#889).
 """
 import argparse
 import glob
@@ -149,6 +154,97 @@ def validate_finding(obj):
 
 
 # ----------------------------------------------------------------------------
+# Prompt check: every reviewer prompt that asks for a
+# `wing-commander-review-findings` block states the schema's title limit.
+# The schema is the limit's one home; a prompt that leaves the limit out
+# gets titles over it, and each one fails a spec-pr-review round outright
+# (four rounds in a row on 2026-12-03, #889) or is dropped by the
+# lifecycle review gate and the board loop. The prompt names the number as
+# a literal, so this check holds it equal to the schema's maxLength: a
+# change to either without the other turns Gate 85 red.
+# ----------------------------------------------------------------------------
+WORKFLOWS_DIR = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "workflows")
+FINDINGS_FENCE = "```wing-commander-review-findings"
+TITLE_MAX_LENGTH = ITEM_SCHEMA["properties"]["title"]["maxLength"]
+_PROMPT_TITLE_LIMIT_RE = re.compile(r'"title":\s*"[^"\n]*\bat most (\d+) characters\b')
+
+
+def prompt_title_limit_errors(text, label, limit=TITLE_MAX_LENGTH):
+    """-> (fences_seen, [error, ...]) for every findings fence in `text`
+    whose example `title` does not say "at most <limit> characters"."""
+    lines = text.splitlines()
+    seen = 0
+    errors = []
+    for i, line in enumerate(lines):
+        if line.strip() != FINDINGS_FENCE:
+            continue
+        seen += 1
+        block = []
+        for nxt in lines[i + 1:]:
+            if nxt.strip() == "```":
+                break
+            block.append(nxt)
+        match = _PROMPT_TITLE_LIMIT_RE.search("\n".join(block))
+        if match is None:
+            errors.append("{0}:{1}: the findings block's example title does not "
+                          "state the limit (\"at most {2} characters\")".format(label, i + 1, limit))
+        elif int(match.group(1)) != limit:
+            errors.append("{0}:{1}: the findings block's example title states "
+                          "{2} characters, the schema's title maxLength is {3}".format(
+                              label, i + 1, match.group(1), limit))
+    return seen, errors
+
+
+def check_prompts(workflows_dir=WORKFLOWS_DIR):
+    """-> [error, ...] over every workflow; no findings fence at all is an
+    error too, so the check cannot pass by matching nothing."""
+    seen = 0
+    errors = []
+    for path in sorted(glob.glob(os.path.join(workflows_dir, "*.yml"))):
+        with open(path, encoding="utf-8") as fh:
+            n, errs = prompt_title_limit_errors(fh.read(), os.path.basename(path))
+        seen += n
+        errors.extend(errs)
+    if seen == 0:
+        errors.append("no ```wing-commander-review-findings prompt found under "
+                      "{0} -- the prompt check matched nothing".format(workflows_dir))
+    return errors
+
+
+_PROMPT_MUTANTS = (
+    # (label, example title line, expected to pass)
+    ("states-the-limit", '[{"title": "one line, at most %d characters", "what": "x",' % TITLE_MAX_LENGTH, True),
+    ("no-limit", '[{"title": "one line", "what": "x",', False),
+    ("wrong-limit", '[{"title": "one line, at most %d characters", "what": "x",' % (TITLE_MAX_LENGTH + 80), False),
+    ("limit-outside-title", '[{"title": "one line", "what": "at most %d characters",' % TITLE_MAX_LENGTH, False),
+)
+
+
+def prompt_self_test():
+    bad = 0
+    for label, title_line, expect_ok in _PROMPT_MUTANTS:
+        text = "          prompt: |\n            {0}\n            {1}\n            ```\n".format(
+            FINDINGS_FENCE, title_line)
+        seen, errors = prompt_title_limit_errors(text, label)
+        ok = seen == 1 and not errors
+        if ok != expect_ok:
+            bad += 1
+            print("[FAIL] prompt mutant {0}: expected {1}, got {2}".format(
+                label, "pass" if expect_ok else "rejection", errors or "pass"))
+        else:
+            print("[ok] prompt mutant {0}: {1}".format(
+                label, "passes" if ok else "rejected ({0})".format(errors[0])))
+    for err in check_prompts():
+        bad += 1
+        print("[FAIL] {0}".format(err))
+    if not bad:
+        print("[ok] every reviewer prompt under .github/workflows/ states the "
+              "schema's title limit ({0} characters)".format(TITLE_MAX_LENGTH))
+    return bad
+
+
+# ----------------------------------------------------------------------------
 # Self-test: one well-formed finding (validates) and one per omitted
 # required field (title, what, evidence.file_paths, in_scope,
 # fingerprint_basis) -- each rejected with the missing field named
@@ -200,6 +296,7 @@ def self_test():
     if total == 0:
         print("[FAIL] no fixtures found under {0}".format(FIXTURES_DIR))
         return 1
+    bad += prompt_self_test()
     print("verify-board-review-finding-schema self-test: {0}/{1} fixtures "
           "behaved as specified.".format(total - bad, total))
     return 1 if bad else 0
