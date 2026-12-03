@@ -25,6 +25,11 @@ Just enough of JSON Schema draft 2020-12 to express this one document:
 object (required/additionalProperties/properties), array
 (minItems/items), and string (maxLength, pattern). Not a general-purpose
 validator.
+
+It also checks every reviewer prompt under .github/workflows/ and
+.github/actions/ that asks for a `wing-commander-review-findings` block: the prompt's example title must
+state the schema's title maxLength ("at most 120 characters"), so the
+agent is told the limit its output is held to (#889).
 """
 import argparse
 import glob
@@ -149,6 +154,173 @@ def validate_finding(obj):
 
 
 # ----------------------------------------------------------------------------
+# Prompt check: every reviewer prompt that asks for a
+# `wing-commander-review-findings` block states the schema's title limit.
+# The schema is the limit's one home; a prompt that leaves the limit out
+# gets titles over it, and each one fails a spec-pr-review round outright
+# (four rounds in a row on 2026-12-03, #889) or is dropped by the
+# lifecycle review gate and the board loop. The prompt names the number as
+# a literal, so this check holds it equal to the schema's maxLength: a
+# change to either without the other turns Gate 85 red.
+# ----------------------------------------------------------------------------
+GITHUB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+FINDINGS_FENCE = "```wing-commander-review-findings"
+TITLE_MAX_LENGTH = ITEM_SCHEMA["properties"]["title"]["maxLength"]
+_PROMPT_TITLE_LIMIT_RE = re.compile(r'"title":\s*"[^"\n]*\bat most (\d+) characters\b')
+# A file that parses the reviewer's block (the workflow step that reads the
+# agent's output) carries its own prompt, so it must hold at least one fence
+# this check recognised; otherwise a prompt whose fence line drifted from
+# the exact form above, or that moved out of the scanned files, would drop
+# out of the check while the other prompts kept it green.
+_FINDINGS_CONSUMER_RE = re.compile(
+    r'extract_fenced_json\([^)]*["\']wing-commander-review-findings["\']')
+
+
+def prompt_title_limit_errors(text, label, limit=TITLE_MAX_LENGTH):
+    """-> (fences_seen, [error, ...]) for every findings fence in `text`
+    whose example `title` does not say "at most <limit> characters"."""
+    lines = text.splitlines()
+    seen = 0
+    errors = []
+    for i, line in enumerate(lines):
+        if line.strip() != FINDINGS_FENCE:
+            continue
+        seen += 1
+        block = []
+        for nxt in lines[i + 1:]:
+            if nxt.strip() == "```":
+                break
+            block.append(nxt)
+        match = _PROMPT_TITLE_LIMIT_RE.search("\n".join(block))
+        if match is None:
+            errors.append("{0}:{1}: the findings block's example title does not "
+                          "state the limit (\"at most {2} characters\")".format(label, i + 1, limit))
+        elif int(match.group(1)) != limit:
+            errors.append("{0}:{1}: the findings block's example title states "
+                          "{2} characters, the schema's title maxLength is {3}".format(
+                              label, i + 1, match.group(1), limit))
+    return seen, errors
+
+
+def _prompt_files(github_dir):
+    """Every workflow and every composite action under `github_dir`: a
+    reviewer prompt moved into a composite (CLAUDE.md's single-home rule)
+    is still checked."""
+    found = []
+    for pattern in ("workflows/*.yml", "workflows/*.yaml",
+                    "actions/**/*.yml", "actions/**/*.yaml"):
+        found.extend(glob.glob(os.path.join(github_dir, pattern), recursive=True))
+    return sorted(set(found))
+
+
+def check_prompts(github_dir=GITHUB_DIR):
+    """-> [error, ...] over every workflow and composite action; no
+    findings fence at all is an error too, so the check cannot pass by
+    matching nothing."""
+    seen = 0
+    errors = []
+    for path in _prompt_files(github_dir):
+        label = os.path.relpath(path, github_dir)
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        n, errs = prompt_title_limit_errors(text, label)
+        seen += n
+        errors.extend(errs)
+        if n == 0 and _FINDINGS_CONSUMER_RE.search(text):
+            errors.append("{0}: parses a wing-commander-review-findings block but "
+                          "holds no line that is exactly {1} -- its prompt was not "
+                          "checked for the title limit".format(label, FINDINGS_FENCE))
+    if seen == 0:
+        errors.append("no ```wing-commander-review-findings prompt found under "
+                      "{0} -- the prompt check matched nothing".format(github_dir))
+    return errors
+
+
+_PROMPT_MUTANTS = (
+    # (label, example title line, expected to pass)
+    ("states-the-limit", '[{"title": "one line, at most %d characters", "what": "x",' % TITLE_MAX_LENGTH, True),
+    ("no-limit", '[{"title": "one line", "what": "x",', False),
+    ("wrong-limit", '[{"title": "one line, at most %d characters", "what": "x",' % (TITLE_MAX_LENGTH + 80), False),
+    ("limit-outside-title", '[{"title": "one line", "what": "at most %d characters",' % TITLE_MAX_LENGTH, False),
+)
+
+
+def _composite_prompt_self_test():
+    """A prompt in a composite action is checked like one in a workflow:
+    a tree whose only unstated limit sits in actions/x/action.yml must be
+    rejected, naming that file."""
+    import tempfile
+    good = "{0}\n[{{\"title\": \"one line, at most {1} characters\"}}]\n```\n".format(
+        FINDINGS_FENCE, TITLE_MAX_LENGTH)
+    unstated = "{0}\n[{{\"title\": \"one line\"}}]\n```\n".format(FINDINGS_FENCE)
+    with tempfile.TemporaryDirectory() as root:
+        os.makedirs(os.path.join(root, "workflows"))
+        os.makedirs(os.path.join(root, "actions", "x"))
+        with open(os.path.join(root, "workflows", "ok.yml"), "w", encoding="utf-8") as fh:
+            fh.write(good)
+        with open(os.path.join(root, "actions", "x", "action.yml"), "w", encoding="utf-8") as fh:
+            fh.write(unstated)
+        errors = check_prompts(root)
+    want = os.path.join("actions", "x", "action.yml")
+    if len(errors) == 1 and errors[0].startswith(want + ":"):
+        print("[ok] prompt mutant composite-action: rejected ({0})".format(errors[0]))
+        return 0
+    print("[FAIL] prompt mutant composite-action: expected one rejection naming "
+          "{0}, got {1}".format(want, errors or "pass"))
+    return 1
+
+
+def _consumer_prompt_self_test():
+    """A file that parses the findings block but whose prompt fence the
+    check does not recognise (here, a drifted fence line) is rejected,
+    naming that file, even though another prompt states the limit."""
+    import tempfile
+    good = "{0}\n[{{\"title\": \"one line, at most {1} characters\"}}]\n```\n".format(
+        FINDINGS_FENCE, TITLE_MAX_LENGTH)
+    drifted = ("Reply with {0} json\n[{{\"title\": \"one line\"}}]\n```\n"
+               "parsed, err = extract_fenced_json(text, \"wing-commander-review-findings\")\n"
+               ).format(FINDINGS_FENCE)
+    with tempfile.TemporaryDirectory() as root:
+        os.makedirs(os.path.join(root, "workflows"))
+        with open(os.path.join(root, "workflows", "ok.yml"), "w", encoding="utf-8") as fh:
+            fh.write(good)
+        with open(os.path.join(root, "workflows", "drifted.yml"), "w", encoding="utf-8") as fh:
+            fh.write(drifted)
+        errors = check_prompts(root)
+    want = os.path.join("workflows", "drifted.yml")
+    if len(errors) == 1 and errors[0].startswith(want + ":"):
+        print("[ok] prompt mutant unrecognised-fence: rejected ({0})".format(errors[0]))
+        return 0
+    print("[FAIL] prompt mutant unrecognised-fence: expected one rejection naming "
+          "{0}, got {1}".format(want, errors or "pass"))
+    return 1
+
+
+def prompt_self_test():
+    bad = _composite_prompt_self_test() + _consumer_prompt_self_test()
+    for label, title_line, expect_ok in _PROMPT_MUTANTS:
+        text = "          prompt: |\n            {0}\n            {1}\n            ```\n".format(
+            FINDINGS_FENCE, title_line)
+        seen, errors = prompt_title_limit_errors(text, label)
+        ok = seen == 1 and not errors
+        if ok != expect_ok:
+            bad += 1
+            print("[FAIL] prompt mutant {0}: expected {1}, got {2}".format(
+                label, "pass" if expect_ok else "rejection", errors or "pass"))
+        else:
+            print("[ok] prompt mutant {0}: {1}".format(
+                label, "passes" if ok else "rejected ({0})".format(errors[0])))
+    for err in check_prompts():
+        bad += 1
+        print("[FAIL] {0}".format(err))
+    if not bad:
+        print("[ok] every reviewer prompt under .github/workflows/ and "
+              ".github/actions/ states the schema's title limit ({0} "
+              "characters)".format(TITLE_MAX_LENGTH))
+    return bad
+
+
+# ----------------------------------------------------------------------------
 # Self-test: one well-formed finding (validates) and one per omitted
 # required field (title, what, evidence.file_paths, in_scope,
 # fingerprint_basis) -- each rejected with the missing field named
@@ -200,9 +372,12 @@ def self_test():
     if total == 0:
         print("[FAIL] no fixtures found under {0}".format(FIXTURES_DIR))
         return 1
+    # The fixture count covers the fixtures alone; the prompt check reports
+    # its own failures above, so they never show up as a failed fixture.
     print("verify-board-review-finding-schema self-test: {0}/{1} fixtures "
           "behaved as specified.".format(total - bad, total))
-    return 1 if bad else 0
+    prompt_bad = prompt_self_test()
+    return 1 if bad or prompt_bad else 0
 
 
 def main():
