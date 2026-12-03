@@ -289,7 +289,7 @@ walks through the two-minute setup.
 | 2 · Build stages | implement ⟲ converge, finalize, cleanup, rebase | ✅ done |
 | 3 · Hardening & observability | per-run agent metrics (turns/tokens/cost), failure-mode polish | ✅ done |
 | 4 · Extraction | stages become reusable `workflow_call` workflows; consuming repos keep thin event wrappers + their own `specify init` output | ✅ done — [docs/adoption.md](docs/adoption.md) |
-| 5 · Bounded autonomy | the pipeline works its own board and merges what the constitution lets it: board fixes, verified upgrades, then final PRs | in progress — the open "Roadmap" issue tracks it |
+| 5 · Bounded autonomy | the pipeline works its own board and merges what the constitution lets it: board fixes, then final PRs (a Spec Kit bump PR is the owner's to merge) | in progress — the open "Roadmap" issue tracks it |
 
 Each milestone is built *through* the pipeline itself (constitution I): open an
 issue, get the `spec-request` label, and the stages above carry it to a PR.

@@ -118,6 +118,17 @@ def bump_evidence(snapshot, bot_login):
                                                 record, snapshot.get("verificationRun"), head))}
 
 
+def condition_name_copies(run_code):
+    """The merge condition and bump evidence names `run_code` carries, each a
+    copy of a rule whose one home is board_merge.py (CLAUDE.md). `switch_on`
+    and `review_converged` also name payload keys the merge job passes in.
+    The bump evidence names stay scanned although no merge reads them: the
+    merge evidence audit does (pass 1 of the review of #1484)."""
+    names = ((set(board_merge.CONDITIONS_FIX) | set(BUMP_EVIDENCE))
+             - set(READINESS_CONDITIONS) - {"switch_on", "review_converged"})
+    return sorted(name for name in names if name in run_code)
+
+
 def check_bump_evidence_fixtures():
     passes = sorted(glob.glob(os.path.join(FIXTURES_DIR, "bump-evidence-pass*.json")))
     if not passes:
@@ -847,16 +858,15 @@ def check_board_loop():
     else:
         ok("merge runs as the App and prove-gate takes its closed event")
 
-    # The decision logic has one home: board_merge.py (CLAUDE.md). `switch_on`
-    # and `review_converged` also name payload keys the job passes in.
-    names = (set(board_merge.CONDITIONS_FIX)
-             - set(READINESS_CONDITIONS) - {"switch_on", "review_converged"})
+    # The decision logic has one home: board_merge.py (CLAUDE.md).
     for path in sorted(glob.glob(os.path.join(WORKFLOWS_DIR, "*.yml"))):
         with open(path, encoding="utf-8") as fh:
             body = _run_blocks_text(fh.read().splitlines())
-        for name in sorted(names):
-            if name in body:
-                fail("{0} carries the merge condition name {1}; it lives in board_merge.py only".format(path, name))
+        for name in condition_name_copies(body):
+            fail("{0} carries the merge condition name {1}; it lives in board_merge.py only".format(path, name))
+    for name in ("attributed_to_auto_update", "verification_passed_at_head"):
+        if name not in condition_name_copies("python3 -c 'print({0})'".format(name)):
+            fail("the single-home scan no longer sees the bump evidence name {0} in a workflow".format(name))
         if "not mergeable" in body or "approving review" in body:
             fail("{0} carries a refusal regex; classify_refusal() is its one home".format(path))
 
@@ -1304,6 +1314,18 @@ BUMP_MERGE_MODULE_PATTERNS = (
 )
 
 
+def _converged_verdict(snapshot):
+    """The review job's converged verdict for `snapshot`'s PR at its head, so
+    a fix-class decide() on it is blocked by eligible_class alone (pass 1 of
+    the review of #1484: with no verdict, review_converged blocked it too and
+    the "passed off as a fix" probe could never fail)."""
+    return _bot_comment("Review round 2 converged -- zero open in-scope findings on PR #{0} (head {1}). "
+                        "Proceeding to readiness.\n\n<!-- wing-commander-board-item: "
+                        "{{\"step\": \"readiness\"}} -->".format(snapshot.get("number"),
+                                                                 snapshot.get("headRefOid")), 99,
+                        "2026-10-20T00:00:00Z")
+
+
 def bump_merge_path_problems(merge_code, module_source, decide, merge_classes, verified_bump, bot):
     """Every way a board-loop merge path for a Spec Kit bump PR has shown up
     (or could): the merge job's run code scanning for a bump candidate,
@@ -1322,7 +1344,8 @@ def bump_merge_path_problems(merge_code, module_source, decide, merge_classes, v
     for klass in ("bump", "fix"):
         payload = {"class": klass, "snapshot": verified_bump, "bot_login": bot, "paused": False,
                    "switch_on": True, "review_converged": True, "backstop_holds": True,
-                   "readiness_head_sha": verified_bump.get("headRefOid"), "issue_comments": []}
+                   "readiness_head_sha": verified_bump.get("headRefOid"),
+                   "issue_comments": [_converged_verdict(verified_bump)]}
         try:
             decision = decide(payload)
         except ValueError:
@@ -1334,10 +1357,23 @@ def bump_merge_path_problems(merge_code, module_source, decide, merge_classes, v
 
 def check_no_bump_merge_path():
     bot = "wing-commander[bot]"
-    verified = _bump_snapshot(11, "2026-10-11T00:00:00Z", "jjj1", [_verified("jjj1", 70)])
+    # A hex head: the converged review verdict names it (_REVIEW_CONVERGED_RE).
+    verified = _bump_snapshot(11, "2026-10-11T00:00:00Z", "abc1234", [_verified("abc1234", 70)])
     if not all(bump_evidence(verified, bot).values()):
         fail("no-bump-merge self-test: the verified bump PR fixture is not fully verified: {0}".format(
             bump_evidence(verified, bot)))
+    # The "passed off as a fix" probe is only a probe when eligible_class is
+    # the one fix condition that blocks the verified bump PR.
+    as_fix = board_merge.decide({"class": "fix", "snapshot": verified, "bot_login": bot, "paused": False,
+                                 "switch_on": True, "review_converged": True, "backstop_holds": True,
+                                 "readiness_head_sha": verified.get("headRefOid"),
+                                 "issue_comments": [_converged_verdict(verified)]})
+    blocking = sorted(name for name, held in as_fix["conditions"].items() if not held)
+    if blocking != ["eligible_class"]:
+        fail("no-bump-merge self-test: a verified bump PR passed off as a fix is blocked by {0}, not by "
+             "eligible_class alone, so the probe cannot see eligible_class accept it".format(blocking))
+    else:
+        ok("a verified bump PR passed off as a fix is blocked by eligible_class alone")
     with open(BOARD_LOOP, encoding="utf-8") as fh:
         merge_code = _run_blocks_text(job_block(fh.read().splitlines(), "merge") or [])
     with open(os.path.join(SCRIPTS_DIR, "board_merge.py"), encoding="utf-8") as fh:
@@ -1371,6 +1407,19 @@ def check_no_bump_merge_path():
             fail("no-bump-merge self-test: {0} is not caught".format(label))
         else:
             ok("no-bump-merge self-test: {0} is caught".format(label))
+    # eligible_fix_class() widened to accept the auto-update branch: the
+    # merge job's fix path would then squash-merge a verified bump PR.
+    saved = board_merge.eligible_fix_class
+    board_merge.eligible_fix_class = lambda snapshot, bot_login: True
+    try:
+        widened = bump_merge_path_problems(merge_code, module_source, board_merge.decide, merge_classes,
+                                           verified_bump=verified, bot=bot)
+    finally:
+        board_merge.eligible_fix_class = saved
+    if not widened:
+        fail("no-bump-merge self-test: an eligible_fix_class() that accepts a bump PR is not caught")
+    else:
+        ok("no-bump-merge self-test: an eligible_fix_class() that accepts a bump PR is caught")
     evidence = ("def bump_records(comments, bot_login):\n    pass\n"
                 "def _rendered_bump_verification(record):\n    pass\n")
     if bump_merge_path_problems("", evidence, board_merge.decide, ("fix",), verified, bot):

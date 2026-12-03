@@ -97,7 +97,8 @@ BASE_BRANCH = "main"
 BUMP_BRANCH_RE = re.compile(r"auto-update-spec-kit/v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?")
 # The body the auto-update act job writes (auto-update-spec-kit.yml "Open
 # version-bump PR"): its hidden marker and the `Closes #N` that links the
-# `auto-update:tracking` lifecycle issue the announcement is also posted on.
+# `auto-update:tracking` lifecycle issue. The merge evidence audit and the
+# Board status report read them; no merge announcement is posted for a bump.
 BUMP_BODY_MARKER = "<!-- wing-commander-auto-update-spec-kit: version-bump -->"
 BUMP_ISSUE_RE = re.compile(r"^Closes #(\d+)\s*$", re.MULTILINE)
 FIX_BRANCH_RE = re.compile(r"fix/\d+-[a-z0-9-]{1,40}")
