@@ -1,0 +1,112 @@
+# Feature Specification: Order the final-PR merge after finalize's last write
+
+**Feature Branch**: `143-finalize-merge-ordering`
+
+**Created**: 2026-12-03
+
+**Status**: Draft
+
+**Input**: User description: Maintenance backlog line `bl-09cdab0a` (issue #889), routed to a spec by the board loop as issue #1365: "finalize.yml's 'Commit metadata (stage -> review)' pushes to `spec/<slug>` after 'Flip stage label', so the auto-release poll's wait for `stage:review` (#932) does not order the finalize merge after finalize's last write. If the merge lands first, the stage=review metadata commit goes onto the merged branch and never reaches the default branch. The poll's 30s sleep covers it in practice (found by the code review of #932)." The route agent's rationale: closing the race means either moving the `stage:review` label flip after the metadata push in finalize.yml, which gives up the deliberate flip-first resilience and touches step order and announcements, or changing what the merge waits for.
+
+## Background
+
+The finalize stage opens (or refreshes) the final pull request for a lifecycle, then does several things in a fixed order:
+
+1. **Flips the stage label** on the lifecycle issue to `stage:review` and mirrors the issue's labels onto the PR. It does this first on purpose: everything after it can fail (the metadata push most plausibly, because rebase.yml force-pushes the same spec branch), and a re-dispatch of finalize skips this whole tail once a final PR exists, so a label not written here is never written.
+2. Requests re-review, composes and posts the "review the implementation PR" announcement.
+3. **Commits the spec metadata** (`spec-meta.json`: `stage = "review"`, `pending_re_review_from` cleared) directly onto the spec branch `spec/<slug>` and pushes it. This is finalize's last write to the branch the final PR merges.
+4. Announces remaining manual work (or none) on the lifecycle issue.
+
+The unattended end-to-end harness (auto-release.yml) merges the final PR on its own once the PR is mergeable. Since #932 it waits for the lifecycle issue to carry `stage:review` before merging, so that it never merges a PR the stage has not yet reported. That label is written at step 1, before step 3's push. Nothing therefore orders the harness's merge after the metadata push: if the harness's poll reads the label and merges in the seconds between step 1 and step 3, the metadata commit lands on a branch that has already merged (or fails to push), and the `stage = "review"` record and the cleared re-review list never reach the default branch. Today the harness's 30-second poll interval makes this unlikely, but nothing guarantees it.
+
+## User Scenarios & Testing *(mandatory)*
+
+### User Story 1 - The merged final PR always carries finalize's metadata (Priority: P1)
+
+As the repository owner relying on the unattended pipeline, when the harness merges a final PR, the default branch must contain everything finalize wrote to that PR's branch, including the `stage = "review"` metadata commit, so that the record of the lifecycle on the default branch is complete and correct.
+
+**Why this priority**: This is the defect. A lost metadata commit fails silently: no gate goes red, the merge succeeds, and the default branch quietly records a stale stage and possibly a stale re-review list.
+
+**Independent Test**: Drive a finalize run against a harness that is ready to merge the instant the ready signal appears (no poll delay), and confirm the merged default branch's `spec-meta.json` for that lifecycle reads `stage = "review"` with an empty `pending_re_review_from`.
+
+**Acceptance Scenarios**:
+
+1. **Given** a finalize run that has written its ready signal and an auto-release harness that polls with no delay, **When** the harness merges the final PR at the first moment its merge rule allows, **Then** the merged commit includes finalize's metadata commit.
+2. **Given** a finalize run whose metadata change is a no-op (a repeat refresh that already reads `stage = "review"` with nothing pending), **When** the harness merges, **Then** the merge is not delayed waiting for a push that will never come.
+3. **Given** a finalize run whose metadata push fails (for example a concurrent force-push by rebase.yml), **When** the harness evaluates the PR, **Then** the outcome is visible (the harness does not merge a PR it knows lacks finalize's last write without saying so, or the failure is surfaced on the run), never a silent merge of a branch missing the metadata.
+
+---
+
+### User Story 2 - Finalize keeps its flip-first resilience (Priority: P2)
+
+As the owner, I still want the lifecycle issue to reach `stage:review` even when a later finalize step (the metadata push, an announcement) fails, because a re-dispatch never gets a second chance at that label.
+
+**Why this priority**: The flip-first order was a deliberate fix for a real failure (run 45649229707, #889). Closing the race must not reopen it.
+
+**Independent Test**: Make the metadata push fail in a finalize run and confirm the lifecycle issue still ends with `stage:review` and the PR still carries the mirrored labels.
+
+**Acceptance Scenarios**:
+
+1. **Given** a finalize run whose metadata push fails, **When** the run ends, **Then** the lifecycle issue carries `stage:review` and no other `stage:*` label.
+2. **Given** a finalize run where every step succeeds, **When** the run ends, **Then** the label, the announcement and the metadata commit are all present, as today.
+
+---
+
+### User Story 3 - The ordering is enforced by a check, not by timing (Priority: P3)
+
+As a maintainer, I want a gate that fails if a later change reintroduces a finalize write to the spec branch after the signal the harness's merge waits for, so the ordering does not depend on the poll interval or on someone remembering it.
+
+**Why this priority**: The repository's rule is that a rule with no gate behind it lasts until the next session. The current protection is a 30-second sleep, which is incidental.
+
+**Independent Test**: Introduce a deliberate regression (a write to the spec branch after the merge-ready signal) in a fixture and confirm the gate fails naming it; revert and confirm it passes.
+
+**Acceptance Scenarios**:
+
+1. **Given** the shipped workflows, **When** the gate runs, **Then** it passes.
+2. **Given** a mutated finalize workflow in which a push to the spec branch follows the merge-ready signal, **When** the gate runs, **Then** it fails and names the offending step.
+
+### Edge Cases
+
+- A finalize refresh run (final PR already open, review feedback folded) takes the same path; the harness may already have seen `stage:review` from an earlier finalize run on the same issue, so a stale ready signal from a previous run must not license a merge before the current run's last write.
+- The metadata commit is a no-op (nothing staged): the ready condition must still become true.
+- The metadata push is rejected because rebase.yml force-pushed the spec branch meanwhile.
+- A human reviewer (not the harness) merges the final PR quickly; whether the same guarantee must hold for human merges is open (see FR-006).
+- The harness's poll interval is shortened or removed in future; the guarantee must not depend on it.
+- The finalize job is cancelled between the label flip and the metadata push.
+
+## Requirements *(mandatory)*
+
+### Functional Requirements
+
+- **FR-001**: The unattended harness MUST NOT merge a final PR before finalize's last write to that PR's branch (the `stage = "review"` metadata commit, or the decision that no commit was needed) has completed for the current finalize run.
+- **FR-002**: The guarantee in FR-001 MUST NOT depend on the harness's poll interval or any other sleep.
+- **FR-003**: The lifecycle issue MUST still receive `stage:review` when a finalize step after the label flip fails, as it does today (flip-first resilience preserved).
+- **FR-004**: When finalize's metadata push fails, the outcome MUST be visible on the finalize run or the harness verdict; the harness MUST NOT silently merge a branch it can tell lacks finalize's last write.
+- **FR-005**: A deterministic gate MUST fail when a finalize write to the spec branch is ordered after the signal the harness's merge waits for, and MUST pass on the shipped workflows.
+- **FR-006**: The scope of the ordering guarantee MUST be [NEEDS CLARIFICATION: Does the guarantee cover only the unattended harness's merge (auto-release.yml), or must a human reviewer who merges the final PR immediately after it is announced also be protected (e.g. the final PR is not mergeable, or not announced, until the metadata commit is on it)?]
+- **FR-007**: The mechanism that orders the merge MUST be [NEEDS CLARIFICATION: Which approach should close the race? (A) finalize writes a second, later ready signal after the metadata push and the harness waits for that instead of `stage:review`, keeping the label flip first; (B) move the metadata commit ahead of the label flip, so the label is again the last write, while keeping the label written when the push fails; (C) the harness waits for `stage:review` AND for the PR head to contain `spec-meta.json` with `stage = "review"`; (D) the harness waits for the finalize run for that issue to complete.]
+- **FR-008**: Existing behaviour that does not concern ordering MUST be unchanged: the announcement text, the remaining-manual-work announcement, the re-review request, the PR label mirroring, and the harness's existing stall verdicts and allowances.
+- **FR-009**: The reference documentation (docs/reference.md) MUST be updated if the change alters any signal, default or limit it lists.
+
+### Key Entities
+
+- **Ready signal**: whatever the harness reads to decide finalize has reported the final PR (today the `stage:review` label on the lifecycle issue).
+- **Finalize's last write**: the `spec-meta.json` metadata commit pushed to `spec/<slug>`, or the run's determination that no commit was needed.
+- **Final PR**: the pull request from `spec/<slug>` to the default branch that the harness or a reviewer merges.
+
+## Success Criteria *(mandatory)*
+
+### Measurable Outcomes
+
+- **SC-001**: In a test where the harness merges at the earliest moment its rule allows, with no poll delay, 100% of merged final PRs contain finalize's metadata commit (0 lost metadata commits across the test runs).
+- **SC-002**: In a finalize run whose metadata push is forced to fail, the lifecycle issue still ends at `stage:review` in 100% of runs.
+- **SC-003**: The ordering gate fails on a fixture that reintroduces a post-signal write and passes on the shipped workflows.
+- **SC-004**: No measurable increase in end-to-end time from final PR opened to final PR merged beyond the time finalize itself takes to finish its last write (target: under one additional poll interval).
+
+## Assumptions
+
+- The defect is a latent race, not an observed loss: the backlog line says the 30-second poll covers it in practice, so this is preventive work with no urgency beyond correctness.
+- The metadata on the default branch matters as a record (later reads of `spec-meta.json` and the board's closed-without-landing checks read `.stage`), so losing it is a silent wrong reading rather than a cosmetic gap.
+- rebase.yml's force-push of the spec branch remains the most likely cause of a failed metadata push, and this feature does not change rebase.yml.
+- The harness's existing allowance (`GATE_BLOCKED_ALLOWANCE_SECONDS`) for a stage that never reports is reused for any new wait rather than introducing a new limit.
+- #932's decision that the harness waits for the stage to report its PR before merging stands; this feature tightens what "reported" means rather than reversing it.
