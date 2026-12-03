@@ -71,6 +71,12 @@ another finding's dedupe marker does not stop it being filed, run through
 wing-commander-durable-failure-issue's real step against a stub gh. One
 mutation per fix must be caught.
 
+#889: a finding whose only fault is a title over the schema's maxLength
+is kept with its title clipped, and noted, by all three consumers' real
+extract steps (spec-pr-review.yml's too) and in the board loop's review
+body; beside another violation it still fails the spec-pr-review round
+and is still dropped by the other two.
+
 T071 (specs/062-lifecycle-review-gate, FR-037/SC-008): this gate is also
 the established home for lifecycle-review-gate.yml's own two unexercised
 failure branches -- its "Extract and validate the review findings" step
@@ -213,6 +219,7 @@ def run_pipeline(extract_script, round_script, compose_script, tmproot,
             BASH, compose_script, workdir,
             {"PARSE_FAILED": outputs1.get("parse-failed", ""),
              "DROPPED_COUNT": outputs1.get("dropped-count", ""),
+             "TITLE_CLIP_NOTE": outputs1.get("title-clip-note", ""),
              "ISSUE_NUMBER": "1"},
             runner_temp)
         body = None
@@ -1254,6 +1261,168 @@ def check_review_finding_fingerprint_helper(path=FINGERPRINT_HELPER_PATH):
         failures.append("fingerprint does not vary with the title")
     if len(a) != 64:
         failures.append("fingerprint is not a 64-character hex digest")
+    return failures
+
+
+# --- #889: the title clip, through each consumer's real extract step -----
+#
+# A finding whose only schema violation is a title over the schema's
+# maxLength is kept with its title clipped to the limit, and the round's
+# review body says so; an over-long title beside any other violation still
+# fails the spec-pr-review round, and is still dropped by the board loop
+# and the lifecycle review gate. The limit is read from the schema.
+
+SPEC_REVIEW_WORKFLOW = os.path.join(".github", "workflows", "spec-pr-review.yml")
+SPEC_REVIEW_EXTRACT_STEP = "Extract and validate the findings"
+FINDING_SCHEMA_PATH = os.path.join(".github", "schemas", "board-review-finding.schema.json")
+
+
+def _title_limit():
+    import json
+    with open(FINDING_SCHEMA_PATH, encoding="utf-8") as fh:
+        return json.load(fh)["items"]["properties"]["title"]["maxLength"]
+
+
+def _long_title_findings():
+    """-> (a finding whose only fault is its over-long title, the same
+    finding with `what` missing as well)."""
+    import json
+    long = json.loads(VALID_FINDING)[0]
+    long["title"] = "An over-long reviewer title " + "x" * (_title_limit() + 3)
+    also_bad = dict(long)
+    del also_bad["what"]
+    return long, also_bad
+
+
+def _run_extract_alone(script, tmproot, transcript, findings_file):
+    """One extract step over `transcript`; -> (outputs, kept findings or
+    None, error)."""
+    import json
+    workdir, runner_temp = prepare_workdir(tmproot)
+    try:
+        with open(os.path.join(runner_temp, "claude-execution-output.json"),
+                  "w", encoding="utf-8") as fh:
+            fh.write(transcript)
+        rc, out, outputs, _ = run_step(BASH, script, workdir,
+                                       {"REVIEW_VERDICT": "healthy"}, runner_temp)
+        kept = None
+        path = os.path.join(runner_temp, findings_file)
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8") as fh:
+                kept = json.load(fh)
+        return outputs, kept, (None if rc == 0 else "step exited {0}: {1}".format(rc, out))
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+        shutil.rmtree(runner_temp, ignore_errors=True)
+
+
+def _spec_review_transcript(findings):
+    import json
+    text = ("```wing-commander-review-findings\n" + json.dumps(findings) + "\n```\n\n"
+            "```wing-commander-spec-review-actions\n[]\n```\n")
+    return json.dumps([{"type": "result", "result": text}])
+
+
+def _clip_problems(label, outputs, kept, original):
+    """The kept list holds the one finding, its title clipped to exactly
+    the limit and ending in an ellipsis, and the step's title-clip-note
+    names one clip and the original length."""
+    limit = _title_limit()
+    problems = []
+    if not kept or len(kept) != 1:
+        return ["{0}: expected the finding kept, got {1!r}".format(label, kept)]
+    title = kept[0].get("title", "")
+    if len(title) != limit or not title.endswith("\u2026") or not original.startswith(title[:-1]):
+        problems.append("{0}: kept title is {1} characters ({2!r}), expected {3} ending in "
+                        "an ellipsis".format(label, len(title), title[-6:], limit))
+    note = outputs.get("title-clip-note", "")
+    if not note.startswith("1 finding title(s)") or str(len(original)) not in note:
+        problems.append("{0}: title-clip-note={1!r}, expected one clip from {2} "
+                        "characters".format(label, note, len(original)))
+    return problems
+
+
+def check_title_clip(extract_script, round_script, compose_script,
+                     lifecycle_extract_script, spec_extract_script, tmproot):
+    import json
+    failures = []
+    long, also_bad = _long_title_findings()
+
+    label = "#889 board-loop: an over-long title only"
+    outputs1, _outputs2, body, err = _pipeline_with(
+        extract_script, round_script, compose_script, tmproot, [long])
+    if err:
+        failures.append("{0}: {1}".format(label, err))
+    else:
+        if outputs1.get("dropped-count") != "0" or outputs1.get("parse-failed") != "false":
+            failures.append("{0}: dropped-count={1!r}, parse-failed={2!r}, expected '0' and "
+                            "'false'".format(label, outputs1.get("dropped-count"),
+                                             outputs1.get("parse-failed")))
+        _o, kept, err = _run_extract_alone(extract_script, tmproot,
+                                           _fenced_transcript(json.dumps([long])),
+                                           "board-review-findings.json")
+        failures += _clip_problems(label, outputs1, kept, long["title"])
+        note = outputs1.get("title-clip-note", "")
+        if not note or not body or note not in body:
+            failures.append("{0}: the review body does not carry the clip note".format(label))
+
+    label = "#889 board-loop: an over-long title and a missing what"
+    outputs, kept, err = _run_extract_alone(extract_script, tmproot,
+                                            _fenced_transcript(json.dumps([also_bad])),
+                                            "board-review-findings.json")
+    if err or outputs.get("dropped-count") != "1" or kept or outputs.get("title-clip-note"):
+        failures.append("{0}: expected the finding dropped and no clip noted, got "
+                        "dropped-count={1!r}, kept={2!r}, note={3!r} {4}".format(
+                            label, outputs.get("dropped-count"), kept,
+                            outputs.get("title-clip-note"), err or ""))
+
+    label = "#889 lifecycle extract: an over-long title only"
+    outputs, kept, err = _run_extract_alone(lifecycle_extract_script, tmproot,
+                                            _fenced_transcript(json.dumps([long])),
+                                            "lifecycle-review-findings.json")
+    if err:
+        failures.append("{0}: {1}".format(label, err))
+    else:
+        if outputs.get("dropped-count") != "0" or outputs.get("parse-failed") != "false":
+            failures.append("{0}: dropped-count={1!r}, parse-failed={2!r}".format(
+                label, outputs.get("dropped-count"), outputs.get("parse-failed")))
+        failures += _clip_problems(label, outputs, kept, long["title"])
+
+    label = "#889 lifecycle extract: an over-long title and a missing what"
+    outputs, kept, err = _run_extract_alone(lifecycle_extract_script, tmproot,
+                                            _fenced_transcript(json.dumps([also_bad])),
+                                            "lifecycle-review-findings.json")
+    if err or outputs.get("dropped-count") != "1" or kept or outputs.get("title-clip-note"):
+        failures.append("{0}: expected the finding dropped and no clip noted, got "
+                        "dropped-count={1!r}, kept={2!r}, note={3!r} {4}".format(
+                            label, outputs.get("dropped-count"), kept,
+                            outputs.get("title-clip-note"), err or ""))
+
+    label = "#889 spec-pr-review extract: an over-long title only"
+    outputs, kept, err = _run_extract_alone(spec_extract_script, tmproot,
+                                            _spec_review_transcript([long]),
+                                            "spec-review-findings.json")
+    if err:
+        failures.append("{0}: {1}".format(label, err))
+    else:
+        if outputs.get("failed") != "false":
+            failures.append("{0}: failed={1!r}, expected 'false' (the round is not "
+                            "failed by a title's length alone)".format(label, outputs.get("failed")))
+        failures += _clip_problems(label, outputs, kept, long["title"])
+
+    label = "#889 spec-pr-review extract: an over-long title and a missing what"
+    outputs, kept, err = _run_extract_alone(spec_extract_script, tmproot,
+                                            _spec_review_transcript([also_bad]),
+                                            "spec-review-findings.json")
+    if err or outputs.get("failed") != "true" or outputs.get("title-clip-note"):
+        failures.append("{0}: expected the round failed and no clip noted, got failed={1!r}, "
+                        "note={2!r} {3}".format(label, outputs.get("failed"),
+                                                outputs.get("title-clip-note"), err or ""))
+
+    if not failures:
+        print("[ok] #889 an over-long title alone is kept and clipped, with the clip noted, "
+              "and beside another violation still fails or is dropped, in spec-pr-review, "
+              "the lifecycle review gate and the board loop")
     return failures
 
 
@@ -2459,6 +2628,11 @@ def main():
                      f"block contains a ${{{{ }}}} expression this harness "
                      f"does not resolve.")
     lifecycle_extract_script = str(lifecycle_extract_step["run"])
+    spec_extract_step = find_step(SPEC_REVIEW_WORKFLOW, SPEC_REVIEW_EXTRACT_STEP)
+    if "${{" in str(spec_extract_step["run"]):
+        sys.exit(f"::error file={SPEC_REVIEW_WORKFLOW}::step {SPEC_REVIEW_EXTRACT_STEP!r}'s "
+                 f"run: block contains a ${{{{ }}}} expression this harness does not resolve.")
+    spec_extract_script = str(spec_extract_step["run"])
     lifecycle_partition_script = str(lifecycle_partition_step["run"])
     lifecycle_merge_script = str(lifecycle_merge_step["run"])
     lifecycle_announce_script = str(lifecycle_announce_step["run"])
@@ -2487,6 +2661,8 @@ def main():
         failures += check_583(extract_script, round_script, compose_script,
                               fence_scripts["oos"], file_script, tmproot)
         failures += check_lifecycle_extract(lifecycle_extract_script, tmproot)
+        failures += check_title_clip(extract_script, round_script, compose_script,
+                                     lifecycle_extract_script, spec_extract_script, tmproot)
         failures += check_lifecycle_extract_mutation(lifecycle_extract_script, tmproot)
         failures += check_lifecycle_budget_exhaustion(lifecycle_partition_script, tmproot)
         failures += check_lifecycle_budget_exhaustion_mutation(lifecycle_partition_script, tmproot)
