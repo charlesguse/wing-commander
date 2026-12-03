@@ -20,8 +20,8 @@ owner, never by this loop, whatever the switch says (owner decision,
 bump merge path comes back. The bump evidence helpers below
 (`attributed_to_auto_update`, `bump_records`, `latest_record_at_head`,
 `verification_run_confirms` and the snapshot's `verificationRun`) stay for the
-merge evidence audit (wc_merge_evidence.py), which reports a bump PR's
-verification beside the owner's merge.
+merge evidence audit, which reports a bump PR's verification beside the
+owner's merge.
 
 `evaluate_fix()` is the pure decision, fixturable without a live `gh` call;
 `decide()` is the payload wrapper the CLI and the gate share.
