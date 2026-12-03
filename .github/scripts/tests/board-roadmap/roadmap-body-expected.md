@@ -9,7 +9,7 @@ One place to see which specs are real work, which are in flight, and which are p
   - [x] Spec-shaped work is filed as `spec-proposal`, not `spec-request` (#901).
 
 ### Proposed (waiting on the owner's `spec-request`)
-Not yet ordered (filed by the board loop, newest first; the owner places each in the Proposed order):
+Not yet ordered (filed by the pipeline, newest first; the owner places each in the Proposed order):
 - #4242: Roadmap Proposed lines for loop-filed proposals. Filed by the board loop 2026-11-25 from Maintenance backlog line `bl-0123abcd`.
 
 Order agreed by the owner on 2026-11-25. Promote the next one when the previous one is past clarify.

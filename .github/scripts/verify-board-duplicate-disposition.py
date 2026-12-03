@@ -662,6 +662,71 @@ _case("R16: title escaping, two Proposed headings, an owner's list under the lab
       _case_r16_review_pass_4_shapes)
 
 
+# Maintenance backlog line bl-cd9207b6 (owner decision 2026-12-03):
+# pr-conversation's new-spec spin-off files a spec-proposal and lists it
+# through this same record_proposal(), as `board_roadmap.py --proposal N
+# --pull-request M`. A repository with no Roadmap (most adopters of the
+# published stage) gets a summary note there, never a warning.
+def _record_quietly(gh, **kwargs):
+    import contextlib
+    import io
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        outcome, _msg = gh.record(**kwargs)
+    return outcome, err.getvalue()
+
+
+def _case_r17_pr_conversation_line():
+    gh = _RoadmapGh(_fixture("roadmap-body.md"))
+    outcome, _warn = _record_quietly(gh, line_id=None, pull_request=1500)
+    want = "- #4242: {0}. Filed by pr-conversation {1} from PR #1500.\n".format(PROPOSAL_TITLE, TODAY)
+    if outcome != "applied" or want not in gh.body or "board loop {0}".format(TODAY) in gh.body:
+        return False
+    # A pr-conversation line continues the pipeline's own sub-list, so the
+    # next line joins it rather than being set apart from it.
+    newer = "- #4343: y. Filed by the board loop {0} from issue #7.\n".format(TODAY)
+    return newer + want in brm.add_line(gh.body, 4343, newer.rstrip("\n"))
+
+
+_case("R17: a pr-conversation proposal names its PR and joins the pipeline's sub-list",
+      _case_r17_pr_conversation_line)
+
+
+def _case_r18_roadmap_optional():
+    gh = _RoadmapGh(_fixture("roadmap-body.md"), tracking=_tracking(roadmap=False))
+    outcome, warn = _record_quietly(gh, line_id=None, pull_request=1500, roadmap_optional=True)
+    if outcome != brm.NOT_FOUND or "::warning::" in warn or gh.writes:
+        return False
+    # Without roadmap_optional (the board loop) a missing Roadmap still warns.
+    outcome, warn = _record_quietly(_RoadmapGh(_fixture("roadmap-body.md"), tracking=_tracking(roadmap=False)))
+    if outcome != brm.NOT_FOUND or "::warning::" not in warn:
+        return False
+    # Two Roadmaps is never "no Roadmap": it warns even when optional.
+    two = _tracking(extra=[dict(_tracking()[1], number=891)])
+    outcome, warn = _record_quietly(_RoadmapGh(_fixture("roadmap-body.md"), tracking=two),
+                                    line_id=None, pull_request=1500, roadmap_optional=True)
+    return outcome == brm.NOT_FOUND and "::warning::" in warn
+
+
+_case("R18: pr-conversation without a Roadmap is a note; the board loop and an ambiguous Roadmap warn",
+      _case_r18_roadmap_optional)
+
+
+def _case_r19_cli():
+    seen = []
+    saved = brm.record_proposal
+    brm.record_proposal = lambda number, **kwargs: seen.append((number, kwargs)) or ("failed", "x")
+    try:
+        code = brm.main(["--proposal", "4242", "--pull-request", "1500"])
+    finally:
+        brm.record_proposal = saved
+    return code == 0 and seen == [(4242, {"pull_request": 1500, "roadmap_optional": True})]
+
+
+_case("R19: board_roadmap.py --proposal/--pull-request lists it as pr-conversation's, exit 0 whatever happened",
+      _case_r19_cli)
+
+
 def run(verbose=True):
     failures = 0
     for name, fn in CASES:

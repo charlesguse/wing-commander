@@ -143,6 +143,11 @@ get no run, and a non-maintainer gets a reply naming who can ask. Model
 a `model:opus` label escalates). To make it propose and wait for approval
 before it acts, set `WING_COMMANDER_PR_CONVERSATION_CONFIRM_CATEGORIES`.
 
+New functionality that needs its own spec is filed as a `spec-proposal` and
+listed under the Roadmap issue's "Proposed" header, best effort, the same way
+the board loop files one. It never applies `spec-request`: the owner promotes
+the proposal or closes it.
+
 A comment on a lifecycle *issue* is not handled here: it starts clarify.
 
 ## Board loop
@@ -344,6 +349,7 @@ The pipeline also creates these as it needs them:
 |---|---|---|
 | `spec:NNN-slug` | intake | ties an issue to its spec directory |
 | `spec-number:[P/]NNN` | intake | a repository label (on no issue) reserving a feature number while an intake runs; removed at the end of the run, and one left behind only skips that number |
+| `spec-proposal` | board loop, pr-conversation | spec-shaped work waiting on the owner, who promotes it by adding `spec-request` or closes it; it starts nothing |
 | `stage:stalled` | intake, clarify, tasks, implement, finalize, cleanup, pr-conversation, migrate-stranded-review-lifecycles | a stage could not finish; the comment beside it says how to resume |
 | `pipeline-defect`, `🐕 · <class>` | watchdog | a finding and its class |
 | `found-by:<stage>` | a stage's filing step | a defect a stage met during its own work |
