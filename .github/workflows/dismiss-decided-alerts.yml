@@ -14,9 +14,11 @@ name: "dismiss-decided-alerts"
 #                  (dismiss_decided_alerts.py), dismissing only for an
 #                  entry valid in its own read of the register whose
 #                  verdict is pass and whose register hash and commit
-#                  match its own (main moving between the jobs, or a
-#                  "Re-run failed jobs" that hands it an earlier attempt's
-#                  verdicts, fails the run and dismisses nothing).
+#                  match its own (main moving between the jobs, or
+#                  before a "Re-run failed jobs" hands it an earlier
+#                  attempt's verdicts, fails the run and dismisses
+#                  nothing; with main unmoved those verdicts are this
+#                  commit's and stand).
 # The same-run artifact download needs no actions: read: download-artifact
 # reads the current run's artifacts with the runner's own credentials, as
 # auto-update-spec-kit.yml's contents: read verify job does.

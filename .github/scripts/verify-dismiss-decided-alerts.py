@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The decided-alert dismissal path stays constrained (spec 138).
 
-Five things, each of which can fail its subject (mutation-tested below):
+Six things, each of which can fail its subject (mutation-tested below):
 
   tests      test_dismiss_decided_alerts.py passes (every failure branch of
              both halves has a fixture, FR-015).
@@ -40,6 +40,9 @@ Five things, each of which can fail its subject (mutation-tested below):
   register   .github/decided-alert-classes.json validates through that
              validator, and lint-workflows.yml's pull_request paths: filter
              matches it, so a PR editing only the register runs this gate.
+  docs       every pause switch the workflow reads (`vars.*_PAUSED`) has its
+             row in docs/setup.md §3, where docs/reference.md "Keeping this
+             current" puts a variable's meaning.
   mutations  each workflow, script and register check fails on a broken
              copy, with its own rule's message.
 """
@@ -69,6 +72,8 @@ GUARD_USES = "./.github/actions/wing-commander-watch-guard"
 GUARD_BRANCH = "${{ github.event.repository.default_branch }}"
 TRIGGERS = {"schedule", "workflow_dispatch"}
 LINT = os.path.join(ROOT, ".github", "workflows", "lint-workflows.yml")
+SETUP = os.path.join(ROOT, "docs", "setup.md")
+SWITCH_RE = re.compile(r"vars\.(WING_COMMANDER_[A-Z0-9_]+_PAUSED)\b")
 # job -> (its exact permissions, the one call its run step makes, the time
 # budget of the half it runs).
 JOBS = {
@@ -376,6 +381,17 @@ def register_home_problems(sources):
     return out
 
 
+def setup_problems(wf_text, setup_text):
+    """Each pause switch the workflow reads has a row in setup.md §3."""
+    switches = sorted(set(SWITCH_RE.findall(wf_text)))
+    if not switches:
+        return ["the workflow reads no WING_COMMANDER_*_PAUSED switch"]
+    section = re.search(r"^## 3\. .*?(?=^## |\Z)", setup_text, re.M | re.S)
+    rows = section.group(0).splitlines() if section else []
+    return ["docs/setup.md §3 has no row for {0}".format(s) for s in switches
+            if not any(r.startswith("| `{0}` |".format(s)) for r in rows)]
+
+
 def register_problems(text):
     try:
         data = json.loads(text)
@@ -632,6 +648,21 @@ def main():
                   + "\n\ndef validate_register(data):\n    return data, []\n"}))))
     _expect("script", dismiss_script_problems, script_mutations(dismiss_text),
             dismiss_text)
+    setup_text = read(SETUP)
+    check("setup.md lists the pause switch",
+          not setup_problems(wf_text, setup_text),
+          "; ".join(setup_problems(wf_text, setup_text)))
+    row = next((ln for ln in setup_text.splitlines(True)
+                if ln.startswith("| `WING_COMMANDER_DECIDED_ALERTS_PAUSED` |")),
+               None)
+    check("setup check fails on: the switch's row removed",
+          row is not None and any(
+              "no row for WING_COMMANDER_DECIDED_ALERTS_PAUSED" in p
+              for p in setup_problems(wf_text, setup_text.replace(row, ""))))
+    check("setup check fails on: the row moved out of section 3",
+          row is not None and any(
+              "no row for" in p for p in setup_problems(
+                  wf_text, setup_text.replace(row, "") + "\n" + row)))
     reg_text = read(REGISTER)
     check("register validates", not register_problems(reg_text),
           "; ".join(register_problems(reg_text)))

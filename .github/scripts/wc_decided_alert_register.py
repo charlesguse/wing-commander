@@ -254,7 +254,8 @@ def validate_register(data):
 # out the default branch by name, so main can move between them, and a
 # "Re-run failed jobs" hands an earlier attempt's artifact to a dismiss job
 # that checks out main as it is days later. The dismiss job accepts the
-# verdicts only for the commit it checked out itself.
+# verdicts only for the commit it checked out itself (a re-run with main
+# unmoved accepts them: they are that commit's).
 
 VERDICTS_FILE = "verdicts.json"
 VERDICTS = ("pass", "fail", "unevaluable")

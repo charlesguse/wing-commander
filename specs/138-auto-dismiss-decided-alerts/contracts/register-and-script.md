@@ -69,8 +69,9 @@ entry's record says `pass`. A valid entry with no record is `unevaluable`.
 A `fail` or `unevaluable` entry fails the run whether or not its rule has
 an open alert (FR-005, SC-004). A missing, unreadable or malformed file, a record
 naming no valid entry, an extra key, a wrong type, a duplicate record, a
-hash mismatch or a commit mismatch (`main` moved between the jobs, or a
-"Re-run failed jobs" handed this job an earlier attempt's verdicts)
+hash mismatch or a commit mismatch (`main` moved between the jobs, or
+moved before a "Re-run failed jobs" handed this job an earlier attempt's
+verdicts; with `main` unmoved those verdicts are this commit's and stand)
 rejects the whole file: every entry is `unevaluable`, nothing
 is dismissed, the summary says why and the run fails.
 
@@ -157,6 +158,7 @@ outside `Api._gh`, which launches only `gh`, and neither imports the
 preconditions half nor names `run_precondition`; neither half defines its
 own register reader or validator; the register validates; and
 lint-workflows.yml's `pull_request: paths:` filter matches the register,
-read in order so a later `!` entry excludes it. Each rule has a mutation
+read in order so a later `!` entry excludes it; every `WING_COMMANDER_*_PAUSED`
+switch the workflow reads has its row in `docs/setup.md` §3. Each rule has a mutation
 that fails without it, with that rule's own message. Registered in the
 gate registry.
