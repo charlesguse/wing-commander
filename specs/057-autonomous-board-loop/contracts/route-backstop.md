@@ -78,9 +78,13 @@ The route agent's proposal carries `spec-grounds`:
 optional. `spec_grounds()` accepts a trade-off of two or more distinct
 options, two or more distinct stage names from `PIPELINE_STAGES` (each a
 workflow under `.github/workflows/`; jobs or steps of one workflow are not
-stages), and questions that each end in `?`. The route-propose prompt
-lists the stages from `PIPELINE_STAGES` itself, through the route job's
-`route-stages` step. A `spec` proposal with no accepted ground, and no
+stages), and questions that each end in `?` after at least
+`QUESTION_MIN_WORDS` (3) words; the prompt's own schema placeholders
+(`GROUND_PLACEHOLDERS`: `option`, `stage`, `question?`) are never an item.
+The route-propose prompt lists the stages from `PIPELINE_STAGES` itself,
+through the route job's `route-stages` step, and asks for a
+`file-changes` draft for a `spec` as well as a `fix`, so a refused spec
+is measured by the pre-push backstop (FR-018) like any fix. A `spec` proposal with no accepted ground, and no
 backstop condition firing, is refused: FR-017's "never widens" yields to
 the repository's route-by-shape rule here, and only here. The refused
 spec is routed as any fix is -- `fix`, reason `spec_ungrounded`, or held
@@ -124,8 +128,9 @@ Fixtures (FR-064 bullet 3):
    `agent_proposed_spec`; `"Fix"` → `fix`; `"banana"` and `null` → `spec`,
    `no_usable_proposal`.
 7. Grounds (bl-d9e2306f): a spec naming no ground, or only weak ones (one
-   option, one stage, jobs named as stages, a question with no `?`,
-   options that differ only in case or spacing) → `fix`,
+   option, one stage, jobs named as stages, a question with no `?` or
+   under three words, the prompt's placeholders copied, options that
+   differ only in case or spacing) → `fix`,
    `spec_ungrounded`; the same with a workflow file this loop cannot push
    → `hold`, `workflow_scope`; two stages or a question → `spec`,
    `agent_proposed_spec`, with the accepted grounds recorded.

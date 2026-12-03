@@ -2480,8 +2480,9 @@ jobs:
           retention-days: 90
 
   # Phase 4 (User Story 2, contracts/route-backstop.md): the route-propose
-  # agent's fix/spec proposal is only ever narrowed by code, never widened
-  # (FR-017) -- board_route_backstop.py's route() has the last word.
+  # agent's fix/spec proposal is narrowed by code, never widened (FR-017),
+  # except that a spec naming no ground is refused and routed as a fix
+  # (bl-d9e2306f) -- board_route_backstop.py's route() has the last word.
   route:
     needs: [select, resolve-model, triage]
     # Gate 15 (shape-only: does the `if:` carry a status-check function at
@@ -2609,12 +2610,14 @@ jobs:
             You are the board loop's route-propose step for issue
             #${{ needs.select.outputs.issue-number }} in ${{ github.repository }}.
             You are read-only: you never write, commit, or push anything.
-            Your job is to propose whether this issue is fix-shaped (small
-            enough for this loop to open a PR for directly) or spec-shaped
-            (needs the clarify/plan/tasks pipeline instead), and, if
-            fix-shaped, to draft what the change would look like. A
-            separate, deterministic gate (board_route_backstop.py) has the
-            final say and can only narrow your proposal, never widen it.
+            Your job is to propose whether this issue is fix-shaped (this
+            loop opens a PR for it directly) or spec-shaped (it needs the
+            clarify/plan/tasks pipeline instead), and to draft what the
+            change would look like either way. A separate, deterministic
+            gate (board_route_backstop.py) has the final say: it narrows a
+            fix that is too large or changes a published contract to a
+            spec, and it refuses a spec that names no ground (below) and
+            routes it as a fix, measured against your draft.
 
             Read the issue at ${{ steps.issue-context-route.outputs.context-file }}
             (its own title, body, and every comment that passed this
@@ -2660,7 +2663,8 @@ jobs:
             above that the change spans; "questions" lists the clarify
             questions, each ending in "?". They are shown on the spec
             proposal. "file-changes" is your best draft of the actual
-            change (empty array when category is "spec"); it is never
+            change, for a "spec" as well as a "fix" (a refused spec is
+            measured by it before any fix is attempted); it is never
             applied to the repository by you or by this step -- it exists
             only so the backstop can measure it. "reasoning" is quoted on
             the issue when the route ends in a spec request.

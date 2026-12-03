@@ -105,9 +105,17 @@ SPEC_GROUNDS_CASES = [
     ({"stages": ["clarify", "board-loop"]}, {"stages": ["clarify", "board-loop"]}),
     ({"stages": ["board-loop", "fix job"]}, {}),
     ({"stages": ["implement", "Implement"]}, {}),
-    ({"questions": ["Who decides?", "a statement"]}, {"questions": ["Who decides?"]}),
-    ({"questions": "Which one?"}, {"questions": ["Which one?"]}),
+    ({"questions": ["Who decides the retry?", "a statement"]},
+     {"questions": ["Who decides the retry?"]}),
+    ({"questions": "Which stage owns it?"}, {"questions": ["Which stage owns it?"]}),
     ({"questions": ["no question mark"]}, {}),
+    # Filler: the prompt's template copied literally, a bare "?", a
+    # question too short to be one, a placeholder beside one real option.
+    ({"trade-off": ["option", "Option"], "stages": ["stage", "stage"],
+      "questions": ["question?"]}, {}),
+    ({"questions": ["?", " ? ", "Why?", "Which one?"]}, {}),
+    ({"trade-off": ["option", "keep the per-stage copies"]}, {}),
+    ({"trade-off": ["...", "keep the per-stage copies"]}, {}),
 ]
 
 # (accepted grounds, expected grounds_line()).
@@ -182,6 +190,12 @@ WORKFLOWS_DIR = os.path.join(
 GROUNDS_ARG = 'grounds=proposal.get("spec-grounds")'
 STAGES_PROMPT_REF = "${{ steps.route-stages.outputs.stages }}"
 STAGES_IMPORT = "from board_route_backstop import PIPELINE_STAGES"
+# A refused spec is routed as a fix and measured by its draft before any
+# fix runs, so the prompt asks for a draft for a spec too; and it must not
+# tell the agent the gate never widens, which would make "spec" the safe
+# hedge this check refuses.
+SPEC_DRAFT_ASK = 'for a "spec" as well as a "fix"'
+PROMPT_FORBIDDEN = ('empty array when category is "spec"', "never widen it")
 
 
 def route_grounds_wiring_problems(workflow_text, workflows_dir=WORKFLOWS_DIR):
@@ -200,7 +214,9 @@ def route_grounds_wiring_problems(workflow_text, workflows_dir=WORKFLOWS_DIR):
         return ["board-loop.yml: cannot read jobs.route.steps ({0})".format(exc)]
     problems = []
     decide = (steps.get("decide") or {}).get("run", "")
-    if GROUNDS_ARG not in decide or "grounds_line(" not in decide:
+    code_lines = [ln for ln in decide.splitlines() if not ln.lstrip().startswith("#")]
+    if (not any(GROUNDS_ARG in ln for ln in code_lines)
+            or not any("grounds_line(" in ln for ln in code_lines)):
         problems.append("board-loop.yml route decide step: route() is not passed `{0}`, or the "
                         "decision record has no grounds_line() (bl-d9e2306f)".format(GROUNDS_ARG))
     stages_step = (steps.get("route-stages") or {}).get("run", "")
@@ -211,6 +227,15 @@ def route_grounds_wiring_problems(workflow_text, workflows_dir=WORKFLOWS_DIR):
     if STAGES_PROMPT_REF not in prompt or '"spec-grounds"' not in prompt:
         problems.append("board-loop.yml route-propose prompt does not list {0} or ask for "
                         '"spec-grounds"'.format(STAGES_PROMPT_REF))
+    prompt_flat = " ".join(prompt.split())
+    if SPEC_DRAFT_ASK not in prompt_flat:
+        problems.append("board-loop.yml route-propose prompt does not ask for a file-changes "
+                        "draft {0}: a refused spec would reach the fix job unmeasured "
+                        "(FR-018's pre-push check)".format(SPEC_DRAFT_ASK))
+    for phrase in PROMPT_FORBIDDEN:
+        if phrase in prompt_flat:
+            problems.append("board-loop.yml route-propose prompt still says {0!r}, which a "
+                            "refused spec contradicts (bl-d9e2306f)".format(phrase))
     for stage in PIPELINE_STAGES:
         if not os.path.isfile(os.path.join(workflows_dir, stage + ".yml")):
             problems.append("PIPELINE_STAGES names {0!r}, but .github/workflows/{0}.yml does not "
@@ -1233,7 +1258,16 @@ def run():
                  '"grounds": grounds_line(decision.get("spec_grounds"))', '"grounds": ""'),
                 ("prompt lists no stages", STAGES_PROMPT_REF, "intake, clarify"),
                 ("prompt asks for no grounds", '"spec-grounds"', '"grounds"'),
-                ("stages step pasted inline", STAGES_IMPORT, "PIPELINE_STAGES = ('plan',)")):
+                ("stages step pasted inline", STAGES_IMPORT, "PIPELINE_STAGES = ('plan',)"),
+                ("grounds argument moved into a comment",
+                 "              " + GROUNDS_ARG + ")",
+                 "              )\n          # " + GROUNDS_ARG),
+                ("prompt no longer asks a spec for a draft",
+                 'change, for a "spec" as well as a "fix" (a refused spec is',
+                 'change (empty array when category is "spec"; a refused spec is'),
+                ("prompt says the gate never widens",
+                 "final say: it narrows a",
+                 "final say and can only narrow your proposal, never widen it. It narrows a")):
             if old not in workflow_text:
                 failures += 1
                 print("::error::verify-board-route-backstop: mutation {0!r} "

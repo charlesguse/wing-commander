@@ -4,8 +4,9 @@ contracts/route-backstop.md, research.md D5/D6).
 
 WHY THIS EXISTS
 ---------------
-The route-propose agent's fix/spec proposal can only ever be NARROWED by
-code, never widened (FR-017): `route()` calls the shared
+The route-propose agent's fix/spec proposal is NARROWED by code, never
+widened (FR-017), with the one exception below (an ungrounded spec):
+`route()` calls the shared
 wing-commander-size-path-backstop composite (via its own runtime wrapper,
 outside this module -- see board-loop.yml's `route` job) with the board's
 own thresholds, ORs in `contract_widened()`'s structural verdict, and
@@ -451,6 +452,11 @@ def normalize_category(category):
 PIPELINE_STAGES = ("intake", "clarify", "plan", "tasks", "implement", "finalize",
                    "cleanup", "watchdog", "pr-conversation", "board-loop")
 SPEC_GROUND_KEYS = ("trade-off", "stages", "questions")
+# The route-propose prompt's own schema placeholders: an agent that copies
+# the template literally names no ground. A question needs this many words
+# before its "?", so a bare "?" or "Why?" is not a clarify question.
+GROUND_PLACEHOLDERS = frozenset(("option", "stage", "question?", "...", "?"))
+QUESTION_MIN_WORDS = 3
 
 
 def _ground_items(value):
@@ -466,7 +472,7 @@ def _ground_items(value):
         if not isinstance(item, str):
             continue
         text = " ".join(item.split())
-        if text and text.lower() not in seen:
+        if text and text.lower() not in seen and text.lower() not in GROUND_PLACEHOLDERS:
             seen.add(text.lower())
             items.append(text)
     return items
@@ -478,8 +484,9 @@ def spec_grounds(grounds):
     refused spec. A trade-off needs two or more distinct options; stages
     two or more distinct names from PIPELINE_STAGES (case and surrounding
     whitespace ignored, unknown names dropped); questions one or more items
-    that each end in "?". Anything that is not such an object names no
-    ground."""
+    that each end in "?" after at least QUESTION_MIN_WORDS words. The
+    prompt's own placeholders (GROUND_PLACEHOLDERS) are never an item.
+    Anything that is not such an object names no ground."""
     if not isinstance(grounds, dict):
         return {}
     accepted = {}
@@ -490,7 +497,8 @@ def spec_grounds(grounds):
               if s.lower() in PIPELINE_STAGES]
     if len(stages) >= 2:
         accepted["stages"] = stages
-    questions = [q for q in _ground_items(grounds.get("questions")) if q.endswith("?")]
+    questions = [q for q in _ground_items(grounds.get("questions"))
+                 if q.endswith("?") and len(q[:-1].split()) >= QUESTION_MIN_WORDS]
     if questions:
         accepted["questions"] = questions
     return accepted
