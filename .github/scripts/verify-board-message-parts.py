@@ -22,6 +22,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import board_merge  # noqa: E402
 import wc_message_parts as mp  # noqa: E402
 
 FIXTURES = os.path.join(HERE, "fixtures", "board-message-parts")
@@ -337,6 +338,13 @@ CLAIM_PHRASE_RE = re.compile(
     r"waits for a maintainer|nothing merges")
 
 
+def board_merge_classes():
+    """The PR classes the board loop's merge job announces on: board_merge's
+    MERGE_CLASSES, the one home (a Spec Kit bump PR is not one, owner
+    decision 2026-12-03)."""
+    return board_merge.MERGE_CLASSES
+
+
 def claim_holds(claim, cfg):
     if claim == "board_merges_when_ready":
         return cfg["auto_merge"] and not cfg["kill_switch"]
@@ -364,7 +372,7 @@ def check_registry(registry, read_source, required=REQUIRED_IDS):
         reach = m.get("reachable") or {}
         for auto in (True, False):
             for kill in (True, False):
-                for klass in ("fix", "bump"):
+                for klass in board_merge_classes():
                     cfg = {"auto_merge": auto, "kill_switch": kill,
                            "pr_class": klass}
                     if not _matches(reach, cfg):
@@ -661,7 +669,7 @@ def registry_self_test():
         failed.append("drifted source text accepted")
     split = copy.deepcopy(base)
     split["messages"][0]["variants"] = [
-        {"when": {"pr_class": "fix"}, "text": "hello", "claims": []}]
+        {"when": {"auto_merge": True}, "text": "hello", "claims": []}]
     if not chk(split, lambda _n: src):
         failed.append("uncovered configuration accepted")
     # MF002: an untagged message -- a claim phrase in a registered source
@@ -711,8 +719,6 @@ def self_test():
         "id": "m", "source": "s", "reachable": {"auto_merge": True,
                                                  "kill_switch": False},
         "variants": [{"when": {"pr_class": "fix"}, "text": "hello",
-                      "claims": ["board_merges_next_run"]},
-                     {"when": {"pr_class": "bump"}, "text": "hello",
                       "claims": ["board_merges_next_run"]}]}]}
     if not check_registry(swapped, lambda _n: "# fixed-message: m\nhello\n",
                           required=("m",)):

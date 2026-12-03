@@ -4,21 +4,30 @@ contracts/board-merge.md, data-model.md "MergeDecision").
 
 WHY THIS EXISTS
 ---------------
-board-loop.yml's `merge` job may squash-merge two classes of PR when
+board-loop.yml's `merge` job may squash-merge one class of PR when
 `vars.WING_COMMANDER_BOARD_AUTO_MERGE` is on: the fix PR the loop opened for a
-board item, and a verified Spec Kit upgrade PR the auto-update stage opened.
-Whether it may is decided HERE, in deterministic code (Principle IX), from a
-snapshot of the PR's exact head SHA that the job fetched fresh -- never in
-workflow shell and never by an agent. This module is the one home of the
-condition names, the class rules and the refusal classifier; the workflow and
-the gate (verify-board-merge.py) read them from here.
+board item (MERGE_CLASSES). Whether it may is decided HERE, in deterministic
+code (Principle IX), from a snapshot of the PR's exact head SHA that the job
+fetched fresh -- never in workflow shell and never by an agent. This module is
+the one home of the condition names, the class rule and the refusal
+classifier; the workflow and the gate (verify-board-merge.py) read them from
+here.
 
-`evaluate_fix()`/`evaluate_bump()` are the pure decisions, fixturable without a
-live `gh` call; `decide()` is the payload wrapper the CLI and the gate share.
+A Spec Kit version-bump PR the auto-update stage opens is merged only by the
+owner, never by this loop, whatever the switch says (owner decision,
+2026-12-03, on the Roadmap issue): a person looks at every bump merge.
+`decide()` refuses any class but `fix`, and verify-board-merge.py fails if a
+bump merge path comes back. The bump evidence helpers below
+(`attributed_to_auto_update`, `bump_records`, `latest_record_at_head`,
+`verification_run_confirms` and the snapshot's `verificationRun`) stay for the
+merge evidence audit (wc_merge_evidence.py), which reports a bump PR's
+verification beside the owner's merge.
+
+`evaluate_fix()` is the pure decision, fixturable without a live `gh` call;
+`decide()` is the payload wrapper the CLI and the gate share.
 `fetch_snapshot()` is the one place the job's snapshot is read from GitHub:
 every list a condition reads is fetched whole over REST, with the counts that
-prove it whole, and a bump PR's verification run is read beside it, so
-`decide()` stays pure.
+prove it whole, so `decide()` stays pure.
 The fix class reuses board_readiness's `_checks_green`/`_gate_suite_green`, so
 an empty rollup is never green (Principle VIII).
 """
@@ -43,9 +52,9 @@ from wc_decided_alert_register import (file_entry, touches, touches_register,  #
 CONDITIONS_FIX = ("switch_on", "kill_switch_clear", "snapshot_complete", "eligible_class",
                   "decided_alert_register_untouched", "checks_green", "gate_suite_green", "review_converged",
                   "backstop_holds")
-CONDITIONS_BUMP = ("switch_on", "kill_switch_clear", "snapshot_complete", "attributed_to_auto_update",
-                   "decided_alert_register_untouched", "checks_green", "gate_suite_green",
-                   "verification_passed_at_head")
+# The classes decide() may let merge. A Spec Kit bump PR is not one of them
+# (owner decision, 2026-12-03): the owner merges it.
+MERGE_CLASSES = ("fix",)
 REFUSAL_CLASSES = ("workflow-scope", "transient", "conflict", "protection", "other")
 # A `transient` failure (the head or base moved under --match-head-commit, a
 # 5xx, mergeability still being computed) is not a refusal of this PR: the
@@ -72,18 +81,18 @@ AUTO_UPDATE_WRAPPER_PATH = ".github/workflows/wing-commander-auto-update-spec-ki
 AUTO_UPDATE_STAGE_PATH = ".github/workflows/auto-update-spec-kit.yml"
 # issue_comment is deliberately not among them: the comment-reply path
 # resumes prepare, verify and act in that run on a maintainer's choice
-# between options the agent could not pick, so the bump PR it opens awaits
-# a human merge rather than this loop's.
+# between options the agent could not pick, so its record is not counted as
+# the stage's own verification.
 AUTO_UPDATE_RUN_EVENTS = ("schedule", "workflow_dispatch")
 BUMP_VERIFICATION_ARTIFACT_PREFIX = "wc-bump-verification-"
 # Appended to every merge announcement on the PR: which head, which outcome,
 # which reason. It is what keeps a repeated outcome from being re-announced
-# every hourly run, and what releases a refused bump PR until its head moves.
+# every hourly run.
 MERGE_OUTCOME_MARKER = "wc-board-merge-outcome"
 
 # FR-005: every autonomous merge is a squash commit on main. `gh pr merge`
 # merges into whatever base the PR targets now, so a PR retargeted at any
-# other branch is in neither class.
+# other branch is not a fix-class PR, nor attributed to the auto-update stage.
 BASE_BRANCH = "main"
 BUMP_BRANCH_RE = re.compile(r"auto-update-spec-kit/v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?")
 # The body the auto-update act job writes (auto-update-spec-kit.yml "Open
@@ -161,7 +170,7 @@ def _touches_constitution(snapshot):
 
 
 def _register_untouched(snapshot):
-    """Spec 138 FR-011, Principle X: neither merge class lands a PR that
+    """Spec 138 FR-011, Principle X: the fix merge never lands a PR that
     touches the decided-alert register, read from the files of the snapshot
     it merges, a rename to or from the path counting (the rule's one home is
     wc_decided_alert_register.py). Such a PR is left to the owner. The
@@ -225,7 +234,8 @@ def _bot_commit(commit, bot_login):
 def _attributed_to_auto_update(snapshot, bot_login):
     """Research D4: bot author, the stage's branch shape, the tracking marker
     in the body, every commit bot-authored, no constitution change, and
-    only into main (FR-005)."""
+    only into main (FR-005). The merge evidence audit's `bump` kind; no
+    merge reads it."""
     if not _targets_main(snapshot):
         return False
     if not _bot_pr_author(snapshot, bot_login):
@@ -333,34 +343,6 @@ def verification_run_confirms(record, run, head_sha):
     return BUMP_VERIFICATION_ARTIFACT_PREFIX + head_sha in (run.get("artifacts") or [])
 
 
-def verification_passed_at_head(records, head_sha, run=None):
-    """The latest record bound to `head_sha` passed, and the Actions API
-    confirms the run it names (verification_run_confirms)."""
-    record = latest_record_at_head(records, head_sha)
-    return (record is not None and record.get("result") == "passed"
-            and verification_run_confirms(record, run, head_sha))
-
-
-def evaluate_bump(snapshot, records, bot_login, paused, switch_on):
-    """No size backstop: the verification gates the merge (Principle X).
-    The verification run is the snapshot's `verificationRun`, which
-    fetch_snapshot() read for the latest record at the head."""
-    rollup = snapshot.get("statusCheckRollup") or []
-    checks_green = _checks_green(rollup)
-    results = {
-        "switch_on": switch_on,
-        "kill_switch_clear": not paused,
-        "snapshot_complete": snapshot_complete(snapshot),
-        "attributed_to_auto_update": _attributed_to_auto_update(snapshot, bot_login),
-        "decided_alert_register_untouched": _register_untouched(snapshot),
-        "checks_green": checks_green,
-        "gate_suite_green": checks_green and _gate_suite_green(rollup),
-        "verification_passed_at_head": verification_passed_at_head(records, snapshot.get("headRefOid"),
-                                                                    snapshot.get("verificationRun")),
-    }
-    return _decision(snapshot, "bump", CONDITIONS_BUMP, results)
-
-
 # Checked in this order: a missing scope is never mistaken for a transient
 # failure, and a transient one is checked before `not mergeable`, which
 # GitHub also says while mergeability is still being computed. gh refuses a
@@ -408,25 +390,27 @@ def classify_refusal(stderr):
 
 
 def decide(payload):
-    """payload: {"class": "fix"|"bump", "snapshot": fetch_snapshot() JSON,
-    "switch_on", "paused", and for fix "review_converged", "backstop_holds",
-    "readiness_head_sha", "issue_comments"; "bot_login" for both}. A fix
-    backstop measured on a head other than the snapshot's is not a backstop
-    that holds. Nor is readiness's "ready" a converged review unless the
+    """payload: {"class": "fix", "snapshot": fetch_snapshot() JSON,
+    "switch_on", "paused", "review_converged", "backstop_holds",
+    "readiness_head_sha", "issue_comments", "bot_login"}. Any class but the
+    ones MERGE_CLASSES names raises ValueError: a Spec Kit bump PR is merged
+    only by the owner (owner decision, 2026-12-03). A fix backstop
+    measured on a head other than the snapshot's is not a backstop that
+    holds. Nor is readiness's "ready" a converged review unless the
     issue's newest review verdict, read fresh by the merge job, converged on
     the snapshot's head (FR-003): readiness resumed from an earlier run's
     marker never re-checks that the review saw this head."""
+    if payload.get("class") not in MERGE_CLASSES:
+        raise ValueError("class {0!r} is not in MERGE_CLASSES ({1})".format(
+            payload.get("class"), ", ".join(MERGE_CLASSES)))
     snapshot = payload["snapshot"]
     bot_login = payload.get("bot_login") or ""
-    if payload["class"] == "fix":
-        head = snapshot.get("headRefOid")
-        backstop = bool(payload.get("backstop_holds")) and payload.get("readiness_head_sha") == head
-        review = bool(payload.get("review_converged")) and bool(head) and last_converged_review_head(
-            snapshot.get("number"), payload.get("issue_comments"), bot_login) == head
-        return evaluate_fix(snapshot, review, backstop,
-                            bool(payload["paused"]), bool(payload["switch_on"]), bot_login)
-    return evaluate_bump(snapshot, bump_records(snapshot.get("comments"), bot_login), bot_login,
-                         bool(payload["paused"]), bool(payload["switch_on"]))
+    head = snapshot.get("headRefOid")
+    backstop = bool(payload.get("backstop_holds")) and payload.get("readiness_head_sha") == head
+    review = bool(payload.get("review_converged")) and bool(head) and last_converged_review_head(
+        snapshot.get("number"), payload.get("issue_comments"), bot_login) == head
+    return evaluate_fix(snapshot, review, backstop,
+                        bool(payload["paused"]), bool(payload["switch_on"]), bot_login)
 
 
 def merged_by_us(pr, bot_login, head_sha):
@@ -466,15 +450,6 @@ def already_announced(snapshot, bot_login, record):
     return any(previous == record for previous in _outcome_records(snapshot, bot_login))
 
 
-def handed_over_at_head(snapshot, bot_login):
-    """GitHub refused this PR at its current head and the App handed it to a
-    maintainer. It is released until its head moves (FR-010): a new push is a
-    new candidate, the same head is never re-attempted."""
-    head = (snapshot or {}).get("headRefOid")
-    return bool(head) and any(record.get("outcome") == "refused" and record.get("head_sha") == head
-                              for record in _outcome_records(snapshot, bot_login))
-
-
 def _defang(text):
     """Quoted text (GitHub's stderr, a path) can never carry a marker into
     the App's own comment, where a reader would trust it."""
@@ -487,21 +462,10 @@ def _unfence(text):
     return (text or "").replace("```", "``\u200b`")
 
 
-def prove_disposition(snapshot, klass=None):
+def prove_disposition(snapshot):
     """What follows a merge, in the words of the announcement. The classifier
     is board_prove.actions_only() -- the one prove-gate/prove use -- never a
-    second rule here (research D8).
-
-    A bump never reaches prove: prove-gate enters prove only for a
-    board:owned PR whose body names a board item, and a Spec Kit bump PR is
-    neither, so its announcement says no re-drive follows rather than
-    promising one (#889: the four bumps merged before this said one
-    follows, and on each the closed-PR run skipped prove). Whether a bump
-    should get a proof run of its own is spend, and the owner's call."""
-    if klass == "bump":
-        return ("no proof re-drive follows (bump class): prove-gate enters prove only for the board "
-                "loop's own fix PR, and the evidence on record for this head is its verification run "
-                "(verification_passed_at_head above)")
+    second rule here (research D8)."""
     # #889: a rename away from a path changes that path too, so a file's
     # `previousPath` counts like its path (as _touches_constitution() does).
     paths = [p for f in snapshot.get("files") or []
@@ -524,15 +488,14 @@ def render_announcement(decision, outcome, snapshot=None, merge_sha=None, refusa
     if outcome == "merged":
         text = ("Merged ({0} class) at head_sha {1}; squash commit {2}.\n\nConditions: {3}.\n\n"
                 "Proof: {4}.".format(klass, head, merge_sha or "(not yet reported by GitHub)", results,
-                                     prove_disposition(snapshot or {}, klass)))
+                                     prove_disposition(snapshot or {})))
     elif outcome == "refused":
         text = ("GitHub refused the merge of head_sha {0} ({1} class), refusal_class {2}:\n\n```\n{3}\n```\n\n"
                 "Nothing reached main by another route; handed to a maintainer.".format(
                     head, klass, refusal_class, quoted))
     elif outcome == "transient":
         # fixed-message: merge-transient-fix (board-fixed-messages.json)
-        after = ("the readiness report's hand-off stands, so a maintainer may merge it"
-                 if klass == "fix" else "the next board-loop run re-evaluates it from a fresh snapshot")
+        after = "the readiness report's hand-off stands, so a maintainer may merge it"
         text = ("The merge of head_sha {0} ({1} class) failed transiently twice, refusal_class {2}:\n\n"
                 "```\n{3}\n```\n\nNothing reached main. Not handed over as refused: {4}.".format(
                     head, klass, refusal_class, quoted, after))
@@ -545,50 +508,6 @@ def render_announcement(decision, outcome, snapshot=None, merge_sha=None, refusa
             klass, head, _not_merged_reason(decision), results))
     marker = render_marker(MERGE_OUTCOME_MARKER, outcome_record(decision, outcome, refusal_class))
     return "{0}\n\n{1}".format(_defang(text), marker)
-
-
-def bump_tracking_issue(body):
-    """The `auto-update:tracking` issue number a bump PR's body closes, or ''."""
-    match = BUMP_ISSUE_RE.search(body or "")
-    return match.group(1) if match else ""
-
-
-def bump_shaped(prs, bot_login):
-    """The open PRs with the auto-update shape (bot author and branch, research
-    D5), oldest first. `prs` is `gh pr list --json
-    number,author,headRefName,createdAt`."""
-    matching = [pr for pr in prs or []
-                if _bot_pr_author(pr, bot_login)
-                and BUMP_BRANCH_RE.fullmatch(pr.get("headRefName") or "")]
-    matching.sort(key=lambda pr: pr.get("createdAt") or "")
-    return [pr["number"] for pr in matching]
-
-
-def pick_bump_candidate(snapshots, bot_login, stalled_issues=()):
-    """Research D5: the one bump PR this run evaluates, from a snapshot of
-    every auto-update-shaped PR. A PR handed over at its current head, with
-    no tracking issue to announce on, or whose tracking issue is in
-    `stalled_issues` (it carries `board:stalled`, as a maintainer `/stop`
-    there leaves it; removing the label releases it, as for a fix item) is
-    skipped; of the rest the oldest that may merge wins, else the oldest
-    (its unmet condition is announced once). So one stuck PR never hides a newer verified one. The switches
-    are the same for every candidate, so they are taken as on here; decide()
-    re-derives everything from the merge job's own fresh fetch."""
-    # '' (no tracking issue) is skipped like a stalled one.
-    skipped_issues = {""} | {str(n) for n in stalled_issues or ()}
-    usable = [snap for snap in snapshots or []
-              if _bot_pr_author(snap, bot_login)
-              and BUMP_BRANCH_RE.fullmatch(snap.get("headRefName") or "")
-              and bump_tracking_issue(snap.get("body")) not in skipped_issues
-              and not handed_over_at_head(snap, bot_login)]
-    usable.sort(key=lambda snap: snap.get("createdAt") or "")
-    if not usable:
-        return None
-    mergeable = [snap for snap in usable
-                 if decide({"class": "bump", "snapshot": snap, "bot_login": bot_login,
-                            "paused": False, "switch_on": True})["may_merge"]]
-    chosen = (mergeable or usable)[0]
-    return {"pr": chosen.get("number"), "issue": bump_tracking_issue(chosen.get("body"))}
 
 
 # Public names for the read-only merge evidence audit (spec 125, FR-008): it
@@ -648,8 +567,10 @@ def fetch_snapshot(repo, pr, bot_login, actions_token=None):
     the checks and the author, then the pull's counts, and its files,
     commits and issue comments, each whole over REST (snapshot_complete()
     compares them). For a PR on the auto-update branch, the run its latest
-    record at the head names, read with `actions_token`. Raises on any
-    failed read but the run's, which only leaves `verificationRun` empty."""
+    record at the head names, read with `actions_token` (the merge evidence
+    audit's bump evidence; the merge job never snapshots such a PR). Raises
+    on any failed read but the run's, which only leaves `verificationRun`
+    empty."""
     snapshot = json.loads(_gh(["pr", "view", str(pr), "-R", repo, "--json", SNAPSHOT_FIELDS]))
     pull = json.loads(_gh(["api", "repos/{0}/pulls/{1}".format(repo, pr)]))
     snapshot["counts"] = {"files": pull.get("changed_files"), "commits": pull.get("commits"),
@@ -688,7 +609,12 @@ def main():
         if a.issue_comments:
             with open(a.issue_comments, encoding="utf-8") as fh:
                 payload["issue_comments"] = json.load(fh)
-        print(json.dumps(decide(payload)))
+        try:
+            decision = decide(payload)
+        except ValueError as exc:
+            print("board_merge.py decide: {0} -- nothing is merged".format(exc), file=sys.stderr)
+            sys.exit(1)
+        print(json.dumps(decision))
     decide_cmd.set_defaults(func=_decide)
     snapshot_cmd = sub.add_parser("snapshot", help="fetch one PR's whole snapshot -> JSON on stdout "
                                                    "(exit 1 when any part of it could not be read)")
@@ -745,21 +671,6 @@ def main():
             sys.exit(1)
         sys.exit(0 if isinstance(pr, dict) and merged_by_us(pr, a.bot_login, a.head_sha) else 1)
     merged_by_cmd.set_defaults(func=_merged_by)
-    shaped_cmd = sub.add_parser("bump-shaped", help="gh pr list JSON on stdin -> auto-update-shaped PR numbers")
-    shaped_cmd.add_argument("--bot-login", required=True)
-    shaped_cmd.set_defaults(func=lambda a: print(" ".join(str(n) for n in bump_shaped(json.load(sys.stdin),
-                                                                                       a.bot_login))))
-    bump_cmd = sub.add_parser("pick-bump", help="JSON array of snapshots on stdin -> "
-                                                "{pr, issue} JSON or nothing")
-    bump_cmd.add_argument("--bot-login", required=True)
-    bump_cmd.add_argument("--stalled-issues", default="",
-                          help="space-separated numbers of the open issues carrying board:stalled")
-
-    def _pick(a):
-        picked = pick_bump_candidate(json.load(sys.stdin), a.bot_login, a.stalled_issues.split())
-        if picked:
-            print(json.dumps(picked))
-    bump_cmd.set_defaults(func=_pick)
     args = parser.parse_args()
     args.func(args)
 

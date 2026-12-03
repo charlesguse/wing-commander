@@ -6413,10 +6413,11 @@ jobs:
   # specs/115-board-loop-self-merge (contracts/board-merge.md): the one place
   # this loop merges, and only while `vars.WING_COMMANDER_BOARD_AUTO_MERGE` is
   # 'true' (unset, the job never exists and a human merges the PR readiness
-  # reported ready). Two classes may merge, both decided by board_merge.py
-  # from a snapshot of the exact head SHA fetched fresh below, never by this
-  # shell: the fix PR readiness just reported ready, and a Spec Kit upgrade
-  # PR the auto-update stage opened and verified. A refusal from GitHub (a
+  # reported ready). One class may merge, decided by board_merge.py from a
+  # snapshot of the exact head SHA fetched fresh below, never by this shell:
+  # the fix PR readiness just reported ready. A Spec Kit version-bump PR is
+  # never a candidate here, whatever the switch says: the owner merges it
+  # (owner decision, 2026-12-03). A refusal from GitHub (a
   # workflow-touching PR needs the merging token's Workflows permission, so
   # a refusal ends here) is handed to a maintainer and nothing else is tried.
   # `github.event_name != 'pull_request'` keeps this off the closed-PR
@@ -6437,8 +6438,7 @@ jobs:
       # The kill-switch re-check's `gh run cancel` runs on github.token,
       # which the App token cannot stand in for -- see the
       # wing-commander-board-stop-check composite's header. Nothing else in
-      # this job writes with github.token; board_merge.py snapshot only
-      # reads a bump PR's verification run with it.
+      # this job uses github.token.
       actions: write
     # One board item is in flight repository-wide. A directed proof run
     # and a merged item's own prove run — neither of which selects a
@@ -6492,72 +6492,31 @@ jobs:
           app-id: ${{ secrets.WING_COMMANDER_APP_ID }}
           private-key: ${{ secrets.WING_COMMANDER_APP_PRIVATE_KEY }}
 
-      # Research D5: this run's readiness-ready fix PR, else one open PR
-      # shaped like the auto-update stage's. Every auto-update-shaped PR is
-      # snapshotted and board_merge.py picks among them, skipping one handed
-      # over at its current head, so one stuck PR never hides a newer
-      # verified one. The pick only names the candidate: the decision below
-      # re-derives everything from its own fresh fetch.
+      # This run's readiness-ready fix PR, or no candidate. Only the fix PR
+      # is ever looked for: a Spec Kit version-bump PR waits for the owner
+      # (board_merge.MERGE_CLASSES), so no other open PR is listed here.
       - name: Resolve the merge candidate
         id: candidate
         env:
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
-          # board_merge.py snapshot reads each bump PR's verification run
-          # with it (actions: read); it writes nothing.
-          WC_ACTIONS_TOKEN: ${{ github.token }}
           READY: ${{ needs.readiness.outputs.ready }}
           FIX_PR: ${{ needs.readiness.outputs.pr-number }}
           FIX_ISSUE: ${{ needs.readiness.outputs.issue-number }}
-          BOT_LOGIN: ${{ steps.ctx.outputs.bot-slug }}[bot]
         run: |
           set -uo pipefail
-          scripts="$RUNNER_TEMP/wc-pristine/scripts"
-          if [ "$READY" = "true" ] && [ -n "$FIX_PR" ] && [ -n "$FIX_ISSUE" ]; then
-            class=fix
-            pr="$FIX_PR"
-            issue="$FIX_ISSUE"
-          else
-            class=bump
-            gh pr list -R "$GITHUB_REPOSITORY" --state open --limit 100 \
-              --json number,author,headRefName,createdAt > "$RUNNER_TEMP/board-merge-open-prs.json" \
-              || { echo "::warning::board-loop merge: could not list the open PRs -- no bump candidate is looked for this run."; exit 0; }
-            shaped="$(python3 -I "$scripts/board_merge.py" bump-shaped --bot-login "$BOT_LOGIN" < "$RUNNER_TEMP/board-merge-open-prs.json")" \
-              || { echo "::error::board-loop merge: board_merge.py bump-shaped failed."; exit 1; }
-            : > "$RUNNER_TEMP/board-merge-bump-snapshots.jsonl"
-            for n in $shaped; do
-              # One flaky call skips that PR for this run; the others are still evaluated.
-              if ! python3 -I "$scripts/board_merge.py" snapshot --repo "$GITHUB_REPOSITORY" --pr "$n" \
-                   --bot-login "$BOT_LOGIN" > "$RUNNER_TEMP/board-merge-bump-one.json"; then
-                echo "::warning::board-loop merge: could not snapshot bump PR #$n -- it is skipped this run."
-                continue
-              fi
-              cat "$RUNNER_TEMP/board-merge-bump-one.json" >> "$RUNNER_TEMP/board-merge-bump-snapshots.jsonl"
-            done
-            # A maintainer /stop on a tracking issue leaves it board:stalled
-            # (the stop-check composite's record); removing the label is the
-            # release. A failed read is never "not stalled".
-            # Filtered in jq, not by a label flag: resume-gating reads a gh
-            # call naming the label as applying it.
-            stalled="$(gh issue list -R "$GITHUB_REPOSITORY" --state open --limit 1000 --json number,labels \
-              --jq '[.[] | select(.labels | map(.name) | index("board:stalled")) | .number | tostring] | join(" ")')" \
-              || { echo "::warning::board-loop merge: could not list the board:stalled issues -- no bump candidate is looked for this run."; exit 0; }
-            picked="$(jq -s '.' "$RUNNER_TEMP/board-merge-bump-snapshots.jsonl" \
-              | python3 -I "$scripts/board_merge.py" pick-bump --bot-login "$BOT_LOGIN" --stalled-issues "$stalled")" \
-              || { echo "::error::board-loop merge: board_merge.py pick-bump failed."; exit 1; }
-            if [ -z "$picked" ]; then
-              echo "board-loop merge: no ready fix PR and no auto-update PR to evaluate this run (none open, none with a tracking issue, each tracking issue board:stalled, or each handed over at its head)." >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
-            pr="$(printf '%s' "$picked" | jq -r '.pr')"
-            issue="$(printf '%s' "$picked" | jq -r '.issue')"
+          if [ "$READY" != "true" ] || [ -z "$FIX_PR" ] || [ -z "$FIX_ISSUE" ]; then
+            echo "board-loop merge: no ready fix PR to evaluate this run." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
+          pr="$FIX_PR"
+          issue="$FIX_ISSUE"
           # The stop-point record the re-check below may write names the
           # branch and the base this candidate was measured against.
           branch="$(gh pr view "$pr" -R "$GITHUB_REPOSITORY" --json headRefName --jq .headRefName)" \
             || { echo "::error::board-loop merge: could not read PR #$pr's branch."; exit 1; }
           base_sha="$(gh pr view "$pr" -R "$GITHUB_REPOSITORY" --json baseRefOid --jq .baseRefOid)" \
             || { echo "::error::board-loop merge: could not read PR #$pr's base."; exit 1; }
-          { echo "class=$class"; echo "pr=$pr"; echo "issue=$issue"; echo "branch=$branch"; echo "base-sha=$base_sha"; } >> "$GITHUB_OUTPUT"
+          { echo "pr=$pr"; echo "issue=$issue"; echo "branch=$branch"; echo "base-sha=$base_sha"; } >> "$GITHUB_OUTPUT"
 
       # FR-051/FR-052: see readiness's re-check. Every durable step below
       # carries `steps.killswitch-recheck.outputs.paused == 'false'`, so an
@@ -6587,18 +6546,14 @@ jobs:
       # FR-036/FR-037: the head SHA and the checks that ran on it are read
       # in one `gh pr view` call, so they are one moment's state.
       # board_merge.py snapshot (#889) adds the PR's files, commits and
-      # comments, each whole over REST with the counts that prove it, and
-      # for a bump PR the Actions run its verification record names, so
+      # comments, each whole over REST with the counts that prove it, so
       # decide() stays pure and no list is truncated.
       - name: Fetch the PR snapshot at its current head
         id: snapshot
         if: steps.candidate.outputs.pr != ''
         env:
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
-          # see "Resolve the merge candidate"
-          WC_ACTIONS_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ steps.candidate.outputs.pr }}
-          CLASS: ${{ steps.candidate.outputs.class }}
           ISSUE_NUMBER: ${{ steps.candidate.outputs.issue }}
           BOT_LOGIN: ${{ steps.ctx.outputs.bot-slug }}[bot]
         run: |
@@ -6609,13 +6564,10 @@ jobs:
             || { echo "::error::board-loop merge: could not fetch PR #$PR_NUMBER's snapshot -- nothing is merged."; exit 1; }
           # FR-003: the fix class's review convergence is re-read here, from
           # the issue's own review verdicts, never taken from readiness alone.
-          echo '[]' > "$RUNNER_TEMP/board-merge-issue-comments.json"
-          if [ "$CLASS" = "fix" ]; then
-            gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" --paginate \
-              --jq '.[] | {created_at, body, user: {login: .user.login, type: .user.type}}' \
-              | jq -s '.' > "$RUNNER_TEMP/board-merge-issue-comments.json" \
-              || { echo "::error::board-loop merge: could not fetch issue #$ISSUE_NUMBER's comments -- nothing is merged."; exit 1; }
-          fi
+          gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" --paginate \
+            --jq '.[] | {created_at, body, user: {login: .user.login, type: .user.type}}' \
+            | jq -s '.' > "$RUNNER_TEMP/board-merge-issue-comments.json" \
+            || { echo "::error::board-loop merge: could not fetch issue #$ISSUE_NUMBER's comments -- nothing is merged."; exit 1; }
 
       # The decision's inputs other than the snapshot are written once, so
       # the merge step's one retry re-decides on a re-fetched snapshot with
@@ -6624,7 +6576,6 @@ jobs:
         id: decide
         if: steps.candidate.outputs.pr != ''
         env:
-          CLASS: ${{ steps.candidate.outputs.class }}
           # The switch as of the job start: no token can read a repository
           # variable mid-job (the App has no Variables permission and
           # GITHUB_TOKEN can never hold one), and the job starts minutes
@@ -6637,9 +6588,9 @@ jobs:
           BOT_LOGIN: ${{ steps.ctx.outputs.bot-slug }}[bot]
         run: |
           set -uo pipefail
-          jq -n --arg class "$CLASS" --arg switch_on "$SWITCH_ON" --arg paused "$PAUSED" \
+          jq -n --arg switch_on "$SWITCH_ON" --arg paused "$PAUSED" \
             --arg ready "$READY" --arg backstop "$BACKSTOP_HOLDS" --arg head "$READINESS_HEAD_SHA" --arg bot "$BOT_LOGIN" \
-            '{class: $class, switch_on: ($switch_on == "true"),
+            '{class: "fix", switch_on: ($switch_on == "true"),
               paused: ($paused != "false"), review_converged: ($ready == "true"),
               backstop_holds: ($backstop == "true"), readiness_head_sha: $head, bot_login: $bot}' \
             > "$RUNNER_TEMP/board-merge-inputs.json" \
@@ -6669,7 +6620,7 @@ jobs:
       # line item, so an issue PR's merge is unchanged.
       - name: Hold a line PR that would close an issue (merge)
         id: keyword-hold
-        if: steps.decide.outputs.may-merge == 'true' && steps.killswitch-recheck.outputs.paused == 'false' && env.BOARD_LINE_ID != '' && steps.candidate.outputs.class == 'fix'
+        if: steps.decide.outputs.may-merge == 'true' && steps.killswitch-recheck.outputs.paused == 'false' && env.BOARD_LINE_ID != ''
         env:
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
           ISSUE_NUMBER: ${{ steps.candidate.outputs.issue }}
@@ -6684,8 +6635,6 @@ jobs:
         if: steps.decide.outputs.may-merge == 'true' && steps.killswitch-recheck.outputs.paused == 'false' && steps.keyword-hold.outputs.held != 'true' && steps.keyword-hold.outcome != 'failure'
         env:
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
-          # see "Resolve the merge candidate"
-          WC_ACTIONS_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ steps.candidate.outputs.pr }}
           HEAD_SHA: ${{ steps.decide.outputs.head-sha }}
           BOT_SLUG: ${{ steps.ctx.outputs.bot-slug }}
@@ -6765,11 +6714,8 @@ jobs:
       # FR-008/FR-009/FR-010: every outcome is announced on the PR and the
       # issue, once per head, outcome and reason (board_merge.py announce
       # prints nothing when the PR's snapshot already carries it). A refusal
-      # is classified and handed over: for the fix class the issue's marker
-      # releases the item (merged, handed-over) so it is not retried; for
-      # the bump class the outcome marker on the PR releases it until its
-      # head moves. The bump class writes no board item marker on the
-      # tracking issue: that issue is not a board item.
+      # is classified and handed over: the issue's marker releases the item
+      # (merged, handed-over) so it is not retried.
       # A line held for a closing keyword above already posted its record.
       - name: Announce the outcome
         if: steps.decide.outputs.may-merge != '' && steps.killswitch-recheck.outputs.paused == 'false' && steps.keyword-hold.outputs.held != 'true'
@@ -6777,7 +6723,6 @@ jobs:
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
           PR_NUMBER: ${{ steps.candidate.outputs.pr }}
           ISSUE_NUMBER: ${{ steps.candidate.outputs.issue }}
-          CLASS: ${{ steps.candidate.outputs.class }}
           BRANCH: ${{ steps.candidate.outputs.branch }}
           BASE_SHA: ${{ steps.candidate.outputs.base-sha }}
           MAY_MERGE: ${{ steps.decide.outputs.may-merge }}
@@ -6811,7 +6756,7 @@ jobs:
             exit 0
           fi
           marker=""
-          if [ "$CLASS" = "fix" ] && { [ "$outcome" = "merged" ] || [ "$outcome" = "refused" ]; }; then
+          if [ "$outcome" = "merged" ] || [ "$outcome" = "refused" ]; then
             # The marker keeps the item's branch, base and review round: it
             # replaces the issue's newest marker, which resume and prove read.
             gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" --paginate \

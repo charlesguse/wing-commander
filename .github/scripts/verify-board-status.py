@@ -146,6 +146,25 @@ def render_half():
     for n in (985, 986):
         check("an auto-release failure with another owner label gets the auto-release wait (#{0})".format(n),
               n in mixed and mixed[n][1].startswith("fix the release failure"), mixed.get(n))
+    # Owner decision, 2026-12-03: the board loop never merges a Spec Kit
+    # bump PR, so an open one waits on the owner, on its tracking issue's row.
+    marker = "<!-- wing-commander-auto-update-spec-kit: version-bump -->"
+
+    def bump_pr(number, closes, user_type="Bot", body_marker=marker):
+        return {"number": number, "labels": [], "user_type": user_type,
+                "body": "Bumps Spec Kit.\n\nCloses #{0}\n\n{1}".format(closes, body_marker)}
+    bumps = bs.classify(dict(SNAP, issues=[
+        issue(990, ["auto-update:tracking"]), issue(992, ["auto-update:tracking"]),
+        issue(994, ["auto-update:tracking"]), issue(996, ["auto-update:tracking"]),
+    ], prs=[bump_pr(991, 990), bump_pr(993, 992, user_type="User"), bump_pr(995, 994, body_marker=""),
+            bump_pr(997, 9960)]))
+    bump_owner = rows_by_number(bumps["owner"])
+    check("an open Spec Kit bump PR waits on the owner, naming the PR",
+          990 in bump_owner and "#991" in bump_owner[990][1] and "never merges" in bump_owner[990][1],
+          bump_owner.get(990))
+    check("a tracking issue with no bump PR the App opened for it is not a wait on the owner",
+          not {992, 994, 996} & set(bump_owner)
+          and bumps["signals"].get("auto-update:tracking") == [992, 994, 996], (bump_owner, bumps["signals"]))
     check("a lifecycle row names its spec number", owner[675][0] == "#675 spec 090", owner[675][0])
     sig = rows["signals"]
     check("found-by:* issues group together", sig.get("found-by:*") == [902, 911], sig)

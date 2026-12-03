@@ -3585,13 +3585,14 @@ jobs:
           # passed is recorded on the PR as a hidden-marker comment bound to
           # the commit it ran on -- the local branch just pushed, never a
           # re-read of the PR's head, which a push after `gh pr create` could
-          # have moved to a commit nobody verified. board-loop's merge job
-          # reads it back (bot-authored comments only) as the gate for merging
-          # this PR; this stage still never merges it. The record is the PR's
-          # only route to merging, so a transient failure to post it is
-          # retried before anything else is said, and a lasting one fails
-          # this step loudly and says on the issue that the PR is a human
-          # merge (contracts/board-merge.md "Auto-update stage change"). The
+          # have moved to a commit nobody verified. The merge evidence audit
+          # reads it back (bot-authored comments only) as this PR's
+          # verification evidence; this stage never merges the PR, and in
+          # this repository only the owner does (owner decision, 2026-12-03).
+          # A transient failure to post it is retried before anything else
+          # is said, and a lasting one fails this step loudly and says on the
+          # issue that the PR has no verification record
+          # (contracts/board-merge.md "Auto-update stage change"). The
           # PR is left open: the next run's guard declines the candidate as
           # already open, so a lasting cause (a missing permission) is
           # reported once instead of reopening, failing and closing a PR
@@ -3609,8 +3610,8 @@ jobs:
             fi
           done
           if [ "$posted" != true ]; then
-            echo "::error::act: opened $url but could not post its wc-bump-verification record after 3 attempts -- the board loop will not merge it; it awaits a human merge."
-            gh issue comment "$ISSUE" --body "Opened $url, but its verification record could not be posted, so the board loop will not merge it — awaiting a human review and merge (this feature never merges its own PR)." || true
+            echo "::error::act: opened $url but could not post its wc-bump-verification record after 3 attempts -- it awaits a human review and merge."
+            gh issue comment "$ISSUE" --body "Opened $url, but its verification record could not be posted — awaiting a human review and merge (this feature never merges its own PR)." || true
             exit 1
           fi
           printf '%s\n' "$record" > "$RUNNER_TEMP/wc-bump-verification.md"
@@ -3622,11 +3623,11 @@ jobs:
           echo "act: opened $url for v$CANDIDATE." >> "$GITHUB_STEP_SUMMARY"
 
       # #889: the record's text is public, so anything holding the App token
-      # could post a byte-exact copy. board-loop's merge job counts it only
+      # could post a byte-exact copy. The merge evidence audit counts it only
       # when the run it names carries this artifact, named for the head the
       # record names: only this run's own jobs can upload into it
-      # (board_merge.verification_run_confirms()). Without it the PR awaits
-      # a human merge, as for any unconfirmed record.
+      # (board_merge.verification_run_confirms()). Without it the record
+      # reads unconfirmed.
       - name: Record the verified head on the run
         if: steps.open-pr.outputs.verified-head != ''
         uses: actions/upload-artifact@v7

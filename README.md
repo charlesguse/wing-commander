@@ -130,7 +130,8 @@ act, and a session never applies it on its own judgement.
 | Answers to clarification questions | the owner; a session answers the ones an earlier decision settles |
 | Merging a spec PR, a plan PR or a constitution amendment | a human |
 | Merging a final PR | a human, or the lifecycle review gate when its switch is on |
-| Merging a board loop fix PR or a verified Spec Kit upgrade | the board loop when its switch is on, otherwise a human |
+| Merging a board loop fix PR | the board loop when its switch is on, otherwise a human |
+| Merging a Spec Kit version-bump PR | the owner (owner decision, 2026-12-03) |
 | Merging a session's own fix PR | that session, once a separate session has validated the bug and the fix. A fix that has to merge before it can be verified may merge first, and the session that made it fixes what the validating session finds. The owner's standing instruction of 2026-11-13 is quoted in [CLAUDE.md](CLAUDE.md), which also says which PRs still wait for the owner; the `review-until-clean` skill is the procedure |
 | Whether a change is a direct fix or needs a spec | its shape: small, checkable and free of design trade-offs is a fix; anything else is filed as a proposal. For a session, a reversible trade-off it may settle does not make a fix a spec |
 | Settings, credentials, App permissions, model tier | the owner |
@@ -328,16 +329,17 @@ The project [constitution](.specify/memory/constitution.md) governs every change
    instruction can be silently unfollowed with no error; code that computes
    the same input the same way every time cannot.
 10. **Bounded autonomy** — the pipeline works its own issue board: triage,
-    route, fix, review, merge, prove. The bot merges three classes only:
+    route, fix, review, merge, prove. The bot merges two classes only:
     fix-shaped changes inside a deterministic size-and-path backstop, behind
     green checks on the exact head, an independent review with zero open
-    findings, and a kill switch; dependency bumps it opened itself, after
-    their own verification passed; and, only while
+    findings, and a kill switch; and, only while
     `WING_COMMANDER_LIFECYCLE_AUTO_MERGE` is on (it defaults to off), a
     lifecycle's final PR, behind deterministic conditions at the exact head,
-    a clean review round, and its own kill switch. Spec-shaped work is filed
-    as a `spec-proposal` that only the owner can promote to a `spec-request`,
-    and every other merge stays human.
+    a clean review round, and its own kill switch. A Spec Kit version-bump
+    PR it opened itself is verified by the bot but merged only by the owner
+    (owner decision, 2026-12-03). Spec-shaped work is filed as a
+    `spec-proposal` that only the owner can promote to a `spec-request`, and
+    every other merge stays human.
 
 Full stage-by-stage design: [docs/architecture.md](docs/architecture.md).
 

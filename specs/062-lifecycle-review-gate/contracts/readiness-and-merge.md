@@ -23,7 +23,7 @@ def evaluate(pr_number: int) -> LifecycleReadinessDecision:
 3. **Mergeable** (new relative to `board_readiness.py` — D5): GitHub's
    `mergeable` field is `MERGEABLE` (not `UNKNOWN`/`CONFLICTING`); the
    board loop's readiness job never checks this because it never merges
-   (only board-loop.yml's `merge` job does, for fix and bump PRs, with
+   (only board-loop.yml's `merge` job does, for its fix PRs, with
    `WING_COMMANDER_BOARD_AUTO_MERGE` on -- spec 115), so no existing code
    answers this question for a lifecycle PR yet.
 4. **Not yet reviewed at this head SHA** (new relative to
