@@ -1,0 +1,36 @@
+# Specification Quality Checklist: One Rule for Recovering a Backlog Line the Board Loop Did Not Just Work
+
+**Purpose**: Validate specification completeness and quality before proceeding to planning
+**Created**: 2026-12-03
+**Feature**: [spec.md](../spec.md)
+
+## Content Quality
+
+- [x] No implementation details (languages, frameworks, APIs)
+- [x] Focused on user value and business needs
+- [x] Written for non-technical stakeholders
+- [x] All mandatory sections completed
+
+## Requirement Completeness
+
+- [ ] No [NEEDS CLARIFICATION] markers remain
+- [x] Requirements are testable and unambiguous
+- [x] Success criteria are measurable
+- [x] Success criteria are technology-agnostic (no implementation details)
+- [x] All acceptance scenarios are defined
+- [x] Edge cases are identified
+- [x] Scope is clearly bounded
+- [x] Dependencies and assumptions identified
+
+## Feature Readiness
+
+- [x] All functional requirements have clear acceptance criteria
+- [x] User scenarios cover primary flows
+- [x] Feature meets measurable outcomes defined in Success Criteria
+- [x] No implementation details leak into specification
+
+## Notes
+
+- Three [NEEDS CLARIFICATION] markers remain (FR-003 abandoned session claim, FR-007 end state after a closed-unmerged PR, FR-010 proof of a displaced held-line merge); they are posted to #1475 for the clarify stage.
+- The spec names existing repository artifacts (`decide_line_item()`, the shared backlog-edit helper, spec 121 requirement numbers) because this is a pipeline-internal feature whose stakeholders are its maintainers; these name the state machine being changed, not a new design.
+- Items marked incomplete require spec updates before `/speckit-clarify` or `/speckit-plan`.

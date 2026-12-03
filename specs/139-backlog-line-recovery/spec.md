@@ -1,0 +1,137 @@
+# Feature Specification: One Rule for Recovering a Backlog Line the Board Loop Did Not Just Work
+
+**Feature Branch**: `spec-draft/139-backlog-line-recovery`
+
+**Created**: 2026-12-03
+
+**Status**: Draft
+
+**Input**: User description: "Board loop: one rule for recovering a backlog line it did not just work (claimed, closed-unmerged, displaced) (#1475). Three open Maintenance backlog lines about how the board loop recovers a backlog line whose work was interrupted or finished outside the loop's own run, each filed as its own proposal (#1348, #1398, #1406); the owner chose on 2026-12-03 to carry them as one spec, since they change the same state machine (spec 121's line states in `board_backlog_lines.py` and the board loop's line handling). From #1348 (`bl-ad6cd9df`): `decide_line_item()` resumes any unchecked `in-progress` line as the loop's own current item without checking that a loop marker names it; a session that claims a line through `board_backlog_edit.py --op claim` gets the same token, so the next tick resumes work the loop never started (run 45552549538 took `bl-8668fd13` while a session's PR #1226 held it, ran its own fixer, failed the gate suite and held the line). Resume a claimed line only when the newest loop marker names it, and tell a session claim apart from a loop claim. From #1398 (`bl-5f5db078`): a line whose awaiting-merge or handed-over PR closed unmerged stays in progress and is never resumed or reclaimed. From #1406 (`bl-d7ea1372`): a held line whose human merge's own run was displaced is never ticked; there is no directed recovery for lines (FR-021). Wanted: one consistent rule for when the board loop may resume, release or tick a backlog line that it did not just work itself. No line should stay stuck in a state nothing will ever move it out of, and none should be resumed or ticked on evidence the loop cannot check. The three backlog lines stay open on #889 until this is built."
+
+## User Scenarios & Testing *(mandatory)*
+
+### User Story 1 - A line a session claimed is never taken over by the loop (Priority: P1)
+
+A local session takes a Maintenance backlog line through the shared backlog-edit helper's claim operation and starts a fix PR for it. On its next tick the board loop reads the same in-progress annotation on that line. Because no marker the loop itself wrote names that line as its current work, the loop does not resume it, does not run its own triage or fixer on it, does not hold it and does not edit it. It reports in the run summary that the line is claimed by someone other than the loop and moves on to its own selection as if that line were not a candidate.
+
+**Why this priority**: This is the defect that has already cost real work: run 45552549538 ran a second fixer on a line a session was fixing, failed its gate suite and held the line, undoing the session's claim. A loop that takes over other people's work is worse than a loop that does nothing.
+
+**Independent Test**: With a backlog body in which one line carries an in-progress claim and the backlog issue carries no loop marker for that line's id, run the loop's line decision; observe that it does not resume that line, reports it as claimed outside the loop, and goes on to claim the topmost true candidate (or nothing) exactly as it would if that line were absent.
+
+**Acceptance Scenarios**:
+
+1. **Given** an unchecked line in progress and no loop-authored marker for its id, **When** the loop decides its line item, **Then** it does not resume that line, writes nothing to it, and names it in the run summary as claimed outside the loop.
+2. **Given** an unchecked line in progress whose newest loop-authored marker names it at a step the loop is still working, **When** the loop decides its line item, **Then** it resumes that line as today.
+3. **Given** a line claimed by a session and a second line that is a true candidate, **When** no eligible issue is waiting and the selection gate passes, **Then** the loop claims the second line, and the session's line is unchanged.
+4. **Given** a line a session claimed, **When** the session's own fix PR for it merges, **Then** the line ends ticked by the session's own record, and the loop never writes a tick, hold or stand-down record for it.
+5. **Given** a line whose newest loop-authored marker is one the loop wrote before it let go of the line (a stand-down, release or closed-PR record), and the line was later claimed by a session, **When** the loop decides its line item, **Then** that older marker does not count as naming the line, and the line is treated as claimed outside the loop.
+
+---
+
+### User Story 2 - A line whose pull request closed without merging is not stuck in progress (Priority: P1)
+
+The loop worked a line to readiness and handed its PR to a human to merge (awaiting merge, or handed over). A person then closes that PR without merging it. Today the line stays in progress for ever: the loop skips it because its marker says it waits on a merge, and selection skips it because it is claimed. After this feature, the loop notices on its next tick that the PR its own marker names is closed and not merged, and moves the line out of in progress to the state FR-007 decides, with a visible record on the backlog issue saying which PR closed and what the loop did about it.
+
+**Why this priority**: A stuck line is silent: it no longer shows up as work to do and nothing reports it. Every such line is a recorded defect the backlog has quietly stopped carrying.
+
+**Independent Test**: With a line in progress whose newest loop marker is awaiting merge (and, separately, handed over) naming a PR the fixture reports as closed and not merged, run the loop's line decision; observe the line leaves in progress in the way FR-007 decides, the loop posts one record naming the closed PR, and a second run changes nothing further.
+
+**Acceptance Scenarios**:
+
+1. **Given** a line in progress whose newest loop marker waits on a human merge of PR N, and PR N is closed and not merged, **When** the loop ticks, **Then** the line is no longer in progress and the backlog issue carries one loop record naming PR N and the outcome.
+2. **Given** the same line, **When** the PR state cannot be read this tick, **Then** the loop changes nothing for that line and says so in the run summary; it never acts on an unread PR state.
+3. **Given** the same line, **When** PR N is still open, **Then** nothing changes, as today.
+4. **Given** the recovery already ran for PR N, **When** the loop ticks again, **Then** it does not post a second record or apply the change twice.
+
+---
+
+### User Story 3 - A held line whose PR a person merged is ticked even if that merge's own run was displaced (Priority: P2)
+
+The loop held a line (for example for a red gate suite or a review that did not converge) and left its fix PR open for a human. A person fixes it up and merges the PR. The merge's own board-loop run, which would tick the line, is displaced by another run in the concurrency group and never does it. Today the held line is never ticked: the only after-the-fact tick covers lines in progress awaiting a merge, not held ones. After this feature, the loop ticks such a held line on a later tick, once it has checked that the PR is merged, that it is the PR the loop's own record names for that line, and that no run for that merge is still queued or running, and it records whether the merged fix was proven.
+
+**Why this priority**: The defect is real but narrower: it needs a hold, a human merge and a displaced run together. Its cost is a fixed defect that the backlog still lists as open.
+
+**Independent Test**: With a held line whose loop record names PR N, PR N reported merged, and no queued or running run for that PR's branch, run the loop; observe the line is ticked "(fixed by #N)" with a proof note, exactly once.
+
+**Acceptance Scenarios**:
+
+1. **Given** a held line whose loop record names PR N, PR N merged, and no run for its branch queued or running, **When** the loop ticks, **Then** the line is ticked with "(fixed by #N)" and the proof outcome FR-010 requires.
+2. **Given** the same line while a run for that merge is still queued or running, **When** the loop ticks, **Then** it does not tick the line (that run may still do it).
+3. **Given** a held line whose PR was merged but the loop has no record naming that PR for the line, **When** the loop ticks, **Then** it does not tick the line on that evidence and reports the mismatch.
+4. **Given** a held line whose recorded PR is still open, or closed without merging, **When** the loop ticks, **Then** the hold stays, as today.
+
+---
+
+### User Story 4 - One rule, readable in one place (Priority: P2)
+
+A maintainer reading why the loop did or did not touch a line finds one rule, not three special cases: the loop acts on a line it did not just work only when its own newest record names that line and a live read of the PR that record names gives a state the rule covers. Every case the rule does not cover is left alone and reported.
+
+**Why this priority**: The three defects came from three special cases added at different times. One stated rule is what stops a fourth.
+
+**Independent Test**: For each combination of line state (in progress, held) × newest loop record (none, active step, awaiting or handed over, held, let-go) × PR state (open, merged, closed unmerged, unreadable), a checked-in fixture asserts the loop's decision; no combination is missing.
+
+**Acceptance Scenarios**:
+
+1. **Given** the decision table above, **When** the gate runs the fixtures, **Then** every combination has exactly one expected outcome and the loop's decision matches it.
+
+---
+
+### Edge Cases
+
+- The loop claims a line but its first marker cannot be posted (today's board-loop warns "resume starts it at triage"). Under the new rule that line has no loop marker and would read as claimed outside the loop. The loop's own claim MUST stay recognisable as the loop's, or the loop MUST release it visibly in the same run; it is never left as a line nothing will move (FR-005).
+- A session claims a line and abandons it: the loop never resumes it. What moves it on is FR-003's answer.
+- A line in progress whose newest loop marker is at an active step but whose PR closed unmerged mid-review (a person closed the loop's own open PR): handled by the same rule as an awaiting-merge PR closing (FR-006), not left to the review step to fail on.
+- A maintainer releases a held line (spec 121's release) at the same time its PR merges: the release wins for the line's state only if it landed first; a tick is only ever written on a merged PR the loop's record names, and the release's attempt-ending closes only open PRs, so the two never both act on one PR.
+- The loop's record names PR N, but a different PR for the same line merged (a person opened a replacement): the loop does not tick on PR M's merge without a record naming it (FR-008); it reports the line so a maintainer can tick it with the helper.
+- Two loop records for the same line disagree (an older one names PR N, the newest names PR M): only the newest counts.
+- A loop marker authored by anyone other than the loop's own identity names a line: it is ignored as today (only loop-authored markers are read).
+- The backlog issue is ambiguous, the kill switch is set, or the backlog-lines switch is off: recovery follows spec 121's FR-020 and FR-023 as written. Ticking a merged line-born PR is not gated by the switch; resuming and reclaiming are. A closed-unmerged recovery that only releases a line (FR-007) is a release, not a claim, and runs whatever the switch says.
+- A line ticked by a person while its PR is closed unmerged: the loop's existing stand-down (spec 121 FR-016) applies; recovery writes nothing.
+
+## Requirements *(mandatory)*
+
+### Functional Requirements
+
+- **FR-001**: The board loop MUST resume an unchecked in-progress line as its own current item only when the newest loop-authored marker on the backlog issue names that line's id at a step the loop is still working (spec 121's active steps). A marker step that records the loop letting go of the line (stood down, released, recovered after a closed PR, or any other step that is not active, awaiting merge, handed over or held) MUST NOT count, even when a later claim reused the line's id.
+- **FR-002**: An unchecked in-progress line that no qualifying loop marker names (FR-001) MUST be treated as claimed outside the loop: the loop MUST NOT resume it, select it, hold it, stand down from it, tick it or otherwise edit it, MUST NOT count it as the loop's current item (so it does not keep the board), and MUST name it once per run in the run summary as claimed outside the loop.
+- **FR-003**: A line claimed outside the loop MUST NOT stay in progress indefinitely with nothing to move it. [NEEDS CLARIFICATION: What moves a session-claimed line that its session abandoned — (a) nothing automatic: the loop only reports it on Board status, and a person releases it with the helper; (b) the loop releases it back to a candidate after a fixed age with no open PR citing the line, with a visible record; (c) the loop holds it (visible hold reason "claimed outside the loop, no open PR") after that age, so a maintainer decides?]
+- **FR-004**: A session's claim and the loop's claim MUST be told apart by evidence the loop can check from the backlog issue alone (the line annotation and loop-authored markers), never by guessing from timing. The shared backlog-edit helper remains the only path a session uses to claim; the helper's claim MUST stay usable by sessions.
+- **FR-005**: The loop's own claim MUST remain recognisable as the loop's even when its first marker could not be posted in the claiming run, or the loop MUST release that claim visibly in the same run; a loop claim MUST never fall into the claimed-outside-the-loop state of FR-002.
+- **FR-006**: When the newest loop marker for an unchecked in-progress line names a pull request, and a live read in the current run shows that PR closed and not merged, the loop MUST move the line out of in progress (FR-007) and post one loop-authored record on the backlog issue naming the PR, its closed state and the outcome. This holds whatever step the marker is at (awaiting merge, handed over, or an active step whose PR a person closed). A PR whose state cannot be read MUST leave the line unchanged, with the reason in the run summary.
+- **FR-007**: A line recovered under FR-006 MUST end [NEEDS CLARIFICATION: in which state — (a) released back to a candidate with no annotation, the closed attempt recorded, so it is re-triaged fresh off current main like an issue whose awaiting-merge PR closed (the issue path's existing precedent); (b) held with reason "PR #N closed without merging", so a maintainer decides whether the line is still wanted; (c) released the first time and held if a second loop-made PR for the same line also closes unmerged?]
+- **FR-008**: The loop MUST tick a held line only when the newest loop marker for that line names a PR, a live read shows that PR merged, and no board-loop run for that PR's merge (its branch) is queued or running. A held line whose PR merged but which no loop marker names, or whose merged PR is not the one the marker names, MUST NOT be ticked; the loop reports it in the run summary.
+- **FR-009**: The tick of FR-008 MUST carry "(fixed by #PR)" like every loop tick, and MUST go through the shared backlog-edit helper (spec 121 FR-024). It replaces the hold annotation. It applies whatever the backlog-lines switch says (spec 121 FR-020).
+- **FR-010**: When a held line is ticked under FR-008 because its merge's own run never ticked it, the merged fix's proof MUST be [NEEDS CLARIFICATION: (a) recorded as "not proven: displaced", as today's after-the-fact tick of an awaiting-merge line does, with no further proof attempt; (b) driven once through the same directed recovery proof run spec 096 gives an issue whose proof was stranded, recording its outcome on the line; (c) (b) for both held and awaiting-merge lines, so today's after-the-fact tick also gains directed recovery?]
+- **FR-011**: Every recovery under FR-006 and FR-008 MUST be idempotent: a later run that sees the same evidence MUST NOT post a second record or apply the change twice.
+- **FR-012**: The rule MUST be one decision, with a single home: the line decision of the select step (today `decide_line_item()`), consuming the live PR states the workflow read. No second copy of the rule may exist in a workflow `run:` block (CLAUDE.md "Shared logic has exactly one home").
+- **FR-013**: Every combination of line state (in progress, held) × newest loop marker (none, active step, awaiting merge or handed over, held, a let-go step) × PR state (open, merged, closed not merged, unreadable, none named) MUST be covered by a checked-in fixture that a gate runs, each with one expected outcome; the fixture for run 45552549538's shape (a session-claimed line with an open session PR) MUST be among them.
+- **FR-014**: Every visible text the loop writes for a recovery (run-summary lines, backlog-issue records, line annotations) MUST name the line's id and the PR, and MUST NOT carry a closing keyword for any issue (spec 121 FR-017).
+- **FR-015**: When this feature merges, the three backlog lines `bl-ad6cd9df`, `bl-5f5db078` and `bl-d7ea1372` on the Maintenance backlog are ticked as fixed by the final PR; until then they stay open.
+
+### Key Entities
+
+- **Backlog line**: A top-level checklist line on the Maintenance backlog (spec 121). States relevant here: in progress (claimed), held, ticked.
+- **Loop marker**: A loop-authored board item marker on the backlog issue, keyed by the line's id, with a step and optionally a PR. Only the newest one per line counts.
+- **Loop claim / outside claim**: An in-progress line the loop is working (a qualifying loop marker names it) versus one claimed by a session or anyone else through the helper.
+- **Recorded PR**: The pull request the newest loop marker for a line names; the only PR whose live state can move the line.
+- **Recovery record**: The loop-authored comment on the backlog issue that says which PR closed or merged outside the loop's own run and what the loop did to the line.
+
+## Success Criteria *(mandatory)*
+
+### Measurable Outcomes
+
+- **SC-001**: 0 runs in which the loop resumes, holds, ticks or edits a line that no qualifying loop marker names (the run 45552549538 shape), demonstrated by fixture and by the run summaries after enabling.
+- **SC-002**: 0 lines left in progress for more than one tick after the PR the loop's newest marker names is read as closed and not merged.
+- **SC-003**: 0 held lines whose recorded PR is merged and whose merge run has finished that remain unticked after the next board-loop tick.
+- **SC-004**: 0 ticks written on a PR that the line's newest loop marker does not name.
+- **SC-005**: Every line state × marker × PR state combination named in FR-013 has a fixture with exactly one expected outcome, and the gate fails if one is removed.
+- **SC-006**: After the feature has run for 30 days, the Board status report shows no backlog line that has stayed in progress or held without any loop record or reported reason for longer than the FR-003 answer allows.
+
+## Assumptions
+
+- The issue path's precedent for an awaiting-merge PR closed unmerged (back to a fresh triage, none of the abandoned attempt's PR, branch or round carried forward) is the model FR-007 is measured against; the question remains because a line, unlike an issue, has a visible hold a maintainer can read.
+- "Evidence the loop can check" means the backlog body, loop-authored markers on the backlog issue, a live read of the recorded PR's state in the current run, and the run list the displacement step already reads. Nothing a session or a person writes in free text is evidence.
+- Spec 121's line states, annotation grammar, shared backlog-edit helper, release operation, stand-down rule, switches (`WING_COMMANDER_BOARD_BACKLOG_LINES`, `WING_COMMANDER_BOARD_LOOP_PAUSED`) and closing-keyword rule are reused unchanged, except where a requirement here says otherwise.
+- Sessions keep claiming lines only through the shared helper (CLAUDE.md "Working the issue board"); a hand edit that writes an in-progress annotation is read the same way as a helper claim (claimed outside the loop).
+- No constitution amendment is needed: Principle X already names backlog lines and the line annotation as the hold (spec 121 FR-022); this feature narrows when the loop acts, it does not add a new kind of action. If clarify answers FR-003 with an automatic release of a session's claim, that assumption is re-checked.
+- The issue path's own resume rule is out of scope; this feature changes only backlog-line handling.
