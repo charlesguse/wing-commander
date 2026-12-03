@@ -963,7 +963,7 @@ def check_pass2_findings():
     merge_code = _run_blocks_text(merge_job)
     if re.search(r"sub\(\s*\"\^app/", merge_code) or "merged-by-us" not in merge_code:
         fail("the merge step normalizes mergedBy.login in jq instead of asking board_merge.py merged-by-us "
-             "(the login rule's one home is board_merge._slug)")
+             "(the login rule's one home is board_item_marker.app_slug)")
     elif any(re.fullmatch(r"\s*fetch-depth:\s*0\s*", line) for line in merge_job):
         fail("the merge job checks out with fetch-depth: 0; it reads no history")
     else:

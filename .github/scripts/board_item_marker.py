@@ -88,6 +88,20 @@ def read_marker_payload(body, marker_re=MARKER_RE, open_re=MARKER_OPEN_RE):
     return payload if isinstance(payload, dict) else None
 
 
+def app_slug(login):
+    """`app/<slug>`, `<slug>[bot]` and `<slug>` name the same App across the
+    REST and `gh pr view` shapes. The App-login rule's one home: board_merge
+    and board_roadmap both import it from here, a stdlib-only module, so
+    pr-conversation's Roadmap step never loads board_merge's PyYAML import
+    graph in an adopter's image (code review of #1481, pass 3)."""
+    login = (login or "").strip()
+    if login.startswith("app/"):
+        login = login[len("app/"):]
+    if login.endswith("[bot]"):
+        login = login[:-len("[bot]")]
+    return login.lower()
+
+
 def is_loop_marker_author(comment, bot_login):
     """True when `comment` was posted by the board loop's own GitHub App:
     `user.type == "Bot"` AND `user.login == bot_login` (the caller's

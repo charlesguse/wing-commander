@@ -759,18 +759,55 @@ _case("R20: pr-conversation lists only a spec-proposal the App opened; the agent
 
 def _case_r21_app_login_rule_has_one_home():
     """Code review of #1481, pass 2: bot_filed_proposal() compares App
-    logins through board_merge._slug(), never a pasted copy of it, so a fix
-    to the `app/<slug>` / `<slug>[bot]` rule reaches both (CLAUDE.md
-    "Shared logic has exactly one home")."""
+    logins through the rule's one home, never a pasted copy of it, so a fix
+    to the `app/<slug>` / `<slug>[bot]` rule reaches both it and
+    board_merge (CLAUDE.md "Shared logic has exactly one home"). Pass 3
+    moved that home to board_item_marker.app_slug() (R22 says why)."""
     import re
+    import board_item_marker
     import board_merge
     with open(brm.__file__, encoding="utf-8") as fh:
         source = fh.read()
-    return brm._slug is board_merge._slug and not re.search(r"^def _slug\(", source, re.MULTILINE)
+    home = getattr(board_item_marker, "app_slug", None)
+    return (home is not None and brm._slug is home and board_merge._slug is home
+            and not re.search(r"^def _slug\(", source, re.MULTILINE))
 
 
-_case("R21: board_roadmap reads App logins through board_merge._slug(), its one home",
+_case("R21: board_roadmap reads App logins through board_item_marker.app_slug(), its one home",
       _case_r21_app_login_rule_has_one_home)
+
+
+def _case_r22_roadmap_cli_imports_without_pyyaml():
+    """Code review of #1481, pass 3: pr-conversation's Roadmap step runs
+    `python3 -I board_roadmap.py` inside the adopter's container-image,
+    whose contract (required-tools.txt) does not include PyYAML. Importing
+    board_merge for its login rule pulled in board_prove's module-level
+    `import yaml`, so the step died with ModuleNotFoundError and failed the
+    leg that had already filed the proposal. board_roadmap must import, and
+    its CLI must start, with `yaml` unimportable."""
+    import subprocess
+    import sys
+    scripts = os.path.dirname(os.path.abspath(brm.__file__))
+    probe = (
+        "import sys\n"
+        "class _NoYaml:\n"
+        "    def find_spec(self, name, path=None, target=None):\n"
+        "        if name == 'yaml' or name.startswith('yaml.'):\n"
+        "            raise ModuleNotFoundError(\"No module named 'yaml'\", name='yaml')\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, _NoYaml())\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import board_roadmap\n"
+        "print('imported')\n")
+    proc = subprocess.run([sys.executable, "-I", "-c", probe, scripts],
+                          capture_output=True, text=True)
+    assert proc.returncode == 0 and proc.stdout.strip() == "imported", (
+        "board_roadmap does not import without PyYAML: " + (proc.stderr.strip().splitlines() or ["?"])[-1])
+    return True
+
+
+_case("R22: board_roadmap (pr-conversation's Roadmap step) imports in an image without PyYAML",
+      _case_r22_roadmap_cli_imports_without_pyyaml)
 
 
 def run(verbose=True):

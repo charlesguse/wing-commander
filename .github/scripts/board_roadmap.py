@@ -49,9 +49,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import board_backlog_edit as bbe  # noqa: E402
 import board_backlog_lines as bbl  # noqa: E402
 # `app/<slug>` (gh's GraphQL author), `<slug>[bot]` (REST) and `<slug>` name
-# the same App: board_merge._slug() is that rule's one home (code review of
-# #1481, pass 2).
-from board_merge import _slug  # noqa: E402
+# the same App: board_item_marker.app_slug() is that rule's one home (code
+# review of #1481, pass 2), and not board_merge, whose imports need PyYAML
+# (pass 3).
+from board_item_marker import app_slug as _slug  # noqa: E402
 
 TITLE_PREFIX = "Roadmap"
 # Matches "### Proposed (waiting on the owner's `spec-request`)" and a
