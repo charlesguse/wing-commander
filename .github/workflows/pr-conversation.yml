@@ -2372,8 +2372,9 @@ jobs:
       # rule the board loop has kept since #901. The label is created here,
       # from its one home, so the act agent never creates one itself.
       # continue-on-error as at board-loop.yml's own call sites: a failed
-      # create is a warning, and the agent's `--label spec-proposal` create
-      # then fails outright rather than filing the issue unlabelled.
+      # create is a warning, the agent's `--label spec-proposal` create then
+      # fails, and its prompt says to stop there and report `mutated: false`
+      # rather than file the issue unlabelled.
       - name: Ensure the spec-proposal label exists
         if: >-
           steps.relay-gate.outputs.proceed == 'true' && steps.route.outputs.agent-needed == 'true' &&
@@ -2466,7 +2467,9 @@ jobs:
             - new-functionality with fold-target new-spec: run
               `gh issue create --label spec-proposal` using the drafted
               `issue-title`/`issue-body`. The label already exists; do not
-              create or edit any label. Never apply `spec-request` to this
+              create or edit any label. If that command fails, stop and
+              report `mutated: false`; never file the issue without the
+              label. Never apply `spec-request` to this
               or any issue: only the repository owner applies it, and it
               starts the spec lifecycle. The owner promotes the proposal
               or closes it. Report the new issue's URL as `artifact-url`.

@@ -1407,7 +1407,7 @@ special standing. A
   dispatched) — or, if it already finished, reports what that run's own
   reply already said rather than implying it was prevented.
 
-Every artifact this stage creates outside the PR (a new lifecycle issue, a
+Every artifact this stage creates outside the PR (a spec proposal, a
 small-unrelated-change PR, a permission-request PR) is cross-linked from the
 lifecycle issue as one unchecked `OutstandingTaskItem` line, the single
 mechanism every spin-off route posts through — never left to the agent's own

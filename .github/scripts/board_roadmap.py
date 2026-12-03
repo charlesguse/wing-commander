@@ -60,6 +60,8 @@ TITLE_MAX = 200
 NOT_FOUND = "no_roadmap"
 NO_HEADER = "no_header"
 NOT_OPEN = "not_open"
+NOT_PROPOSAL = "not_proposal"
+PROPOSAL_LABEL = "spec-proposal"
 HAND_EDIT = " Check the Roadmap's Proposed list and add its line by hand if it is missing."
 
 
@@ -188,6 +190,31 @@ def _gh_text(run, args):
     return proc.stdout
 
 
+def _slug(login):
+    """`app/<slug>` (gh's GraphQL author), `<slug>[bot]` (REST) and `<slug>`
+    name the same App -- board_merge._slug()'s rule."""
+    login = (login or "").strip()
+    if login.startswith("app/"):
+        login = login[len("app/"):]
+    if login.endswith("[bot]"):
+        login = login[:-len("[bot]")]
+    return login.lower()
+
+
+def bot_filed_proposal(run, repository, number, bot_login):
+    """True only when issue #number carries `spec-proposal` and the App
+    (`bot_login`) opened it. pr-conversation's issue number is the act
+    agent's own report, so the Roadmap is never written for an issue it
+    merely names (code review of #1481, pass 1)."""
+    import json
+    data = json.loads(_gh_text(run, [
+        "issue", "view", str(number), "-R", repository, "--json", "labels,author"]) or "{}")
+    labels = {(label or {}).get("name") for label in data.get("labels") or []}
+    author = data.get("author") or {}
+    return (PROPOSAL_LABEL in labels and author.get("is_bot") is True
+            and bool(_slug(bot_login)) and _slug(author.get("login")) == _slug(bot_login))
+
+
 def list_tracking(repository, run):
     """The open `disposition:tracking` issues, in resolve_tracking()'s shape
     -- the same read board-loop.yml's select job makes for the backlog."""
@@ -221,8 +248,9 @@ def record_proposal(spec_number, line_id=None, originating=None, repository=None
     and NO_HEADER are also printed as a ::warning:: and every outcome is
     written to the run summary. A proposal that is no longer open (a
     retry reusing one the owner has since closed) is never listed.
-    `pull_request` marks a pr-conversation filing (proposed_line());
-    with `roadmap_optional`, a repository with no open Roadmap issue at
+    `pull_request` marks a pr-conversation filing (proposed_line()),
+    listed only when bot_filed_proposal() holds (else NOT_PROPOSAL, a
+    warning); with `roadmap_optional`, a repository with no open Roadmap issue at
     all is a summary note, not a warning (an ambiguous or untrusted
     Roadmap still warns)."""
     run = run or subprocess.run
@@ -243,6 +271,9 @@ def record_proposal(spec_number, line_id=None, originating=None, repository=None
             quiet = roadmap_optional and reason == "no open {0} issue".format(TITLE_PREFIX)
         elif state is not None and state.upper() != "OPEN":
             outcome, message = NOT_OPEN, "it is {0}, so it is not listed on the Roadmap".format(state.lower())
+        elif pull_request and not bot_filed_proposal(run, repository, spec_number, bot_login):
+            outcome, message = NOT_PROPOSAL, ("it is not a `{0}` issue the pipeline opened, so it is "
+                                              "not listed on the Roadmap".format(PROPOSAL_LABEL))
         else:
             line = proposed_line(spec_number, title, today, line_id=line_id, originating=originating,
                                  pull_request=pull_request)
@@ -264,6 +295,9 @@ def record_proposal(spec_number, line_id=None, originating=None, repository=None
     caller = "pr-conversation" if pull_request else "board-loop"
     text = "{0}: spec-proposal #{1}: {2}.".format(caller, spec_number, message)
     if outcome in (bbe.APPLIED, NOT_OPEN) or (outcome == NOT_FOUND and quiet):
+        _summary(text)
+    elif outcome == NOT_PROPOSAL:
+        print("::warning::{0}".format(text), file=sys.stderr)
         _summary(text)
     else:
         text += HAND_EDIT

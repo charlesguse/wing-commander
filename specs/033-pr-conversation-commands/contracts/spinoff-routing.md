@@ -53,7 +53,10 @@ converts an untracked artifact into a loud one.
   agent runs; the agent creates no label. The proposal is then listed under
   the Roadmap issue's "Proposed" header through
   `board_roadmap.record_proposal()`, the board loop's own path, best effort
-  (a repository with no Roadmap issue gets a run-summary note). This **is**
+  (a repository with no Roadmap issue gets a run-summary note). Only an
+  issue that carries `spec-proposal` and that the App opened is listed: the
+  issue number is the agent's own report, so any other issue it names gets
+  a warning and no Roadmap line. This **is**
   a `SpinOffArtifact` (`kind: new-lifecycle-issue`) — outstanding task item
   required. Gate 93 (`verify-issue-context-single-home.py`, check 8) keeps
   `pr-conversation.yml` from applying `spec-request`.

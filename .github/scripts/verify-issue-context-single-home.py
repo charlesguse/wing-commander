@@ -241,8 +241,10 @@ WHAT IT CHECKS
    backlog line bl-cd9207b6, owner decision 2026-12-03; the board loop's
    rule since #901). Only the owner applies `spec-request`, and its label
    event starts intake. In pr-conversation.yml: the act prompt's new-spec
-   route files with `--label spec-proposal` and every sentence of that
-   prompt naming `spec-request` forbids it; no `run:` applies
+   route files with `--label spec-proposal`, says to stop rather than file
+   the issue without the label, and every sentence of that prompt naming
+   `spec-request` forbids applying it (a negated verb before the name);
+   no `run:` applies
    `spec-request` (`gh issue/pr create|edit`, `gh api` labels); the
    act-result recovery reads `--label spec-proposal`, or the issue the
    agent filed would never be found; the act job creates the label through
@@ -1740,7 +1742,14 @@ PRC_RESULT_ID = "act-result"
 PRC_NEW_SPEC_BULLET_RE = re.compile(
     r"-\s+new-functionality with fold-target new-spec:(.*?)(?=\n[ \t]*\n[ \t]*- |\Z)", re.DOTALL)
 SPEC_REQUEST_RE = re.compile(r"\bspec-request\b")
-NEGATION_RE = re.compile(r"\b(?:never|not|no)\b", re.IGNORECASE)
+# A sentence naming spec-request must forbid applying it: a negated verb
+# BEFORE the name. A bare "not" anywhere in the sentence ("Apply the
+# `spec-request` label if the issue does not have it") is no prohibition
+# (code review of #1481, pass 1).
+FORBIDS_SPEC_REQUEST_RE = re.compile(
+    r"\b(?:never|do not|don't|must not)\s+(?:apply|add|use|set)\b[^.;:]*?\bspec-request\b",
+    re.IGNORECASE)
+UNLABELLED_STOP_RE = re.compile(r"\bnever file the issue without the\s+label\b", re.IGNORECASE)
 SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?:;])\s+")
 GH_APPLY_RE = re.compile(r"\bgh\s+(?:(?:issue|pr)\s+(?:create|edit)|api)\b")
 SPEC_REQUEST_APPLY_RE = re.compile(
@@ -1784,8 +1793,11 @@ def check_pr_conversation_spin_off(path=PR_CONVERSATION):
     elif not PROPOSAL_LABEL_RE.search(bullet.group(1)):
         problems.append(f"{path}: the act prompt's new-spec route does not file with "
                         f"`--label spec-proposal` (check 8).")
+    elif not UNLABELLED_STOP_RE.search(" ".join(bullet.group(1).split())):
+        problems.append(f"{path}: the act prompt's new-spec route does not tell the agent to "
+                        f"stop rather than file the issue without the label (check 8).")
     for sentence in SENTENCE_SPLIT_RE.split(" ".join(prompt.split())):
-        if SPEC_REQUEST_RE.search(sentence) and not NEGATION_RE.search(sentence):
+        if SPEC_REQUEST_RE.search(sentence) and not FORBIDS_SPEC_REQUEST_RE.search(sentence):
             problems.append(f"{path}: the act prompt names `spec-request` without forbidding "
                             f"it: {sentence[:160]!r} (check 8).")
     recovery = str(steps[result_at].get("run") or "")
@@ -1828,6 +1840,12 @@ def _self_test_pr_conversation_spin_off(tmpdir):
     caught("the prompt tells the agent to apply spec-request",
            "starts the spec lifecycle.",
            "starts the spec lifecycle. Then apply the `spec-request` label to it.")
+    caught("the prompt applies spec-request in a sentence with an unrelated 'not'",
+           "starts the spec lifecycle.",
+           "starts the spec lifecycle. Apply the `spec-request` label if the issue does "
+           "not have it yet.")
+    caught("the prompt lets the agent file the issue unlabelled",
+           "never file the issue without the\n              label.", "")
     caught("a run: step applies spec-request",
            'python3 -I .wing-commander-pipeline/.github/scripts/board_roadmap.py',
            'gh issue edit "$number" --add-label spec-request\n          '

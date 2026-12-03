@@ -243,8 +243,12 @@ class _RoadmapGh:
     `drop_writes` writes that a concurrent editor overwrites."""
 
     def __init__(self, body, tracking=None, drop_writes=0, list_fails=False, title=PROPOSAL_TITLE,
-                 state="OPEN", verify_fails=False):
+                 state="OPEN", verify_fails=False, filing=None):
         self.body = body
+        # The issue's labels/author, read only for a pr-conversation filing.
+        self.filing = filing if filing is not None else {
+            "labels": [{"name": "spec-proposal"}],
+            "author": {"login": "app/wing-commander-bot", "is_bot": True}}
         self.state = state
         self.verify_fails = verify_fails
         self.tracking = _tracking() if tracking is None else tracking
@@ -263,6 +267,8 @@ class _RoadmapGh:
             return FakeProc(stdout="".join(json.dumps(i) + "\n" for i in self.tracking))
         if _is_title_read(args):
             return FakeProc(stdout="{0}\t{1}\n".format(self.state, self.title))
+        if args[:3] == ["gh", "issue", "view"] and "labels,author" in args:
+            return FakeProc(stdout=json.dumps(self.filing))
         raise AssertionError("unexpected gh call: {0!r}".format(args))
 
     def fetch(self, issue):
@@ -725,6 +731,30 @@ def _case_r19_cli():
 
 _case("R19: board_roadmap.py --proposal/--pull-request lists it as pr-conversation's, exit 0 whatever happened",
       _case_r19_cli)
+
+
+def _case_r20_reported_issue_must_be_the_bots_proposal():
+    """Code review of #1481, pass 1: the issue number pr-conversation lists
+    is the act agent's own report. An issue without `spec-proposal`, or one
+    the App did not open, is never written to the Roadmap; it warns."""
+    good = _RoadmapGh(_fixture("roadmap-body.md"))
+    if _record_quietly(good, line_id=None, pull_request=1500)[0] != "applied":
+        return False
+    for filing in ({"labels": [], "author": {"login": "app/wing-commander-bot", "is_bot": True}},
+                   {"labels": [{"name": "spec-proposal"}], "author": {"login": "someone", "is_bot": False}},
+                   {"labels": [{"name": "spec-proposal"}],
+                    "author": {"login": "wing-commander-bot", "is_bot": False}}):
+        gh = _RoadmapGh(_fixture("roadmap-body.md"), filing=filing)
+        outcome, warn = _record_quietly(gh, line_id=None, pull_request=1500, roadmap_optional=True)
+        if outcome != brm.NOT_PROPOSAL or gh.writes or "::warning::" not in warn:
+            return False
+    # The board loop's own filings are not re-read: it opened them itself.
+    gh = _RoadmapGh(_fixture("roadmap-body.md"), filing={"labels": []})
+    return gh.record()[0] == "applied" and not any("labels,author" in c for c in gh.calls)
+
+
+_case("R20: pr-conversation lists only a spec-proposal the App opened; the agent's other reports warn",
+      _case_r20_reported_issue_must_be_the_bots_proposal)
 
 
 def run(verbose=True):

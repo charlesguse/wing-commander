@@ -38,10 +38,10 @@
 # an adopter's repository.
 name: wing-commander-board-labels
 description: >
-  Idempotently creates board-loop.yml's own board:stalled, board:owned,
-  spec-proposal, and disposition:duplicate labels so its --add-label /
-  --label call sites never depend on any of them already existing in the
-  target repo.
+  Idempotently creates the board:stalled, board:owned, spec-proposal, and
+  disposition:duplicate labels (all four, or the `labels` subset) so the
+  --add-label / --label call sites of board-loop.yml and pr-conversation.yml
+  never depend on any of them already existing in the target repo.
 
 inputs:
   token:
@@ -49,8 +49,8 @@ inputs:
     required: true
   labels:
     description: >
-      Space-separated subset of the four labels to create. Default: all four
-      (board-loop.yml). pr-conversation.yml passes `spec-proposal`.
+      Whitespace-separated subset of the four labels to create. Default: all
+      four (board-loop.yml). pr-conversation.yml passes `spec-proposal`.
     required: false
     default: "board:stalled board:owned spec-proposal disposition:duplicate"
 
@@ -64,14 +64,19 @@ runs:
         LABELS: ${{ inputs.labels }}
       run: |
         set -uo pipefail
-        wanted() { case " $LABELS " in *" $1 "*) return 0 ;; esac; return 1; }
+        # One parse of the input, any whitespace between names (a `labels: |`
+        # block separates them with newlines), read by both the check below
+        # and wanted() (code review of #1481, pass 1).
         known=" board:stalled board:owned spec-proposal disposition:duplicate "
+        requested=" "
         for name in $LABELS; do
           case "$known" in
             *" $name "*) ;;
             *) echo "::warning::wing-commander-board-labels: unknown label '$name' in the labels input -- it is not one of the four this composite creates." ;;
           esac
+          requested="$requested$name "
         done
+        wanted() { case "$requested" in *" $1 "*) return 0 ;; esac; return 1; }
         # Every requested create always runs -- a failed board:stalled create must
         # never skip the board:owned, spec-proposal, or disposition:duplicate
         # creates (or vice versa). The caller step is continue-on-error:
