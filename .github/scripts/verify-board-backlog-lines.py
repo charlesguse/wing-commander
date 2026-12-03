@@ -685,6 +685,121 @@ def board_loop_wiring(path=BOARD_LOOP):
         elif arm is None or '"$release_pending" = true' not in run[arm.end():claim_at]:
             errors.append("select's line step claims a line while a released line's attempt "
                           "is not ended (#1135)")
+    errors.extend(item_wiring(jobs))
+    return errors
+
+
+# #557: the select job's item has one home, select's `item` step, which
+# stands down unless the line step succeeded. Only these steps may read the
+# line step's outputs or select's issue-number directly.
+ITEM_OUTPUTS = {"issue-number": "${{ steps.item.outputs.issue-number }}",
+                "line-id": "${{ steps.item.outputs.line-id }}"}
+ITEM_READERS = ("line", "item", "outcome")
+ITEM_RAW_RE = re.compile(r"steps\.line\.outputs\.|steps\.select\.outputs\.issue-number")
+# (line outcome, line issue, line id, selected issue) -> expected
+# (issue-number, line-id); None means no item is started.
+ITEM_CASES = (
+    (("failure", "", "", "42"), None),
+    (("failure", "889", "bl-1", "42"), None),
+    (("cancelled", "", "", "42"), None),
+    (("", "", "", "42"), None),
+    (("success", "", "", "42"), ("42", "")),
+    (("success", "889", "bl-1", "42"), ("889", "bl-1")),
+    (("success", "889", "bl-1", ""), ("889", "bl-1")),
+    (("success", "", "", ""), ("", "")),
+)
+# (action, backlog, line_id) -> the line step's decision check exits 0.
+DECISION_CASES = (
+    (("none", "", ""), True),
+    (("none", "889", ""), True),
+    (("resume", "889", "bl-1"), True),
+    (("claim", "889", "bl-1"), True),
+    (("", "", ""), False),
+    (("null", "889", ""), False),
+    (("bogus", "889", "bl-1"), False),
+    (("resume", "889", ""), False),
+    (("resume", "", "bl-1"), False),
+    (("claim", "", ""), False),
+)
+
+
+def _bash(script, env):
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        out = os.path.join(tmp, "output")
+        summary = os.path.join(tmp, "summary")
+        open(out, "w").close()
+        full = dict(os.environ, GITHUB_OUTPUT=out, GITHUB_STEP_SUMMARY=summary, **env)
+        proc = subprocess.run(["bash", "-c", script], env=full, capture_output=True, text=True)
+        with open(out, encoding="utf-8") as fh:
+            pairs = dict(line.split("=", 1) for line in fh.read().splitlines() if "=" in line)
+        return proc.returncode, pairs
+
+
+def _decision_check(run):
+    """The line step's first `case "$action" in` ... `esac` block, or None."""
+    match = re.search(r'(?m)^([ \t]*)case "\$action" in[ \t]*$', run)
+    if match is None:
+        return None
+    end = re.search(r"(?m)^" + re.escape(match.group(1)) + r"esac[ \t]*$", run[match.end():])
+    return None if end is None else run[match.start():match.end() + end.end()]
+
+
+def item_wiring(jobs):
+    """#557: a failed or unreadable line step is never read as "no line
+    claimed" -- the run starts no item instead (fail closed)."""
+    errors = []
+    select = jobs.get("select") or {}
+    outputs = select.get("outputs") or {}
+    for key, want in ITEM_OUTPUTS.items():
+        if outputs.get(key) != want:
+            errors.append("select's {0} output is not read from the item step ({1}), so a failed "
+                          "line step can start an issue (#557)".format(key, want))
+    steps = select.get("steps") or []
+    for step in steps:
+        if step.get("id") not in ITEM_READERS and ITEM_RAW_RE.search(json.dumps(step)):
+            errors.append("select/{0} reads the line step's outputs or select's issue-number "
+                          "directly; read the item step's outputs (#557)".format(step.get("name") or step.get("id")))
+    resume = next((st for st in steps if st.get("id") == "resume"), {})
+    renv = resume.get("env") or {}
+    if ("steps.item.outputs.issue-number != ''" not in str(resume.get("if"))
+            or renv.get("ISSUE_NUMBER") != ITEM_OUTPUTS["issue-number"]
+            or renv.get("BOARD_LINE_ID") != ITEM_OUTPUTS["line-id"]):
+        errors.append("select's resume step does not take its item from the item step (#557)")
+    item = next((st for st in steps if st.get("id") == "item"), None)
+    if item is None:
+        errors.append("select has no `item` step (#557)")
+    else:
+        ienv = item.get("env") or {}
+        wired = {"LINE_OUTCOME": "${{ steps.line.outcome }}",
+                 "LINE_ISSUE": "${{ steps.line.outputs.issue-number }}",
+                 "LINE_ID": "${{ steps.line.outputs.line-id }}",
+                 "SELECTED_ISSUE": "${{ steps.select.outputs.issue-number }}"}
+        for key, want in wired.items():
+            if ienv.get(key) != want:
+                errors.append("select's item step does not take {0} from {1} (#557)".format(key, want))
+        if item.get("continue-on-error"):
+            errors.append("select's item step continues on error, so its failure reads as no item (#557)")
+        for (outcome, line_issue, line_id, selected), want in ITEM_CASES:
+            code, got = _bash(item.get("run") or "", {"LINE_OUTCOME": outcome, "LINE_ISSUE": line_issue,
+                                                      "LINE_ID": line_id, "SELECTED_ISSUE": selected})
+            seen = None if "issue-number" not in got else (got["issue-number"], got.get("line-id"))
+            if code != 0 or seen != want:
+                errors.append("select's item step with line outcome {0!r}, line #{1!r} {2!r} and "
+                              "selected #{3!r} gives {4!r} (exit {5}), not {6!r} (#557)".format(
+                                  outcome, line_issue, line_id, selected, seen, code, want))
+    line = next((st for st in steps if st.get("id") == "line"), {})
+    run = line.get("run") or ""
+    check = _decision_check(run)
+    if check is None or run.find(check) > run.find("mapfile -t stand_downs"):
+        errors.append("select's line step does not check its decision before it acts on it (#557)")
+    else:
+        for (action, backlog, line_id), ok in DECISION_CASES:
+            code, _ = _bash(check, {"action": action, "backlog": backlog, "line_id": line_id})
+            if (code == 0) != ok:
+                errors.append("select's line step decision check {0} action {1!r} (issue {2!r}, line "
+                              "{3!r}) (#557)".format("refuses" if ok else "accepts", action, backlog, line_id))
     return errors
 
 
@@ -899,6 +1014,43 @@ def self_test():
         print("::error::verify-board-backlog-lines --self-test: the closing-keyword pattern single-home "
               "check misreads a script")
         return 1
+    # #557: each way back to reading a failed line step as "no line
+    # claimed" must fail the wiring check.
+    with open(BOARD_LOOP, encoding="utf-8") as fh:
+        workflow = fh.read()
+    item_run_guard = 'if [ "$LINE_OUTCOME" != "success" ]; then'
+    old_item = "${{ steps.line.outputs.issue-number || steps.select.outputs.issue-number }}"
+    mutations = {
+        "the job output falls back to the selected issue":
+            ("      issue-number: ${{ steps.item.outputs.issue-number }}\n",
+             "      issue-number: " + old_item + "\n"),
+        "resume falls back to the selected issue":
+            ("          ISSUE_NUMBER: ${{ steps.item.outputs.issue-number }}\n          BOT_LOGIN",
+             "          ISSUE_NUMBER: " + old_item + "\n          BOT_LOGIN"),
+        "the item step reads only a hard failure": (item_run_guard, 'if [ "$LINE_OUTCOME" = "failure" ]; then'),
+        "the item step never stands down": (item_run_guard, "if false; then"),
+        "the decision check accepts any action":
+            ('              echo "::error::board-loop: the backlog line decision is unreadable',
+             '              exit 0\n              echo "::error::board-loop: the backlog line decision is unreadable'),
+        "the decision check accepts a resume naming no line":
+            ('if [ -z "$backlog" ] || [ -z "$line_id" ]; then', 'if [ -z "$backlog" ]; then'),
+    }
+    import tempfile
+    for what, (find, replace) in mutations.items():
+        if workflow.count(find) != 1:
+            print("::error::verify-board-backlog-lines --self-test: the #557 mutation '{0}' no longer "
+                  "applies to board-loop.yml".format(what))
+            return 1
+        with tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False, encoding="utf-8") as fh:
+            fh.write(workflow.replace(find, replace))
+        try:
+            caught = board_loop_wiring(fh.name)
+        finally:
+            os.unlink(fh.name)
+        if not any("#557" in error for error in caught):
+            print("::error::verify-board-backlog-lines --self-test: board-loop.yml passed with {0} "
+                  "(#557)".format(what))
+            return 1
     original = bbl.FENCE_RE
     try:
         import re

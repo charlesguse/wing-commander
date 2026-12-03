@@ -176,8 +176,8 @@ jobs:
       # specs/121-board-backlog-line-items: for a Maintenance backlog line
       # the item number is the backlog issue and line-id names the line;
       # line-id is empty for every issue item (FR-020).
-      issue-number: ${{ steps.line.outputs.issue-number || steps.select.outputs.issue-number }}
-      line-id: ${{ steps.line.outputs.line-id }}
+      issue-number: ${{ steps.item.outputs.issue-number }}
+      line-id: ${{ steps.item.outputs.line-id }}
       step: ${{ steps.resume.outputs.step }}
       round: ${{ steps.resume.outputs.round }}
       pr: ${{ steps.resume.outputs.pr }}
@@ -937,7 +937,9 @@ jobs:
       # writes. With the switch off and no line claimed it changes no
       # output, and a failure here must never fail the select job while the
       # feature is dark (FR-020), so it continues on error and sets its
-      # outputs only once every write it needs has landed.
+      # outputs only once every write it needs has landed. A failure is
+      # still never read as "no line claimed": the item step below starts
+      # no item unless this step succeeded (#557).
       - name: Take a Maintenance backlog line when no issue is waiting (FR-001)
         id: line
         if: steps.killswitch.outputs.status != 'paused' && steps.stand-down.outputs.status != 'in-flight' && steps.select.outcome == 'success'
@@ -1001,6 +1003,22 @@ jobs:
           backlog="$(jq -r '.issue // empty' <<<"$decision")"
           line_id="$(jq -r '.line_id // empty' <<<"$decision")"
           reason="$(jq -r '.reason // empty' <<<"$decision")"
+          # #557: only a readable decision may end this step in success --
+          # an unreadable one, or a resume or claim naming no line, fails it,
+          # and the item step below then starts no item.
+          case "$action" in
+            none) ;;
+            resume|claim)
+              if [ -z "$backlog" ] || [ -z "$line_id" ]; then
+                echo "::error::board-loop: the backlog line decision '$action' names no line -- no item is started this run (#557)."
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::board-loop: the backlog line decision is unreadable (action '$action') -- no item is started this run (#557)."
+              exit 1
+              ;;
+          esac
 
           # FR-016: a line taken from the loop (ticked by hand, deleted or
           # its id duplicated) gets one stand-down record; its stood-down
@@ -1091,7 +1109,7 @@ jobs:
                 || echo "::warning::board-loop: backlog line $line_id is claimed but its first marker could not be posted -- resume starts it at triage."
               echo "board-loop: selected backlog line $line_id on #$backlog -- oldest unclaimed line, no eligible issue waiting (specs/121 FR-001/FR-004)." >> "$GITHUB_STEP_SUMMARY"
               ;;
-            *)
+            none)
               [ -n "$reason" ] && echo "board-loop: no backlog line taken -- $reason." >> "$GITHUB_STEP_SUMMARY"
               exit 0
               ;;
@@ -1099,6 +1117,33 @@ jobs:
           {
             echo "issue-number=$backlog"
             echo "line-id=$line_id"
+          } >> "$GITHUB_OUTPUT"
+
+      # #557 (fail closed, owner decision of 2026-12-03): the one home of
+      # this run's item, which select's outputs and Resume read. The line
+      # step continues on error (FR-020) and a failed step's outputs read
+      # as empty, so without this a failed line read fell through to the
+      # selected issue and could start it beside a line still in flight.
+      # Anything but success stands down: no item, a warning, and the
+      # metrics label says why. The select job itself stays green.
+      - name: Settle this run's item, standing down when the line step failed (#557)
+        id: item
+        if: steps.killswitch.outputs.status != 'paused' && steps.stand-down.outputs.status != 'in-flight' && steps.select.outcome == 'success'
+        env:
+          LINE_OUTCOME: ${{ steps.line.outcome }}
+          LINE_ISSUE: ${{ steps.line.outputs.issue-number }}
+          LINE_ID: ${{ steps.line.outputs.line-id }}
+          SELECTED_ISSUE: ${{ steps.select.outputs.issue-number }}
+        run: |
+          set -uo pipefail
+          if [ "$LINE_OUTCOME" != "success" ]; then
+            echo "::warning::board-loop: the Maintenance backlog line step ended '$LINE_OUTCOME' -- a backlog line may be in flight, so no item is started this run (#557)."
+            echo "board-loop: no item started -- the backlog line step ended '$LINE_OUTCOME', and a failed line read is not \"no line claimed\" (#557)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          {
+            echo "issue-number=${LINE_ISSUE:-$SELECTED_ISSUE}"
+            echo "line-id=$LINE_ID"
           } >> "$GITHUB_OUTPUT"
 
       # specs/096-durable-prove-entry research.md D3/D5/D6, FR-011: an item
@@ -1297,13 +1342,13 @@ jobs:
       # rather than to undefined behavior or a second branch/PR (FR-054).
       - name: Resume - read the board item marker and re-derive live state
         id: resume
-        if: steps.killswitch.outputs.status != 'paused' && steps.stand-down.outputs.status != 'in-flight' && (steps.line.outputs.issue-number || steps.select.outputs.issue-number) != ''
+        if: steps.killswitch.outputs.status != 'paused' && steps.stand-down.outputs.status != 'in-flight' && steps.item.outputs.issue-number != ''
         env:
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
-          ISSUE_NUMBER: ${{ steps.line.outputs.issue-number || steps.select.outputs.issue-number }}
+          ISSUE_NUMBER: ${{ steps.item.outputs.issue-number }}
           BOT_LOGIN: ${{ steps.ctx.outputs.bot-slug }}[bot]
           # -- see board_item_marker.current_line_id()
-          BOARD_LINE_ID: ${{ steps.line.outputs.line-id }}
+          BOARD_LINE_ID: ${{ steps.item.outputs.line-id }}
         run: |
           set -uo pipefail
           # Issue #557: fails the step on error -- see the select step's
@@ -1779,6 +1824,7 @@ jobs:
           STAND_DOWN_STATUS: ${{ steps.stand-down.outputs.status }}
           SELECT_OUTCOME: ${{ steps.select.outcome }}
           RESUME_OUTCOME: ${{ steps.resume.outcome }}
+          LINE_OUTCOME: ${{ steps.line.outcome }}
           LINE_ID: ${{ steps.line.outputs.line-id }}
           LINE_ISSUE: ${{ steps.line.outputs.issue-number }}
           SELECTED_ISSUE: ${{ steps.select.outputs.issue-number }}
@@ -1791,6 +1837,9 @@ jobs:
           elif [ "$SELECT_OUTCOME" = "failure" ]; then
             # #557: a failed read is not "no eligible issue".
             label="selection failed"
+          elif [ "$LINE_OUTCOME" = "failure" ]; then
+            # #557: a failed line read is not "no line claimed" either.
+            label="backlog line step failed"
           elif [ "$RESUME_OUTCOME" = "failure" ] && [ -n "$LINE_ID" ]; then
             label="resume failed for backlog line $LINE_ID on #$LINE_ISSUE"
           elif [ "$RESUME_OUTCOME" = "failure" ]; then
