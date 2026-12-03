@@ -81,6 +81,37 @@ class DecideRules(unittest.TestCase):
                          ["growth"])
         self.assertFalse(wc.decide([rnd(1, 4), rnd(2, 3), rnd(3, 2, growth=0.5)])["stop"])
 
+    def test_flat_count_with_fewer_important_findings_is_falling(self):
+        # bl-f52fe462: 8 -> 5 -> 5 on #998 tripped although the findings
+        # were shrinking. A count that did not fall, with fewer important
+        # findings than the round before, is still converging.
+        def sev(r, important):
+            return dict(r, important=important)
+        self.assertFalse(wc.decide([sev(rnd(1, 8), 4), sev(rnd(2, 5), 2), sev(rnd(3, 5), 0)])["stop"])
+        self.assertFalse(wc.decide([sev(rnd(1, 8), 4), sev(rnd(2, 5), 2), sev(rnd(3, 6), 1)])["stop"])
+        # As many important findings, or more: the count alone decides.
+        self.assertEqual(wc.decide([sev(rnd(1, 8), 4), sev(rnd(2, 5), 2),
+                                    sev(rnd(3, 5), 2)])["tripped"], ["count-not-falling"])
+        self.assertEqual(wc.decide([sev(rnd(1, 8), 4), sev(rnd(2, 5), 0),
+                                    sev(rnd(3, 5), 1)])["tripped"], ["count-not-falling"])
+        # A round that does not say how many were important compares on
+        # the count alone, as before rounds carried it.
+        self.assertEqual(wc.decide([rnd(1, 8), sev(rnd(2, 5), None), sev(rnd(3, 5), 0)])["tripped"],
+                         ["count-not-falling"])
+        self.assertEqual(wc.decide([rnd(1, 8), sev(rnd(2, 5), 2), rnd(3, 5)])["tripped"],
+                         ["count-not-falling"])
+
+    def test_a_count_after_a_capped_round_is_not_read_as_not_falling(self):
+        # bl-54f473fc (b): a round whose reviewer hit its findings cap has
+        # a floor, not a count, so the next round cannot be compared to it.
+        self.assertFalse(wc.decide([rnd(1, 8), dict(rnd(2, 8), capped=True),
+                                    dict(rnd(3, 8), capped=True)])["stop"])
+        self.assertFalse(wc.decide([rnd(1, 8), dict(rnd(2, 8), capped=True), rnd(3, 6)])["stop"])
+        # A count that rose to the cap did not fall: its true count is at
+        # least the cap, above the round before.
+        self.assertEqual(wc.decide([rnd(1, 9), rnd(2, 5), dict(rnd(3, 8), capped=True)])["tripped"],
+                         ["count-not-falling"])
+
     def test_zero_findings_round_converged(self):
         self.assertFalse(wc.decide([rnd(1, 3), rnd(2, 1), rnd(3, 0)])["stop"])
 
@@ -270,12 +301,14 @@ class GitBacked(unittest.TestCase):
         self.assertEqual(history[2]["churn"], 1)
 
     def test_measure_matches_skill_self_test(self):
+        # Line 4 (pr1-fixed) is the PR's pr1 rewritten by pass 1: it goes
+        # to the PR, the line's origin; line 6 (fix1) pass 1 added.
         base, h0, h1, h2 = self.build()
         report = wc.measure(base, [h0, h1, h2], ["f.py:4", "f.py:6", "f.py:5", "f.py:2"],
                             self.repo, [2, 1])
         self.assertEqual([f["origin"] for f in report["findings"]],
-                         ["pass1", "pass1", "pr", "main"])
-        self.assertEqual(report["self_inflicted"], {"count": 2, "of": 4})
+                         ["pr", "pass1", "pr", "main"])
+        self.assertEqual(report["self_inflicted"], {"count": 1, "of": 4})
         self.assertEqual([c["total"] for c in report["churn"]], [0, 1])
         self.assertEqual([g["lines"] for g in report["growth"]], [2, 3, 4])
         self.assertEqual(report["warnings"], [])
@@ -286,8 +319,63 @@ class GitBacked(unittest.TestCase):
         base, h0, h1, h2 = self.build()
         report = wc.measure(base, [h0, h1, h2], ["f.py:4", "f.py:6", "f.py:5", "f.py:2",
                                                  "f.py:99", "gone.py:1"], self.repo, [2, 1])
-        self.assertEqual(report["self_inflicted"], {"count": 2, "of": 4})
+        self.assertEqual(report["self_inflicted"], {"count": 1, "of": 4})
         self.assertEqual(report["unattributable"], 2)
+
+    def rewrite_998(self):
+        """#998's shape: the PR as submitted carries a defect on one line
+        (R computed and never used); pass 1 rewrites that line for another
+        finding (gh repo view -> git remote), leaving the defect, and adds
+        a line of its own; pass 2 rewrites pass 1's added line."""
+        self.run_git("init", "-q", "-b", "main")
+        self.write("a\nb\n")
+        base = self.commit("main")
+        self.run_git("checkout", "-q", "-b", "pr")
+        self.write("a\nb\nR=$(gh repo view --json nameWithOwner -q .nameWithOwner)\n"
+                   "gh run list\n")
+        h0 = self.commit("the PR as submitted")
+        self.write("a\nb\nR=$(git remote get-url origin | sed -E 's#.*github.com[:/]##')\n"
+                   "gh run list\nfor i in 1 2 3; do gh run list && break; done\n")
+        h1 = self.commit("pass 1 rewrites the R= line and adds a retry")
+        self.write("a\nb\nR=$(git remote get-url origin | sed -E 's#.*github.com[:/]##')\n"
+                   "gh run list\nfor i in 1 2 3 4 5 6; do gh run list -R \"$R\" && break; done\n")
+        h2 = self.commit("pass 2 rewrites pass 1's retry")
+        return base, h0, h1, h2
+
+    def test_a_pass_that_rewrote_a_line_carrying_an_older_defect_is_not_its_cause(self):
+        # The R= line pass 1 rewrote (3) is the PR's; the retry pass 1 added
+        # (5) is pass 1's, and stays pass 1's after pass 2 rewrites it.
+        base, h0, h1, h2 = self.rewrite_998()
+        h3 = self.commit_text("a\nb\nR=$(git remote get-url origin)\ngh run list\n"
+                              "for i in 1 2 3 4 5 6; do gh run list -R \"$R\" && break; done\n",
+                              "pass 3")
+        report = wc.measure(base, [h0, h1, h2, h3], ["f.py:3", "f.py:5", "f.py:4"], self.repo)
+        self.assertEqual([f["origin"] for f in report["findings"]], ["pr", "pass1", "pr"])
+        self.assertEqual(report["self_inflicted"], {"count": 1, "of": 3})
+        history = wc.compute_history(base, [
+            {"round": 1, "head_sha": h0, "findings": []},
+            {"round": 2, "head_sha": h1, "findings": []},
+            {"round": 3, "head_sha": h2, "findings": [
+                {"fingerprint": "unused-R", "file": "f.py", "line": 3},
+                {"fingerprint": "retry", "file": "f.py", "line": 5},
+                {"fingerprint": "list", "file": "f.py", "line": 4}]}], None, self.repo)
+        self.assertEqual((history[2]["attributable"], history[2]["self_inflicted"]), (3, 1))
+        # Churn still reads who last wrote a rewritten line: pass 2
+        # rewrote pass 1's retry.
+        self.assertEqual(history[2]["churn"], 1)
+
+    def test_a_rewrite_pairs_lines_in_order_and_the_rest_are_added(self):
+        self.run_git("init", "-q", "-b", "main")
+        self.write("a\nold\nz\n")
+        self.commit("main")
+        self.write("a\nnew1\nnew2\nnew3\nz\nend\n")
+        h = self.commit("rewrite one line into three, add one at the end")
+        self.assertEqual([wc.rewritten_from(h, "f.py", n, self.repo) for n in range(1, 7)],
+                         [None, 2, None, None, None, None])
+
+    def commit_text(self, text, message):
+        self.write(text)
+        return self.commit(message)
 
     def test_main_merge_is_not_loop_written(self):
         base, h0, _, _ = self.build()
@@ -557,6 +645,55 @@ class RoundRecords(unittest.TestCase):
         if line is not None:
             f["line"] = line
         return f
+
+    def test_the_record_carries_important_findings_and_the_cap(self):
+        findings = [dict(self.finding("a", "x.py", 3), severity="important"),
+                    dict(self.finding("b", "y.py"), severity="nit", security=True),
+                    dict(self.finding("c", "z.py", 1), severity="nit"),
+                    dict(self.finding("d", "w.py", 1, in_scope=False), severity="important")]
+        entries = wc.round_findings(findings, "42")
+        self.assertEqual([e["important"] for e in entries], [True, True, False])
+        for capped in (True, False):
+            rec = wc.read_round_records([self.review(
+                wc.round_record_marker(2, "h", entries, capped=capped), "t1")], self.BOT)[0]
+            self.assertEqual(rec["important"], 2)
+            self.assertEqual(rec.get("capped", False), capped)
+            self.assertNotIn("important", rec["findings"][0])
+        self.assertEqual(json.loads(wc.ROUND_MARKER_RE.search(
+            wc.round_record_marker(1, "h", [])).group(1))["important"], 0)
+        # Entries that do not say (an older caller's) leave it out.
+        self.assertNotIn("important", wc.round_record_marker(
+            1, "h", [{"fingerprint": "f", "file": "x", "line": 1}]))
+
+    def test_important_counts_reach_the_decision_from_records_and_the_current_round(self):
+        # The lifecycle gate's path: earlier rounds read back off the PR,
+        # the current one built from round_findings. The heads do not
+        # resolve, so only the count and recurrence signals are computed.
+        def entries(n, important):
+            return wc.round_findings([dict(self.finding("t%d" % i, "x.py", 1),
+                                           severity="important" if i < important else "nit")
+                                      for i in range(n)], "42")
+        records = wc.read_round_records([
+            self.review(wc.round_record_marker(1, "h1", entries(8, 4)), "t1"),
+            self.review(wc.round_record_marker(2, "h2", entries(5, 2)), "t2")], self.BOT)
+        flat = wc.evaluate(records, {"round": 3, "head_sha": "h3", "findings": entries(5, 0)},
+                           "nope", HERE)
+        self.assertNotIn("count-not-falling", flat["tripped"])
+        still = wc.evaluate(records, {"round": 3, "head_sha": "h3", "findings": entries(5, 2)},
+                            "nope", HERE)
+        self.assertIn("count-not-falling", still["tripped"])
+        # A record written before rounds carried the number: count alone.
+        old = [dict(r) for r in records]
+        del old[1]["important"]
+        self.assertIn("count-not-falling", wc.evaluate(
+            old, {"round": 3, "head_sha": "h3", "findings": entries(5, 0)}, "nope",
+            HERE)["tripped"])
+        # A dismissal leaves which were important unknown: count alone
+        # (4 -> 4 once the dismissed finding leaves both rounds' counts).
+        dismissed = [records[1]["findings"][0]["fingerprint"]]
+        self.assertIn("count-not-falling", wc.evaluate(
+            records, {"round": 3, "head_sha": "h3", "findings": entries(5, 0)}, "nope",
+            HERE, dismissed=dismissed)["tripped"])
 
     def test_round_findings_keep_in_scope_and_line(self):
         entries = wc.round_findings([self.finding("a", "x.py", 3),

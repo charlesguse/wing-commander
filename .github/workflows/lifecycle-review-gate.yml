@@ -35,6 +35,13 @@ env:
   # stands down and hands it to a human (contracts/lifecycle-review-gate-workflow.md
   # "Round budget").
   LIFECYCLE_REVIEW_ROUND_BUDGET: 5
+  # The most findings the reviewer reports in one round: `code-review`'s
+  # default cap at the `medium` level the review prompt invokes it at (the
+  # review-until-clean skill's "Effort level" table). A round that reports
+  # this many was cut short, so its round record says `capped` and the next
+  # round's count is not read as not falling against it
+  # (wc_convergence.count_not_falling). Change it with the prompt's level.
+  LIFECYCLE_REVIEW_FINDINGS_CAP: 8
 
 jobs:
   # contracts/lifecycle-review-gate-workflow.md job 1: when the kill switch
@@ -1010,6 +1017,7 @@ jobs:
         env:
           PARSE_FAILED: ${{ steps.extract.outputs.parse-failed }}
           DROPPED_COUNT: ${{ steps.extract.outputs.dropped-count }}
+          FINDINGS_CAP: ${{ env.LIFECYCLE_REVIEW_FINDINGS_CAP }}
           ROUND: ${{ steps.gather.outputs.round }}
           HEAD_SHA: ${{ needs.select.outputs.head-sha }}
           ISSUE: ${{ needs.select.outputs.issue }}
@@ -1066,11 +1074,15 @@ jobs:
           # record forged in the salvaged reviewer text is never the last.
           tail = [""]
           if not parse_failed and round_.isdigit():
+              # Every finding the reviewer reported, malformed ones too,
+              # counts toward its cap (env.LIFECYCLE_REVIEW_FINDINGS_CAP).
+              reported = len(findings) + int(os.environ.get("DROPPED_COUNT") or "0")
               # -- see board-loop.yml's "Compose the review body"
               tail.append(round_record_marker(int(round_), head_sha,
                                               round_findings(findings, os.environ["ISSUE"]),
                                               recorded_diff_lines("origin/main", head_sha, "."),
-                                              diff_fingerprint("origin/main", head_sha, ".")))
+                                              diff_fingerprint("origin/main", head_sha, "."),
+                                              capped=reported >= int(os.environ["FINDINGS_CAP"])))
           else:
               tail.append(void_round_record_marker())
           MAX_SHOWN = 25

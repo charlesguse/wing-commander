@@ -1,0 +1,6 @@
+{"note": "bl-54f473fc (b): round 2's reviewer hit its findings cap, so its count is a floor; round 3's count at the cap is not read as not falling.",
+ "history": [
+  {"round": 1, "count": 8, "capped": true, "attributable": 8, "self_inflicted": 0, "churn": 0, "growth": 0.0, "recurrences": []},
+  {"round": 2, "count": 8, "capped": true, "attributable": 8, "self_inflicted": 0, "churn": 0, "growth": 0.1, "recurrences": []},
+  {"round": 3, "count": 8, "capped": true, "attributable": 8, "self_inflicted": 0, "churn": 0, "growth": 0.1, "recurrences": []}],
+ "expect": {"stop": false, "reason": null, "tripped": []}}

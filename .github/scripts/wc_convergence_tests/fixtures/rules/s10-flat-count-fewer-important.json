@@ -1,0 +1,6 @@
+{"note": "bl-f52fe462: at round 3 the count is flat (8 -> 5 -> 5, #998's shape) but the important findings fell (2 -> 0): still converging, nothing trips.",
+ "history": [
+  {"round": 1, "count": 8, "important": 4, "attributable": 8, "self_inflicted": 0, "churn": 0, "growth": 0.0, "recurrences": []},
+  {"round": 2, "count": 5, "important": 2, "attributable": 5, "self_inflicted": 0, "churn": 0, "growth": 0.1, "recurrences": []},
+  {"round": 3, "count": 5, "important": 0, "attributable": 5, "self_inflicted": 0, "churn": 0, "growth": 0.1, "recurrences": []}],
+ "expect": {"stop": false, "reason": null, "tripped": []}}

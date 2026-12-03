@@ -141,6 +141,90 @@ def blame_file(ref, path, cwd):
     return [line.split(" ", 1)[0].lstrip("^") for line in _lines(out.stdout)]
 
 
+BLAME_HEADER_RE = re.compile(r"^([0-9a-f]{40}|[0-9a-f]{64}) (\d+) \d+")
+HUNK_BOTH_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+# How many rewrites attribute() follows back from one line; a pass rarely
+# rewrites one line more than a handful of times.
+MAX_TRACE = 100
+
+
+def blame_lines(ref, path, cwd, line=None):
+    """(commit, line in that commit, path in that commit) for each line of
+    path at ref (index 0 = line 1), or for line alone; empty when git cannot
+    blame it."""
+    args = ["blame", "--line-porcelain"]
+    if line is not None:
+        args += ["-L", "{0},+1".format(line)]
+    out = git(args + [ref, "--", path], cwd, check=False)
+    if out.returncode != 0:
+        return []
+    rows, current = [], None
+    for row in _lines(out.stdout):
+        if row.startswith("\t"):
+            if current is not None:
+                rows.append(tuple(current))
+            current = None
+            continue
+        match = BLAME_HEADER_RE.match(row) if current is None else None
+        if match:
+            current = [match.group(1), int(match.group(2)), path]
+        elif current is not None and row.startswith("filename "):
+            current[2] = row[len("filename "):]
+    return rows
+
+
+def rewritten_from(commit, path, line, cwd):
+    """The line of commit's parent that commit rewrote into line of path,
+    or None when commit added the line (or is a merge or a root).
+
+    A hunk that replaces m old lines with n new ones pairs them in order:
+    its first min(m, n) new lines are rewrites of the old lines in the same
+    places, and the rest, like every line of a hunk that removes nothing,
+    are additions."""
+    parents = git(["rev-list", "--parents", "-n", "1", commit], cwd).stdout.split()
+    if len(parents) != 2:
+        return None
+    out = git(["diff", "-U0", "--no-renames", "--no-ext-diff", "--no-color",
+               parents[1], commit, "--", path], cwd, check=False)
+    if out.returncode != 0:
+        return None
+    for row in _lines(out.stdout):
+        match = HUNK_BOTH_RE.match(row)
+        if not match:
+            continue
+        old_start = int(match.group(1))
+        old_count = int(match.group(2)) if match.group(2) is not None else 1
+        new_start = int(match.group(3))
+        new_count = int(match.group(4)) if match.group(4) is not None else 1
+        if new_start <= line < new_start + new_count:
+            offset = line - new_start
+            return old_start + offset if offset < old_count else None
+    return None
+
+
+def attribute(origins, commit, line, path, cwd):
+    """Who wrote a finding's line: origins' label for the commit that last
+    wrote it, except that a line a pass rewrote (rewritten_from) is traced
+    back to the line it replaced, and goes to whoever wrote that. A pass
+    that rewrote a line already carrying the defect is then not counted as
+    its cause (2 of pass 3's 5 findings on #998); a line a pass added stays
+    the pass's, and so does a pass's rewrite of a line an earlier pass
+    added. commit, line and path are one blame_lines row."""
+    label = origins.of(commit)
+    for _ in range(MAX_TRACE):
+        if not label.startswith("pass"):
+            break
+        old = rewritten_from(commit, path, line, cwd)
+        if old is None:
+            break
+        rows = blame_lines(commit + "^", path, cwd, old)
+        if not rows:
+            break
+        commit, line, path = rows[0]
+        label = origins.of(commit)
+    return label
+
+
 def removed_ranges(old, new, cwd):
     """(path, start, count) for every old-side range a diff rewrites or deletes."""
     out = git(["-c", "core.quotePath=false", "diff", "-U0", "--no-renames",
@@ -317,9 +401,9 @@ def measure(base, heads, findings, cwd, counts=None):
         if not validate_line(path, int(line), reviewed, cwd):
             attributed.append({"finding": spec, "origin": "unattributable"})
             continue
-        commits = blame_commits(reviewed, path, int(line), 1, cwd)
+        rows = blame_lines(reviewed, path, cwd, int(line))
         attributed.append({"finding": spec,
-                           "origin": origins.of(commits[0]) if commits else "unknown"})
+                           "origin": attribute(origins, *rows[0], cwd=cwd) if rows else "unknown"})
     report["findings"] = attributed
     in_loop = sum(1 for f in attributed if f["origin"].startswith("pass"))
     unattributable = sum(1 for f in attributed if f["origin"] == "unattributable")
@@ -440,9 +524,9 @@ def compute_history(base, rounds, ledger, cwd):
             attributable += 1
             key = (heads[i], f["file"])
             if key not in blames:
-                blames[key] = blame_file(heads[i], f["file"], cwd)
-            commits = blames[key][f["line"] - 1:f["line"]]
-            if commits and origins.of(commits[0]).startswith("pass"):
+                blames[key] = blame_lines(heads[i], f["file"], cwd)
+            rows = blames[key][f["line"] - 1:f["line"]]
+            if rows and attribute(origins, *rows[0], cwd=cwd).startswith("pass"):
                 self_inflicted += 1
         # Only fingerprints resolved in an earlier round can recur.
         earlier = dict((fp, r) for fp, r in resolved.items() if r < rnd["round"])
@@ -473,12 +557,57 @@ def compute_history(base, rounds, ledger, cwd):
             "churn": churn,
             "growth": growth,
             "recurrences": [f.get("fingerprint") for f in recurrences],
+            "important": _important_of(rnd),
+            "capped": rnd.get("capped") is True,
             "findings": rnd.get("findings", []),
             "git_ok": git_ok,
             "growth_source": growth_source,
             "baseline_missing": baseline_missing,
         })
     return out
+
+
+def _important_of(rnd):
+    """How many of a round's findings are important (severity important,
+    or security), or None when the round does not say: a record written
+    before rounds carried it, or one a dismissal changed. A record stores
+    the number; a round built from round_findings carries a flag per
+    entry instead."""
+    if "important" in rnd:
+        value = rnd["important"]
+        return value if isinstance(value, int) and not isinstance(value, bool) \
+            and value >= 0 else None
+    flags = [f.get("important") if isinstance(f, dict) else None
+             for f in rnd.get("findings") or []]
+    count = rnd.get("count")
+    if all(isinstance(flag, bool) for flag in flags) \
+            and (not isinstance(count, int) or count == len(flags)):
+        return sum(flags)
+    return None
+
+
+def count_not_falling(prev, latest):
+    """The count-not-falling rule on two consecutive rounds' records.
+
+    It trips when the latest round still has findings and its count did
+    not fall, unless either of these holds:
+      - the count of important findings (severity important, or security)
+        fell: the plateau is of lesser findings, a loop still converging
+        (8 -> 5 -> 5 on #998). A round that does not say how many were
+        important compares on the count alone, as before.
+      - the previous round's reviewer hit its findings cap: its count is a
+        floor, not a count, so a later count cannot be read against it.
+    """
+    if prev is None or prev["round"] != latest["round"] - 1:
+        return False
+    if latest["count"] <= 0 or latest["count"] < prev["count"]:
+        return False
+    if prev.get("capped"):
+        return False
+    before, now = prev.get("important"), latest.get("important")
+    if isinstance(before, int) and isinstance(now, int) and now < before:
+        return False
+    return True
 
 
 def decide(history, thresholds=THRESHOLDS, budget=None):
@@ -511,8 +640,7 @@ def decide(history, thresholds=THRESHOLDS, budget=None):
     tripped = []
     if latest["round"] >= thresholds["min_round"]:
         prev = history[-2] if len(history) > 1 else None
-        if (prev is not None and prev["round"] == latest["round"] - 1
-                and latest["count"] > 0 and latest["count"] >= prev["count"]):
+        if count_not_falling(prev, latest):
             tripped.append("count-not-falling")
         share = signals[-1]["self_inflicted_share"]
         if share is not None and share >= thresholds["self_inflicted_share"]:
@@ -575,18 +703,23 @@ def round_findings(findings, issue):
         out.append({"fingerprint": fingerprint(issue, f.get("title", ""), path),
                     "file": path[:MAX_RECORDED_PATH],
                     "line": line if isinstance(line, int) and not isinstance(line, bool) else None,
-                    "title": str(f.get("title", ""))})
+                    "title": str(f.get("title", "")),
+                    "important": f.get("severity") == "important" or f.get("security") is True})
     return out
 
 
-def round_record_marker(round_, head_sha, entries, diff_lines=None, diff_fp=None):
+def round_record_marker(round_, head_sha, entries, diff_lines=None, diff_fp=None,
+                        capped=False):
     """The HTML-comment marker a loop appends, LAST, to the review body it
     posts on the PR for one round (data-model "Review round record").
     Titles stay out of it: the record carries identifiers only, plus the
     head's diff size against the base (recorded_diff_lines) when measured,
     which growth reads once a rebase has made the head unresolvable, and
     the reviewed diff's fingerprint (diff_fingerprint), which a stopped
-    loop's re-selection reads (rearmed_after_stop)."""
+    loop's re-selection reads (rearmed_after_stop). count-not-falling
+    reads two more: how many entries are important (when every entry
+    says, as round_findings' do), and capped, true when the reviewer's
+    whole report reached its findings cap."""
     # count is the round's whole in-scope count; only the first
     # MAX_RECORDED_FINDINGS entries are kept, so a later round's trend
     # reads count, never len(findings).
@@ -598,6 +731,12 @@ def round_record_marker(round_, head_sha, entries, diff_lines=None, diff_fp=None
         payload["diff_lines"] = diff_lines
     if stored_diff_fingerprint({"diff_fp": diff_fp}):
         payload["diff_fp"] = diff_fp
+    if entries and all(isinstance(e.get("important"), bool) for e in entries):
+        payload["important"] = sum(1 for e in entries if e["important"])
+    elif not entries:
+        payload["important"] = 0
+    if capped is True:
+        payload["capped"] = True
     # The file path is the reviewer's: marker_json keeps a `-->` in it
     # from ending the marker early.
     marker = render_marker(ROUND_MARKER, payload)
@@ -720,7 +859,12 @@ def _without_dismissed(rnd, dismissed):
     if not isinstance(recorded, int) or isinstance(recorded, bool):
         recorded = len(findings)
     hits = sum(1 for f in findings if f.get("fingerprint") in dismissed)
-    return dict(rnd, count=max(recorded - hits, 0))
+    out = dict(rnd, count=max(recorded - hits, 0))
+    if hits:
+        # A record stores how many were important, not which: with some
+        # dismissed, count-not-falling compares on the count alone.
+        out["important"] = None
+    return out
 
 
 def _inert(text):

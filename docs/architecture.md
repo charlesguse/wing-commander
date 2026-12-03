@@ -827,8 +827,16 @@ an earlier head is gone, which the hand-off says.
 From round 3, when the count did not fall, at least half the attributable
 findings are self-inflicted, a folded finding recurs, two rounds in a row
 churned, or the diff grew by more than half, the loop stops with outcome
-`not-converging`: nothing is folded, the status is `failure`, and the
-budget-exhaustion hand-off is posted with the signal table. A moved head
+`not-converging`. A count that did not fall is not read as a stall when
+the count of important findings (severity `important`, or security) fell,
+or when the round before reported `LIFECYCLE_REVIEW_FINDINGS_CAP` findings
+(the reviewer's `code-review` cap at `medium`, so that count was a floor);
+each record carries `important` and `capped` for this. Attribution follows
+a rewritten line back to the line it replaced (`wc_convergence.attribute`),
+so a round that rewrote a line already carrying a defect is not counted as
+its cause; only a line a round added is self-inflicted. On a stop,
+nothing is folded, the status is `failure`, and the budget-exhaustion
+hand-off is posted with the signal table. A moved head
 alone does not re-arm a `not-converging` stop: each record also stores a
 fingerprint of its reviewed diff (`git patch-id`), and `select` picks the
 PR again only when the current diff's differs, so `rebase.yml`'s

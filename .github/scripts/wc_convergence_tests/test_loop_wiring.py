@@ -572,17 +572,35 @@ class BoardRound(LoopRepo):
         # not-converging stop (#994, post-split pass 2 candidate #2 (a)).
         self.assertEqual(records[0]["diff_fp"], wc.diff_fingerprint(self.base, self.h3, self.repo))
 
-    def test_lifecycle_review_body_records_the_diff_size(self):
+    def lifecycle_record(self, findings, dropped="0"):
+        import yaml
+        with open(LIFECYCLE, encoding="utf-8") as fh:
+            cap = str(yaml.safe_load(fh)["env"]["LIFECYCLE_REVIEW_FINDINGS_CAP"])
         self.git("checkout", "-q", self.h3)
-        self.write_temp("lifecycle-review-findings.json", [finding("A", "f.py", 5)])
+        self.write_temp("lifecycle-review-findings.json", findings)
         self.run_shipped(LIFECYCLE, "Compose the review body", {
-            "PARSE_FAILED": "false", "DROPPED_COUNT": "0", "ROUND": "3",
-            "HEAD_SHA": self.h3, "ISSUE": ISSUE})
+            "PARSE_FAILED": "false", "DROPPED_COUNT": dropped, "ROUND": "3",
+            "HEAD_SHA": self.h3, "ISSUE": ISSUE, "FINDINGS_CAP": cap})
         with open(os.path.join(self.runner_temp, "lifecycle-review-body.md"), encoding="utf-8") as fh:
             body = fh.read()
-        records = wc.read_round_records([{"body": body, "user": {"login": BOT, "type": "Bot"}}], BOT)
+        return wc.read_round_records([{"body": body, "user": {"login": BOT, "type": "Bot"}}], BOT)
+
+    def test_lifecycle_review_body_records_the_diff_size(self):
+        records = self.lifecycle_record([finding("A", "f.py", 5)])
         self.assertEqual([(r["round"], r["diff_lines"]) for r in records], [(3, 8)])
         self.assertEqual(records[0]["diff_fp"], wc.diff_fingerprint(self.base, self.h3, self.repo))
+
+    def test_lifecycle_record_says_capped_when_the_reviewer_hit_its_cap(self):
+        # bl-54f473fc (b): the reviewer's code-review at `medium` reports at
+        # most 8 findings; a round that reports 8, malformed ones included,
+        # was cut short, and its record says so for the next round.
+        important = dict(finding("A", "f.py", 5), severity="important")
+        self.assertTrue(self.lifecycle_record([important], dropped="7")[0]["capped"])
+        self.assertTrue(self.lifecycle_record([finding("T%d" % i, "f.py", 5)
+                                               for i in range(8)])[0]["capped"])
+        record = self.lifecycle_record([important], dropped="6")[0]
+        self.assertNotIn("capped", record)
+        self.assertEqual(record["important"], 1)
 
 
 class ForgedRoundRecord(LoopRepo):
