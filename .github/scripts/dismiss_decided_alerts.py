@@ -368,8 +368,12 @@ def render(result, paused=False, error=None):
     for note in result["check_notes"]:
         lines.append(f"- {note}")
     lines.append("")
-    lines.append(f"Unregistered open alerts left untouched: "
-                 f"{result['unregistered']}")
+    if result["unregistered"] is None:
+        lines.append("Unregistered open alerts left untouched: not listed "
+                     "(the register is empty, so no alert was read)")
+    else:
+        lines.append(f"Unregistered open alerts left untouched: "
+                     f"{result['unregistered']}")
     lines.append(f"Outcome: {'failed' if result['failed'] else 'ok'}")
     return "\n".join(lines) + "\n"
 
@@ -385,7 +389,7 @@ def load_verdicts(path, digest, commit, entries):
 
 
 def empty_result(verdicts_error=None):
-    return {"rules": [], "problems": [], "unregistered": 0,
+    return {"rules": [], "problems": [], "unregistered": None,
             "failed": bool(verdicts_error), "verdicts_error": verdicts_error,
             "check_notes": []}
 
