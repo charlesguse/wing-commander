@@ -32,4 +32,5 @@
 ## Notes
 
 - Both clarifications resolved 2026-12-04 (#1365): FR-006 scope is harness-only (option A); FR-007 mechanism is that the harness waits for the issue's current finalize run to complete (option D), with FR-007a requiring the right run (re-runs, refresh runs) and no stale-run license.
+- Three further clarifications resolved 2026-12-04 (#1365): a failed or cancelled current finalize run means no merge and a `fail-wrong-output` verdict naming the run and its conclusion (FR-007b, SC-006); this feature amends the live specs/006 finalize-workflow contract to the shipped flip-first order (FR-007c); SC-004's added delay is measured from the finalize run's completion (within one poll interval). No [NEEDS CLARIFICATION] markers remain.
 - The feature is pipeline plumbing, so the spec names the workflows, labels and files it concerns; those are the subject of the feature, not implementation choices. How the harness finds the current finalize run is left to the plan.
