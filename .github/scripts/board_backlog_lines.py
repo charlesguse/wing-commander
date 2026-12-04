@@ -575,7 +575,10 @@ def _recover_lines(lines, by_id, markers, request, issue, out):
             skip.add(line_id)
         elif state == "merged":
             skip.add(line_id)
-            if str(pr) in active or "fix/{0}-{1}".format(issue, line_id) in active:
+            if request.get("runs_unknown"):
+                out["notes"].append("line {0}: PR #{1} merged but the run list could not be read -- "
+                                    "waiting".format(line_id, pr))
+            elif str(pr) in active or "fix/{0}-{1}".format(issue, line_id) in active:
                 out["notes"].append("line {0}: PR #{1} merged but a run for it is still active -- "
                                     "waiting".format(line_id, pr))
             else:
@@ -587,6 +590,25 @@ def _recover_lines(lines, by_id, markers, request, issue, out):
             if step == STALLED_STEP:
                 skip.add(line_id)
     return skip
+
+
+def marker_prs(request):
+    """The PR numbers the newest qualifying loop markers of the backlog's
+    unchecked in-progress or held lines name: the PRs the workflow must read
+    the live state of before decide_line_item() (specs/139 FR-006, FR-008).
+    Reads no network."""
+    issue, _reason = resolve_backlog(request.get("tracking_issues") or [], request.get("bot_login") or "")
+    if issue is None:
+        return []
+    body = next(i.get("body") or "" for i in request["tracking_issues"] if i.get("number") == issue)
+    markers = _line_markers(request.get("comments") or [], request.get("bot_login") or "")
+    prs = set()
+    for line in parse_lines(body):
+        marker = markers.get(line["id"]) if line["id"] else None
+        if (not line["checked"] and line["state"] in ("in-progress", "held")
+                and marker_class(marker) == "qualifying" and isinstance(marker.get("pr"), int)):
+            prs.add(marker["pr"])
+    return sorted(prs)
 
 
 def decide_line_item(request):
@@ -720,7 +742,7 @@ def keyword_hold_comment(issue, line_id, site, branch, hits):
                 line_id, site, branch, listed, release_instructions(issue, line_id)))
 
 
-def keyword_hold(issue, line_id, site, branch, base_sha, run=None, fetch=None, commits=None):
+def keyword_hold(issue, line_id, site, branch, base_sha, run=None, fetch=None, commits=None, pr=None):
     """FR-017 before every push to a line's branch (fix and review-fixup):
     "clear" when the PR title the line derives and the commits since
     `base_sha` carry no closing keyword; otherwise the line is held (see
@@ -733,7 +755,7 @@ def keyword_hold(issue, line_id, site, branch, base_sha, run=None, fetch=None, c
                            commits if commits is not None else _commit_messages(base_sha))
     if not check["hits"]:
         return "clear"
-    return hold_for_keywords(issue, line_id, site, branch, base_sha, check["hits"], run=run)
+    return hold_for_keywords(issue, line_id, site, branch, base_sha, check["hits"], run=run, pr=pr)
 
 
 def merge_keyword_hold(issue, line_id, pr, run=None):
@@ -755,10 +777,11 @@ def merge_keyword_hold(issue, line_id, pr, run=None):
     hits = [list(h) for h in closing_keyword_hits(data.get("title"), data.get("body"), commits)]
     if not hits:
         return "clear"
-    return hold_for_keywords(issue, line_id, "merge", data.get("headRefName") or "", None, hits, run=run)
+    return hold_for_keywords(issue, line_id, "merge", data.get("headRefName") or "", None, hits, run=run,
+                             pr=pr)
 
 
-def hold_for_keywords(issue, line_id, site, branch, base_sha, hits, run=None):
+def hold_for_keywords(issue, line_id, site, branch, base_sha, hits, run=None, pr=None):
     """Holds the line through the stall rule (board_item_marker, FR-014)
     and posts the refusal on the backlog issue; "held", or None when the
     hold could not be recorded."""
@@ -769,7 +792,9 @@ def hold_for_keywords(issue, line_id, site, branch, base_sha, hits, run=None):
     run = run or subprocess.run
     if not bim.add_stalled_label(issue, "board:stalled", run=run):
         return None
-    marker = bim.write_marker(bim.STALLED_STEP, 0, None, branch or None, base_sha)
+    # specs/139 FR-019: the held-step marker names the PR the hold leaves
+    # open, so a later merge of it ticks the line (decide_line_item()).
+    marker = bim.write_marker(bim.STALLED_STEP, 0, pr, branch or None, base_sha)
     body = "{0}\n\n{1}".format(keyword_hold_comment(issue, line_id, site, branch, hits), marker)
     proc = run(["gh", "issue", "comment", str(issue), "-R", os.environ.get("GITHUB_REPOSITORY", ""),
                 "--body", body], stdout=sys.stderr)
@@ -898,8 +923,11 @@ def main():
     if sys.argv[1:2] == ["--keyword-hold"]:
         # `--keyword-hold ISSUE LINE_ID SITE BRANCH BASE_SHA`: prints
         # clear|held; exit 1 when the hold could not be recorded.
+        # An optional 7th argument is the open PR's number (specs/139 FR-019).
         _flag, issue, line_id, site, branch, base_sha = sys.argv[1:7]
-        result = keyword_hold(int(issue), line_id, site, branch, base_sha)
+        pr = sys.argv[7] if len(sys.argv) > 7 and sys.argv[7].isdigit() else None
+        result = keyword_hold(int(issue), line_id, site, branch, base_sha,
+                              pr=int(pr) if pr else None)
         if result is None:
             sys.exit(1)
         print(result)
@@ -988,6 +1016,8 @@ def main():
             result = select_line(body)
         elif op == "line-item":
             result = decide_line_item(request)
+        elif op == "line-prs":
+            result = marker_prs(request)
         elif op == "check-closing-keywords":
             result = closing_keyword_hits(request.get("title", ""), body,
                                           request.get("commits", []))
