@@ -409,7 +409,7 @@ still converges on tasks alone, per spec 133.
   App token and no App private key (besides the same model credential); every
   later write that job makes today moves to the post-agent publish job
   (FR-016). Because that token level still permits labelling and opening PRs,
-  the `act` agent's tool allowlist MUST grant only `gh issue comment`,
+  the `act` agent's tool allowlist MUST grant, among `gh` commands, only `gh issue comment`,
   `gh pr comment` and the read-only `gh` calls it needs, and MUST NOT grant
   `Bash(gh api:*)`, `gh pr create`, `gh issue create`, `gh issue edit`,
   `gh pr edit` or `gh label`. This narrowed token, limited by that allowlist,
@@ -533,3 +533,7 @@ still converges on tasks alone, per spec 133.
   publish job (FR-017); where exactly is left to the plan stage.
 - The fixed, recognised set of manual-step writes the publish job performs
   for `act` (FR-016) is left to the plan stage.
+
+[NEEDS CLARIFICATION: May the agent jobs keep the documented container-registry credential (used by the runner to pull the image, not exposed to steps) alongside the model credential and read-only github.token?]
+[NEEDS CLARIFICATION: For act's manual-step route, does the publish job perform a fixed set of drafted writes (amending spec 033's spinoff-routing.md and departing from spec 146 FR-004), or does spec 146's rule stand, routing every step the comment-only agent cannot do to needs-permission or performed:false?]
+[NEEDS CLARIFICATION: Under FR-006's job-level limit on act, where do the job's pre-agent writes and its no-agent stop-leg writes go, and must the comments the pipeline's own readers match stay authored by the App?]
