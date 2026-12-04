@@ -23,9 +23,8 @@ import sys
 CONDITIONS = ("checks_green", "gate_suite_green", "reviewed_head_matches",
               "zero_open_findings", "backstop_holds", "kill_switch_clear")
 
-# A commit SHA as the marker records it (full 40 hex; the fixtures use
-# abbreviated heads, so 7 or more is read as a SHA).
-_HEX40_RE = re.compile(r"[0-9a-fA-F]{7,40}")
+# A commit SHA as the marker records it: the full 40 hex.
+_HEX40_RE = re.compile(r"[0-9a-fA-F]{40}")
 
 
 GREEN_STATES = ("SUCCESS", "NEUTRAL", "SKIPPED")
@@ -188,10 +187,12 @@ def _gate_suite_green(rollup):
     # specs/144-exact-head-evidence C2: a SKIPPED `lint` aggregate did not
     # run the suite, so it is passed over, never read as green. Green needs
     # at least one remaining lint entry, every one SUCCESS or NEUTRAL.
-    lint = [entry for entry in latest_per_check(rollup)
+    # SKIPPED entries are dropped BEFORE latest_per_check, so a newer
+    # SKIPPED re-run never supersedes an earlier real result.
+    unskipped = [entry for entry in rollup if _entry_state(entry) != "SKIPPED"]
+    lint = [entry for entry in latest_per_check(unskipped)
             if (entry.get("name") or entry.get("context") or "") == "lint"
-            and is_gate_suite_workflow(entry.get("workflowName"))
-            and _entry_state(entry) != "SKIPPED"]
+            and is_gate_suite_workflow(entry.get("workflowName"))]
     return bool(lint) and all(_entry_state(e) in ("SUCCESS", "NEUTRAL") for e in lint)
 
 

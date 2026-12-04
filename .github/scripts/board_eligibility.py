@@ -147,10 +147,10 @@ _SETTLED_PR_STATES = ("CLOSED", "MERGED", UNOWNED_MERGED_PR_STATE)
 # spec.md Assumptions -- "Threshold value: 3 not-ready outcomes per PR", a
 # value, not a mechanism (FR-004(a)).
 NOT_READY_THRESHOLD = 3
-NOT_READY_CLASSES = frozenset({"self-clearing", "durable"})
 # specs/144-exact-head-evidence C1: readiness's unmet class when no converged
 # review covered the live head; the resume step routes it back to review.
 HEAD_MOVED_CLASS = "head-moved"
+NOT_READY_CLASSES = frozenset({"self-clearing", "durable", HEAD_MOVED_CLASS})
 
 
 def not_ready_record(marker):
@@ -253,10 +253,18 @@ def hold_cleared_by(events, label_name=STALLED_LABEL):
     actor or no such event is not a person's clearing: the answer is then
     HEAD_MOVED_CLEARER, the live head differing from the recorded one being
     the only thing that lifted the hold."""
+    events = [e for e in events or [] if isinstance(e, dict)]
+    # Only an unlabel AFTER the hold's own (latest) labeling can have
+    # resolved this hold; an older one belongs to an earlier hold.
+    labeled_at = max((e.get("created_at") or "" for e in events
+                      if e.get("event") == "labeled"
+                      and ((e.get("label") or {}).get("name")) == label_name),
+                     default="")
     matches = [
-        event for event in events or []
-        if isinstance(event, dict) and event.get("event") == "unlabeled"
+        event for event in events
+        if event.get("event") == "unlabeled"
         and ((event.get("label") or {}).get("name")) == label_name
+        and (event.get("created_at") or "") > labeled_at
     ]
     if not matches:
         return HEAD_MOVED_CLEARER

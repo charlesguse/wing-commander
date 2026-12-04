@@ -158,7 +158,7 @@ MVP is Phase 1–3 (US1, #1473): stops the loop reporting ready for an unreviewe
 
 ## Review Gate Round 2 Findings
 
-- [ ] Review finding: head-moved readiness marker not in NOT_READY_CLASSES; item skipped by select and never routed to review
+- [X] Review finding: head-moved readiness marker not in NOT_READY_CLASSES; item skipped by select and never routed to review
 
   Readiness writes nr_class=head-moved but board_eligibility NOT_READY_CLASSES is only {self-clearing, durable}, so the marker does not parse and select passes the item over every run.
 
@@ -166,7 +166,7 @@ MVP is Phase 1–3 (US1, #1473): stops the loop reporting ready for an unreviewe
 
   Detail: A PR pushed after the last converged review gets a head-moved marker. select reports the record does not parse and skips it, so the resume clause for HEAD_MOVED_CLASS is never reached.
 
-- [ ] Review finding: Budget-spent stall marker rendered without --pr/--branch, so resume cannot find the PR
+- [X] Review finding: Budget-spent stall marker rendered without --pr/--branch, so resume cannot find the PR
 
   board_item_marker.py --step stalled is called with no --pr, though a round 1 finding about this is ticked done in tasks.md; after board:stalled is removed, resume cannot locate the PR.
 
@@ -174,7 +174,7 @@ MVP is Phase 1–3 (US1, #1473): stops the loop reporting ready for an unreviewe
 
   Detail: Clause 0.5a/2b finds no recorded PR, so the item falls to triage and may open a duplicate fix, or the fresh budget is lost.
 
-- [ ] Review finding: hold_cleared_by credits a stale board:stalled unlabel event not tied to this hold
+- [X] Review finding: hold_cleared_by credits a stale board:stalled unlabel event not tied to this hold
 
   The latest person unlabel event on the whole issue is used, with no check that it came after the hold's own marker, so nr_cleared_by can name someone who never judged this head.
 
@@ -182,7 +182,7 @@ MVP is Phase 1–3 (US1, #1473): stops the loop reporting ready for an unreviewe
 
   Detail: Filter events to those newer than the stalled marker's created_at and pass that cutoff in.
 
-- [ ] Review finding: head-moved path still advances nr_count, so the handover threshold can be reached early
+- [X] Review finding: head-moved path still advances nr_count, so the handover threshold can be reached early
 
   The head-moved path increments nr_count and records the live head as nr_head_sha, and the handover_due=false test is a bare && chain whose result is unchecked.
 
@@ -190,7 +190,7 @@ MVP is Phase 1–3 (US1, #1473): stops the loop reporting ready for an unreviewe
 
   Detail: Do not advance nr_count for head-moved, or reset it when the item is routed to review.
 
-- [ ] Review finding: _gate_suite_green applies latest_per_check before dropping SKIPPED, so a later SKIPPED re-run hides a SUCCESS
+- [X] Review finding: _gate_suite_green applies latest_per_check before dropping SKIPPED, so a later SKIPPED re-run hides a SUCCESS
 
   The research (D3) and the contract say to filter SKIPPED lint entries first; the code runs latest_per_check first, so a newer SKIPPED entry for the same check key supersedes an earlier SUCCESS.
 
@@ -198,7 +198,7 @@ MVP is Phase 1–3 (US1, #1473): stops the loop reporting ready for an unreviewe
 
   Detail: The success-then-skipped fixture passes only because its entries sit in different runs.
 
-- [ ] Review finding: Directed-review hold carry falls through to NR_CLEARED_* branch when comments file is empty or missing
+- [X] Review finding: Directed-review hold carry falls through to NR_CLEARED_* branch when comments file is empty or missing
 
   The carry branch is chosen only by `-s board-directed-issue-comments.json`; with an empty file or a failed fetch, elif drops to the NR_CLEARED_* branch, which has no select outputs on a directed run.
 
@@ -206,7 +206,7 @@ MVP is Phase 1–3 (US1, #1473): stops the loop reporting ready for an unreviewe
 
   Detail: The readiness marker is then written with no nr_* fields, which is the #1495 failure.
 
-- [ ] Review finding: _HEX40_RE accepts 7-39 char abbreviated SHAs although the contract says 40 hex
+- [X] Review finding: _HEX40_RE accepts 7-39 char abbreviated SHAs although the contract says 40 hex
 
   The pattern is {7,40}, so a truncated reviewed head counts as a candidate; the fixtures use short heads, which hide this.
 

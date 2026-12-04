@@ -302,12 +302,21 @@ def run():
                   "case.json.".format(case_path))
             continue
         spec = _load(case_path)
+        # The fixtures name heads by 7 hex chars; readiness reads only a full
+        # 40-hex SHA, so expand each short head (and the text that quotes it).
+        def _full(sha):
+            return sha.ljust(40, "0") if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{7}", sha) else sha
+        snap = dict(spec["snapshot"])
+        snap["headRefOid"] = _full(snap.get("headRefOid"))
+        reviewed = _full(spec.get("reviewed_head", spec["snapshot"].get("headRefOid")))
         got = evaluate_from_snapshot(
-            spec["snapshot"], spec["open_in_scope_findings"],
+            snap, spec["open_in_scope_findings"],
             spec["backstop_holds"], spec["kill_switch_paused"],
-            now=spec.get("now"),
-            reviewed_head=spec.get("reviewed_head", spec["snapshot"].get("headRefOid")))
-        expected = spec["expected"]
+            now=spec.get("now"), reviewed_head=reviewed)
+        expected = dict(spec["expected"])
+        if expected.get("reason_contains"):
+            expected["reason_contains"] = re.sub(
+                r"\b[0-9a-f]{7}\b", lambda m: _full(m.group(0)), expected["reason_contains"])
 
         ok = got["ready"] == expected["ready"]
         if expected.get("reason_contains"):

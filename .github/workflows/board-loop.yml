@@ -2003,9 +2003,10 @@ jobs:
           ISSUE_NUMBER: ${{ steps.line.outputs.issue-number || steps.select.outputs.issue-number }}
           PR_NUMBER: ${{ steps.resume.outputs.pr }}
           ROUND: ${{ steps.resume.outputs.round }}
+          BRANCH: ${{ steps.resume.outputs.branch }}
         run: |
           set -uo pipefail
-          marker="$(python3 .github/scripts/board_item_marker.py --step stalled --issue "$ISSUE_NUMBER" --add-label "board:stalled")" \
+          marker="$(python3 .github/scripts/board_item_marker.py --step stalled --pr "$PR_NUMBER" --branch "$BRANCH" --issue "$ISSUE_NUMBER" --add-label "board:stalled")" \
             || { echo "::error::board-loop select (budget-spent): board:stalled could not be added to issue #$ISSUE_NUMBER -- no stalled marker is posted (#604)."; exit 1; }
           gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --body "$(printf 'Review round budget (%s) spent on PR #%s: the next review would be round %s. No further review is started by the loop. The PR is left open, unmerged. Removing board:stalled starts a fresh round budget.\n\n%s' "$BOARD_LOOP_ROUND_BUDGET" "$PR_NUMBER" "$ROUND" "$marker")" \
             || { echo "::error::board-loop select (budget-spent): board:stalled was applied to issue #$ISSUE_NUMBER but the stalled-marker comment could not be posted."; exit 1; }
@@ -5573,7 +5574,11 @@ jobs:
             # carries an unresolved durable not-ready record unchanged; a
             # resume that lifted a hold records its head and who cleared it.
             carry=()
-            if [ -n "${DIRECTED_STAGE:-}" ] && [ -s "$RUNNER_TEMP/board-directed-issue-comments.json" ]; then
+            if [ -n "${DIRECTED_STAGE:-}" ]; then
+              # An empty or missing comments file still carries (nothing to
+              # carry is the builder's own answer), never the NR_CLEARED_* branch.
+              [ -f "$RUNNER_TEMP/board-directed-issue-comments.json" ] || echo '[]' > "$RUNNER_TEMP/board-directed-issue-comments.json"
+              [ -s "$RUNNER_TEMP/board-directed-issue-comments.json" ] || echo '[]' > "$RUNNER_TEMP/board-directed-issue-comments.json"
               carry=(--carry-nr-from "$RUNNER_TEMP/board-directed-issue-comments.json" --bot-login "$BOT_LOGIN")
             elif [ -n "${NR_CLEARED_HEAD_SHA:-}" ] && [ -n "${NR_CLEARED_BY:-}" ]; then
               carry=(--nr-cleared-head-sha "$NR_CLEARED_HEAD_SHA" --nr-cleared-by "$NR_CLEARED_BY")
@@ -6626,6 +6631,8 @@ jobs:
             # T005). Anything but true/false fails the step, rather than
             # silently never handing over.
             new_count=$(( ${NR_COUNT:-0} + 1 ))
+            # head-moved never advances the count: it is routed to review.
+            [ "$unmet_class" = "head-moved" ] && new_count="${NR_COUNT:-0}"
             handover_due="$(NEW_COUNT="$new_count" python3 -I -c "import os, sys; sys.path.insert(0, os.path.join(os.environ['RUNNER_TEMP'], 'wc-pristine', 'scripts')); from board_eligibility import not_ready_handover_due; print('true' if not_ready_handover_due(int(os.environ['NEW_COUNT'])) else 'false')")" \
               || handover_due=""
             # specs/144-exact-head-evidence C1: an unreviewed head goes back to
