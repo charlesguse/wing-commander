@@ -1,0 +1,6 @@
+{
+  "op": "recovery-text",
+  "pr_state": "open",
+  "step": "review",
+  "expect_no_note": true
+}

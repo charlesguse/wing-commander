@@ -1,0 +1,13 @@
+# expect: fail candidate job with no agent session runs a local action
+# register: [{"job":"cand","class":"candidate"}]
+jobs:
+  cand:
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.pipeline-ref.outputs.ref }}
+          path: .wing-commander-pipeline
+          persist-credentials: false
+      - uses: ./.wing-commander-pipeline/.github/actions/wing-commander-candidate-result

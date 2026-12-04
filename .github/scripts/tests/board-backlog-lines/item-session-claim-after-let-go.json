@@ -1,0 +1,15 @@
+{
+  "body": "- [ ] first [wc:bl-0a1b2c3d in-progress]\n",
+  "request": {
+    "issue_selected": true
+  },
+  "markers": [
+    ["review", "bl-0a1b2c3d", 7],
+    ["recovered", "bl-0a1b2c3d", 7]
+  ],
+  "expect": {
+    "action": "none",
+    "claimed_outside": ["bl-0a1b2c3d"]
+  },
+  "op": "line-item"
+}

@@ -69,6 +69,7 @@ PRECONDITIONS_SCRIPT = os.path.join(HERE, "decided_alert_preconditions.py")
 WORKFLOW = os.path.join(ROOT, ".github", "workflows", "dismiss-decided-alerts.yml")
 REGISTER = os.path.join(ROOT, *REGISTER_PATH.split("/"))
 GUARD_USES = "./.github/actions/wing-commander-watch-guard"
+GUARD_SWITCH = "WING_COMMANDER_DECIDED_ALERTS_PAUSED"
 GUARD_BRANCH = "${{ github.event.repository.default_branch }}"
 TRIGGERS = {"schedule", "workflow_dispatch"}
 LINT = os.path.join(ROOT, ".github", "workflows", "lint-workflows.yml")
@@ -101,7 +102,7 @@ API_CLASS, GH_CALLER = "Api", "_gh"
 PRECONDITIONS_MODULE = "decided_alert_preconditions"
 RUNNER = "run_precondition"
 REGISTER_READERS = {"read_register", "load_register", "validate_register",
-                    "_entry_problems", "read_verdicts"}
+                    "_entry_problems", "read_verdicts", "emit", "is_paused"}
 HEAD_REF = re.compile(r"workflow_run\.head_|pull_request\.head|github\.head_ref|refs/pull/")
 
 failures = []
@@ -160,6 +161,9 @@ def guard_problems(jid, body):
         out.append("job {0} refusal does not pass the default branch".format(jid))
     if str(args.get("refuse-on", "every-run")) != "every-run":
         out.append("job {0} refusal is narrowed by refuse-on".format(jid))
+    if str(args.get("switch-name", "")).strip() != GUARD_SWITCH:
+        out.append("job {0} refusal does not name the {1} switch".format(
+            jid, GUARD_SWITCH))
     return out
 
 
@@ -568,6 +572,10 @@ def workflow_mutations(wf_text):
             "          default-branch: " + GUARD_BRANCH + "\n",
             "          default-branch: " + GUARD_BRANCH + "\n          refuse-on: never\n", 1),
             "narrowed by refuse-on"),
+        "refusal naming another switch": (wf_text.replace(
+            "          switch-name: " + GUARD_SWITCH + "\n",
+            "          switch-name: WING_COMMANDER_PROOF_LIST_PAUSED\n", 1),
+            "refusal does not name the " + GUARD_SWITCH + " switch"),
         "job-level main guard instead of the refusal": (wf_text.replace(
             guard_step, "").replace(job_tail,
             job_tail + "    if: github.ref == 'refs/heads/main'\n", 1),

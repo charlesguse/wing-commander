@@ -279,6 +279,14 @@ def render(snap):
             lines.append("The board loop is working line `{0}` on #{1}{2}: {3}".format(
                 line["id"], maint["number"],
                 " ({0})".format(line["detail"]) if line.get("detail") else "", line["text"]))
+        # specs/139 FR-003: a claim no loop marker names is a session's; the
+        # loop never moves it, so a person releases it (board_backlog_edit.py
+        # --op release --line-id ID) when its session is done with it.
+        for line in maint.get("outside") or []:
+            lines.append("")
+            lines.append("Line `{0}` on #{1} is claimed outside the board loop, which leaves it "
+                         "alone until a person releases it: {2}".format(
+                             line["id"], maint["number"], line["text"]))
     else:
         lines.append("No open Maintenance backlog issue.")
     lines.append("")
@@ -531,18 +539,39 @@ def _gh_json(path, absent_on_404=False):
     return json.loads(r.stdout) if r.stdout.strip() else None
 
 
-def current_lines(body):
+def current_lines(body, comments=None, bot_login=""):
     """The backlog lines the board loop has claimed (annotation state
     `in-progress`), parsed by board_backlog_lines -- the single home of the
-    line grammar (specs/121-board-backlog-line-items FR-018)."""
+    line grammar (specs/121-board-backlog-line-items FR-018). With the
+    backlog issue's `comments`, a line no qualifying loop marker names is a
+    session's claim and is left out (outside_lines() lists it; specs/139
+    FR-003); without them, or without the loop's `bot_login`, every
+    in-progress line counts."""
+    _scripts_on_path()
+    import board_backlog_lines as bbl
+    skip = set()
+    if comments is not None:
+        skip = {line["id"] for line in bbl.claimed_outside_lines(body, comments, bot_login)}
+    return [{"id": line["id"], "text": line["text"], "detail": line["detail"] or ""}
+            for line in bbl.parse_lines(body)
+            if not line["checked"] and line["state"] == "in-progress" and line["id"] not in skip]
+
+
+def outside_lines(body, comments, bot_login=""):
+    """The in-progress lines claimed outside the loop (specs/139 FR-003):
+    no qualifying marker of the loop's `bot_login` (board-status.yml's
+    BOT_LOGIN) names them, so the loop leaves them alone until a person
+    releases them with board_backlog_edit.py --op release. No login, no
+    list: the loop's account is never guessed from the comments."""
     _scripts_on_path()
     import board_backlog_lines as bbl
     return [{"id": line["id"], "text": line["text"], "detail": line["detail"] or ""}
-            for line in bbl.parse_lines(body)
-            if not line["checked"] and line["state"] == "in-progress"]
+            for line in bbl.claimed_outside_lines(body, comments, bot_login)]
 
 
-def snapshot(repo, switches):
+def snapshot(repo, switches, bot_login=None):
+    if bot_login is None:
+        bot_login = os.environ.get("BOT_LOGIN", "")
     item_jq = ('.[] | {number, title, created_at, pull_request: (.pull_request != null), '
                'labels: [.labels[].name], body: (.body // ""), user_type: .user.type}')
     items = _gh_lines("repos/{0}/issues?state=open&per_page=100".format(repo), item_jq)
@@ -555,10 +584,21 @@ def snapshot(repo, switches):
             continue
         if issue["title"].startswith("Maintenance backlog") and maintenance is None:
             body = issue["body"].splitlines()
+            # specs/139 FR-003: the loop's markers tell its lines from a
+            # session's. Comments that cannot be read leave every claimed
+            # line in `current` and none listed outside, never a guess.
+            try:
+                comments = _gh_lines(
+                    "repos/{0}/issues/{1}/comments?per_page=100".format(repo, issue["number"]),
+                    '.[] | {created_at, body: (.body // ""), user: {login: .user.login, type: .user.type}}')
+                outside = outside_lines(issue["body"], comments, bot_login)
+            except (subprocess.CalledProcessError, ValueError):
+                comments, outside = None, []
             maintenance = {"number": issue["number"],
                            "open": sum(1 for l in body if l.lstrip().startswith("- [ ]")),
                            "done": sum(1 for l in body if l.lstrip().lower().startswith("- [x]")),
-                           "current": current_lines(issue["body"])}
+                           "current": current_lines(issue["body"], comments, bot_login),
+                           "outside": outside}
         elif issue["title"].startswith("Roadmap") and roadmap is None:
             roadmap = issue["number"]
     for issue in issues:

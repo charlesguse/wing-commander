@@ -1,0 +1,8 @@
+# expect: fail credential step
+# register: [{"job":"cand","class":"candidate"}]
+jobs:
+  cand:
+    permissions:
+      contents: read
+    steps:
+      - uses: ./.wing-commander-pipeline/.github/actions/wing-commander-context

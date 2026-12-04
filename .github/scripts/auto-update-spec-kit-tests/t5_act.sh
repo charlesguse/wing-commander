@@ -386,12 +386,26 @@ echo "=== #736: act loads verify's detail from the verify-diagnostics artifact =
 load_verify() { # load_verify <verify-passed> [detail [file-attempt]] -- no detail: the artifact is missing
   new_step_env
   GHA_SUBST=()
-  export VERIFY_PASSED="$1" WANT_ATTEMPT=2 RUN_URL="https://github.com/charlesguse/wing-commander/actions/runs/424242"
+  export VERIFY_PASSED="$1" CANDIDATE_CLAIM="$1" WANT_ATTEMPT=2 WANT_VERSION=0.15.1 RUN_URL="https://github.com/charlesguse/wing-commander/actions/runs/424242"
+  # verify's own report that this attempt wrote and uploaded its result,
+  # and this job's download of it; LV_HANDOFF / LV_DOWNLOAD override.
+  export VERIFY_HANDOFF="${LV_HANDOFF:-true}" DOWNLOAD_OUTCOME="${LV_DOWNLOAD:-success}"
   if [ "$#" -gt 1 ]; then
-    mkdir -p "$RUNNER_TEMP/verify-diagnostics"
-    jq -n --arg d "$2" --arg a "${3:-2}" '{"failure-detail": $d, attempt: $a}' > "$RUNNER_TEMP/verify-diagnostics/verify-diagnostics.json"
+    local d="$RUNNER_TEMP/verify-diagnostics" oc=fail
+    [ "$1" = "true" ] && oc=pass
+    mkdir -p "$d"
+    jq -n --arg d "$2" --arg a "${3:-2}" '{"failure-detail": $d, attempt: $a}' > "$d/verify-diagnostics.json"
+    # The result envelope verify uploads beside the detail (spec 136).
+    jq -n --arg run "$GITHUB_RUN_ID" --arg a "${3:-2}" --arg oc "$oc" \
+      --arg sha "$(sha256sum "$d/verify-diagnostics.json" | cut -d' ' -f1)" \
+      --argjson bytes "$(wc -c < "$d/verify-diagnostics.json" | tr -d ' ')" \
+      '{schema: 1, kind: "verify", "run-id": $run, "run-attempt": $a, version: "0.15.1", outcome: $oc, payload: {name: "verify-diagnostics.json", sha256: $sha, bytes: $bytes}, diagnostics: ""}' \
+      > "$d/candidate-result.json"
   fi
-  run_step 'auto-update-spec-kit__act__*load-verify-diagnostics*.sh' >"$WORK/load-verify.log" 2>&1
+  # The step reads the validator from the pipeline checkout inside the workspace.
+  mkdir -p "$WORK/ws/.wing-commander-pipeline/.github/scripts"
+  cp "$REPO/.github/scripts/validate_candidate_result.py" "$WORK/ws/.wing-commander-pipeline/.github/scripts/"
+  (cd "$WORK/ws" && run_step 'auto-update-spec-kit__act__*load-verify-diagnostics*.sh') >"$WORK/load-verify.log" 2>&1
   LV_RC=$?
 }
 load_verify false "$(printf 'e2e: spec.md never landed\nsecond line')"
@@ -406,7 +420,25 @@ check_contains "act load: missing artifact on a failure is never a bodyless call
 check_contains "act load: and points at the run" "$(out failure-detail)" "/actions/runs/424242"
 check_contains "act load: missing artifact warns" "$(cat "$WORK/load-verify.log")" "no verify-diagnostics artifact"
 load_verify true
-check "act load: missing artifact on a pass -> empty detail" "$(out failure-detail)" ""
+# Spec 136, FR-003: a pass claim with no artifact is refused, so the
+# candidate is not adopted and the failure arm names the reason.
+check "act load: a pass claim with no artifact is not verified" "$(out verified)" "false"
+check_contains "act load: a pass claim with no artifact names the refusal" "$(out failure-detail)" "reason: missing"
+check_not_contains "act load: a refusal is not worded as a hand-off failure" "$(out failure-detail)" "hand-off"
+# A pass whose result never reached act (verify's envelope write or upload,
+# or act's download, failed) is the runner's problem, not a refusal of the
+# candidate: still not verified, but worded apart (PR #1514 review).
+LV_HANDOFF=false load_verify true
+check "act load: a pass with a failed hand-off is not verified" "$(out verified)" "false"
+check_contains "act load: a failed hand-off is worded as infrastructure" "$(out failure-detail)" "stage/infrastructure problem"
+check_not_contains "act load: a failed hand-off is not called a refusal" "$(out failure-detail)" "was refused"
+check_contains "act load: a failed hand-off warns" "$(cat "$WORK/load-verify.log")" "not a refusal of the candidate"
+LV_DOWNLOAD=failure load_verify true
+check_contains "act load: a failed download is worded as infrastructure" "$(out failure-detail)" "stage/infrastructure problem"
+load_verify true "The e2e-stage ran in charlesguse/wing-commander-e2e-42"
+check "act load: a pass claim with a valid envelope is verified" "$(out verified)" "true"
+load_verify false "e2e: spec.md never landed"
+check "act load: a failure claim is never verified" "$(out verified)" "false"
 # Re-run all jobs: attempt 1 passed and uploaded the pass-path pointer,
 # attempt 2 failed and its upload failed too. The stale pass text must not
 # become the failure callout's body.

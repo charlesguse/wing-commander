@@ -1,0 +1,14 @@
+# expect: fail cand.diagnostics is not a registered claim output
+# register: [{"job":"cand","class":"candidate","claim-outputs":["passed"]},{"job":"cred","class":"credentialed"}]
+jobs:
+  cand:
+    permissions:
+      contents: read
+    steps:
+      - run: echo
+  cred:
+    needs: [cand]
+    steps:
+      - run: echo "$D"
+        env:
+          D: ${{ needs.cand.outputs.diagnostics }}

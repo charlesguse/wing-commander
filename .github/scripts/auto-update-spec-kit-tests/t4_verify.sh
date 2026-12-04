@@ -42,9 +42,10 @@ combine() { # combine <release-type> <lw-passed> <lw-detail> <e2e-outcome> <e2e-
   export RELEASE_TYPE="$1" LW_PASSED="$2" LW_DETAIL="$3" E2E_OUTCOME="$4" E2E_PASSED="$5" E2E_DETAIL="$6"
   export STAGE_RESULT="${7:-success}" STAGE_PASSED="${8:-true}" STAGE_DETAIL="${9:-}" SCRATCH_REPO="${10:-}"
   export SCRATCH_BRANCH="${11:-auto-update-spec-kit/e2e-42}" LW_OUTCOME="${12:-success}"
-  export RUN_URL="https://github.com/charlesguse/wing-commander/actions/runs/424242"
+  export STAGE_AGENT_RESULT="${STAGE_AGENT_RESULT:-}"
+  export RUN_URL="https://github.com/charlesguse/wing-commander/actions/runs/424242" CANDIDATE=0.15.1
   run_step 'auto-update-spec-kit__verify__*combine*.sh' >/dev/null 2>&1
-  C_TIER="$(out tier)"; C_PASSED="$(out passed)"; C_DETAIL="$(diag verify-diagnostics.json)"; C_SUM="$(summary)"
+  C_TIER="$(out tier)"; C_PASSED="$(out passed)"; C_DETAIL="$(diag verify-handoff/verify-diagnostics.json)"; C_SUM="$(summary)"
 }
 
 # Scenario 8 (Edge Case, US4/T028): a patch jump never reaches e2e-stage at
@@ -77,6 +78,18 @@ check_contains "S6 e2e reason carried" "$C_DETAIL" "spec.md never landed"
 combine minor true "" success true "" failure false "the e2e-stage agent step did not complete"
 check "S6 e2e-stage gating failure -> not passed" "$C_PASSED" "false"
 check_contains "S6 e2e-stage reason carried" "$C_DETAIL" "did not complete"
+
+# Spec 136: e2e-stage's agent-result output words its failure. A refused
+# pass claim is the candidate's; a pass that never reached e2e-stage is the
+# runner's (PR #1514 review). Both fail the tier.
+STAGE_AGENT_RESULT=refused combine minor true "" success true "" failure true ""
+check "S6 refused e2e pass claim -> not passed" "$C_PASSED" "false"
+check_contains "S6 refused e2e pass claim is worded as a refusal" "$C_DETAIL" "refused the e2e agent's pass claim"
+STAGE_AGENT_RESULT=not-handed-off combine minor true "" success true "" failure true ""
+check "S6 un-handed-off e2e pass -> not passed" "$C_PASSED" "false"
+check_contains "S6 un-handed-off e2e pass is worded as infrastructure" "$C_DETAIL" "stage/infrastructure problem"
+check_not_contains "S6 un-handed-off e2e pass is not called a refusal" "$C_DETAIL" "refused"
+unset STAGE_AGENT_RESULT
 
 echo "--- guard: a minor whose e2e step was skipped because lightweight failed ---"
 combine minor false "lightweight blew up" skipped "" ""
@@ -629,5 +642,28 @@ echo "  ...and combine synthesizes the stage message from that empty detail"
 combine minor true "" success true "" success false ""
 check "combine: missing stage detail still fails" "$C_PASSED" "false"
 check_contains "combine: missing stage detail is synthesized" "$C_DETAIL" "did not complete"
+
+echo "--- e2e-stage: a pass that never reached it is a hand-off failure, not a refusal (PR #1514 review) ---"
+validate_agent() { # validate_agent <uploaded> <download-outcome> -> V_RC, status output
+  new_step_env
+  GHA_SUBST=()
+  export CANDIDATE_CLAIM=true WANT_ATTEMPT=1 WANT_VERSION=0.15.1 GITHUB_RUN_ID=1001
+  export UPLOADED="$1" DOWNLOAD_OUTCOME="$2"
+  mkdir -p "$WORK/ws-validate/.wing-commander-pipeline/.github/scripts"
+  cp "$REPO/.github/scripts/validate_candidate_result.py" "$WORK/ws-validate/.wing-commander-pipeline/.github/scripts/"
+  (cd "$WORK/ws-validate" && run_step "auto-update-spec-kit__e2e-stage__*validate-the-e2e-agent-s-result*.sh") >"$WORK/validate-agent.log" 2>&1
+  V_RC=$?
+}
+validate_agent false skipped
+check "e2e-stage: an un-uploaded pass fails the tier" "$V_RC" "1"
+check "e2e-stage: an un-uploaded pass is not-handed-off" "$(out status)" "not-handed-off"
+check_contains "e2e-stage: and says it is not a refusal" "$(cat "$WORK/validate-agent.log")" "not a refusal of the candidate"
+validate_agent true failure
+check "e2e-stage: a failed download is not-handed-off" "$(out status)" "not-handed-off"
+check "e2e-stage: a failed download fails the tier too (FR-007: the hand-off is not best-effort)" "$V_RC" "1"
+validate_agent true success
+check "e2e-stage: an uploaded pass with no valid result fails the tier" "$V_RC" "1"
+check "e2e-stage: and is a refusal" "$(out status)" "refused"
+unset UPLOADED DOWNLOAD_OUTCOME CANDIDATE_CLAIM WANT_ATTEMPT WANT_VERSION
 
 report "T4 verify"

@@ -5,6 +5,10 @@
 # below (spec_dir, issue, converged) are the published chaining payload —
 # do not rename them.
 name: "Wing Commander · 6 finalize"
+# The run title ends in (#<issue>) so auto-release.yml's poll can bind a run
+# to its own attempt's issue before it merges the final PR
+# (specs/143-finalize-merge-ordering FR-007a).
+run-name: "Wing Commander · 6 finalize (#${{ inputs.issue }})"
 
 on:
   workflow_dispatch:

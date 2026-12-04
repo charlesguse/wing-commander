@@ -854,7 +854,16 @@ def gh_argv_calls(log_text):
     parts = log_text.split("\0")[:-1]
     calls, i = [], 0
     while i < len(parts):
-        n = int(parts[i])
+        try:
+            n = int(parts[i])
+        except ValueError:
+            raise ValueError(
+                f"$GHLOG is truncated or interleaved: expected an argument "
+                f"count at word {i}, found {parts[i]!r}") from None
+        if n < 0 or i + 1 + n > len(parts):
+            raise ValueError(
+                f"$GHLOG is truncated or interleaved: the call at word {i} "
+                f"claims {n} arguments, {len(parts) - i - 1} remain")
         calls.append(parts[i + 1:i + 1 + n])
         i += 1 + n
     return calls

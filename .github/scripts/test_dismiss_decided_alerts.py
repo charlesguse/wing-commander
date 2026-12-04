@@ -226,7 +226,10 @@ class Foundations(Base):
                              "CHECKOUT_COMMIT": COMMIT},
                         api=FakeApi([alert(1)]))
             self.assertEqual(rc, 0)
-            self.assertIn("register is empty", self.summary.read_text())
+            text = self.summary.read_text()
+            self.assertIn("register is empty", text)
+            self.assertIn("left untouched: not listed", text)
+            self.assertNotIn("left untouched: 0", text)
 
     def test_shipped_register_validates(self):
         self.check_shipped(d.DEFAULT_REGISTER)
