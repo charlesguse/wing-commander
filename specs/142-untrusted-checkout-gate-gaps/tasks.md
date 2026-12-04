@@ -92,10 +92,10 @@ Decision references (D1–D10) are in research.md. Field names are in data-model
 
 ## Phase 7: Rollout and docs (FR-013, FR-014)
 
-- [ ] T027 Run the tightened gate on main with `--audit`; record the count of flagged jobs and each job name in a comment on lifecycle issue #1316 (use `gh issue comment`), before any workflow edit (FR-013, plan "FR-013 report").
+- [x] T027 Run the tightened gate on main with `--audit`; record the count of flagged jobs and each job name in a comment on lifecycle issue #1316 (use `gh issue comment`), before any workflow edit (FR-013, plan "FR-013 report").
 - [ ] T028 For each flagged job, fix it in its workflow (for example by resolving a target through an `env:` literal or adding a recognised removal and cleaning re-checkout) without adding a waiver, allowlist entry or exemption (SC-002). If a fix would add a published stage input, secret or output, do not make it: list the job in the lifecycle issue comment for the owner. Treat comment edits in workflows as code edits.
-- [ ] T029 [P] Update the live contract `specs/132-workflow-trigger-security/contracts/untrusted-checkout-gate.md` with the six rule groups from `contracts/gate-changes.md`, including the two named known limits (FR-005 command list; FR-016 `$GITHUB_ENV` writes by called scripts or remote actions) (FR-014).
-- [ ] T030 [P] Update the Gate 178 entry in `docs/reference.md` and the gate script's docstring (remove the stated composite gap) to match (FR-014).
+- [x] T029 [P] Update the live contract `specs/132-workflow-trigger-security/contracts/untrusted-checkout-gate.md` with the six rule groups from `contracts/gate-changes.md`, including the two named known limits (FR-005 command list; FR-016 `$GITHUB_ENV` writes by called scripts or remote actions) (FR-014).
+- [x] T030 [P] Update the Gate 178 entry in `docs/reference.md` and the gate script's docstring (remove the stated composite gap) to match (FR-014).
 - [ ] T031 Run the gate by name for each changed file (`python .github/scripts/run-local-gates.py <name>`), plus any gate that byte-compares the edited workflow comments or `docs/reference.md`; for any workflow edited that touches an `if:` or `continue-on-error:`, apply the `review-step-gating` skill.
 
 ---
