@@ -1,3 +1,3 @@
 {"issue": 1503, "spec_dir": "specs/144-exact-head-evidence",
- "feature_num": "144", "stage": "spec", "iteration": 0,
- "spec_branch": null}
+ "feature_num": "144", "stage": "plan", "iteration": 0,
+ "spec_branch": "spec/144-exact-head-evidence"}
