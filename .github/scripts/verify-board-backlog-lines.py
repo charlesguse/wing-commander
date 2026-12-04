@@ -788,6 +788,12 @@ def board_loop_wiring(path=BOARD_LOOP):
         if '{op: "line-item"' not in run or "recover[]" not in run:
             errors.append("select's line step does not take its decision and `recover[]` from "
                           "board_backlog_lines.decide_line_item() (specs/139 FR-012)")
+        # FR-005: a claim whose first marker cannot be rendered or posted is
+        # released again in the same run, before the step ends.
+        claim_at = run.find('--step triage --line "$line_id"')
+        if claim_at < 0 or run.count('unclaim "$line_id"') < 2 or run.find('unclaim "$line_id"', claim_at) < 0:
+            errors.append("select's line step does not release a claim whose first marker could not "
+                          "be rendered or posted (specs/139 FR-005)")
         for copy in ("tick_if_merged", '"$pr_state" = "merged"', '"$pr_state" = "closed"',
                      "'.merged'", "--jq '.merged'"):
             if copy in run:
