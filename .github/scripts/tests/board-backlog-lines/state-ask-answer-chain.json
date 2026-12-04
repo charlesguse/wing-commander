@@ -1,0 +1,20 @@
+{
+  "op": "chain",
+  "body": "- [ ] a\n- [ ] b",
+  "steps": [
+    {"op": "ask", "args": ["bl-0a1b2c3d", "b", "4001"]},
+    {"op": "annotate", "args": ["bl-0a1b2c3d", "answered", "opt-a 4002"]},
+    {"op": "annotate", "args": ["bl-0a1b2c3d", "held", "board:stalled"]},
+    {"op": "clear", "args": ["bl-0a1b2c3d"]},
+    {"op": "annotate", "args": ["bl-0a1b2c3d", "in-progress"]},
+    {"op": "annotate", "args": ["bl-0a1b2c3d", "answered", "x 1"]}
+  ],
+  "expect_after": [
+    "- [ ] a\n- [ ] b [wc:bl-0a1b2c3d asked 4001]",
+    "- [ ] a\n- [ ] b [wc:bl-0a1b2c3d answered opt-a 4002]",
+    "- [ ] a\n- [ ] b [wc:bl-0a1b2c3d held answered:opt-a 4002 board:stalled]",
+    "- [ ] a\n- [ ] b [wc:bl-0a1b2c3d answered opt-a 4002]",
+    "- [ ] a\n- [ ] b [wc:bl-0a1b2c3d in-progress]",
+    null
+  ]
+}

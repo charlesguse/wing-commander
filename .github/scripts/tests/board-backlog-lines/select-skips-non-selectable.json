@@ -1,0 +1,5 @@
+{
+  "op": "select",
+  "body": "- [ ] asked [wc:bl-aaaaaaa1 asked 1]\n- [ ] held [wc:bl-aaaaaaa2 held answered:a 2]\n- [ ] prog [wc:bl-aaaaaaa3 in-progress]\n- [ ] prop [wc:bl-aaaaaaa4 proposal #1]\n- [x] fx [wc:bl-aaaaaaa5 fixed by #2]\n- [ ] free\n",
+  "expect": {"text": "free"}
+}

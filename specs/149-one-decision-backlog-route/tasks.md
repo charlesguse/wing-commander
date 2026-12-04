@@ -10,7 +10,7 @@
 
 ## Phase 1: Setup
 
-- [ ] T001 Read `board_backlog_lines.py`, `board_backlog_edit.py`, `board_route_backstop.py`, `wc_message_parts.py`, `verify-board-backlog-lines.py`, `verify-board-route-backstop.py` and the board-loop.yml route/fix steps; note the existing `STATES`, `_line_markers`, `select_line`, `annotate`, `decide_line_item`, `PROPOSAL_CATEGORIES`, `normalize_category` and `route_final_diff` entry points (no file change).
+- [X] T001 Read `board_backlog_lines.py`, `board_backlog_edit.py`, `board_route_backstop.py`, `wc_message_parts.py`, `verify-board-backlog-lines.py`, `verify-board-route-backstop.py` and the board-loop.yml route/fix steps; note the existing `STATES`, `_line_markers`, `select_line`, `annotate`, `decide_line_item`, `PROPOSAL_CATEGORIES`, `normalize_category` and `route_final_diff` entry points (no file change).
 
 ---
 
@@ -18,8 +18,8 @@
 
 **Purpose**: Line-state grammar that every story relies on.
 
-- [ ] T002 Add failing fixtures to `verify-board-backlog-lines.py` for the `asked` and `answered` states in the `[wc:<bl-id> <state> <detail>]` token (parse, render, id kept), per data-model.md "Line state".
-- [ ] T003 Extend `STATES` in `board_backlog_lines.py` with `asked` (detail: question comment id) and `answered` (detail: `<option-key> <answer-comment-id>`) so T002 passes (FR-005, FR-005a; research R1).
+- [X] T002 Add failing fixtures to `verify-board-backlog-lines.py` for the `asked` and `answered` states in the `[wc:<bl-id> <state> <detail>]` token (parse, render, id kept), per data-model.md "Line state".
+- [X] T003 Extend `STATES` in `board_backlog_lines.py` with `asked` (detail: question comment id) and `answered` (detail: `<option-key> <answer-comment-id>`) so T002 passes (FR-005, FR-005a; research R1).
 
 **Checkpoint**: states parse and round-trip.
 
@@ -45,16 +45,16 @@
 
 ### Answering (FR-004, FR-004a, SC-002)
 
-- [ ] T010 [P] [US1] Create `verify-board-decision-answer.py` with fixtures for a valid answer, non-maintainer, bot, the App, reply before the question, wrong id, withdrawn or already-answered question, two options, a second qualifying reply (`not_taken`), a reply carrying extra instructions, and a Custom reply (only the Custom line, fenced). Register the gate so `run-local-gates.py` finds it.
-- [ ] T011 [US1] Create `board_decision_answer.py` with pure `parse(comments, question, bot_login)` returning `answered(option|custom, custom_text, comment_id)`, `not_taken(comment_id)` or `ignored` (contract "Answer parser"; data-model "Answer").
+- [X] T010 [P] [US1] Create `verify-board-decision-answer.py` with fixtures for a valid answer, non-maintainer, bot, the App, reply before the question, wrong id, withdrawn or already-answered question, two options, a second qualifying reply (`not_taken`), a reply carrying extra instructions, and a Custom reply (only the Custom line, fenced). Register the gate so `run-local-gates.py` finds it.
+- [X] T011 [US1] Create `board_decision_answer.py` with pure `parse(comments, question, bot_login)` returning `answered(option|custom, custom_text, comment_id)`, `not_taken(comment_id)` or `ignored` (contract "Answer parser"; data-model "Answer").
 - [ ] T012 [US1] In `board-loop.yml` call the parser for each `asked` line: on `answered`, annotate the line `answered` (id kept, option bound), write the App-authored line marker comment `<!-- wing-commander-line-marker id=… option=… answer=… held=… -->` (data-model.md `Line marker`), and on `not_taken` post the App's not-taken note on #889 (FR-004a, FR-005a).
 
 ### Line state: selection, hold, release, withdrawal (FR-005b-e, SC-004)
 
-- [ ] T013 [US1] Add failing fixtures to `verify-board-backlog-lines.py`: answered-first selection; topmost among several answered lines; `asked`, `held`, `in-progress`, `proposal`, `fixed`, `evidence` skipped; holding an answered line keeps id and option (`held answered:<opt> <id>`); release restores `answered`; held answered line with deleted token restored from the marker; unheld answered line with deleted token withdrawn; `asked` token deleted gives withdrawal and a later reply ignored.
-- [ ] T014 [US1] In `board_backlog_lines.py` change `select_line` (answered first, then unannotated), `annotate`'s hold path, and the release rule so a `held` line whose detail begins `answered:` restores `answered`; leave every other release unchanged (FR-005c, FR-005d; research R2, R3).
-- [ ] T015 [US1] In `board_backlog_lines.py` `decide_line_item` handle a deleted token: read the line marker only if authored by the App login (reuse `_line_markers`) and restore `answered` when its `held=true`; otherwise treat as withdrawn, post the App's `wing-commander-withdrawn id=…` comment, and let the line be routed afresh (FR-005b, FR-005d, FR-005e; research R3, R4). Keep the marker's `held` mirror updated by the hold and release path.
-- [ ] T016 [US1] Amend `specs/121-board-backlog-line-items/contracts/backlog-lines.md` (live contract) with the selection rule and the release rule from `contracts/one-decision-route.md` (FR-005c, FR-005d).
+- [X] T013 [US1] Add failing fixtures to `verify-board-backlog-lines.py`: answered-first selection; topmost among several answered lines; `asked`, `held`, `in-progress`, `proposal`, `fixed`, `evidence` skipped; holding an answered line keeps id and option (`held answered:<opt> <id>`); release restores `answered`; held answered line with deleted token restored from the marker; unheld answered line with deleted token withdrawn; `asked` token deleted gives withdrawal and a later reply ignored.
+- [X] T014 [US1] In `board_backlog_lines.py` change `select_line` (answered first, then unannotated), `annotate`'s hold path, and the release rule so a `held` line whose detail begins `answered:` restores `answered`; leave every other release unchanged (FR-005c, FR-005d; research R2, R3).
+- [X] T015 [US1] In `board_backlog_lines.py` `decide_line_item` handle a deleted token: read the line marker only if authored by the App login (reuse `_line_markers`) and restore `answered` when its `held=true`; otherwise treat as withdrawn, post the App's `wing-commander-withdrawn id=…` comment, and let the line be routed afresh (FR-005b, FR-005d, FR-005e; research R3, R4). Keep the marker's `held` mirror updated by the hold and release path.
+- [X] T016 [US1] Amend `specs/121-board-backlog-line-items/contracts/backlog-lines.md` (live contract) with the selection rule and the release rule from `contracts/one-decision-route.md` (FR-005c, FR-005d).
 
 ### Fixing and final-diff check (FR-006, FR-006a, FR-009)
 

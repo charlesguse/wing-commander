@@ -76,6 +76,11 @@ def newest_marker(comments, line_id, bot_login=None):
     return bbl._line_markers(comments, bot_login).get(line_id)
 
 
+def _restore_args(spec):
+    option, answer = (str(spec).split(" ") + ["", "0"])[:2]
+    return option, int(answer) if answer.isdigit() else 0
+
+
 def _operations(op, line_id, detail, url="", marker=None):
     """(apply_fn, verify_fn) for a named CLI operation. `marker` is the
     line's newest loop marker, read by `release` (FR-015)."""
@@ -115,6 +120,14 @@ def _operations(op, line_id, detail, url="", marker=None):
         "note-proof": (lambda b: bbl.note_proof(b, line_id, detail, url), "fixed", True),
         "release": (release, None, False),
         "recover-release": (recover_release, None, False),
+        # One-decision route (specs/149): `ask` takes the line's text in
+        # --detail and the question comment id in --url; `answer` takes
+        # "<option> <answer comment id>"; `restore` takes the line's text in
+        # --detail and "<option> <answer id>" in --url.
+        "ask": (lambda b: bbl.ask(b, line_id, detail, url), "asked", False),
+        "answer": (lambda b: bbl.annotate(b, line_id, "answered", detail), "answered", False),
+        "restore": (lambda b: bbl.restore_answered(b, line_id, detail, *_restore_args(url)),
+                    "answered", False),
     }
     if op not in table:
         raise SystemExit("unknown --op {0!r}".format(op))
@@ -129,6 +142,12 @@ def _operations(op, line_id, detail, url="", marker=None):
         line = state_of(body)
         if line is None or line["state"] != state or line["checked"] != checked:
             return False
+        if op == "hold" and (line["detail"] or "").startswith("answered:"):
+            return (line["detail"] or "").endswith(bbl._sanitise(detail))
+        if op == "ask":
+            return (line["detail"] or "") == bbl._sanitise(url)
+        if op == "answer":
+            return (line["detail"] or "") == bbl._sanitise(detail)
         if op in ("progress", "hold", "route-proposal", "tick-evidence", "tick-fixed"):
             return (line["detail"] or "") == bbl._sanitise(detail)
         if op == "note-proof":

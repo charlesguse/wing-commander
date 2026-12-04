@@ -26,6 +26,7 @@ OPS = {
     "tick": bbl.tick,
     "clear": bbl.clear_note,
     "note_proof": bbl.note_proof,
+    "ask": bbl.ask,
 }
 
 
@@ -528,6 +529,16 @@ def run_line_item(case):
                                   line=entry[1]),
          "user": {"login": base["bot_login"], "type": "Bot"}}
         for n, entry in enumerate(case.get("markers", []))]
+    # App-authored one-decision records (specs/149): raw comment bodies; a
+    # `"by"` other than the App logs the comment as that person's.
+    import board_decision_answer as bda
+    for entry in case.get("extra_comments", []):
+        base["comments"].append({
+            "created_at": "2026-02-01T00:00:00Z",
+            # `{KEY:text}` stands for bda.text_key("text"), a hash a fixture cannot spell.
+            "body": re.sub(r"\{KEY:([^}]*)\}", lambda m: bda.text_key(m.group(1)), entry["body"]),
+            "user": {"login": entry.get("by", base["bot_login"]),
+                     "type": "Bot" if entry.get("by", base["bot_login"]) == base["bot_login"] else "User"}})
     actual = fn(base)
     want = dict(case["expect"])
     errors = []

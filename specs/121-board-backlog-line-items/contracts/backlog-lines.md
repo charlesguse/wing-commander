@@ -10,7 +10,9 @@ Pure functions (importable) plus a CLI that reads JSON on stdin and prints JSON 
 Returns candidate-shaped lines per data-model.md. Fenced blocks, blockquotes, indented and nested checkboxes are ignored.
 
 ### `select_line(body, *, claimed_ids) -> Line | None`
-Topmost unchecked line with no annotation. `claimed_ids` is informational; an annotated line is skipped regardless.
+The topmost unchecked line annotated `answered` (specs/149, FR-005c; it keeps its id), otherwise the topmost unchecked line with no annotation. `claimed_ids` is informational; a line annotated `asked`, `held`, `in-progress`, `proposal`, `fixed` or `evidence` is skipped regardless.
+
+Release rule (specs/149, FR-005d): `clear_note` on a `held` line whose detail begins `answered:<option> <answer-id>` restores `[wc:<id> answered <option> <answer-id>]`, keeping the id; any other release is unchanged and drops the id.
 
 ### `resolve_backlog(open_issues, bot_login) -> (number | None, reason | None)`
 FR-002. Ambiguity or an unmaintained author returns `(None, reason)`.

@@ -1,0 +1,8 @@
+{
+  "op": "parse",
+  "body": "- [ ] a [wc:bl-0a1b2c3d asked 4001]\n- [ ] b [wc:bl-1a1b2c3d answered opt-a 4002]\n",
+  "expect": [
+    {"id": "bl-0a1b2c3d", "state": "asked", "detail": "4001", "text": "a"},
+    {"id": "bl-1a1b2c3d", "state": "answered", "detail": "opt-a 4002", "text": "b"}
+  ]
+}
