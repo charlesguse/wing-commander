@@ -267,3 +267,5 @@ on the exclusion rule for directed runs nor listed as exempt.
   rather than folded into an existing one (for example `no-target`),
   because the maintainer's next action differs: `no-target` points at the
   mechanism's reach, this one points at the target issue's state.
+
+[NEEDS CLARIFICATION: When a maintainer hand-merges a stalled board item's PR and the proving issue still carries board:stalled, should the directed proof run stand down (recording the new not-proven outcome), or should the proof go ahead?]
