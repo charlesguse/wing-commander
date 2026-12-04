@@ -5324,6 +5324,19 @@ jobs:
       - name: Gate 194 self-test — a dropped checksum, an early PATH append or extraction, a workspace pin, a dropped version check, a lost continue-on-error, a set opt-in, a dropped or late or workspace install, a second install step, a lint copy and a second download each fail
         if: "!cancelled()"
         run: python3 .github/scripts/verify-install-zizmor.py --self-test
+      # Gate 195 — specs/146-agent-grant-write-boundary FR-001..FR-010: no
+      # agent step's effective grant holds a raw `git log`/`diff`/`show` (each
+      # takes --output=<path>), the act route holds no issue or label write,
+      # no agent grant can put spec-request on an issue, and a root
+      # lifecycle's compose step renders the .claude/, .git/ and
+      # .wing-commander-pipeline/ Edit/Write denies whatever no-write-paths
+      # holds. The six named bypasses are its failing fixtures.
+      - name: Gate 195 — no agent grant writes under .git or applies a label, and every layout denies the protected paths
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-agent-grant-write-boundary.py
+      - name: Gate 195 self-test — a raw git log or diff grant, a look-alike wrapper path, an act-route issue or label write, a label-capable pr create, an intake label grant and a root lifecycle that drops a protected path each fail
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-agent-grant-write-boundary.py --self-test
       # Gate 178 — specs/132 FR-016a: no `uses: ./` reference resolves inside
       # a tree an untrusted pull request or artifact could have written.
       - name: Gate 178 — no local uses reference resolves from an untrusted checkout

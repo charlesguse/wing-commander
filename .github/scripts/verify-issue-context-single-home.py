@@ -3368,8 +3368,7 @@ FLEET_READ_ONLY_GIT_MUTATIONS = (
      f'default-allowed-tools: "Read,Write,Grep,Glob,{_PUB_GRANT_LIT}'),
     (".github/workflows/finalize.yml",
      "finalize drops Write and becomes a read-only agent holding raw git",
-     'default-allowed-tools: "Read,Glob,Grep,Bash(git log:*),'
-     'Bash(git diff:*),Bash(git show:*),Write"',
+     f'default-allowed-tools: "Read,Glob,Grep,{_PUB_GRANT_LIT},Write"',
      'default-allowed-tools: "Read,Glob,Grep,Bash(git log:*),'
      'Bash(git diff:*),Bash(git show:*)"'),
 )

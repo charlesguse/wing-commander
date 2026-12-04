@@ -743,8 +743,9 @@ jobs:
         id: tool-args-finalize
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
         with:
-          default-allowed-tools: "Read,Glob,Grep,Bash(git log:*),Bash(git diff:*),Bash(git show:*),Write"
+          default-allowed-tools: "Read,Glob,Grep,Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*),Write"
           default-disallowed-tools: "WebSearch,WebFetch,ScheduleWakeup,Monitor,SendMessage"
+          always-deny-tools: "Bash(git log:*),Bash(git diff:*),Bash(git show:*)"
           extra-allowed-tools: ${{ inputs.extra-allowed-tools }}
           extra-disallowed-tools: ${{ inputs.extra-disallowed-tools }}
           allowed-tools-override: ${{ inputs.allowed-tools-override }}

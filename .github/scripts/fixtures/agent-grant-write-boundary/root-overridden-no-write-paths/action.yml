@@ -1,0 +1,15 @@
+name: fixture-tool-args-root-gap
+description: A compose step that derives its write denies from no-write-paths alone, as the action did before spec 146.
+runs:
+  using: composite
+  steps:
+    - name: Compose tool args
+      shell: bash
+      run: |
+        denies=""
+        IFS=',' read -ra items <<< "${NO_WRITE_PATHS:-}"
+        for p in "${items[@]}"; do
+          [ -z "$p" ] && continue
+          denies="${denies:+$denies,}Edit(${p}**),Write(${p}**)"
+        done
+        echo "disallowed-tools=$denies" >> "$GITHUB_OUTPUT"

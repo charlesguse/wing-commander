@@ -1,0 +1,22 @@
+name: fixture
+on: workflow_call
+jobs:
+  clarify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compose tool args (clarify)
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
+        with:
+          default-allowed-tools: "Read,Edit,Write,Bash(git status:*),Bash(git ls-tree:*),Bash(git branch:*),Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*),Bash(gh pr edit:*)"
+          default-disallowed-tools: "WebFetch"
+          always-deny-tools: "Bash(git log:*),Bash(git diff:*),Bash(git show:*)"
+          step-label: "clarify"
+  other:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compose tool args (denied raw grant)
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
+        with:
+          default-allowed-tools: "Read,Bash(git log:*)"
+          default-disallowed-tools: "Bash(git log:*)"
+          step-label: "other"
