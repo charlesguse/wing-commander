@@ -98,3 +98,41 @@
 ## Implementation Strategy
 
 MVP is User Story 1 (T001–T007): directed triage, review and readiness stop acting on excluded issues. US2 must ship in the same PR, because a stand-down that reads as proof is a silent wrong decision. Then US3 for the gate, contracts and docs.
+
+## Review Gate Round 1 Findings
+
+- [ ] Review finding: directed-admission fails as unreadable for review/readiness runs that set directed-pr but no numeric directed-issue
+
+  The job only reads inputs.directed-issue; with it empty or non-numeric, issue_json stays null, the rule returns unreadable and the job exits 1, skipping review.
+
+  - .github/workflows/board-loop.yml
+
+  Detail: Does not apply if dispatchers always set directed-issue.
+
+- [ ] Review finding: Failed comments fetch in directed-admission is swallowed, silently losing the duplicate re-admission carve-out
+
+  gh api comments with 2>/dev/null piped to jq -s defaults to [] on error, so a transient failure makes a re-admissible duplicate issue stand down as excluded with no error.
+
+  - .github/workflows/board-loop.yml
+
+  Detail: Fix: treat a failed comments call as unreadable rather than defaulting to [].
+
+- [ ] Review finding: resolve-model does not need directed-admission, contradicting the plan and contract
+
+  The plan (research D1) says a stood-down run does no work, but resolve-model is unchanged and runs even when admission fails or stands down.
+
+  - .github/workflows/board-loop.yml
+
+- [ ] Review finding: verify-directed-run-exclusion.py uses loose substring matches that can pass with broken wiring
+
+  Checks such as GATE_REF in str(job.get('if')) and 'directed-stand-down' in str(adm.get('steps')) accept the string anywhere, even negated or in a step name.
+
+  - .github/scripts/verify-directed-run-exclusion.py
+
+  Detail: Assert structure: upload-artifact action with that name, and the exact == 'true' clause in the if:.
+
+- [ ] Review finding: Gate docstring carries a historical Gate 195 to 201 renumbering note
+
+  The renumbering note is churn-only commentary that can go stale; it has no runtime effect.
+
+  - .github/scripts/verify-directed-run-exclusion.py
