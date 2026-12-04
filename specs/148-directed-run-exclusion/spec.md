@@ -159,9 +159,10 @@ on the exclusion rule for directed runs nor listed as exempt.
 - The issue cannot be read (API error, deleted issue): the directed run
   does not act and fails visibly; it never treats an unreadable issue as
   admitted.
-- The directed issue number names a pull request or is not a number: the
-  directed run does not act and fails visibly (unchanged from today's
-  handling of a bad input, if any; never silently admitted).
+- The directed issue number names a pull request or is not a number: a
+  directed triage, review or readiness run does not act and fails visibly;
+  it never treats the input as an admitted issue. A directed prove run is
+  exempt (FR-003) and handles a bad input exactly as today.
 - A directed run carrying the recovery flag (stranded-proof recovery) is
   a directed prove run and is exempt with it (FR-003); it is not a separate
   path and gains no exclusion check of its own.
