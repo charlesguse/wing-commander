@@ -48,7 +48,9 @@ an issue the board is meant never to touch, including the one open
   unchanged). (Option B, answered on #1231.)
 - Q: When a maintainer hand-merges a stalled board item's PR and the
   proving issue still carries `board:stalled`, should the directed proof
-  run stand down or go ahead? → A: It stands down. The prove step records
+  run stand down or go ahead? → A: A directed triage, review or readiness
+  proof run stands down (a directed prove run is exempt and goes ahead; see
+  the round-4 answer below). The prove step records
   the not-proven-on-exclusion outcome naming `board:stalled` and leaves the
   issue open; to prove the fix, the maintainer removes `board:stalled`
   (before or after the hand merge) and re-dispatches the proof. Removing
@@ -63,6 +65,14 @@ an issue the board is meant never to touch, including the one open
   never exercised it, and SC-004 holds; the reason is named in FR-004,
   FR-005 and the amendment to spec 060's `proof-outcome-taxonomy.md`.
   (Option 1, answered on #1231.)
+- Q: When a hand-merged stalled item's proof is aimed at the prove stage,
+  which is exempt, should the directed prove run stand down on
+  `board:stalled` or go ahead as today? → A: It goes ahead as today. The
+  `board:stalled` stand-down in FR-005, the Edge Cases and the
+  Clarifications applies to directed triage, review and readiness runs
+  only. A directed prove run stays exempt (the first answer above), just as
+  an ordinary prove never checks `board:stalled`, and spec 096's recovery
+  contract is unchanged. (Option 1, answered on #1231.)
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -172,9 +182,12 @@ on the exclusion rule for directed runs nor listed as exempt.
   as not proven, never as success.
 - A maintainer hand-merges a stalled board item's PR and the proving
   issue still carries `board:stalled`: the issue is excluded ("stalled"),
-  so the directed proof run stands down and the prove step records the
-  not-proven-on-exclusion outcome naming `board:stalled` (FR-005). The
-  maintainer removes `board:stalled` and re-dispatches the proof.
+  so a directed triage, review or readiness proof run stands down and the
+  prove step records the not-proven-on-exclusion outcome naming
+  `board:stalled` (FR-005). The maintainer removes `board:stalled` and
+  re-dispatches the proof. When the proof is aimed at the prove stage, the
+  directed prove run is exempt (FR-003) and goes ahead as today, without
+  checking `board:stalled`.
 - The issue's labels change between the dispatch and the directed run's
   start: the decision is made on the issue's live state when the directed
   run starts, not on the state the dispatcher saw.
@@ -231,9 +244,12 @@ on the exclusion rule for directed runs nor listed as exempt.
   outcome, leave the issue open, and state the exclusion reason on the
   issue (the attribution rule for directed runs still applies). This
   includes a proving issue that still carries `board:stalled` after a
-  maintainer hand-merged the stalled item's PR: the directed run stands
-  down, the outcome names `board:stalled` as the reason, and the comment
-  tells the maintainer to remove `board:stalled` and re-dispatch the proof.
+  maintainer hand-merged the stalled item's PR: a directed triage, review
+  or readiness run stands down, the outcome names `board:stalled` as the
+  reason, and the comment tells the maintainer to remove `board:stalled`
+  and re-dispatch the proof. Only those three aimed stages stand down; a
+  directed prove run is exempt (FR-003) and goes ahead as today, as an
+  ordinary prove does, never checking `board:stalled`.
   The prove step MUST NOT remove `board:stalled` or any other excluding
   label itself. When the directed run it dispatched failed because it
   could not read its target issue (FR-004), the prove step MUST record
@@ -308,5 +324,3 @@ on the exclusion rule for directed runs nor listed as exempt.
   rather than folded into an existing one (for example `no-target`),
   because the maintainer's next action differs: `no-target` points at the
   mechanism's reach, this one points at the target issue's state.
-
-[NEEDS CLARIFICATION: When a hand-merged stalled item's proof is aimed at the prove stage, which is exempt, should the directed prove run stand down on board:stalled or go ahead as today?]

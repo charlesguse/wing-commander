@@ -45,7 +45,13 @@
   run fails because it cannot read its issue) was answered on #1231 with
   option 1: the prove step records the not-proven-on-exclusion outcome
   with the reason `unreadable`, not `failure`. Folded into FR-004, FR-005,
-  FR-009, the Edge Cases and the Key Entities. No markers remain.
+  FR-009, the Edge Cases and the Key Entities.
+- The round-4 clarification (whether a directed prove run aimed at a
+  stalled proving issue stands down on `board:stalled`) was answered on
+  #1231 with option 1: the `board:stalled` stand-down applies only to
+  directed triage, review and readiness runs; a directed prove run stays
+  exempt and goes ahead as today. Folded into FR-005, the Edge Cases and
+  the Clarifications. No markers remain.
 - The spec names existing repository concepts (aimable stages, the
   exclusion rule, label names) because they are the domain vocabulary of
   this feature, not implementation choices.
