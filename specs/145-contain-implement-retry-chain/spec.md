@@ -372,7 +372,7 @@ still converges on tasks alone, per spec 133.
   missing, the verdict MUST be `fail` with a reason naming what is missing,
   and the cycle MUST escalate once to the owner on the lifecycle issue,
   naming it, and stop further implement cycles for that lifecycle until a
-  manual dispatch clears the stop (User Story 5); it MUST NOT leave gate-run
+  manual dispatch clears the stop (User Story 5), amending spec 133's post-agent-verdict decision rule (a missing prerequisite no longer dispatches the next cycle) and Gate 193 in the same change; it MUST NOT leave gate-run
   tasks unchecked silently across cycles. A repository with no gate-suite
   script is not missing a prerequisite and MUST still converge on tasks alone
   (spec 133).
@@ -453,3 +453,8 @@ still converges on tasks alone, per spec 133.
 - Spec 146's deterministic step that applies `permission-request` to the
   needs-permission PR moves with the opening of that PR into the post-agent
   publish job (FR-017); where exactly is left to the plan stage.
+
+[NEEDS CLARIFICATION: Since a comment-capable GitHub token can also label and open PRs, should FR-006/SC-001 enforce act's no-gh-pr-create and no-label limits through its tool allowlist (dropping gh api) rather than as token properties?]
+[NEEDS CLARIFICATION: Who performs act's new-spec route (gh issue create + spec-request label) and its performed manual steps once the act agent loses label grants and its token is narrowed to comments?]
+[NEEDS CLARIFICATION: Must the whole act job be free of contents: write and the App token (as US2's Independent Test says), or only the act agent's step (as FR-006 says)?]
+[NEEDS CLARIFICATION: Should FR-006/US2 say the agent jobs hold no write credential (any configured model credential and a read-only github.token allowed), rather than that the Bedrock OIDC credential is their only credential?]
