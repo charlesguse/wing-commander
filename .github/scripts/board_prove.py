@@ -754,6 +754,30 @@ OUTCOME_REASONS = (
     "group-busy", "not-started", "unfinished", "displaced", "uncorrelated",
     "no-target", "nothing-reaches", "success", "failure",
 )
+# specs/141-merge-candidate-redrive: reasons only the merge re-drive step
+# (merge_redrive.py) gives for a run it chose not to dispatch.
+MERGE_REDRIVE_REASONS = ("paused", "agent-bearing", "not-dispatchable-unattended")
+
+BOARD_OWNED_LABEL = "board:owned"
+DRIVER_BOARD_LOOP = "board-loop"
+DRIVER_MERGE_REDRIVE = "merge-redrive"
+
+
+def merge_driver(pr, repo):
+    """The one rule for who re-drives a merge (specs/141 FR-003), read by
+    both the board loop's prove step and merge_redrive.py so no merge is
+    driven twice. `pr` is a REST pulls payload (`labels`, `head.repo.
+    full_name`); the test is the same one board-loop.yml's
+    BOARD_PR_OWNED_JQ applies: labelled `board:owned` with its head in this
+    repository means the board loop's prove step drives it; every other
+    merge is the merge re-drive step's."""
+    pr = pr or {}
+    labelled = any((label or {}).get("name") == BOARD_OWNED_LABEL
+                   for label in pr.get("labels") or ())
+    head_repo = ((pr.get("head") or {}).get("repo") or {}).get("full_name") or ""
+    if labelled and head_repo == repo:
+        return DRIVER_BOARD_LOOP
+    return DRIVER_MERGE_REDRIVE
 
 
 def outcome_reason(group_busy, redrive_workflow, directed_stage_value,

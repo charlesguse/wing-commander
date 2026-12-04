@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Gate (unnumbered) -- the merge re-drive step decides every merge by code
+and never claims a proof (specs/141-merge-candidate-redrive).
+
+Drives .github/scripts/tests/merge-redrive/*.json through merge_redrive.py
+(one fixture per branch: SC-007), checks that no body it renders says a change
+is "proven" (SC-003), checks the workflow's shape (write permissions on the
+one job, no agent, default-branch guard and kill switch; FR-013..FR-016) and
+fails when a copy of the shared rules reappears in a workflow or another
+script (SC-006). Each check is shown to fail by mutating a copy in memory.
+"""
+import glob
+import json
+import os
+import re
+import sys
+
+import yaml
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import merge_redrive as mr  # noqa: E402
+
+REPO = os.path.dirname(os.path.dirname(HERE))
+FIXTURES = os.path.join(HERE, "tests", "merge-redrive")
+WORKFLOW = os.path.join(REPO, ".github", "workflows", "wing-commander-merge-redrive.yml")
+SCRIPT = os.path.join(HERE, "merge_redrive.py")
+PROVEN_RE = re.compile(r"\bproven\b", re.I)
+# The shared rules each have one home (board_prove.py): a def of one of these
+# in a workflow's run text or another script is a copy.
+SHARED_RULE_DEFS = ("actions_only", "redrive_target", "is_safe_redrive_target",
+                    "reaching_workflows", "merge_driver")
+# Scripts that may name them: the home, this module's imports, the gates.
+RULE_HOMES = ("board_prove.py", "merge_redrive.py")
+ALL_FIXTURE_NAMES = (
+    "needs-run-dispatchable", "candidate-success", "candidate-failure",
+    "candidate-run-sha-differs", "needs-no-run", "nothing-reaches", "event-only",
+    "all-paused", "paused-and-eligible", "agent-bearing-only", "board-loop-only",
+    "board-loop-driven", "already-acted", "kill-switch-set", "non-default-ref")
+
+
+def load_fixtures(directory):
+    out = {}
+    for path in sorted(glob.glob(os.path.join(directory, "*.json"))):
+        with open(path, encoding="utf-8") as fh:
+            out[os.path.basename(path)[:-5]] = json.load(fh)
+    return out
+
+
+def check_fixture(name, fx):
+    """[problem] for one fixture: the decision, the finish and the body rules."""
+    problems = []
+    decision = mr.decide_from_facts(fx["facts"])
+    for key, want in fx["expect"].items():
+        if decision.get(key) != want:
+            problems.append("{0}: decision {1} = {2!r}, expected {3!r}".format(
+                name, key, decision.get(key), want))
+    if decision["action"] == "stop":
+        return problems
+    bodies = []
+    if decision["action"] == "notice":
+        bodies.append(mr.notice_body(decision["pr"], decision["reason"], decision["reaching"]))
+    if "run" in fx:
+        kind, reason, body = mr.finish(decision, fx["run"], fx.get("merge_sha"))
+        bodies.append(body)
+        want = fx.get("expect_finish") or {}
+        if want.get("kind") and kind != want["kind"]:
+            problems.append("{0}: finish kind {1!r}, expected {2!r}".format(name, kind, want["kind"]))
+        if want.get("reason") and reason != want["reason"]:
+            problems.append("{0}: finish reason {1!r}, expected {2!r}".format(name, reason, want["reason"]))
+        for text in want.get("contains", ()):
+            if text not in body:
+                problems.append("{0}: body lacks {1!r}".format(name, text))
+        for text in want.get("absent", ()):
+            if text in body:
+                problems.append("{0}: body has {1!r}".format(name, text))
+    for body in bodies:
+        if PROVEN_RE.search(body):
+            problems.append("{0}: a body says 'proven' (SC-003)".format(name))
+        parsed = mr.parse_marker(body.splitlines()[0])
+        if not parsed:
+            problems.append("{0}: a body does not start with the marker".format(name))
+    return problems
+
+
+def check_fixture_set(fixtures):
+    problems = []
+    for name in ALL_FIXTURE_NAMES:
+        if name not in fixtures:
+            problems.append("fixture {0}.json is missing (SC-007)".format(name))
+    for name, fx in fixtures.items():
+        problems += check_fixture(name, fx)
+    return problems
+
+
+def check_outcome_rules():
+    problems = []
+    cases = [(("success", "found", "false"), "success"), (("failure", "found", "false"), "failure"),
+             (("timeout", "found", "false"), "unfinished"), (("cancelled", "found", "false"), "displaced"),
+             (("", "ambiguous", "false"), "uncorrelated"), (("", "not-observed", "false"), "not-started"),
+             (("", "", "true"), "not-started")]
+    for args, want in cases:
+        got = mr.classify_outcome(*args)
+        if got != want:
+            problems.append("classify_outcome{0} = {1!r}, expected {2!r}".format(args, got, want))
+    for outcome, want in (("success", "candidate"), ("failure", "candidate"),
+                          ("unfinished", "set-apart"), ("paused", "set-apart")):
+        if mr.attempt_status(outcome) != want:
+            problems.append("attempt_status({0!r}) is not {1}".format(outcome, want))
+    marker = mr.build_marker("candidate", "success", 5)
+    if mr.parse_marker(marker) != {"kind": "candidate", "reason": "success", "run": "5"}:
+        problems.append("the marker does not round-trip")
+    if not mr.is_agent_bearing("jobs:\n  a:\n    steps:\n      - uses: x/y@v1\n        with:\n          anthropic_api_key: ${{ secrets.K }}\n"):
+        problems.append("is_agent_bearing misses a credential passed in `with:`")
+    if mr.is_agent_bearing("jobs:\n  a:\n    steps:\n      - run: echo hi\n"):
+        problems.append("is_agent_bearing flags a plain step")
+    return problems
+
+
+def check_workflow(text):
+    """[problem] for the workflow's shape (FR-013..FR-016, FR-015)."""
+    problems = []
+    doc = yaml.safe_load(text)
+    on = doc.get("on", doc.get(True)) or {}
+    if set(on) != {"push"}:
+        problems.append("the workflow must trigger on push alone, got {0}".format(sorted(on)))
+    top = doc.get("permissions") or {}
+    if any(v == "write" for v in top.values()):
+        problems.append("the workflow-level permissions grant write")
+    jobs = doc.get("jobs") or {}
+    for name, job in jobs.items():
+        writes = sorted(k for k, v in (job.get("permissions") or {}).items() if v == "write")
+        if name != "redrive" and writes:
+            problems.append("job {0} holds write permissions {1}".format(name, writes))
+    redrive = jobs.get("redrive") or {}
+    if sorted(k for k, v in (redrive.get("permissions") or {}).items() if v == "write") \
+            != ["actions", "pull-requests"]:
+        problems.append("job redrive must hold exactly actions: write and pull-requests: write")
+    if "wing-commander-watch-guard" not in text or "WING_COMMANDER_MERGE_REDRIVE_PAUSED" not in text:
+        problems.append("the default-branch guard and the kill switch are not wired (FR-013/FR-014)")
+    if re.search(r"claude-code-action|anthropic|oauth[-_]token", text, re.I):
+        problems.append("the workflow names an agent or a model credential (FR-015)")
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    if re.search(r"always\(\)|!cancelled\(\)", code):
+        problems.append("the workflow gates a step on always() or !cancelled()")
+    if "merge_redrive.py" not in text:
+        problems.append("the workflow does not call merge_redrive.py")
+    return problems
+
+
+def check_single_home(workflow_text, scripts):
+    """[problem] when a shared rule is re-defined outside its home: in the
+    workflow's run text, or in any other script (SC-006)."""
+    problems = []
+    for rule in SHARED_RULE_DEFS:
+        if re.search(r"\bdef\s+" + rule + r"\b", workflow_text):
+            problems.append("the workflow defines {0}".format(rule))
+    for path, text in scripts.items():
+        if os.path.basename(path) in RULE_HOMES:
+            continue
+        for rule in SHARED_RULE_DEFS:
+            if re.search(r"^\s*def\s+" + rule + r"\b", text, re.M):
+                problems.append("{0} defines {1}, whose home is board_prove.py".format(
+                    os.path.basename(path), rule))
+    if re.search(r"^\s*def\s+(actions_only|redrive_target|merge_driver)\b",
+                 scripts.get(SCRIPT, ""), re.M):
+        problems.append("merge_redrive.py defines a rule board_prove.py owns")
+    return problems
+
+
+def _scripts():
+    out = {}
+    for path in glob.glob(os.path.join(HERE, "*.py")):
+        with open(path, encoding="utf-8") as fh:
+            out[path] = fh.read()
+    return out
+
+
+def main():
+    problems = []
+    fixtures = load_fixtures(FIXTURES)
+    problems += check_fixture_set(fixtures)
+    problems += check_outcome_rules()
+    with open(WORKFLOW, encoding="utf-8") as fh:
+        workflow_text = fh.read()
+    problems += check_workflow(workflow_text)
+    scripts = _scripts()
+    problems += check_single_home(workflow_text, scripts)
+
+    # Each check fails on a mutated copy of its subject.
+    mutants = []
+    bad = json.loads(json.dumps(fixtures["needs-run-dispatchable"]))
+    bad["expect"]["workflow"] = "other.yml"
+    mutants.append(("a wrong expected workflow", check_fixture("m", bad)))
+    mutants.append(("a missing fixture", check_fixture_set({})))
+    loud = workflow_text.replace("actions: write", "contents: write", 1)
+    mutants.append(("a lost actions: write", check_workflow(loud)))
+    agent = workflow_text + "\n      # anthropic_api_key\n"
+    mutants.append(("an agent credential", check_workflow(agent)))
+    copy_ = workflow_text + "\ndef redrive_target(x):\n    pass\n"
+    mutants.append(("a copied rule", check_single_home(copy_, scripts)))
+    for label, found in mutants:
+        if not found:
+            problems.append("the gate did not fail on {0}".format(label))
+
+    if problems:
+        for problem in problems:
+            print("::error::verify-merge-redrive: {0}".format(problem))
+        return 1
+    print("[ok] verify-merge-redrive: {0} fixtures, outcome rules, workflow shape and single home".format(len(fixtures)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

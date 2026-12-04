@@ -3804,6 +3804,14 @@ jobs:
         if: "!cancelled()"
         run: python3 .github/scripts/verify-proof-list.py
 
+      # The merge re-drive step (specs/141-merge-candidate-redrive) decides
+      # every merge by code in merge_redrive.py and posts a candidate, never
+      # a proof. Not numbered: gate numbers are allocated by hand and collide
+      # (#773).
+      - name: Merge re-drive decides every merge by code and never claims a proof
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-merge-redrive.py
+
       # The merge evidence audit (specs/125-merge-evidence-audit) records one
       # verdict per pull-request head by code and only watches. Not numbered:
       # gate numbers are allocated by hand and collide (#773).

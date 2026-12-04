@@ -1,0 +1,171 @@
+name: "wing-commander-merge-redrive"
+
+# After each merge to the default branch that changed behaviour only Actions
+# runs (specs/141-merge-candidate-redrive): dispatch ONE run of a wrapper
+# that reaches the change and leave ONE comment on the merged pull request,
+# a candidate record (the run finished) or a set-apart notice (the reason
+# nothing could be dispatched, or the run did not finish). It never says a
+# change is proven; the maintainer's record comment (spec 124) does that.
+#
+# Every decision is merge_redrive.py's (who drives the merge, which wrapper,
+# the comment bodies); this file carries none of it. No agent runs here, and
+# agent-bearing and paused wrappers are never dispatched. Comments post with
+# GITHUB_TOKEN, so they start no pipeline run.
+#
+# Step gating: no always() or !cancelled() anywhere. The decide job stops the
+# run by emitting action=stop (the redrive job's `if:` reads it); a refused
+# ref fails the guard step and every later step with it. A claim comment left
+# unedited by a killed run reads as an unfinished attempt.
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+jobs:
+  decide:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      action: ${{ steps.decide.outputs.action }}
+      reason: ${{ steps.decide.outputs.reason }}
+      workflow: ${{ steps.decide.outputs.workflow }}
+      pr: ${{ steps.decide.outputs.pr }}
+      reaching: ${{ steps.decide.outputs.reaching }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Refuse a run off the default branch, then check the pause switch
+        id: pause
+        uses: ./.github/actions/wing-commander-watch-guard
+        with:
+          what: the merge re-drive runs
+          default-branch: ${{ github.event.repository.default_branch }}
+          switch-name: WING_COMMANDER_MERGE_REDRIVE_PAUSED
+          switch-value: ${{ vars.WING_COMMANDER_MERGE_REDRIVE_PAUSED }}
+
+      - name: Decide
+        id: decide
+        if: steps.pause.outputs.paused != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REPO_VARS: ${{ toJSON(vars) }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/commits/$SHA/pulls" > "$RUNNER_TEMP/pr-list.json"
+          pr="$(python3 .github/scripts/merge_redrive.py pr-number --pr-list "$RUNNER_TEMP/pr-list.json" --sha "$SHA")"
+          echo '[]' > "$RUNNER_TEMP/files.json"
+          echo '[]' > "$RUNNER_TEMP/comments.json"
+          if [ -n "$pr" ]; then
+            gh api "repos/$REPO/pulls/$pr/files" --paginate --jq '.[]' | jq -s '.' > "$RUNNER_TEMP/files.json"
+            gh api "repos/$REPO/issues/$pr/comments" --paginate --jq '.[]' | jq -s '.' > "$RUNNER_TEMP/comments.json"
+          fi
+          printf '%s' "$REPO_VARS" > "$RUNNER_TEMP/vars.json"
+          python3 .github/scripts/merge_redrive.py decide \
+            --repo "$REPO" --sha "$SHA" --ref "$REF" --default-branch "$DEFAULT_BRANCH" \
+            --pr-list "$RUNNER_TEMP/pr-list.json" --files "$RUNNER_TEMP/files.json" \
+            --comments "$RUNNER_TEMP/comments.json" --vars "$RUNNER_TEMP/vars.json"
+
+  redrive:
+    needs: decide
+    if: needs.decide.outputs.action == 'dispatch' || needs.decide.outputs.action == 'notice'
+    runs-on: ubuntu-latest
+    # 30 minutes of waiting for the dispatched run (180 polls, 10 s apart),
+    # plus the dispatch, the correlation search and the comment edits.
+    timeout-minutes: 40
+    # One comment per merge: a re-run of this push queues behind the first.
+    concurrency:
+      group: wing-commander-merge-redrive-${{ github.sha }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: write
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Post the set-apart notice
+        if: needs.decide.outputs.action == 'notice'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ needs.decide.outputs.pr }}
+          REASON: ${{ needs.decide.outputs.reason }}
+          REACHING: ${{ needs.decide.outputs.reaching }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/merge_redrive.py body --pr "$PR" --reaching "$REACHING" \
+            --notice-reason "$REASON" --out "$RUNNER_TEMP/body.md"
+          gh api "repos/$REPO/issues/$PR/comments" -F "body=@$RUNNER_TEMP/body.md" > /dev/null
+
+      - name: Post the claim
+        id: claim
+        if: needs.decide.outputs.action == 'dispatch'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ needs.decide.outputs.pr }}
+          WORKFLOW: ${{ needs.decide.outputs.workflow }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/merge_redrive.py body --pr "$PR" --workflow "$WORKFLOW" \
+            --claim --out "$RUNNER_TEMP/body.md"
+          id="$(gh api "repos/$REPO/issues/$PR/comments" -F "body=@$RUNNER_TEMP/body.md" --jq .id)"
+          echo "comment-id=$id" >> "$GITHUB_OUTPUT"
+
+      - name: Dispatch one run and wait for it
+        id: dispatch
+        if: needs.decide.outputs.action == 'dispatch'
+        uses: ./.github/actions/wing-commander-dispatch-and-wait
+        with:
+          token: ${{ github.token }}
+          workflow-file: ${{ needs.decide.outputs.workflow }}
+          attempt-token: merge-redrive-${{ github.run_id }}-${{ github.run_attempt }}
+          wait-attempts: "180"
+
+      - name: Record the candidate or the set-apart outcome
+        if: needs.decide.outputs.action == 'dispatch'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ needs.decide.outputs.pr }}
+          WORKFLOW: ${{ needs.decide.outputs.workflow }}
+          REACHING: ${{ needs.decide.outputs.reaching }}
+          COMMENT_ID: ${{ steps.claim.outputs.comment-id }}
+          MERGE_SHA: ${{ github.sha }}
+          CONCLUSION: ${{ steps.dispatch.outputs.conclusion }}
+          CORRELATION: ${{ steps.dispatch.outputs.correlation }}
+          REJECTED: ${{ steps.dispatch.outputs.dispatch-rejected }}
+          RUN_ID: ${{ steps.dispatch.outputs.correlated-run-id }}
+          RUN_URL: ${{ steps.dispatch.outputs.run-url }}
+        run: |
+          set -euo pipefail
+          run_sha=""
+          if [ -n "$RUN_ID" ]; then
+            run_sha="$(gh run view "$RUN_ID" --repo "$REPO" --json headSha --jq .headSha 2>/dev/null || true)"
+          fi
+          python3 .github/scripts/merge_redrive.py body --pr "$PR" --workflow "$WORKFLOW" \
+            --reaching "$REACHING" --conclusion "$CONCLUSION" --correlation "$CORRELATION" \
+            --dispatch-rejected "$REJECTED" --run-id "$RUN_ID" --run-url "$RUN_URL" \
+            --run-sha "$run_sha" --merge-sha "$MERGE_SHA" --out "$RUNNER_TEMP/body.md"
+          gh api -X PATCH "repos/$REPO/issues/comments/$COMMENT_ID" -F "body=@$RUNNER_TEMP/body.md" > /dev/null
