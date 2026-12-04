@@ -96,7 +96,7 @@ def gate_script(suite_text, gate):
     for i, line in enumerate(lines):
         match = _GATE_NAME_RE.match(line)
         if match and match.group(1) == number:
-            for later in lines[i + 1:i + 12]:
+            for later in lines[i + 1:]:
                 if _GATE_NAME_RE.match(later) or later.lstrip().startswith("- name:"):
                     break
                 found = _SCRIPT_RE.search(later)
@@ -123,6 +123,13 @@ def weakens_for_gates(payload):
             "files": payload.get("files") or [],
         })
         reasons += result["reasons"]
+        if not script:
+            # Unrecognised gate: any edit to a verifier or its fixtures counts.
+            for entry in payload.get("files") or []:
+                path = entry.get("path") or ""
+                if path.startswith(".github/scripts/verify-") or path.startswith(
+                        ".github/scripts/tests/"):
+                    reasons.append("unrecognised-gate:" + path)
     reasons = list(dict.fromkeys(reasons))
     return {"weakens": bool(reasons), "reasons": reasons}
 

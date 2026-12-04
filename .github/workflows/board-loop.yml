@@ -2576,14 +2576,18 @@ jobs:
           set -uo pipefail
           out="$RUNNER_TEMP/board-triage-red-main.json"
           echo '{}' > "$out"
-          issue="$(gh issue view "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --json labels,body 2>/dev/null)" || exit 0
+          issue="$(gh issue view "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --json labels,body,createdAt 2>/dev/null)" || exit 0
           printf '%s' "$issue" | jq -e '[.labels[].name] | index("red-main")' > /dev/null || exit 0
-          run="$(gh run list -R "$GITHUB_REPOSITORY" --workflow lint-workflows.yml --branch main --status completed --limit 20 --json databaseId,url,conclusion,event --jq '[.[] | select(.event == "push" or .event == "schedule" or .event == "workflow_dispatch")] | .[0] // empty' 2>/dev/null)" || run=""
+          # Only a run that started after the item was filed can be evidence
+          # that the red is gone; an older green run is stale (FR-011).
+          created="$(printf '%s' "$issue" | jq -r '.createdAt')"
+          run="$(gh run list -R "$GITHUB_REPOSITORY" --workflow lint-workflows.yml --branch main --status completed --limit 20 --json databaseId,url,conclusion,event,createdAt --jq '[.[] | select(.event == "push" or .event == "schedule" or .event == "workflow_dispatch")] | .[0] // empty' 2>/dev/null)" || run=""
           [ -n "$run" ] || exit 0
+          printf '%s' "$run" | jq -e --arg c "$created" '.createdAt > $c' > /dev/null || exit 0
           run_id="$(printf '%s' "$run" | jq -r '.databaseId')"
           jobs='[]'
           if [ "$(printf '%s' "$run" | jq -r '.conclusion')" = "failure" ]; then
-            jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs" --paginate --jq '.jobs[] | {name, conclusion, steps: [.steps[] | {name, conclusion}]}' 2>/dev/null | jq -s '.')" || exit 0
+            jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs" --paginate --jq '.jobs[]' 2>/dev/null | jq -s '.')" || exit 0
           fi
           jq -n --argjson issue "$issue" --argjson run "$run" --argjson jobs "$jobs" \
             '{labels: [$issue.labels[].name], body: $issue.body, latest_run: {url: $run.url, conclusion: $run.conclusion}, jobs: $jobs}' \
@@ -7021,9 +7025,23 @@ jobs:
             echo '{"weakens": true, "reasons": ["unreadable"]}' > "$out"
             exit 0
           }
-          issue="$(gh issue view "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --json labels,body 2>/dev/null)" \
-            || fail_closed "could not read issue #$ISSUE_NUMBER's labels"
+          # An unreadable label set is retried, then skipped: failing closed
+          # before red-main is confirmed would hold an ordinary fix PR.
+          issue=""
+          for try in 1 2 3; do
+            issue="$(gh issue view "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --json labels,body 2>/dev/null)" && break
+            issue=""
+            sleep $((try * 3))
+          done
+          if [ -z "$issue" ]; then
+            echo "::warning::board-loop merge: could not read issue #$ISSUE_NUMBER's labels after 3 tries -- the gate-weakening check is skipped for PR #$PR_NUMBER."
+            exit 0
+          fi
           printf '%s' "$issue" | jq -e '[.labels[].name] | index("red-main")' > /dev/null || exit 0
+          # Pin the check to the head it reads; the merge refuses a different head.
+          head_sha="$(gh pr view "$PR_NUMBER" -R "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid 2>/dev/null)" \
+            || fail_closed "could not read the PR's head"
+          echo "$head_sha" > "$RUNNER_TEMP/board-merge-weakens-head.txt"
           if ! files="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --paginate \
             --jq '.[] | {path: .filename, status: .status, patch: .patch}' | jq -s '.')"; then
             fail_closed "could not read the PR's files"
@@ -7075,8 +7093,15 @@ jobs:
             --issue-comments "$RUNNER_TEMP/board-merge-issue-comments.json" \
             > "$RUNNER_TEMP/board-merge-decision.json" \
             || { echo "::error::board-loop merge: board_merge.py could not decide -- nothing is merged."; exit 1; }
+          may_merge="$(jq -r '.may_merge' "$RUNNER_TEMP/board-merge-decision.json")"
+          # A red-main check read one head; a merge of another head is unchecked.
+          if [ -s "$RUNNER_TEMP/board-merge-weakens-head.txt" ] \
+            && [ "$(cat "$RUNNER_TEMP/board-merge-weakens-head.txt")" != "$(jq -r '.head_sha' "$RUNNER_TEMP/board-merge-decision.json")" ]; then
+            echo "::warning::board-loop merge: the PR head moved after the gate-weakening check -- not merging this pass."
+            may_merge=false
+          fi
           {
-            echo "may-merge=$(jq -r '.may_merge' "$RUNNER_TEMP/board-merge-decision.json")"
+            echo "may-merge=$may_merge"
             echo "head-sha=$(jq -r '.head_sha' "$RUNNER_TEMP/board-merge-decision.json")"
             echo "stall-hold=$(jq -r '.stall_hold // false' "$RUNNER_TEMP/board-merge-decision.json")"
           } >> "$GITHUB_OUTPUT"

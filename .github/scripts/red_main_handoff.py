@@ -175,7 +175,11 @@ def merge(open_body, new_state):
 
 def title_for(gates):
     names = [g.split(":", 1)[1] for g in gates]
-    return "Default branch is red: " + ", ".join(names)
+    # GitHub rejects titles over 256 characters; the body keeps the full list.
+    shown = ", ".join(names[:3])
+    if len(names) > 3:
+        shown += " +{0} more".format(len(names) - 3)
+    return ("Default branch is red: " + shown)[:250]
 
 
 def build_body(payload):

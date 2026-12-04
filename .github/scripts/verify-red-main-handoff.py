@@ -7,7 +7,9 @@ case.json {"fn": "outcome" | "body" | "weakening" | "triage", "input": ..., "exp
 that is run through red_main_handoff.py or board_gate_weakening.py. REQUIRED
 names every failure branch the contract lists, so deleting a fixture fails
 this gate rather than silently shrinking the coverage. A self-test then
-mutates decide() and weakens() and requires the fixtures to notice.
+mutates decide(), weakens(), gate_script(), the merge hold (fn "merge-hold"),
+check_red_main_green() and gates_from_jobs() and requires the fixtures to
+notice. fn "weakening-gates" runs weakens_for_gates().
 
 NOTE ON GATE NUMBERING: first registered as Gate 195; renumbered to 197
 because spec 136's gate took 195 on main first.
@@ -28,14 +30,21 @@ REQUIRED = {
     "weakening-if", "weakening-continue-on-error", "weakening-args",
     "close-on-green", "no-close-when-one-red",
     "merge-hold-on-weakening", "merge-no-hold-without-weakening",
+    "gate-script-far-from-name", "gate-unrecognised",
 }
 
 
+_MODULES = {}
+
+
 def _load_module(name, filename):
-    spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, filename))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    # Cached, so a self-test mutation of a module is seen by run_case.
+    if name not in _MODULES:
+        spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, filename))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _MODULES[name] = module
+    return _MODULES[name]
 
 
 def _triage():
@@ -57,6 +66,9 @@ def run_case(handoff, weakening, case):
         decision = merge._gate_weakening_hold(data["decision"], data["weakens_gate"])
         got = {"may_merge": decision["may_merge"], "unmet_reason": decision["unmet_reason"],
                "stall_hold": decision.get("stall_hold")}
+        return got == expected, got
+    if fn == "weakening-gates":
+        got = weakening.weakens_for_gates(data)
         return got == expected, got
     if fn == "weakening":
         got = weakening.weakens(data)
@@ -113,6 +125,11 @@ def main():
                       else "passed-on-rerun" if run.get("conclusion") == "success" and int(run.get("run_attempt") or 1) >= 2
                       else "ignore")),
         ("weakens never true", weakening, "weakens", lambda change: {"weakens": False, "reasons": []}),
+        ("gate_script finds nothing", weakening, "gate_script", lambda text, gate: None),
+        ("merge hold never holds", _load_module("board_merge", "board_merge.py"), "_gate_weakening_hold",
+         lambda decision, weakens_gate: decision),
+        ("red_main_green never closes", _triage(), "check_red_main_green", lambda *args, **kwargs: None),
+        ("gates_from_jobs names nothing", handoff, "gates_from_jobs", lambda jobs: ["step:(unknown) / (no failed job found)"]),
     )
     for label, module, attr, replacement in mutations:
         original = getattr(module, attr)

@@ -169,7 +169,7 @@ MVP = Phases 1-3 (US1) plus US2 (needed so flaky failures don't spend agent runs
 
 ## Review Gate Round 2 Findings
 
-- [ ] Review finding: Weakening check fails closed on transient gh issue view error, stalling unrelated fix PRs
+- [x] Review finding: Weakening check fails closed on transient gh issue view error, stalling unrelated fix PRs
 
   board-loop.yml's red-main weakening step sets weakens:true via fail_closed before confirming the item is red-main, so any transient issue-read failure holds an ordinary fix PR as board:stalled with a false comment.
 
@@ -177,7 +177,7 @@ MVP = Phases 1-3 (US1) plus US2 (needed so flaky failures don't spend agent runs
 
   Detail: Retry then skip without holding unless red-main is confirmed.
 
-- [ ] Review finding: gate_script() scans only 11 lines after the Gate step and takes the first verify-*.py, missing weakening edits
+- [x] Review finding: gate_script() scans only 11 lines after the Gate step and takes the first verify-*.py, missing weakening edits
 
   If the verifier is beyond 11 lines or an earlier line names another verifier, gate_script returns None or the wrong script, so edits to the gate's script, fixtures or waivers are not flagged as weakening and the PR can auto-merge.
 
@@ -185,7 +185,7 @@ MVP = Phases 1-3 (US1) plus US2 (needed so flaky failures don't spend agent runs
 
   Detail: Parse the whole step block; on unrecognised, treat verify-*/tests changes as weakening or fail closed.
 
-- [ ] Review finding: red-main-handoff composite only warns when gh run rerun fails, so a red main is never filed
+- [x] Review finding: red-main-handoff composite only warns when gh run rerun fails, so a red main is never filed
 
   A failed rerun request (e.g. race at the completed event) yields not-confirmed with a green step; no attempt-2 event follows, so the issue is never filed and the board loop never dispatched.
 
@@ -193,7 +193,7 @@ MVP = Phases 1-3 (US1) plus US2 (needed so flaky failures don't spend agent runs
 
   Detail: Retry briefly, then fall through to the confirmed-red path or fail the job.
 
-- [ ] Review finding: Weakening check reads PR files not pinned to the head SHA that is later merged
+- [x] Review finding: Weakening check reads PR files not pinned to the head SHA that is later merged
 
   Files and suite_text are read in one step while the merge is pinned to a SHA from a later snapshot, so a push between them adds an uninspected weakening commit that merges.
 
@@ -201,7 +201,7 @@ MVP = Phases 1-3 (US1) plus US2 (needed so flaky failures don't spend agent runs
 
   Detail: Read head SHA in the check step and refuse to merge if the decided head differs.
 
-- [ ] Review finding: red_main_green evidence uses the newest completed suite run without checking it post-dates the red run
+- [x] Review finding: red_main_green evidence uses the newest completed suite run without checking it post-dates the red run
 
   During an attempt-2 re-run window the latest completed run can be an older green run, so the board loop can close a red-main item on stale green evidence while main is red.
 
@@ -209,7 +209,7 @@ MVP = Phases 1-3 (US1) plus US2 (needed so flaky failures don't spend agent runs
 
   Detail: Require the run's head SHA at or after the recorded suspect, or newer than the item's recorded run.
 
-- [ ] Review finding: title_for joins all failed gate names with no length cap; GitHub rejects titles over 256 chars
+- [x] Review finding: title_for joins all failed gate names with no length cap; GitHub rejects titles over 256 chars
 
   A broad failure makes gh issue create/edit fail with 422, so the red main is not filed; the title also grows with each merge.
 
@@ -217,7 +217,7 @@ MVP = Phases 1-3 (US1) plus US2 (needed so flaky failures don't spend agent runs
 
   Detail: Truncate to first 3 gates plus +N more; keep full list in body.
 
-- [ ] Review finding: Job-listing jq program pasted in board-loop.yml and the composite, already drifted (.steps[] vs (.steps // []))
+- [x] Review finding: Job-listing jq program pasted in board-loop.yml and the composite, already drifted (.steps[] vs (.steps // []))
 
   Violates the single-home rule; the board-loop copy errors on null steps and silently disables the red_main_green close ground.
 
@@ -226,7 +226,7 @@ MVP = Phases 1-3 (US1) plus US2 (needed so flaky failures don't spend agent runs
 
   Detail: Move the shaping into red_main_handoff.py or a shared composite with the null-safe form.
 
-- [ ] Review finding: verify-red-main-handoff self-test mutates only decide and weakens
+- [x] Review finding: verify-red-main-handoff self-test mutates only decide and weakens
 
   _gate_weakening_hold, check_red_main_green, gates_from_jobs, merge, gate_script and close_evidence have no mutation check, so protections can be removed with no red gate; merge-hold is also missing from the docstring.
 

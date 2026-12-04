@@ -74,12 +74,21 @@ runs:
         action=$(printf '%s' "$run_json" | python3 "$script" decide) || exit 1
 
         rerun_started=false
+        rerun_failed=0
         if [ "$action" = "rerun" ]; then
           # The one re-run (FR-002): only attempt 1 ever reaches here.
-          if gh run rerun "$RUN_ID" --failed -R "$GITHUB_REPOSITORY"; then
-            rerun_started=true
-          else
-            echo "::warning::red-main-handoff: the re-run request for run $RUN_ID could not start; nothing is filed for an unconfirmed failure."
+          # A request that races the completed event can fail briefly: retry,
+          # then fail the job, since no attempt-2 event will follow to confirm.
+          for attempt in 1 2 3; do
+            if gh run rerun "$RUN_ID" --failed -R "$GITHUB_REPOSITORY"; then
+              rerun_started=true
+              break
+            fi
+            sleep $((attempt * 5))
+          done
+          if [ "$rerun_started" != "true" ]; then
+            echo "::error::red-main-handoff: the re-run request for run $RUN_ID could not start after 3 tries; nothing is filed for an unconfirmed failure, so a person must look."
+            rerun_failed=1
           fi
         fi
 
@@ -103,7 +112,7 @@ runs:
 
         failed=0
         if [ "$file" = "true" ] || [ "$update" = "true" ]; then
-          jobs_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" --paginate --jq '.jobs[] | {name, conclusion, steps: [(.steps // [])[] | {name, conclusion}]}' | jq -s '.') || exit 1
+          jobs_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" --paginate --jq '.jobs[]' | jq -s '.') || exit 1
           # The suite's previous green run, and main's recent history, for the suspects.
           last_green=$(gh run list -R "$GITHUB_REPOSITORY" --workflow "$SUITE_WORKFLOW_FILE" --branch main --status success --limit 1 --json headSha --jq '.[0].headSha // empty') || last_green=""
           commits=$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=main&per_page=100" --jq '[.[].sha]') || commits='[]'
@@ -137,4 +146,5 @@ runs:
 
         echo "summary=$summary" >> "$GITHUB_OUTPUT"
         echo "red-main-handoff: $summary (run $RUN_ID, attempt $RUN_ATTEMPT, conclusion $CONCLUSION, event $RUN_EVENT, branch $HEAD_BRANCH)." >> "$GITHUB_STEP_SUMMARY"
+        [ "$rerun_failed" = "0" ] || failed=1
         exit "$failed"
