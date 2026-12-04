@@ -20,15 +20,22 @@ This feature is the next two steps of that design: every merger reads the one ve
 
 ### Owner decisions (2026-12-04, recorded on #1509)
 
-- The pipeline's existing App posts the check while nothing requires it. Before any ruleset requires the check, posting moves to a separate App whose key is held only by the posting job. Reason: a ruleset trusts an App, not a token, and the existing App's key and full-permission tokens are present in jobs where agents and candidate code run, so they could post the check themselves.
+- While nothing requires the check, it is posted with the workflow's own `github.token`, as the `lifecycle-review-gate` status already is (the existing App has no Commit statuses permission; see Clarifications, round 2). Before any ruleset requires the check, posting moves to a separate App whose key is held only by the posting job. Reason: a ruleset trusts an App, not a token, and the existing App's key and full-permission tokens are present in jobs where agents and candidate code run, so they could post the check themselves.
 - The posting job only posts. It never presses merge; the board loop, the final-PR gate, sessions and the owner keep merging as today.
 - The owner's own merges pass by break-glass: switch the ruleset off, merge, switch it on, and the audit records it. There is no bypass list, because sessions act under the owner's account and a bypass for the owner would be a bypass for every session.
 
 ### Clarifications (2026-12-04, answered on #1509)
 
 - Q: Commit status or check run? → A: A commit status; the posting App needs only `statuses: write`, matching the existing `lifecycle-review-gate` status (FR-008). Owner's answer.
-- Q: While the existing App posts, is the status visible to existing "checks green" reads? → A: Post only a passing status, under the final name; nothing is posted for an unmet verdict, and the later swap is a credential change only (FR-012). Settled by precedent (this issue's scope items 2 and 3).
+- Q: While the existing App posts, is the status visible to existing "checks green" reads? → A: Post only a passing status, under the final name; nothing is posted for an unmet verdict, and the later swap is a credential change only (FR-012). Settled by precedent (this issue's scope items 2 and 3). *Narrowed in round 2: the poster is `github.token`, not the existing App, so the swap changes the workflow; and a head that was given a passing status gets it overwritten with failure when its verdict later fails.*
 - Q: When a session's fix PR has a failing verdict but the standing fix-PR rule is met, which governs? → A: The verdict wins; the session does not merge (FR-007). Owner's answer; it changes CLAUDE.md's fix-PR merge rule from the owner's standing instruction of 2026-11-13.
+
+#### Round 2 (2026-12-04, answered on #1509)
+
+- Q: The existing App has no Commit statuses permission (docs/setup.md); who posts the status while no ruleset requires it? → A: The posting job posts with the workflow's `github.token`, as the `lifecycle-review-gate` status already is. The later swap to the separate posting App changes the workflow, so it is not a credential-only change (FR-014, SC-004). Owner's answer.
+- Q: When a head that already carries the passing status later gets a failing verdict, what happens to the status? → A: The posting job overwrites that status with a failing one under the same name, only on heads where it posted a passing status; a pull request that never passed still never turns red (FR-008, FR-012). Reviewer's recommendation, accepted under the owner's standing rule.
+- Q: Does a merger read only the verdict, or does it also require the posting identity's status on the head? → A: The verdict only. Mergers do not read the status, so the posting job's kill switch never blocks a merge (FR-001, FR-002, Edge Cases). Reviewer's recommendation, accepted under the owner's standing rule.
+- Q: The audit needs a credential with Administration read to see the ruleset's bypass list and switch-off history; add one, or narrow FR-019/FR-020? → A: Add a read-only credential with Administration read, used only by the audit job, documented in `docs/setup.md`, never reachable by an agent (FR-023). Owner's answer.
 
 ### Prior evidence
 
@@ -57,36 +64,37 @@ The board loop's merge step, the lifecycle review gate's final-PR merge and a se
 
 ### User Story 2 - The verdict appears on the head commit as a check that cannot be forged from inside the pull request (Priority: P1)
 
-When, and only when, the verdict for a pull request's exact head passes, one commit status appears on that head commit, posted by a job that runs from `main`'s own workflow definition and never checks out or runs the pull request's code. Anything short of a passing verdict for that exact head — no verdict, a stale verdict, a changed head, an unreadable or incomplete record — leaves no passing status.
+When, and only when, the verdict for a pull request's exact head passes, one commit status appears on that head commit, posted by a job that runs from `main`'s own workflow definition and never checks out or runs the pull request's code. Anything short of a passing verdict for that exact head — no verdict, a stale verdict, a changed head, an unreadable or incomplete record — leaves no passing status. When a head that was given the passing status later gets a failing verdict, the posting job overwrites that status with a failing one under the same name; a pull request that never passed never gets a status at all.
 
 **Why this priority**: A status or check on the head is the only form a GitHub ruleset can require. Without it, the merge conditions can be read but never enforced.
 
-**Independent Test**: For a pull request whose verdict passes at its head, confirm the status appears on that head. Push a new commit and confirm the new head carries no passing status until its own verdict passes. For a pull request whose verdict fails, whose verdict is incomplete, or whose record cannot be read, confirm no passing status appears. Open a pull request that adds a workflow posting a status under the same name and confirm the status it posts is not from the posting identity.
+**Independent Test**: For a pull request whose verdict passes at its head, confirm the status appears on that head. Push a new commit and confirm the new head carries no passing status until its own verdict passes. For a pull request whose verdict fails, whose verdict is incomplete, or whose record cannot be read, confirm no passing status appears. After the swap to the separate App, open a pull request that adds a workflow posting a status under the same name and confirm the status it posts is not from the posting identity (before the swap, see the `github.token` edge case).
 
 **Acceptance Scenarios**:
 
 1. **Given** a verdict that passes for head commit H, **When** the posting job runs, **Then** exactly one passing status with the feature's status name is posted on H by the posting identity.
-2. **Given** a verdict that fails, or is marked incomplete, for head H, **When** the posting job runs, **Then** no status of the feature's name — passing, failing or pending — is posted on H (FR-012).
-3. **Given** the verdict was computed for H and the pull request's head is now H′, **When** the posting job runs, **Then** it posts nothing passing on H′ and nothing on H for the purpose of the merge.
-4. **Given** the verdict record cannot be read (missing, malformed, from an unconfirmed run), **When** the posting job runs, **Then** it posts no passing status and says why in its run log.
-5. **Given** a pull request that changes the posting job's workflow file, **When** the posting job runs for that pull request, **Then** it runs the definition on `main`, not the one in the pull request.
-6. **Given** the posting job's kill switch is set, **When** it starts, **Then** it posts nothing and says why.
+2. **Given** a verdict that fails, or is marked incomplete, for head H on which the posting job never posted a passing status, **When** the posting job runs, **Then** no status of the feature's name — passing, failing or pending — is posted on H (FR-012).
+3. **Given** head H carries the passing status the posting job posted, **When** a later verdict for H fails or is marked incomplete and the posting job runs, **Then** it overwrites that status on H with a failing status under the same name, and posts nothing else (FR-008).
+4. **Given** the verdict was computed for H and the pull request's head is now H′, **When** the posting job runs, **Then** it posts nothing passing on H′ and nothing on H for the purpose of the merge.
+5. **Given** the verdict record cannot be read (missing, malformed, from an unconfirmed run), **When** the posting job runs, **Then** it posts no passing status and says why in its run log.
+6. **Given** a pull request that changes the posting job's workflow file, **When** the posting job runs for that pull request, **Then** it runs the definition on `main`, not the one in the pull request.
+7. **Given** the posting job's kill switch is set, **When** it starts, **Then** it posts nothing and says why; mergers, which read only the verdict, merge as they would otherwise.
 
 ---
 
-### User Story 3 - The owner can turn enforcement on by applying a shipped ruleset, without a code change (Priority: P2)
+### User Story 3 - The owner can turn enforcement on by applying a shipped ruleset (Priority: P2)
 
-The feature ships a ruleset definition for `main` — changes need a pull request, the posting identity's status is required, and the bypass list is empty — and written steps to apply it, to swap the posting identity to a separate App, and to merge by break-glass. It does not apply the ruleset or create the App. When the owner later creates the App and applies the ruleset, the only change is a credential and a repository setting.
+The feature ships a ruleset definition for `main` — changes need a pull request, the posting identity's status is required, and the bypass list is empty — and written steps to apply it, to swap the posting identity to a separate App, and to merge by break-glass. It does not apply the ruleset or create the App. When the owner later creates the App, the swap from `github.token` to that App is a small workflow change (Clarifications, round 2) plus a credential; applying the ruleset is then a repository setting.
 
 **Why this priority**: Enforcement is the owner's to switch on (it is a setting and a security boundary). The feature makes it a setting change rather than a project.
 
-**Independent Test**: Read the shipped definition and confirm it targets `main`, requires a pull request, requires the feature's status from the posting identity, and lists no bypass actors. Follow the written steps on a scratch repository (or confirm they match the 2026-11-12 probe) and confirm a merge without the passing status is refused. Change the posting identity setting and confirm the posting job posts under the new identity with no code edit.
+**Independent Test**: Read the shipped definition and confirm it targets `main`, requires a pull request, requires the feature's status from the posting identity, and lists no bypass actors. Follow the written steps on a scratch repository (or confirm they match the 2026-11-12 probe) and confirm a merge without the passing status is refused. Confirm the written swap steps name the workflow change and the credential the separate App needs.
 
 **Acceptance Scenarios**:
 
 1. **Given** the repository as shipped, **When** its rulesets are listed, **Then** this feature has applied none.
 2. **Given** the shipped ruleset definition, **When** it is read, **Then** it targets only `main`, requires changes through a pull request, requires the feature's status from the posting identity, and has an empty bypass list.
-3. **Given** the posting identity setting names a different App's credential, **When** the posting job next runs, **Then** it posts under that App, and no workflow or script file changed.
+3. **Given** the written swap steps, **When** they are read, **Then** they name the workflow change that moves posting from `github.token` to the separate App, the App's credential and how it is confined (FR-014, FR-015).
 4. **Given** the written steps, **When** the owner follows the break-glass procedure, **Then** they switch the ruleset off, merge, and switch it on, and the audit records that merge as a break-glass merge (FR-019).
 
 ---
@@ -111,12 +119,14 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 
 ### Edge Cases
 
-- **Head changes between verdict and merge**: every merger re-reads the head immediately before merging and requires the verdict and the status to name that head; a mismatch is "verdict missing".
+- **Head changes between verdict and merge**: every merger re-reads the head immediately before merging and requires the verdict to name that head; a mismatch is "verdict missing". Mergers do not read the status (Clarifications, round 2), so the posting job's kill switch or an outage of it never blocks a merge.
+- **Status posted with `github.token` before the swap**: while the posting job uses `github.token`, its statuses are attributed to the same identity as any other workflow's `github.token`, so a workflow a pull request adds could post a status of the same name that looks like the posting identity's. Nothing reads the status to decide a merge in that phase, and no ruleset requires it; the audit's status-presence report (FR-018) is advisory until the swap, and the written steps (FR-017) say so.
+- **Passing status, then a failing verdict on the same head**: the posting job overwrites its passing status with a failing one under the same name (FR-008); it never posts a failing status on a head it did not first mark passing.
 - **Verdict computed hourly**: a merger that finds no verdict for the current head does not merge on an older one; it waits for, or requests, a verdict for the current head (Assumptions).
 - **Spec PRs with no checks**: under spec 125 a spec PR reads unmet ("no checks on the head"). Spec PRs are merged by the owner, so in the watching phase nothing changes; once a ruleset is applied, a spec PR merges by break-glass until it carries the checks its kind needs.
 - **Final PR's own gate status**: the lifecycle rule leaves the review gate's own `lifecycle-review-gate` status out of "checks green"; the posting job's status MUST likewise not count itself among the checks its verdict reads, or the verdict could depend on its own output.
 - **Fork pull requests**: the posting job never checks out or runs the pull request's code, so a fork's head gets a verdict and, when it passes, a status, like any other.
-- **Same status name from another poster**: a status of the same name posted by any identity other than the posting identity is ignored by mergers and the audit, and the ruleset requires the posting identity.
+- **Same status name from another poster**: a status of the same name posted by any identity other than the posting identity is ignored by the audit, and the ruleset requires the posting identity; mergers read no status at all.
 - **Posting identity credential missing or refused**: the job fails visibly and posts nothing; it never falls back to another token.
 - **A merger's verdict read fails (network, permission)**: the merger treats it as "no verdict" and does not merge.
 
@@ -126,8 +136,8 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 
 **One verdict, read by every merger**
 
-- **FR-001**: The board loop's merge step MUST decide whether to merge a pull request solely from the merge-evidence verdict for its exact current head, and MUST NOT evaluate merge conditions of its own beyond that read. Its existing switches (`WING_COMMANDER_BOARD_AUTO_MERGE` and the kill switches) keep deciding whether it merges at all.
-- **FR-002**: The lifecycle review gate's final-PR merge MUST decide solely from the verdict for the final PR's exact current head, with its existing switch (`WING_COMMANDER_LIFECYCLE_AUTO_MERGE`) unchanged.
+- **FR-001**: The board loop's merge step MUST decide whether to merge a pull request solely from the merge-evidence verdict for its exact current head, and MUST NOT evaluate merge conditions of its own beyond that read. It MUST NOT read or require the merge-evidence status (FR-008); the verdict alone decides. Its existing switches (`WING_COMMANDER_BOARD_AUTO_MERGE` and the kill switches) keep deciding whether it merges at all.
+- **FR-002**: The lifecycle review gate's final-PR merge MUST decide solely from the verdict for the final PR's exact current head, without reading the merge-evidence status, with its existing switch (`WING_COMMANDER_LIFECYCLE_AUTO_MERGE`) unchanged.
 - **FR-003**: The verdict each merger reads MUST be one computed by the merge-evidence code for that exact head commit. A verdict for any other commit, an incomplete verdict, or a verdict that cannot be read MUST be treated as not passing.
 - **FR-004**: Each kind MUST keep the evidence spec 125 defines for it (`bump`, `board-fix`, `final`, `spec`, `maintainer`); this feature changes who reads the conditions, not what they are. Where a merger's existing conditions include something the verdict does not (for example a condition checked only at merge time), the condition MUST move into the verdict for that kind before the merger stops checking it, so no condition is dropped.
 - **FR-005**: The merge condition logic MUST exist only in the merge-evidence code after this feature; a gate MUST fail if the board loop's or the lifecycle gate's merge code evaluates a condition the verdict already evaluates (CLAUDE.md, "Shared logic has exactly one home").
@@ -136,16 +146,16 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 
 **The verdict as a status on the head**
 
-- **FR-008**: A job running from `main`'s workflow definition MUST post one status with a fixed name (chosen by the plan) on a pull request's head commit when, and only when, the verdict for that exact head passes. The status MUST be posted as a commit status (not a check run), so the posting identity needs only `statuses: write`, the ruleset pins a commit status, and the form matches the `lifecycle-review-gate` status the repository already posts.
+- **FR-008**: A job running from `main`'s workflow definition MUST post one passing status with a fixed name (chosen by the plan) on a pull request's head commit when, and only when, the verdict for that exact head passes. When a later verdict for a head on which it posted that passing status fails or is incomplete, the job MUST overwrite the status on that head with a failing status under the same name; it MUST NOT post a failing or pending status on any head it never marked passing. The status MUST be posted as a commit status (not a check run), so the posting identity needs only `statuses: write`, the ruleset pins a commit status, and the form matches the `lifecycle-review-gate` status the repository already posts.
 - **FR-009**: The posting job MUST NOT check out, build or run any code from the pull request, MUST NOT run an agent, and MUST run only from the default branch's definition; dispatched on any other ref, it MUST refuse before reading anything.
 - **FR-010**: The posting job MUST fail closed: no verdict, a verdict for another commit, an incomplete verdict, a changed head, or an unreadable record MUST result in no passing status. It MUST never post a passing status on any other basis.
 - **FR-011**: The posting job MUST NOT merge, approve, label, push or comment; posting the status is its only write.
-- **FR-012**: While the existing App posts (before any ruleset), posted only when passing, under its final name: the job posts no failing or pending status, so nothing changes for a pull request whose verdict is unmet (spec and maintainer PRs do not turn red while the verdict is only being watched), and the later swap to a separate App changes only a credential, never the status name. The status MUST NOT be counted by the verdict's own "checks green" condition in any case.
+- **FR-012**: Before any ruleset, the status is posted under its final name, and a failing status appears only as the overwrite FR-008 describes: nothing changes for a pull request whose verdict was never met (spec and maintainer PRs do not turn red while the verdict is only being watched), and the later swap to a separate App never changes the status name. The status MUST NOT be counted by the verdict's own "checks green" condition in any case.
 - **FR-013**: The posting job MUST carry a repository-level kill switch in the `WING_COMMANDER_*_PAUSED` family; while it is set, the job posts nothing.
 
 **Posting identity**
 
-- **FR-014**: The identity that posts the status MUST be selected by repository configuration (a credential setting), not by code: it is the pipeline's existing App until the owner swaps it. Swapping it to a separate App MUST require no change to any workflow or script file.
+- **FR-014**: Until the owner creates the separate posting App, the posting job MUST post with the workflow's own `github.token` (granted `statuses: write`), as the `lifecycle-review-gate` status already is; the pipeline's existing App, which has no Commit statuses permission, does not post it. The swap to the separate App is a workflow change plus a credential, not a credential-only change; the written steps (FR-017) MUST describe that change, and it MUST keep the status name and the FR-008–FR-013 behaviour unchanged.
 - **FR-015**: The credential of the posting identity, once it is a separate App, MUST be available only to the posting job (for example through a protected environment), and to no job that runs an agent or candidate code. The written steps (FR-017) MUST say how to confine it.
 
 **Ruleset, shipped but not applied**
@@ -158,6 +168,7 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 - **FR-018**: The daily audit MUST report, for each merge into `main` in its window, whether the merged pull request's last head carried a passing status from the posting identity dated no later than the merge.
 - **FR-019**: The daily audit MUST report, for each merge, whether a ruleset on `main` was active with an empty bypass list at the merge: "no ruleset", "active", "inactive (break-glass)", or "not read". A merge with ruleset state not read MUST NOT be reported as enforced.
 - **FR-020**: When a ruleset exists, the audit MUST list every time it was switched off or its bypass list became non-empty inside the window, as its own entry.
+- **FR-023**: To read the ruleset's bypass list and switch-off history (FR-019, FR-020), the audit job MUST use a dedicated read-only credential with Administration read permission. That credential MUST be used only by the audit job, MUST never be available to a job that runs an agent or candidate code, and MUST be documented in `docs/setup.md`. When it is absent or refused, the audit reports the ruleset state as "not read" (FR-019) rather than failing silently.
 
 **Documentation**
 
@@ -168,7 +179,8 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 
 - **Verdict**: spec 125's per-head record — pull request, head commit, kind, each condition, first unmet, completeness — now read by every merger.
 - **Merge-evidence status**: one status on a head commit, posted by the posting identity, meaning "the verdict for this exact commit passes".
-- **Posting identity**: the App whose credential the posting job uses; a setting, the existing App until the owner swaps it.
+- **Posting identity**: what the posting job posts as: the workflow's `github.token` until the owner swaps it for a separate App.
+- **Audit credential**: a read-only credential with Administration read, used only by the audit job to read ruleset state.
 - **Ruleset definition**: a file describing the `main` ruleset the owner may apply; never applied by the feature.
 - **Enforcement entry**: per merge, the audit's record of status presence and ruleset state at the merge.
 - **Break-glass merge**: a merge made while the ruleset was switched off, recorded by the audit.
@@ -180,7 +192,7 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 - **SC-001**: After the feature ships, 100% of merges by the board loop and the lifecycle review gate name a passing verdict for the exact merged head; zero merges by either happen on a failing, missing or stale verdict.
 - **SC-002**: The merge conditions for each kind are evaluated in exactly one place; a gate fails on any second copy.
 - **SC-003**: Across a test set covering pass, fail, incomplete, stale-head and unreadable verdicts, a passing status appears only on the pass case — zero passing statuses on any other.
-- **SC-004**: Swapping the posting identity to a different App changes zero tracked files.
+- **SC-004**: Swapping the posting identity from `github.token` to the separate App changes only the posting job's credential wiring, and leaves the status name and the posted/not-posted outcome for every case in SC-003 unchanged.
 - **SC-005**: Every merge into `main` after the feature ships has an audit entry, within one day, that reports both status presence and ruleset state.
 - **SC-006**: The feature adds zero agent turns to the shared usage window.
 - **SC-007**: The repository has no ruleset applied by this feature on the day it ships.
@@ -190,13 +202,9 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 - **Builds on spec 125**: the verdict, its kinds, its record store, its hourly verdicts and its daily audit exist and are reused, not rebuilt.
 - **Fresh verdict at merge time**: a merger computes the verdict at merge time by calling the shared merge-evidence code on a freshly fetched snapshot of the exact head it merges, as constitution Principle X requires of every bot merge; a stored record never authorizes a merge, and the conditions keep one home (FR-005).
 - **Status name**: fixed by the plan.
-- **Owners' settings out of scope**: creating the second App, its environment and applying the ruleset are owner settings; this feature ships only their definition and steps.
+- **Owners' settings out of scope**: creating the second App, its environment, the audit's read-only Administration credential (FR-023) and applying the ruleset are owner settings; this feature ships only their definition and steps.
 - **No separate session identity**: sessions keep acting under the owner's account; giving them their own identity is out of scope.
 - **Only `main`**: branches other than `main` are not gated.
 - **Merging stays where it is**: the posting job never merges; the board loop, the final-PR gate, sessions and the owner keep pressing merge.
 - **Spec PRs**: still read unmet while they carry no checks (spec 125 FR-006); once a ruleset is applied they merge by break-glass until that changes.
-
-[NEEDS CLARIFICATION: The existing App has no Commit statuses permission (docs/setup.md); who posts the status while no ruleset requires it?]
-[NEEDS CLARIFICATION: When a head that already carries the passing status later gets a failing verdict, what happens to the status?]
-[NEEDS CLARIFICATION: Does a merger read only the verdict, or does it also require the posting identity's status on the head?]
-[NEEDS CLARIFICATION: The audit needs a credential with Administration read to see the ruleset's bypass list and switch-off history; add one, or narrow FR-019/FR-020?]
+- **Protected environment naming**: how the posting job names the protected environment that confines the separate App's credential (FR-015) is left to the plan.
