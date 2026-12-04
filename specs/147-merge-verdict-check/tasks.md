@@ -87,10 +87,10 @@
 
 **Independent Test**: fixtures for status present/absent/foreign and all five ruleset states.
 
-- [ ] T029 [P] [US4] Add enforcement fixtures (status present, absent, foreign creator, overwritten-to-failure; five ruleset states; `not read` on missing token) and extend `.github/scripts/verify-merge-evidence.py` to run them
-- [ ] T030 [US4] Extend `build_audit_entry` / `run_audit` in `.github/scripts/wc_merge_evidence.py` with `status`, `ruleset`, `enforced` (data-model.md `Audit entry additions`) and `ruleset_events[]` for switch-off and bypass-widened (FR-018 to FR-020); only `active` counts as enforced, any read failure yields `not read`
-- [ ] T031 [US4] Update `.github/workflows/wing-commander-merge-evidence.yml` so the `audit` job alone mints the Administration-read App token and passes it to the audit; other jobs unchanged (FR-023)
-- [ ] T032 [US4] Amend `specs/125-merge-evidence-audit/contracts/` and add `specs/147-merge-verdict-check/contracts/audit-enforcement.md` reconciliation if the implemented field names differ
+- [X] T029 [P] [US4] Add enforcement fixtures (status present, absent, foreign creator, overwritten-to-failure; five ruleset states; `not read` on missing token) and extend `.github/scripts/verify-merge-evidence.py` to run them
+- [X] T030 [US4] Extend `build_audit_entry` / `run_audit` in `.github/scripts/wc_merge_evidence.py` with `status`, `ruleset`, `enforced` (data-model.md `Audit entry additions`) and `ruleset_events[]` for switch-off and bypass-widened (FR-018 to FR-020); only `active` counts as enforced, any read failure yields `not read`
+- [X] T031 [US4] Update `.github/workflows/wing-commander-merge-evidence.yml` so the `audit` job alone mints the Administration-read App token and passes it to the audit; other jobs unchanged (FR-023)
+- [X] T032 [US4] Amend `specs/125-merge-evidence-audit/contracts/` and add `specs/147-merge-verdict-check/contracts/audit-enforcement.md` reconciliation if the implemented field names differ
 
 **Checkpoint**: all stories functional.
 

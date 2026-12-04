@@ -476,18 +476,26 @@ MINT_PERMISSION_PREFIX = "permission-"
 # only grant is `statuses: write` (docs/setup.md "Merge-evidence status App").
 # A mint whose private key is that App's secret is checked against THAT grant,
 # never the pipeline App's, and must name every scope it uses.
-SECOND_APP_KEY_RE = re.compile(r"secrets\.WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_PRIVATE_KEY")
-SECOND_APP_GRANT = {"statuses": "write"}
+# The audit App (spec 147 FR-023) is a third: `administration: read`, held by
+# the merge-evidence audit job alone (docs/setup.md, step 6).
+SECOND_APPS = (
+    (re.compile(r"secrets\.WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_PRIVATE_KEY"), {"statuses": "write"},
+     "merge-evidence status App"),
+    (re.compile(r"secrets\.WING_COMMANDER_MERGE_EVIDENCE_AUDIT_APP_PRIVATE_KEY"), {"administration": "read"},
+     "merge-evidence audit App"),
+)
 
 
 def check_mint_permissions(where, with_, app_perms, failures):
-    if SECOND_APP_KEY_RE.search(str((with_ or {}).get("private-key") or "")):
+    for key_re, grant, label in SECOND_APPS:
+        if not key_re.search(str((with_ or {}).get("private-key") or "")):
+            continue
         asked = {str(k)[len(MINT_PERMISSION_PREFIX):]: str(v).strip().lower()
                  for k, v in (with_ or {}).items() if str(k).startswith(MINT_PERMISSION_PREFIX)}
-        if asked != SECOND_APP_GRANT:
+        if asked != grant:
             failures.append(
-                f"{where}: the merge-evidence status App's mint asks for {sorted(asked.items())}; its one "
-                f"grant is {sorted(SECOND_APP_GRANT.items())}, and the mint must name exactly that.")
+                f"{where}: the {label}'s mint asks for {sorted(asked.items())}; its one "
+                f"grant is {sorted(grant.items())}, and the mint must name exactly that.")
         return
     for key, val in sorted((with_ or {}).items()):
         if not str(key).startswith(MINT_PERMISSION_PREFIX):

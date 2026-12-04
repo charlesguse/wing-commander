@@ -268,6 +268,48 @@ def check_audits(base_doc):
     return problems
 
 
+def check_enforcement():
+    """Spec 147 FR-018 to FR-020 (tasks.md T029): the status's presence, the
+    five ruleset states, `enforced`, and the ruleset events, each by fixture."""
+    problems = []
+    doc = load("enforcement", "cases.json")
+    templates, merged_at, slug = doc["templates"], doc["merged_at"], doc["slug"]
+    for case in doc["status"]:
+        got = me.status_field(case["statuses"], slug, merged_at)
+        if got["state"] != case["expect"] or len(got["found"]) != case["found"]:
+            problems.append("enforcement status {0}: got {1}, expected {2} with {3} found".format(
+                case["name"], got, case["expect"], case["found"]))
+    for case in doc["ruleset"]:
+        rulesets = None if case["rulesets"] is None else [templates[n] for n in case["rulesets"]]
+        got = me.ruleset_field(rulesets)
+        if got != case["expect"] or got not in me.RULESET_STATES:
+            problems.append("enforcement ruleset {0}: got {1!r}, expected {2!r}".format(case["name"], got, case["expect"]))
+    for case in doc["enforced"]:
+        entry = me.build_audit_entry(
+            {"pr": 1, "merged_commit": "c" * 40, "last_head": "a" * 40, "merged_at": merged_at, "merged_by": "x"},
+            {"kind": "board-fix", "first_unmet": None}, me.empty_ledger(), {})
+        entry.update(status={"state": case["status"], "found": []}, ruleset=case["ruleset"])
+        entry["enforced"] = entry["status"]["state"] == "present" and entry["ruleset"] == "active"
+        if entry["enforced"] != case["expect"]:
+            problems.append("enforcement {0}: enforced is {1}".format(case["name"], entry["enforced"]))
+    # With nothing read, an entry never claims enforcement (FR-019).
+    bare = me.build_audit_entry(
+        {"pr": 1, "merged_commit": "c" * 40, "last_head": "a" * 40, "merged_at": merged_at, "merged_by": "x"},
+        {"kind": "board-fix", "first_unmet": None}, me.empty_ledger())
+    if bare["enforced"] or bare["ruleset"] != "not read" or bare["status"]["state"] != "not read":
+        problems.append("enforcement: an entry with nothing read claims {0}".format(
+            (bare["enforced"], bare["ruleset"], bare["status"]["state"])))
+    if me.rulesets_at(None, merged_at) is not None or me.read_ruleset_versions("o/r", None) is not None:
+        problems.append("enforcement: a missing token or unread rulesets did not stay `not read`")
+    events = doc["events"]
+    history = {name: [{"updated_at": v["updated_at"], "ruleset": templates[v["ruleset"]]} for v in versions]
+               for name, versions in events["history"].items()}
+    got = me.ruleset_events(history, events["window"])
+    if got != events["expect"]:
+        problems.append("enforcement events: got {0}, expected {1}".format(got, events["expect"]))
+    return problems
+
+
 def check_ledger():
     problems = []
     ledger = me.empty_ledger()
@@ -1569,7 +1611,8 @@ def check_runtime_shared_review_reads_noticed(base_doc):
 
 def main():
     base_doc = load("_base.json")
-    problems = check_verdicts(base_doc) + check_audits(base_doc) + check_ledger() + check_download_errors() \
+    problems = check_verdicts(base_doc) + check_audits(base_doc) + check_enforcement() + check_ledger() \
+        + check_download_errors() \
         + check_review_round1() + check_review_round2() + check_review_round3_rollup() \
         + check_review_round3_open() + check_review_round3_kind() + check_review_round3_linked_issue()
     problems += check_cancelled_superseded_reason()

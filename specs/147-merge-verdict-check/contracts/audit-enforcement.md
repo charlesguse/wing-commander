@@ -10,4 +10,6 @@ Each audit entry gains:
 
 The section gains `ruleset_events[]` (switched off, or bypass list became non-empty, inside the window).
 
+**As built** (reconciliation): `status.state` is also `not read` when the head's statuses could not be read, and `status.found` lists every status of the context, a foreign creator's included, which never counts. The posting identity is the repository variable `WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_SLUG` (unset: nothing counts as ours). A ruleset counts only when it requires the status context on `main`; `active` beats `active (bypass list not empty)` beats `inactive (break-glass)` when several apply. The ruleset in force at the merge is each ruleset's newest history version at or before `merged_at`; a ruleset deleted before the audit runs leaves no history to read, so it cannot be reported. Events are `{at, ruleset, change}` with `change` of `switched-off` or `bypass-widened`.
+
 Ruleset state is read only by the `audit` job using the Administration-read App. No token or a refusal gives `not read` for every entry, never `active`. The audit workflow's other permissions stay read-only; it posts nothing.

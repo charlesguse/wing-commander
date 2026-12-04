@@ -772,8 +772,87 @@ def prune(ledger, pr_states, now):
 
 
 # ---- audit ----
-def build_audit_entry(pr_info, verdict, ledger):
-    """data-model.md "Audit entry". `verdict` is the as-of-merge VerdictRecord."""
+RULESET_STATES = ("no ruleset", "active", "active (bypass list not empty)", "inactive (break-glass)", "not read")
+STATUS_STATES = ("present", "absent", "not read")
+
+
+def _same_slug(login, slug):
+    def norm(value):
+        value = (value or "").strip().lower()
+        return value[:-len("[bot]")] if value.endswith("[bot]") else value
+    return bool(slug) and norm(login) == norm(slug)
+
+
+def status_field(statuses, slug, merged_at):
+    """Spec 147 FR-018, data-model.md "Audit entry additions": was the head
+    carrying a passing `STATUS_CONTEXT` status from the posting identity when
+    it merged? `statuses` is the head's commit-status history (newest first,
+    each {context, state, creator.login, created_at}), or None when it could
+    not be read. Only the newest status of the name from the posting identity
+    created at or before the merge counts, so a later overwrite never rewrites
+    history; every status of the name is listed as found, a foreign one too,
+    which never counts."""
+    if statuses is None:
+        return {"state": "not read", "found": []}
+    named = [s for s in statuses if s.get("context") == STATUS_CONTEXT]
+    found = [{"context": s.get("context"), "state": s.get("state"),
+              "creator": (s.get("creator") or {}).get("login")} for s in named]
+    ours = [s for s in named if _same_slug((s.get("creator") or {}).get("login"), slug)
+            and str(s.get("created_at") or "") <= merged_at]
+    newest = ours[0] if ours else None
+    return {"state": "present" if newest and newest.get("state") == "success" else "absent", "found": found}
+
+
+def ruleset_field(rulesets_at_merge):
+    """The ruleset state at the merge, from the rulesets as they stood then
+    (each a ruleset document with `enforcement`, `bypass_actors`, `rules` and
+    `conditions`), or None when they could not be read. Only a ruleset that
+    requires `STATUS_CONTEXT` on main counts; only `active` with an empty
+    bypass list is `active`; a read failure is `not read`, never `active`."""
+    if rulesets_at_merge is None:
+        return "not read"
+    states = []
+    for doc in rulesets_at_merge:
+        include = (((doc.get("conditions") or {}).get("ref_name")) or {}).get("include") or []
+        contexts = [c.get("context") for r in doc.get("rules") or [] if r.get("type") == "required_status_checks"
+                    for c in ((r.get("parameters") or {}).get("required_status_checks")) or []]
+        if STATUS_CONTEXT not in contexts or not any(i in ("refs/heads/main", "~DEFAULT_BRANCH") for i in include):
+            continue
+        if doc.get("enforcement") != "active":
+            states.append("inactive (break-glass)")
+        elif doc.get("bypass_actors"):
+            states.append("active (bypass list not empty)")
+        else:
+            states.append("active")
+    for state in ("active", "active (bypass list not empty)", "inactive (break-glass)"):
+        if state in states:
+            return state
+    return "no ruleset"
+
+
+def ruleset_events(history, window):
+    """FR-020: the switch-offs and widened bypass lists in the window.
+    `history` is {ruleset name: [{updated_at, ruleset}, ...]} oldest first;
+    each change is compared with the version before it."""
+    events = []
+    for name, versions in sorted((history or {}).items()):
+        for before, after in zip(versions, versions[1:]):
+            at = after.get("updated_at") or ""
+            if not window["start"] <= at <= window["end"]:
+                continue
+            was, now = before.get("ruleset") or {}, after.get("ruleset") or {}
+            if was.get("enforcement") == "active" and now.get("enforcement") != "active":
+                events.append({"at": at, "ruleset": name, "change": "switched-off"})
+            if len(now.get("bypass_actors") or []) > len(was.get("bypass_actors") or []):
+                events.append({"at": at, "ruleset": name, "change": "bypass-widened"})
+    return sorted(events, key=lambda e: (e["at"], e["ruleset"], e["change"]))
+
+
+def build_audit_entry(pr_info, verdict, ledger, enforcement=None):
+    """data-model.md "Audit entry". `verdict` is the as-of-merge VerdictRecord.
+    `enforcement` is {statuses, slug, rulesets} as read for this merge (each
+    None when it could not be read); only `status == present` with `ruleset ==
+    active` counts as enforced (FR-019)."""
     merged_at = pr_info["merged_at"]
     prior = [r for r in ledger["records"].values()
              if r["pr"] == pr_info["pr"] and r["head"] == pr_info["last_head"]
@@ -784,6 +863,10 @@ def build_audit_entry(pr_info, verdict, ledger):
              "last_head": pr_info["last_head"], "merged_at": merged_at, "merged_by": pr_info["merged_by"],
              "verdict_as_of_merge": verdict, "mark": "recorded" if latest else "reconstructed",
              "prior_record_result": None, "decision_record": None}
+    enforcement = enforcement or {}
+    entry["status"] = status_field(enforcement.get("statuses"), enforcement.get("slug"), merged_at)
+    entry["ruleset"] = ruleset_field(enforcement.get("rulesets"))
+    entry["enforced"] = entry["status"]["state"] == "present" and entry["ruleset"] == "active"
     if latest and (result_of(latest) != result_of(verdict) or latest.get("first_unmet") != verdict.get("first_unmet")):
         entry["prior_record_result"] = {"result": result_of(latest), "first_unmet": latest.get("first_unmet")}
     decisions = [r for r in verdict.get("reported") or [] if r["kind"] == "decision-record"]
@@ -814,6 +897,9 @@ def _line(entry):
         text += "; INCOMPLETE ({0})".format("; ".join(v.get("not_read") or []))
     if entry.get("decision_record"):
         text += "; decision record: {0}".format(entry["decision_record"])
+    if "enforced" in entry:
+        text += "; enforced: {0} (status {1}, ruleset {2})".format(
+            "yes" if entry["enforced"] else "no", entry["status"]["state"], entry["ruleset"])
     return text
 
 
@@ -849,10 +935,15 @@ def render_markdown(section, names_only=False):
                        "" if v.get("complete") else "; INCOMPLETE ({0})".format("; ".join(v.get("not_read") or []))))
     if not section["open_verdicts"]:
         out.append("None.")
+    events = section.get("ruleset_events") or []
+    if events:
+        out += ["", "**Ruleset changes ({0})**".format(len(events)), ""]
+        out += ["- ruleset `{0}` {1} at {2}".format(e["ruleset"], e["change"], e["at"]) for e in events]
     return "\n".join(out) + "\n"
 
 
-def build_section(entries, unpaired, open_verdicts, window, now, ledger, rebuilt_from_ledger_at=None):
+def build_section(entries, unpaired, open_verdicts, window, now, ledger, rebuilt_from_ledger_at=None,
+                  ruleset_events=None):
     # FR-024: a fixed 30 days from the ledger's first write, never from a
     # record, since records are replaced hourly and pruned.
     first = ledger.get("first_written_at")
@@ -866,7 +957,8 @@ def build_section(entries, unpaired, open_verdicts, window, now, ledger, rebuilt
               "unmet": sum(1 for e in entries if result_of(e["verdict_as_of_merge"]) != "met")}
     section = {"schema": 1, "status": "built", "built_at": now, "window": window,
                "watching_ends": ends, "ledger_written_at": ledger.get("written_at"),
-               "entries": entries, "unpaired": unpaired, "open_verdicts": open_verdicts, "counts": counts}
+               "entries": entries, "unpaired": unpaired, "open_verdicts": open_verdicts, "counts": counts,
+               "ruleset_events": ruleset_events or []}
     section["full"] = render_markdown(section)
     section["names_only"] = render_markdown(section, names_only=True)
     return section
@@ -1316,12 +1408,64 @@ def capture_corpus(repo, bot_login, window, default_branch="main", final_prefix=
             "window": window, "captured_at": _now(), "merges": merges}
 
 
+def read_ruleset_versions(repo, token, gh_json=None):
+    """FR-018: every ruleset of the repository with its change history, as
+    {name: [{updated_at, ruleset}, ...]} oldest first, read with the audit's
+    own Administration-read token. None when there is no token or any read
+    fails, so every entry then reads `not read` and never `active`."""
+    if not token:
+        return None
+
+    def default_gh_json(path):
+        proc = subprocess.run(["gh", "api", path], capture_output=True, text=True, check=True,
+                              env=dict(os.environ, GH_TOKEN=token))
+        return json.loads(proc.stdout)
+
+    gh_json = gh_json or default_gh_json
+    try:
+        out = {}
+        for item in gh_json("repos/{0}/rulesets?per_page=100".format(repo)):
+            base = "repos/{0}/rulesets/{1}".format(repo, item["id"])
+            versions = []
+            for ver in gh_json(base + "/history?per_page=100"):
+                state = (gh_json("{0}/history/{1}".format(base, ver["version_id"])) or {}).get("state") or {}
+                versions.append({"updated_at": ver.get("updated_at") or "", "ruleset": state})
+            versions.sort(key=lambda v: v["updated_at"])
+            out[item.get("name") or str(item["id"])] = versions
+        return out
+    except (subprocess.CalledProcessError, ValueError, KeyError, TypeError, OSError):
+        return None
+
+
+def rulesets_at(versions_by_name, merged_at):
+    """The rulesets as they stood at `merged_at`: each one's newest version at
+    or before it (a ruleset made later is not among them). None stays None."""
+    if versions_by_name is None:
+        return None
+    out = []
+    for versions in versions_by_name.values():
+        before = [v for v in versions if v["updated_at"] <= merged_at]
+        if before:
+            out.append(before[-1]["ruleset"])
+    return out
+
+
+def _head_statuses(repo, sha):
+    """The head's whole commit-status history, newest first, or None."""
+    try:
+        return board_merge.gh_items("repos/{0}/commits/{1}/statuses?per_page=100".format(repo, sha))
+    except (subprocess.CalledProcessError, ValueError):
+        return None
+
+
 def run_audit(repo, bot_login, default_branch, out_path, final_prefix, spec_prefix, window=None):
     """Rebuilds the whole window; `window` is supplied by a test only (FR-012)."""
     check_rate_limit()
     import tempfile
     now = _now()
     window = window or window_bounds(now)
+    versions = read_ruleset_versions(repo, os.environ.get("WC_ADMIN_TOKEN") or None)
+    slug = os.environ.get("STATUS_APP_SLUG") or ""
     with tempfile.TemporaryDirectory() as tmp:
         path = download_ledger(repo, default_branch, tmp)
         ledger, _found = load_ledger(path)
@@ -1338,7 +1482,9 @@ def run_audit(repo, bot_login, default_branch, out_path, final_prefix, spec_pref
         snap = cut_snapshot(_merged_snapshot(repo, pull, bot_login, token, final_prefix, spec_prefix, default_branch),
                             pull["merged_at"])
         verdict = validate_record(evaluate(snap, bot_login, now, final_prefix, spec_prefix, default_branch))
-        entries.append(build_audit_entry(info, verdict, ledger))
+        entries.append(build_audit_entry(info, verdict, ledger, {
+            "statuses": _head_statuses(repo, info["last_head"]), "slug": slug,
+            "rulesets": rulesets_at(versions, pull["merged_at"])}))
     entries.sort(key=lambda e: e["merged_at"], reverse=True)
     log = _run(["git", "log", "--first-parent", "--since", window["start"],
                                                 "--format=%H%x09%an%x09%cn%x09%cI", "origin/" + default_branch])
@@ -1357,7 +1503,8 @@ def run_audit(repo, bot_login, default_branch, out_path, final_prefix, spec_pref
             unpaired.append(dict(c, unchecked=True))
         elif not paired:
             unpaired.append(c)
-    section = build_section(entries, unpaired, open_verdicts, window, now, ledger)
+    section = build_section(entries, unpaired, open_verdicts, window, now, ledger,
+                            ruleset_events=ruleset_events(versions, window))
     with open(out_path, "w", encoding="utf-8") as fh:
         json.dump(section, fh, sort_keys=True, indent=1)
     return section

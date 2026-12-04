@@ -299,6 +299,13 @@ head has no passing status.
    ruleset was enforcing: **Administration: Read-only** and nothing else,
    installed on this repository only. Its key is held by the `audit` job alone;
    without it the audit's `ruleset` field reads `not read`, never `active`.
+   Store its client id as the repository variable
+   `WING_COMMANDER_MERGE_EVIDENCE_AUDIT_APP_CLIENT_ID` and its key as the
+   repository secret `WING_COMMANDER_MERGE_EVIDENCE_AUDIT_APP_PRIVATE_KEY`.
+7. **Name the posting identity for the audit**: set the repository variable
+   `WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_SLUG` to the posting App's slug,
+   so the audit counts only that App's status; unset, every status of the name
+   reads as a foreign one and the entry says `absent`.
 
 The kill switch for the posting workflow is the repository variable
 `WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED`.
