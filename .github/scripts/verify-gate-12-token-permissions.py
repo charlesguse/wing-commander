@@ -764,6 +764,17 @@ def check_gh_invocation(where, tok, assigns, tok_kind, tok_detail,
                app_perms, job_perms, failures, notes)
 
 
+def is_shell_run(step):
+    """False for a step whose `shell:` names a non-POSIX interpreter
+    (python, pwsh, cmd ...): the locator reads bash, so such a body would
+    be misread (a `gh` string inside a Python subprocess call is not a bash
+    call). An absent `shell:` or a bash/sh one is read as before."""
+    sh = step.get("shell")
+    if not isinstance(sh, str) or not sh.strip():
+        return True
+    return sh.split()[0].rsplit("/", 1)[-1] in ("bash", "sh")
+
+
 def scan_run(run, path, at, failures):
     """The `gh` calls of one run: block that this gate can check. A call in
     a form the locator cannot prove is a failure of its own, named by file
@@ -929,7 +940,7 @@ for f in sorted(glob.glob(".github/workflows/*.yml") + glob.glob(".github/workfl
 
             # --- category A: literal invocations in run: blocks -----------
             run = step.get("run")
-            if run:
+            if run and is_shell_run(step):
                 assigns = collect_assignments(run)
                 for tok in scan_run(run, f, wf_run_lines.get((jname, sidx), Run()),
                                     failures):
@@ -1015,7 +1026,7 @@ for af in action_files:
                          f"level deep, so that inner call is checked only "
                          f"through workflow call sites of its own.")
         run = st.get("run")
-        if not run:
+        if not run or not is_shell_run(st):
             continue
         assigns = collect_assignments(run)
         for tok in scan_run(run, afp, comp_run_lines.get((None, sidx), Run()), failures):
