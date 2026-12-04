@@ -159,18 +159,25 @@ def release_cli_errors():
         ("markers from two bots", [marker("a[bot]", "Bot"), marker("b[bot]", "Bot")], 1, line),
         ("a qualifying loop marker", [marker("bot[bot]", "Bot")], 0, line),
         ("a let-go loop marker", [marker("bot[bot]", "Bot", "recovered")], 0, "- [ ] a\n- [ ] b"),
+        # The round-4 review of #1517: a mistyped --bot-login that posted no
+        # marker must not read a live claim as unmarked and release it.
+        ("a wrong --bot-login", [marker("bot[bot]", "Bot")], 1, line, ["--bot-login", "typo[bot]"]),
+        ("the right --bot-login", [marker("bot[bot]", "Bot")], 0, line, ["--bot-login", "bot[bot]"]),
+        ("the right --bot-login, let go", [marker("bot[bot]", "Bot", "recovered")], 0,
+         "- [ ] a\n- [ ] b", ["--bot-login", "bot[bot]"]),
     ]
     errors = []
     saved = (bbe.gh_fetch, bbe.gh_write, bbe.gh_comment, bbe.gh_comments, sys.argv)
     saved_login = os.environ.pop("BOT_LOGIN", None)
     try:
-        for name, comments, want_code, want_body in cases:
+        for name, comments, want_code, want_body, *extra in cases:
             store = {"body": line}
             bbe.gh_fetch = lambda _issue: store["body"]
             bbe.gh_write = lambda _issue, body: store.__setitem__("body", body)
             bbe.gh_comment = lambda _issue, _body: None
             bbe.gh_comments = lambda _issue, c=comments: list(c)
-            sys.argv = ["board_backlog_edit.py", "--issue", "889", "--op", "release", "--line-id", "bl-1"]
+            sys.argv = (["board_backlog_edit.py", "--issue", "889", "--op", "release", "--line-id", "bl-1"]
+                        + (extra[0] if extra else []))
             code = 0
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 try:

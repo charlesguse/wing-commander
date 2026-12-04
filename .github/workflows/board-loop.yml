@@ -1001,12 +1001,12 @@ jobs:
           )" || { echo "::error::board-loop: the backlog line request could not be built -- no backlog line is taken this run (specs/121)."; exit 1; }
 
           # specs/139 FR-006/FR-008, FR-012: the live state and head branch
-          # of every PR a line's newest loop marker names, and the branches
-          # with a queued or running run, are read here; the rule over them
-          # is board_backlog_lines.decide_line_item() alone, which matches a
+          # of every PR a line's newest loop marker names, and board-loop's
+          # queued or running runs, are read here; the rule over them is
+          # board_backlog_lines.decide_line_item() alone, which matches a
           # run to a line by the PR's head branch. A PR whose state cannot be
-          # read is "unreadable" and changes nothing; no run list means a
-          # merged PR waits.
+          # read is "unreadable" and changes nothing; a run list not read in
+          # full means a merged PR waits.
           pr_states='{}'
           pr_branches='{}'
           while read -r named_pr; do
@@ -1018,16 +1018,24 @@ jobs:
             pr_states="$(jq -c --arg n "$named_pr" --arg s "${pr_state:-unreadable}" '. + {($n): $s}' <<<"$pr_states")"
             pr_branches="$(jq -c --arg n "$named_pr" --arg b "$pr_branch" '. + {($n): $b}' <<<"$pr_branches")"
           done < <(jq '. + {op: "line-prs"}' <<<"$request" | python3 .github/scripts/board_backlog_lines.py | jq -r '.[]')
-          active_runs='[]'
-          runs_unknown=true
-          if [ -f "$RUNNER_TEMP/board-displacement-runs.json" ] \
-            && active_runs="$(jq -c '[.[] | select(.status != "completed") | .headBranch]' "$RUNNER_TEMP/board-displacement-runs.json")"; then
-            runs_unknown=false
-          else
-            active_runs='[]'
-          fi
-          decision="$(jq -c --argjson states "$pr_states" --argjson branches "$pr_branches" --argjson runs "$active_runs" --argjson unknown "$runs_unknown" \
-            '. + {op: "line-item", pr_states: $states, pr_branches: $branches, active_runs: $runs, runs_unknown: $unknown}' <<<"$request" \
+          # The round-4 review of #1517: every page of every non-completed
+          # status, never a capped list that can drop an older active run,
+          # and the workflow_dispatch runs too, so a directed prove run in
+          # flight holds a second proof (board_backlog_lines.active_run_summary()).
+          runs_unknown=false
+          : > "$RUNNER_TEMP/board-line-active-runs.jsonl"
+          for run_status in queued in_progress waiting pending requested; do
+            GH_TOKEN="$RUN_TOKEN" gh api "repos/$GITHUB_REPOSITORY/actions/workflows/board-loop.yml/runs" -X GET --paginate \
+              -f status="$run_status" -f per_page=100 \
+              --jq '.workflow_runs[] | {id, event, head_branch, display_title}' \
+              >> "$RUNNER_TEMP/board-line-active-runs.jsonl" || runs_unknown=true
+          done
+          run_summary="$(jq -s --arg own "$GITHUB_RUN_ID" '{op: "active-runs", runs: ., own_run_id: $own}' \
+            "$RUNNER_TEMP/board-line-active-runs.jsonl" | python3 .github/scripts/board_backlog_lines.py)" \
+            || { runs_unknown=true; run_summary='{"active_runs": [], "prove_runs_active": false}'; }
+          decision="$(jq -c --argjson summary "$run_summary" --argjson states "$pr_states" --argjson branches "$pr_branches" --argjson unknown "$runs_unknown" \
+            '. + {op: "line-item", pr_states: $states, pr_branches: $branches, active_runs: $summary.active_runs,
+                  prove_runs_active: $summary.prove_runs_active, runs_unknown: $unknown}' <<<"$request" \
             | python3 .github/scripts/board_backlog_lines.py)" \
             || { echo "::error::board-loop: the backlog line decision failed -- no backlog line is taken this run (specs/121)."; exit 1; }
 
@@ -1116,8 +1124,18 @@ jobs:
             rproof="$(jq -r '.proof' <<<"$rec")"
             case "$ract" in
               release)
-                marker="$(python3 .github/scripts/board_item_marker.py --step recovered --pr "$rpr" --line "$rid")" \
-                  || { echo "::error::board-loop: backlog line $rid's recovered marker for PR #$rpr could not be rendered -- nothing is released this run (#786)."; exit 1; }
+                # The round-4 review of #1517: a failed render names why (#786)
+                # and skips this line only, as a failed release does below;
+                # its `exit 1` ends the subshell, never the step, so the
+                # other recoveries and the claim or resume still run.
+                if ! (
+                  python3 .github/scripts/board_item_marker.py --step recovered --pr "$rpr" --line "$rid" > "$RUNNER_TEMP/board-recovered-marker.txt" \
+                    || { echo "::error::board-loop: backlog line $rid's recovered marker for PR #$rpr could not be rendered -- nothing is released this run (#786)."; exit 1; }
+                ); then
+                  echo "::warning::board-loop: backlog line $rid is not released this run -- the next run retries (specs/139 FR-007)."
+                  continue
+                fi
+                marker="$(cat "$RUNNER_TEMP/board-recovered-marker.txt")"
                 if ! unclaim "$rid"; then
                   echo "::warning::board-loop: backlog line $rid's closed PR #$rpr could not be recovered this run -- the next run retries (specs/139 FR-007)."
                   continue
@@ -2522,6 +2540,9 @@ jobs:
                 gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" \
                   --body "$(printf 'Backlog line `%s` ticked, not closed: %s' "$BOARD_LINE_ID" "$body")"
               else
+                # The round-4 review of #1517: never the Maintenance backlog issue.
+                python3 .github/scripts/board_backlog_lines.py --backlog-close-guard "$ISSUE_NUMBER" \
+                  || { echo "::error::board-loop triage (closed): issue #$ISSUE_NUMBER is not closed (round-4 review of #1517)."; exit 1; }
                 gh issue close "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --comment "$body"
               fi
               ;;
@@ -7120,6 +7141,22 @@ jobs:
               exit 1
             fi
             merged="$(jq -r '.merged' "$RUNNER_TEMP/board-prove-pr.json")"
+            # The round-4 review of #1517: a directed proof of a line-born
+            # PR (the select job's recovery tick dispatches one at the
+            # backlog issue) takes its line id from the PR's own non-closing
+            # reference, as the pull_request path below does, so the run is
+            # a line proof and never an issue proof of the backlog issue.
+            if ! line_ref="$(BOARD_PROVE_PR="$RUNNER_TEMP/board-prove-pr.json" python3 -c 'import json, os, sys; sys.path.insert(0, ".github/scripts"); from board_backlog_lines import pr_line; r = pr_line(json.load(open(os.environ["BOARD_PROVE_PR"], encoding="utf-8")).get("body")); print("{0} {1}".format(*r) if r else "")')"; then
+              echo "::error::board-loop: could not read PR #$PR_NUMBER's backlog line reference -- a directed prove dispatch is not decided without it."
+              exit 1
+            fi
+            if [ -n "$line_ref" ]; then
+              if [ "${line_ref%% *}" != "$issue_number" ]; then
+                echo "::error::board-loop: PR #$PR_NUMBER works backlog line ${line_ref#* } on #${line_ref%% *}, but the directed prove dispatch names issue #$issue_number -- prove is not entered."
+                exit 1
+              fi
+              export BOARD_LINE_ID="${line_ref#* }"
+            fi
           else
             # #889: `Board item: #N`, or an older PR's `Fixes #N`. A failed
             # read already fails the step (the runner's `bash -e`); this
@@ -7147,6 +7184,15 @@ jobs:
               echo "eligible=false"
             } >> "$GITHUB_OUTPUT"
             exit 0
+          fi
+
+          # The round-4 review of #1517: prove's close paths act on this
+          # issue whenever no line id is set, so the Maintenance backlog
+          # issue never enters prove without one (and an issue that cannot
+          # be read never enters at all).
+          if [ -z "${BOARD_LINE_ID:-}" ] && ! python3 .github/scripts/board_backlog_lines.py --backlog-close-guard "$issue_number"; then
+            echo "::error::board-loop: PR #$PR_NUMBER's prove is not entered -- issue #$issue_number is the Maintenance backlog issue (or could not be read) and no backlog line id is set."
+            exit 1
           fi
 
           # Issue #557: only this loop's own PR enters prove -- the same
@@ -7191,6 +7237,10 @@ jobs:
           elif [ -n "${BOARD_LINE_ID:-}" ] && [ "$merged" != "true" ]; then
             gh issue comment "$issue_number" -R "$GITHUB_REPOSITORY" \
               --body "$(printf 'PR #%s was closed without being merged. No proof run was dispatched and backlog line `%s` stays unticked.' "$PR_NUMBER" "$BOARD_LINE_ID")"
+          elif [ -n "${BOARD_LINE_ID:-}" ] && [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            # The round-4 review of #1517: a directed line proof follows the
+            # select job's recovery tick, which already ticked the line.
+            eligible=true
           elif [ -n "${BOARD_LINE_ID:-}" ]; then
             # FR-011/FR-020: the merge ticks the line whoever merged it,
             # whatever the backlog-lines switch says.
@@ -7480,6 +7530,9 @@ jobs:
               || { echo "::error::board-loop prove: the proven comment could not be posted on issue #$ISSUE_NUMBER -- the run is labelled close not done (#889)."; exit 1; }
             exit 0
           fi
+          # The round-4 review of #1517: never the Maintenance backlog issue.
+          python3 .github/scripts/board_backlog_lines.py --backlog-close-guard "$ISSUE_NUMBER" \
+            || { echo "::error::board-loop prove: issue #$ISSUE_NUMBER is neither commented on nor closed (round-4 review of #1517)."; exit 1; }
           gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" \
             --body "$(printf 'Closed on the merge of PR #%s alone: %s -- no Actions-only behaviour changed, so a re-driven run would prove nothing this merge did not.\n\n%s' "$PR_NUMBER" "$REASON" "$marker")$recovery_suffix" \
             || { echo "::error::board-loop prove: the proven comment could not be posted on issue #$ISSUE_NUMBER -- the issue is left open and the run is labelled close not done (#889)."; exit 1; }
@@ -7668,7 +7721,8 @@ jobs:
             success)
               gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" \
                 --body "$attr_prefix$(printf 'Proven: %s was re-driven after the merge of PR #%s and concluded success -- %s\n\n%s' "$REDRIVE_WORKFLOW" "$PR_NUMBER" "$RUN_URL" "$marker")$recovery_suffix"
-              [ -n "${BOARD_LINE_ID:-}" ] || gh issue close "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY"
+              # The round-4 review of #1517: never the Maintenance backlog issue.
+              [ -n "${BOARD_LINE_ID:-}" ] || ! python3 .github/scripts/board_backlog_lines.py --backlog-close-guard "$ISSUE_NUMBER" || gh issue close "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY"
               ;;
             failure)
               gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" \

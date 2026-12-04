@@ -1753,6 +1753,9 @@ case "$*" in
     fi
     cat "$STUB_COMMENTS" ;;
   "api repos/$GITHUB_REPOSITORY/issues/"*"/timeline"*) ;;
+  # The round-4 review of #1517: prove-gate's backlog close guard reads the
+  # issue itself; an ordinary issue.
+  "api repos/$GITHUB_REPOSITORY/issues/"*) echo '{"number": 7, "title": "a defect", "labels": []}' ;;
   "api repos/$GITHUB_REPOSITORY/issues -X GET"*"labels=board:owned"*)
     if [ -n "${STUB_OWNED_FAIL:-}" ]; then echo "gh: Server Error (HTTP $STUB_OWNED_FAIL)" >&2; exit 1; fi
     if [ -n "${STUB_OWNED:-}" ]; then cat "$STUB_OWNED"; fi ;;

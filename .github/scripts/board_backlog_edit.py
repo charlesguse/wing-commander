@@ -56,11 +56,19 @@ def newest_marker(comments, line_id, bot_login=None):
     An issue no comment of which carries a board item marker has nothing to
     protect, so its lines have no marker (None): a session's plain claim is
     released. A marker no Bot account posted cannot be told from the
-    loop's, so it is ValueError too, never "no marker" (round 2)."""
+    loop's, so it is ValueError too, never "no marker" (round 2). With a
+    `bot_login` that posted no marker while markers are on the issue, the
+    login is taken for a typo and it is ValueError, never "no marker",
+    which would release a live claim (round 4)."""
+    import board_item_marker as bim
+    if bot_login:
+        marked = [c for c in comments or [] if bim.MARKER_OPEN_RE.search(c.get("body") or "")]
+        if marked and not any((c.get("user") or {}).get("login") == bot_login for c in marked):
+            raise ValueError("board item markers are on the issue but none was posted by {0}; "
+                             "check --bot-login".format(bot_login))
     if not bot_login:
         bot_login = bbl.loop_bot_login(comments)
     if not bot_login:
-        import board_item_marker as bim
         if any(bim.MARKER_OPEN_RE.search(c.get("body") or "") for c in comments or []):
             raise ValueError("a board item marker is on the issue but no bot account posted it, "
                              "so the loop's claim cannot be told from a session's; pass --bot-login")
