@@ -20,9 +20,6 @@ board_eligibility.directed_admission(); this gate holds:
    has a reason.
 
 `--self-test` runs each structural failure branch against a mutated copy.
-
-NOTE ON GATE NUMBERING: first registered as Gate 195; renumbered to 201
-because spec 136's gate took 195 on main first.
 """
 import copy
 import os
@@ -40,6 +37,7 @@ BOARD_LOOP = os.path.join(REPO_ROOT, ".github", "workflows", "board-loop.yml")
 
 BOT = "wing-commander[bot]"
 GATE_REF = "needs.directed-admission.outputs.admitted"
+GATE_CLAUSE = GATE_REF + " == 'true'"
 OVERRIDE_INPUT_RE = re.compile(r"override|force|bypass|ignore|skip-exclu", re.IGNORECASE)
 RULE_LITERALS = ("board:stalled", "disposition:", "stage:", "spec:", "auto-release:failed",
                  "auto-update:", "spec-request", "spec-proposal")
@@ -142,7 +140,9 @@ def check_workflow(doc, table):
         if literal in runs:
             problems.append("directed-admission inlines the exclusion rule (names '{0}') "
                             "instead of calling directed_admission()".format(literal))
-    if "directed-stand-down" not in str(adm.get("steps")):
+    if not any(str(s.get("uses", "")).startswith("actions/upload-artifact@")
+               and (s.get("with") or {}).get("name") == "directed-stand-down"
+               for s in adm.get("steps") or []):
         problems.append("directed-admission never uploads the directed-stand-down artifact")
     if "inputs.override" in str(adm) or any(OVERRIDE_INPUT_RE.search(k) for k in
                                             re.findall(r"inputs\.([\w-]+)", str(adm))):
@@ -157,8 +157,12 @@ def check_workflow(doc, table):
             continue
         needs = job.get("needs") or []
         needs = [needs] if isinstance(needs, str) else needs
-        if "directed-admission" not in needs or GATE_REF not in str(job.get("if")):
+        if "directed-admission" not in needs or GATE_CLAUSE not in str(job.get("if")):
             problems.append("checked stage '{0}' is not gated on {1}".format(stage, GATE_REF))
+
+    rm = jobs.get("resolve-model") or {}
+    if GATE_CLAUSE not in str(rm.get("if")):
+        problems.append("resolve-model is not gated on {0}".format(GATE_REF))
 
     prove_text = str(jobs.get("prove"))
     effect = directed_run_effect("auto-release:failed")
@@ -196,6 +200,11 @@ def self_test():
     mutated = copy.deepcopy(doc)
     mutated["jobs"]["triage"]["if"] = str(mutated["jobs"]["triage"]["if"]).replace(GATE_REF, "true")
     expect("an ungated checked stage", check_workflow(mutated, DIRECTED_EXCLUSION), "not gated on")
+
+    mutated = copy.deepcopy(doc)
+    mutated["jobs"]["resolve-model"]["if"] = "true"
+    expect("an ungated resolve-model", check_workflow(mutated, DIRECTED_EXCLUSION),
+           "resolve-model is not gated")
 
     mutated = copy.deepcopy(doc)
     trig = _triggers(mutated)

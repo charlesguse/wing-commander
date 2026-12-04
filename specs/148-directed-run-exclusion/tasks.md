@@ -101,7 +101,7 @@ MVP is User Story 1 (T001–T007): directed triage, review and readiness stop ac
 
 ## Review Gate Round 1 Findings
 
-- [ ] Review finding: directed-admission fails as unreadable for review/readiness runs that set directed-pr but no numeric directed-issue
+- [X] Review finding: directed-admission fails as unreadable for review/readiness runs that set directed-pr but no numeric directed-issue (no change: every directed job already requires directed-issue, e.g. resolve-directed-pr reads it)
 
   The job only reads inputs.directed-issue; with it empty or non-numeric, issue_json stays null, the rule returns unreadable and the job exits 1, skipping review.
 
@@ -109,7 +109,7 @@ MVP is User Story 1 (T001–T007): directed triage, review and readiness stop ac
 
   Detail: Does not apply if dispatchers always set directed-issue.
 
-- [ ] Review finding: Failed comments fetch in directed-admission is swallowed, silently losing the duplicate re-admission carve-out
+- [X] Review finding: Failed comments fetch in directed-admission is swallowed, silently losing the duplicate re-admission carve-out
 
   gh api comments with 2>/dev/null piped to jq -s defaults to [] on error, so a transient failure makes a re-admissible duplicate issue stand down as excluded with no error.
 
@@ -117,13 +117,13 @@ MVP is User Story 1 (T001–T007): directed triage, review and readiness stop ac
 
   Detail: Fix: treat a failed comments call as unreadable rather than defaulting to [].
 
-- [ ] Review finding: resolve-model does not need directed-admission, contradicting the plan and contract
+- [X] Review finding: resolve-model does not need directed-admission, contradicting the plan and contract
 
   The plan (research D1) says a stood-down run does no work, but resolve-model is unchanged and runs even when admission fails or stands down.
 
   - .github/workflows/board-loop.yml
 
-- [ ] Review finding: verify-directed-run-exclusion.py uses loose substring matches that can pass with broken wiring
+- [X] Review finding: verify-directed-run-exclusion.py uses loose substring matches that can pass with broken wiring
 
   Checks such as GATE_REF in str(job.get('if')) and 'directed-stand-down' in str(adm.get('steps')) accept the string anywhere, even negated or in a step name.
 
@@ -131,7 +131,7 @@ MVP is User Story 1 (T001–T007): directed triage, review and readiness stop ac
 
   Detail: Assert structure: upload-artifact action with that name, and the exact == 'true' clause in the if:.
 
-- [ ] Review finding: Gate docstring carries a historical Gate 195 to 201 renumbering note
+- [X] Review finding: Gate docstring carries a historical Gate 195 to 201 renumbering note
 
   The renumbering note is churn-only commentary that can go stale; it has no runtime effect.
 

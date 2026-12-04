@@ -2193,9 +2193,10 @@ jobs:
   # instead, per research.md D18's issue-for-triage/route,
   # PR-for-fix/review split.
   resolve-model:
-    needs: select
+    needs: [select, directed-admission]
     if: >-
       !cancelled() && needs.select.result != 'failure' &&
+      (inputs.directed-stage == '' || (needs.directed-admission.result == 'success' && needs.directed-admission.outputs.admitted == 'true')) &&
       (needs.select.outputs.issue-number != '' || inputs.directed-issue != '')
     runs-on: ubuntu-latest
     permissions:
@@ -2276,7 +2277,11 @@ jobs:
             issue_json="$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER" \
               --jq '{number, state: (.state | ascii_upcase), labels: [.labels[] | {name}], pull_request: .pull_request}' 2>/dev/null)" || issue_json=null
             comments_json="$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" --paginate \
-              --jq '.[] | {created_at, body, user: {login: .user.login, type: .user.type}}' 2>/dev/null | jq -s '.')" || comments_json='[]'
+              --jq '.[] | {created_at, body, user: {login: .user.login, type: .user.type}}' 2>/dev/null | jq -s '.'; exit "${PIPESTATUS[0]}")" || comments_json=
+          fi
+          if [ -z "$comments_json" ]; then
+            echo "::error::board-loop directed-admission: the comments of issue '$ISSUE_NUMBER' could not be read -- the directed run stops here (specs/148 FR-004)."
+            exit 1
           fi
           [ -n "$issue_json" ] || issue_json=null
           [ -n "$comments_json" ] || comments_json='[]'
