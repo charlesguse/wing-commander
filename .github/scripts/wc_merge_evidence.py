@@ -400,6 +400,20 @@ def _ci_definition_condition(snap):
     return _cond(CI_DEFINITION_CONDITION, "met")
 
 
+REGISTER_CONDITION = "decided_alert_register_untouched"
+
+
+def _register_condition(snap):
+    """Moved from the mergers (FR-004, research D3a): a pull request that
+    touches the decided-alert register is left to the owner. The rule's one
+    home is wc_decided_alert_register (via board_merge.touches_register)."""
+    if snap.get("files") is None:
+        return _cond(REGISTER_CONDITION, "not-read", "the pull request's files were not read")
+    if board_merge.touches_register(snap.get("files")):
+        return _cond(REGISTER_CONDITION, "unmet", "the pull request touches the decided-alert register")
+    return _cond(REGISTER_CONDITION, "met")
+
+
 # The kinds whose conditions read records the pipeline App writes.
 APP_EVIDENCE_KINDS = ("bump", "board-fix", "final")
 
@@ -445,6 +459,8 @@ def evaluate(snap, bot_login, now, final_prefix="spec/", spec_prefix="spec-draft
         conditions += _review_round_conditions(snap, bot_login, base_branch)
     else:
         conditions.append(_cond("review_round_record", "unmet", NO_ROUND_RECORD_REASON))
+    if kind in APP_EVIDENCE_KINDS:
+        conditions.append(_register_condition(snap))
     reported_conditions = [_ci_definition_condition(snap)]
     if not complete:
         # FR-005: nothing that depended on a part not read may report met.
