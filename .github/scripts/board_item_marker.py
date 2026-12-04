@@ -311,6 +311,26 @@ def carried_round(issue_comments, bot_login):
     return pair[1]["round"] if pair else 0
 
 
+def carried_not_ready(issue_comments, bot_login):
+    """specs/144-exact-head-evidence FR-008/C5: the durable not-ready record
+    the newest loop marker holds unresolved, as `{"nr_head_sha", "nr_class",
+    "nr_count"}` for a readiness-step marker to carry unchanged -- so a
+    directed converged review never drops a hold it did not resolve. {}
+    when there is none: no marker, a `self-clearing` record (a directed
+    review clears only those), or a record already cleared for its own head.
+    A clearing recorded for another head (`nr_cleared_head_sha` differing
+    from `nr_head_sha`) never covers this record."""
+    marker = read_marker(issue_comments, bot_login) or {}
+    head = marker.get("nr_head_sha")
+    if marker.get("nr_class") != "durable" or not isinstance(head, str) or not head:
+        return {}
+    if marker.get("nr_cleared_head_sha") == head:
+        return {}
+    count = marker.get("nr_count")
+    return {"nr_head_sha": head, "nr_class": "durable",
+            "nr_count": count if isinstance(count, int) and not isinstance(count, bool) else 0}
+
+
 def read_marker(issue_comments, bot_login):
     """As read_marker_with_timestamp(), returning only the marker dict (or
     None)."""
@@ -321,7 +341,7 @@ def read_marker(issue_comments, bot_login):
 def write_marker(step, round, pr, branch, base_sha, spec_request=None,
                  outcome_reason=None, recovery_attempted=False,
                  nr_count=None, nr_head_sha=None, nr_class=None, nr_reason=None,
-                 merge_sha=None, line=None):
+                 merge_sha=None, line=None, nr_cleared_head_sha=None, nr_cleared_by=None):
     """Renders the run announcement plus the HTML-comment marker line.
     Appended to the loop's own human-legible status comment -- never the
     comment's only content (FR-044) -- by the caller.
@@ -370,6 +390,11 @@ def write_marker(step, round, pr, branch, base_sha, spec_request=None,
         payload_dict["nr_reason"] = nr_reason
     if merge_sha is not None:
         payload_dict["merge_sha"] = merge_sha
+    # specs/144-exact-head-evidence C5: a hold's resolution -- the head it
+    # was measured at and who cleared it. Both or neither.
+    if nr_cleared_head_sha is not None and nr_cleared_by is not None:
+        payload_dict["nr_cleared_head_sha"] = nr_cleared_head_sha
+        payload_dict["nr_cleared_by"] = nr_cleared_by
     # specs/121-board-backlog-line-items: the backlog line id a marker belongs
     # to; issue-path readers skip markers carrying it (is_line_marker()).
     if line is None:
@@ -705,6 +730,15 @@ def main():
     parser.add_argument("--nr-reason", default=None,
                         help="specs/093-not-ready-board-release: the unmet condition (FR-002), "
                              "which the FR-009 dedup compares")
+    parser.add_argument("--nr-cleared-head-sha", default=None,
+                        help="specs/144-exact-head-evidence: the head a resolved hold was measured at "
+                             "(needs --nr-cleared-by)")
+    parser.add_argument("--nr-cleared-by", default=None,
+                        help="specs/144-exact-head-evidence: the person (actor login) who cleared the hold")
+    parser.add_argument("--carry-nr-from", default=None, metavar="COMMENTS_JSON",
+                        help="specs/144-exact-head-evidence: carry the newest marker's unresolved "
+                             "durable not-ready record (nr_head_sha, nr_class, nr_count) unchanged "
+                             "(needs --bot-login)")
     parser.add_argument("--merge-sha", default=None,
                         help="spec 115: the squash commit SHA, with --step merged")
     parser.add_argument("--bump-verification", nargs=4, default=None,
@@ -723,6 +757,17 @@ def main():
             parser.error("--carry-round-from needs --bot-login")
         with open(args.carry_round_from, encoding="utf-8") as fh:
             args.round = carried_round(json.load(fh), args.bot_login)
+    if args.carry_nr_from:
+        if not args.bot_login:
+            parser.error("--carry-nr-from needs --bot-login")
+        with open(args.carry_nr_from, encoding="utf-8") as fh:
+            carried = carried_not_ready(json.load(fh), args.bot_login)
+        if carried:
+            args.nr_head_sha = carried["nr_head_sha"]
+            args.nr_class = carried["nr_class"]
+            args.nr_count = carried["nr_count"]
+    if (args.nr_cleared_head_sha is None) != (args.nr_cleared_by is None):
+        parser.error("--nr-cleared-head-sha and --nr-cleared-by go together")
     if args.bump_verification:
         print(render_bump_verification(*args.bump_verification))
         return
@@ -746,7 +791,9 @@ def main():
                        recovery_attempted=args.recovery_attempted,
                        nr_count=args.nr_count, nr_head_sha=args.nr_head_sha,
                        nr_class=args.nr_class, nr_reason=args.nr_reason,
-                       merge_sha=args.merge_sha or None, line=args.line or None))
+                       merge_sha=args.merge_sha or None, line=args.line or None,
+                       nr_cleared_head_sha=args.nr_cleared_head_sha,
+                       nr_cleared_by=args.nr_cleared_by))
 
 
 if __name__ == "__main__":

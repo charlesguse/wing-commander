@@ -239,6 +239,33 @@ def _most_recent_labeled_actor_association(label_name, labeled_events):
     return (matches[-1].get("actor") or {}).get("association")
 
 
+HEAD_MOVED_CLEARER = "head-moved"
+
+
+def hold_cleared_by(events, label_name=STALLED_LABEL):
+    """specs/144-exact-head-evidence FR-009/C5: who resolved a durable
+    not-ready hold -- the login of the actor of the most recent `unlabeled`
+    event for `label_name` when that actor is a person, read from the
+    issue event's own `actor` (never comment text). A bot actor, a missing
+    actor or no such event is not a person's clearing: the answer is then
+    HEAD_MOVED_CLEARER, the live head differing from the recorded one being
+    the only thing that lifted the hold."""
+    matches = [
+        event for event in events or []
+        if isinstance(event, dict) and event.get("event") == "unlabeled"
+        and ((event.get("label") or {}).get("name")) == label_name
+    ]
+    if not matches:
+        return HEAD_MOVED_CLEARER
+    matches.sort(key=lambda event: event.get("created_at") or "")
+    actor = matches[-1].get("actor") or {}
+    login = actor.get("login")
+    if (not isinstance(login, str) or not login or actor.get("type") != "User"
+            or login.endswith("[bot]")):
+        return HEAD_MOVED_CLEARER
+    return login
+
+
 def classify_issue(issue, labeled_events):
     """Returns one of "maintainer-authored", "maintainer-labeled",
     "pipeline-labeled", "ineligible" (contracts/eligibility-and-selection.md).
