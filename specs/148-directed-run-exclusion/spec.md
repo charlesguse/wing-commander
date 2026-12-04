@@ -36,6 +36,17 @@ it is handed. Triage can close an issue, so a directed triage run can close
 an issue the board is meant never to touch, including the one open
 `auto-release:failed` tracker.
 
+## Clarifications
+
+### Session 2026-12-04
+
+- Q: Which aimable stages honour the exclusion rule on a directed run? →
+  A: Triage, review and readiness honour it; prove, including the
+  stranded-proof recovery dispatch, stays exempt (listed in the per-stage
+  table with its reason: an ordinary prove never consults the rule and
+  admits its target by its own checks, so spec 096's recovery contract is
+  unchanged). (Option B, answered on #1231.)
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - A directed triage never closes an excluded issue (Priority: P1)
@@ -110,10 +121,11 @@ one place the gates can read, so a later stage added to the aimable set has
 to take a side.
 
 **Why this priority**: Triage is the only aimable stage that closes an
-issue today, but review and readiness also comment on the issue, and the
-prove recovery path is directed at issues whose own state the select step
-already judged. A per-stage table stops the next aimable stage from
-inheriting the gap.
+issue today, but review and readiness also comment on the issue, so all
+three honour the rule on a directed run; prove, including the stranded-proof
+recovery path, is exempt because an ordinary prove never consults the rule
+and admits its target by its own checks. A per-stage table stops the next
+aimable stage from inheriting the gap.
 
 **Independent Test**: A gate fails when an aimable stage is neither gated
 on the exclusion rule for directed runs nor listed as exempt.
@@ -125,6 +137,14 @@ on the exclusion rule for directed runs nor listed as exempt.
    named as exempt with a reason.
 2. **Given** a change that adds a stage to the aimable set without taking a
    side, **When** the gate suite runs, **Then** it fails naming that stage.
+3. **Given** an excluded issue, **When** a directed review or readiness run
+   is dispatched at it, **Then** the run stands down without commenting on,
+   labelling or closing the issue and records the exclusion reason, as a
+   directed triage run does.
+4. **Given** the per-stage table, **When** it is read, **Then** prove is
+   listed as exempt with the reason that an ordinary prove never consults
+   the exclusion rule, and a directed prove run (including a stranded-proof
+   recovery run) behaves exactly as today.
 
 ---
 
@@ -143,8 +163,8 @@ on the exclusion rule for directed runs nor listed as exempt.
   directed run does not act and fails visibly (unchanged from today's
   handling of a bad input, if any; never silently admitted).
 - A directed run carrying the recovery flag (stranded-proof recovery) is
-  subject to the same per-stage decision as any directed prove run; it is
-  not a separate path.
+  a directed prove run and is exempt with it (FR-003); it is not a separate
+  path and gains no exclusion check of its own.
 - A manual `workflow_dispatch` with the directed inputs filled in by a
   person is treated exactly like a pipeline-dispatched one: there is no
   override input.
@@ -161,12 +181,20 @@ on the exclusion rule for directed runs nor listed as exempt.
   NOT triage, close, label or comment on that issue, and MUST record in
   the run's own summary that it stood down and the exclusion reason.
 - **FR-003**: The stages that consult the exclusion rule on a directed run
-  MUST be [NEEDS CLARIFICATION: which aimable stages honour the exclusion
-  rule on a directed run — triage only (the only stage that can close an
-  issue), triage plus review and readiness (every stage that writes to the
-  issue as a board item), or all four including prove?]. Every aimable
-  stage not in that set MUST be listed as exempt with its reason in one
-  place.
+  MUST be triage, review and readiness: an ordinary run reaches each of
+  them only after the select step admits the issue, so a directed run of
+  them, which skips select, MUST apply the same check. A directed review or
+  readiness run whose directed issue is excluded MUST stand down exactly as
+  FR-002 states for triage (no comment, label or close on that issue, and
+  the stand-down and its reason recorded in the run's summary). Prove,
+  including the stranded-proof recovery dispatch, MUST stay exempt: an
+  ordinary prove never consults the exclusion rule and admits its target by
+  its own checks (a merged `board:owned` PR, a loop marker, the
+  closed-issue stop check), so exempting it keeps prove as it runs today
+  and leaves spec 096's recovery contract unchanged. Every aimable stage
+  MUST be listed, in the one per-stage table FR-008's gate reads, as
+  exclusion-checked or as exempt with its reason; prove's row carries the
+  reason above.
 - **FR-004**: The exclusion decision MUST be made against the issue's live
   state when the directed run starts. An issue whose state cannot be read
   MUST be treated as not admitted, and the run MUST fail visibly rather
@@ -208,8 +236,8 @@ on the exclusion rule for directed runs nor listed as exempt.
 
 ### Measurable Outcomes
 
-- **SC-001**: A directed triage run aimed at any issue the exclusion rule
-  excludes changes that issue in zero ways (state, labels, comments) in
+- **SC-001**: A directed triage, review or readiness run aimed at any issue
+  the exclusion rule excludes changes that issue in zero ways (state, labels, comments) in
   100% of fixture cases covering every exclusion reason.
 - **SC-002**: A directed run aimed at an admitted issue produces the same
   result as today in 100% of the existing directed-run fixtures.

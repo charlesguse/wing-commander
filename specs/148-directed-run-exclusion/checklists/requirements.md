@@ -13,7 +13,7 @@
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain
+- [x] No [NEEDS CLARIFICATION] markers remain
 - [x] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
@@ -31,9 +31,10 @@
 
 ## Notes
 
-- One [NEEDS CLARIFICATION] marker remains (FR-003: which aimable stages
-  honour the exclusion rule on a directed run). It is posted to lifecycle
-  issue #1231 for the clarify stage.
+- The one clarification (FR-003: which aimable stages honour the exclusion
+  rule on a directed run) was answered on lifecycle issue #1231: triage,
+  review and readiness honour it; prove, including the stranded-proof
+  recovery dispatch, is exempt. No markers remain.
 - The spec names existing repository concepts (aimable stages, the
   exclusion rule, label names) because they are the domain vocabulary of
   this feature, not implementation choices.
