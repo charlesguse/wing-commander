@@ -37,5 +37,8 @@
   - Q2: a restoring step counts only when its `if:` is absent or equals the tainting placement's own and it is not `continue-on-error: true` (FR-003, FR-004, edge cases).
   - Q3: an unresolved placement target is applied at the workspace root `.`; `runner.temp`/`RUNNER_TEMP`-prefixed targets are outside the workspace (new FR-016, edge cases, FR-014, FR-015).
   - Q4: FR-005 adds `cp` with any flags, `mv` and `rsync`; FR-002 and User Story 1 say "copy or move"; FR-014 has the contract name the remaining limit explicitly.
+- Two further clarifications were resolved on 2026-12-04, posted on lifecycle issue #1316:
+  - Q1 (live `cp`/`mv` steps writing to environment-variable targets): option 2. FR-016 now resolves variables with a literal value in a step, job or composite `env:` before falling back to `.`, and stays fail-closed for the rest. FR-013 has the plan stage report the remaining flagged-job count before implement starts. FR-014, FR-015, the edge cases and the assumptions were updated.
+  - Q2 (owner's answer, option 3): after a non-git placement, a cleaning re-checkout restores trust only when a recognised removal of the nested copy's directory comes first, so a planted `.git/` config or hooks cannot survive. After git checkout-style placements, FR-003 (i) and (ii) stand. FR-003, scenario 1.5, FR-004, FR-014 and the assumptions were updated.
 - The feature is a gate over workflow files, so its subject matter (workflow steps, action names, git commands) is named in requirements as the domain, not as an implementation choice. How the gate is built is left to the plan.
 - Items marked incomplete require spec updates before `/speckit-clarify` or `/speckit-plan`.
