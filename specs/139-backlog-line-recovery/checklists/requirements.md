@@ -31,6 +31,6 @@
 
 ## Notes
 
-- The three clarification questions (FR-003 abandoned session claim, FR-007 end state after a closed-unmerged PR, FR-010 proof of an after-the-fact tick) were answered on #1475 on 2026-12-04 (A, A, C) and folded into the spec; none remain open.
+- The three clarification questions (FR-003 abandoned session claim, FR-007 end state after a closed-unmerged PR, FR-010 proof of an after-the-fact tick) were answered on #1475 on 2026-12-04 (A, A, C) and folded into the spec. The follow-up question (how a person releases a line claimed outside the loop) was answered on #1475 on 2026-12-04 (option 1: extend `--op release`, amending spec 121's backlog-lines contract) and folded in as FR-015 and an Assumptions entry; none remain open.
 - The spec names existing repository artifacts (`decide_line_item()`, the shared backlog-edit helper, spec 121 requirement numbers) because this is a pipeline-internal feature whose stakeholders are its maintainers; these name the state machine being changed, not a new design.
 - Items marked incomplete require spec updates before `/speckit-clarify` or `/speckit-plan`.
