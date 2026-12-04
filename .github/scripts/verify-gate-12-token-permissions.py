@@ -765,14 +765,16 @@ def check_gh_invocation(where, tok, assigns, tok_kind, tok_detail,
 
 
 def is_shell_run(step):
-    """False for a step whose `shell:` names a non-POSIX interpreter
-    (python, pwsh, cmd ...): the locator reads bash, so such a body would
-    be misread (a `gh` string inside a Python subprocess call is not a bash
-    call). An absent `shell:` or a bash/sh one is read as before."""
+    """False only for a step whose `shell:` names a known non-shell
+    interpreter (python): the locator reads bash, so such a body would be
+    misread (a `gh` string inside a Python subprocess call is not a bash
+    call). Any other `shell:` (absent, bash/sh, pwsh, cmd, a templated
+    value) is still read, so an unrecognised interpreter never silently
+    exempts a real `gh` call from the gate."""
     sh = step.get("shell")
     if not isinstance(sh, str) or not sh.strip():
         return True
-    return sh.split()[0].rsplit("/", 1)[-1] in ("bash", "sh")
+    return sh.split()[0].rsplit("/", 1)[-1] not in ("python", "python3")
 
 
 def scan_run(run, path, at, failures):

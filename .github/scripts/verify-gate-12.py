@@ -226,6 +226,13 @@ FIXTURES = [
       "docs/setup.md": DOCS_OK},
      False, ()),
 
+    ("a gh call in a step with a non-python, non-bash `shell:` is still checked",
+     {".github/workflows/w.yml": wf(step([APP_ENV], ['gh run cancel "$RUN_ID"']
+                                         ).replace("        run: |",
+                                                   "        shell: pwsh\n        run: |")),
+      "docs/setup.md": DOCS_OK},
+     True, ("run cancel", "App token")),
+
     ("a partly quoted owner/repo in a gh api path is still this repository",
      mkcase("", "", [APP_ENV],
             ['gh api -X POST repos/"$GITHUB_REPOSITORY"/actions/runs/1/cancel']),
