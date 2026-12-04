@@ -229,3 +229,5 @@ Approved specs that live on branches for weeks do not collide on numbers, can st
 - The "one place" that lists approved-but-unbuilt specs can be an existing tracking surface (such as the Roadmap or Board status report) rather than a new one; the choice is a plan-stage decision.
 - Work starts only after #1143, #1142 and #1137 are through, per the owner's decision of 2026-11-22.
 - The issue's list of touch points (intake, the plan wrapper's trigger, plan's lookup of the spec, the constitution, the wrapper copy on the merged-into branch, the nightly end-to-end run, and the 15 workflow files and 11 gates that name the draft branch prefix) is a pointer for the plan stage, not a requirement of this spec.
+
+[NEEDS CLARIFICATION: Should FR-020's coverage guarantees count only the scheduled verifications that actually run and lapse while the container leg is paused, the way spec 054 SC-009 does, and does FR-020 knowingly replace spec 054's day-by-day runner-mode alternation?]
