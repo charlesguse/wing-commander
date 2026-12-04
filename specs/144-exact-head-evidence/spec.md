@@ -51,6 +51,42 @@ silently treated as satisfied.
   hold state (precedent: spec 093 FR-004(b) and its directed-proof
   contract — a directed run leaves "no record, no count and no handover").
 
+### Session 2026-12-04 (round 2)
+
+- Q: After a budget-spent stall a person resumes, should the PR get a fresh
+  round budget (live clause 2b), one more review round, or no review at
+  all? → A: Keep resume-recovery.md clause 2b: a person's resume starts a
+  fresh round budget. FR-007's hard cap applies to the rounds the loop
+  starts on its own. This supersedes the round-1 note above that the budget
+  is not reset on a manual resume (consistent with spec 100 FR-009 and the
+  #885 decision: a person who removes `board:stalled` gets a fresh budget).
+- Q: Should FR-004 only pass over SKIPPED entries and keep
+  latest_per_check's per-run rule for the rest, or let the newest
+  non-SKIPPED entry across runs decide? → A: Pass over SKIPPED entries
+  only; the remaining aggregate entries are read under the existing
+  per-run `latest_per_check` rule, so a later run can never mask an
+  earlier run's failure. This supersedes the round-1 note above that the
+  newest non-SKIPPED entry across runs decides.
+- Q: When readiness is not-ready because the head differs from the
+  reviewed head, what happens next? → A: The item is routed back to review
+  at round + 1, as resume clause 0.5b does for a moved head. New commits no
+  review covered need a review, not a hold.
+- Q: Does "readiness marker" in FR-008 mean a judged-ready (awaiting-merge)
+  record or the loop's readiness-step item marker? → A: The loop's
+  readiness-step item marker. FR-008 forbids any path writing one that
+  drops an unresolved durable not-ready record (the #1495 defect).
+- Q: Are directed reviews checked against and counted toward the hard
+  round budget? → A: Directed reviews are exempt from the count, and they
+  MUST NOT write a marker that changes the round count, so SC-003 stays
+  measurable. Directed reviews do not change hold state.
+- Q: On a PR under a durable hold, should a converged directed review write
+  no marker at all, or write its marker carrying the hold's record
+  unchanged? → A: Write the converged marker carrying the existing
+  `nr_head_sha` / `nr_class` / `nr_count` unchanged, so the hold survives
+  (spec 093's carry rule); it never clears the hold.
+- Which action clears a durable hold by hand, and whose account counts, is
+  left to the plan stage.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - A push after the last converged review is never reported ready (Priority: P1)
@@ -75,7 +111,8 @@ the review condition unmet.
    evaluated, **Then** it reports ready.
 2. **Given** a PR whose last converged review covered head A and whose
    current head is B (B ≠ A), **When** readiness is evaluated, **Then** it
-   reports not-ready, and the reason names both A and B.
+   reports not-ready, the reason names both A and B, and the item is
+   routed back to review at round + 1 (not held).
 3. **Given** a PR with no converged review recorded against any identifiable
    head, **When** readiness is evaluated, **Then** it reports not-ready
    (absence of a reviewed head is never read as a match).
@@ -113,13 +150,18 @@ and confirm neither reports the gate suite green.
    readiness is evaluated, **Then** the gate-suite condition is met.
 4. **Given** a head with a successful aggregate from the PR's own run and a
    later SKIPPED aggregate from an off-default dispatch, **When** readiness
-   is evaluated, **Then** the SKIPPED entry is passed over, the newest
-   non-SKIPPED entry (the success) decides, and the gate-suite condition is
-   met.
-5. **Given** a head whose newest non-SKIPPED aggregate result is a failure,
-   cancelled or pending, **When** readiness is evaluated, **Then** the
-   gate-suite condition is unmet, whatever SKIPPED entries follow it.
-6. **Given** an off-default dispatch of the gate-suite workflow, **When** it
+   is evaluated, **Then** the SKIPPED entry is passed over, the success is
+   the only remaining entry, and the gate-suite condition is met.
+5. **Given** a head where any remaining (non-SKIPPED, not superseded within
+   its own run) aggregate result is a failure, cancelled or pending,
+   **When** readiness is evaluated, **Then** the gate-suite condition is
+   unmet, whatever SKIPPED entries follow it.
+6. **Given** a head with a failed aggregate from one run and a later
+   successful aggregate from a different run, **When** readiness is
+   evaluated, **Then** the gate-suite condition is unmet: under the
+   per-run `latest_per_check` rule a later run never masks an earlier
+   run's failure.
+7. **Given** an off-default dispatch of the gate-suite workflow, **When** it
    runs, **Then** it behaves exactly as today (it may still leave a SKIPPED
    aggregate); this feature does not change the gate-suite workflow.
 
@@ -150,36 +192,42 @@ exactly as specified below.
    previous round converged, no further review round runs, and the PR
    stalls and is handed off to a person — converged or not. The stall and
    hand-off are recorded on the PR.
-4. **Given** a PR stalled at its round budget, **When** a person resumes it,
-   **Then** review continues the PR's existing round count; the budget is
-   not reset.
 3. **Given** any PR, **When** its review rounds are counted, **Then** the
    count is the same regardless of whether earlier rounds converged or left
    findings.
+4. **Given** a PR stalled at its round budget, **When** a person resumes it
+   (resume-recovery.md clause 2b), **Then** the PR starts a fresh round
+   budget; the hard cap applies again to the rounds the loop starts on its
+   own after the resume.
+5. **Given** any PR, **When** a directed review runs on it, converged or
+   not, **Then** it is not counted toward the round budget and writes no
+   marker that changes the round count.
 
 ---
 
 ### User Story 4 - A durable not-ready hold is cleared only by an allowed actor for the exact head (Priority: P2)
 
 A durable not-ready hold records that a PR must not be readied until
-something changes. Today a directed review that converges writes a readiness
-marker without a matching not-ready record, which silently clears the
-durable hold (#1495).
+something changes. Today a directed review that converges writes its marker without
+the hold's not-ready record, which silently clears the durable hold
+(#1495).
 
 **Why this priority**: A hold that can be cleared by an unintended path
 gives no protection; but it applies only to PRs already under a hold.
 
 **Independent Test**: Put a PR under a durable not-ready hold, run a
-directed review that converges, and confirm the hold is unchanged and no
-readiness marker was written; then move the head or have a person clear
+directed review that converges, and confirm the hold is unchanged (the
+directed review's converged marker carries the hold's record unchanged);
+then move the head or have a person clear
 the hold, and confirm the clearing is recorded against the exact head.
 
 **Acceptance Scenarios**:
 
 1. **Given** a PR under a durable not-ready hold, **When** a directed review
-   converges, **Then** the hold is unchanged, no readiness marker is
-   written, and the directed run leaves no record, no count and no
-   handover.
+   converges, **Then** it writes its converged marker carrying the
+   existing `nr_head_sha`, `nr_class` and `nr_count` unchanged (spec 093's
+   carry rule), so the hold is unchanged; the directed run adds no new
+   not-ready record, no round count and no handover.
 2. **Given** a PR with only a self-clearing not-ready record, **When** a
    directed review converges on the same head, **Then** the self-clearing
    record may be cleared as today.
@@ -187,10 +235,11 @@ the hold, and confirm the clearing is recorded against the exact head.
    **When** the head moves to B, or a person clears the hold for A, **Then**
    the hold no longer blocks readiness, and the clearing is recorded with
    who or what cleared it and the exact head.
-4. **Given** a PR under a durable not-ready hold, **When** any path writes a
-   readiness marker, **Then** that path either also records how the hold
-   was resolved for that exact head, or it does not write the marker — a
-   readiness marker never appears beside an unresolved durable hold.
+4. **Given** a PR under a durable not-ready hold, **When** any path writes
+   the loop's readiness-step item marker, **Then** that path either carries
+   the unresolved durable not-ready record forward or records how the hold
+   was resolved for that exact head — no path writes a readiness-step item
+   marker that drops an unresolved durable not-ready record.
 5. **Given** a hold that a person cleared for head A, **When** the head
    moves to B, **Then** that clearing is a record for A only; any not-ready
    record later made for B is judged on its own and is not cleared by the
@@ -208,9 +257,11 @@ the hold, and confirm the clearing is recorded against the exact head.
 - A head rewritten by force-push to a commit with the same tree as the
   reviewed one: a different commit is a different head; it does not match.
 - More than one gate-suite aggregate result exists for the head (re-runs,
-  dispatches): SKIPPED results are passed over and the newest non-SKIPPED
-  result for that head decides; a head with only SKIPPED results has an
-  unmet gate-suite condition.
+  dispatches): SKIPPED results are passed over and the rest are read under
+  the per-run `latest_per_check` rule (a re-run attempt supersedes an
+  earlier attempt of the same run; a later run never masks an earlier
+  run's failure); a head with only SKIPPED results has an unmet gate-suite
+  condition.
 - A merge made before this feature ships is audited: the audit applies the
   same exact-head rule and reports any condition it cannot tie to the
   merged head as unmet or unreadable, never as met.
@@ -223,16 +274,19 @@ the hold, and confirm the clearing is recorded against the exact head.
 
 - **FR-001**: The readiness verdict MUST compare the PR's current head with
   the head the last converged review covered, and MUST report not-ready
-  when they differ or when no reviewed head can be identified.
+  when they differ or when no reviewed head can be identified. When they
+  differ, the item MUST be routed back to review at round + 1 (as resume
+  clause 0.5b does for a moved head), not held.
 - **FR-002**: A not-ready verdict caused by FR-001 MUST state the current
   head and the reviewed head (or that none was found) in its reason.
 - **FR-003**: The merge-evidence audit's review condition MUST be met only
   when the last converged review covered exactly the merged head.
 - **FR-004**: Neither readiness nor the merge-evidence audit MUST treat a
   SKIPPED gate-suite aggregate result as a green gate suite. SKIPPED
-  entries for the judged head MUST be passed over, and the newest
-  non-SKIPPED aggregate entry for that head decides the gate-suite
-  condition; a head with no non-SKIPPED entry has an unmet gate-suite
+  entries for the judged head MUST be passed over; the remaining
+  aggregate entries MUST be read under the existing per-run
+  `latest_per_check` rule, so a later run never masks an earlier run's
+  failure. A head with no non-SKIPPED entry has an unmet gate-suite
   condition.
 - **FR-005**: This feature MUST NOT change the gate-suite workflow: an
   off-default-branch dispatch may still produce a SKIPPED aggregate (the
@@ -240,19 +294,25 @@ the hold, and confirm the clearing is recorded against the exact head.
   item 9), and only the reading of that result changes (FR-004).
 - **FR-006**: The review job MUST check the round budget before every
   review round, whether or not the previous round converged.
-- **FR-007**: The round budget MUST be a hard cap: a review requested past
-  it MUST NOT run, whether or not the previous round converged; the PR MUST
-  stall and be handed off to a person, and the stall MUST be recorded on the
-  PR. A manual resume continues the existing round count; the budget MUST
-  NOT be reset.
-- **FR-008**: No path MUST write a readiness marker for a PR that has an
-  unresolved durable not-ready hold; a path that resolves the hold MUST
-  record the resolution, who or what resolved it, and the exact head it
-  applies to.
+- **FR-007**: The round budget MUST be a hard cap on the rounds the loop
+  starts on its own: a review the loop requests past it MUST NOT run,
+  whether or not the previous round converged; the PR MUST stall and be
+  handed off to a person, and the stall MUST be recorded on the PR. A
+  person's resume starts a fresh round budget (resume-recovery.md clause
+  2b, spec 100 FR-009).
+- **FR-008**: No path MUST write the loop's readiness-step item marker in a
+  way that drops an unresolved durable not-ready record; a path that
+  resolves the hold MUST record the resolution, who or what resolved it,
+  and the exact head it applies to.
 - **FR-009**: A directed review MUST NOT resolve or otherwise change a
   durable not-ready hold, converged or not; it may clear only self-clearing
-  not-ready records. A durable hold MUST lift only when the PR's head moves
-  past the head it was recorded for, or when a person clears it.
+  not-ready records. On a PR under a durable hold, a converged directed
+  review MUST write its converged marker carrying the existing
+  `nr_head_sha`, `nr_class` and `nr_count` unchanged (spec 093's carry
+  rule). A durable hold MUST lift only when the PR's head moves past the
+  head it was recorded for, or when a person clears it.
+- **FR-014**: Directed reviews MUST be exempt from the round budget count,
+  and MUST NOT write a marker that changes the round count.
 - **FR-010**: Every condition the readiness verdict and the merge-evidence
   audit evaluate MUST be tied to the single head read for that evaluation;
   evidence recorded for any other commit MUST NOT satisfy a condition.
@@ -280,8 +340,8 @@ the hold, and confirm the clearing is recorded against the exact head.
   receive, and the count of rounds used so far.
 - **Durable not-ready hold**: a recorded verdict that a PR must not be
   readied until it is resolved; carries the head it was recorded for.
-- **Readiness marker**: the record that a PR was judged ready, naming the
-  head it was judged ready at.
+- **Readiness marker**: the loop's readiness-step item marker, naming the
+  head it was written for and carrying any unresolved not-ready record.
 
 ## Success Criteria *(mandatory)*
 
@@ -294,9 +354,10 @@ the hold, and confirm the clearing is recorded against the exact head.
 - **SC-002**: For every PR the board loop merges after this feature ships,
   the readiness marker, the last converged review and the green gate-suite
   result all name the same commit as the merged head (100% of merges).
-- **SC-003**: No PR receives more review rounds than its budget allows
-  (a hard cap, converged or not), measured across all board-loop PRs for
-  30 days after release.
+- **SC-003**: No PR receives more loop-started review rounds than its
+  budget allows between a person's resumes (a hard cap, converged or not;
+  directed reviews are not counted), measured across all board-loop PRs
+  for 30 days after release.
 - **SC-004**: Every readiness or audit result that is not met states which
   evidence was missing or for which head it was recorded, so a reader can
   identify the cause without re-running anything (100% of not-ready /
@@ -321,10 +382,5 @@ the hold, and confirm the clearing is recorded against the exact head.
 - The `docs/reference.md` entries for readiness, the review round budget
   and the merge-evidence audit are updated wherever their documented
   behaviour changes.
-
-[NEEDS CLARIFICATION: After a budget-spent stall a person resumes, should the PR get a fresh round budget (live clause 2b), one more review round, or no review at all (spec FR-007 as written)?]
-[NEEDS CLARIFICATION: Should FR-004 only pass over SKIPPED entries and keep latest_per_check's per-run rule for the rest, or let the newest non-SKIPPED entry across runs decide and amend the spec 093 contract?]
-[NEEDS CLARIFICATION: When readiness is not-ready because the head differs from the reviewed head, what happens next?]
-[NEEDS CLARIFICATION: Does 'readiness marker' in FR-008 mean a judged-ready (awaiting-merge) record or the loop's readiness-step item marker?]
-[NEEDS CLARIFICATION: Are directed reviews checked against and counted toward the hard round budget?]
-[NEEDS CLARIFICATION: On a PR under a durable hold, should a converged directed review write no marker at all, or write its marker carrying the hold's record unchanged?]
+- Which action clears a durable hold by hand, and whose account counts as
+  "a person", is decided at the plan stage.

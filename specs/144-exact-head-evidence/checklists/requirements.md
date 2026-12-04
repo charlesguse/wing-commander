@@ -35,6 +35,14 @@
   #1471 budget past convergence, #1495 who may clear a durable hold) were
   answered on lifecycle issue #1503 and folded into the spec (see its
   Clarifications section): Q1 B, Q2 A, Q3 C.
+- All six round-2 spec review questions (resume after a budget stall,
+  SKIPPED entries and the per-run rule, reviewed-head mismatch, meaning of
+  "readiness marker", directed reviews and the round cap, a converged
+  directed review on a held PR) were answered on #1503 and folded in
+  (round 2 of the Clarifications section; FR-001, FR-004, FR-007, FR-008,
+  FR-009, new FR-014, SC-003, User Stories 1–4). No open markers remain.
+- Which action clears a durable hold by hand, and whose account counts, is
+  left to the plan stage.
 - The spec names repository concepts (`lint` aggregate check, readiness
   marker, not-ready hold) because they are the domain vocabulary of the
   owner who reads it, not implementation choices.
