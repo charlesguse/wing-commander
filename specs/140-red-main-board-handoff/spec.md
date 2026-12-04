@@ -119,7 +119,7 @@ The cheapest way to turn a gate green is to weaken it. When the board loop's fix
 - **FR-006**: The suspect merge MUST be the merge at the head of the red run. When one or more merges landed since the default branch's last green suite run, the item MUST also list each of them. When no earlier green run is found, the item MUST say so.
 - **FR-007**: Having filed the item, the same run MUST dispatch a board-loop run immediately, rather than leave the item for the next scheduled pass.
 - **FR-008**: The suite workflow MUST NOT gain an agent step, and the red path MUST hold no write credential beyond what filing or updating that one item and dispatching one board-loop run need. The decision to re-run, file and dispatch MUST be made by deterministic code (constitution IX), not by a model.
-- **FR-009**: The filed item MUST enter the board loop through an authorization it already accepts (constitution V, X): a filing the pipeline makes under a label only it applies, or a line in the Maintenance backlog. It MUST NOT require a new kind of entry that the loop's authorization rules do not already name.
+- **FR-009**: The filed item MUST enter the board loop through an authorization it already accepts (constitution V, X): a filing the pipeline makes under a label only it applies. It MUST NOT be a Maintenance backlog line, which constitution X takes only while `WING_COMMANDER_BOARD_BACKLOG_LINES` is on and only when no eligible issue is waiting. It MUST NOT require a new kind of entry that the loop's authorization rules do not already name.
 
 **Working it first**
 
@@ -159,3 +159,9 @@ The cheapest way to turn a gate green is to weaken it. When the board loop's fix
 - Whether a release should refuse while the default branch's latest suite run is red is deferred until there are a few weeks of data on how often red is real; it is out of scope here.
 - This feature is an early exercise of the board loop merging its own fix pull request, and possibly one that edits a workflow file; both remain under the existing `WING_COMMANDER_BOARD_AUTO_MERGE` and workflow-push settings, which this feature does not change.
 - Out of scope: reverting merges automatically, and a merge queue.
+
+[NEEDS CLARIFICATION: When the board loop has an item mid-flight across runs, does the red-default-branch item wait for it to finish or be held, or take over at once?]
+[NEEDS CLARIFICATION: Does a red-default-branch item wait while an implement cycle is in flight (board-loop entry gate 2), or bypass that stand-down?]
+[NEEDS CLARIFICATION: When the default branch is green again before the loop takes the item, should triage close it on new deterministic evidence, or hand it over under board:stalled as triage does today?]
+[NEEDS CLARIFICATION: Is there one open red-default-branch item at a time, or one per broken gate, when a later run fails a mix of covered and new gates?]
+[NEEDS CLARIFICATION: Is a red workflow_dispatch suite run on the default branch re-run, filed and dispatched like a push or scheduled run?]
