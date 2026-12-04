@@ -130,9 +130,11 @@ def pause_vars(text):
     return sorted(set(PAUSE_VAR_RE.findall(text or "")))
 
 
-def gather_facts(changed_paths, vars_map, root="."):
+def gather_facts(changed_paths, vars_map, root=""):
     """The tree-derived facts decide_from_facts() needs, read off the checked
-    out default branch (the merge itself is in it)."""
+    out default branch (the merge itself is in it). `root` stays "" (the
+    working directory): a "." prefix would make every path "./.github/..."
+    and never equal the repo-relative names the rest of the step compares."""
     from wc_board_status import _switch_on
     dispatchable, uses_graph = scan_dispatchable_and_uses_graph(
         os.path.join(root, WORKFLOWS_DIR))
@@ -147,8 +149,8 @@ def gather_facts(changed_paths, vars_map, root="."):
                 continue
             with open(os.path.join(root, member), encoding="utf-8") as fh:
                 text = fh.read()
-            if member == path and any(_switch_on((vars_map or {}).get(v))
-                                      for v in pause_vars(text)):
+            if path not in paused and any(_switch_on((vars_map or {}).get(v))
+                                          for v in pause_vars(text)):
                 paused.append(path)
             if is_agent_bearing(text) and path not in agent_bearing:
                 agent_bearing.append(path)
@@ -295,11 +297,15 @@ def finish(decision, run, merge_sha):
 # --------------------------------------------------------------------- CLI
 
 def pick_merged_pr(pr_list, sha):
-    """The merged PR whose merge commit is SHA, from `commits/SHA/pulls`."""
-    for pr in pr_list or ():
-        if pr.get("merged_at") and pr.get("merge_commit_sha") == sha:
+    """The merged PR for SHA, from `commits/SHA/pulls`: the one whose merge
+    commit is SHA (squash, merge commit); else, for a rebase merge (whose
+    merge_commit_sha is not the pushed commit), the only merged PR the
+    endpoint lists. Several merged PRs and none exact is ambiguous: None."""
+    merged = [pr for pr in pr_list or () if pr.get("merged_at")]
+    for pr in merged:
+        if pr.get("merge_commit_sha") == sha:
             return pr
-    return None
+    return merged[0] if len(merged) == 1 else None
 
 
 def _load(path, default):

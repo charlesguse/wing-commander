@@ -9,6 +9,7 @@ one job, no agent, default-branch guard and kill switch; FR-013..FR-016) and
 fails when a copy of the shared rules reappears in a workflow or another
 script (SC-006). Each check is shown to fail by mutating a copy in memory.
 """
+import contextlib
 import glob
 import json
 import os
@@ -117,6 +118,89 @@ def check_outcome_rules():
     return problems
 
 
+@contextlib.contextmanager
+def _in_dir(path):
+    """The scan reads repo-relative paths off the working directory."""
+    here = os.getcwd()
+    os.chdir(path)
+    try:
+        yield
+    finally:
+        os.chdir(here)
+
+
+def check_real_tree():
+    """T030: gather_facts over this repository's own workflows must find a
+    dispatchable wrapper, drop board-loop.yml and mark every wrapper whose reach
+    passes a model credential as agent-bearing. A scan that filters out
+    everything passes fixtures and is dead code at runtime."""
+    problems = []
+    with _in_dir(REPO):
+        facts = mr.gather_facts([], {})
+    if not facts["dispatchable"]:
+        problems.append("gather_facts finds no dispatchable wrapper in the repository's own tree")
+    kept, dropped = mr.narrow(facts)
+    if mr.BOARD_LOOP_WORKFLOW in kept:
+        problems.append("board-loop.yml is in the kept set")
+    if mr.BOARD_LOOP_WORKFLOW in facts["dispatchable"] \
+            and dropped.get(mr.BOARD_LOOP_WORKFLOW) != "not-dispatchable-unattended":
+        problems.append("board-loop.yml is not dropped as not-dispatchable-unattended")
+    for path in facts["dispatchable"]:
+        agent = False
+        for member in mr.reach(path, facts["uses_graph"]):
+            full = os.path.join(REPO, member)
+            if member.endswith((".yml", ".yaml")) and os.path.isfile(full):
+                with open(full, encoding="utf-8") as fh:  # noqa: E501
+                    agent = agent or mr.is_agent_bearing(fh.read())
+        if agent != (path in facts["agent_bearing"]):
+            problems.append("{0}: agent_bearing disagrees with its reach".format(path))
+    return problems
+
+
+def check_pick_merged_pr():
+    """T031: squash/merge-commit (exact sha) and rebase (sole merged PR)."""
+    problems = []
+    merged = {"number": 7, "merged_at": "t", "merge_commit_sha": "abc"}
+    other = {"number": 8, "merged_at": "t", "merge_commit_sha": "zzz"}
+    open_pr = {"number": 9, "merged_at": None, "merge_commit_sha": "abc"}
+    if (mr.pick_merged_pr([open_pr, merged], "abc") or {}).get("number") != 7:
+        problems.append("pick_merged_pr misses a squash/merge-commit merge")
+    if (mr.pick_merged_pr([merged], "pushed") or {}).get("number") != 7:
+        problems.append("pick_merged_pr misses a rebase merge (sole merged PR)")
+    if mr.pick_merged_pr([merged, other], "pushed") is not None:
+        problems.append("pick_merged_pr guesses between two merged PRs")
+    if mr.pick_merged_pr([open_pr], "abc") is not None:
+        problems.append("pick_merged_pr returns an unmerged PR")
+    return problems
+
+
+def check_paused_reach():
+    """T032: a kill switch read by a workflow in the wrapper's reach, not its own
+    text, pauses the wrapper."""
+    import tempfile
+    problems = []
+    with tempfile.TemporaryDirectory() as root:
+        wf = os.path.join(root, ".github", "workflows")
+        os.makedirs(wf)
+        with open(os.path.join(wf, "w.yml"), "w", encoding="utf-8") as fh:
+            fh.write("name: w\nrun-name: w ${{ inputs.attempt-token }}\non:\n  workflow_dispatch:\n"
+                     "    inputs:\n      attempt-token:\n        required: false\n"
+                     "jobs:\n  a:\n    uses: ./.github/workflows/r.yml\n")
+        with open(os.path.join(wf, "r.yml"), "w", encoding="utf-8") as fh:
+            fh.write("name: r\non:\n  workflow_call:\njobs:\n  a:\n    if: vars.WING_COMMANDER_X_PAUSED != 'true'\n"
+                     "    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n")
+        with _in_dir(root):
+            on = mr.gather_facts([], {"WING_COMMANDER_X_PAUSED": "true"})
+            off = mr.gather_facts([], {})
+    if ".github/workflows/w.yml" not in on["dispatchable"]:
+        problems.append("the synthetic wrapper is not dispatchable; the paused-reach case proves nothing")
+    elif ".github/workflows/w.yml" not in on["paused"]:
+        problems.append("a kill switch read by a reached workflow does not pause the wrapper")
+    if off["paused"]:
+        problems.append("a wrapper is paused with no switch set")
+    return problems
+
+
 def check_workflow(text):
     """[problem] for the workflow's shape (FR-013..FR-016, FR-015)."""
     problems = []
@@ -206,6 +290,9 @@ def main():
     fixtures = load_fixtures(FIXTURES)
     problems += check_fixture_set(fixtures)
     problems += check_outcome_rules()
+    problems += check_real_tree()
+    problems += check_pick_merged_pr()
+    problems += check_paused_reach()
     with open(WORKFLOW, encoding="utf-8") as fh:
         workflow_text = fh.read()
     problems += check_workflow(workflow_text)
