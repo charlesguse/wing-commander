@@ -155,3 +155,8 @@ The register `.github/scripts/repo-only-reusable-workflows.json` tells the gate 
 - Composite walking covers local composites only (`./` references). Remote actions and reusable workflows are not walked; a reusable workflow runs in its own job with its own workspace.
 - Gates 104 and 125 keep only their own trusted-copy step checks, as spec 132 left them; this feature does not move rules between gates.
 - This feature does not change the published contract: no stage workflow input, secret or output changes. A required restructuring that would is raised to the owner (FR-013).
+
+[NEEDS CLARIFICATION: Should a #611 guard run restore a nested copy's trust only after git-based placements (actions/checkout clean: false, run: git checkout/switch/reset/pull/merge/rebase), the only ones it can detect, and only for .wing-commander-pipeline/?]
+[NEEDS CLARIFICATION: Does a restoring step (cleaning re-checkout or #611 guard) that carries an if: or continue-on-error count as restoring trust?]
+[NEEDS CLARIFICATION: Where is a placement whose target the gate cannot resolve applied?]
+[NEEDS CLARIFICATION: Should FR-005 also read single-file cp, mv and rsync into the workspace as placements, or should the contract record that step-written content outside the fixed list is a known limit?]
