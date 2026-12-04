@@ -40,5 +40,10 @@
 - Two further clarifications were resolved on 2026-12-04, posted on lifecycle issue #1316:
   - Q1 (live `cp`/`mv` steps writing to environment-variable targets): option 2. FR-016 now resolves variables with a literal value in a step, job or composite `env:` before falling back to `.`, and stays fail-closed for the rest. FR-013 has the plan stage report the remaining flagged-job count before implement starts. FR-014, FR-015, the edge cases and the assumptions were updated.
   - Q2 (owner's answer, option 3): after a non-git placement, a cleaning re-checkout restores trust only when a recognised removal of the nested copy's directory comes first, so a planted `.git/` config or hooks cannot survive. After git checkout-style placements, FR-003 (i) and (ii) stand. FR-003, scenario 1.5, FR-004, FR-014 and the assumptions were updated.
+- Three round-3 clarifications were resolved on 2026-12-04 (option 1 on each), posted on lifecycle issue #1316:
+  - Q1: a restore counts for a later `./` step only when that step's `if:` carries no `always()`, `!cancelled()` or `failure()`, or is gated on the restoring step's success (FR-003, scenario 1.5, FR-004, FR-014, edge cases).
+  - Q2: the removal-before-re-checkout rule after a non-git placement applies to every copy, the workspace root included (FR-003, scenario 1.5, FR-004, FR-014, the `.` cleaning-checkout edge case).
+  - Q3: an `env:` literal is not used, and the variable is treated as unresolved, when the `run:` script reassigns it or an earlier step in the job writes `$GITHUB_ENV` (FR-016, FR-014, FR-015, edge cases, assumptions).
+  - The reply also folded the composite path mapping: a `./` composite path inside a trusted copy resolves against the checked-in tree relative to that copy's root (FR-010); the exact rule and SC-003's audit listing are plan-stage notes.
 - The feature is a gate over workflow files, so its subject matter (workflow steps, action names, git commands) is named in requirements as the domain, not as an implementation choice. How the gate is built is left to the plan.
 - Items marked incomplete require spec updates before `/speckit-clarify` or `/speckit-plan`.
