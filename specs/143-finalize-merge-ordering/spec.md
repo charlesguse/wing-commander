@@ -128,3 +128,6 @@ As a maintainer, I want a gate that fails if a later change lets the harness mer
 - rebase.yml's force-push of the spec branch remains the most likely cause of a failed metadata push, and this feature does not change rebase.yml.
 - The harness's existing allowance (`GATE_BLOCKED_ALLOWANCE_SECONDS`) for a stage that never reports is reused for any new wait rather than introducing a new limit.
 - #932's decision that the harness waits for the stage to report its PR before merging stands; this feature tightens what "reported" means rather than reversing it.
+
+[NEEDS CLARIFICATION: When a failed finalize run leaves stage:stalled on the issue (which its stalled job always does), should the harness end the attempt with the existing fail-incomplete stall verdict or with FR-007b's fail-wrong-output naming the run?]
+[NEEDS CLARIFICATION: How should the harness end its attempt when the current finalize run completes with a conclusion other than success, failure or cancelled (e.g. timed_out, startup_failure)?]
