@@ -218,8 +218,8 @@ def check_workflow(text):
             problems.append("job {0} holds write permissions {1}".format(name, writes))
     redrive = jobs.get("redrive") or {}
     if sorted(k for k, v in (redrive.get("permissions") or {}).items() if v == "write") \
-            != ["actions", "pull-requests"]:
-        problems.append("job redrive must hold exactly actions: write and pull-requests: write")
+            != ["actions", "issues", "pull-requests"]:
+        problems.append("job redrive must hold exactly actions, issues and pull-requests: write")
     if "wing-commander-watch-guard" not in text or "WING_COMMANDER_MERGE_REDRIVE_PAUSED" not in text:
         problems.append("the default-branch guard and the kill switch are not wired (FR-013/FR-014)")
     if re.search(r"claude-code-action|anthropic|oauth[-_]token", text, re.I):

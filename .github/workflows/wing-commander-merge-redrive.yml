@@ -25,6 +25,7 @@ permissions:
   contents: read
   actions: read
   pull-requests: read
+  issues: read
 
 jobs:
   decide:
@@ -94,6 +95,7 @@ jobs:
       contents: read
       actions: write
       pull-requests: write
+      issues: write
     steps:
       - name: Checkout
         uses: actions/checkout@v7
