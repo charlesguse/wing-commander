@@ -154,3 +154,5 @@ Requirement numbers from spec 130 at `9478cf2` are given in brackets for traceab
 - No reminder or timeout is added for an unanswered question: Board status (FR-008) is the owner's single view of what waits on them.
 - The literal form of the awaiting-decision annotation, the backlog-edit operation that moves an answered line out with its identifier kept, how the option is carried into the fix prompt, the `verify-board-backlog-lines.py` fixtures for kept and hand-removed identifiers, the pinned SC-001 replay, and the outcome's name in the route schema and `board_route_backstop.py` are plan-stage decisions (spec 130 review round 2's plan notes).
 - Edits to #889's body continue to go only through the existing fetch-apply-write-read-back path (`board_backlog_edit.py`).
+
+[NEEDS CLARIFICATION: When a maintainer deletes an answered line's [wc:<id> ...) token by hand (held or not), does the answer survive or is it withdrawn?]
