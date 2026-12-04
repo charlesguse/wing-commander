@@ -1805,6 +1805,15 @@ def check_pr_conversation_spin_off(path=PR_CONVERSATION):
         problems.append(f"{path}: step {PRC_RESULT_ID!r} does not recover the new-spec "
                         f"artifact by `--label spec-proposal`, so an issue the agent filed "
                         f"but did not report would not be found (check 8).")
+    # Shared review of #1481, F1-1: the board loop files spec-proposal issues
+    # as the same App, so the recovery takes a URL only when exactly one
+    # issue matches; newest-first `.[0]` could record a board-loop proposal.
+    proposal_list = re.search(r"--label spec-proposal --state all[^\n]*\n[^\n]*--jq \"([^\n]*)", recovery)
+    if proposal_list is None or "if length == 1 then .[0].url else empty end" not in proposal_list.group(1):
+        problems.append(f"{path}: step {PRC_RESULT_ID!r} recovers the new-spec artifact "
+                        f"without requiring exactly one matching spec-proposal issue, so a "
+                        f"board-loop proposal filed in the same window can be recorded "
+                        f"instead (check 8).")
     if not any("wing-commander-board-labels" in str(step.get("uses") or "")
                and "spec-proposal" in str((step.get("with") or {}).get("labels") or "").split()
                for step in steps[:agent_at]):
@@ -1852,6 +1861,11 @@ def _self_test_pr_conversation_spin_off(tmpdir):
            'python3 -I .wing-commander-pipeline/.github/scripts/board_roadmap.py')
     caught("act-result recovers by --label spec-request",
            "--label spec-proposal --state all", "--label spec-request --state all")
+    caught("act-result recovery takes the newest of several spec-proposal issues",
+           "| if length == 1 then .[0].url else empty end\" 2>/dev/null) || artifact_url=\"\"\n"
+           "                ;;\n              small-unrelated-change)",
+           "| .[0].url // empty\" 2>/dev/null) || artifact_url=\"\"\n"
+           "                ;;\n              small-unrelated-change)")
     caught("no label step before the agent",
            "          labels: spec-proposal\n", "")
     caught("no Roadmap listing", "board_roadmap.py --proposal", "board_backlog_edit.py --proposal")

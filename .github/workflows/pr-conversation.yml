@@ -2680,9 +2680,14 @@ jobs:
           if [ "$OUT_OF_PR" = "true" ] && [ "$mutated" = "true" ] && [ -z "$artifact_url" ]; then
             case "$EFFECTIVE_CATEGORY" in
               new-functionality)
+                # The board loop files spec-proposal issues as the same App,
+                # so one filed during this leg is indistinguishable from the
+                # agent's: take a URL only when exactly one issue matches, and
+                # otherwise fall through to the loud failure below rather
+                # than record the wrong issue (shared review of #1481, F1-1).
                 [ "$EFFECTIVE_FOLD_TARGET" = "new-spec" ] && artifact_url=$(gh issue list -R "$GITHUB_REPOSITORY" \
                   --label spec-proposal --state all --limit 20 --json url,createdAt,author \
-                  --jq "[.[] | select(.createdAt >= \"$LEG_START\") | select(.author.login == \"$BOT_LOGIN\")] | .[0].url // empty" 2>/dev/null) || artifact_url=""
+                  --jq "[.[] | select(.createdAt >= \"$LEG_START\") | select(.author.login == \"$BOT_LOGIN\")] | if length == 1 then .[0].url else empty end" 2>/dev/null) || artifact_url=""
                 ;;
               small-unrelated-change)
                 artifact_url=$(gh pr list -R "$GITHUB_REPOSITORY" --base "$DEFAULT_BRANCH" \
