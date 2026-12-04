@@ -175,3 +175,5 @@ The cheapest way to turn a gate green is to weaken it. When the board loop's fix
 - Whether a release should refuse while the default branch's latest suite run is red is deferred until there are a few weeks of data on how often red is real; it is out of scope here.
 - This feature is an early exercise of the board loop merging its own fix pull request, and possibly one that edits a workflow file; both remain under the existing `WING_COMMANDER_BOARD_AUTO_MERGE` and workflow-push settings, which this feature does not change.
 - Out of scope: reverting merges automatically, and a merge queue.
+
+[NEEDS CLARIFICATION: When a later confirmed-red run updates the open red-default-branch item (FR-012) instead of filing one, must it also dispatch a board-loop run?]
