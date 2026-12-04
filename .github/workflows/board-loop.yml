@@ -2266,6 +2266,7 @@ jobs:
         env:
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
           ISSUE_NUMBER: ${{ inputs.directed-issue }}
+          DIRECTED_STAGE: ${{ inputs.directed-stage }}
           BOT_LOGIN: ${{ steps.ctx.outputs.bot-slug }}[bot]
         run: |
           set -uo pipefail
@@ -2295,9 +2296,9 @@ jobs:
           reason="$(printf '%s' "$result" | jq -r '.reason // empty')"
           echo "admitted=$admitted" >> "$GITHUB_OUTPUT"
           if [ "$admitted" = "true" ]; then
-            echo "board-loop: directed ${{ inputs.directed-stage }} run admitted for issue #$ISSUE_NUMBER." >> "$GITHUB_STEP_SUMMARY"
+            echo "board-loop: directed $DIRECTED_STAGE run admitted for issue #$ISSUE_NUMBER." >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "board-loop: directed ${{ inputs.directed-stage }} run stood down -- issue #$ISSUE_NUMBER is excluded from the board ($reason). Nothing was changed." >> "$GITHUB_STEP_SUMMARY"
+            echo "board-loop: directed $DIRECTED_STAGE run stood down -- issue #$ISSUE_NUMBER is excluded from the board ($reason). Nothing was changed." >> "$GITHUB_STEP_SUMMARY"
             jq -n --arg reason "$reason" '{reason: $reason}' > "$RUNNER_TEMP/directed-stand-down.json"
           fi
 
