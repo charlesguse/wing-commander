@@ -76,6 +76,18 @@
   `github.token` and nothing else. The round's fifth finding was folded into
   FR-012, which now declares its amendment of spec 133's post-agent-verdict
   data-model row, live contract and Gate 193.
+- The round-5 review markers were resolved from the sixth reply on #1504
+  (2026-12-04): agent jobs may also hold
+  `WING_COMMANDER_CONTAINER_REGISTRY_PASSWORD`, only as
+  `container.credentials`, and Gate 181 allows exactly that placement
+  (FR-006, SC-001); act's allowlist limit covers only the `gh` and network
+  surface, keeping its file-edit and local `git` tools but no `git push`
+  (FR-006, User Story 2 scenario 2); the publish job's manual-step executor
+  is dropped and manual steps keep spec 033's and spec 146 FR-004's routing,
+  unamended (FR-016, User Story 2 scenario 5, superseding the round-4
+  manual-step answer); act's relay-risk marker moves to a pre-agent job
+  holding the App token and running no agent code, and the stop leg keeps
+  its own `actions: write` job (FR-006, User Story 2 scenario 6).
 - The subject of this feature is CI infrastructure, so workflow, job and
   credential names are the domain vocabulary, not implementation choices.
   Gate numbers, file names and job layout are left to the plan.
