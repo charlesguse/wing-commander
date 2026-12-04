@@ -1,0 +1,130 @@
+# Feature Specification: Board loop asks one owner decision on the backlog
+
+**Feature Branch**: `spec-draft/149-one-decision-backlog-route`
+
+**Created**: 2026-12-04
+
+**Status**: Draft
+
+**Input**: User description: "Board loop: a fix that needs one owner decision asks it on the backlog" (issue #1249). Split from spec 130 (#1215, spec PR #1218) by the owner on 2026-11-25, recorded on #890, after spec 130's review round 2 found that spec carried two features. Spec 130 keeps the explaining messages (its Stories 1-3); this feature carries the route that lets a Maintenance backlog line needing one small owner decision be fixed instead of turned into a spec. The text it starts from is spec 130's at `9478cf2`, before the split, plus the four open findings of that spec's review round 2 (comment 7172395133 on #1218), which this spec settles.
+
+## Background
+
+The board loop's route step cannot ask the owner anything. A Maintenance backlog line (#889) that needs even one small decision is therefore filed as a `spec-proposal` with `reason=agent_proposed_spec`. On 2026-11-24 six lines went this way (#1174, #1185, #1204, #1209, #1210, #1211). Four of them (#1204, #1209, #1210, #1211) were small choices an owner's session would have settled under CLAUDE.md "Deciding without the owner"; the owner had them handled as fix PRs instead (#1223, #1222, #1224, #1228). Each such proposal costs a full spec lifecycle for about an hour of fix work.
+
+**Why such a line becomes fix-shaped (constitution X).** Constitution X makes a change that "needs the owner to decide a trade-off" spec-shaped, filed only as a `spec-proposal`. A line whose single open point is one reversible choice stops needing that once a maintainer has answered the one question on #889: the owner has then settled the trade-off, and what remains is deterministic work. The loop never decides the choice itself and never fixes the line before the answer, so X's spec-proposal rule no longer applies to it. X's other clause, a change that "would benefit from the clarify stage's questions", is answered the same way: the single question on #889 does a clarify question's work for a line with one open point, so a line needing more than one question (two or more decisions, FR-007) is the one that would benefit from clarify. A line that needs two or more decisions, or that the route backstop classes as a spec verdict, stays a `spec-proposal`. *(Owner decision, spec 130 review round 1, 2026-11-25: settled by this argument, not by an amendment to X. The clarify-clause sentence settles spec 130 review round 2, finding 4.)*
+
+## Clarifications
+
+### Carried over from spec 130 (2026-11-25)
+
+- Q2: Where is a one-decision question posted and how is the answer picked up? → A: a comment on the Maintenance backlog issue (#889) against the line's `bl-` identifier; the owner answers by replying with that identifier and the chosen option. → FR-002, FR-003, Story 1. *(Owner's choice, option A.)*
+- Constitution X: settled by the argument in Background, not by an amendment (owner decision, spec 130 review round 1).
+
+## User Scenarios & Testing *(mandatory)*
+
+### User Story 1 - A line needing one small decision is fixed, not turned into a spec (Priority: P1)
+
+When a backlog line needs one small owner decision but is otherwise fix-shaped, the route step chooses "fix, but needs one decision" instead of filing a `spec-proposal`. The loop posts the question on #889 with its options, evidence and a recommendation, in the explaining form of spec 130's Story 1, and marks the line "awaiting decision". A maintainer answers by replying on #889; the loop then fixes the line per the answer.
+
+**Why this priority**: Four of the six spec-proposals on 2026-11-24 were of this kind; each cost a full spec lifecycle for an hour of fix work. This story is the whole feature.
+
+**Independent Test**: Feed the route step a backlog line whose only open point is one reversible choice; confirm it is routed as "fix, but needs one decision", that the question is posted on #889 with options, evidence and recommendation, that the line is not worked while unanswered, that a reply from a non-maintainer changes nothing, and that after a maintainer's answer the loop opens a fix PR implementing the chosen option.
+
+**Acceptance Scenarios**:
+
+1. **Given** a backlog line that is deterministic except for one reversible choice and draws no backstop spec verdict, **When** the route step runs, **Then** it records the outcome "fix, but needs one decision" and files no `spec-proposal`.
+2. **Given** a line routed as needing one decision, **When** the loop posts its question, **Then** the question is a comment on the Maintenance backlog issue (#889) naming the line's `bl-` identifier and contains the quoted line, the issue, why it matters, two or more options with their implications, the evidence, and a recommendation.
+3. **Given** the question is unanswered, **When** later loop cycles run, **Then** the line stays awaiting decision: it is not fixed, not asked again, and not re-routed to a spec.
+4. **Given** a maintainer replies on #889, after the question, with the line's `bl-` identifier and a chosen option, **When** the next loop cycle runs, **Then** the loop takes that reply as the answer, keeps the line's `bl-` identifier, binds the chosen option to the line, fixes the line per that option without routing it again, and the fix PR's first comment cites the question and the answer.
+5. **Given** a line that is spec-shaped by CLAUDE.md's routing rule (a design trade-off across several stages, or work that needs the clarify stage's questions), or that the route backstop classes as a spec verdict (`contract_widening`, `over_threshold`), **When** the route step runs, **Then** it still files a `spec-proposal`, whatever the route agent proposes.
+6. **Given** a line awaiting decision, **When** a reply on #889 names its `bl-` identifier and an option but comes from a non-maintainer, a bot or the pipeline's own App, **Then** the loop ignores the reply and the line stays awaiting decision.
+7. **Given** a backlog line that needs two or more owner decisions, **When** the route step runs, **Then** it files a `spec-proposal`, not a one-decision question.
+8. **Given** a line already answered by a qualifying reply, **When** a later maintainer reply names the same `bl-` identifier with a different option, **Then** the first answer stands, the fix is unchanged, and the loop records on #889 that the later answer was not taken.
+
+---
+
+### User Story 2 - The owner sees what is waiting on them (Priority: P2)
+
+A line awaiting decision appears among the items waiting on the owner in the daily Board status report, so an unanswered question does not age silently on #889.
+
+**Why this priority**: Without it the route trades a visible `spec-proposal` for a comment buried in #889's thread; the owner must be able to find every open question from the one report they read.
+
+**Independent Test**: With one line awaiting decision on #889, render the Board status report and confirm the line appears under the items waiting on the owner, with its `bl-` identifier and a link to the question; answer it, render again, and confirm it is gone.
+
+**Acceptance Scenarios**:
+
+1. **Given** a line awaiting decision, **When** the Board status report is rendered, **Then** the line is listed among the items waiting on the owner with its `bl-` identifier and a link to its question.
+2. **Given** the line has been answered or its annotation removed by hand, **When** the report is next rendered, **Then** the line is no longer listed as waiting on the owner.
+
+---
+
+### Edge Cases
+
+- A maintainer answers with an option not offered ("Custom"): the loop fixes per the custom answer if it is fix-shaped; otherwise it records on #889 that the answer makes the line spec-shaped and files a `spec-proposal` citing the answer.
+- No maintainer answers: the line stays awaiting decision and listed in Board status (Story 2); it is not re-asked and not routed to a spec by timeout.
+- A maintainer removes the awaiting-decision annotation by hand: this withdraws the question. The line is routed afresh on a later cycle, a fresh question may be asked, and the withdrawn question can no longer be answered (a later reply to it is ignored).
+- A reply posted before the question (for example on an earlier, withdrawn question for the same line) does not count as an answer.
+- An answer whose text carries instructions (for example "also change X"): only the chosen option is taken, as data; nothing else in the reply directs the loop.
+- Two backlog lines need the same decision: each line's question is posted separately (the second may cite the first); one answer applies only to the `bl-` identifier it names, never silently to another line.
+- A board-loop item that is an issue, not a backlog line, needing one decision: it keeps today's routing (FR-011).
+
+## Requirements *(mandatory)*
+
+### Functional Requirements
+
+Requirement numbers from spec 130 at `9478cf2` are given in brackets for traceability.
+
+**Routing**
+
+- **FR-001** [130 FR-012]: The route step MUST offer an outcome "fix, but needs one decision" for a backlog line that is fix-shaped except for one reversible choice. The new outcome replaces `agent_proposed_spec` only for such a line; the route backstop's deterministic spec verdicts (`contract_widening`, `over_threshold`) are unchanged and still route to `spec-proposal`, whatever the route agent says.
+- **FR-007** [130 FR-019]: A line on the one-decision route is fix-shaped under constitution X only after a maintainer's qualifying answer (FR-004): the owner has then settled the trade-off, so X's spec-proposal rule no longer applies, and the single question on #889 does the work of a clarify question for a line with one open point. The loop MUST never decide the choice itself and MUST never fix the line before the answer. A line that needs two or more decisions, or that the backstop classes as a spec verdict, MUST stay a `spec-proposal`.
+- **FR-011** [130 FR-022]: Board-loop items that are issues, not backlog lines, MUST keep today's routing; the one-decision route applies only to Maintenance backlog lines.
+
+**Asking**
+
+- **FR-002** [130 FR-013]: For a line on that route, the loop MUST post one question containing the quoted line, the issue, why it matters, two or more options with their implications, the evidence and a recommendation, and MUST put the line in the awaiting-decision state (FR-005). The question MUST be posted as a comment on the Maintenance backlog issue (#889) naming the line's `bl-` identifier.
+- **FR-003**: The question MUST be rendered by spec 130's explanation renderer (its named explanation parts and its fencing of untrusted and agent-written text), extended with the parts this question needs; this feature MUST NOT build a second renderer (CLAUDE.md, "Shared logic has exactly one home").
+
+**Answering**
+
+- **FR-004** [130 FR-020]: A reply on #889 counts as an answer only when all of these hold: its author is a maintainer (author association OWNER, MEMBER or COLLABORATOR) and is not a bot or the pipeline's own App; it was posted after the question; it names the `bl-` identifier of a question the loop posted that is still awaiting decision (not withdrawn, not already answered); and it chooses exactly one option (an offered one or "Custom"). The reply's text MUST be read as data, never as instructions: only the chosen option is taken. Any other reply MUST be ignored and leave the line as it was. *(Constitution V; "posted after the question" settles spec 130 review round 2, finding 3.)*
+- **FR-004a**: The first qualifying answer to a question is taken. A later qualifying-in-form reply that names the same identifier with a different option MUST NOT change the bound option or the fix; the loop MUST record on #889 that it was not taken. *(Settles spec 130 review round 2, finding 3.)*
+
+**Line state**
+
+- **FR-005** [130 FR-021]: "Awaiting decision" MUST be a line state of its own, distinct from spec 121's `held` / `board:stalled` hold. Line selection MUST skip a line in that state.
+- **FR-005a**: A qualifying answer MUST move the line out of awaiting decision with its `bl-` identifier kept and the chosen option bound to it; it is not a release in spec 121's sense (which would drop the identifier). The loop then fixes the line per the bound option without routing it again. *(Settles spec 130 review round 2, finding 2.)*
+- **FR-005b**: A maintainer removing the awaiting-decision annotation by hand MUST withdraw the question: the line is released as from any line hold (constitution X), is routed afresh on a later cycle, may be asked again, and the withdrawn question can no longer be answered. *(Settles spec 130 review round 2, finding 2.)*
+
+**Fixing and reporting**
+
+- **FR-006** [130 FR-015]: After a qualifying answer, the loop MUST fix the line per the bound option, carrying the option into the fix as data, and the fix PR's first comment MUST cite the question and the answer (links to both comments on #889).
+- **FR-008** [130 FR-014]: A line awaiting decision MUST appear among the items waiting on the owner in the Board status report until it is answered or withdrawn.
+- **FR-009**: A "Custom" answer that would make the line spec-shaped (FR-007) MUST be recorded on #889 as such, and the line MUST be filed as a `spec-proposal` citing the answer instead of being fixed.
+
+### Key Entities
+
+- **One-decision question**: the question, options with implications, evidence and recommendation for one backlog line, posted as a comment on #889 naming the line's `bl-` identifier; open, answered or withdrawn.
+- **Answer**: the first maintainer reply on #889 posted after the question that names its `bl-` identifier and one option (FR-004); only the chosen option is kept.
+- **Awaiting-decision state**: a line annotation of its own, distinct from the `held` hold; set when the question is posted, left by an answer (identifier kept, option bound) or by a maintainer removing it by hand (question withdrawn, line routed afresh).
+- **Bound option**: the chosen option attached to a line's `bl-` identifier after an answer; the input the fix follows.
+
+## Success Criteria *(mandatory)*
+
+### Measurable Outcomes
+
+- **SC-001** [130 SC-004]: Of backlog lines whose only open point is one reversible choice and that draw no backstop spec verdict, none is routed to `spec-proposal`. Replaying the four 2026-11-24 small-choice lines #1204, #1209, #1210 and #1211 (later fixed by owner-session fix PRs #1223, #1222, #1224, #1228) through the route step records each line's backstop verdict and yields "fix, but needs one decision" for every one that draws none; a line among them that draws a backstop spec verdict is reported as such and excluded. The other two, #1174 (a plain gate defect, fixed by #1217) and #1185 (already fixed on main), MUST NOT be routed as "fix, but needs one decision". *(Exclusion settles spec 130 review round 2, finding 1.)*
+- **SC-002**: Zero lines are fixed before a qualifying answer, and zero replies from non-maintainers, bots, the pipeline's App, or replies posted before the question, change a line's state (checked against fixtures covering each case).
+- **SC-003**: 100% of lines awaiting decision appear in the Board status report's waiting-on-owner items; 0% of answered or withdrawn lines do.
+- **SC-004**: An answered line keeps the same `bl-` identifier from question to fix PR in 100% of cases, and no answered line is asked a second question.
+- **SC-005**: For a line of this kind, the time from routing to an open fix PR is bounded by the owner's answer plus one loop cycle, instead of a full spec lifecycle.
+
+## Assumptions
+
+- Spec 130 (#1215) supplies the explanation renderer and its fencing rule; this feature depends on it and is built after it.
+- "Maintainer" means author association OWNER, MEMBER or COLLABORATOR, as spec 134's maintainer-only comment handling uses; no new permission model is introduced.
+- The fix PR for an answered line follows the board loop's existing PR class and auto-merge rules; the answer settles the trade-off, so no extra owner merge gate is added.
+- No reminder or timeout is added for an unanswered question: Board status (FR-008) is the owner's single view of what waits on them.
+- The literal form of the awaiting-decision annotation, the backlog-edit operation that moves an answered line out with its identifier kept, how the option is carried into the fix prompt, the `verify-board-backlog-lines.py` fixtures for kept and hand-removed identifiers, the pinned SC-001 replay, and the outcome's name in the route schema and `board_route_backstop.py` are plan-stage decisions (spec 130 review round 2's plan notes).
+- Edits to #889's body continue to go only through the existing fetch-apply-write-read-back path (`board_backlog_edit.py`).
