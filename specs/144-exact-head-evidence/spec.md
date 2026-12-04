@@ -153,7 +153,7 @@ and confirm neither reports the gate suite green.
    is evaluated, **Then** the SKIPPED entry is passed over, the success is
    the only remaining entry, and the gate-suite condition is met.
 5. **Given** a head where any remaining (non-SKIPPED, not superseded within
-   its own run) aggregate result is a failure, cancelled or pending,
+   its own run, not set aside by the existing `latest_per_check` rule) aggregate result is a failure, cancelled or pending,
    **When** readiness is evaluated, **Then** the gate-suite condition is
    unmet, whatever SKIPPED entries follow it.
 6. **Given** a head with a failed aggregate from one run and a later
@@ -329,7 +329,7 @@ the hold, and confirm the clearing is recorded against the exact head.
 ### Key Entities
 
 - **Judged head**: the single PR head commit read once at the start of a
-  readiness evaluation, or the merged commit for an audit; every condition
+  readiness evaluation, or, for an audit, the pull request's last head before the merge (spec 125's `last_head`, never the squash commit on `main`); every condition
   is evaluated against it.
 - **Reviewed head**: the head commit the last converged review covered, as
   recorded by the review job.
@@ -384,3 +384,5 @@ the hold, and confirm the clearing is recorded against the exact head.
   behaviour changes.
 - Which action clears a durable hold by hand, and whose account counts as
   "a person", is decided at the plan stage.
+
+[NEEDS CLARIFICATION: When a person removes board:stalled from a not-ready handover (resume clause 0.5a, head moved), does the PR get a fresh round budget like clause 2b, or keep round + 1 under the hard cap?]
