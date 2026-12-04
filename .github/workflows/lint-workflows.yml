@@ -5138,6 +5138,16 @@ jobs:
         with:
           persist-credentials: false
 
+      # Gate 205 — every repository variable a workflow or composite action
+      # reads has a row in docs/setup.md section 3, its one home for what a
+      # variable means (#1472). See verify-setup-variable-rows.py.
+      - name: Gate 205 — every repository variable a workflow reads has a setup.md row
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-setup-variable-rows.py
+      - name: Gate 205 self-test — a missing row, a row in another section and prose fail; a templated row covers its names
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-setup-variable-rows.py --self-test
+
       # Gate 128 — specs/074-serialized-fold-dispatch (FR-021/FR-022): the
       # fold-queue admission wiring actually serializes every stage-9
       # concurrency contender through a ticket, and fold-cycle-guard.yml's
