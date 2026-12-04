@@ -3,7 +3,7 @@
   "spec_dir": "specs/148-directed-run-exclusion",
   "feature_num": "148",
   "stage": "implement",
-  "iteration": 3,
+  "iteration": 4,
   "spec_branch": "spec/148-directed-run-exclusion",
   "truncated_count": 0,
   "truncated_tier": null,
