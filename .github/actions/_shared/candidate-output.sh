@@ -64,3 +64,33 @@ wc_candidate_commit() {
   }
   printf '%s\n' "$message" | git commit-tree "$tree" -p "$parent"
 }
+
+# wc_fetch_release_source VERSION DIR -- clone upstream Spec Kit's source at
+# the tag vVERSION into DIR (removed first), for check_version_bump_paths.py's
+# --release-dir: the release's own bytes that every changed `.specify/scripts/`
+# file must match (owner decision, 2026-12-04 -- see that script's
+# docstring). The credentialed job fetches it itself, never from the
+# candidate's output; cloning runs nothing from it (no hooks are cloned,
+# and git-push-hardening.sh's environment keeps the runner's own config
+# out), and symlinks check out as plain files, which the comparison then
+# refuses to match. A failed clone is retried once, after a short pause, so
+# one transient github.com failure does not fail an otherwise valid bump
+# (finding 2 of PR #1514's round-4 review). Prints an ::error:: and returns
+# 1 when the tag cannot be fetched on either try.
+wc_fetch_release_source() {
+  local version="$1" dir="$2" try
+  for try in 1 2; do
+    rm -rf "$dir"
+    if git -c core.symlinks=false clone --quiet --depth 1 --no-tags --branch "v$version" \
+      https://github.com/github/spec-kit.git "$dir"; then
+      return 0
+    fi
+    if [ "$try" = 1 ]; then
+      echo "::warning::candidate output: fetching Spec Kit v$version's source failed; retrying once" >&2
+      sleep 5
+    fi
+  done
+  rm -rf "$dir"
+  echo "::error::candidate output: could not fetch Spec Kit v$version's source to pin the installed Spec Kit scripts against" >&2
+  return 1
+}

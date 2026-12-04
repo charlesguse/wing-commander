@@ -62,6 +62,11 @@ case " $* " in
     cat "$GH_COMMENTS_JSONL"
     exit 0
     ;;
+  *" api "*"/issues/"*)
+    # The round-4 review of #1517: the backlog close guard's issue read.
+    echo '{"number": 501, "title": "a defect", "labels": []}'
+    exit 0
+    ;;
 esac
 exit 0
 """

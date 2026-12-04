@@ -24,6 +24,9 @@ CAND_STEP='auto-update-spec-kit__prepare-candidate__*write-version-bump-diff*.sh
 STEP='auto-update-spec-kit__prepare__*write-version-bump-diff*.sh'
 REQ_STEP='auto-update-spec-kit__prepare__*require-the-candidate-job*.sh'
 
+# The candidate step stamps its result envelope with the run and attempt.
+export GITHUB_RUN_ID=1001 GITHUB_RUN_ATTEMPT=1
+
 mkopts() { printf '{\n  "ai": "claude",\n  "here": true,\n  "script": "sh",\n  "speckit_version": "%s"\n}\n' "$1" > .specify/init-options.json; }
 
 build() { # build -> echoes work repo path; a consumer repo pinned at 0.12.4
@@ -151,15 +154,39 @@ prep_checkout() { # prep_checkout <candidate checkout> -> echoes its path
   git -C "$p" config user.email t@t; git -C "$p" config user.name t
   mkdir -p "$p/.wing-commander-pipeline/.github/actions"
   cp -r "$REPO/.github/actions/_shared" "$p/.wing-commander-pipeline/.github/actions/_shared"
+  # The version-bump path allowlist the step runs (spec 136, FR-005).
+  mkdir -p "$p/.wing-commander-pipeline/.github/scripts"
+  cp "$REPO/.github/scripts/check_version_bump_paths.py" "$p/.wing-commander-pipeline/.github/scripts/"
+  # No network here: the release's source is the fixture release_source
+  # builds, standing in for upstream's tag (wc_fetch_release_source).
+  cat >> "$p/.wing-commander-pipeline/.github/actions/_shared/candidate-output.sh" <<'FETCH'
+wc_fetch_release_source() {
+  echo "$1" >> "${WC_TEST_FETCH_LOG:-/dev/null}"
+  rm -rf "$2"
+  [ -d "${WC_TEST_RELEASE:-}" ] || return 1
+  cp -r "$WC_TEST_RELEASE" "$2"
+}
+FETCH
   printf '%s' "$p"
 }
+# release_source <version> -> echoes a directory holding what mk_uvx's stub
+# installs to .specify/scripts/, at upstream's own paths: the release the
+# bump's scripts must match byte for byte (owner decision, 2026-12-04).
+release_source() {
+  local d; d="$(mktemp -d)/spec-kit"
+  mkdir -p "$d/scripts/bash"
+  echo "echo common at $1" > "$d/scripts/bash/common.sh"
+  echo "echo resolve-template at $1" > "$d/scripts/bash/resolve-template.sh"
+  printf '%s' "$d"
+}
+export WC_TEST_RELEASE; WC_TEST_RELEASE="$(release_source 0.16.4)"
 # What "Download the candidate's upgrade output" does: the bundle lands in a
 # directory of its own under RUNNER_TEMP.
 hand_over() {
   mkdir -p "$RUNNER_TEMP/prepare-candidate"
-  cp "$RUNNER_TEMP/candidate.bundle" "$RUNNER_TEMP/prepare-candidate/candidate.bundle"
+  cp "$RUNNER_TEMP/candidate-out/candidate.bundle" "$RUNNER_TEMP/prepare-candidate/candidate.bundle"
 }
-no_candidate_bundle() { [ -e "$RUNNER_TEMP/candidate.bundle" ] && echo yes || echo no; }
+no_candidate_bundle() { [ -e "$RUNNER_TEMP/candidate-out/candidate.bundle" ] && echo yes || echo no; }
 
 echo "=== Scenario 5a: candidate regenerated, committed, and bundled ==="
 R="$(build)"; new_step_env; cd "$R"
@@ -171,7 +198,20 @@ run_step "$CAND_STEP" >"$WORK/cand.log" 2>&1
 RCC=$?
 sed 's/^/      /' "$WORK/cand.log" | head -5
 check "S5a candidate step exit code" "$RCC" "0"
-check "S5a the candidate job hands on a bundle" "$([ -s "$RUNNER_TEMP/candidate.bundle" ] && echo yes || echo no)" "yes"
+check "S5a the candidate job hands on a bundle" "$([ -s "$RUNNER_TEMP/candidate-out/candidate.bundle" ] && echo yes || echo no)" "yes"
+# Its envelope, written by prepare-candidate's own envelope step through the
+# one writer (validate_candidate_result.py --write, from the pipeline
+# checkout the job makes after the candidate step), is one prepare's
+# validator accepts.
+mkdir -p .wing-commander-pipeline/.github/scripts
+cp "$REPO/.github/scripts/validate_candidate_result.py" .wing-commander-pipeline/.github/scripts/
+run_step 'auto-update-spec-kit__prepare-candidate__*write-the-candidate-result-envelope*.sh' \
+  >"$WORK/envelope.log" 2>&1
+check "S5a the envelope writer exit code" "$?" "0"
+check "S5a the candidate's result envelope validates" \
+  "$(CANDIDATE_CLAIM=true WANT_ATTEMPT=1 WANT_VERSION=0.16.4 GITHUB_OUTPUT= \
+     python3 -I "$REPO/.github/scripts/validate_candidate_result.py" --kind prepare-diff \
+     --dir "$RUNNER_TEMP/candidate-out" | sed -n 's/^action=//p')" "proceed"
 check "S5a the candidate job makes no branch of its own" \
   "$(git for-each-ref --format='%(refname)' 'refs/heads/auto-update-spec-kit/*' | wc -l | tr -d ' ')" "0"
 P="$(prep_checkout "$R")"; hand_over; cd "$P"
@@ -299,7 +339,8 @@ export DB=main CANDIDATE=0.16.4 BOT_SLUG=wing-commander
 # default branch never had.
 git commit -q --allow-empty -m "not on the default branch"
 echo x > stray; git add stray; git commit -qm "candidate output"
-git bundle create -q "$RUNNER_TEMP/candidate.bundle" HEAD 2>/dev/null
+mkdir -p "$RUNNER_TEMP/candidate-out"
+git bundle create -q "$RUNNER_TEMP/candidate-out/candidate.bundle" HEAD 2>/dev/null
 P8="$(prep_checkout "$R8")"; hand_over; cd "$P8"
 run_step "$STEP" >"$WORK/prep8.log" 2>&1
 check "S5g step fails" "$?" "1"
@@ -314,12 +355,70 @@ echo "=== Scenario 5h: a root commit (no parent) is refused ==="
 R9="$(build)"; new_step_env; cd "$R9"
 export DB=main CANDIDATE=0.16.4 BOT_SLUG=wing-commander
 git checkout -q --orphan rootless; echo x > stray; git add -A; git commit -qm "candidate output"
-git bundle create -q "$RUNNER_TEMP/candidate.bundle" HEAD 2>/dev/null
+mkdir -p "$RUNNER_TEMP/candidate-out"
+git bundle create -q "$RUNNER_TEMP/candidate-out/candidate.bundle" HEAD 2>/dev/null
 P9="$(prep_checkout "$R9")"; hand_over; cd "$P9"
 run_step "$STEP" >"$WORK/prep9.log" 2>&1
 check "S5h step fails" "$?" "1"
 check_contains "S5h the error says why" "$(cat "$WORK/prep9.log")" "not one commit on one parent"
 cd - >/dev/null
+
+echo
+echo "=== Scenario 5i: a .specify/scripts/ change that is not the release's own bytes is refused ==="
+# Credentialed stages execute .specify/scripts/, so a bump may only move it
+# to upstream's bytes for the tag (owner decision, 2026-12-04, PR #1514).
+RI="$(build)"; new_step_env; cd "$RI"
+GHA_SUBST=("steps.ctx.outputs.bot-slug=wing-commander")
+BIN="$(mk_uvx)"; OLDPATH="$PATH"; PATH="$BIN:$PATH"
+export UVX_ARGV="$WORK/uvx-argv.log"; : > "$UVX_ARGV"
+export DB=main CANDIDATE=0.16.4 BOT_SLUG=wing-commander
+run_step "$CAND_STEP" >"$WORK/candi.log" 2>&1
+check "S5i candidate step exit code" "$?" "0"
+PI="$(prep_checkout "$RI")"; hand_over; cd "$PI"
+SAVED_RELEASE="$WC_TEST_RELEASE"; WC_TEST_RELEASE="$(release_source 0.16.4)"
+echo "echo common at 0.16.4 -- upstream's, not the candidate's" > "$WC_TEST_RELEASE/scripts/bash/common.sh"
+run_step "$STEP" >"$WORK/prepi.log" 2>&1
+check "S5i step fails" "$?" "1"
+check_contains "S5i the violation names the script" "$(cat "$WORK/prepi.log")" \
+  ".specify/scripts/bash/common.sh: specify-scripts-not-release-content"
+check "S5i no branch was written" \
+  "$(git rev-parse --verify -q auto-update-spec-kit/v0.16.4 >/dev/null && echo yes || echo no)" "no"
+# No release content at all (the fetch failed): nothing is committed.
+rm -rf "$WC_TEST_RELEASE"
+run_step "$STEP" >"$WORK/prepi2.log" 2>&1
+check "S5i an unfetchable release fails the step" "$?" "1"
+check_contains "S5i and says why" "$(cat "$WORK/prepi2.log")" "could not fetch Spec Kit v0.16.4's source"
+WC_TEST_RELEASE="$SAVED_RELEASE"
+PATH="$OLDPATH"
+cd - >/dev/null
+
+echo
+echo "=== Scenario 5j: the release fetch retries one failed clone ==="
+# The real wc_fetch_release_source, with a `git` on PATH whose clone fails a
+# set number of times and then writes the release (finding 2 of PR #1514's
+# round-4 review): one transient failure is retried, two fail the fetch.
+FAKEGIT="$(mktemp -d)"
+cat > "$FAKEGIT/git" <<'FAKE'
+#!/usr/bin/env bash
+n=$(( $(cat "$FAKE_GIT_COUNT" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$FAKE_GIT_COUNT"
+if [ "$n" -le "$FAKE_GIT_FAILS" ]; then exit 128; fi
+dir="${!#}"; mkdir -p "$dir/scripts/bash"; echo ok > "$dir/scripts/bash/common.sh"
+FAKE
+chmod +x "$FAKEGIT/git"
+fetch_with_fails() { # fetch_with_fails <clone failures> -> "<exit> <clones>"
+  local dest rc; dest="$(mktemp -d)/release"
+  export FAKE_GIT_COUNT="$WORK/fake-git-count" FAKE_GIT_FAILS="$1"; rm -f "$FAKE_GIT_COUNT"
+  ( PATH="$FAKEGIT:$PATH"; sleep() { :; }
+    # shellcheck source=/dev/null
+    . "$REPO/.github/actions/_shared/candidate-output.sh"
+    wc_fetch_release_source 0.16.4 "$dest" ) >/dev/null 2>&1
+  rc=$?
+  echo "$rc $(cat "$FAKE_GIT_COUNT")"
+}
+check "S5j one transient clone failure is retried and the fetch succeeds" "$(fetch_with_fails 1)" "0 2"
+check "S5j a clean first clone is not repeated" "$(fetch_with_fails 0)" "0 1"
+check "S5j two failed clones fail the fetch" "$(fetch_with_fails 2)" "1 2"
 
 echo
 echo "=== Scenario 5b: uvx absent from the runner (run 31658562063) ==="
@@ -427,8 +526,16 @@ export UVX_STAMPS_ONLY=1 DB=main CANDIDATE=0.16.4 BOT_SLUG=wing-commander
 run_step "$CAND_STEP" >"$WORK/cand6.log" 2>&1
 RCC6=$?
 P6="$(prep_checkout "$R6")"; hand_over; cd "$P6"
+# Nothing under .specify/scripts/ changes, so prepare needs no release
+# source: with github.com unreachable the bump still passes, and no fetch is
+# attempted (finding 2 of PR #1514's round-4 review).
+SAVED_RELEASE="$WC_TEST_RELEASE"; WC_TEST_RELEASE="$WORK/no-such-release"
+export WC_TEST_FETCH_LOG="$WORK/fetch6.log"; : > "$WC_TEST_FETCH_LOG"
 run_step "$STEP" >"$WORK/prep6.log" 2>&1
 RC6=$?
+check "S5e a bump that leaves .specify/scripts/ alone fetches no release source" \
+  "$(wc -l < "$WC_TEST_FETCH_LOG" | tr -d ' ')" "0"
+WC_TEST_RELEASE="$SAVED_RELEASE"; unset WC_TEST_FETCH_LOG
 PATH="$OLDPATH"; unset UVX_STAMPS_ONLY
 sed 's/^/      /' "$WORK/prep6.log" | head -4
 check "S5e a stamps-only (CLI-only) upgrade passes the candidate job" "$RCC6" "0"

@@ -47,8 +47,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # (CLAUDE.md "Shared logic has exactly one home"; Gate 112 refuses a second
 # copy of the path).
 from wc_decided_alert_register import (  # noqa: E402
-    REGISTER_PATH, VERDICTS_FILE, RegisterError, VerdictsError, read_register,
-    read_verdicts, validate_register)
+    REGISTER_PATH, VERDICTS_FILE, RegisterError, VerdictsError, emit,
+    is_paused, read_register, read_verdicts, validate_register)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_REGISTER = REPO_ROOT / REGISTER_PATH
@@ -368,18 +368,14 @@ def render(result, paused=False, error=None):
     for note in result["check_notes"]:
         lines.append(f"- {note}")
     lines.append("")
-    lines.append(f"Unregistered open alerts left untouched: "
-                 f"{result['unregistered']}")
+    if result["unregistered"] is None:
+        lines.append("Unregistered open alerts left untouched: not listed "
+                     "(the register is empty, so no alert was read)")
+    else:
+        lines.append(f"Unregistered open alerts left untouched: "
+                     f"{result['unregistered']}")
     lines.append(f"Outcome: {'failed' if result['failed'] else 'ok'}")
     return "\n".join(lines) + "\n"
-
-
-def emit(text, env):
-    sys.stdout.write(text)
-    path = env.get("GITHUB_STEP_SUMMARY")
-    if path:
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(text)
 
 
 def load_verdicts(path, digest, commit, entries):
@@ -393,7 +389,7 @@ def load_verdicts(path, digest, commit, entries):
 
 
 def empty_result(verdicts_error=None):
-    return {"rules": [], "problems": [], "unregistered": 0,
+    return {"rules": [], "problems": [], "unregistered": None,
             "failed": bool(verdicts_error), "verdicts_error": verdicts_error,
             "check_notes": []}
 
@@ -409,9 +405,7 @@ def main(argv=None, env=None, api=None):
     args = ap.parse_args(argv)
     deadline = time.monotonic() + DISMISS_BUDGET
 
-    # The workflow hands over GitHub's `vars.X == 'true'` (docs/reference.md
-    # switch rule), so only the exact string "true" pauses.
-    if env.get("DECIDED_ALERTS_PAUSED", "") == "true":
+    if is_paused(env):
         emit(render(None, paused=True), env)
         return 0
     try:

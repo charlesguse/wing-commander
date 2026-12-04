@@ -540,8 +540,12 @@ def close_step_run(workflow_text, comment_fails, line_id=""):
         log = os.path.join(work, "gh.log")
         stub = os.path.join(work, "gh")
         with open(stub, "w", encoding="utf-8") as fh:
+            # The round-4 review of #1517: the backlog close guard reads the
+            # issue (`gh api repos/o/r/issues/7`); an ordinary issue.
             fh.write('#!/usr/bin/env bash\necho "$1 $2" >> "$GH_LOG"\n'
-                     'if [ "$1 $2" = "issue comment" ] && [ "$COMMENT_FAILS" = "1" ]; then exit 1; fi\nexit 0\n')
+                     'if [ "$1 $2" = "issue comment" ] && [ "$COMMENT_FAILS" = "1" ]; then exit 1; fi\n'
+                     'if [ "$1" = "api" ] && [ "$#" = 2 ]; then echo \'{"number": 7, "title": "t", "labels": []}\'; fi\n'
+                     'exit 0\n')
         os.chmod(stub, 0o755)
         env = {"PATH": work + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
                "GH_LOG": log, "COMMENT_FAILS": "1" if comment_fails else "0",

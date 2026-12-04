@@ -508,7 +508,7 @@ jobs:
             findings (an empty array when there are none):
 
             ```wing-commander-review-findings
-            [{"title": "one line", "what": "one line, no line breaks",
+            [{"title": "one line, at most 120 characters", "what": "one line, no line breaks",
               "evidence": {"file_paths": ["..."], "detail": "optional"},
               "in_scope": true|false,
               "fingerprint_basis": {"file_path": "...", "gate_or_artifact": "one line naming the requirement or artifact"}}]
@@ -651,22 +651,28 @@ jobs:
           else:
               failed = True
 
-          kept = []
+          # #889: admit_finding() keeps a finding whose only fault is an
+          # over-long title, clipped; any other fault still fails the round.
+          kept, clipped = [], []
           for item in raw:
               if isinstance(item, dict) and isinstance(item.get("title"), str):
                   item["title"] = clean_output_value(item["title"], " ").strip()
-              ok, reason = _vbrfs.validate_finding(item)
+              ok, reason, clipped_from = _vbrfs.admit_finding(item)
               if not ok:
                   print("::warning::spec-pr-review: a malformed finding -- {0} -- the round failed".format(reason))
                   failed = True
               else:
                   kept.append(item)
+                  if clipped_from is not None:
+                      clipped.append(clipped_from)
+                      print("::warning::spec-pr-review: {0}".format(_vbrfs.clip_log_line(clipped_from)))
           with open(os.path.join(rt, "spec-review-findings.json"), "w", encoding="utf-8") as fh:
               json.dump(kept, fh)
           with open(os.path.join(rt, "spec-review-actions.json"), "w", encoding="utf-8") as fh:
               json.dump(actions, fh)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write("failed={0}\n".format("true" if failed else "false"))
+              fh.write("title-clip-note={0}\n".format(_vbrfs.clipped_titles_note(clipped)))
           PYEOF
 
       - name: Compute the deterministic verdict and the fix plan
@@ -773,6 +779,7 @@ jobs:
           VERDICT: ${{ steps.verdict.outputs.verdict }}
           COST_LINE: ${{ steps.metrics-summary-review.outputs.cost-line }}
           STALE_NOW: ${{ steps.stale.outputs.stale == 'true' && steps.stale.outputs.now || '' }}
+          TITLE_CLIP_NOTE: ${{ steps.extract.outputs.title-clip-note }}
         run: |
           set -uo pipefail
           python3 -I - <<'PYEOF'
@@ -796,6 +803,8 @@ jobs:
                    "Posted as COMMENT; this review never approves, requests changes or merges."]
           if not findings:
               lines += ["", "No findings."]
+          if os.environ.get("TITLE_CLIP_NOTE"):
+              lines += ["", os.environ["TITLE_CLIP_NOTE"]]
           if checked.get("blocked"):
               lines += ["", "{0} fix(es) were blocked by the path, size or precedent check and are report-only:".format(len(checked["blocked"]))]
               lines += ["- {0} ({1})".format(b.get("title", b.get("finding")), b.get("reason")) for b in checked["blocked"]]

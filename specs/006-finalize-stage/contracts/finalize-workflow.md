@@ -110,14 +110,20 @@ stop. None of the writes below run.
 
 Runs only once the PR is verified to exist, in this order:
 
-1. Commit `spec-meta.json` (`"stage": "review"`) directly onto
+1. `gh label create "stage:review" --force`; `gh issue edit $issue
+   --add-label "stage:review" --remove-label "stage:implement"`.
+2. Announce the implementation PR for review on the lifecycle issue.
+3. Commit `spec-meta.json` (`"stage": "review"`) directly onto
    `spec/$slug` and push (no separate work branch — same direct-commit
    shape the implement stage already uses for its own metadata writes).
-2. `gh issue comment $issue` with the same remaining-manual-work content
+4. `gh issue comment $issue` with the same remaining-manual-work content
    used in the PR body (verbatim from `finalize-remaining.md`, or "No
    manual work remains.").
-3. `gh label create "stage:review" --force`; `gh issue edit $issue
-   --add-label "stage:review" --remove-label "stage:implement"`.
+
+The label flip comes first so a failing metadata push still leaves
+`stage:review` on the issue; the end-to-end harness therefore merges the
+final PR only after this stage's run has completed
+(specs/143-finalize-merge-ordering, FR-007c).
 
 Exactly one PR, one metadata commit, one issue comment, and one label
 transition happen per specification that reaches this contract (FR-012,
