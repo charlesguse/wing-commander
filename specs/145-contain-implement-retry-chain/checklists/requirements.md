@@ -13,7 +13,7 @@
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain
+- [x] No [NEEDS CLARIFICATION] markers remain
 - [x] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
@@ -31,9 +31,11 @@
 
 ## Notes
 
-- Three [NEEDS CLARIFICATION] markers remain (agent push placement, retry-leg
-  budget, missing-prerequisite outcome); they are the issue's own three
-  questions and go to the clarify stage.
+- The three clarification markers (agent push placement, retry-leg budget,
+  missing-prerequisite outcome) were resolved from the reply on #1504
+  (2026-12-04): post-agent publish job; a fixed retry-leg budget of its own
+  with a named timeout; escalate once and stop cycles until a manual
+  dispatch. See the spec's Clarifications section.
 - The subject of this feature is CI infrastructure, so workflow, job and
   credential names are the domain vocabulary, not implementation choices.
   Gate numbers, file names and job layout are left to the plan.

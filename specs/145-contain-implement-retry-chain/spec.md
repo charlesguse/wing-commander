@@ -34,6 +34,23 @@ one feature:
 - **#1371** — when a gate-suite prerequisite is missing, implement leaves the
   gate-run tasks unchecked every cycle instead of failing or escalating once.
 
+## Clarifications
+
+### Session 2026-12-04
+
+- Q: Does the agent's own push move to a post-agent job, or stay in the
+  agent's step with a narrowed grant? → A: Move it to a separate post-agent
+  job that publishes the agent's commits (precedent: spec 095 / #737 Q1 B,
+  Q2 A; only option meeting "no step that runs code an agent wrote holds a
+  write token").
+- Q: Is the retry-leg budget a fixed limit of its own, or a share of one
+  budget with the main leg? → A: A fixed limit of its own, with a named
+  timeout outcome (precedent: spec 133 FR-007 / research D6).
+- Q: Does a missing gate prerequisite fail the cycle outright, or escalate
+  once and stop further cycles? → A: Escalate once to the owner and stop
+  further implement cycles for that lifecycle; a manual dispatch clears the
+  stop (precedent: spec 123 Q2 a, spec 117 Q1 c).
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Retry-leg gate suite runs without a write credential (Priority: P1)
@@ -89,8 +106,10 @@ cycle and one `act` command and confirm the commits reached the branch.
 **Acceptance Scenarios**:
 
 1. **Given** an implement cycle, **When** the agent runs, **Then** the
-   push that publishes the agent's commits is performed
-   [NEEDS CLARIFICATION: Does the agent's own push move to a post-agent job (as the board loop's fix-agent does), or stay in the agent's step with a narrowed grant?].
+   push that publishes the agent's commits is performed by a separate
+   post-agent job that holds no App token while any agent-written code runs
+   (as the board loop's fix-agent does); the agent's own step holds no
+   credential that can push, narrowed or otherwise.
 2. **Given** a pr-conversation `act` command, **When** its agent runs, **Then**
    the same rule as scenario 1 applies.
 3. **Given** the implement agent's environment, **When** the agent invokes the
@@ -123,8 +142,10 @@ not report the suite as passed or skipped.
    verdict is recorded, **Then** the outcome is a distinct, named timeout
    value, never `skipped` and never `pass`.
 2. **Given** the retry-leg budget, **When** it is configured, **Then** it is
-   [NEEDS CLARIFICATION: a fixed step limit of its own, or a share of one budget with the main leg?]
-   and it is listed in `docs/reference.md`.
+   a fixed limit of its own, independent of the main leg's budget and set
+   below its job's timeout, so a slow suite yields the named timeout outcome
+   (naming the budget) rather than a job-level cancellation, and it is listed
+   in `docs/reference.md`.
 
 ---
 
@@ -176,12 +197,15 @@ cycle does not repeat it silently.
 **Acceptance Scenarios**:
 
 1. **Given** a cycle whose gate-suite prerequisite is missing, **When** the
-   preflight detects it, **Then** the cycle
-   [NEEDS CLARIFICATION: fails the cycle outright, or escalates once to the owner and stops further cycles?],
-   naming the missing prerequisite.
+   preflight detects it, **Then** the cycle escalates once to the owner on the
+   lifecycle issue, naming the missing prerequisite, and stops further
+   implement cycles for that lifecycle (no further cycle is dispatched).
 2. **Given** that outcome has already happened for this lifecycle, **When**
    nothing has changed, **Then** no further implement cycle is spent re-running
    into the same missing prerequisite.
+3. **Given** a lifecycle stopped by that escalation, **When** a person
+   dispatches implement manually, **Then** the stop is cleared and the cycle
+   runs (as with spec 123's stalled hand-off).
 
 ---
 
@@ -222,15 +246,17 @@ cycle does not repeat it silently.
   register cites a closed item (Gate 124).
 - **FR-005**: Neither the implement agent nor the pr-conversation `act` agent
   MUST hold a credential that lets it push from within its own execution;
-  publishing its commits MUST follow the choice in User Story 2, scenario 1.
+  their commits MUST be published by a separate post-agent job, per User
+  Story 2, scenario 1.
 - **FR-006**: No write token MUST be present in the environment from which an
   agent can invoke the gate suite.
 - **FR-007**: Every git command the workflow runs after an agent step, in a job
   that holds a credential, MUST be hardened against repository-local hooks and
   configuration (spec 095 FR-015 extended from pushes to all git calls), and a
   gate MUST fail when an unhardened call is added.
-- **FR-008**: The retry-leg gate suite MUST have a time budget per User Story
-  3, and exceeding it MUST be recorded as a named timeout outcome distinct from
+- **FR-008**: The retry-leg gate suite MUST have a fixed time budget of its
+  own, separate from the main leg's and below its job's timeout (User Story
+  3), and exceeding it MUST be recorded as a named timeout outcome distinct from
   `skipped`, `pass` and `fail`.
 - **FR-009**: A timeout outcome MUST never let a cycle be read as converged.
 - **FR-010**: Every job that runs a gate suite or publishes a gate verdict MUST
@@ -239,10 +265,11 @@ cycle does not repeat it silently.
   switch before publishing.
 - **FR-011**: A gate MUST fail when a gate-suite or publish job lacks any of
   the guards FR-010 names.
-- **FR-012**: A missing gate-suite prerequisite MUST produce the outcome chosen
-  in User Story 5 exactly once per lifecycle until the prerequisite changes,
-  naming what is missing; it MUST NOT leave gate-run tasks unchecked silently
-  across cycles.
+- **FR-012**: A missing gate-suite prerequisite MUST escalate once to the
+  owner on the lifecycle issue, naming what is missing, and stop further
+  implement cycles for that lifecycle until a manual dispatch clears the stop
+  (User Story 5); it MUST NOT leave gate-run tasks unchecked silently across
+  cycles.
 - **FR-013**: Every new default, limit or outcome value this feature
   introduces MUST be listed in `docs/reference.md`.
 - **FR-014**: Each requirement above MUST be held by a gate with a self-test
@@ -278,7 +305,8 @@ cycle does not repeat it silently.
 - **SC-005**: Setting the kill switch between agent and publish stops 100% of
   publish jobs, including review-fixup publish.
 - **SC-006**: A missing gate prerequisite costs at most one implement cycle
-  before the chosen outcome is visible on the lifecycle issue.
+  before its escalation is visible on the lifecycle issue, and zero further
+  cycles until a manual dispatch.
 - **SC-007**: The five carried proposals (#1464, #1465, #1368, #1467, #1371)
   can be closed citing this feature's merged PR.
 
