@@ -117,3 +117,37 @@ MVP is User Story 1 (T001–T007): the harness waits on the current finalize run
   - .github/scripts/verify-auto-release-merge-waits-for-finalize-run.py
 
   Detail: Read the file in a with block.
+
+## Review Gate Round 2 Findings
+
+- [ ] Review finding: Finalize-run lookup errors never reach the repeated-failure verdict; gate_failures reset each pass
+
+  Merge decision at the top of each loop pass resets gate_failures[$prefix]=0, so the new error branches' +1 never accumulates to MAX_GATE_FAILURES; the run ends only at the poll budget as a generic timeout, contradicting research D8/quickstart.
+
+  - .github/workflows/auto-release.yml
+
+  Detail: Line ~1701 reset vs error branches; quickstart promises a 3x gh run list failure fixture that is missing.
+
+- [ ] Review finding: Stalled-label race only narrowed: single re-read can misclassify as fail-wrong-output
+
+  A completed non-success run is re-read once for stage:stalled; if the label lands later the verdict is fail-wrong-output instead of fail-incomplete with no further pass.
+
+  - .github/workflows/auto-release.yml
+
+- [ ] Review finding: Failed read_issue re-read in fail-conclusion branch silently treated as no stalled label
+
+  The extra read_issue overwrites shared state/labels and the err file; a failed re-read falls through to fail-wrong-output with no rate-limit accounting or retry.
+
+  - .github/workflows/auto-release.yml
+
+- [ ] Review finding: Verifier uses loose substring checks for run id in verdict text
+
+  Assertions like '"7" in observed' can match unrelated digits, so a verdict dropping the run id could still pass the gate.
+
+  - .github/scripts/verify-auto-release-merge-waits-for-finalize-run.py
+
+- [ ] Review finding: stage:stalled label match pasted a third time instead of single home
+
+  The printf/grep stage:stalled check duplicates logic at line ~1883 and in the decision script, violating the one-home rule.
+
+  - .github/workflows/auto-release.yml
