@@ -4406,15 +4406,15 @@ jobs:
         if: "!cancelled()"
         run: python3 .github/scripts/verify-directed-proof-no-item-conflict.py
 
-      # Gate 195 — specs/148-directed-run-exclusion (FR-008, SC-001..SC-005):
+      # Gate 201 — specs/148-directed-run-exclusion (FR-008, SC-001..SC-005):
       # a directed triage/review/readiness run applies the board exclusion
       # through board_eligibility.directed_admission() alone, every aimable
       # stage takes a side in DIRECTED_EXCLUSION, and a stand-down is never
       # recorded as proof.
-      - name: Gate 195 — a directed board-loop run honours board exclusion, every aimable stage takes a side
+      - name: Gate 201 — a directed board-loop run honours board exclusion, every aimable stage takes a side
         if: "!cancelled()"
         run: python3 .github/scripts/verify-directed-run-exclusion.py
-      - name: Gate 195 self-test — an inlined rule, an ungated checked stage, an override input, a missing job, a missing or extra table row, an exempt stage with no reason and a checked stage with no gate each fail
+      - name: Gate 201 self-test — an inlined rule, an ungated checked stage, an override input, a missing job, a missing or extra table row, an exempt stage with no reason and a checked stage with no gate each fail
         if: "!cancelled()"
         run: python3 .github/scripts/verify-directed-run-exclusion.py --self-test
 

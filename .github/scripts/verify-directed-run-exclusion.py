@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gate 195 — a directed board-loop run honours board exclusion
+"""Gate 201 — a directed board-loop run honours board exclusion
 (specs/148-directed-run-exclusion, FR-001..FR-008, SC-001..SC-005).
 
 WHY THIS EXISTS
@@ -20,6 +20,9 @@ board_eligibility.directed_admission(); this gate holds:
    has a reason.
 
 `--self-test` runs each structural failure branch against a mutated copy.
+
+NOTE ON GATE NUMBERING: first registered as Gate 195; renumbered to 201
+because spec 136's gate took 195 on main first.
 """
 import copy
 import os
