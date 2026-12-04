@@ -164,6 +164,12 @@ create them now so the stubs' documentation stays true):
 | `WING_COMMANDER_SPEC_REVIEW_PAUSED` | unset (off) | Only `true`, in any letter case and with nothing around it, stops `spec-pr-review.yml` from running a round; it records the stand-down in the run summary and reviews nothing. Takes effect on the next run, not one already in flight |
 | `WING_COMMANDER_SPEC_REVIEW_MODEL` | `claude-opus-5-5` | Model for `spec-pr-review.yml`'s reviewer of settled spec pull requests |
 | `WING_COMMANDER_SPEC_REVIEW_EFFORT` | `high` | Effort level for the same reviewer |
+| `WING_COMMANDER_SHARED_REVIEWER_PAUSED` | unset (not paused) | `true` stops `wing-commander-shared-pr-reviewer.yml` from running a round: a dispatch writes a run-summary line and no round record. The daily feature-health build reports it. Takes effect on the next dispatch, not one already running |
+| `WING_COMMANDER_SHARED_REVIEW_FIND_MODEL` | `claude-sonnet-5-5` | Model for the shared PR reviewer's find step |
+| `WING_COMMANDER_SHARED_REVIEW_CHECK_MODEL` | `claude-sonnet-5-5` | Model for the shared PR reviewer's check step, which confirms or refutes each finding |
+| `WING_COMMANDER_SHARED_REVIEW_FIND_MAX_TURNS` | `40` | Max turns for the shared PR reviewer's find step |
+| `WING_COMMANDER_SHARED_REVIEW_CHECK_MAX_TURNS` | `40` | Max turns for the shared PR reviewer's check step |
+| `WING_COMMANDER_SHARED_REVIEW_ROUND_BUDGET` | `5` | Confirmed review rounds per pull request before the shared PR reviewer posts a hand-off record listing the open findings and no verdict |
 
 `spec-pr-review.yml` posts a commit status under the context `spec-pr-review` on the spec pull request's head (`success` only for "ready for the owner"). It is distinct from `lifecycle-review-gate`'s status and is **not** a required check; do not add it to branch protection.
 

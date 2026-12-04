@@ -440,8 +440,8 @@ removes or renames one of these updates this page in the same pull request:
 
 - a workflow, or a workflow's schedule or trigger;
 - a repository variable a workflow reads (the meaning goes in
-  [setup.md §3](setup.md#3-repository-variables), the default and this
-  repository's value here);
+  [setup.md §3](setup.md#3-repository-variables), where Gate 205 requires
+  a row for it, the default and this repository's value here);
 - a default model, turn budget, round budget or size limit;
 - a label the pipeline writes or reads;
 - a merge condition or a kill switch.
