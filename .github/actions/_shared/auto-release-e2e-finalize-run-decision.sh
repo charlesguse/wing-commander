@@ -5,19 +5,21 @@
 # first and commits its metadata after; the harness must not merge until
 # the issue's current finalize run has completed successfully, or the merge
 # can strand that run's last write. Takes the current run's status and
-# conclusion, the issue's labels, the wait-since marker, the loop's elapsed
-# time and the allowance -- never calls `gh` or the network, and reads
-# nothing beyond its own arguments.
+# conclusion, whether the issue carries stage:stalled, the wait-since
+# marker, the loop's elapsed time and the allowance -- never calls `gh` or
+# the network, and reads nothing beyond its own arguments.
 #
 # Invoke with `bash .github/actions/_shared/auto-release-e2e-finalize-run-
-# decision.sh "$STATUS" "$CONCLUSION" "$LABELS" "$WAIT_SINCE" "$NOW"
+# decision.sh "$STATUS" "$CONCLUSION" "$STALLED" "$WAIT_SINCE" "$NOW"
 # "$ALLOWANCE"`.
 #
 # STATUS is the current run's status, or the empty string when no matching
-# run is visible. CONCLUSION is empty unless the run completed. LABELS is
-# the issue's labels, comma-separated. WAIT_SINCE is a `$SECONDS` snapshot
-# from the first observation, or empty. NOW is the loop's `$SECONDS`.
-# ALLOWANCE is GATE_BLOCKED_ALLOWANCE_SECONDS.
+# run is visible. CONCLUSION is empty unless the run completed. STALLED is
+# `true` when the issue carries stage:stalled, else `false`: the caller
+# computes it with the poll step's labels_have, the single home for the
+# comma-wrapped label match. WAIT_SINCE is a `$SECONDS` snapshot from the
+# first observation, or empty. NOW is the loop's `$SECONDS`. ALLOWANCE is
+# GATE_BLOCKED_ALLOWANCE_SECONDS.
 #
 # Prints one token on stdout:
 #   start            -- not completed (or none visible), WAIT_SINCE empty:
@@ -28,17 +30,17 @@
 #   fail-conclusion  -- completed, non-success, no stage:stalled.
 #   fail-timeout     -- not completed (or none visible), allowance spent.
 # A completed run with an empty conclusion is non-success. A missing
-# required argument exits non-zero.
+# required argument, or a STALLED other than true/false, exits non-zero.
 set -uo pipefail
 
 if [ "$#" -lt 6 ]; then
-  echo "usage: STATUS CONCLUSION LABELS WAIT_SINCE NOW ALLOWANCE (all six arguments required)" >&2
+  echo "usage: STATUS CONCLUSION STALLED WAIT_SINCE NOW ALLOWANCE (all six arguments required)" >&2
   exit 2
 fi
 
 status="$1"
 conclusion="$2"
-labels="$3"
+stalled="$3"
 wait_since="$4"
 now="$5"
 allowance="$6"
@@ -49,13 +51,12 @@ allowance="$6"
 case "$now" in ''|*[!0-9]*) echo "NOW must be an integer: '$now'" >&2; exit 2 ;; esac
 case "$allowance" in ''|*[!0-9]*) echo "ALLOWANCE must be an integer: '$allowance'" >&2; exit 2 ;; esac
 case "$wait_since" in *[!0-9]*) echo "WAIT_SINCE must be an integer or empty: '$wait_since'" >&2; exit 2 ;; esac
+case "$stalled" in true|false) ;; *) echo "STALLED must be true or false: '$stalled'" >&2; exit 2 ;; esac
 
 if [ "$status" = "completed" ]; then
   if [ "$conclusion" = "success" ]; then
     echo "merge"
-  # This script is standalone (no sourcing of the poll step), so it keeps its
-  # own comma-wrapped match; the poll step's labels_have is the shared home.
-  elif printf ',%s,' "$labels" | grep -q ',stage:stalled,'; then
+  elif [ "$stalled" = "true" ]; then
     echo "stalled"
   else
     echo "fail-conclusion"

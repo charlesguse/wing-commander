@@ -16,7 +16,7 @@
 
 **Purpose**: The pure decision script and the wrapper `run-name` that every story relies on.
 
-- [x] T002 [P] Create `.github/actions/_shared/auto-release-e2e-finalize-run-decision.sh` per `contracts/finalize-run-decision.md`: args `STATUS CONCLUSION LABELS WAIT_SINCE NOW ALLOWANCE`, one token on stdout (`start`, `wait`, `merge`, `stalled`, `fail-conclusion`, `fail-timeout`) following the decision table in `data-model.md`; missing argument exits non-zero; completed with empty conclusion is non-success; pure (no `gh`).
+- [x] T002 [P] Create `.github/actions/_shared/auto-release-e2e-finalize-run-decision.sh` per `contracts/finalize-run-decision.md`: args `STATUS CONCLUSION STALLED WAIT_SINCE NOW ALLOWANCE`, one token on stdout (`start`, `wait`, `merge`, `stalled`, `fail-conclusion`, `fail-timeout`) following the decision table in `data-model.md`; missing argument exits non-zero; completed with empty conclusion is non-success; pure (no `gh`).
 - [x] T003 [P] Add `run-name: "Wing Commander · 6 finalize (#${{ inputs.issue }})"` to `.github/workflows/wing-commander-6-finalize.yml` (title must end in `(#<issue>)`); leave `finalize.yml` and step order untouched (FR-007, FR-003).
 
 **Checkpoint**: decision script and run-name exist.

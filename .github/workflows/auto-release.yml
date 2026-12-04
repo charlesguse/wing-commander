@@ -1495,8 +1495,11 @@ jobs:
           declare -A gate_name=([spec-draft/]="spec-draft PR merge" [plan/]="plan PR merge" [spec/]="finalize PR merge")
           declare -A gate_failures=([spec-draft/]=0 [plan/]=0 [spec/]=0)
           declare -A gate_finalize_failures=([spec-draft/]=0 [plan/]=0 [spec/]=0)
-          # The finalize run id last seen completed non-success: a second
-          # pass on the same run confirms it was not superseded by a refresh.
+          # The finalize run (id:attempt) last seen completed non-success: a
+          # second pass on the same run attempt confirms it was not
+          # superseded by a refresh. A re-run keeps the id and raises the
+          # attempt, so it is confirmed afresh; a pass whose decision is not
+          # fail-conclusion clears the record.
           declare -A gate_finalize_failed_run=([spec-draft/]="" [plan/]="" [spec/]="")
           declare -A gate_last_failure=([spec-draft/]="" [plan/]="" [spec/]="")
           declare -A gate_blocked_since=([spec-draft/]="" [plan/]="" [spec/]="")
@@ -1741,27 +1744,32 @@ jobs:
                           finalize_token="merge"
                           if [ "$prefix" = "spec/" ]; then
                             if finalize_runs="$(GH_TOKEN="$HARNESS_TOKEN" gh run list --repo "$E2E_REPO" --workflow wing-commander-6-finalize.yml \
-                                --json databaseId,status,conclusion,displayTitle,createdAt --limit 500 \
+                                --json databaseId,attempt,status,conclusion,displayTitle,createdAt --limit 500 \
                                 2>"$RUNNER_TEMP/auto-release-finalize-run-err.txt")"; then
                               if finalize_row="$(printf '%s' "$finalize_runs" | jq -r --arg suffix "(#${ISSUE})" \
-                                '[.[] | select(.displayTitle | endswith($suffix))] | sort_by([.createdAt, .databaseId]) | last // {}
-                                 | [(.databaseId // ""), (.status // ""), (.conclusion // "")] | join("|")' 2>"$RUNNER_TEMP/auto-release-finalize-run-err.txt")"; then
-                                IFS='|' read -r finalize_run_id finalize_status finalize_conclusion <<<"$finalize_row" || true
+                                '[.[] | select((.displayTitle // "") | endswith($suffix))] | sort_by([.createdAt, .databaseId]) | last // {}
+                                 | [(.databaseId // ""), (.attempt // ""), (.status // ""), (.conclusion // "")] | join("|")' 2>"$RUNNER_TEMP/auto-release-finalize-run-err.txt")"; then
+                                IFS='|' read -r finalize_run_id finalize_attempt finalize_status finalize_conclusion <<<"$finalize_row" || true
+                                finalize_stalled="false"
+                                labels_have stage:stalled && finalize_stalled="true"
                                 if finalize_token="$(bash .github/actions/_shared/auto-release-e2e-finalize-run-decision.sh \
-                                  "$finalize_status" "$finalize_conclusion" "$labels" "${gate_finalize_wait_since[$prefix]}" "$SECONDS" "$GATE_BLOCKED_ALLOWANCE_SECONDS" \
+                                  "$finalize_status" "$finalize_conclusion" "$finalize_stalled" "${gate_finalize_wait_since[$prefix]}" "$SECONDS" "$GATE_BLOCKED_ALLOWANCE_SECONDS" \
                                   2>"$RUNNER_TEMP/auto-release-finalize-run-err.txt")"; then
                                   gate_finalize_failures[$prefix]=0
+                                  gate_last_failure[$prefix]=""
                                   # A failed run's stalled job may add stage:stalled
                                   # just after the run completes: re-read the labels
                                   # before a failure verdict is written.
                                   # A failed re-read is tolerated and retried; the
-                                  # label is given three reads, 10s apart. When no
+                                  # label is given up to three reads, 10s apart,
+                                  # with no sleep after the last read and none that
+                                  # would run past POLL_BUDGET_SECONDS. When no
                                   # read succeeded the labels are stale, so no
                                   # verdict is written from them: the pass waits.
                                   # A failed run may also be superseded by a refresh
                                   # dispatch whose run is not listed yet, so the
-                                  # same failed run must be seen on two passes
-                                  # before it ends the attempt.
+                                  # same failed run attempt must be seen on two
+                                  # passes before it ends the attempt.
                                   if [ "$finalize_token" = "fail-conclusion" ]; then
                                     finalize_reread_ok=""
                                     for _reread in 1 2 3; do
@@ -1772,16 +1780,19 @@ jobs:
                                           break
                                         fi
                                       fi
+                                      [ "$_reread" -lt 3 ] && [ $(( SECONDS + 10 )) -lt "$POLL_BUDGET_SECONDS" ] || break
                                       sleep 10
                                     done
                                     if [ "$finalize_token" = "fail-conclusion" ]; then
                                       if [ -z "$finalize_reread_ok" ]; then
                                         finalize_token="wait"
-                                      elif [ "${gate_finalize_failed_run[$prefix]}" != "$finalize_run_id" ]; then
-                                        gate_finalize_failed_run[$prefix]="$finalize_run_id"
+                                      elif [ "${gate_finalize_failed_run[$prefix]}" != "${finalize_run_id}:${finalize_attempt}" ]; then
+                                        gate_finalize_failed_run[$prefix]="${finalize_run_id}:${finalize_attempt}"
                                         finalize_token="wait"
                                       fi
                                     fi
+                                  else
+                                    gate_finalize_failed_run[$prefix]=""
                                   fi
                                 else
                                   finalize_token="error"

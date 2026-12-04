@@ -7,6 +7,7 @@ No stored data changes. These are the values the poll step reads and the decisio
 | Field | Source | Use |
 |-------|--------|-----|
 | `databaseId` | run id | named in verdicts; tie-break |
+| `attempt` | run attempt, raised by a re-run | with `databaseId`, keys the two-pass confirmation of a failed run |
 | `status` | `queued` / `in_progress` / `completed` (latest attempt) | wait vs decide |
 | `conclusion` | `success`, `failure`, `cancelled`, `timed_out`, `startup_failure`, … (empty until completed) | merge only on `success` |
 | `displayTitle` | wrapper `run-name`, ends in `(#<issue>)` | binds the run to this attempt's issue |
@@ -23,7 +24,7 @@ Zero matches = "none visible".
 
 ## Decision (pure function inputs → token)
 
-Inputs: current run status, conclusion, run id, issue labels, wait-since, now, allowance.
+Inputs: current run status, conclusion, whether the issue carries `stage:stalled`, wait-since, now, allowance.
 
 | Run state | `stage:stalled` on issue | Allowance spent | Token |
 |-----------|--------------------------|-----------------|-------|

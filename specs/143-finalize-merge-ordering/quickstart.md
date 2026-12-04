@@ -11,8 +11,26 @@ python .github/scripts/run-local-gates.py verify-auto-release-merge-waits-for-fi
 python .github/scripts/run-local-gates.py verify-auto-release-gate-waits-for-stage
 ```
 
-Expected: both pass; the new gate's mutations (no run check, first-listed run only,
-`failure` read as success, in-progress read as success, no allowance) each fail it.
+Expected: both pass, and each mutation in the new gate's `MUTATIONS` table fails its suite:
+
+- the run lookup removed (merge on any token)
+- the run's status ignored
+- a non-success conclusion treated as success
+- the null-displayTitle fallback dropped
+- the run attempt dropped from the failed-run key
+- the failed-run record never cleared
+- the stalled-label re-read sleeps after its last read
+- the stalled-label re-read ignores the poll budget
+- the issue match on the run title dropped
+- the newest-run choice reversed to the oldest
+- the second-pass confirmation of a failed run dropped
+- the finalize lookup failures never accumulated
+- the wait left unbounded
+
+The gate also checks, each with its own mutation: the comma-wrapped `stage:stalled` match lives
+only in the poll step's `labels_have` (the decision script takes a `STALLED` flag); a successful
+finalize lookup clears `gate_last_failure` beside `gate_finalize_failures`; finalize.yml flips the
+label before its metadata commit; the wrapper's run-name ends in `(#<issue>)`.
 
 ## Scenarios the gate drives (spec.md → test)
 

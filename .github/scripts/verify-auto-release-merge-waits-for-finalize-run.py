@@ -72,7 +72,7 @@ case "$*" in
       printf '[]\n'
     fi
     exit 0 ;;
-  "run list --repo wc-fixture/test-repo --workflow wing-commander-6-finalize.yml --json databaseId,status,conclusion,displayTitle,createdAt --limit 500")
+  "run list --repo wc-fixture/test-repo --workflow wing-commander-6-finalize.yml --json databaseId,attempt,status,conclusion,displayTitle,createdAt --limit 500")
     # One JSON list per line: the Nth listing returns line N (the last
     # line repeats), so a refresh run can appear on a later poll.
     rn="$(cat "$STUB_RUNCOUNT" 2>/dev/null || echo 0)"
@@ -97,7 +97,9 @@ case "$*" in
 esac
 '''
 
-VIRTUAL_CLOCK = 'sleep() { SECONDS=$((SECONDS + $1)); }\n'
+# Every sleep is logged to STUB_SLEEPS so a case can read the re-read
+# loop's 10s sleeps.
+VIRTUAL_CLOCK = 'sleep() { echo "$1" >> "$STUB_SLEEPS"; SECONDS=$((SECONDS + $1)); }\n'
 
 BASH = None
 failures = []
@@ -111,14 +113,18 @@ def check(name, cond, detail=""):
         print("::error::verify-auto-release-merge-waits-for-finalize-run: {0} -- {1}".format(name, detail))
 
 
-def runrec(rid, status, conclusion, created, issue=42):
-    return {"databaseId": rid, "status": status, "conclusion": conclusion,
+def runrec(rid, status, conclusion, created, issue=42, attempt=1):
+    return {"databaseId": rid, "attempt": attempt, "status": status, "conclusion": conclusion,
             "displayTitle": "Wing Commander · 6 finalize (#{0})".format(issue),
             "createdAt": created}
 
 
+# The sleeps (seconds) the last run() call made, in order.
+LAST_SLEEPS = []
+
+
 def run(script, runs, label_seq, **env_over):
-    """-> (rc, out, verdict dict, merge count)."""
+    """-> (rc, out, verdict dict, merge count); the sleeps land in LAST_SLEEPS."""
     root = tempfile.mkdtemp(prefix="wc-ar-finalize-wait-")
     try:
         workdir = tempfile.mkdtemp(dir=root)
@@ -144,7 +150,8 @@ def run(script, runs, label_seq, **env_over):
         env = dict(BASE_ENV)
         env.update({"STUB_LABELS": files["labels"], "STUB_RUNS": files["runs"],
                     "STUB_MERGES": files["merges"], "STUB_COUNTER": os.path.join(root, "counter"),
-                    "STUB_RUNCOUNT": os.path.join(root, "runcounter")})
+                    "STUB_RUNCOUNT": os.path.join(root, "runcounter"),
+                    "STUB_SLEEPS": os.path.join(root, "sleeps")})
         env.update(env_over)
         env["PATH"] = bindir + os.pathsep + os.environ["PATH"]
         rc, out, outputs, _ = run_step(BASH, VIRTUAL_CLOCK + script, workdir, env, runner_temp)
@@ -154,6 +161,10 @@ def run(script, runs, label_seq, **env_over):
             verdict = {}
         with open(files["merges"], encoding="utf-8") as fh:
             merges = len(fh.read().split())
+        LAST_SLEEPS[:] = []
+        if os.path.exists(env["STUB_SLEEPS"]):
+            with open(env["STUB_SLEEPS"], encoding="utf-8") as fh:
+                LAST_SLEEPS[:] = [int(x) for x in fh.read().split()]
         return rc, out, verdict, merges
     finally:
         shutil.rmtree(root, ignore_errors=True)
@@ -242,23 +253,67 @@ def cases(script, ck):
     ck("the newest run by createdAt decides, not an older success",
        merges == 0 and v.get("outcome") == "fail-wrong-output", "merges={0} verdict={1}".format(merges, v))
 
+    # A run with a null displayTitle must not break the lookup for the rest.
+    untitled = dict(runrec(6, "completed", "failure", "2026-01-01T02:00:00Z"), displayTitle=None)
+    rc, out, v, merges = run(script, [untitled, runrec(7, "completed", "success", "2026-01-01T00:00:00Z")], rv)
+    ck("a listed run with a null displayTitle is skipped, not a lookup error",
+       rc == 0 and merges == 1, "rc={0} merges={1} verdict={2}\n{3}".format(rc, merges, v, out))
+
+    # A re-run keeps the run id and raises the attempt: a failed re-run is
+    # confirmed afresh, so the attempt after it can still merge.
+    rerun = [[runrec(7, "completed", "failure", "2026-01-01T00:00:00Z", attempt=1)],
+             [runrec(7, "completed", "failure", "2026-01-01T00:00:00Z", attempt=2)],
+             [runrec(7, "completed", "success", "2026-01-01T00:00:00Z", attempt=3)]]
+    rc, out, v, merges = run(script, rerun, rv)
+    ck("a failed re-run of the same run id is not confirmed by the earlier attempt's failure",
+       rc == 0 and merges == 1, "rc={0} merges={1} verdict={2}\n{3}".format(rc, merges, v, out))
+
+    # A pass that reads the run not failed clears the failed-run record.
+    cleared = [[runrec(7, "completed", "failure", "2026-01-01T00:00:00Z")],
+               [runrec(7, "in_progress", "", "2026-01-01T00:00:00Z")],
+               [runrec(7, "completed", "failure", "2026-01-01T00:00:00Z")],
+               [runrec(8, "completed", "success", "2026-01-01T00:05:00Z")]]
+    rc, out, v, merges = run(script, cleared, rv)
+    ck("a failed run seen again after a pass that read it not failed is confirmed afresh",
+       rc == 0 and merges == 1, "rc={0} merges={1} verdict={2}\n{3}".format(rc, merges, v, out))
+
+    # The stalled-label re-read: no sleep after its last read.
+    rc, out, v, merges = run(script, [runrec(7, "completed", "failure", "2026-01-01T00:00:00Z")], rv)
+    rereads = [x for x in LAST_SLEEPS if x == 10]
+    ck("the stalled-label re-read does not sleep after its last read (two passes, two 10s sleeps each)",
+       v.get("outcome") == "fail-wrong-output" and len(rereads) == 4,
+       "verdict={0} sleeps={1}".format(v, LAST_SLEEPS))
+    # ... and never sleeps past the poll budget.
+    # The final PR's gate is reached after the first 30s poll sleep, so a
+    # 45s budget leaves room for one 10s re-read sleep, not two.
+    rc, out, v, merges = run(script, [runrec(7, "completed", "failure", "2026-01-01T00:00:00Z")], rv,
+                             POLL_BUDGET_SECONDS="45")
+    last = max([i for i, x in enumerate(LAST_SLEEPS) if x == 10] or [-1])
+    ck("the stalled-label re-read never sleeps past POLL_BUDGET_SECONDS",
+       last >= 0 and sum(LAST_SLEEPS[:last + 1]) < 45 and merges == 0,
+       "sleeps={0} merges={1}".format(LAST_SLEEPS, merges))
+
     # The pure decision script.
     table = [
-        (("completed", "success", "", "", "10", "1200"), "merge"),
-        (("completed", "failure", "stage:review", "", "10", "1200"), "fail-conclusion"),
-        (("completed", "", "stage:review", "", "10", "1200"), "fail-conclusion"),
-        (("completed", "cancelled", "stage:review,stage:stalled", "", "10", "1200"), "stalled"),
-        (("in_progress", "", "stage:review", "", "10", "1200"), "start"),
-        (("", "", "stage:review", "", "10", "1200"), "start"),
-        (("queued", "", "stage:review", "5", "100", "1200"), "wait"),
-        (("in_progress", "", "stage:review", "5", "1205", "1200"), "fail-timeout"),
-        (("", "", "stage:review", "5", "1205", "1200"), "fail-timeout"),
+        (("completed", "success", "false", "", "10", "1200"), "merge"),
+        (("completed", "success", "true", "", "10", "1200"), "merge"),
+        (("completed", "failure", "false", "", "10", "1200"), "fail-conclusion"),
+        (("completed", "", "false", "", "10", "1200"), "fail-conclusion"),
+        (("completed", "cancelled", "true", "", "10", "1200"), "stalled"),
+        (("in_progress", "", "false", "", "10", "1200"), "start"),
+        (("", "", "false", "", "10", "1200"), "start"),
+        (("queued", "", "false", "5", "100", "1200"), "wait"),
+        (("in_progress", "", "false", "5", "1205", "1200"), "fail-timeout"),
+        (("", "", "false", "5", "1205", "1200"), "fail-timeout"),
     ]
     for args, want in table:
         rc, got = decide(*args)
         ck("decision {0!r} -> {1}".format(args, want), rc == 0 and got == want, "rc={0} got={1}".format(rc, got))
     rc, got = decide("completed", "success")
     ck("a missing argument exits non-zero", rc != 0, "rc={0} got={1}".format(rc, got))
+    rc, got = decide("completed", "failure", "stage:review,stage:stalled", "", "10", "1200")
+    ck("a STALLED other than true/false (e.g. a label list) exits non-zero", rc != 0,
+       "rc={0} got={1}".format(rc, got))
 
 
 MUTATIONS = (
@@ -266,15 +321,32 @@ MUTATIONS = (
      'if finalize_token="$(bash .github/actions/_shared/auto-release-e2e-finalize-run-decision.sh',
      'if finalize_token="merge"; : "$(bash .github/actions/_shared/auto-release-e2e-finalize-run-decision.sh'),
     ("the run's status ignored",
-     '"$finalize_status" "$finalize_conclusion" "$labels"', '"completed" "$finalize_conclusion" "$labels"'),
+     '"$finalize_status" "$finalize_conclusion" "$finalize_stalled"', '"completed" "$finalize_conclusion" "$finalize_stalled"'),
     ("a non-success conclusion treated as success",
-     '"$finalize_conclusion" "$labels" "${gate_finalize_wait_since', '"success" "$labels" "${gate_finalize_wait_since'),
+     '"$finalize_conclusion" "$finalize_stalled" "${gate_finalize_wait_since',
+     '"success" "$finalize_stalled" "${gate_finalize_wait_since'),
+    ("the null-displayTitle fallback dropped",
+     'select((.displayTitle // "") | endswith($suffix))', 'select(.displayTitle | endswith($suffix))'),
+    ("the run attempt dropped from the failed-run key",
+     'elif [ "${gate_finalize_failed_run[$prefix]}" != "${finalize_run_id}:${finalize_attempt}" ]; then\n'
+     '                              gate_finalize_failed_run[$prefix]="${finalize_run_id}:${finalize_attempt}"',
+     'elif [ "${gate_finalize_failed_run[$prefix]}" != "${finalize_run_id}" ]; then\n'
+     '                              gate_finalize_failed_run[$prefix]="${finalize_run_id}"'),
+    ("the failed-run record never cleared",
+     'else\n                          gate_finalize_failed_run[$prefix]=""\n',
+     'else\n                          :\n'),
+    ("the stalled-label re-read sleeps after its last read",
+     '[ "$_reread" -lt 3 ] && [ $(( SECONDS + 10 )) -lt "$POLL_BUDGET_SECONDS" ] || break',
+     '[ $(( SECONDS + 10 )) -lt "$POLL_BUDGET_SECONDS" ] || :'),
+    ("the stalled-label re-read ignores the poll budget",
+     '[ "$_reread" -lt 3 ] && [ $(( SECONDS + 10 )) -lt "$POLL_BUDGET_SECONDS" ] || break',
+     '[ "$_reread" -lt 3 ] || break'),
     ("the issue match on the run title dropped",
-     'select(.displayTitle | endswith($suffix))', 'select(true)'),
+     'select((.displayTitle // "") | endswith($suffix))', 'select(true)'),
     ("the newest-run choice reversed to the oldest",
      "sort_by([.createdAt, .databaseId]) | last", "sort_by([.createdAt, .databaseId]) | first"),
     ("the second-pass confirmation of a failed run dropped",
-     'elif [ "${gate_finalize_failed_run[$prefix]}" != "$finalize_run_id" ]; then',
+     'elif [ "${gate_finalize_failed_run[$prefix]}" != "${finalize_run_id}:${finalize_attempt}" ]; then',
      'elif false; then'),
     ("the finalize lookup failures never accumulated",
      'gate_finalize_failures[$prefix]=$(( gate_finalize_failures[$prefix] + 1 ))',
@@ -282,6 +354,27 @@ MUTATIONS = (
     ("the wait left unbounded",
      'start) gate_finalize_wait_since[$prefix]="$SECONDS" ;;', 'start) ;;'),
 )
+
+
+# The comma-wrapped label match has one home, the poll step's labels_have:
+# the decision script takes a precomputed STALLED flag, and the poll step
+# matches stage:stalled only through labels_have.
+LABEL_MATCH = "printf ',%s,'"
+
+
+def label_match_single_home_ok(step, decision):
+    return (step.count("labels_have() { " + LABEL_MATCH) == 1
+            and ",stage:stalled," not in step
+            and LABEL_MATCH not in decision and ",stage:stalled," not in decision)
+
+
+# The finalize lookup's success resets its failure count and the failure
+# message the lookup's error branches wrote, together.
+FINALIZE_RESET = re.compile(r'gate_finalize_failures\[\$prefix\]=0\n\s*gate_last_failure\[\$prefix\]=""\n')
+
+
+def finalize_reset_ok(step):
+    return len(FINALIZE_RESET.findall(step)) == 1
 
 
 def step_order_ok(text):
@@ -311,6 +404,24 @@ def main():
     for name, old, new in MUTATIONS:
         check("mutation caught: " + name, bool(suite(script.replace(old, new), quiet=True)),
               "the suite stayed green with this rule reverted")
+
+    with open(DECISION, encoding="utf-8") as fh:
+        decision_text = fh.read()
+    check("the comma-wrapped stage:stalled match lives only in the poll step's labels_have",
+          label_match_single_home_ok(script, decision_text),
+          "a second copy of the label match is in the poll step or the decision script")
+    check("mutation caught: a copy of the label match in the decision script",
+          not label_match_single_home_ok(script, decision_text + "\nprintf ',%s,' \"$x\" | grep -q ',stage:stalled,'\n"),
+          "the single-home check stayed green")
+    check("mutation caught: a copy of the stalled match in the poll step",
+          not label_match_single_home_ok(script.replace("labels_have stage:stalled; then",
+                                                        "printf ',%s,' \"$labels\" | grep -q ',stage:stalled,'; then"),
+                                         decision_text), "the single-home check stayed green")
+    check("a successful finalize lookup clears the failure message its error branches wrote",
+          finalize_reset_ok(script), "gate_last_failure[$prefix] is not cleared beside gate_finalize_failures[$prefix]=0")
+    check("mutation caught: the finalize failure message left set on recovery",
+          not finalize_reset_ok(script.replace('gate_finalize_failures[$prefix]=0\n', 'gate_finalize_failures[$prefix]=0\n:\n', 1)),
+          "the reset check stayed green")
 
     with open(FINALIZE, encoding="utf-8") as fh:
         finalize_text = fh.read()

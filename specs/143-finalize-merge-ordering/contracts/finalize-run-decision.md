@@ -8,14 +8,14 @@ Live: fixed like code.
 `.github/actions/_shared/auto-release-e2e-finalize-run-decision.sh`
 
 ```
-bash auto-release-e2e-finalize-run-decision.sh STATUS CONCLUSION LABELS WAIT_SINCE NOW ALLOWANCE
+bash auto-release-e2e-finalize-run-decision.sh STATUS CONCLUSION STALLED WAIT_SINCE NOW ALLOWANCE
 ```
 
 | Arg | Meaning |
 |-----|---------|
 | `STATUS` | current run's status, or the empty string when no matching run is visible |
 | `CONCLUSION` | current run's conclusion, empty unless completed |
-| `LABELS` | the issue's labels, comma-separated, as the poll's `$labels` |
+| `STALLED` | `true` when the issue carries `stage:stalled`, else `false`; the poll computes it with `labels_have`, the single home for the comma-wrapped label match |
 | `WAIT_SINCE` | `$SECONDS` snapshot when the wait began, empty on the first observation |
 | `NOW` | current `$SECONDS` |
 | `ALLOWANCE` | `GATE_BLOCKED_ALLOWANCE_SECONDS` |
@@ -29,11 +29,11 @@ Pure: reads only its arguments, never calls `gh`, never writes a verdict.
 | `start` | not completed (or none visible) and `WAIT_SINCE` empty | record `WAIT_SINCE=NOW`; do not merge |
 | `wait` | not completed (or none visible), allowance not spent | do not merge |
 | `merge` | `STATUS=completed` and `CONCLUSION=success` | proceed to `gh pr merge` |
-| `stalled` | completed, non-success, `stage:stalled` in `LABELS` | do not merge; the poll's terminal check ends the attempt `fail-incomplete` |
-| `fail-conclusion` | completed, non-success, no `stage:stalled` | `fail-wrong-output` naming run id and conclusion |
+| `stalled` | completed, non-success, `STALLED=true` | do not merge; the poll's terminal check ends the attempt `fail-incomplete` |
+| `fail-conclusion` | completed, non-success, `STALLED=false` | `fail-wrong-output` naming run id and conclusion |
 | `fail-timeout` | not completed (or none visible), `NOW - WAIT_SINCE >= ALLOWANCE` | `fail-wrong-output` naming run id and status |
 
-A missing required argument exits non-zero (loud), like the sibling decision scripts.
+A missing required argument, or a `STALLED` other than `true`/`false`, exits non-zero (loud), like the sibling decision scripts.
 A completed run with an empty conclusion is treated as non-success.
 
 ## Wrapper contract change
