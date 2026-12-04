@@ -54,7 +54,7 @@ As the owner, I still want the lifecycle issue to reach `stage:review` even when
 
 **Acceptance Scenarios**:
 
-1. **Given** a finalize run whose metadata push fails, **When** the run ends, **Then** the lifecycle issue carries `stage:review` and no other `stage:*` label.
+1. **Given** a finalize run whose metadata push fails, **When** the run ends, **Then** the lifecycle issue still carries `stage:review` (finalize's stalled job adds `stage:stalled` beside it and posts its notice, as today).
 2. **Given** a finalize run where every step succeeds, **When** the run ends, **Then** the label, the announcement and the metadata commit are all present, as today.
 
 ---
@@ -121,3 +121,7 @@ As a maintainer, I want a gate that fails if a later change lets the harness mer
 - rebase.yml's force-push of the spec branch remains the most likely cause of a failed metadata push, and this feature does not change rebase.yml.
 - The harness's existing allowance (`GATE_BLOCKED_ALLOWANCE_SECONDS`) for a stage that never reports is reused for any new wait rather than introducing a new limit.
 - #932's decision that the harness waits for the stage to report its PR before merging stands; this feature tightens what "reported" means rather than reversing it.
+
+[NEEDS CLARIFICATION: When the issue's current finalize run completes with a failure or cancelled conclusion, what does the harness do with the final PR?]
+[NEEDS CLARIFICATION: FR-007 keeps flip-first, but the live specs/006 finalize-workflow contract orders the metadata commit before the flip; should this feature amend that contract?]
+[NEEDS CLARIFICATION: Which point should SC-004's added-delay target be measured from, now that FR-007 waits for the whole finalize run?]
