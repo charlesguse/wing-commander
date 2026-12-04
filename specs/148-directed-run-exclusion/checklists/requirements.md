@@ -40,7 +40,12 @@
   A: the directed proof run stands down, the prove step records the
   not-proven-on-exclusion outcome naming `board:stalled`, and the
   maintainer removes the label and re-dispatches the proof. Folded into
-  FR-005, the Edge Cases and the Assumptions. No markers remain.
+  FR-005, the Edge Cases and the Assumptions.
+- The round-3 clarification (the outcome when a prove-dispatched directed
+  run fails because it cannot read its issue) was answered on #1231 with
+  option 1: the prove step records the not-proven-on-exclusion outcome
+  with the reason `unreadable`, not `failure`. Folded into FR-004, FR-005,
+  FR-009, the Edge Cases and the Key Entities. No markers remain.
 - The spec names existing repository concepts (aimable stages, the
   exclusion rule, label names) because they are the domain vocabulary of
   this feature, not implementation choices.

@@ -55,6 +55,14 @@ an issue the board is meant never to touch, including the one open
   the label stays the only way to clear a stall and re-admit the item
   (spec 057's labels contract, spec 100's readmission invariants); the
   prove step never clears it. (Option A, answered on #1231.)
+- Q: When a directed run that the prove step dispatched fails because it
+  could not read its target issue (FR-004), what proof outcome does the
+  prove step record? → A: The same not-proven-on-exclusion outcome this
+  spec adds, with the reason `unreadable` (not `failure`). The comment
+  says the proof did not run and why, the fix is not blamed for a run that
+  never exercised it, and SC-004 holds; the reason is named in FR-004,
+  FR-005 and the amendment to spec 060's `proof-outcome-taxonomy.md`.
+  (Option 1, answered on #1231.)
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -172,7 +180,9 @@ on the exclusion rule for directed runs nor listed as exempt.
   run starts, not on the state the dispatcher saw.
 - The issue cannot be read (API error, deleted issue): the directed run
   does not act and fails visibly; it never treats an unreadable issue as
-  admitted.
+  admitted. When the prove step dispatched that run, it records the
+  not-proven-on-exclusion outcome with the reason `unreadable`, never
+  `failure` (FR-005).
 - The directed issue number names a pull request or is not a number: a
   directed triage, review or readiness run does not act and fails visibly;
   it never treats the input as an admitted issue. A directed prove run is
@@ -212,8 +222,8 @@ on the exclusion rule for directed runs nor listed as exempt.
   reason above.
 - **FR-004**: The exclusion decision MUST be made against the issue's live
   state when the directed run starts. An issue whose state cannot be read
-  MUST be treated as not admitted, and the run MUST fail visibly rather
-  than act.
+  MUST be treated as not admitted, with the reason `unreadable`, and the
+  run MUST fail visibly rather than act.
 - **FR-005**: When a directed run dispatched by the prove step stood down
   because its issue is excluded, the prove step MUST NOT record the proof
   as passed and MUST NOT close the proving issue on that run's success. It
@@ -225,7 +235,11 @@ on the exclusion rule for directed runs nor listed as exempt.
   down, the outcome names `board:stalled` as the reason, and the comment
   tells the maintainer to remove `board:stalled` and re-dispatch the proof.
   The prove step MUST NOT remove `board:stalled` or any other excluding
-  label itself.
+  label itself. When the directed run it dispatched failed because it
+  could not read its target issue (FR-004), the prove step MUST record
+  this same not-proven-on-exclusion outcome with the reason `unreadable`,
+  not the `failure` outcome, so the comment states that the proof did not
+  run and why and the fix is not blamed for a run that never exercised it.
 - **FR-006**: The metrics record for a prove run whose directed run stood
   down on exclusion MUST carry a label naming that condition, distinct from
   the labels the existing proof outcomes use.
@@ -236,7 +250,9 @@ on the exclusion rule for directed runs nor listed as exempt.
   directed run's exclusion check is present but not the shared rule.
 - **FR-009**: The directed-proof-run contract and the proof outcome
   taxonomy MUST be updated to state the per-stage exclusion decision and
-  the new not-proven outcome, and `docs/reference.md` MUST be updated if it
+  the new not-proven outcome, including its `unreadable` reason (the
+  amendment to spec 060's `proof-outcome-taxonomy.md` names it), and
+  `docs/reference.md` MUST be updated if it
   lists the directed-run behaviour or the outcome set.
 
 ### Key Entities
@@ -251,7 +267,8 @@ on the exclusion rule for directed runs nor listed as exempt.
   run of it honours the exclusion rule, or why it is exempt.
 - **Not-proven-on-exclusion outcome**: the prove step's named outcome when
   the directed run it dispatched stood down because its target was
-  excluded.
+  excluded, or failed because its target could not be read (reason
+  `unreadable`).
 
 ## Success Criteria *(mandatory)*
 
@@ -291,5 +308,3 @@ on the exclusion rule for directed runs nor listed as exempt.
   rather than folded into an existing one (for example `no-target`),
   because the maintainer's next action differs: `no-target` points at the
   mechanism's reach, this one points at the target issue's state.
-
-[NEEDS CLARIFICATION: When a directed run that the prove step dispatched fails because it could not read its target issue (FR-004), what proof outcome does the prove step record?]
