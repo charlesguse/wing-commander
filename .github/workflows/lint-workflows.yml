@@ -4984,14 +4984,14 @@ jobs:
         if: "!cancelled()"
         run: python3 .github/scripts/verify-board-backlog-lines.py --self-test
 
-      # Gate 195 — specs/149-one-decision-backlog-route FR-004/FR-004a: the
+      # Gate 202 — specs/149-one-decision-backlog-route FR-004/FR-004a: the
       # one-decision answer parser binds only a maintainer's first well-formed
       # answer to a question and reads nothing else from a reply. Path
       # triggers: .github/scripts/** above.
-      - name: "Gate 195 — the one-decision answer parser binds only a maintainer's first well-formed answer"
+      - name: "Gate 202 — the one-decision answer parser binds only a maintainer's first well-formed answer"
         if: "!cancelled()"
         run: python3 .github/scripts/verify-board-decision-answer.py
-      - name: "Gate 195 self-test — a parser that ignores the author fails the non-maintainer case"
+      - name: "Gate 202 self-test — a parser that ignores the author fails the non-maintainer case"
         if: "!cancelled()"
         run: python3 .github/scripts/verify-board-decision-answer.py --self-test
 

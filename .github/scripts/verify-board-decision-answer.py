@@ -5,6 +5,9 @@ reply (specs/149-one-decision-backlog-route, FR-004, FR-004a, SC-002).
 
     python3 .github/scripts/verify-board-decision-answer.py
     python3 .github/scripts/verify-board-decision-answer.py --self-test
+
+NOTE ON GATE NUMBERING: first registered as Gate 195; renumbered to 202
+because spec 136's gate took 195 on main first.
 """
 import os
 import sys
