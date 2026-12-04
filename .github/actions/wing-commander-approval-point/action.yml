@@ -1,0 +1,46 @@
+name: wing-commander-approval-point
+description: >-
+  Record, verify or diff the approved spec.md hash for a series-layout
+  lifecycle (spec 137). The logic lives only in
+  .github/scripts/wc_approval_point.py; callers use this action's outputs.
+inputs:
+  mode:
+    description: record, verify or diff
+    required: true
+  spec-dir:
+    description: The feature's spec directory, e.g. specs/137-spec-off-main
+    required: true
+  pr:
+    description: The merged draft spec PR number (record mode only)
+    required: false
+    default: ''
+outputs:
+  exit-code:
+    description: Exit code of wc_approval_point.py (0/2/3 record; 0/10/11/1 verify and diff)
+    value: ${{ steps.run.outputs.exit-code }}
+  result:
+    description: Stdout of the tool (JSON verdict for verify, unified diff for diff)
+    value: ${{ steps.run.outputs.result }}
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        SPEC_DIR: ${{ inputs.spec-dir }}
+        PR: ${{ inputs.pr }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set +e
+        args=("$MODE" --spec-dir "$SPEC_DIR")
+        if [ "$MODE" = record ]; then args+=(--pr "$PR"); fi
+        out=$(python3 "${GITHUB_ACTION_PATH}/../../scripts/wc_approval_point.py" "${args[@]}")
+        code=$?
+        {
+          echo "exit-code=$code"
+          echo "result<<WC_APPROVAL_EOF"
+          echo "$out"
+          echo "WC_APPROVAL_EOF"
+        } >> "$GITHUB_OUTPUT"
+        exit 0

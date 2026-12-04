@@ -10,15 +10,15 @@ Workflow comments are byte-compared by gates, so treat comment edits as code edi
 
 ## Phase 1: Setup
 
-- [ ] T001 Create the composite action skeleton `.github/actions/wing-commander-approval-point/action.yml` with `record`, `verify` and `diff` modes that call `.github/scripts/wc_approval_point.py` (shell: bash)
-- [ ] T002 [P] Create the fixture directory `.github/scripts/fixtures/approval-point/` with a README line naming each failure branch from `contracts/approval-point.md`
+- [x] T001 Create the composite action skeleton `.github/actions/wing-commander-approval-point/action.yml` with `record`, `verify` and `diff` modes that call `.github/scripts/wc_approval_point.py` (shell: bash)
+- [x] T002 [P] Create the fixture directory `.github/scripts/fixtures/approval-point/` with a README line naming each failure branch from `contracts/approval-point.md`
 
 ## Phase 2: Foundational (blocks all stories)
 
-- [ ] T003 Implement `.github/scripts/wc_approval_point.py` `record`, `verify` and `diff` per `contracts/approval-point.md`. Hash raw bytes of `spec.md` from `refs/pull/N/head`. Use exit codes 0/2/3 for `record` and 0/10/11/1 for `verify`/`diff`. Cite `data-model.md` `approval.spec_sha256`, `approval.pr`, `approval.merge_commit`, `approval.merged_by`, `approval.merged_at` and `Justification.covers_spec_sha256`, `Justification.text`, `Justification.stage`, `Justification.at`
+- [x] T003 Implement `.github/scripts/wc_approval_point.py` `record`, `verify` and `diff` per `contracts/approval-point.md`. Hash raw bytes of `spec.md` from `refs/pull/N/head`. Use exit codes 0/2/3 for `record` and 0/10/11/1 for `verify`/`diff`. Cite `data-model.md` `approval.spec_sha256`, `approval.pr`, `approval.merge_commit`, `approval.merged_by`, `approval.merged_at` and `Justification.covers_spec_sha256`, `Justification.text`, `Justification.stage`, `Justification.at`
 - [ ] T004 Add `layout` and `spec_branch` handling for `spec-meta.json` in the shared spec-meta helper used by the stages (find it with Grep for `spec-meta.json` under `.github/scripts/`). Cite `data-model.md` `layout` and `spec_branch`; an absent `layout` means `main`
-- [ ] T005 [P] Create the fixtures for each `verify` state (`unchanged`, `changed-open`, `changed-cleared`, `unreadable`, `disagrees`, rebased branch, bot merger, conflicting second write) under `.github/scripts/fixtures/approval-point/`
-- [ ] T006 Write `.github/scripts/verify-approval-point.py` that runs `wc_approval_point.py` against every fixture and fails loudly on any unexpected state or on a missing fixture; register it in the gate registry used by `.github/scripts/run-local-gates.py` (depends on T003, T005)
+- [x] T005 [P] Create the fixtures for each `verify` state (`unchanged`, `changed-open`, `changed-cleared`, `unreadable`, `disagrees`, rebased branch, bot merger, conflicting second write) under `.github/scripts/fixtures/approval-point/`
+- [x] T006 Write `.github/scripts/verify-approval-point.py` that runs `wc_approval_point.py` against every fixture and fails loudly on any unexpected state or on a missing fixture; register it in the gate registry used by `.github/scripts/run-local-gates.py` (depends on T003, T005)
 
 **Checkpoint**: the approval-point tool and its gate pass.
 

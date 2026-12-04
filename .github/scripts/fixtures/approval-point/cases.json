@@ -1,0 +1,26 @@
+{
+  "verify": [
+    {"name": "unchanged", "approved": "A\n", "current": "A\n", "expect": "unchanged", "code": 0},
+    {"name": "changed-open", "approved": "A\n", "current": "B\n", "expect": "changed-open", "code": 10},
+    {"name": "changed-cleared", "approved": "A\n", "current": "B\n", "justify": "current", "expect": "changed-cleared", "code": 0},
+    {"name": "second-edit-reopens", "approved": "A\n", "current": "C\n", "justify": "stale", "expect": "changed-open", "code": 10},
+    {"name": "unreadable-no-approval", "approved": "A\n", "current": "A\n", "drop_approval": true, "expect": "unreadable", "code": 11},
+    {"name": "unreadable-content-gone", "approved": null, "current": "A\n", "expect": "unreadable", "code": 11},
+    {"name": "disagrees-merger-edited", "approved": "A\n", "current": "A\n", "approval_edit": {"merged_by": "agent"}, "expect": "disagrees", "code": 11},
+    {"name": "disagrees-hash-edited", "approved": "A\n", "current": "B\n", "approval_edit": {"spec_sha256": "HASH_OF_CURRENT"}, "expect": "disagrees", "code": 11},
+    {"name": "rebased-branch-unchanged", "approved": "A\n", "current": "A\n", "note": "input is PR refs, branch commits do not matter", "expect": "unchanged", "code": 0},
+    {"name": "bot-merger", "approved": "A\n", "current": "A\n", "pr_edit": {"merged_by_is_bot": true}, "expect": "disagrees", "code": 11}
+  ],
+  "record": [
+    {"name": "record-ok", "approved": "A\n", "code": 0},
+    {"name": "record-bot-merger", "approved": "A\n", "pr_edit": {"merged_by_is_bot": true}, "code": 2},
+    {"name": "record-not-merged", "approved": "A\n", "pr_edit": {"merged": false}, "code": 2},
+    {"name": "record-bad-base", "approved": "A\n", "pr_edit": {"base_ref": "main"}, "code": 2},
+    {"name": "record-conflicting-second-write", "approved": "A\n", "preexisting_other": true, "code": 3},
+    {"name": "record-identical-second-write", "approved": "A\n", "preexisting_same": true, "code": 0}
+  ],
+  "diff": [
+    {"name": "diff-shows-change", "approved": "A\n", "current": "B\n", "code": 0, "stdout_has": "+B"},
+    {"name": "diff-unrecoverable", "approved": null, "current": "A\n", "code": 11}
+  ]
+}
