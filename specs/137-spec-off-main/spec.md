@@ -39,6 +39,7 @@ Decisions already made by the owner, which this spec does not reopen:
 - Q: Under FR-009, when the approval point is missing or unreadable, does that block the final PR merge as a finding the review round must clear? → A: Yes. It is an open in-scope finding that blocks the lifecycle merge until the approval point is restored or a maintainer merges by hand. (User Story 3, FR-009)
 - Q: How should the approval point name the approved spec so the default rebase sync of the feature branch does not make it unreadable? → A: By content, not by a feature-branch commit: it names a hash of the approved `spec.md`, recoverable from the merged draft spec PR's refs, so it survives a rebase whatever sync method the repository chose. (User Story 3, FR-006)
 - Q: Must the recorded approval point be protected from, or checked against, edits by the stage agents whose spec changes it exists to catch? → A: Checked. The final review checks the recorded approval point against GitHub's own record of the merged draft spec PR (merge commit, merger, time), which no stage agent can alter; a record that disagrees is treated like a missing one (FR-009). (User Story 3, FR-006, FR-009)
+- Q: With layouts and runner mode both alternating by day, each layout always runs on the same runner mode; should the daily run cover all four layout x runner-mode combinations? → A: Yes. Cover all four combinations over a four-day cycle (layout alternates daily, runner mode every two days, or an equivalent schedule), still catching a break in either layout within two days and adding no daily cost. (FR-020)
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -152,7 +153,7 @@ Approved specs that live on branches for weeks do not collide on numbers, can st
 - The draft spec PR gets more review rounds after the feature branch exists: each round's edits land on the draft branch, never directly on the feature branch.
 - A plan or later stage is dispatched by hand for a lifecycle under the new behaviour: it finds the spec on the feature branch, not on the default branch.
 - A stage started by a merge into the feature branch runs that branch's copy of the triggering wrapper, not `main`'s: the feature branch must carry a wrapper that triggers on the draft spec PR's merge, and a stale copy on the branch must not silently skip plan.
-- The daily end-to-end run must exercise both layouts, alternating by day, so a break in either path is caught within two days.
+- The daily end-to-end run must exercise both layouts, alternating by day, so a break in either path is caught within two days, and must cover every layout x runner-mode combination over a four-day cycle, so a break that shows only on one runner mode in one layout is caught within four days.
 - The feature branch is rebased or otherwise rewritten after approval: the approval point names the approved spec by content, not by a feature-branch commit, so it stays readable. If the approved content still cannot be recovered from the merged draft spec PR's refs, the final review reports that the approved version cannot be found rather than comparing against nothing, and treats it as an unreadable approval point under FR-009 (a blocking finding).
 
 ## Requirements *(mandatory)*
@@ -195,7 +196,7 @@ Approved specs that live on branches for weeks do not collide on numbers, can st
 **Governance and verification**
 
 - **FR-019**: The constitution's branch conventions, which name "draft spec PRs to main", MUST be amended to describe both behaviours before the new behaviour ships; the amendment is a human-merged PR, like every amendment.
-- **FR-020**: Once this repository switches on, the daily end-to-end run MUST drive both layouts, alternating by day, the way it already alternates between the default runner and the container image.
+- **FR-020**: Once this repository switches on, the daily end-to-end run MUST drive both layouts, alternating by day, the way it already alternates between the default runner and the container image. Over a four-day cycle it MUST cover all four layout x runner-mode combinations (for example, layout alternating daily and runner mode every two days, or an equivalent schedule), so no layout always runs on the same runner mode. It MUST still exercise each layout at least once every two days and MUST NOT add runs to a day.
 - **FR-021**: Every stage that would start, or fail to start, because of the new branch layout MUST post its status on the lifecycle issue; a stage that cannot find the spec MUST say where it looked, never stall silently.
 
 ### Key Entities
@@ -228,5 +229,3 @@ Approved specs that live on branches for weeks do not collide on numbers, can st
 - The "one place" that lists approved-but-unbuilt specs can be an existing tracking surface (such as the Roadmap or Board status report) rather than a new one; the choice is a plan-stage decision.
 - Work starts only after #1143, #1142 and #1137 are through, per the owner's decision of 2026-11-22.
 - The issue's list of touch points (intake, the plan wrapper's trigger, plan's lookup of the spec, the constitution, the wrapper copy on the merged-into branch, the nightly end-to-end run, and the 15 workflow files and 11 gates that name the draft branch prefix) is a pointer for the plan stage, not a requirement of this spec.
-
-[NEEDS CLARIFICATION: With layouts and runner mode both alternating by day, each layout always runs on the same runner mode; should the daily run cover all four layout x runner combinations?]
