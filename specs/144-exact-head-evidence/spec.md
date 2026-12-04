@@ -331,7 +331,9 @@ the hold, and confirm the clearing is recorded against the exact head.
 - **FR-001**: The readiness verdict MUST compare the PR's current head with
   the head the last converged review covered, and MUST report not-ready
   when they differ or when no reviewed head can be identified. When they
-  differ, the item MUST be routed back to review at round + 1 (as resume
+  differ, or when no reviewed head can be identified (spec 100's safe
+  default: no converged head reads as moved), the item MUST be routed back
+  to review at round + 1 (as resume
   clause 0.5b does for a moved head), not held.
 - **FR-002**: A not-ready verdict caused by FR-001 MUST state the current
   head and the reviewed head (or that none was found) in its reason.
@@ -401,8 +403,11 @@ the hold, and confirm the clearing is recorded against the exact head.
 - **Judged head**: the single PR head commit read once at the start of a
   readiness evaluation, or, for an audit, the pull request's last head before the merge (spec 125's `last_head`, never the squash commit on `main`); every condition
   is evaluated against it.
-- **Reviewed head**: the head commit the last converged review covered, as
-  recorded by the review job.
+- **Reviewed head**: the head commit recorded by the loop's newest review
+  verdict for the PR, when that verdict is a converged one (spec 100's
+  reviewed-head determination,
+  `specs/100-stalled-item-re-admission/contracts/reviewed-head-determination.md`);
+  a newer budget-spent or inconclusive verdict leaves no reviewed head.
 - **Gate-suite aggregate result**: the `lint` aggregate check result of the
   gate-suite workflow for a given commit, with its state (success, failure,
   skipped, cancelled, pending).
