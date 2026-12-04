@@ -32,7 +32,7 @@ A maintainer or pipeline agent adds a step that writes untrusted content into th
 2. **Given** the same job with the artifact downloaded to a sibling directory that does not enclose the trusted copy, **When** the gate runs, **Then** it passes.
 3. **Given** a job that checks out a trusted copy at `.` and later places an untrusted tree at a nested path (for example `art/`), **When** a `./` step resolves outside `art/`, **Then** the gate passes, because the placement cannot reach outside its own path.
 4. **Given** the gate's self-test, **When** it runs, **Then** the case that today expects a nested trusted tree to stay trusted after a non-cleaning placement at an enclosing path expects the opposite, and one case exists per non-cleaning placement kind.
-5. **Given** a non-cleaning placement at an enclosing path followed by a step that restores trust in the nested copy as FR-003 defines it, **When** the gate runs, **Then** it judges the nested copy as FR-003 decides.
+5. **Given** a non-cleaning placement at an enclosing path followed by a cleaning checkout of the trusted copy at the nested path, or by a run of the recognised sidecar integrity guard (#611) over it, before the `./` step, **When** the gate runs, **Then** it passes; **and given** the same job with neither restoring step, **Then** it fails (FR-003).
 
 ---
 
@@ -105,8 +105,8 @@ The register `.github/scripts/repo-only-reusable-workflows.json` tells the gate 
 
 - **FR-001**: A placement of untrusted content at a path MUST make every tree at or below that path untrusted, whether or not the placement cleans the directory first. Trees placed earlier at a path that does not lie at or below the placement keep their trust.
 - **FR-002**: FR-001 MUST apply to every placement kind the gate recognises: artifact download, archive extraction, copy, cache restore, `actions/checkout` with `clean: false`, and a `run:` step that checks out or switches to another ref or run's files.
-- **FR-003**: A nested trusted copy tainted by FR-001 MUST be judged as follows after the enclosing placement: [NEEDS CLARIFICATION: What, if anything, restores trust in a nested trusted copy after a non-cleaning untrusted placement at an enclosing path? Live stage workflows run `git checkout`/`git switch` at the workspace root while the `.wing-commander-pipeline/` sidecar is present, and some re-verify the sidecar afterwards with the pipeline-checkout guard (#611). Options: (A) nothing restores it, so those workflows must be restructured; (B) a later step running the recognised sidecar integrity guard, or a fresh cleaning checkout of the trusted copy, restores it; (C) only artifact, archive, copy and cache placements taint nested trees, while a `run:` git checkout/switch is assumed unable to overwrite them.]
-- **FR-004**: The gate's self-test MUST replace each case that today expects a nested trusted tree to stay trusted after a non-cleaning enclosing placement with a case expecting the tree to be untrusted (or trust restored, per FR-003), and MUST carry one failing case per placement kind in FR-002.
+- **FR-003**: A nested trusted copy tainted by FR-001 MUST stay untrusted after the enclosing placement until a later step, before the `./` step that uses it, restores its trust by one of exactly two means: (i) a fresh checkout of the trusted copy at that nested path with cleaning on (`clean: true`, the default), or (ii) a run of the recognised sidecar integrity guard (the pipeline-checkout guard, #611) over that nested copy. Any other later step leaves it untrusted, and a `./` reference into it MUST fail the gate. A later untrusted placement at an enclosing path taints it again. All placement kinds in FR-002, including a `run:` git checkout/switch, are treated alike. (Owner decision, clarification Q1, option B, 2026-12-04.)
+- **FR-004**: The gate's self-test MUST replace each case that today expects a nested trusted tree to stay trusted after a non-cleaning enclosing placement with a case expecting the tree to be untrusted, MUST carry one failing case per placement kind in FR-002, and MUST carry one passing case per FR-003 restoring means (cleaning re-checkout, integrity guard) plus a failing case where the only later step is neither.
 
 **Placement forms recognised (gap b)**
 
@@ -150,7 +150,7 @@ The register `.github/scripts/repo-only-reusable-workflows.json` tells the gate 
 ## Assumptions
 
 - The issue's claim that no workflow on main is exposed through these gaps today is taken as the starting point; FR-013 handles any job the tightened gate flags anyway.
-- `git checkout` of another ref at an enclosing path can overwrite ignored files, so it is not assumed unable to reach a nested trusted copy unless the owner chooses FR-003 option C.
+- `git checkout` of another ref at an enclosing path can overwrite ignored files, so it is not assumed unable to reach a nested trusted copy (FR-003). Live stage workflows that run `git checkout`/`git switch` at the workspace root while the `.wing-commander-pipeline/` sidecar is present keep passing only where a cleaning re-checkout of the sidecar or the #611 integrity guard runs before the sidecar's `./` steps; any that do not are handled under FR-013.
 - The fixed list of git and gh commands in FR-005 is read as the working-tree-changing set. A command outside that list is not treated as a placement; widening to "any unrecognised `run:` step" would flag nearly every job and is out of scope.
 - Composite walking covers local composites only (`./` references). Remote actions and reusable workflows are not walked; a reusable workflow runs in its own job with its own workspace.
 - Gates 104 and 125 keep only their own trusted-copy step checks, as spec 132 left them; this feature does not move rules between gates.

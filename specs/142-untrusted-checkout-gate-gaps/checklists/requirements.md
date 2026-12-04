@@ -13,7 +13,7 @@
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain
+- [x] No [NEEDS CLARIFICATION] markers remain
 - [x] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
@@ -31,6 +31,6 @@
 
 ## Notes
 
-- One [NEEDS CLARIFICATION] marker remains (FR-003: what restores trust in a nested trusted copy after a non-cleaning enclosing placement). It is a security-boundary choice for the owner and is posted to lifecycle issue #1316 for the clarify stage.
+- FR-003 (what restores trust in a nested trusted copy after a non-cleaning enclosing placement) was resolved by the owner on 2026-12-04 in reply to the clarification on lifecycle issue #1316: option B — only a later cleaning checkout of the trusted copy or a run of the recognised integrity guard (#611) restores it. Acceptance scenario 1.5, FR-004 and the git-checkout assumption were updated to match.
 - The feature is a gate over workflow files, so its subject matter (workflow steps, action names, git commands) is named in requirements as the domain, not as an implementation choice. How the gate is built is left to the plan.
 - Items marked incomplete require spec updates before `/speckit-clarify` or `/speckit-plan`.
