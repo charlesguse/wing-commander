@@ -18,7 +18,13 @@ each registered workflow, fails when:
     cache poisoning on the schedule trigger (PR #1514's alerts); the result
     envelope's writer runs as `python3 -I ... --write` instead;
   * a credentialed job starts an agent session (claude-code-action) or
-    interpolates a candidate job's output into `run:` text;
+    interpolates a candidate job's output into `run:` text or a `with:`
+    input; or reads, anywhere else in the job (`env:`, `if:`, `name:`, its
+    `outputs:` ...), a candidate output that is not one of that candidate
+    job's registered `claim-outputs`, the whole `outputs` object, or
+    `toJSON(needs)` / `needs.*`. Both the `needs.job.outputs.x` and the
+    bracket (`needs['job'].outputs['x']`) spellings are read (finding 5 of
+    PR #1514's round-4 review);
   * a job outside the register `needs` a candidate job (unclassified);
   * the candidate result envelope's shape (a jq program or any other
     object literal opening `schema: 1, ... "run-attempt":`) appears anywhere
@@ -137,10 +143,37 @@ def _write_perms(perms):
     return any(v == "write" for v in (perms or {}).values())
 
 
+# A reference to a job's outputs, dot or bracket spelled at each level; the
+# output name is absent when the whole `outputs` object is read. GitHub
+# matches context property names case-insensitively.
+_NAME = r"""(?:\.\s*([A-Za-z0-9_-]+)|\[\s*['"]([^'"]+)['"]\s*\])"""
+NEEDS_OUTPUT = re.compile(
+    r"\bneeds\s*" + _NAME + r"""\s*(?:\.\s*outputs\b|\[\s*['"]outputs['"]\s*\])"""
+    r"(?:\s*" + _NAME + r")?", re.IGNORECASE)
+WHOLE_NEEDS = re.compile(r"toJSON\(\s*needs\s*\)|\bneeds\s*\.\s*\*", re.IGNORECASE)
+# Keys whose text is interpolated into a command or an action's input: no
+# candidate output may appear there, claim or not.
+TEXT_KEYS = ("run", "with")
+
+
+def candidate_output_refs(value, candidates):
+    """Yield (top-level key, candidate job, output name or None) for each
+    reference to a candidate job's outputs under value."""
+    lower = {c.lower(): c for c in candidates}
+    for loc, text in _leaves(value):
+        top = loc.split(".", 1)[0]
+        for m in NEEDS_OUTPUT.finditer(text):
+            job = lower.get((m.group(1) or m.group(2)).lower())
+            if job:
+                yield top, job, m.group(3) or m.group(4)
+
+
 def check(doc, register, require_guard=False):
-    """register: list of {job, class}. Returns a list of violation strings."""
+    """register: list of {job, class, claim-outputs?}. Returns a list of
+    violation strings."""
     jobs = doc.get("jobs") or {}
     classes = {r["job"]: r["class"] for r in register}
+    claims = {r["job"]: {o.lower() for o in r.get("claim-outputs", [])} for r in register}
     out = []
     for name, cls in classes.items():
         if name not in jobs:
@@ -198,16 +231,26 @@ def check(doc, register, require_guard=False):
                                    f"action ({step.get('uses')}) at step {i}; run pipeline code "
                                    f"with `python3 -I` after the candidate's last step instead")
         else:
-            for step in steps:
-                if AGENT_USES.search(str(step.get("uses", ""))):
-                    out.append(f"{name}: credentialed job starts an agent session")
-                text = json.dumps({k: step.get(k) for k in ("run", "with") if k in step})
-                if re.search(r"toJSON\(\s*needs\s*\)", text, re.IGNORECASE):
-                    out.append(f"{name}: whole needs context interpolated into a step (toJSON(needs))")
-                for cand in candidates:
-                    ce = re.escape(cand)
-                    if re.search(r"needs\s*(\.\s*%s\s*\.|\[\s*\\?['\"]%s\\?['\"]\s*\]\s*\.)\s*outputs\b" % (ce, ce), text):
-                        out.append(f"{name}: candidate output of {cand} interpolated into run: text")
+            sites = [("job level", {k: v for k, v in job.items() if k != "steps"})]
+            for i, step in enumerate(steps):
+                if isinstance(step, dict):
+                    if AGENT_USES.search(str(step.get("uses", ""))):
+                        out.append(f"{name}: credentialed job starts an agent session")
+                    sites.append((f"step {i}", step))
+            for where, value in sites:
+                if any(WHOLE_NEEDS.search(t) for _, t in _leaves(value)):
+                    out.append(f"{name}: whole needs context read at {where} "
+                               f"(toJSON(needs) or needs.*)")
+                for top, cand, output in candidate_output_refs(value, candidates):
+                    if top in TEXT_KEYS:
+                        out.append(f"{name}: candidate output of {cand} interpolated into "
+                                   f"run: text or a with: input at {where}")
+                    elif output is None:
+                        out.append(f"{name}: whole outputs object of candidate job {cand} "
+                                   f"read at {where} ({top}:)")
+                    elif output.lower() not in claims.get(cand, set()):
+                        out.append(f"{name}: candidate output {cand}.{output} is not a "
+                                   f"registered claim output, read at {where} ({top}:)")
     return out
 
 

@@ -45,6 +45,14 @@ PAYLOAD_MAX = {
     "verify": 1024 * 1024,
     "e2e-agent": 1024 * 1024,
 }
+# The one payload file each kind's consumer reads (contracts/candidate-result.md's
+# producer table). The validator hashes only this name, so a decoy payload with
+# a matching hash can never stand in for the file the consumer goes on to read.
+PAYLOAD_NAME = {
+    "prepare-diff": "candidate.bundle",
+    "verify": "verify-diagnostics.json",
+    "e2e-agent": "e2e-agent-output.bundle",
+}
 KEYS = {"schema", "kind", "run-id", "run-attempt", "version", "outcome",
         "payload", "diagnostics"}
 PAYLOAD_KEYS = {"name", "sha256", "bytes"}
@@ -136,7 +144,8 @@ def validate(kind, directory, claim, want_attempt, run_id, want_version=""):
         return _refuse("wrong-version")
     name = payload["name"]
     if (not name or name == ENVELOPE_NAME or "/" in name or "\\" in name
-            or name in (".", "..") or "\x00" in name):
+            or name in (".", "..") or "\x00" in name
+            or name != PAYLOAD_NAME[kind]):
         return _refuse("path-violation")
     if payload["bytes"] > PAYLOAD_MAX[kind]:
         return _refuse("oversized")
@@ -192,8 +201,9 @@ def write(kind, payload_path, version, outcome, run_id, run_attempt):
     if outcome not in ("pass", "fail"):
         raise ValueError(f"outcome must be pass or fail, not {outcome!r}")
     name = os.path.basename(payload_path)
-    if not name or name == ENVELOPE_NAME:
-        raise ValueError(f"payload {payload_path!r} is not a payload file name")
+    if name != PAYLOAD_NAME[kind]:
+        raise ValueError(f"payload {payload_path!r} is not {PAYLOAD_NAME[kind]}, "
+                         f"the file a {kind} consumer reads")
     try:
         st = os.lstat(payload_path)
     except OSError:

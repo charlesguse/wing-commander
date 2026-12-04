@@ -37,7 +37,10 @@ fetches itself; deletions are allowed (owner decision, 2026-12-04).
 
 ## Job classification register
 
-`.github/scripts/candidate-job-classes.json`: `{workflow, job, class: candidate|credentialed}`.
+`.github/scripts/candidate-job-classes.json`: `{workflow, job, class: candidate|credentialed, claim-outputs?}`.
+A candidate entry's `claim-outputs` lists the outputs a credentialed job may
+read outside `run:` and `with:` (in `env:`, `if:`, `name:` or its own
+`outputs:`); any other candidate output there fails Gate 195.
 Candidate today: `prepare-candidate`, `verify`, `e2e-scaffold`, `e2e-agent`.
 Credentialed today: `prepare`, `e2e-stage`, `act`.
 

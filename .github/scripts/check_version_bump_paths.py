@@ -3,6 +3,14 @@
 
     python -I .github/scripts/check_version_bump_paths.py --base REF --head REF \
         [--release-dir DIR]
+    python -I .github/scripts/check_version_bump_paths.py --base REF --head REF \
+        --needs-release
+
+`--needs-release` only answers whether the check needs --release-dir: exit 0
+when the diff adds or changes a `.specify/scripts/` file, 1 when it does not
+(deletions need no release), 2 when the diff cannot be read. `prepare` asks
+it before fetching the release, so a bump that leaves those scripts alone
+never depends on reaching github.com (finding 2 of PR #1514's round-4 review).
 
 Allows: `.specify/**` except `.specify/memory/**`; `.claude/skills/speckit-*/**`;
 `.github/actions/wing-commander-preflight/action.yml` only when every changed
@@ -14,7 +22,10 @@ are rejected. Exit 0 = every change allowed, 1 = at least one violation
 Trust boundary for `.specify/scripts/` (owner decision, 2026-12-04, PR
 #1514). Credentialed stages execute those scripts, so a bump may add or
 modify a file there only when the file's bytes at --head match, by sha256,
-the corresponding file of the Spec Kit release being installed; any other
+the corresponding file of the Spec Kit release being installed, and its git
+mode at --head is that release file's (executable or not, read from the
+checkout's executable bit): a change whose bytes match but whose executable
+bit differs is rejected (`specify-scripts-not-release-mode`), and any other
 change there is rejected (`specify-scripts-not-release-content`), and so is
 every such change when no release content is given (`specify-scripts-
 unpinned`). Deleting a file there is allowed: it adds no code. The release
@@ -100,13 +111,19 @@ def release_paths(path):
     return out
 
 
-def scripts_changes_ok(entries, head_sha256, release_sha256):
+def scripts_changes_ok(entries, head_sha256, release_sha256, release_mode=None):
     """Pin every added/modified `.specify/scripts/` file to the release.
 
     head_sha256: path -> sha256 of the file's bytes at --head.
     release_sha256: release-relative path -> sha256, or None when no
     release content is available (every such change is then rejected).
+    release_mode: release-relative path -> the git mode ("100755" or
+    "100644") the release's file has; the head's mode must be the same one
+    (finding 3 of PR #1514's round-4 review: otherwise the executable bit
+    could flip on a file whose bytes match). A path missing here matches no
+    mode, so a release file is never accepted on its bytes alone.
     """
+    release_mode = release_mode or {}
     problems = []
     for e in entries:
         path = e["path"]
@@ -115,17 +132,28 @@ def scripts_changes_ok(entries, head_sha256, release_sha256):
         if release_sha256 is None:
             problems.append(f"{path}: specify-scripts-unpinned")
             continue
-        want = [release_sha256[r] for r in release_paths(path) if r in release_sha256]
-        if not want:
+        rels = [r for r in release_paths(path) if r in release_sha256]
+        same = [r for r in rels if release_sha256[r] == head_sha256.get(path)]
+        if not rels:
             problems.append(f"{path}: specify-scripts-not-in-release")
-        elif head_sha256.get(path) not in want:
+        elif not same:
             problems.append(f"{path}: specify-scripts-not-release-content")
+        elif not any(release_mode.get(r) == e["new_mode"] for r in same):
+            problems.append(f"{path}: specify-scripts-not-release-mode")
     return problems
 
 
-def check_entries(entries, preflight_diff="", head_sha256=None, release_sha256=None):
+def needs_release(entries):
+    """True when an entry adds or changes a `.specify/scripts/` file: the
+    entries scripts_changes_ok pins to the release."""
+    return any(not e["status"].startswith("D") and e["path"].startswith(SCRIPTS)
+               for e in entries)
+
+
+def check_entries(entries, preflight_diff="", head_sha256=None, release_sha256=None,
+                  release_mode=None):
     """entries: dicts {status, old_mode, new_mode, path, old_path|None}."""
-    problems = scripts_changes_ok(entries, head_sha256 or {}, release_sha256)
+    problems = scripts_changes_ok(entries, head_sha256 or {}, release_sha256, release_mode)
     for e in entries:
         paths = [e["path"]] + ([e["old_path"]] if e.get("old_path") else [])
         for p in paths:
@@ -181,7 +209,12 @@ def _git_bytes(*args):
 
 
 def _release_file_sha256(release_dir, rel):
-    """sha256 of a regular file under release_dir, or None. Never follows a link."""
+    """(sha256, git mode) of a regular file under release_dir, or None.
+
+    Never follows a link. The mode is "100755" when the checkout's file has
+    its owner executable bit (git checks a 100755 blob out executable) and
+    "100644" otherwise.
+    """
     cur = os.path.realpath(release_dir)
     parts = rel.split("/")
     for part in parts[:-1]:
@@ -196,22 +229,25 @@ def _release_file_sha256(release_dir, rel):
     except OSError:
         return None
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
             return None
+        mode = "100755" if fst.st_mode & stat.S_IXUSR else "100644"
         digest = hashlib.sha256()
         while True:
             chunk = os.read(fd, 65536)
             if not chunk:
                 break
             digest.update(chunk)
-        return digest.hexdigest()
+        return digest.hexdigest(), mode
     finally:
         os.close(fd)
 
 
 def scripts_hashes(entries, head, release_dir):
-    """Hashes scripts_changes_ok compares: the head's bytes and the release's."""
-    head_sha, release_sha = {}, ({} if release_dir else None)
+    """What scripts_changes_ok compares: the head's bytes, and the release's
+    bytes and modes."""
+    head_sha, release_sha, release_mode = {}, ({} if release_dir else None), {}
     for e in entries:
         path = e["path"]
         if e["status"].startswith("D") or not path.startswith(SCRIPTS):
@@ -220,10 +256,10 @@ def scripts_hashes(entries, head, release_dir):
             head_sha[path] = hashlib.sha256(_git_bytes("cat-file", "blob", f"{head}:{path}")).hexdigest()
         if release_dir:
             for rel in release_paths(path):
-                digest = _release_file_sha256(release_dir, rel)
-                if digest:
-                    release_sha[rel] = digest
-    return head_sha, release_sha
+                found = _release_file_sha256(release_dir, rel)
+                if found:
+                    release_sha[rel], release_mode[rel] = found
+    return head_sha, release_sha, release_mode
 
 
 def main(argv=None):
@@ -233,7 +269,17 @@ def main(argv=None):
     ap.add_argument("--release-dir", default="",
                     help="checkout of the Spec Kit release being installed, "
                          "fetched by the credentialed job (see the docstring)")
+    ap.add_argument("--needs-release", action="store_true",
+                    help="exit 0 when the diff adds or changes a .specify/scripts/ "
+                         "file (the check then needs --release-dir), 1 when not")
     args = ap.parse_args(argv)
+    if args.needs_release:
+        try:
+            entries = parse_raw(_git("diff", "--raw", "-z", "-M", args.base, args.head))
+        except (subprocess.CalledProcessError, OSError) as exc:
+            print(f"cannot read diff: {exc}")
+            return 2
+        return 0 if needs_release(entries) else 1
     if args.release_dir and not os.path.isdir(args.release_dir):
         print(f"cannot read the release content: {args.release_dir} is not a directory")
         return 2
@@ -243,11 +289,11 @@ def main(argv=None):
         pdiff = ""
         if any(PREFLIGHT in (e["path"], e.get("old_path")) for e in entries):
             pdiff = _git("diff", "-U0", args.base, args.head, "--", PREFLIGHT)
-        head_sha, release_sha = scripts_hashes(entries, args.head, args.release_dir)
+        head_sha, release_sha, release_mode = scripts_hashes(entries, args.head, args.release_dir)
     except (subprocess.CalledProcessError, OSError) as exc:
         print(f"cannot read diff: {exc}")
         return 2
-    problems = check_entries(entries, pdiff, head_sha, release_sha)
+    problems = check_entries(entries, pdiff, head_sha, release_sha, release_mode)
     for p in problems:
         print(p)
     return 1 if problems else 0

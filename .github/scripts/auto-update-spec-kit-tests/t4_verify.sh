@@ -660,6 +660,7 @@ check "e2e-stage: an un-uploaded pass is not-handed-off" "$(out status)" "not-ha
 check_contains "e2e-stage: and says it is not a refusal" "$(cat "$WORK/validate-agent.log")" "not a refusal of the candidate"
 validate_agent true failure
 check "e2e-stage: a failed download is not-handed-off" "$(out status)" "not-handed-off"
+check "e2e-stage: a failed download fails the tier too (FR-007: the hand-off is not best-effort)" "$V_RC" "1"
 validate_agent true success
 check "e2e-stage: an uploaded pass with no valid result fails the tier" "$V_RC" "1"
 check "e2e-stage: and is a refusal" "$(out status)" "refused"

@@ -161,6 +161,7 @@ prep_checkout() { # prep_checkout <candidate checkout> -> echoes its path
   # builds, standing in for upstream's tag (wc_fetch_release_source).
   cat >> "$p/.wing-commander-pipeline/.github/actions/_shared/candidate-output.sh" <<'FETCH'
 wc_fetch_release_source() {
+  echo "$1" >> "${WC_TEST_FETCH_LOG:-/dev/null}"
   rm -rf "$2"
   [ -d "${WC_TEST_RELEASE:-}" ] || return 1
   cp -r "$WC_TEST_RELEASE" "$2"
@@ -392,6 +393,34 @@ PATH="$OLDPATH"
 cd - >/dev/null
 
 echo
+echo "=== Scenario 5j: the release fetch retries one failed clone ==="
+# The real wc_fetch_release_source, with a `git` on PATH whose clone fails a
+# set number of times and then writes the release (finding 2 of PR #1514's
+# round-4 review): one transient failure is retried, two fail the fetch.
+FAKEGIT="$(mktemp -d)"
+cat > "$FAKEGIT/git" <<'FAKE'
+#!/usr/bin/env bash
+n=$(( $(cat "$FAKE_GIT_COUNT" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$FAKE_GIT_COUNT"
+if [ "$n" -le "$FAKE_GIT_FAILS" ]; then exit 128; fi
+dir="${!#}"; mkdir -p "$dir/scripts/bash"; echo ok > "$dir/scripts/bash/common.sh"
+FAKE
+chmod +x "$FAKEGIT/git"
+fetch_with_fails() { # fetch_with_fails <clone failures> -> "<exit> <clones>"
+  local dest rc; dest="$(mktemp -d)/release"
+  export FAKE_GIT_COUNT="$WORK/fake-git-count" FAKE_GIT_FAILS="$1"; rm -f "$FAKE_GIT_COUNT"
+  ( PATH="$FAKEGIT:$PATH"; sleep() { :; }
+    # shellcheck source=/dev/null
+    . "$REPO/.github/actions/_shared/candidate-output.sh"
+    wc_fetch_release_source 0.16.4 "$dest" ) >/dev/null 2>&1
+  rc=$?
+  echo "$rc $(cat "$FAKE_GIT_COUNT")"
+}
+check "S5j one transient clone failure is retried and the fetch succeeds" "$(fetch_with_fails 1)" "0 2"
+check "S5j a clean first clone is not repeated" "$(fetch_with_fails 0)" "0 1"
+check "S5j two failed clones fail the fetch" "$(fetch_with_fails 2)" "1 2"
+
+echo
 echo "=== Scenario 5b: uvx absent from the runner (run 31658562063) ==="
 R2="$(build)"; new_step_env; cd "$R2"
 GHA_SUBST=("steps.ctx.outputs.bot-slug=wing-commander")
@@ -497,8 +526,16 @@ export UVX_STAMPS_ONLY=1 DB=main CANDIDATE=0.16.4 BOT_SLUG=wing-commander
 run_step "$CAND_STEP" >"$WORK/cand6.log" 2>&1
 RCC6=$?
 P6="$(prep_checkout "$R6")"; hand_over; cd "$P6"
+# Nothing under .specify/scripts/ changes, so prepare needs no release
+# source: with github.com unreachable the bump still passes, and no fetch is
+# attempted (finding 2 of PR #1514's round-4 review).
+SAVED_RELEASE="$WC_TEST_RELEASE"; WC_TEST_RELEASE="$WORK/no-such-release"
+export WC_TEST_FETCH_LOG="$WORK/fetch6.log"; : > "$WC_TEST_FETCH_LOG"
 run_step "$STEP" >"$WORK/prep6.log" 2>&1
 RC6=$?
+check "S5e a bump that leaves .specify/scripts/ alone fetches no release source" \
+  "$(wc -l < "$WC_TEST_FETCH_LOG" | tr -d ' ')" "0"
+WC_TEST_RELEASE="$SAVED_RELEASE"; unset WC_TEST_FETCH_LOG
 PATH="$OLDPATH"; unset UVX_STAMPS_ONLY
 sed 's/^/      /' "$WORK/prep6.log" | head -4
 check "S5e a stamps-only (CLI-only) upgrade passes the candidate job" "$RCC6" "0"

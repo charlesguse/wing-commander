@@ -1992,13 +1992,25 @@ jobs:
           # release's own (owner decision, 2026-12-04 -- see
           # check_version_bump_paths.py's docstring), so this job fetches
           # the release's source at its tag itself (wc_fetch_release_source),
-          # never from the candidate's output.
-          release_dir="$RUNNER_TEMP/speckit-release"
-          if ! wc_fetch_release_source "$CANDIDATE" "$release_dir"; then
-            echo "::error::wing-commander auto-update-spec-kit prepare: could not fetch Spec Kit v$CANDIDATE's source to pin the installed Spec Kit scripts against; nothing was committed."
-            exit 1
+          # never from the candidate's output -- and only when the bump adds
+          # or changes one of those scripts (--needs-release), so a bump
+          # that leaves them alone never depends on reaching github.com
+          # (finding 2 of PR #1514's round-4 review). Without --release-dir
+          # the check rejects every added or changed script, so skipping the
+          # fetch never lets one through; exit 2 (an unreadable diff) still
+          # fetches, and the check below then fails on the same diff.
+          release_args=()
+          needs_release=0
+          python3 -I .wing-commander-pipeline/.github/scripts/check_version_bump_paths.py --base "$parent" --head "$head" --needs-release || needs_release=$?
+          if [ "$needs_release" != 1 ]; then
+            release_dir="$RUNNER_TEMP/speckit-release"
+            if ! wc_fetch_release_source "$CANDIDATE" "$release_dir"; then
+              echo "::error::wing-commander auto-update-spec-kit prepare: could not fetch Spec Kit v$CANDIDATE's source to pin the installed Spec Kit scripts against; nothing was committed."
+              exit 1
+            fi
+            release_args=(--release-dir "$release_dir")
           fi
-          if ! python3 -I .wing-commander-pipeline/.github/scripts/check_version_bump_paths.py --base "$parent" --head "$head" --release-dir "$release_dir"; then
+          if ! python3 -I .wing-commander-pipeline/.github/scripts/check_version_bump_paths.py --base "$parent" --head "$head" "${release_args[@]}"; then
             echo "::error::wing-commander auto-update-spec-kit prepare: the candidate's output changes paths outside the version-bump allowlist (listed above); nothing was committed."
             exit 1
           fi
@@ -2501,8 +2513,14 @@ jobs:
           overwrite: true
           retention-days: 90
 
-      # e2e-scratch as the agent left it, bundled for e2e-stage's best-effort
-      # push (T012). Committed under the hardened git environment (no hooks,
+      # e2e-scratch as the agent left it, bundled for e2e-stage. The hand-off
+      # is not best-effort (spec 136, FR-007): continue-on-error keeps this
+      # job's own result about the agent, and a failure here, in the
+      # envelope write or in the upload leaves output-uploaded false, which
+      # e2e-stage reports as not-handed-off and fails the end-to-end tier on
+      # -- a pass claim is never acted on without its result. Only
+      # e2e-stage's push of it to the scratch repository is best-effort
+      # (T012). Committed under the hardened git environment (no hooks,
       # no fsmonitor, no global/system config): the agent could write
       # anywhere under e2e-scratch/, its .git included.
       - name: Bundle the agent's output
@@ -2535,7 +2553,8 @@ jobs:
       # the pass claim (spec 136, FR-007), kind e2e-agent -- see
       # prepare-candidate's "Write the candidate result envelope". A failed
       # write leaves nothing to upload, so output-uploaded stays false and
-      # e2e-stage reports a hand-off failure, not a refusal.
+      # e2e-stage reports a hand-off failure, not a refusal -- which still
+      # fails the end-to-end tier (FR-007; see "Bundle the agent's output").
       - name: Write the agent's result envelope
         id: agent-envelope
         if: steps.agent-output.outcome == 'success'
@@ -2897,8 +2916,10 @@ jobs:
 
       # T012: best-effort — a push failure here must never flip `passed`,
       # since the gating assertion already happened in e2e-agent, against
-      # its own working tree. The agent's tree goes onto the scaffold commit
-      # as data, the way the scaffold did.
+      # its own working tree, and the hand-off this push reads from was
+      # already required by "Validate the e2e agent's result" above (FR-007:
+      # only this push is best-effort, not the hand-off). The agent's tree
+      # goes onto the scaffold commit as data, the way the scaffold did.
       - name: Push agent-produced spec.md to the scratch repository (best-effort)
         shell: bash
         if: needs.e2e-agent.outputs.passed == 'true' && needs.e2e-agent.outputs.output-uploaded == 'true'

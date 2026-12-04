@@ -27,7 +27,7 @@ D = DATA["defaults"]
 def run_case(case):
     get = lambda k: case.get(k, D.get(k))
     payload = (get("payload")).encode()
-    name = case.get("payload_name", "candidate.diff")
+    name = case.get("payload_name", mod.PAYLOAD_NAME[get("kind")])
     env = copy.deepcopy(D["envelope"])
     env["kind"] = get("kind")
     env.update(case.get("set", {}))
@@ -56,10 +56,11 @@ def _valid_dir(tmp, diagnostics="ok", pad=0):
     """Write a valid pass envelope and payload into tmp; return the envelope text."""
     payload = D["payload"].encode()
     env = dict(copy.deepcopy(D["envelope"]), diagnostics=diagnostics)
-    env["payload"] = {"name": "candidate.diff",
+    name = mod.PAYLOAD_NAME[D["kind"]]
+    env["payload"] = {"name": name,
                       "sha256": hashlib.sha256(payload).hexdigest(),
                       "bytes": len(payload)}
-    with open(os.path.join(tmp, "candidate.diff"), "wb") as fh:
+    with open(os.path.join(tmp, name), "wb") as fh:
         fh.write(payload)
     return json.dumps(env) + " " * pad
 
@@ -125,20 +126,25 @@ def writer_cases():
     in the environment) round-trips through the validator, and refuses, writing
     nothing, what it must refuse."""
     out = []
+    vd, e2e, pd = (mod.PAYLOAD_NAME[k] for k in ("verify", "e2e-agent", "prepare-diff"))
     for kind, outcome, payload_rel, claim, want_action in (
-            ("verify", "pass", "h/payload.bin", "true", "proceed"),
-            ("e2e-agent", "pass", "h/payload.bin", "true", "proceed"),
-            ("prepare-diff", "fail", "h/payload.bin", "false", "failure-arm"),
-            ("bogus", "pass", "h/payload.bin", "true", None),
-            ("verify", "maybe", "h/payload.bin", "true", None),
+            ("verify", "pass", "h/" + vd, "true", "proceed"),
+            ("e2e-agent", "pass", "h/" + e2e, "true", "proceed"),
+            ("prepare-diff", "fail", "h/" + pd, "false", "failure-arm"),
+            ("bogus", "pass", "h/" + vd, "true", None),
+            ("verify", "maybe", "h/" + vd, "true", None),
             ("verify", "pass", "h/absent.bin", "true", None),
-            ("verify", "pass", "h/link.bin", "true", None),
-            ("verify", "pass", "h/" + mod.ENVELOPE_NAME, "true", None)):
+            ("verify", "pass", "h/link/" + vd, "true", None),
+            ("verify", "pass", "h/" + mod.ENVELOPE_NAME, "true", None),
+            # A payload under any other name than the one the kind's consumer
+            # reads (finding 1 of PR #1514's round-4 review).
+            ("verify", "pass", "h/" + e2e, "true", None)):
         with tempfile.TemporaryDirectory() as tmp:
-            os.makedirs(os.path.join(tmp, "h"))
-            with open(os.path.join(tmp, "h", "payload.bin"), "wb") as fh:
-                fh.write(b"payload bytes\n")
-            os.symlink("payload.bin", os.path.join(tmp, "h", "link.bin"))
+            os.makedirs(os.path.join(tmp, "h", "link"))
+            for fname in (vd, e2e, pd):
+                with open(os.path.join(tmp, "h", fname), "wb") as fh:
+                    fh.write(b"payload bytes\n")
+            os.symlink(os.path.join("..", vd), os.path.join(tmp, "h", "link", vd))
             env = dict(os.environ, GITHUB_RUN_ID="1001", GITHUB_RUN_ATTEMPT="1")
             env.pop("GITHUB_OUTPUT", None)
             rc = subprocess.run(
