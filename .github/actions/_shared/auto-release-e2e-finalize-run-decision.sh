@@ -43,6 +43,13 @@ wait_since="$4"
 now="$5"
 allowance="$6"
 
+# A non-numeric NOW/ALLOWANCE (or WAIT_SINCE when set) would make the
+# arithmetic below error and fall through to `wait`, so the timeout would
+# never fire: reject it instead, as a missing argument is.
+case "$now" in ''|*[!0-9]*) echo "NOW must be an integer: '$now'" >&2; exit 2 ;; esac
+case "$allowance" in ''|*[!0-9]*) echo "ALLOWANCE must be an integer: '$allowance'" >&2; exit 2 ;; esac
+case "$wait_since" in *[!0-9]*) echo "WAIT_SINCE must be an integer or empty: '$wait_since'" >&2; exit 2 ;; esac
+
 if [ "$status" = "completed" ]; then
   if [ "$conclusion" = "success" ]; then
     echo "merge"

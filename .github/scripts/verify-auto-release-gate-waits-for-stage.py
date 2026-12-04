@@ -93,7 +93,7 @@ case "$*" in
       printf '[]\n'
     fi
     exit 0 ;;
-  "run list --repo wc-fixture/test-repo --workflow wing-commander-6-finalize.yml --json databaseId,status,conclusion,displayTitle,createdAt --limit 100")
+  "run list --repo wc-fixture/test-repo --workflow wing-commander-6-finalize.yml --json databaseId,status,conclusion,displayTitle,createdAt --limit 500")
     # This gate covers the stage-label wait only: the finalize run is done.
     printf '%s\n' '[{"databaseId":7,"status":"completed","conclusion":"success","displayTitle":"Wing Commander · 6 finalize (#42)","createdAt":"2026-01-01T00:00:00Z"}]'; exit 0 ;;
   "pr merge 9 --merge --repo wc-fixture/test-repo")

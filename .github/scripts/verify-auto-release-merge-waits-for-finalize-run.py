@@ -72,7 +72,7 @@ case "$*" in
       printf '[]\n'
     fi
     exit 0 ;;
-  "run list --repo wc-fixture/test-repo --workflow wing-commander-6-finalize.yml --json databaseId,status,conclusion,displayTitle,createdAt --limit 100")
+  "run list --repo wc-fixture/test-repo --workflow wing-commander-6-finalize.yml --json databaseId,status,conclusion,displayTitle,createdAt --limit 500")
     cat "$STUB_RUNS"; exit 0 ;;
   "pr merge 9 --merge --repo wc-fixture/test-repo")
     echo merged >> "$STUB_MERGES"; exit 0 ;;
@@ -141,7 +141,9 @@ def run(script, runs, label_seq, **env_over):
             verdict = json.loads(outputs.get("verdict", ""))
         except ValueError:
             verdict = {}
-        return rc, out, verdict, len(open(files["merges"]).read().split())
+        with open(files["merges"], encoding="utf-8") as fh:
+            merges = len(fh.read().split())
+        return rc, out, verdict, merges
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -232,8 +234,8 @@ def cases(script, ck):
 
 MUTATIONS = (
     ("the run lookup removed (merge on any token)",
-     'finalize_token="$(bash .github/actions/_shared/auto-release-e2e-finalize-run-decision.sh',
-     'finalize_token="merge"; : "$(bash .github/actions/_shared/auto-release-e2e-finalize-run-decision.sh'),
+     'if finalize_token="$(bash .github/actions/_shared/auto-release-e2e-finalize-run-decision.sh',
+     'if finalize_token="merge"; : "$(bash .github/actions/_shared/auto-release-e2e-finalize-run-decision.sh'),
     ("the run's status ignored",
      '"$finalize_status" "$finalize_conclusion" "$labels"', '"completed" "$finalize_conclusion" "$labels"'),
     ("a non-success conclusion treated as success",
