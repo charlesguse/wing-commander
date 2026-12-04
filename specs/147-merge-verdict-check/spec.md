@@ -51,7 +51,7 @@ The board loop's merge step, the lifecycle review gate's final-PR merge and a se
 3. **Given** a final PR whose verdict passes at its current head, **When** the lifecycle review gate's merge job runs with its switch on, **Then** it merges; **Given** the verdict fails, **Then** it does not merge and reports the first unmet condition.
 4. **Given** a pull request whose only verdict names an earlier head, **When** any merger decides, **Then** it treats the verdict as missing and does not merge.
 5. **Given** a session about to merge its own fix PR, **When** it follows the fix-PR merge rule, **Then** the rule tells it to read the verdict for the exact head and how to act on the result (FR-007); **Given** that verdict fails while a separate session has validated the fix, **Then** the session does not merge.
-6. **Given** each kind (`bump`, `board-fix`, `final`, `spec`, `maintainer`), **When** its verdict is computed, **Then** it requires the same evidence spec 125 defines for that kind, no more and no less.
+6. **Given** each kind (`bump`, `board-fix`, `final`, `spec`, `maintainer`), **When** its verdict is computed, **Then** it requires the evidence spec 125 defines for that kind plus any merger condition FR-004 moves into it, and nothing else.
 
 ---
 
@@ -162,6 +162,7 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 **Documentation**
 
 - **FR-021**: `docs/reference.md` MUST be updated: the "Merge classes" table and the paragraph about what the merge evidence audit records, the posting job with its kill switch and schedule, and "Known limits" (what enforcement still does not cover while no ruleset is applied).
+- **FR-022**: Spec 125's live contract, `specs/125-merge-evidence-audit/contracts/merge-evidence-report.md`, MUST be amended where it says no record is a check run or commit status and no merge job reads any record (section 2), and where it lists the workflow's permissions as read-only (section 4), so it states what this feature changes.
 
 ### Key Entities
 
@@ -187,10 +188,15 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 ## Assumptions
 
 - **Builds on spec 125**: the verdict, its kinds, its record store, its hourly verdicts and its daily audit exist and are reused, not rebuilt.
-- **Fresh verdict at merge time**: a merger that finds no verdict for the current head may wait for the next verdict run or request one; whether it computes the verdict by calling the shared code or reads a stored record is a plan decision, as long as there is one home for the conditions (FR-005) and the verdict names the exact head.
+- **Fresh verdict at merge time**: a merger computes the verdict at merge time by calling the shared merge-evidence code on a freshly fetched snapshot of the exact head it merges, as constitution Principle X requires of every bot merge; a stored record never authorizes a merge, and the conditions keep one home (FR-005).
 - **Status name**: fixed by the plan.
 - **Owners' settings out of scope**: creating the second App, its environment and applying the ruleset are owner settings; this feature ships only their definition and steps.
 - **No separate session identity**: sessions keep acting under the owner's account; giving them their own identity is out of scope.
 - **Only `main`**: branches other than `main` are not gated.
 - **Merging stays where it is**: the posting job never merges; the board loop, the final-PR gate, sessions and the owner keep pressing merge.
 - **Spec PRs**: still read unmet while they carry no checks (spec 125 FR-006); once a ruleset is applied they merge by break-glass until that changes.
+
+[NEEDS CLARIFICATION: The existing App has no Commit statuses permission (docs/setup.md); who posts the status while no ruleset requires it?]
+[NEEDS CLARIFICATION: When a head that already carries the passing status later gets a failing verdict, what happens to the status?]
+[NEEDS CLARIFICATION: Does a merger read only the verdict, or does it also require the posting identity's status on the head?]
+[NEEDS CLARIFICATION: The audit needs a credential with Administration read to see the ruleset's bypass list and switch-off history; add one, or narrow FR-019/FR-020?]
