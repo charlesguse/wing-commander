@@ -16,7 +16,7 @@
 
 ## Phase 2: Foundational (blocks all stories)
 
-- [ ] T002 Add shared fixture helpers/skeletons for a PR snapshot with a given `headRefOid`, a check rollup with `lint` entries in chosen states (SUCCESS, FAILURE, CANCELLED, SKIPPED, pending), and a comment list carrying converged-review markers for a chosen head, in `.github/scripts/fixtures/` (new files named `exact-head-*.json`), for reuse by every story's gate cases.
+- [X] T002 Add shared fixture helpers/skeletons for a PR snapshot with a given `headRefOid`, a check rollup with `lint` entries in chosen states (SUCCESS, FAILURE, CANCELLED, SKIPPED, pending), and a comment list carrying converged-review markers for a chosen head, in `.github/scripts/fixtures/` (new files named `exact-head-*.json`), for reuse by every story's gate cases.
 
 **Checkpoint**: fixtures ready; stories can proceed.
 
@@ -30,8 +30,8 @@
 
 - [X] T003 [US1] Extend `evaluate_from_snapshot` in `.github/scripts/board_readiness.py` with the `reviewed_head=None` parameter. Per contract C1 and data-model.md `Readiness decision` (`reviewed_head`, `reviewed_head_matches`, `unmet_class`, `unmet_reason`): add `reviewed_head_matches` to `CONDITIONS`, set `ready` false unless `reviewed_head` is a non-empty 40-hex string equal to `snapshot["headRefOid"]` (malformed or empty reads as none), use the reason text `the last converged review covered {reviewed|none found}, not head_sha {head}`, and return `unmet_class` `head-moved` when this is the only non-self-clearing unmet condition.
 - [X] T004 [US1] Make the readiness callers pass the reviewed head: in `.github/scripts/board_readiness.py` (and its CLI/`main` entry) obtain `board_item_marker.last_converged_review_head(pr, comments, bot)` once and pass it into `evaluate_from_snapshot`, reading the head only once (FR-010, edge case "head moves while evaluating"). Depends on T003.
-- [ ] T005 [US1] In `.github/workflows/board-loop.yml` route a `head-moved` readiness result back to review at round + 1 (as resume clause 0.5b does), not to a hold; the reason is carried onto the PR comment. Depends on T004.
-- [ ] T006 [P] [US1] In `.github/scripts/wc_merge_evidence.py` make the `board-fix` review condition met only when `last_converged_review_head(...) == pr_info["last_head"]` (never the squash commit); no recorded review rounds is unmet with a stated reason; a malformed value is unreadable, never met (contract C3, FR-003, FR-011).
+- [X] T005 [US1] In `.github/workflows/board-loop.yml` route a `head-moved` readiness result back to review at round + 1 (as resume clause 0.5b does), not to a hold; the reason is carried onto the PR comment. Depends on T004.
+- [X] T006 [P] [US1] In `.github/scripts/wc_merge_evidence.py` make the `board-fix` review condition met only when `last_converged_review_head(...) == pr_info["last_head"]` (never the squash commit); no recorded review rounds is unmet with a stated reason; a malformed value is unreadable, never met (contract C3, FR-003, FR-011).
 - [ ] T007 [US1] Add cases to `.github/scripts/verify-board-readiness.py` and `.github/scripts/verify-merge-evidence.py` using the T002 fixtures: match reports ready; mismatch, absent and malformed reviewed head report not-ready with both heads named and `unmet_class` `head-moved`; audit mismatch and no-rounds report the review condition unmet. Confirm each fails on the pre-change code. Run `python .github/scripts/run-local-gates.py board-readiness merge-evidence`. Depends on T003, T006.
 
 **Checkpoint**: US1 is the MVP; #1473 closed.

@@ -6560,6 +6560,11 @@ jobs:
                 || { echo "::error::board-loop readiness (not ready): board_item_marker.py failed to render the not-ready marker -- not posting a marker-less comment (specs/093-not-ready-board-release FR-002)."; exit 1; }
               if [ "$unmet_class" = "durable" ]; then
                 next_step="Held until the PR's head moves: a push re-admits it at review"
+              elif [ "$unmet_class" = "head-moved" ]; then
+                # specs/144-exact-head-evidence C1: no converged review covered
+                # this head, so it goes back to review at round + 1 (the
+                # resume path's head_moved_since_last_review), never a hold.
+                next_step="No converged review covered this head: sent back to review at the next round"
               else
                 next_step="Picked up again on a later run"
               fi

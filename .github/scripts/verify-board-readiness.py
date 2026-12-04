@@ -66,8 +66,8 @@ EXPECTED_CASES = {
     # specs/129-parallel-pr-lint: a run a newer push cancelled (units
     # cancelled, the always() aggregate failed) is durable not-ready; and a
     # failed shard under a skipped aggregate is not-ready too, through
-    # checks_green, even though gate_suite_green reads a SKIPPED `lint` as
-    # green.
+    # checks_green (gate_suite_green passes a SKIPPED `lint` over, per
+    # specs/144-exact-head-evidence C2).
     "cancelled-run", "failed-unit-skipped-aggregate",
     # Every unit green and no `lint` entry yet: GitHub has not queued the
     # aggregate, which clears on its own (self-clearing) -- unless another
