@@ -10,13 +10,13 @@ Run only the gates for files you changed, by name (`python .github/scripts/run-l
 
 ## Phase 1: Setup
 
-- [ ] T001 Create the `red-main` label definition and fixture directory skeleton `.github/scripts/tests/red-main-handoff/` with a README-free case layout matching existing `board-eligibility` fixture conventions (inspect `.github/scripts/tests/board-eligibility/in-flight/` for the layout)
-- [ ] T002 Identify the gate-suite workflow's exact display name and the filename of the label-registration list (if any) in `.github/workflows/`, and record both as constants for use in T005 and T008
+- [x] T001 Create the `red-main` label definition and fixture directory skeleton `.github/scripts/tests/red-main-handoff/` with a README-free case layout matching existing `board-eligibility` fixture conventions (inspect `.github/scripts/tests/board-eligibility/in-flight/` for the layout)
+- [x] T002 Identify the gate-suite workflow's exact display name and the filename of the label-registration list (if any) in `.github/workflows/`, and record both as constants for use in T005 and T008
 
 ## Phase 2: Foundational
 
-- [ ] T003 Implement `decide(run) -> action` in `.github/scripts/red_main_handoff.py` per the table in `specs/140-red-main-board-handoff/data-model.md` ("Suite run"); actions: ignore, rerun, passed-on-rerun, confirmed-red (FR-001..FR-004)
-- [ ] T004 [P] Implement `gates_from_jobs(jobs)` (never empty; non-gate failed steps named `step:<job> / <step>`), `suspects(head, last_green_head, commits)`, `render(body_state)` and `merge(open_body, new_state)` (set-union of gates, runs, suspects) in `.github/scripts/red_main_handoff.py` per `specs/140-red-main-board-handoff/data-model.md` ("Red-default-branch item") (FR-005, FR-006, FR-012)
+- [x] T003 Implement `decide(run) -> action` in `.github/scripts/red_main_handoff.py` per the table in `specs/140-red-main-board-handoff/data-model.md` ("Suite run"); actions: ignore, rerun, passed-on-rerun, confirmed-red (FR-001..FR-004)
+- [x] T004 [P] Implement `gates_from_jobs(jobs)` (never empty; non-gate failed steps named `step:<job> / <step>`), `suspects(head, last_green_head, commits)`, `render(body_state)` and `merge(open_body, new_state)` (set-union of gates, runs, suspects) in `.github/scripts/red_main_handoff.py` per `specs/140-red-main-board-handoff/data-model.md` ("Red-default-branch item") (FR-005, FR-006, FR-012)
 
 **Checkpoint**: decision script importable; user stories can proceed.
 
@@ -26,13 +26,13 @@ Run only the gates for files you changed, by name (`python .github/scripts/run-l
 
 **Independent Test**: replay a recorded red run: one item filed with gate, run link and suspect; dispatch made; `select()` picks it over an eligible backlog line.
 
-- [ ] T005 [US1] Create composite `.github/actions/red-main-handoff/action.yml` holding all `gh` calls (rerun failed jobs, list jobs, find open `red-main` issue, create/edit issue, dispatch board loop) calling `red_main_handoff.py`; no agent step, minimum credentials (FR-007, FR-008)
-- [ ] T006 [US1] Create `.github/workflows/red-main-handoff.yml`: `workflow_run` on the suite (completed, main only), permissions `actions: write`, `issues: write`, `contents: read`, step summary stating exactly one of rerun / passed-on-rerun / filed / updated / updated-held / not-confirmed / ignored (FR-014); apply the `review-step-gating` skill to its `if:` guards
-- [ ] T007 [P] [US1] Add fixtures `file-new`, `non-gate-step-named`, `update-open` under `.github/scripts/tests/red-main-handoff/` and a test runner/verify script `.github/scripts/verify-red-main-handoff.py` that runs all fixtures (FR-005, FR-012, FR-015)
-- [ ] T008 [US1] Edit `.github/scripts/board_eligibility.py`: add `red_main_candidate()` and rank an open, eligible, unheld `red-main` issue directly after the in-flight candidate and before the oldest-first scan in `select()` (FR-009, FR-010)
-- [ ] T009 [P] [US1] Add `select-first` and `select-behind-in-flight` fixtures under `.github/scripts/tests/board-eligibility/in-flight/` (FR-010, FR-015)
-- [ ] T010 [US1] Edit `specs/061-marker-owned-in-flight/contracts/in-flight-detection.md` to name the red-main ranking as the one addition before the oldest-first fallback (FR-010)
-- [ ] T011 [US1] Ensure the board loop accepts the `red-main` label as a pipeline-applied authorization (not a backlog line) by checking the entry/authorization path in `.github/scripts/board_eligibility.py` and its callers; adjust only if needed (FR-009)
+- [x] T005 [US1] Create composite `.github/actions/red-main-handoff/action.yml` holding all `gh` calls (rerun failed jobs, list jobs, find open `red-main` issue, create/edit issue, dispatch board loop) calling `red_main_handoff.py`; no agent step, minimum credentials (FR-007, FR-008)
+- [x] T006 [US1] Create `.github/workflows/red-main-handoff.yml`: `workflow_run` on the suite (completed, main only), permissions `actions: write`, `issues: write`, `contents: read`, step summary stating exactly one of rerun / passed-on-rerun / filed / updated / updated-held / not-confirmed / ignored (FR-014); apply the `review-step-gating` skill to its `if:` guards
+- [x] T007 [P] [US1] Add fixtures `file-new`, `non-gate-step-named`, `update-open` under `.github/scripts/tests/red-main-handoff/` and a test runner/verify script `.github/scripts/verify-red-main-handoff.py` that runs all fixtures (FR-005, FR-012, FR-015)
+- [x] T008 [US1] Edit `.github/scripts/board_eligibility.py`: add `red_main_candidate()` and rank an open, eligible, unheld `red-main` issue directly after the in-flight candidate and before the oldest-first scan in `select()` (FR-009, FR-010)
+- [x] T009 [P] [US1] Add `select-first` and `select-behind-in-flight` fixtures under `.github/scripts/tests/board-eligibility/in-flight/` (FR-010, FR-015)
+- [x] T010 [US1] Edit `specs/061-marker-owned-in-flight/contracts/in-flight-detection.md` to name the red-main ranking as the one addition before the oldest-first fallback (FR-010)
+- [x] T011 [US1] Ensure the board loop accepts the `red-main` label as a pipeline-applied authorization (not a backlog line) by checking the entry/authorization path in `.github/scripts/board_eligibility.py` and its callers; adjust only if needed (FR-009)
 
 ## Phase 4: User Story 2 - Transport failure starts no fix attempt (P1)
 
@@ -40,8 +40,8 @@ Run only the gates for files you changed, by name (`python .github/scripts/run-l
 
 **Independent Test**: fixtures `rerun-first-failure`, `pass-on-rerun`, `rerun-cannot-start`, `cancelled`, `non-main` produce the expected actions.
 
-- [ ] T012 [P] [US2] Add fixtures `rerun-first-failure`, `pass-on-rerun`, `rerun-cannot-start`, `cancelled`, `non-main` under `.github/scripts/tests/red-main-handoff/` (FR-001..FR-004, FR-015)
-- [ ] T013 [US2] Make the workflow/composite handle a failed re-run request as `not-confirmed` (no file, no dispatch) and ensure attempt >= 2 never triggers another re-run, in `.github/actions/red-main-handoff/action.yml` and `.github/scripts/red_main_handoff.py` (FR-002, FR-014)
+- [x] T012 [P] [US2] Add fixtures `rerun-first-failure`, `pass-on-rerun`, `rerun-cannot-start`, `cancelled`, `non-main` under `.github/scripts/tests/red-main-handoff/` (FR-001..FR-004, FR-015)
+- [x] T013 [US2] Make the workflow/composite handle a failed re-run request as `not-confirmed` (no file, no dispatch) and ensure attempt >= 2 never triggers another re-run, in `.github/actions/red-main-handoff/action.yml` and `.github/scripts/red_main_handoff.py` (FR-002, FR-014)
 
 ## Phase 5: User Story 3 - Repeated red runs do not flood the board (P2)
 
@@ -49,11 +49,11 @@ Run only the gates for files you changed, by name (`python .github/scripts/run-l
 
 **Independent Test**: two confirmed-red runs yield one open item naming both gates and runs; held item gets no dispatch.
 
-- [ ] T014 [US3] Implement open-item lookup and update path in `.github/actions/red-main-handoff/action.yml`: update the managed block via `merge()`, dispatch only when the item is not `board:stalled`, leave a held item held and say so in the update and summary (FR-007, FR-012, FR-014)
-- [ ] T015 [P] [US3] Add fixture `update-held-no-dispatch` under `.github/scripts/tests/red-main-handoff/` (FR-012, FR-015)
-- [ ] T016 [US3] Edit `.github/scripts/board_triage.py`: add the deterministic `red_main_green` close ground (latest main suite run green for every `gates:` entry; cites the run) (FR-011)
-- [ ] T017 [P] [US3] Add fixtures `close-on-green` and `no-close-when-one-red` under `.github/scripts/tests/` for triage and register them in the relevant verify script (FR-011, FR-015)
-- [ ] T018 [US3] Edit `specs/057-autonomous-board-loop/contracts/triage.md` to name the third close ground (FR-011)
+- [x] T014 [US3] Implement open-item lookup and update path in `.github/actions/red-main-handoff/action.yml`: update the managed block via `merge()`, dispatch only when the item is not `board:stalled`, leave a held item held and say so in the update and summary (FR-007, FR-012, FR-014)
+- [x] T015 [P] [US3] Add fixture `update-held-no-dispatch` under `.github/scripts/tests/red-main-handoff/` (FR-012, FR-015)
+- [x] T016 [US3] Edit `.github/scripts/board_triage.py`: add the deterministic `red_main_green` close ground (latest main suite run green for every `gates:` entry; cites the run) (FR-011)
+- [x] T017 [P] [US3] Add fixtures `close-on-green` and `no-close-when-one-red` under `.github/scripts/tests/` for triage and register them in the relevant verify script (FR-011, FR-015)
+- [x] T018 [US3] Edit `specs/057-autonomous-board-loop/contracts/triage.md` to name the third close ground (FR-011)
 
 ## Phase 6: User Story 4 - Gate-weakening fix is held for a person (P2)
 
@@ -61,14 +61,14 @@ Run only the gates for files you changed, by name (`python .github/scripts/run-l
 
 **Independent Test**: weakening fixtures return `weakens: true`; merge step holds with `board:stalled`.
 
-- [ ] T019 [US4] Implement `.github/scripts/board_gate_weakening.py` returning `{weakens, reasons}` for changes to the failing gate's script, fixtures, waiver entry, or its suite-workflow step (delete, `if:`, `continue-on-error:`, changed args) (FR-013)
-- [ ] T020 [P] [US4] Add fixtures `weakening-script`, `weakening-fixture`, `weakening-waiver`, `weakening-step-delete`, `weakening-if`, `weakening-continue-on-error`, `weakening-args` under `.github/scripts/tests/red-main-handoff/` (FR-013, FR-015)
-- [ ] T021 [US4] Edit `.github/scripts/board_merge.py`: for a `red-main` item's fix PR, when `weakens` is true, finish review and apply the existing `board:stalled` hold instead of merging (FR-013)
+- [x] T019 [US4] Implement `.github/scripts/board_gate_weakening.py` returning `{weakens, reasons}` for changes to the failing gate's script, fixtures, waiver entry, or its suite-workflow step (delete, `if:`, `continue-on-error:`, changed args) (FR-013)
+- [x] T020 [P] [US4] Add fixtures `weakening-script`, `weakening-fixture`, `weakening-waiver`, `weakening-step-delete`, `weakening-if`, `weakening-continue-on-error`, `weakening-args` under `.github/scripts/tests/red-main-handoff/` (FR-013, FR-015)
+- [x] T021 [US4] Edit `.github/scripts/board_merge.py`: for a `red-main` item's fix PR, when `weakens` is true, finish review and apply the existing `board:stalled` hold instead of merging (FR-013)
 
 ## Phase 7: Polish
 
-- [ ] T022 [P] Update `docs/reference.md` with the new workflow, trigger, one-re-run limit, `red-main` label, close ground and merge hold; note no new switch (FR-016)
-- [ ] T023 Register `.github/scripts/verify-red-main-handoff.py` in the gate list the local runner and `lint-workflows.yml` derive from, and run the named gates for every changed file (`python .github/scripts/run-local-gates.py <name>`)
+- [x] T022 [P] Update `docs/reference.md` with the new workflow, trigger, one-re-run limit, `red-main` label, close ground and merge hold; note no new switch (FR-016)
+- [x] T023 Register `.github/scripts/verify-red-main-handoff.py` in the gate list the local runner and `lint-workflows.yml` derive from, and run the named gates for every changed file (`python .github/scripts/run-local-gates.py <name>`)
 - [ ] T024 Walk through `specs/140-red-main-board-handoff/quickstart.md` against the fixtures and fix any mismatch in code or live docs
 
 ## Phase 8: Maintainer follow-up
