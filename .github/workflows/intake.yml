@@ -1212,7 +1212,7 @@ jobs:
         run: |
           set -euo pipefail
           branch="$PREFIX$PROJECT/$SLUG"
-          if [ "$LAYOUT" = "series" ]; then
+          if [ "${LAYOUT:-main}" = "series" ]; then
             # series layout (specs/137-spec-off-main): the PR base is the feature branch.
             feature="spec/$PROJECT/$SLUG"
             if ! git ls-remote --exit-code --heads origin "$feature" >/dev/null 2>&1; then
