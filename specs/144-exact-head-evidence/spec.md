@@ -87,6 +87,23 @@ silently treated as satisfied.
 - Which action clears a durable hold by hand, and whose account counts, is
   left to the plan stage.
 
+### Session 2026-12-04 (round 3)
+
+- Q: When a person removes `board:stalled` from a not-ready handover
+  (resume clause 0.5a, head moved), does the PR get a fresh round budget
+  like clause 2b, or keep round + 1 under the hard cap? → A: A fresh round
+  budget. Every resume a person makes by removing `board:stalled` starts a
+  fresh round budget, clause 0.5a included, so one label removal always
+  buys a review. This feature amends resume-recovery.md clause 0.5a's
+  "round + 1" accordingly (FR-007).
+- Folded review finding: in US2 scenario 5, a cancelled entry that
+  `latest_per_check` sets aside (a later non-skipped run of the same job
+  ran) does not make the gate-suite condition unmet; only entries
+  `latest_per_check` keeps count (FR-004).
+- Folded review finding: the audit's judged head is the PR's last head
+  before the merge (spec 125's `last_head`), never the squash commit on
+  `main`; FR-003, SC-002 and US1 scenario 4 compare against it.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - A push after the last converged review is never reported ready (Priority: P1)
@@ -116,7 +133,8 @@ the review condition unmet.
 3. **Given** a PR with no converged review recorded against any identifiable
    head, **When** readiness is evaluated, **Then** it reports not-ready
    (absence of a reviewed head is never read as a match).
-4. **Given** a merge whose merged head differs from the head the last
+4. **Given** a merge whose judged head (the PR's last head before the
+   merge, not the squash commit) differs from the head the last
    converged review covered, **When** the merge-evidence audit runs,
    **Then** the review condition for that merge is reported unmet.
 
@@ -155,7 +173,10 @@ and confirm neither reports the gate suite green.
 5. **Given** a head where any remaining (non-SKIPPED, not superseded within
    its own run, not set aside by the existing `latest_per_check` rule) aggregate result is a failure, cancelled or pending,
    **When** readiness is evaluated, **Then** the gate-suite condition is
-   unmet, whatever SKIPPED entries follow it.
+   unmet, whatever SKIPPED entries follow it. A cancelled entry that
+   `latest_per_check` sets aside (a later non-skipped run of the same job
+   ran) does not make the condition unmet; only the entries
+   `latest_per_check` keeps count.
 6. **Given** a head with a failed aggregate from one run and a later
    successful aggregate from a different run, **When** readiness is
    evaluated, **Then** the gate-suite condition is unmet: under the
@@ -202,6 +223,11 @@ exactly as specified below.
 5. **Given** any PR, **When** a directed review runs on it, converged or
    not, **Then** it is not counted toward the round budget and writes no
    marker that changes the round count.
+6. **Given** a PR handed over not-ready whose head then moved, **When** a
+   person removes `board:stalled` (resume-recovery.md clause 0.5a),
+   **Then** the PR starts a fresh round budget, as in scenario 4, so the
+   resume always buys a review; clause 0.5a no longer resumes at
+   round + 1 under the old budget.
 
 ---
 
@@ -264,7 +290,7 @@ the hold, and confirm the clearing is recorded against the exact head.
   condition.
 - A merge made before this feature ships is audited: the audit applies the
   same exact-head rule and reports any condition it cannot tie to the
-  merged head as unmet or unreadable, never as met.
+  judged head (the PR's last head before the merge) as unmet or unreadable, never as met.
 - A merge whose PR has no recorded review rounds at all: the review
   condition is unmet, not vacuously satisfied.
 
@@ -280,7 +306,9 @@ the hold, and confirm the clearing is recorded against the exact head.
 - **FR-002**: A not-ready verdict caused by FR-001 MUST state the current
   head and the reviewed head (or that none was found) in its reason.
 - **FR-003**: The merge-evidence audit's review condition MUST be met only
-  when the last converged review covered exactly the merged head.
+  when the last converged review covered exactly the audit's judged head:
+  the PR's last head before the merge (spec 125's `last_head`), never the
+  squash commit on `main`.
 - **FR-004**: Neither readiness nor the merge-evidence audit MUST treat a
   SKIPPED gate-suite aggregate result as a green gate suite. SKIPPED
   entries for the judged head MUST be passed over; the remaining
@@ -297,9 +325,12 @@ the hold, and confirm the clearing is recorded against the exact head.
 - **FR-007**: The round budget MUST be a hard cap on the rounds the loop
   starts on its own: a review the loop requests past it MUST NOT run,
   whether or not the previous round converged; the PR MUST stall and be
-  handed off to a person, and the stall MUST be recorded on the PR. A
-  person's resume starts a fresh round budget (resume-recovery.md clause
-  2b, spec 100 FR-009).
+  handed off to a person, and the stall MUST be recorded on the PR. Every
+  resume a person makes by removing `board:stalled` MUST start a fresh
+  round budget (resume-recovery.md clause 2b, spec 100 FR-009), including
+  a resume of a not-ready handover whose head moved (clause 0.5a); this
+  feature amends clause 0.5a's "round + 1" to a fresh budget, so one label
+  removal always buys a review.
 - **FR-008**: No path MUST write the loop's readiness-step item marker in a
   way that drops an unresolved durable not-ready record; a path that
   resolves the hold MUST record the resolution, who or what resolved it,
@@ -353,7 +384,8 @@ the hold, and confirm the clearing is recorded against the exact head.
   4 of 4 do.
 - **SC-002**: For every PR the board loop merges after this feature ships,
   the readiness marker, the last converged review and the green gate-suite
-  result all name the same commit as the merged head (100% of merges).
+  result all name the same commit as the PR's last head before the merge
+  (spec 125's `last_head`, not the squash commit) (100% of merges).
 - **SC-003**: No PR receives more loop-started review rounds than its
   budget allows between a person's resumes (a hard cap, converged or not;
   directed reviews are not counted), measured across all board-loop PRs
@@ -384,5 +416,6 @@ the hold, and confirm the clearing is recorded against the exact head.
   behaviour changes.
 - Which action clears a durable hold by hand, and whose account counts as
   "a person", is decided at the plan stage.
-
-[NEEDS CLARIFICATION: When a person removes board:stalled from a not-ready handover (resume clause 0.5a, head moved), does the PR get a fresh round budget like clause 2b, or keep round + 1 under the hard cap?]
+- `resume-recovery.md` clause 0.5a is amended so a person's resume of a
+  not-ready handover starts a fresh round budget, as clause 2b does
+  (FR-007).

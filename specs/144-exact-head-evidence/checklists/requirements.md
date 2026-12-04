@@ -40,7 +40,15 @@
   "readiness marker", directed reviews and the round cap, a converged
   directed review on a held PR) were answered on #1503 and folded in
   (round 2 of the Clarifications section; FR-001, FR-004, FR-007, FR-008,
-  FR-009, new FR-014, SC-003, User Stories 1–4). No open markers remain.
+  FR-009, new FR-014, SC-003, User Stories 1–4).
+- The round-3 question (resume after a not-ready handover, clause 0.5a)
+  was answered on #1503: option 1, every resume by removing
+  `board:stalled` starts a fresh round budget, clause 0.5a included
+  (FR-007, US3 scenario 6, Assumptions). The round's two other findings
+  were folded in too: US2 scenario 5 (entries `latest_per_check` sets
+  aside do not count) and the audit's judged head being the PR's last
+  head before the merge (FR-003, SC-002, US1 scenario 4, Edge Cases).
+  No open markers remain.
 - Which action clears a durable hold by hand, and whose account counts, is
   left to the plan stage.
 - The spec names repository concepts (`lint` aggregate check, readiness
