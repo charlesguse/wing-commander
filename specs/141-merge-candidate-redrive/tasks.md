@@ -129,3 +129,70 @@ MVP is Phase 1–3 (US1): decide, dispatch one run, post a candidate record. The
 - [X] T030 Drive `merge_redrive.gather_facts` against the repository's own `.github/workflows` tree in `.github/scripts/verify-merge-redrive.py` and assert it finds at least one dispatchable wrapper, excludes `board-loop.yml` from the kept set, and marks every wrapper that passes a model credential as agent-bearing (a scan that filters out everything must fail the gate) per FR-002, FR-006, SC-006 (partial)
 - [X] T031 Make `merge_redrive.pick_merged_pr` and the `decide` job's pull-request lookup cover squash, merge-commit and rebase merges (a rebase merge's `merge_commit_sha` is not the pushed commit, so the step silently does nothing), with a case in `.github/scripts/verify-merge-redrive.py` that fails without it per FR-001 (partial)
 - [X] T032 Make the paused-wrapper test in `merge_redrive.gather_facts` read the kill-switch variable of every workflow in the wrapper's reach, not only the wrapper's own text, with a case that fails without it per FR-005 (partial)
+
+## Review Gate Round 1 Findings
+
+- [ ] Review finding: Proof list classes a prove-step notice as 'candidate' whenever it cites any actions run URL, ignoring its set-apart rea…
+
+  A notice such as 'run did not finish ... <run url>' is read as a candidate, so Board status lists an unfinished or displaced run as an unconfirmed candidate.
+
+  - .github/scripts/wc_proof_list.py
+
+  Detail: The reason lookup only runs when no URL is present, and it matches by substring and defaults to 'unfinished'. Look for the outcome reason first, or read the structured marker field.
+
+- [ ] Review finding: is_agent_bearing fails open on YAML parse errors and misses `secrets: inherit`
+
+  A reached workflow that PyYAML can't parse, or one that passes the credential under another name, is classed as not agent-bearing, so the wrapper can be dispatched and start an agent.
+
+  - .github/scripts/merge_redrive.py
+
+  Detail: Return True (fail closed) on a parse or read error, and test the `secrets: inherit` case. This touches FR-006 and FR-015.
+
+- [ ] Review finding: Claim comment stays 'unfinished' if dispatch fails, and the marker blocks any retry
+
+  The claim is posted as set-apart/unfinished before dispatch. If dispatch fails, the Record step never runs, so the PR keeps a wrong claim.
+
+  - .github/workflows/wing-commander-merge-redrive.yml
+
+  Detail: Add an `if: failure()` step that edits the claim to 'not-started', or reword the claim body.
+
+- [ ] Review finding: classify_outcome words every non-success conclusion except the synthetic timeout as 'cancelled or skipped'
+
+  Conclusions such as timed_out, startup_failure and an empty conclusion are reported as displaced, so the notice gives the wrong reason.
+
+  - .github/scripts/merge_redrive.py
+
+  Detail: Map timed_out to unfinished, and give an empty conclusion its own reason.
+
+- [ ] Review finding: Redrive job grants issues: write, but the contract and the docs/reference.md row name only actions and pull-requests
+
+  The live contract and the reference row understate the job's privileges.
+
+  - .github/workflows/wing-commander-merge-redrive.yml
+  - docs/reference.md
+
+  Detail: Update the contract and the reference row, or drop the permission.
+
+- [ ] Review finding: decide and redrive check out the default branch tip, not github.sha
+
+  The reach graph is computed from whatever main is at run time, so with concurrent merges it can describe a different tree than the merge being decided.
+
+  - .github/workflows/wing-commander-merge-redrive.yml
+
+  Detail: Check out github.sha in decide, and still dispatch against the default branch.
+
+- [ ] Review finding: pick_merged_pr falls back to the only listed merged PR, which can attribute a direct push to an old PR
+
+  commits/SHA/pulls also lists PRs that merely contain the commit, so a direct push can be matched to an unrelated merged PR.
+
+  - .github/scripts/merge_redrive.py
+
+  Detail: For the fallback, require base.ref to be the default branch and merged_at to be near the push.
+
+- [ ] Review finding: proof_list_block appends an uncapped candidate list after the section was sized to fit
+
+  The extra text can push both the full and names-only forms past the limit, so Board status shows 'too large' instead of the list.
+
+  - .github/scripts/wc_board_status.py
+
+  Detail: Cap the candidate rows, or append the list only to the form that still fits.
