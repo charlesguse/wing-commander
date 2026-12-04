@@ -113,7 +113,7 @@ MVP is User Story 1 (T001–T009): it stops the takeover that already cost a run
 
 ## Review Gate Round 1 Findings
 
-- [ ] Review finding: unclaim() treats a stand_down result as success, so a release can be reported when nothing was released
+- [X] Review finding: unclaim() treats a stand_down result as success, so a release can be reported when nothing was released
 
   board_backlog_lines.py exits 0 on stand_down; the board-loop unclaim helper then posts a recovered marker and a 'released' summary line although the line was not released.
 
@@ -129,7 +129,7 @@ MVP is User Story 1 (T001–T009): it stops the takeover that already cost a run
 
   Detail: A merge run still active on a review-fixup branch or an older-id branch does not match. The recovery tick and proof dispatch then race the merge run's own tick, and the proof can run twice.
 
-- [ ] Review finding: Closed-PR release clears the claim before posting the recovered marker; a failed comment leaves a stale marker for an i…
+- [X] Review finding: Closed-PR release clears the claim before posting the recovered marker; a failed comment leaves a stale marker for an i…
 
   If gh issue comment fails after unclaim succeeds, only a warning is printed. The old id's newest marker stays active with no line to act on.
 
@@ -137,7 +137,7 @@ MVP is User Story 1 (T001–T009): it stops the takeover that already cost a run
 
   Detail: Post the idempotent marker first, or record the failure where a later run reads it.
 
-- [ ] Review finding: --op release reads the newest loop marker once before edit()'s retries, so it can clear a live claim from a stale read
+- [X] Review finding: --op release reads the newest loop marker once before edit()'s retries, so it can clear a live claim from a stale read
 
   The release closure judges a body fetched later against a marker read earlier. A loop claim made in between can be cleared.
 

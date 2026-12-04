@@ -1095,8 +1095,12 @@ jobs:
           # Clears a line's claim or hold through the helper, never by a
           # direct body edit; the decision already weighed the marker.
           unclaim() {
-            jq -n --argjson issue "$backlog" --arg id "$1" '{op: "recover-release", issue: $issue, line_id: $id}' \
-              | python3 .github/scripts/board_backlog_lines.py >/dev/null
+            # Success only when the helper printed "applied": a stand_down
+            # (line ticked, gone or duplicated) released nothing.
+            local out
+            out="$(jq -n --argjson issue "$backlog" --arg id "$1" '{op: "recover-release", issue: $issue, line_id: $id}' \
+              | python3 .github/scripts/board_backlog_lines.py)" || return 1
+            [ "$out" = '"applied"' ]
           }
           mapfile -t recoveries < <(jq -c '.recover[]' <<<"$decision")
           for rec in "${recoveries[@]}"; do
@@ -1113,8 +1117,15 @@ jobs:
                   echo "::warning::board-loop: backlog line $rid's closed PR #$rpr could not be recovered this run -- the next run retries (specs/139 FR-007)."
                   continue
                 fi
-                if gh issue comment "$backlog" -R "$GITHUB_REPOSITORY" \
-                    --body "$(printf 'Board loop: backlog line `%s` released -- its pull request #%s was closed without merging, so the line is triaged again from main (specs/139).\n\n%s' "$rid" "$rpr" "$marker")"; then
+                posted=false
+                for _attempt in 1 2 3; do
+                  if gh issue comment "$backlog" -R "$GITHUB_REPOSITORY" \
+                      --body "$(printf 'Board loop: backlog line `%s` released -- its pull request #%s was closed without merging, so the line is triaged again from main (specs/139).\n\n%s' "$rid" "$rpr" "$marker")"; then
+                    posted=true
+                    break
+                  fi
+                done
+                if [ "$posted" = true ]; then
                   echo "board-loop: backlog line $rid on #$backlog released -- PR #$rpr closed without merging; the line is triaged again from main (specs/139 FR-007)." >> "$GITHUB_STEP_SUMMARY"
                 else
                   echo "::warning::board-loop: backlog line $rid was released, but its recovered record for PR #$rpr could not be posted (specs/139 FR-007)."

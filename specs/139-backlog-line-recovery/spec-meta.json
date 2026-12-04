@@ -3,7 +3,7 @@
   "spec_dir": "specs/139-backlog-line-recovery",
   "feature_num": "139",
   "stage": "implement",
-  "iteration": 3,
+  "iteration": 4,
   "spec_branch": "spec/139-backlog-line-recovery",
   "truncated_count": 0,
   "truncated_tier": null,
