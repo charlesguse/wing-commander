@@ -1745,7 +1745,7 @@ jobs:
                             else
                               finalize_token="error"
                               gate_failures[$prefix]=$(( gate_failures[$prefix] + 1 ))
-                              gate_last_failure[$prefix]="gh run list: $(tail -c 300 "$RUNNER_TEMP/auto-release-finalize-run-err.txt")"
+                              gate_last_failure[$prefix]="listing finalize runs failed: $(tail -c 300 "$RUNNER_TEMP/auto-release-finalize-run-err.txt")"
                             fi
                           fi
                           case "$finalize_token" in

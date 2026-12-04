@@ -54,7 +54,7 @@
 ## Phase 6: Polish
 
 - [x] T011 [P] Check `docs/reference.md` for any signal, default or limit this change alters (the poll's merge condition, `GATE_BLOCKED_ALLOWANCE_SECONDS` meaning) and update it, or leave it unchanged if none (FR-009).
-- [ ] T012 Run the changed-file gates by name, including the new gate, `verify-auto-release-gate-waits-for-stage.py`, `verify-auto-release-e2e-gate-decisions.py`, and the quickstart.md checks; workflow comments are load-bearing, so re-run any comment-compare gates after edits to `auto-release.yml`. Apply the `review-step-gating` skill to the `auto-release.yml` change.
+- [x] T012 Run the changed-file gates by name, including the new gate, `verify-auto-release-gate-waits-for-stage.py`, `verify-auto-release-e2e-gate-decisions.py`, and the quickstart.md checks; workflow comments are load-bearing, so re-run any comment-compare gates after edits to `auto-release.yml`. Apply the `review-step-gating` skill to the `auto-release.yml` change.
 
 ## Phase 7: Maintainer follow-up
 
