@@ -196,3 +196,61 @@ MVP is Phase 1–3 (US1): decide, dispatch one run, post a candidate record. The
   - .github/scripts/wc_board_status.py
 
   Detail: Cap the candidate rows, or append the list only to the form that still fits.
+
+## Review Gate Round 2 Findings
+
+- [ ] Review finding: Claim marked not-started when dispatch step fails after the run already started
+
+  The 'Mark the claim not started' step fires on any dispatch failure, even when the composite failed during correlation or wait after gh workflow run had started a run.
+
+  - .github/workflows/wing-commander-merge-redrive.yml
+
+  Detail: Condition on dispatch-rejected == 'true' or no correlated run instead of steps.dispatch.outcome == 'failure'.
+
+- [ ] Review finding: Idempotency marker check runs outside the redrive concurrency group
+
+  The already-acted check is in the decide job, so two overlapping runs for one merge can both pass it and then post two claims and dispatch twice.
+
+  - .github/workflows/wing-commander-merge-redrive.yml
+
+  Detail: Re-check the marker at the start of redrive, or put decide in the same concurrency group.
+
+- [ ] Review finding: proof_list_block can push the Board status body over the issue size limit
+
+  The candidate list is appended after assemble_report has sized the report, so even the names-only fallback form can exceed the limit.
+
+  - .github/scripts/wc_board_status.py
+
+  Detail: Measure the combined text against the limit and drop the list or rows when it does not fit.
+
+- [ ] Review finding: pause_vars regex matches comments and unrelated files, which can falsely mark wrappers paused
+
+  The kill-switch regex scans the raw text of every file in a wrapper's reach, comments included.
+
+  - .github/scripts/merge_redrive.py
+
+  Detail: Parse the YAML and match only in if: and expression values, or skip comment lines.
+
+- [ ] Review finding: Prove notice reason classified by substring search over the whole body
+
+  Any prose containing 'unfinished', 'displaced' or 'not-started' flips a notice for a finished run from candidate to set-apart.
+
+  - .github/scripts/wc_proof_list.py
+
+  Detail: Read the structured reason, or match only the known outcome phrases.
+
+- [ ] Review finding: has_marker accepts a marker from any commenter, so anyone can suppress the re-drive
+
+  A marker pasted by any user counts as already-acted, and a claim left by a killed job blocks retries.
+
+  - .github/scripts/merge_redrive.py
+
+  Detail: Require the comment author to be github-actions[bot] by passing user.login through the facts.
+
+- [ ] Review finding: classify_outcome gives 'cancelled or skipped' wording to startup_failure and other conclusions
+
+  Conclusions other than success, failure, timeout or empty all map to displaced, whose text is wrong for startup_failure, action_required, neutral and stale.
+
+  - .github/scripts/merge_redrive.py
+
+  Detail: Map those conclusions to their own reasons, or give displaced neutral text.
