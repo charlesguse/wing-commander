@@ -37,6 +37,8 @@ Decisions already made by the owner, which this spec does not reopen:
 
 - Q: Under FR-008, does a justification clear only the spec change it was written for, so a later further edit to spec.md is raised again as a new finding? → A: Yes. Each justification is bound to the spec version it covers; any later change to spec.md re-opens the finding until a new justification or a fix clears it. (User Story 3, FR-008)
 - Q: Under FR-009, when the approval point is missing or unreadable, does that block the final PR merge as a finding the review round must clear? → A: Yes. It is an open in-scope finding that blocks the lifecycle merge until the approval point is restored or a maintainer merges by hand. (User Story 3, FR-009)
+- Q: How should the approval point name the approved spec so the default rebase sync of the feature branch does not make it unreadable? → A: By content, not by a feature-branch commit: it names a hash of the approved `spec.md`, recoverable from the merged draft spec PR's refs, so it survives a rebase whatever sync method the repository chose. (User Story 3, FR-006)
+- Q: Must the recorded approval point be protected from, or checked against, edits by the stage agents whose spec changes it exists to catch? → A: Checked. The final review checks the recorded approval point against GitHub's own record of the merged draft spec PR (merge commit, merger, time), which no stage agent can alter; a record that disagrees is treated like a missing one (FR-009). (User Story 3, FR-006, FR-009)
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -83,12 +85,14 @@ A reviewer of the final PR can see what the spec said when it was approved and w
 
 **Acceptance Scenarios**:
 
-1. **Given** a draft spec PR is merged into the feature's branch, **When** the merge completes, **Then** the pipeline records the approval point: which commit of the spec was approved, by whom and when, in a place later stages and the final review can read without the lifecycle issue's comments.
+1. **Given** a draft spec PR is merged into the feature's branch, **When** the merge completes, **Then** the pipeline records the approval point: which version of the spec was approved (named by a hash of the approved `spec.md`, not by a feature-branch commit), by whom and when, in a place later stages and the final review can read without the lifecycle issue's comments.
 2. **Given** an approved spec whose `spec.md` is unchanged since approval, **When** the final review runs, **Then** it reports that the spec matches the approved version.
 3. **Given** an approved spec whose `spec.md` changed after approval, **When** the final review runs, **Then** it shows the difference between the approved version and the current one, and raises the change as a finding the review round must clear, by a fix or a justification, before the PR can merge; no maintainer re-approval of the spec is required.
 4. **Given** an approved spec whose `spec.md` changed after approval and a justification for the change written into the repository next to the approval point by the fold/implement agent, **When** the final review runs, **Then** it shows the difference and the justification together and treats the change as cleared, and later review rounds do not raise it again while `spec.md` stays at the version the justification covers.
 5. **Given** a justification that cleared a post-approval change, **When** `spec.md` changes again after that justification, **Then** the final review re-opens the finding, and it stays open until a new justification for the current version or a fix clears it.
-6. **Given** the approval point cannot be read (missing or unreadable), **When** the final review runs, **Then** it says so on the lifecycle issue, does not report the spec as unchanged, and raises an open in-scope finding that blocks the final PR's merge until the approval point is restored or a maintainer merges by hand.
+6. **Given** the approval point cannot be read (missing or unreadable), or disagrees with GitHub's own record of the merged draft spec PR, **When** the final review runs, **Then** it says so on the lifecycle issue, does not report the spec as unchanged, and raises an open in-scope finding that blocks the final PR's merge until the approval point is restored or a maintainer merges by hand.
+7. **Given** an approved spec whose feature branch has since been rebased onto the default branch, **When** the final review runs, **Then** it still finds the approved version by its content hash and compares against it.
+8. **Given** a recorded approval point that a stage agent edited, so it no longer agrees with GitHub's record of the merged draft spec PR (merge commit, merger, time), **When** the final review runs, **Then** it treats the approval point as missing under FR-009.
 
 ---
 
@@ -149,7 +153,7 @@ Approved specs that live on branches for weeks do not collide on numbers, can st
 - A plan or later stage is dispatched by hand for a lifecycle under the new behaviour: it finds the spec on the feature branch, not on the default branch.
 - A stage started by a merge into the feature branch runs that branch's copy of the triggering wrapper, not `main`'s: the feature branch must carry a wrapper that triggers on the draft spec PR's merge, and a stale copy on the branch must not silently skip plan.
 - The daily end-to-end run must exercise both layouts, alternating by day, so a break in either path is caught within two days.
-- The approval point is recorded but the commit it names is later rewritten or removed from the feature branch: the final review reports that the approved version cannot be found rather than comparing against nothing, and treats it as an unreadable approval point under FR-009 (a blocking finding).
+- The feature branch is rebased or otherwise rewritten after approval: the approval point names the approved spec by content, not by a feature-branch commit, so it stays readable. If the approved content still cannot be recovered from the merged draft spec PR's refs, the final review reports that the approved version cannot be found rather than comparing against nothing, and treats it as an unreadable approval point under FR-009 (a blocking finding).
 
 ## Requirements *(mandatory)*
 
@@ -165,10 +169,10 @@ Approved specs that live on branches for weeks do not collide on numbers, can st
 
 **The approved spec as a reference**
 
-- **FR-006**: When a draft spec PR merges into the feature's branch, the pipeline MUST record the approval point: the commit of the approved spec, the approving maintainer and the time, readable by later stages and by the final review from the repository itself.
+- **FR-006**: When a draft spec PR merges into the feature's branch, the pipeline MUST record the approval point: the approved spec's version, the approving maintainer and the time, readable by later stages and by the final review from the repository itself. The version MUST be named by content (a hash of the approved `spec.md`, recoverable from the merged draft spec PR's refs), not by a feature-branch commit, so the approval point stays readable after the feature branch is rebased, whatever sync method the repository chose.
 - **FR-007**: The final review MUST compare the feature's current spec against the recorded approval point and report whether it changed, showing the difference when it did.
 - **FR-008**: When the spec changed after approval, the final review MUST raise the change as a finding the review round has to clear, by a fix or a justification, before the final PR can merge. It MUST NOT require a maintainer to re-approve the spec. The justification is written by the fold/implement agent into the repository next to the approval point; when one is present, the final review MUST show the difference together with the justification and treat the change as cleared, so later review rounds do not raise it again. Each justification MUST be bound to the spec version it covers: any later change to `spec.md` MUST re-open the finding until a new justification or a fix clears it.
-- **FR-009**: When the approval point is missing or cannot be read, the final review MUST say so on the lifecycle issue and MUST NOT report the spec as unchanged. It MUST raise this as an open in-scope finding that blocks the final PR's merge until the approval point is restored or a maintainer merges by hand.
+- **FR-009**: The final review MUST check the recorded approval point against GitHub's own record of the merged draft spec PR (merge commit, merger, time), which no stage agent can alter; an approval point that disagrees with that record MUST be treated as missing. When the approval point is missing, cannot be read, or disagrees, the final review MUST say so on the lifecycle issue and MUST NOT report the spec as unchanged. It MUST raise this as an open in-scope finding that blocks the final PR's merge until the approval point is restored or a maintainer merges by hand.
 
 **One merge into main**
 
@@ -198,7 +202,7 @@ Approved specs that live on branches for weeks do not collide on numbers, can st
 
 - **Draft spec PR**: the pull request intake opens from `spec-draft/NNN-slug`. Its base is `main` today and the feature's branch under the new behaviour. A maintainer merging it approves the spec.
 - **Feature branch**: `spec/NNN-slug`, the long-lived integration branch. Under the new behaviour it exists from intake onward and is where the approved spec first lands.
-- **Approval point**: the record of which version of the spec was approved, by whom and when. Today the copy on `main` serves as this record; under the new behaviour it has to be recorded explicitly. Any justification for a later spec change is recorded next to it and names the spec version it covers.
+- **Approval point**: the record of which version of the spec was approved, by whom and when. Today the copy on `main` serves as this record; under the new behaviour it has to be recorded explicitly, naming the approved version by a hash of its `spec.md` and checked by the final review against GitHub's record of the merged draft spec PR. Any justification for a later spec change is recorded next to it and names the spec version it covers.
 - **Lifecycle layout**: which of the two behaviours a lifecycle runs under, fixed when it starts.
 - **Repository setting**: the per-repository switch that picks the layout for new lifecycles.
 
@@ -224,6 +228,3 @@ Approved specs that live on branches for weeks do not collide on numbers, can st
 - The "one place" that lists approved-but-unbuilt specs can be an existing tracking surface (such as the Roadmap or Board status report) rather than a new one; the choice is a plan-stage decision.
 - Work starts only after #1143, #1142 and #1137 are through, per the owner's decision of 2026-11-22.
 - The issue's list of touch points (intake, the plan wrapper's trigger, plan's lookup of the spec, the constitution, the wrapper copy on the merged-into branch, the nightly end-to-end run, and the 15 workflow files and 11 gates that name the draft branch prefix) is a pointer for the plan stage, not a requirement of this spec.
-
-[NEEDS CLARIFICATION: How should the approval point name the approved spec so the default rebase sync of the feature branch does not make it unreadable?]
-[NEEDS CLARIFICATION: Must the recorded approval point be protected from, or checked against, edits by the stage agents whose spec changes it exists to catch?]
