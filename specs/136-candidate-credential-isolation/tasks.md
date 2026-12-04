@@ -33,7 +33,7 @@
 - [X] T009 [US2] In `auto-update-spec-kit.yml` job `act`, route every validator/allowlist refusal into the existing failure arm (`auto-update:failed` label, `failed=<version>` hold, FR-013), report the refusal reason visibly on the issue, and ensure a failure claim takes the arm with or without a valid artifact (depends on T008)
 - [X] T010 [US2] In `auto-update-spec-kit.yml` make candidate jobs (`prepare-candidate`, `verify`, `e2e-agent`) upload `candidate-result.json` envelopes with run-id, run-attempt, outcome, version, payload hash and size (kinds `prepare-diff`, `verify`, `e2e-agent`) without adding credentials (depends on T003)
 - [X] T011 [US2] In `auto-update-spec-kit.yml` job `verify`/`act`, validate the `verify` envelope (kind `verify`) and act on a pass only when output and artifact agree (FR-003) (depends on T010)
-- [ ] T012 [US2] Add a workflow-shape fixture and check that no new unconditional job is added and new steps sit behind existing candidate `if:` guards (FR-009), in `.github/scripts/fixtures/candidate-isolation/` and the gate from T017
+- [X] T012 [US2] Add a workflow-shape fixture and check that no new unconditional job is added and new steps sit behind existing candidate `if:` guards (FR-009), in `.github/scripts/fixtures/candidate-isolation/` and the gate from T017
 
 **Checkpoint**: US2 complete; valid candidates behave as today, bad ones fail closed.
 

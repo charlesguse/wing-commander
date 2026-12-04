@@ -1,0 +1,8 @@
+# expect: fail no if: guard
+# register: [{"job":"cand","class":"candidate"}]
+jobs:
+  cand:
+    permissions:
+      contents: read
+    steps:
+      - run: echo hi

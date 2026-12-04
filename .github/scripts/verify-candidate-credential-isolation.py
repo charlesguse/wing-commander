@@ -45,7 +45,7 @@ def _write_perms(perms):
     return any(v == "write" for v in (perms or {}).values())
 
 
-def check(doc, register):
+def check(doc, register, require_guard=False):
     """register: list of {job, class}. Returns a list of violation strings."""
     jobs = doc.get("jobs") or {}
     classes = {r["job"]: r["class"] for r in register}
@@ -63,6 +63,8 @@ def check(doc, register):
                 out.append(f"{name}: unclassified job depends on a candidate job")
             continue
         steps = job.get("steps") or []
+        if require_guard and not str(job.get("if", "")).strip():
+            out.append(f"{name}: registered job has no if: guard (unconditional job, FR-009)")
         if cls == "candidate":
             if "permissions" not in job:
                 out.append(f"{name}: candidate job has no job-level permissions (inherits write)")
@@ -95,7 +97,7 @@ def self_test():
         lines = text.splitlines()
         expect = lines[0].removeprefix("# expect:").strip()
         register = json.loads(lines[1].removeprefix("# register:").strip())
-        got = check(yaml.safe_load(text), register)
+        got = check(yaml.safe_load(text), register, require_guard="guard" in os.path.basename(path))
         base = os.path.basename(path)
         if expect == "pass":
             if got:
@@ -116,7 +118,7 @@ def main():
     for wf, entries in sorted(by_wf.items()):
         path = os.path.join(ROOT, ".github", "workflows", wf)
         doc = yaml.safe_load(open(path, encoding="utf-8"))
-        problems += [f"{wf}: {m}" for m in check(doc, entries)]
+        problems += [f"{wf}: {m}" for m in check(doc, entries, require_guard=True)]
     if problems:
         print("\n".join(problems))
         return 1
