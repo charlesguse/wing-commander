@@ -43,6 +43,10 @@ This feature is the next two steps of that design: every merger reads the one ve
 - Q: Should FR-023's read-only Administration credential be a dedicated GitHub App or a fine-grained token? → A: A dedicated GitHub App whose only permission is Administration: read, its key held only by the audit job; never a personal access token (FR-023; constitution Principle V). Settled by Principle V within the credential the owner already chose.
 - Q: Once the shipped ruleset is applied, how should bot merges deal with a passing fresh verdict whose head does not carry the posted status yet? → A: The claim that the posting job never blocks a merge holds only before the ruleset is applied. Once it is applied, GitHub refuses a merge whose head lacks the status, and that refusal is handed to a maintainer under the existing board-merge contract (spec 115's refused-merge handling). Making the posting job run sooner (on pull request or check events) is left to the plan (Edge Cases, User Story 2 scenario 7). Reviewer's recommendation, accepted under the owner's standing rule.
 
+#### Round 4 (2026-12-04, answered on #1509)
+
+- Q: How does a session get the verdict for its fix PR's exact head before merging: compute it fresh, or read the stored hourly ledger record? → A: Compute it fresh, by running the shared merge-evidence code on a freshly fetched snapshot of the exact head through a command-line entry point the plan provides. Every merger, sessions included, follows the one "fresh verdict at merge time" rule; a stored ledger record never authorizes a merge, and the conditions keep one home (FR-007, User Story 1 scenario 5, Assumptions). Reviewer's recommendation, accepted under the owner's standing rule.
+
 ### Prior evidence
 
 A probe of a ruleset against the owner's token on a scratch repository (2026-11-12, `experiments/merge_gate_enforcement_test.py` on branch `claude/project-thread-m3eoz9`) showed GitHub refuses the owner's merge, a direct push, a hand-posted status and a check from a workflow the pull request added, and that a token with administration permission can switch the ruleset off.
@@ -51,7 +55,7 @@ A probe of a ruleset against the owner's token on a scratch repository (2026-11-
 
 ### User Story 1 - Every merger decides by the same verdict (Priority: P1)
 
-The board loop's merge step, the lifecycle review gate's final-PR merge and a session about to merge its own fix PR each ask one question before merging: does the merge-evidence verdict for this pull request's exact current head pass? They no longer each evaluate their own list of conditions. When the verdict passes they merge as they do today; when it does not, they stop and report the verdict's first unmet condition.
+The board loop's merge step, the lifecycle review gate's final-PR merge and a session about to merge its own fix PR each ask one question before merging: does the merge-evidence verdict, computed fresh, for this pull request's exact current head pass? They no longer each evaluate their own list of conditions. When the verdict passes they merge as they do today; when it does not, they stop and report the verdict's first unmet condition.
 
 **Why this priority**: The conditions for a merge having one home is the point of the feature (CLAUDE.md, "Shared logic has exactly one home"). Until the mergers read the verdict, a check carrying it would describe a rule nobody follows.
 
@@ -63,7 +67,7 @@ The board loop's merge step, the lifecycle review gate's final-PR merge and a se
 2. **Given** a board loop fix PR whose verdict for its current head fails, **When** the merge step runs, **Then** it does not merge and reports the verdict's first unmet condition.
 3. **Given** a final PR whose verdict passes at its current head, **When** the lifecycle review gate's merge job runs with its switch on, **Then** it merges; **Given** the verdict fails, **Then** it does not merge and reports the first unmet condition.
 4. **Given** a pull request whose only verdict names an earlier head, **When** any merger decides, **Then** it treats the verdict as missing and does not merge.
-5. **Given** a session about to merge its own fix PR, **When** it follows the fix-PR merge rule, **Then** the rule tells it to read the verdict for the exact head and how to act on the result (FR-007); **Given** that verdict fails while a separate session has validated the fix, **Then** the session does not merge.
+5. **Given** a session about to merge its own fix PR, **When** it follows the fix-PR merge rule, **Then** the rule tells it to compute the verdict fresh for the exact head (never to read a stored ledger record) and how to act on the result (FR-007); **Given** that verdict fails while a separate session has validated the fix, **Then** the session does not merge.
 6. **Given** each kind (`bump`, `board-fix`, `final`, `spec`, `maintainer`), **When** its verdict is computed, **Then** it requires the evidence spec 125 defines for that kind plus any merger condition FR-004 moves into it, and nothing else.
 
 ---
@@ -149,7 +153,7 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 - **FR-004**: Each kind MUST keep the evidence spec 125 defines for it (`bump`, `board-fix`, `final`, `spec`, `maintainer`); this feature changes who reads the conditions, not what they are. Where a merger's existing conditions include something the verdict does not (for example a condition checked only at merge time), the condition MUST move into the verdict for that kind before the merger stops checking it, so no condition is dropped.
 - **FR-005**: The merge condition logic MUST exist only in the merge-evidence code after this feature; a gate MUST fail if the board loop's or the lifecycle gate's merge code evaluates a condition the verdict already evaluates (CLAUDE.md, "Shared logic has exactly one home").
 - **FR-006**: Each merger's record of a merge (or a refusal) MUST name the verdict it read, the head that verdict was computed for, and, on refusal, the first unmet condition.
-- **FR-007**: The rule for a session's own fix PR MUST direct the session to read the verdict for the exact head before merging. When the verdict fails, the session MUST NOT merge, even when the owner's standing fix-PR instruction (2026-11-13, separate-session validation) would otherwise allow the merge: the verdict wins. A session's fix PR therefore also needs every condition its kind's verdict requires, including the shared reviewer's clean round on its exact head. Changing that rule changes the rules agents run under, so the wording is the owner's to approve in the feature's PR.
+- **FR-007**: The rule for a session's own fix PR MUST direct the session to compute the verdict fresh for the exact head before merging, by running the shared merge-evidence code on a freshly fetched snapshot of that head through a command-line entry point the plan provides; a stored ledger record (such as the hourly verdict) MUST NOT authorize a session's merge. When the verdict fails, the session MUST NOT merge, even when the owner's standing fix-PR instruction (2026-11-13, separate-session validation) would otherwise allow the merge: the verdict wins. A session's fix PR therefore also needs every condition its kind's verdict requires, including the shared reviewer's clean round on its exact head. Changing that rule changes the rules agents run under, so the wording is the owner's to approve in the feature's PR.
 
 **The verdict as a status on the head**
 
@@ -207,7 +211,7 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 ## Assumptions
 
 - **Builds on spec 125**: the verdict, its kinds, its record store, its hourly verdicts and its daily audit exist and are reused, not rebuilt.
-- **Fresh verdict at merge time**: a merger computes the verdict at merge time by calling the shared merge-evidence code on a freshly fetched snapshot of the exact head it merges, as constitution Principle X requires of every bot merge; a stored record never authorizes a merge, and the conditions keep one home (FR-005).
+- **Fresh verdict at merge time**: every merger, a session merging its own fix PR included (FR-007), computes the verdict at merge time by calling the shared merge-evidence code on a freshly fetched snapshot of the exact head it merges, as constitution Principle X requires of every bot merge; a stored record never authorizes a merge, and the conditions keep one home (FR-005).
 - **Status name**: fixed by the plan.
 - **Owners' settings out of scope**: creating the second App, its environment, the audit's read-only Administration App (FR-023) and applying the ruleset are owner settings; this feature ships only their definition and steps.
 - **No separate session identity**: sessions keep acting under the owner's account; giving them their own identity is out of scope.
@@ -216,5 +220,4 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 - **Spec PRs**: still read unmet while they carry no checks (spec 125 FR-006); once a ruleset is applied they merge by break-glass until that changes.
 - **Protected environment naming**: how the posting job names the protected environment that confines the separate App's credential (FR-015) is left to the plan.
 - **Posting job timing**: when the posting job runs (schedule, pull request or check events), so that a head's status follows its passing verdict soon enough once a ruleset is applied, is left to the plan.
-
-[NEEDS CLARIFICATION: How does a session get the verdict for its fix PR's exact head before merging: compute it fresh, or read the stored hourly ledger record?]
+- **Session verdict entry point**: the command-line entry point a session runs to compute a fresh verdict for its fix PR's exact head (FR-007) is named and shaped by the plan.
