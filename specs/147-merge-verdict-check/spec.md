@@ -122,7 +122,7 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 - **Head changes between verdict and merge**: every merger re-reads the head immediately before merging and requires the verdict to name that head; a mismatch is "verdict missing". Mergers do not read the status (Clarifications, round 2), so the posting job's kill switch or an outage of it never blocks a merge.
 - **Posting App not yet created**: until the owner creates the separate posting App and provides its credential, the posting job has no credential, fails visibly and posts nothing (see "Posting identity credential missing or refused"); mergers read only the verdict, so merging is unaffected, and the audit reports the status as absent.
 - **Passing status, then a failing verdict on the same head**: the posting job overwrites its passing status with a failing one under the same name (FR-008); it never posts a failing status on a head it did not first mark passing.
-- **Verdict computed hourly**: a merger that finds no verdict for the current head does not merge on an older one; it waits for, or requests, a verdict for the current head (Assumptions).
+- **Verdict computed hourly**: the hourly stored verdict never authorizes a merge; a merger computes a fresh verdict for the current head at merge time from a freshly fetched snapshot (Assumptions, "Fresh verdict at merge time"; Principle X), and never merges on a verdict for an older head.
 - **Spec PRs with no checks**: under spec 125 a spec PR reads unmet ("no checks on the head"). Spec PRs are merged by the owner, so in the watching phase nothing changes; once a ruleset is applied, a spec PR merges by break-glass until it carries the checks its kind needs.
 - **Final PR's own gate status**: the lifecycle rule leaves the review gate's own `lifecycle-review-gate` status out of "checks green"; the posting job's status MUST likewise not count itself among the checks its verdict reads, or the verdict could depend on its own output.
 - **Fork pull requests**: the posting job never checks out or runs the pull request's code, so a fork's head gets a verdict and, when it passes, a status, like any other.
@@ -165,7 +165,7 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 
 **Audit of enforcement**
 
-- **FR-018**: The daily audit MUST report, for each merge into `main` in its window, whether the merged pull request's last head carried a passing status from the posting identity dated no later than the merge.
+- **FR-018**: The daily audit MUST report, for each merge into `main` in its window, whether, at the merge, the newest status of the feature's name from the posting identity on the merged pull request's last head was passing; a passing status the posting job overwrote with failure before the merge (FR-008) counts as absent.
 - **FR-019**: The daily audit MUST report, for each merge, whether a ruleset on `main` was active with an empty bypass list at the merge: "no ruleset", "active", "inactive (break-glass)", or "not read". A merge with ruleset state not read MUST NOT be reported as enforced.
 - **FR-020**: When a ruleset exists, the audit MUST list every time it was switched off or its bypass list became non-empty inside the window, as its own entry.
 - **FR-023**: To read the ruleset's bypass list and switch-off history (FR-019, FR-020), the audit job MUST use a dedicated read-only credential with Administration read permission. That credential MUST be used only by the audit job, MUST never be available to a job that runs an agent or candidate code, and MUST be documented in `docs/setup.md`. When it is absent or refused, the audit reports the ruleset state as "not read" (FR-019) rather than failing silently.
@@ -208,3 +208,7 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 - **Merging stays where it is**: the posting job never merges; the board loop, the final-PR gate, sessions and the owner keep pressing merge.
 - **Spec PRs**: still read unmet while they carry no checks (spec 125 FR-006); once a ruleset is applied they merge by break-glass until that changes.
 - **Protected environment naming**: how the posting job names the protected environment that confines the separate App's credential (FR-015) is left to the plan.
+
+[NEEDS CLARIFICATION: How should the audit report a merge made while the ruleset was active but its bypass list was not empty?]
+[NEEDS CLARIFICATION: Should FR-023's read-only Administration credential be a dedicated GitHub App, as Principle V requires, or a fine-grained token like WC_AUTO_RELEASE_SWITCH_TOKEN?]
+[NEEDS CLARIFICATION: Once the shipped ruleset is applied, how should bot merges deal with a passing fresh verdict whose head does not carry the posted status yet?]
