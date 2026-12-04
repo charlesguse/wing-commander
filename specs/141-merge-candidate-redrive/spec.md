@@ -135,7 +135,7 @@ The owner can leave the step on: it stops when its kill switch is set, acts only
 #### Deciding and dispatching
 
 - **FR-001**: On each merge of a pull request to the default branch, the system MUST decide whether the change needs a run and which workflows reach it by the rule the board loop's `prove` step and the proof list already share (`board_prove.actions_only`, `reaching_workflows`), reused from its one home and not copied.
-- **FR-002**: When a change needs a run, the system MUST pick the wrapper to dispatch by the same rule the board loop's `prove` step uses (`redrive_target`, narrowed to targets `is_safe_redrive_target` accepts), and MUST dispatch at most one run per merge, on the merge commit.
+- **FR-002**: When a change needs a run, the system MUST pick the wrapper to dispatch by the same rule the board loop's `prove` step uses (`redrive_target`, narrowed to targets `is_safe_redrive_target` accepts), and MUST dispatch at most one run per merge, on the default branch right after the merge; a dispatch names a branch, not a commit, so the run may land on a later commit, which FR-007's record names.
 - **FR-003**: The system MUST NOT act on a merge the board loop's `prove` step drives, and the board loop's `prove` step MUST NOT act on a merge this step drives. Which mechanism drives a merge MUST be decided by one rule in one home that both consult.
 - **FR-004**: The system MUST NOT dispatch a second run, or post a second record or notice, for a merge it has already acted on, including when the same merge is seen again by a re-run or retried trigger.
 - **FR-005**: When no run can be dispatched — no workflow reaches the change, the change is reached only by an event, no reaching wrapper can be dispatched unattended, the reaching wrapper is paused, or FR-006 rules it out — the system MUST dispatch nothing and post one notice on the merged pull request that names the reason and the reaching workflows, and says the proof stays manual. When the wrapper the rule picks is `board-loop.yml`, the system MUST treat it as not dispatchable and the notice names the reason "not dispatchable unattended": a directed board-loop run needs a board item and its prove job closes issues, a durable action outside this step's candidate-only scope (owner decision, 2026-12-04).
@@ -198,3 +198,6 @@ The owner can leave the step on: it stops when its kill switch is set, acts only
 - Changing spec 124's five states or its record rule, beyond setting the candidate marker apart (FR-009) and showing attempt status, including in the names-only form of its report contract (FR-011).
 - Dispatching `board-loop.yml` from this step (FR-005).
 - Proving direct pushes to the default branch.
+
+[NEEDS CLARIFICATION: Does a wrapper count as agent-bearing (FR-006) when it runs the agent action with no model credential, as wing-commander-private-image-dogfood.yml's startup check does?]
+[NEEDS CLARIFICATION: Are board-loop.yml and agent-bearing wrappers removed from the dispatchable set before redrive_target picks, or is the pick made first and the notice posted when it is excluded?]
