@@ -809,9 +809,21 @@ def prove_gate_step(path=BOARD_LOOP):
     import yaml
     with open(path, encoding="utf-8") as fh:
         doc = yaml.safe_load(fh)
-    step = next((st for st in (doc.get("jobs") or {}).get("prove-gate", {}).get("steps") or []
-                 if st.get("id") == "gate"), {})
+    job = (doc.get("jobs") or {}).get("prove-gate", {})
+    step = next((st for st in job.get("steps") or [] if st.get("id") == "gate"), {})
     return step.get("run") or "", doc.get("env") or {}
+
+
+def prove_gate_shell(path=BOARD_LOOP):
+    """The runner's argv template ({0} = script file) for prove-gate's gate
+    step, from the one home of the shell mapping (wc_shell_harness)."""
+    import yaml
+    from wc_shell_harness import production_shell
+    with open(path, encoding="utf-8") as fh:
+        doc = yaml.safe_load(fh)
+    job = (doc.get("jobs") or {}).get("prove-gate", {})
+    step = next((st for st in job.get("steps") or [] if st.get("id") == "gate"), {})
+    return production_shell(step, job, doc)
 
 
 def prove_gate_dispatch_errors(run_text=None):
@@ -859,7 +871,11 @@ def prove_gate_dispatch_errors(run_text=None):
                        GITHUB_EVENT_PATH=os.path.join(tmp, "event.json"), PR_BODY="", MERGED_EVENT="",
                        BOARD_PR_OWNED_JQ=top_env.get("BOARD_PR_OWNED_JQ", ""))
             env.pop("BOARD_LINE_ID", None)
-            proc = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run_text],
+            script = os.path.join(tmp, "gate-step.sh")
+            with open(script, "w", encoding="utf-8") as fh:
+                fh.write(run_text)
+            argv = [a.format(script) for a in prove_gate_shell()]
+            proc = subprocess.run(argv,
                                   cwd=os.path.dirname(os.path.dirname(HERE)), env=env,
                                   capture_output=True, text=True, timeout=120)
             outputs = {}
