@@ -96,8 +96,11 @@ def check(doc, register, require_guard=False):
                 if AGENT_USES.search(str(step.get("uses", ""))):
                     out.append(f"{name}: credentialed job starts an agent session")
                 text = json.dumps({k: step.get(k) for k in ("run", "with") if k in step})
+                if re.search(r"toJSON\(\s*needs\s*\)", text, re.IGNORECASE):
+                    out.append(f"{name}: whole needs context interpolated into a step (toJSON(needs))")
                 for cand in candidates:
-                    if re.search(r"needs\.%s\.outputs\." % re.escape(cand), text):
+                    ce = re.escape(cand)
+                    if re.search(r"needs\s*(\.\s*%s\s*\.|\[\s*\\?['\"]%s\\?['\"]\s*\]\s*\.)\s*outputs\b" % (ce, ce), text):
                         out.append(f"{name}: candidate output of {cand} interpolated into run: text")
     return out
 

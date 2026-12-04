@@ -3192,7 +3192,7 @@ jobs:
                 --argjson bytes "$(wc -c < "$RUNNER_TEMP/verify-handoff/verify-diagnostics.json" | tr -d ' ')" \
                 '{schema: 1, kind: "verify", "run-id": $run, "run-attempt": $attempt, version: $version, outcome: $outcome, payload: {name: "verify-diagnostics.json", sha256: $sha, bytes: $bytes}, diagnostics: ""}' \
                 > "$RUNNER_TEMP/verify-handoff/candidate-result.json" \
-              || echo "::warning::wing-commander auto-update-spec-kit verify: could not write verify-diagnostics.json — act will report a synthesized detail."
+              || echo "::warning::wing-commander auto-update-spec-kit verify: could not write the verify result envelope — act refuses a missing envelope, so even a genuine pass is reported as a failure with a synthesized detail."
           }
 
           # The lightweight tier is unconditional in this job, so any outcome

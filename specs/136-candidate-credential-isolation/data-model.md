@@ -18,7 +18,7 @@ Unknown keys are refused. Size bounds: envelope 64 KiB; payload per kind
 
 ## Validation outcome
 
-`{accepted: bool, refusal-reason: enum(missing, malformed, wrong-run, stale-attempt, oversized, hash-mismatch, claim-disagrees, path-violation), action: enum(proceed, failure-arm)}`.
+`{accepted: bool, refusal-reason: enum(missing, malformed, wrong-run, stale-attempt, wrong-version, oversized, hash-mismatch, claim-disagrees, path-violation), action: enum(proceed, failure-arm)}`.
 Every `accepted=false` maps to `failure-arm` (FR-013); a failure claim maps to
 `failure-arm` regardless.
 

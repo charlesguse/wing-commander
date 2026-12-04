@@ -17,6 +17,8 @@
     {"name": "wrong-kind", "set": {"kind": "verify"}, "expect_reason": "malformed", "expect_action": "failure-arm"},
     {"name": "wrong-run", "set": {"run-id": "999"}, "expect_reason": "wrong-run", "expect_action": "failure-arm"},
     {"name": "stale-attempt", "want_attempt": "2", "expect_reason": "stale-attempt", "expect_action": "failure-arm"},
+    {"name": "wrong-version-refused", "want_version": "v9.9.9", "expect_reason": "wrong-version", "expect_action": "failure-arm"},
+    {"name": "matching-version-accepted", "want_version": "v1.2.3", "expect_reason": "", "expect_action": "proceed"},
     {"name": "empty-want-attempt", "want_attempt": "", "expect_reason": "malformed", "expect_action": "failure-arm"},
     {"name": "oversized-envelope", "pad_envelope": 70000, "expect_reason": "oversized", "expect_action": "failure-arm"},
     {"name": "oversized-payload-claim", "payload_bytes_claim": 20971520, "expect_reason": "oversized", "expect_action": "failure-arm"},

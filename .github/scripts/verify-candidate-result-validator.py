@@ -48,7 +48,7 @@ def run_case(case):
             with open(os.path.join(tmp, mod.ENVELOPE_NAME), "w", encoding="utf-8") as fh:
                 fh.write(text)
         return mod.validate(get("kind"), tmp, get("claim"), get("want_attempt"),
-                            get("run_id"))
+                            get("run_id"), get("want_version") or "")
 
 
 def main():

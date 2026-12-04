@@ -46,9 +46,13 @@ def preflight_lines_ok(diff_text):
     with nothing else, and added and removed counts must be equal.
     """
     added = removed = 0
+    in_hunk = False
     for line in diff_text.splitlines():
-        if line.startswith(("+++", "---")):
+        if line.startswith("@@"):
+            in_hunk = True
             continue
+        if not in_hunk:
+            continue  # file headers (diff/index/---/+++) precede the first hunk
         if line.startswith(("+", "-")):
             if not ASSIGN.match(line[1:]):
                 return False

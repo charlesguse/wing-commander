@@ -93,7 +93,7 @@ def validate(kind, directory, claim, want_attempt, run_id, want_version=""):
     if env["run-attempt"] != str(want_attempt):
         return _refuse("stale-attempt")
     if want_version and env["version"] != want_version:
-        return _refuse("malformed")
+        return _refuse("wrong-version")
     name = payload["name"]
     if (not name or name == ENVELOPE_NAME or "/" in name or "\\" in name
             or name in (".", "..") or "\x00" in name):
