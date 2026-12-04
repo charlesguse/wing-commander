@@ -224,3 +224,6 @@ Approved specs that live on branches for weeks do not collide on numbers, can st
 - The "one place" that lists approved-but-unbuilt specs can be an existing tracking surface (such as the Roadmap or Board status report) rather than a new one; the choice is a plan-stage decision.
 - Work starts only after #1143, #1142 and #1137 are through, per the owner's decision of 2026-11-22.
 - The issue's list of touch points (intake, the plan wrapper's trigger, plan's lookup of the spec, the constitution, the wrapper copy on the merged-into branch, the nightly end-to-end run, and the 15 workflow files and 11 gates that name the draft branch prefix) is a pointer for the plan stage, not a requirement of this spec.
+
+[NEEDS CLARIFICATION: How should the approval point name the approved spec so the default rebase sync of the feature branch does not make it unreadable?]
+[NEEDS CLARIFICATION: Must the recorded approval point be protected from, or checked against, edits by the stage agents whose spec changes it exists to catch?]
