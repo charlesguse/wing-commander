@@ -1,0 +1,110 @@
+# Tasks: Board loop asks one owner decision on the backlog
+
+**Input**: Design documents from `specs/149-one-decision-backlog-route/`
+
+**Prerequisites**: plan.md, spec.md, research.md, data-model.md, contracts/one-decision-route.md, quickstart.md
+
+**Tests**: The spec's gates (SC-001..SC-005) are the tests. Each gate and fixture is written failing-first, before the code it checks. Paths are under `.github/scripts/` unless stated.
+
+**Organization**: Grouped by user story. Run only the gates for changed files, by name: `python .github/scripts/run-local-gates.py <name>`. The full suite runs after the agent step. Workflow comments are load-bearing: treat comment edits in `board-loop.yml` and `board-status.yml` as code edits.
+
+## Phase 1: Setup
+
+- [ ] T001 Read `board_backlog_lines.py`, `board_backlog_edit.py`, `board_route_backstop.py`, `wc_message_parts.py`, `verify-board-backlog-lines.py`, `verify-board-route-backstop.py` and the board-loop.yml route/fix steps; note the existing `STATES`, `_line_markers`, `select_line`, `annotate`, `decide_line_item`, `PROPOSAL_CATEGORIES`, `normalize_category` and `route_final_diff` entry points (no file change).
+
+---
+
+## Phase 2: Foundational (Blocking Prerequisites)
+
+**Purpose**: Line-state grammar that every story relies on.
+
+- [ ] T002 Add failing fixtures to `verify-board-backlog-lines.py` for the `asked` and `answered` states in the `[wc:<bl-id> <state> <detail>]` token (parse, render, id kept), per data-model.md "Line state".
+- [ ] T003 Extend `STATES` in `board_backlog_lines.py` with `asked` (detail: question comment id) and `answered` (detail: `<option-key> <answer-comment-id>`) so T002 passes (FR-005, FR-005a; research R1).
+
+**Checkpoint**: states parse and round-trip.
+
+---
+
+## Phase 3: User Story 1 - A line needing one small decision is fixed, not turned into a spec (Priority: P1) 🎯 MVP
+
+**Goal**: Route, ask, bind the first qualifying answer, select answered lines first, hold/release, withdraw, fix per the option, and check the final diff.
+
+**Independent Test**: Replay the SC-001 corpus; feed answer fixtures through the parser; run `verify-board-backlog-lines`; a line routed `fix-one-decision` is asked once, not worked unanswered, and fixed per the maintainer's option.
+
+### Routing and backstop (FR-001, FR-001a, FR-007, FR-011)
+
+- [ ] T004 [P] [US1] Create the replay corpus `fixtures/one-decision/sc001/corpus.json` with #1204, #1209, #1210, #1211 (option drafts, expected `fix-one-decision` when at least two drafts pass) and negatives #1174, #1185 (research R9, SC-001).
+- [ ] T005 [US1] Add failing cases to `verify-board-route-backstop.py`: the corpus replay recording each draft's verdict; fewer than two passing drafts gives `spec` with reason `one_decision_options_failed`; `contract_widening` and `over_threshold` override the agent; an issue given `fix-one-decision` keeps today's routing.
+- [ ] T006 [US1] In `board_route_backstop.py` add `fix-one-decision` to `PROPOSAL_CATEGORIES`, an `options` input (`{key, summary, implications, draft_diff}`, route proposal in data-model.md), the per-option vetting in `route()`, and `normalize_category` handling for issues (research R5; contract "route(...)").
+- [ ] T007 [US1] Add the `fix-one-decision` category and `options` array (>= 2 entries) to the route agent's output schema and prompt in `.github/workflows/board-loop.yml`, with a one-decision line routed only for backlog lines (FR-001).
+
+### Asking (FR-002, FR-003)
+
+- [ ] T008 [P] [US1] Add a failing fixture to the `wc_message_parts` verifier gate for the line-identifier part; extend `wc_message_parts.py` with that part only, reusing `render_explanation` and `render_options` (FR-003, research R6).
+- [ ] T009 [US1] In `board-loop.yml` post the question on #889 for a `fix-one-decision` route via the shared renderer (quoted line, issue, why it matters, >= 2 options, evidence, recommendation, `bl-` id) and annotate the line `asked` through `board_backlog_edit.py` (FR-002).
+
+### Answering (FR-004, FR-004a, SC-002)
+
+- [ ] T010 [P] [US1] Create `verify-board-decision-answer.py` with fixtures for a valid answer, non-maintainer, bot, the App, reply before the question, wrong id, withdrawn or already-answered question, two options, a second qualifying reply (`not_taken`), a reply carrying extra instructions, and a Custom reply (only the Custom line, fenced). Register the gate so `run-local-gates.py` finds it.
+- [ ] T011 [US1] Create `board_decision_answer.py` with pure `parse(comments, question, bot_login)` returning `answered(option|custom, custom_text, comment_id)`, `not_taken(comment_id)` or `ignored` (contract "Answer parser"; data-model "Answer").
+- [ ] T012 [US1] In `board-loop.yml` call the parser for each `asked` line: on `answered`, annotate the line `answered` (id kept, option bound), write the App-authored line marker comment `<!-- wing-commander-line-marker id=… option=… answer=… held=… -->` (data-model.md `Line marker`), and on `not_taken` post the App's not-taken note on #889 (FR-004a, FR-005a).
+
+### Line state: selection, hold, release, withdrawal (FR-005b-e, SC-004)
+
+- [ ] T013 [US1] Add failing fixtures to `verify-board-backlog-lines.py`: answered-first selection; topmost among several answered lines; `asked`, `held`, `in-progress`, `proposal`, `fixed`, `evidence` skipped; holding an answered line keeps id and option (`held answered:<opt> <id>`); release restores `answered`; held answered line with deleted token restored from the marker; unheld answered line with deleted token withdrawn; `asked` token deleted gives withdrawal and a later reply ignored.
+- [ ] T014 [US1] In `board_backlog_lines.py` change `select_line` (answered first, then unannotated), `annotate`'s hold path, and the release rule so a `held` line whose detail begins `answered:` restores `answered`; leave every other release unchanged (FR-005c, FR-005d; research R2, R3).
+- [ ] T015 [US1] In `board_backlog_lines.py` `decide_line_item` handle a deleted token: read the line marker only if authored by the App login (reuse `_line_markers`) and restore `answered` when its `held=true`; otherwise treat as withdrawn, post the App's `wing-commander-withdrawn id=…` comment, and let the line be routed afresh (FR-005b, FR-005d, FR-005e; research R3, R4). Keep the marker's `held` mirror updated by the hold and release path.
+- [ ] T016 [US1] Amend `specs/121-board-backlog-line-items/contracts/backlog-lines.md` (live contract) with the selection rule and the release rule from `contracts/one-decision-route.md` (FR-005c, FR-005d).
+
+### Fixing and final-diff check (FR-006, FR-006a, FR-009)
+
+- [ ] T017 [US1] In `board-loop.yml` pass the bound option to the fix prompt as a fenced untrusted-data block (never prose instructions), skip re-routing for an offered option, and make the fix PR's first comment link both the question and the answer comments (FR-006; research R7).
+- [ ] T018 [US1] Add a failing case to `verify-board-route-backstop.py` for a final diff with a spec verdict, then wire `route_final_diff` in `board-loop.yml` for an answered line: on a spec verdict record the failure on #889, open no PR and file a `spec-proposal` citing the answer (FR-006a).
+- [ ] T019 [US1] In `board-loop.yml` route a `custom` answer back through `route()` with only the Custom line's fenced text bound; on a fix verdict fix per it with the id kept, on a spec verdict record on #889 and file a `spec-proposal` citing the answer (FR-009).
+
+**Checkpoint**: User Story 1 is complete and testable alone through `verify-board-route-backstop`, `verify-board-decision-answer` and `verify-board-backlog-lines`.
+
+---
+
+## Phase 4: User Story 2 - The owner sees what is waiting on them (Priority: P2)
+
+**Goal**: Each `asked` line is listed in Board status.
+
+**Independent Test**: With one `asked` line, render the report: the line shows with its `bl-` id and question link; once answered or withdrawn it is gone.
+
+- [ ] T020 [US2] Add a failing fixture to the Board status gate (the existing `verify-*` gate that covers `board-status.yml`'s waiting-on-owner section) covering an `asked` line listed with id and question link, and `answered` and withdrawn lines not listed (FR-008, SC-003).
+- [ ] T021 [US2] In `.github/workflows/board-status.yml` list every `asked` line in the waiting-on-owner items with its `bl-` id and a link to the question comment (research R8).
+
+**Checkpoint**: Stories 1 and 2 both work.
+
+---
+
+## Phase 5: Polish & Cross-Cutting Concerns
+
+- [ ] T022 [P] Update `docs/reference.md` if the new route changes any listed loop, default, limit or switch (CLAUDE.md says which changes must update it); skip if none does.
+- [ ] T023 Run the gates for the changed files by name (`verify-board-backlog-lines`, `verify-board-route-backstop`, `verify-board-decision-answer`, the `wc_message_parts` verifier, the Board status gate and any workflow-comment gate) and fix failures; follow quickstart.md steps 1-4.
+- [ ] T024 Add the "single home" check: assert in the nearest existing gate that the question is rendered only by `wc_message_parts` (no second renderer) (FR-003).
+
+---
+
+## Maintainer follow-up
+
+- [ ] T025 [maintainer] After merge, prove the route in Actions with the `prove-after-merge` skill: re-drive one board-loop run that reaches the one-decision path and record the evidence on the PR or #1249.
+
+---
+
+## Dependencies & Execution Order
+
+- Phase 1 then Phase 2 (T002 before T003) block everything.
+- US1: T004 before T005; T005 before T006; T006 before T007; T008 before T009 (needs T007); T010 before T011 before T012; T013 before T014 before T015; T016 after T014; T017-T019 after T012 and T006.
+- US2 (T020, T021) needs T003 only and can run beside US1.
+- Polish follows all stories; T025 follows merge.
+
+## Parallel Examples
+
+- T004, T008 and T010 touch different files and can start together after T003.
+- T020/T021 can run beside the US1 line-state work.
+
+## Implementation Strategy
+
+MVP is User Story 1 (the whole feature per the spec); US2 follows as a small increment. Failing-first fixtures precede each code change; run only the touched gates by name after each cluster.
