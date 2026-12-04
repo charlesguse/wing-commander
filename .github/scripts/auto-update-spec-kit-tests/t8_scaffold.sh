@@ -168,7 +168,7 @@ agent_run() { # agent_run <write|nothing|commitfail> -> echoes the push step's e
   (
     cd "$RUNDIR/w"
     mkdir -p "$RUNNER_TEMP/e2e-agent-output"
-    cp "$RUNNER_TEMP/e2e-agent-output.bundle" "$RUNNER_TEMP/e2e-agent-output/e2e-agent-output.bundle"
+    cp "$RUNNER_TEMP"/e2e-handoff/* "$RUNNER_TEMP/e2e-agent-output/"
     GHA_SUBST=()
     run_step "$AGENT_PUSH_STEP"
   ) > "$WORK/agent-push-$1.log" 2>&1

@@ -63,7 +63,7 @@
 - [X] T020 [P] Update `docs/reference.md` to describe the candidate/credentialed split, validator, allowlist, and new gate (FR-012)
 - [X] T021 [P] Amend `specs/027-auto-update-spec-kit/contracts/auto-update-spec-kit-workflow.md` for result validation, allowlist, output-and-artifact agreement and the failure arm for every refusal (FR-012)
 - [X] T022 [P] Amend `specs/034-e2e-verification-tier/contracts/e2e-verification-tier.md` so `e2e-stage`'s refusal of `e2e-agent`'s pass claim fails the end-to-end tier (FR-007, FR-012)
-- [ ] T023 Run `review-step-gating` and `container-shell-safety` checks on the changed workflow `if:` and `run:` steps in `auto-update-spec-kit.yml`; walk `specs/136-candidate-credential-isolation/quickstart.md`
+- [X] T023 Run `review-step-gating` and `container-shell-safety` checks on the changed workflow `if:` and `run:` steps in `auto-update-spec-kit.yml`; walk `specs/136-candidate-credential-isolation/quickstart.md`
 
 ## Phase 7: Maintainer follow-up
 
