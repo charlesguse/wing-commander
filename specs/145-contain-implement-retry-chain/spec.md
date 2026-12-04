@@ -394,3 +394,8 @@ still converges on tasks alone, per spec 133.
 - Additional jobs add some runner minutes per cycle; the per-job minute floor
   (spec 058) applies and is accepted.
 - Gate numbering, file names and job names are left to the plan stage.
+
+[NEEDS CLARIFICATION: After the retry agent leaves the implement job, which head does spec 133's post-agent suite gate, and does this feature amend spec 133's post-agent-verdict contract?]
+[NEEDS CLARIFICATION: Must the job (not only the step) running the implement cycle agent, retry agent and act agent be free of write credentials, as SC-001 and FR-002 say, or only the agent's step, as FR-006 says?]
+[NEEDS CLARIFICATION: For act's small-unrelated-change and needs-permission routes, which job opens the PR once the push moves to a post-agent publish job?]
+[NEEDS CLARIFICATION: Should this feature amend spec 095's new-gates contract so the credential-containment gate also asserts which credential an agent step holds (FR-006), or should FR-006 get its own gate?]
