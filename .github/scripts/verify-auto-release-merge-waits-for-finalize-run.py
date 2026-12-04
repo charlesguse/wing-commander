@@ -73,6 +73,7 @@ case "$*" in
     fi
     exit 0 ;;
   "run list --repo wc-fixture/test-repo --workflow wing-commander-6-finalize.yml --json databaseId,status,conclusion,displayTitle,createdAt --limit 500")
+    if [ "$(cat "$STUB_RUNS")" = "FAIL" ]; then echo "boom" >&2; exit 1; fi
     cat "$STUB_RUNS"; exit 0 ;;
   "pr merge 9 --merge --repo wc-fixture/test-repo")
     echo merged >> "$STUB_MERGES"; exit 0 ;;
@@ -127,7 +128,7 @@ def run(script, runs, label_seq, **env_over):
         os.chmod(path, 0o755)
         files = {}
         for key, body in (("labels", "\n".join(label_seq) + "\n"),
-                          ("runs", json.dumps(runs)), ("merges", ""), ):
+                          ("runs", "FAIL" if runs is None else json.dumps(runs)), ("merges", ""), ):
             files[key] = os.path.join(root, key)
             with open(files[key], "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(body)
@@ -191,7 +192,7 @@ def cases(script, ck):
     rc, out, v, merges = run(script, stale, rv, **short)
     ck("... and a run still in progress past the allowance ends fail-wrong-output naming it (SC-007)",
        merges == 0 and v.get("outcome") == "fail-wrong-output"
-       and "7" in (v.get("observed") or "") and "in_progress" in (v.get("observed") or ""),
+       and "finalize run 7 " in (v.get("observed") or "") and "in_progress" in (v.get("observed") or ""),
        "merges={0} verdict={1}".format(merges, v))
 
     other = [runrec(8, "completed", "success", "2026-01-01T02:00:00Z", issue=41)]
@@ -203,12 +204,17 @@ def cases(script, ck):
     ck("no finalize run visible never merges and is bounded by the allowance",
        merges == 0 and v.get("outcome") == "fail-wrong-output", "merges={0} verdict={1}".format(merges, v))
 
+    rc, out, v, merges = run(script, None, rv)
+    ck("a finalize run lookup that keeps failing ends the repeated-failure verdict, not a generic timeout, and never merges",
+       merges == 0 and v.get("outcome") == "fail-gate-stall" and "listing finalize runs failed" in (v.get("observed") or ""),
+       "merges={0} verdict={1}".format(merges, v))
+
     for conclusion in ("failure", "cancelled", "timed_out", "startup_failure", ""):
         runs = [runrec(7, "completed", conclusion, "2026-01-01T00:00:00Z")]
         rc, out, v, merges = run(script, runs, rv)
         ck("a finalize run that completed {0!r} is not merged and is not a stage that never reported (SC-006)"
            .format(conclusion), merges == 0 and v.get("outcome") == "fail-wrong-output"
-           and "7" in (v.get("observed") or ""), "merges={0} verdict={1}".format(merges, v))
+           and "finalize run 7 " in (v.get("observed") or ""), "merges={0} verdict={1}".format(merges, v))
         rc, out, v, merges = run(script, runs, ["stage:review,stage:stalled"])
         ck("... and with stage:stalled on the issue ({0!r}) it ends fail-incomplete, still unmerged".format(conclusion),
            merges == 0 and v.get("outcome") == "fail-incomplete", "merges={0} verdict={1}".format(merges, v))

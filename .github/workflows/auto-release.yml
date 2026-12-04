@@ -1494,6 +1494,7 @@ jobs:
           declare -A gate_merged=([spec-draft/]=false [plan/]=false [spec/]=false)
           declare -A gate_name=([spec-draft/]="spec-draft PR merge" [plan/]="plan PR merge" [spec/]="finalize PR merge")
           declare -A gate_failures=([spec-draft/]=0 [plan/]=0 [spec/]=0)
+          declare -A gate_finalize_failures=([spec-draft/]=0 [plan/]=0 [spec/]=0)
           declare -A gate_last_failure=([spec-draft/]="" [plan/]="" [spec/]="")
           declare -A gate_blocked_since=([spec-draft/]="" [plan/]="" [spec/]="")
           # The PR number last observed for each gate, so the post-loop
@@ -1576,6 +1577,9 @@ jobs:
             state="$(printf '%s' "$info" | jq -r '.state')"
             labels="$(printf '%s' "$info" | jq -r '[.labels[].name] | join(",")')"
           }
+          # Whether the last-read labels carry one label (single home for the
+          # comma-wrapped match).
+          labels_have() { printf ',%s,' "$labels" | grep -q ",$1,"; }
           # A rate limit is an infrastructure condition, not the pipeline
           # under test taking too long -- reported distinctly rather than
           # left to exhaust the poll budget and read as fail-timeout
@@ -1743,27 +1747,31 @@ jobs:
                                 if finalize_token="$(bash .github/actions/_shared/auto-release-e2e-finalize-run-decision.sh \
                                   "$finalize_status" "$finalize_conclusion" "$labels" "${gate_finalize_wait_since[$prefix]}" "$SECONDS" "$GATE_BLOCKED_ALLOWANCE_SECONDS" \
                                   2>"$RUNNER_TEMP/auto-release-finalize-run-err.txt")"; then
-                                  gate_failures[$prefix]=0
+                                  gate_finalize_failures[$prefix]=0
                                   # A failed run's stalled job may add stage:stalled
                                   # just after the run completes: re-read the labels
                                   # before a failure verdict is written.
-                                  if [ "$finalize_token" = "fail-conclusion" ] && read_issue \
-                                      && printf ',%s,' "$labels" | grep -q ',stage:stalled,'; then
-                                    finalize_token="stalled"
+                                  # A failed re-read is tolerated and retried; the
+                                  # label is given three reads, 10s apart.
+                                  if [ "$finalize_token" = "fail-conclusion" ]; then
+                                    for _reread in 1 2 3; do
+                                      if read_issue && labels_have stage:stalled; then
+                                        finalize_token="stalled"
+                                        break
+                                      fi
+                                      sleep 10
+                                    done
                                   fi
                                 else
                                   finalize_token="error"
-                                  gate_failures[$prefix]=$(( gate_failures[$prefix] + 1 ))
                                   gate_last_failure[$prefix]="finalize-run decision script: $(tail -c 300 "$RUNNER_TEMP/auto-release-finalize-run-err.txt")"
                                 fi
                               else
                                 finalize_token="error"
-                                gate_failures[$prefix]=$(( gate_failures[$prefix] + 1 ))
                                 gate_last_failure[$prefix]="unparseable finalize run list: $(tail -c 300 "$RUNNER_TEMP/auto-release-finalize-run-err.txt")"
                               fi
                             else
                               finalize_token="error"
-                              gate_failures[$prefix]=$(( gate_failures[$prefix] + 1 ))
                               gate_last_failure[$prefix]="listing finalize runs failed: $(tail -c 300 "$RUNNER_TEMP/auto-release-finalize-run-err.txt")"
                             fi
                           fi
@@ -1792,10 +1800,17 @@ jobs:
                               emit_verdict
                               exit 0
                               ;;
-                            # wait, stalled, error: no merge. stalled ends
-                            # through the terminal stage:stalled check below
-                            # (fail-incomplete); error was counted above or
-                            # is a decision-script crash, retried next pass.
+                            # wait, stalled: no merge. stalled ends through the
+                            # terminal stage:stalled check below
+                            # (fail-incomplete).
+                            error)
+                              # Counted in its own array: gate_failures is
+                              # reset by every successful PR read above.
+                              gate_finalize_failures[$prefix]=$(( gate_finalize_failures[$prefix] + 1 ))
+                              if [ "${gate_finalize_failures[$prefix]}" -ge "$MAX_GATE_FAILURES" ]; then
+                                gate_failures[$prefix]="$MAX_GATE_FAILURES"
+                              fi
+                              ;;
                           esac
                         fi
                         ;;
