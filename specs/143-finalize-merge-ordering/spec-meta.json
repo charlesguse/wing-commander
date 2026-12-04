@@ -2,7 +2,7 @@
   "issue": 1365,
   "spec_dir": "specs/143-finalize-merge-ordering",
   "feature_num": "143",
-  "stage": "review",
+  "stage": "implement",
   "iteration": 5,
   "spec_branch": "spec/143-finalize-merge-ordering",
   "truncated_count": 0,

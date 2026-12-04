@@ -151,3 +151,37 @@ MVP is User Story 1 (T001–T007): the harness waits on the current finalize run
   The printf/grep stage:stalled check duplicates logic at line ~1883 and in the decision script, violating the one-home rule.
 
   - .github/workflows/auto-release.yml
+
+## Review Gate Round 3 Findings
+
+- [ ] Review finding: Poll treats newest completed non-success finalize run as final before a refresh run appears
+
+  A failed or cancelled finalize run that is superseded by a refresh dispatch ends the attempt with fail-wrong-output or fail-incomplete before the refresh run shows in the run list.
+
+  - .github/workflows/auto-release.yml
+
+  Detail: Run 7 completes failure, refresh run 8 is dispatched, and the poll lists runs before run 8 appears. It ends the attempt although run 8 would have succeeded.
+
+- [ ] Review finding: labels_have helper is not the single home for the stalled-label match
+
+  The terminal check at line 1898 still uses its own printf/grep copy of the stalled-label match, and the decision script has a third copy.
+
+  - .github/workflows/auto-release.yml
+
+  Detail: Use labels_have stage:stalled at the terminal check, and comment why the decision script keeps its own copy.
+
+- [ ] Review finding: Stalled-label re-read ignores read failure and rate-limit accounting
+
+  The bare read_issue call after fail-conclusion does no accounting and ignores a failed read. It overwrites shared state and labels, so stale labels can produce fail-wrong-output instead of fail-incomplete.
+
+  - .github/workflows/auto-release.yml
+
+  Detail: The run completed failure, stage:stalled is applied, and all three reads fail. The verdict is built from stale labels.
+
+- [ ] Review finding: Gate MUTATIONS list misses re-read, gate_failures accumulation and newest-run sort
+
+  The verify gate has no mutations for the stalled-label re-read loop, the gate_finalize_failures accumulation or the sort_by newest-run choice. quickstart.md lists mutations the gate does not implement.
+
+  - .github/scripts/verify-auto-release-merge-waits-for-finalize-run.py
+
+  Detail: A change that makes sort_by pick the oldest run, or removes the re-read, keeps the suite green.
