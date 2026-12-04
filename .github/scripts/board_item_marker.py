@@ -320,7 +320,14 @@ def carried_not_ready(issue_comments, bot_login):
     review clears only those), or a record already cleared for its own head.
     A clearing recorded for another head (`nr_cleared_head_sha` differing
     from `nr_head_sha`) never covers this record."""
-    marker = read_marker(issue_comments, bot_login) or {}
+    # The newest marker that holds an nr_* record, not merely the newest
+    # marker: an intervening marker without one (e.g. a stalled marker) must
+    # not hide an unresolved durable hold (round 3).
+    pair = find_latest_marker_matching(
+        issue_comments, bot_login,
+        lambda m: any(isinstance(m.get(k), str) and bool(m.get(k))
+                      for k in ("nr_head_sha", "nr_cleared_head_sha")))
+    marker = pair[1] if pair else {}
     head = marker.get("nr_head_sha")
     if marker.get("nr_class") != "durable" or not isinstance(head, str) or not head:
         return {}

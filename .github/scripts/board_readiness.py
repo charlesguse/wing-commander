@@ -189,7 +189,12 @@ def _gate_suite_green(rollup):
     # at least one remaining lint entry, every one SUCCESS or NEUTRAL.
     # SKIPPED entries are dropped BEFORE latest_per_check, so a newer
     # SKIPPED re-run never supersedes an earlier real result.
-    unskipped = [entry for entry in rollup if _entry_state(entry) != "SKIPPED"]
+    # Only SKIPPED `lint` entries are dropped; every other unit stays in the
+    # rollup so latest_per_check still sees a cancelled unit beside an
+    # aggregate FAILURE (round 3).
+    unskipped = [entry for entry in rollup
+                 if not (_entry_state(entry) == "SKIPPED"
+                         and (entry.get("name") or entry.get("context") or "") == "lint")]
     lint = [entry for entry in latest_per_check(unskipped)
             if (entry.get("name") or entry.get("context") or "") == "lint"
             and is_gate_suite_workflow(entry.get("workflowName"))]

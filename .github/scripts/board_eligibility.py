@@ -256,19 +256,21 @@ def hold_cleared_by(events, label_name=STALLED_LABEL):
     events = [e for e in events or [] if isinstance(e, dict)]
     # Only an unlabel AFTER the hold's own (latest) labeling can have
     # resolved this hold; an older one belongs to an earlier hold.
-    labeled_at = max((e.get("created_at") or "" for e in events
-                      if e.get("event") == "labeled"
-                      and ((e.get("label") or {}).get("name")) == label_name),
-                     default="")
+    # Ordered by position in the event list (the API returns it
+    # chronologically), never by created_at, which is only second-precise: a
+    # label and its removal in one second must still order correctly.
+    labeled_idx = max((i for i, e in enumerate(events)
+                       if e.get("event") == "labeled"
+                       and ((e.get("label") or {}).get("name")) == label_name),
+                      default=-1)
     matches = [
-        event for event in events
+        event for i, event in enumerate(events)
         if event.get("event") == "unlabeled"
         and ((event.get("label") or {}).get("name")) == label_name
-        and (event.get("created_at") or "") > labeled_at
+        and i > labeled_idx
     ]
     if not matches:
         return HEAD_MOVED_CLEARER
-    matches.sort(key=lambda event: event.get("created_at") or "")
     actor = matches[-1].get("actor") or {}
     login = actor.get("login")
     if (not isinstance(login, str) or not login or actor.get("type") != "User"
