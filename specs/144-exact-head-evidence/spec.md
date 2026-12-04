@@ -321,3 +321,10 @@ the hold, and confirm the clearing is recorded against the exact head.
 - The `docs/reference.md` entries for readiness, the review round budget
   and the merge-evidence audit are updated wherever their documented
   behaviour changes.
+
+[NEEDS CLARIFICATION: After a budget-spent stall a person resumes, should the PR get a fresh round budget (live clause 2b), one more review round, or no review at all (spec FR-007 as written)?]
+[NEEDS CLARIFICATION: Should FR-004 only pass over SKIPPED entries and keep latest_per_check's per-run rule for the rest, or let the newest non-SKIPPED entry across runs decide and amend the spec 093 contract?]
+[NEEDS CLARIFICATION: When readiness is not-ready because the head differs from the reviewed head, what happens next?]
+[NEEDS CLARIFICATION: Does 'readiness marker' in FR-008 mean a judged-ready (awaiting-merge) record or the loop's readiness-step item marker?]
+[NEEDS CLARIFICATION: Are directed reviews checked against and counted toward the hard round budget?]
+[NEEDS CLARIFICATION: On a PR under a durable hold, should a converged directed review write no marker at all, or write its marker carrying the hold's record unchanged?]
