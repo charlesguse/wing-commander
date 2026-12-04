@@ -48,5 +48,7 @@
 - Two round-4 clarifications were resolved on 2026-12-04 (option 1 on each), posted on lifecycle issue #1316:
   - Q1: a restore counts for a later `./` step only when that step's `if:` has no status check other than `success()` (no `cancelled()`, no negated or compared `success()`, and none of `always()`, `!cancelled()`, `failure()`), or it is gated on the restoring step's success (FR-003, scenario 1.5, FR-004, edge cases).
   - Q2: only steps whose own `run:` text (or a walked composite step's) names `GITHUB_ENV` count as writing `$GITHUB_ENV`; writes from called scripts and remote actions are a known limit the contract names (FR-016, FR-014, edge cases, assumptions).
+- One round-5 clarification was resolved on 2026-12-04 (option 1), posted on lifecycle issue #1316:
+  - A later `./` step whose `if:` carries `always()` or another status check must be gated on the success of every restoring step: both the recognised removal and the cleaning re-checkout after a non-git placement, the guard alone under (ii). Gating on only one of the two does not count (FR-003, scenario 1.5, FR-004, edge cases).
 - The feature is a gate over workflow files, so its subject matter (workflow steps, action names, git commands) is named in requirements as the domain, not as an implementation choice. How the gate is built is left to the plan.
 - Items marked incomplete require spec updates before `/speckit-clarify` or `/speckit-plan`.
