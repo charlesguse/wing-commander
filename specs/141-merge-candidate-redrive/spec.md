@@ -25,6 +25,9 @@ Decided by the owner (2026-12-02): the step records a candidate run and no more.
 - Q: Is a dispatched run of a stage that has an agent allowed, given it spends usage, or only runs with no agent? → A: Only runs that have no agent. A wrapper whose run would invoke an agent counts as not dispatchable and the PR gets FR-005's notice. Allowing at most one agent-bearing run per merge is to be revisited once there is a record of how many merges get the not-dispatchable notice. (FR-006)
 - Q: After how long does an unconfirmed candidate show on the Board status report as waiting on a person? → A: After one day with no record comment. (FR-012)
 - Q: Which credential does the dispatch and the comment use, and to which job is it scoped? → A: `GITHUB_TOKEN` with `actions: write` and `pull-requests: write`, granted only to the single dispatch-and-record job. (FR-016)
+- Q: When the rule picks `board-loop.yml` for a merge with no board item, should this step dispatch a directed run, or treat `board-loop.yml` as not dispatchable? → A: Not dispatchable. A directed run needs a board item and its prove job closes issues, a durable action outside this step's candidate-only scope; the PR gets FR-005's notice with the reason "not dispatchable unattended". (FR-005)
+- Q: In the proof list's names-only (shortened) form, does each state-4/5 entry keep its attempt status? → A: Yes. Each state-4/5 entry keeps a one-word attempt status (candidate / set apart / none) in the names-only form, and the live contract `specs/124-merge-proof-list/contracts/proof-list-report.md` is updated in the same change, so SC-005 holds at every report size. (FR-011)
+- Q: Should a board-loop `prove`-step run that finished (success or failure) on the merge count as a candidate, not as set apart? → A: Yes. A finished run (success or failure) from either mechanism is a candidate; only not-started, unfinished, displaced, uncorrelated, group-busy, no-target, nothing-reaches, paused and agent-bearing outcomes are set apart, so the attempt status depends on the outcome and not on who merged. (FR-011)
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -59,6 +62,7 @@ When a merge needs a run but no wrapper can dispatch one that reaches it — the
 2. **Given** a merge whose only dispatchable reaching wrapper is paused by its kill switch, **When** the step runs, **Then** nothing is dispatched and the notice names the pause as the reason.
 3. **Given** a merge that needs a run and that no workflow reaches at all, **When** the step runs, **Then** nothing is dispatched and the notice says no workflow reaches the change.
 4. **Given** a merge whose only dispatchable reaching wrappers would invoke an agent, **When** the step runs, **Then** nothing is dispatched and the notice names "agent-bearing" as the reason (FR-006).
+5. **Given** a merge with no board item for which the shared rule picks `board-loop.yml` as the wrapper, **When** the step runs, **Then** nothing is dispatched and the notice names "not dispatchable unattended" as the reason (FR-005).
 
 ---
 
@@ -75,6 +79,8 @@ A reader of the proof list sees, among entries with nothing on record, which hav
 1. **Given** an entry whose pull request carries a candidate record, **When** the proof list is built, **Then** the entry is not in state 2 by that record alone, and the report shows it as having a candidate run, linking it.
 2. **Given** an entry whose pull request or board item carries a `prove`-step notice or a "could not dispatch" notice from this step, **When** the proof list is built, **Then** the report shows that an attempt was made and set apart, with its reason, distinct from an entry with no attempt.
 3. **Given** a candidate record older than the unconfirmed-candidate threshold (one day, FR-012) and no record comment naming a run for that entry, **When** the Board status report is built, **Then** it lists that candidate among what waits on a person.
+4. **Given** an entry whose merge the board loop's `prove` step drove and whose dispatched run finished (success or failure), **When** the proof list is built, **Then** the report shows it as having a candidate run, the same as a finished run this step dispatched, and not as set apart.
+5. **Given** the proof list's report is shortened to its names-only form, **When** a reader looks at a state-4/5 entry, **Then** the entry still carries a one-word attempt status (candidate / set apart / none).
 
 ---
 
@@ -132,7 +138,7 @@ The owner can leave the step on: it stops when its kill switch is set, acts only
 - **FR-002**: When a change needs a run, the system MUST pick the wrapper to dispatch by the same rule the board loop's `prove` step uses (`redrive_target`, narrowed to targets `is_safe_redrive_target` accepts), and MUST dispatch at most one run per merge, on the merge commit.
 - **FR-003**: The system MUST NOT act on a merge the board loop's `prove` step drives, and the board loop's `prove` step MUST NOT act on a merge this step drives. Which mechanism drives a merge MUST be decided by one rule in one home that both consult.
 - **FR-004**: The system MUST NOT dispatch a second run, or post a second record or notice, for a merge it has already acted on, including when the same merge is seen again by a re-run or retried trigger.
-- **FR-005**: When no run can be dispatched — no workflow reaches the change, the change is reached only by an event, no reaching wrapper can be dispatched unattended, the reaching wrapper is paused, or FR-006 rules it out — the system MUST dispatch nothing and post one notice on the merged pull request that names the reason and the reaching workflows, and says the proof stays manual.
+- **FR-005**: When no run can be dispatched — no workflow reaches the change, the change is reached only by an event, no reaching wrapper can be dispatched unattended, the reaching wrapper is paused, or FR-006 rules it out — the system MUST dispatch nothing and post one notice on the merged pull request that names the reason and the reaching workflows, and says the proof stays manual. When the wrapper the rule picks is `board-loop.yml`, the system MUST treat it as not dispatchable and the notice names the reason "not dispatchable unattended": a directed board-loop run needs a board item and its prove job closes issues, a durable action outside this step's candidate-only scope (owner decision, 2026-12-04).
 - **FR-006**: The system MUST dispatch only runs that invoke no agent. A reaching wrapper whose run would invoke an agent MUST NOT be dispatched; it is treated as not dispatchable under FR-005, and the notice names that reason ("agent-bearing"). (Owner decision, 2026-12-04; allowing at most one agent-bearing run per merge is to be revisited once there is a record of how many merges get the not-dispatchable notice.)
 
 #### Recording
@@ -144,7 +150,7 @@ The owner can leave the step on: it stops when its kill switch is set, acts only
 
 #### The proof list and Board status
 
-- **FR-011**: The proof list's report MUST show, for each entry in its states 4 and 5, whether a proof attempt is on record and what it was: a candidate run (linked), an attempt set apart with its reason (this step's notices of FR-005 and FR-008, and the board loop's `prove`-step notices), or no attempt. The report MUST give the count of entries in each of those three groups. The classification into spec 124's five states does not change.
+- **FR-011**: The proof list's report MUST show, for each entry in its states 4 and 5, whether a proof attempt is on record and what it was: a candidate run (linked), an attempt set apart with its reason (this step's notices of FR-005 and FR-008, and the board loop's `prove`-step notices), or no attempt. The report MUST give the count of entries in each of those three groups. A run that finished (success or failure) on the merge, dispatched by either this step or the board loop's `prove` step, is a candidate; only the not-started, unfinished, displaced, uncorrelated, group-busy, no-target, nothing-reaches, paused and agent-bearing outcomes (and FR-005's "not dispatchable unattended") are set apart, so the attempt status depends on the outcome and not on who merged (owner decision, 2026-12-04). In the report's names-only (shortened) form, each state-4/5 entry MUST keep a one-word attempt status (candidate / set apart / none), and the live contract `specs/124-merge-proof-list/contracts/proof-list-report.md` MUST be updated in the same change to say so (owner decision, 2026-12-04). The classification into spec 124's five states does not change.
 - **FR-012**: The Board status report MUST list, oldest first, every candidate run that no record comment (spec 124's rule) has followed and that is older than one day (the unconfirmed-candidate threshold; owner decision, 2026-12-04), with the merged pull request, the run and the candidate's age.
 
 #### Running and safety
@@ -162,7 +168,7 @@ The owner can leave the step on: it stops when its kill switch is set, acts only
 - **Dispatch**: the one run this step started for a merge — workflow, run id, the commit it ran on, the correlation it was found by.
 - **Candidate record**: the comment that links a finished dispatched run and says it is a candidate, not a proof — the merge it belongs to, the run, its conclusion, its marker.
 - **Set-apart notice**: a comment saying no candidate was recorded and why (nothing dispatchable, paused, never started, displaced, uncorrelated, unfinished).
-- **Attempt status**: per proof-list entry, one of candidate, set apart (with reason), or none.
+- **Attempt status**: per proof-list entry, one of candidate, set apart (with reason), or none — decided by the run's outcome, not by which mechanism dispatched it.
 
 ## Success Criteria *(mandatory)*
 
@@ -172,7 +178,7 @@ The owner can leave the step on: it stops when its kill switch is set, acts only
 - **SC-002**: No merge receives more than one dispatched run across this step and the board loop's `prove` step combined.
 - **SC-003**: Zero records or notices posted by the step say a change is proven or not proven, and zero of them count as a proof in the proof list.
 - **SC-004**: Zero pipeline runs are started by a comment the step posts.
-- **SC-005**: A reader of the proof list can tell, for every entry in its states 4 and 5, whether it has a candidate, an attempt set apart, or no attempt, without opening a run or a pull request.
+- **SC-005**: A reader of the proof list can tell, for every entry in its states 4 and 5, whether it has a candidate, an attempt set apart, or no attempt, without opening a run or a pull request, at every report size, including the names-only form.
 - **SC-006**: The rules for needing a run, reaching workflows, picking a wrapper and choosing which mechanism drives a merge each exist in exactly one place, and a gate fails if a copy of any reappears (CLAUDE.md "Shared logic has exactly one home").
 - **SC-007**: A set kill switch, a non-default ref, a merge needing no run, a merge with nothing dispatchable, a merge reached only by agent-bearing wrappers, and a merge already acted on each end with no dispatch; each has a checked-in fixture.
 
@@ -189,9 +195,6 @@ The owner can leave the step on: it stops when its kill switch is set, acts only
 
 - Deciding whether a run proves the change, by code or by agent (owner decision, 2026-12-02; to be reconsidered after a few weeks).
 - Re-dispatching after a failed, displaced or unfinished candidate run.
-- Changing spec 124's five states or its record rule, beyond setting the candidate marker apart (FR-009) and showing attempt status (FR-011).
+- Changing spec 124's five states or its record rule, beyond setting the candidate marker apart (FR-009) and showing attempt status, including in the names-only form of its report contract (FR-011).
+- Dispatching `board-loop.yml` from this step (FR-005).
 - Proving direct pushes to the default branch.
-
-[NEEDS CLARIFICATION: When the rule picks board-loop.yml for a merge with no board item, should this step dispatch a directed run (and is it agent-bearing by wrapper or by job), or treat board-loop.yml as not dispatchable?]
-[NEEDS CLARIFICATION: In the proof list's names-only (shortened) form, does each state-4/5 entry keep its attempt status, with the live contract proof-list-report.md updated to say so?]
-[NEEDS CLARIFICATION: Should a board-loop prove-step run that finished (success or failure) on the merge count as a candidate in FR-011, not as set apart?]

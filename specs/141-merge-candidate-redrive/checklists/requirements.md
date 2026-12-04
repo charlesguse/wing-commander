@@ -32,5 +32,6 @@
 ## Notes
 
 - The three clarifications posted to lifecycle issue #1444 are resolved (owner's answers, 2026-12-04): FR-006 dispatches only runs with no agent; FR-012 lists an unconfirmed candidate after one day; FR-016 uses `GITHUB_TOKEN` with `actions: write` and `pull-requests: write` on the single dispatch-and-record job. See the spec's Clarifications section.
+- The second round of three clarifications on #1444 is resolved (answers of 2026-12-04): FR-005 treats `board-loop.yml` as not dispatchable unattended; FR-011 keeps a one-word attempt status in the names-only form and requires spec 124's live contract `proof-list-report.md` to be updated in the same change; FR-011 counts a finished run from either mechanism as a candidate. No [NEEDS CLARIFICATION] markers remain.
 - The issue's fifth clarify item (show set-apart attempts in the proof list) is resolved by FR-011 from the owner's stated wish (2026-12-02); its fourth (sharing one home with the board loop's prove step) is given a default in FR-003 and Assumptions.
 - Names of existing shared helpers (`board_prove.actions_only`, `reaching_workflows`, `redrive_target`, `is_safe_redrive_target`) are cited only to require reuse from their one home, as spec 124 does; this is accepted in this repository's specs.
