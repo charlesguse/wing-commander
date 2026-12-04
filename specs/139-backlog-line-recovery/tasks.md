@@ -16,13 +16,13 @@ Scripts in `.github/scripts/`, workflow in `.github/workflows/board-loop.yml`, c
 
 ## Phase 1: Setup
 
-- [ ] T001 Read `.github/scripts/board_backlog_lines.py` (`decide_line_item()`, `hold_for_keywords()`), `.github/scripts/board_item_marker.py`, `.github/scripts/board_backlog_edit.py` and the line-handling steps of `.github/workflows/board-loop.yml`, and note in the PR description where each rule input is read today.
+- [X] T001 Read `.github/scripts/board_backlog_lines.py` (`decide_line_item()`, `hold_for_keywords()`), `.github/scripts/board_item_marker.py`, `.github/scripts/board_backlog_edit.py` and the line-handling steps of `.github/workflows/board-loop.yml`, and note in the PR description where each rule input is read today.
 
 ## Phase 2: Foundational (blocking)
 
-- [ ] T002 Add the `recovered` let-go marker step to `.github/scripts/board_item_marker.py`, carrying the closed PR number, per data-model.md "Marker changes" and contract rule 1 (let-go set: stood-down, released, recovered, closed).
-- [ ] T003 Extend the `decide_line_item(request)` signature in `.github/scripts/board_backlog_lines.py` with the `pr_states` and `active_runs` inputs and the `claimed_outside[]`, `recover[]`, `unrecorded_holds[]` and `notes[]` outputs (empty by default, existing keys unchanged), per data-model.md "Inputs" and "Output additions". A PR absent from `pr_states` reads as unreadable.
-- [ ] T004 Add a helper in `.github/scripts/board_backlog_lines.py` that returns a line's newest loop-authored marker (bot login only, newest per line id wins) and classifies its step as qualifying or let-go (FR-001, contract rule 1). Later tasks use it; do not copy it elsewhere (FR-012).
+- [X] T002 Add the `recovered` let-go marker step to `.github/scripts/board_item_marker.py`, carrying the closed PR number, per data-model.md "Marker changes" and contract rule 1 (let-go set: stood-down, released, recovered, closed).
+- [X] T003 Extend the `decide_line_item(request)` signature in `.github/scripts/board_backlog_lines.py` with the `pr_states` and `active_runs` inputs and the `claimed_outside[]`, `recover[]`, `unrecorded_holds[]` and `notes[]` outputs (empty by default, existing keys unchanged), per data-model.md "Inputs" and "Output additions". A PR absent from `pr_states` reads as unreadable.
+- [X] T004 Add a helper in `.github/scripts/board_backlog_lines.py` that returns a line's newest loop-authored marker (bot login only, newest per line id wins) and classifies its step as qualifying or let-go (FR-001, contract rule 1). Later tasks use it; do not copy it elsewhere (FR-012).
 
 **Checkpoint**: Inputs, outputs and marker classification exist; behaviour unchanged.
 
@@ -32,11 +32,11 @@ Scripts in `.github/scripts/`, workflow in `.github/workflows/board-loop.yml`, c
 
 **Independent Test**: A claimed line with no loop marker is reported as claimed outside, not resumed, and the loop selects the next candidate as if it were absent.
 
-- [ ] T005 [US1] Add fixtures in `.github/scripts/verify-board-backlog-lines.py` for in-progress × (none, let-go, active) markers, including run 45552549538's shape (a session claim with an open session PR) and a later session claim over an older let-go marker (FR-001, FR-002, FR-013).
-- [ ] T006 [US1] In `decide_line_item()` (`.github/scripts/board_backlog_lines.py`) resume an unchecked in-progress line only on a qualifying marker; otherwise put its id in `claimed_outside[]`, exclude it from the current item and from the keep-the-board count, and never select, hold, tick or edit it (FR-001, FR-002).
-- [ ] T007 [US1] Make the loop's own claim stay recognisable when its first marker fails to post (FR-005): in `.github/workflows/board-loop.yml` and/or `board_backlog_lines.py`, either post the claiming marker in the same step or release the claim visibly in the same run. Add a fixture for it.
-- [ ] T008 [US1] In `.github/workflows/board-loop.yml` write the `claimed_outside` ids into the run summary once per run (FR-002, FR-014: line id named, no closing keyword).
-- [ ] T009 [P] [US1] Make the Board status renderer (find it under `.github/scripts/`, the script `board-status.yml` calls) list lines claimed outside the loop (FR-003), with a fixture or gate check.
+- [X] T005 [US1] Add fixtures in `.github/scripts/verify-board-backlog-lines.py` for in-progress × (none, let-go, active) markers, including run 45552549538's shape (a session claim with an open session PR) and a later session claim over an older let-go marker (FR-001, FR-002, FR-013).
+- [X] T006 [US1] In `decide_line_item()` (`.github/scripts/board_backlog_lines.py`) resume an unchecked in-progress line only on a qualifying marker; otherwise put its id in `claimed_outside[]`, exclude it from the current item and from the keep-the-board count, and never select, hold, tick or edit it (FR-001, FR-002).
+- [X] T007 [US1] Make the loop's own claim stay recognisable when its first marker fails to post (FR-005): in `.github/workflows/board-loop.yml` and/or `board_backlog_lines.py`, either post the claiming marker in the same step or release the claim visibly in the same run. Add a fixture for it.
+- [X] T008 [US1] In `.github/workflows/board-loop.yml` write the `claimed_outside` ids into the run summary once per run (FR-002, FR-014: line id named, no closing keyword).
+- [X] T009 [P] [US1] Make the Board status renderer (find it under `.github/scripts/`, the script `board-status.yml` calls) list lines claimed outside the loop (FR-003), with a fixture or gate check.
 
 **Checkpoint**: US1 complete and testable alone.
 
@@ -46,10 +46,10 @@ Scripts in `.github/scripts/`, workflow in `.github/workflows/board-loop.yml`, c
 
 **Independent Test**: An awaiting-merge or handed-over line whose recorded PR reads closed is released with one `recovered` record; a second run does nothing.
 
-- [ ] T010 [US2] Add fixtures for in-progress × (awaiting-merge, handed-over, active, stalled) × (closed, unreadable, open), plus the second-attempt case and idempotence (FR-006, FR-007, FR-011).
-- [ ] T011 [US2] In `decide_line_item()` add `recover` action `release` when the newest qualifying marker's PR reads closed and not merged. Unreadable or open PRs go to `notes[]` and change nothing. A let-go marker never releases (FR-006, FR-017).
-- [ ] T012 [US2] In `.github/workflows/board-loop.yml` gather `pr_states` for the PRs the newest markers name (live `gh pr view`; a failed read marks the PR unreadable) and pass it to the decision.
-- [ ] T013 [US2] In `.github/workflows/board-loop.yml` execute `recover[]` `release` actions through `board_backlog_edit.py` (never a direct body edit), post one `recovered` marker/record naming the line id and PR with no closing keyword (FR-007, FR-014), and carry none of the closed attempt's PR, branch or round forward.
+- [X] T010 [US2] Add fixtures for in-progress × (awaiting-merge, handed-over, active, stalled) × (closed, unreadable, open), plus the second-attempt case and idempotence (FR-006, FR-007, FR-011).
+- [X] T011 [US2] In `decide_line_item()` add `recover` action `release` when the newest qualifying marker's PR reads closed and not merged. Unreadable or open PRs go to `notes[]` and change nothing. A let-go marker never releases (FR-006, FR-017).
+- [X] T012 [US2] In `.github/workflows/board-loop.yml` gather `pr_states` for the PRs the newest markers name (live `gh pr view`; a failed read marks the PR unreadable) and pass it to the decision.
+- [X] T013 [US2] In `.github/workflows/board-loop.yml` execute `recover[]` `release` actions through `board_backlog_edit.py` (never a direct body edit), post one `recovered` marker/record naming the line id and PR with no closing keyword (FR-007, FR-014), and carry none of the closed attempt's PR, branch or round forward.
 
 **Checkpoint**: US1 and US2 work independently.
 
@@ -59,12 +59,12 @@ Scripts in `.github/scripts/`, workflow in `.github/workflows/board-loop.yml`, c
 
 **Independent Test**: A held line with a merged recorded PR and no active run is ticked "(fixed by #N)" once, with one directed recovery proof run.
 
-- [ ] T014 [US3] Add fixtures for line × marker × PR state = merged, with and without an active run, a merged PR the marker does not name, a held marker with no PR (unrecorded hold), and the merged/prove step (FR-008, FR-017, FR-018, FR-019).
-- [ ] T015 [US3] In `decide_line_item()` add `recover` action `tick` (with `proof` flag) when the recorded PR is merged and not in `active_runs`; hold back and add a note while a run is active; add unrecorded held markers to `unrecorded_holds[]` and move nothing (FR-008, FR-018, FR-019).
-- [ ] T016 [P] [US3] In `hold_for_keywords()` and every other place the loop posts a held-step (`stalled`) marker in `.github/scripts/board_backlog_lines.py` and `.github/workflows/board-loop.yml` (red gate suite, review not converged, keyword hold), record the open PR's number on the marker (FR-019).
-- [ ] T017 [US3] In `.github/workflows/board-loop.yml` gather `active_runs` from the run list the displacement step already reads, and execute `tick` actions through `board_backlog_edit.py` with "(fixed by #PR)" (FR-009, FR-014), whatever the backlog-lines switch says.
-- [ ] T018 [US3] In `.github/workflows/board-loop.yml` drive one directed recovery proof run per line and PR when no proof was observed (reusing spec 096's mechanism), record its outcome on the line, and record "not proven" if the outcome cannot be observed; never a second run (FR-010, FR-011, SC-007). Fold in today's after-the-fact tick of awaiting-merge and handed-over lines so one rule handles all.
-- [ ] T019 [US3] Report unrecorded holds and tick mismatches (merged PR the marker does not name) in the run summary (FR-008, FR-019).
+- [X] T014 [US3] Add fixtures for line × marker × PR state = merged, with and without an active run, a merged PR the marker does not name, a held marker with no PR (unrecorded hold), and the merged/prove step (FR-008, FR-017, FR-018, FR-019).
+- [X] T015 [US3] In `decide_line_item()` add `recover` action `tick` (with `proof` flag) when the recorded PR is merged and not in `active_runs`; hold back and add a note while a run is active; add unrecorded held markers to `unrecorded_holds[]` and move nothing (FR-008, FR-018, FR-019).
+- [X] T016 [P] [US3] In `hold_for_keywords()` and every other place the loop posts a held-step (`stalled`) marker in `.github/scripts/board_backlog_lines.py` and `.github/workflows/board-loop.yml` (red gate suite, review not converged, keyword hold), record the open PR's number on the marker (FR-019).
+- [X] T017 [US3] In `.github/workflows/board-loop.yml` gather `active_runs` from the run list the displacement step already reads, and execute `tick` actions through `board_backlog_edit.py` with "(fixed by #PR)" (FR-009, FR-014), whatever the backlog-lines switch says.
+- [X] T018 [US3] In `.github/workflows/board-loop.yml` drive one directed recovery proof run per line and PR when no proof was observed (reusing spec 096's mechanism), record its outcome on the line, and record "not proven" if the outcome cannot be observed; never a second run (FR-010, FR-011, SC-007). Fold in today's after-the-fact tick of awaiting-merge and handed-over lines so one rule handles all.
+- [X] T019 [US3] Report unrecorded holds and tick mismatches (merged PR the marker does not name) in the run summary (FR-008, FR-019).
 
 **Checkpoint**: US1–US3 work independently.
 
@@ -74,19 +74,19 @@ Scripts in `.github/scripts/`, workflow in `.github/workflows/board-loop.yml`, c
 
 **Independent Test**: Removing any fixture cell, or copying the rule into a workflow `run:` block, turns a gate red.
 
-- [ ] T020 [US4] In `.github/scripts/verify-board-backlog-lines.py` generate the full product of line state (in-progress, held) × marker (none, active, awaiting-or-handed-over, held, merged-or-prove, let-go) × PR state (open, merged, closed, unreadable, none named); fail when a cell has no fixture or more than one expected outcome (FR-013, SC-005).
-- [ ] T021 [US4] Add a single-home check to the same gate: fail when `board-loop.yml` run blocks contain a second copy of the marker/PR-state decision instead of consuming `decide_line_item()` output (FR-012, CLAUDE.md "Shared logic has exactly one home").
-- [ ] T022 [US4] Add a gate check that recovery text names the line id and PR and carries no closing keyword (FR-014).
+- [X] T020 [US4] In `.github/scripts/verify-board-backlog-lines.py` generate the full product of line state (in-progress, held) × marker (none, active, awaiting-or-handed-over, held, merged-or-prove, let-go) × PR state (open, merged, closed, unreadable, none named); fail when a cell has no fixture or more than one expected outcome (FR-013, SC-005).
+- [X] T021 [US4] Add a single-home check to the same gate: fail when `board-loop.yml` run blocks contain a second copy of the marker/PR-state decision instead of consuming `decide_line_item()` output (FR-012, CLAUDE.md "Shared logic has exactly one home").
+- [X] T022 [US4] Add a gate check that recovery text names the line id and PR and carries no closing keyword (FR-014).
 
 ## Phase 7: Release operation and spec 121 contract (FR-003, FR-015)
 
-- [ ] T023 Extend `--op release` in `.github/scripts/board_backlog_edit.py` to release an unchecked in-progress line that no qualifying marker names, and one whose newest marker is held-step, exactly as a held line; still refuse an in-progress line named by another qualifying marker and a ticked line. Add fixtures for each accept and refuse case in `.github/scripts/verify-board-backlog-lines.py` (or the helper's existing gate).
-- [ ] T024 [P] Amend `specs/121-board-backlog-line-items/contracts/backlog-lines.md` so its release section matches T023 (a live contract; edit in the same change).
+- [X] T023 Extend `--op release` in `.github/scripts/board_backlog_edit.py` to release an unchecked in-progress line that no qualifying marker names, and one whose newest marker is held-step, exactly as a held line; still refuse an in-progress line named by another qualifying marker and a ticked line. Add fixtures for each accept and refuse case in `.github/scripts/verify-board-backlog-lines.py` (or the helper's existing gate).
+- [X] T024 [P] Amend `specs/121-board-backlog-line-items/contracts/backlog-lines.md` so its release section matches T023 (a live contract; edit in the same change).
 
 ## Phase 8: Polish
 
-- [ ] T025 [P] Update `docs/reference.md` where it lists backlog-line states, markers or the release operation (see its rule on which changes must update it).
-- [ ] T026 Run the gates for the files changed, by name, with `python .github/scripts/run-local-gates.py <name>`, and fix failures. Also apply the `review-step-gating` skill to the `board-loop.yml` `if:` and `continue-on-error:` changes. The full suite runs after the agent step.
+- [X] T025 [P] Update `docs/reference.md` where it lists backlog-line states, markers or the release operation (see its rule on which changes must update it).
+- [X] T026 Run the gates for the files changed, by name, with `python .github/scripts/run-local-gates.py <name>`, and fix failures. Also apply the `review-step-gating` skill to the `board-loop.yml` `if:` and `continue-on-error:` changes. The full suite runs after the agent step.
 
 ## Phase 9: Maintainer follow-up
 

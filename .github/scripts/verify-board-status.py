@@ -179,6 +179,11 @@ def render_half():
         {"id": "bl-0a1b2c3d", "text": "flaky gate", "detail": "PR #7"}])))
     check("the line the board loop holds is named by backlog issue and line id (specs/121 FR-018)",
           "The board loop is working line `bl-0a1b2c3d` on #889 (PR #7): flaky gate" in held, held)
+    outside = bs.render(dict(SNAP, maintenance=dict(SNAP["maintenance"], outside=[
+        {"id": "bl-0b0b0b0b", "text": "session work", "detail": ""}])))
+    check("a line claimed outside the loop is listed with the release command's id (specs/139 FR-003)",
+          "Line `bl-0b0b0b0b` on #889 is claimed outside the board loop" in outside
+          and "claimed outside" not in body, outside)
     check("the waiting-on-you count is in its heading", "### Waiting on you (10)" in body, body)
     check("PRs outside any lifecycle are named", "not part of a lifecycle: #909" in body, body)
     check("the roadmap is linked", "Roadmap issue, #890" in body, body)
@@ -276,7 +281,8 @@ def runtime_half():
     status_body = bs.MARKER + "\nold"
     page("repos/o/r/issues?state=open&per_page=100", [
         gh_issue(889, ["disposition:tracking"], "Maintenance backlog",
-                 "- [ ] a\n- [x] b\n  - [ ] c\n- [ ] d [wc:bl-0a1b2c3d in-progress PR #7]\n"),
+                 "- [ ] a\n- [x] b\n  - [ ] c\n- [ ] d [wc:bl-0a1b2c3d in-progress PR #7]\n"
+                 "- [ ] e [wc:bl-0b0b0b0b in-progress]\n"),
         gh_issue(890, ["disposition:tracking"], "Roadmap"),
         gh_issue(920, ["disposition:tracking"], "Board status", status_body, "Bot"),
     ], [
@@ -289,6 +295,13 @@ def runtime_half():
     def comment(user_type, association="NONE", login="x"):
         return {"user": {"type": user_type, "login": login}, "author_association": association}
 
+    # 889 (specs/139 FR-003): a loop marker names bl-0a1b2c3d; nothing names
+    # bl-0b0b0b0b, a session's claim.
+    page("repos/o/r/issues/889/comments?per_page=100", [
+        {"created_at": "2026-10-01T00:00:00Z", "user": {"type": "Bot", "login": "app[bot]"},
+         "body": "x\n\n<!-- wing-commander-board-item: " + json.dumps(
+             {"step": "review", "round": 0, "pr": 7, "branch": None, "base_sha": None,
+              "line": "bl-0a1b2c3d"}) + " -->"}])
     # 741: the bot asked last, then a passer-by commented -- still waiting.
     page("repos/o/r/issues/741/comments?per_page=100",
          [comment("User", "OWNER"), comment("Bot")], [comment("User", "NONE")])
@@ -330,7 +343,10 @@ def runtime_half():
               and 741 in [i["number"] for i in snap["issues"]], snap)
         check("snapshot counts the maintenance checklist, nested lines included",
               {k: snap["maintenance"][k] for k in ("number", "open", "done")}
-              == {"number": 889, "open": 3, "done": 1}, snap["maintenance"])
+              == {"number": 889, "open": 4, "done": 1}, snap["maintenance"])
+        check("snapshot lists a claim no loop marker names as claimed outside the loop (specs/139 FR-003)",
+              snap["maintenance"].get("outside") == [
+                  {"id": "bl-0b0b0b0b", "text": "e", "detail": ""}], snap["maintenance"])
         check("snapshot names the line the board loop holds (specs/121 FR-018)",
               snap["maintenance"].get("current") == [
                   {"id": "bl-0a1b2c3d", "text": "d", "detail": "PR #7"}], snap["maintenance"])

@@ -53,14 +53,8 @@ def newest_marker(comments, line_id, bot_login=None):
     """The newest loop marker for `line_id` in `comments`, or None. Without
     a `bot_login` it is the one Bot account whose comments carry a board
     item marker; with several, ValueError (a person passes --bot-login)."""
-    import board_item_marker as bim
     if not bot_login:
-        logins = {c["user"]["login"] for c in comments
-                  if (c.get("user") or {}).get("type") == "Bot"
-                  and bim.MARKER_OPEN_RE.search(c.get("body") or "")}
-        if len(logins) > 1:
-            raise ValueError("more than one bot account posted markers; pass --bot-login")
-        bot_login = next(iter(logins), "")
+        bot_login = bbl.loop_bot_login(comments)
     return bbl._line_markers(comments, bot_login).get(line_id)
 
 

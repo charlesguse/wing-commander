@@ -504,6 +504,32 @@ def _line_markers(comments, bot_login):
     return newest
 
 
+def loop_bot_login(comments):
+    """The one Bot account whose comments carry a board item marker, for a
+    reader that is not given the loop's login (a person's release, the
+    Board status report); "" when none does. ValueError when several do:
+    which one is the loop's cannot be told from the comments alone."""
+    import os
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import board_item_marker as bim
+    logins = {c["user"]["login"] for c in comments or []
+              if (c.get("user") or {}).get("type") == "Bot"
+              and bim.MARKER_OPEN_RE.search(c.get("body") or "")}
+    if len(logins) > 1:
+        raise ValueError("more than one bot account posted markers; pass --bot-login")
+    return next(iter(logins), "")
+
+
+def claimed_outside_lines(body, comments):
+    """The unchecked in-progress lines of `body` that no qualifying loop
+    marker in `comments` names: a session's claims (specs/139 FR-002), the
+    Board status report's list (FR-003)."""
+    markers = _line_markers(comments or [], loop_bot_login(comments))
+    return [line for line in parse_lines(body)
+            if not line["checked"] and line["state"] == "in-progress" and line["id"]
+            and marker_class(markers.get(line["id"])) != "qualifying"]
+
+
 def marker_class(marker):
     """specs/139 FR-001, contracts/line-recovery.md rule 1: "none" for no
     loop marker, "qualifying" when its step is one the loop works a line at

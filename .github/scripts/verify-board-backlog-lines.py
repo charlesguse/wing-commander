@@ -780,6 +780,20 @@ def board_loop_wiring(path=BOARD_LOOP):
     elif line_step.get("continue-on-error") is not True:
         errors.append("select's line step can fail the select job while the feature is dark (FR-020)")
     if line_step is not None:
+        # specs/139 FR-012 (CLAUDE.md "Shared logic has exactly one home"):
+        # the marker and PR-state rule is decide_line_item() alone; the
+        # step reads the live PR states and acts on `recover[]`, and may
+        # not decide on a PR's state itself.
+        run = line_step.get("run") or ""
+        if '{op: "line-item"' not in run or "recover[]" not in run:
+            errors.append("select's line step does not take its decision and `recover[]` from "
+                          "board_backlog_lines.decide_line_item() (specs/139 FR-012)")
+        for copy in ("tick_if_merged", '"$pr_state" = "merged"', '"$pr_state" = "closed"',
+                     "'.merged'", "--jq '.merged'"):
+            if copy in run:
+                errors.append("select's line step carries its own PR-state decision ({0}) -- the "
+                              "rule is decide_line_item()'s (specs/139 FR-012)".format(copy))
+    if line_step is not None:
         # #1135 option (c): a released line's attempt is ended before a
         # claim, and no claim is made while one is not ended yet.
         run = line_step.get("run") or ""
