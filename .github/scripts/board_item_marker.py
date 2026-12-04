@@ -392,7 +392,8 @@ LET_GO_STEPS = ("stood-down", "released", RECOVERED_STEP, "closed")
 
 # spec 115: the hidden marker the auto-update stage's act job posts on its
 # upgrade PR once per verification; board_merge.py reads it back (bot-authored
-# comments only) as the gate for merging a dependency bump.
+# comments only) as the bump PR's verification evidence, which the merge
+# evidence audit reports. Only the owner merges a bump PR.
 BUMP_VERIFICATION_MARKER = "wc-bump-verification"
 
 

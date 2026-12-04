@@ -10,11 +10,6 @@
           "when": {"pr_class": "fix"},
           "text": "the readiness report's hand-off stands, so a maintainer may merge it",
           "claims": ["maintainer_merges"]
-        },
-        {
-          "when": {"pr_class": "bump"},
-          "text": "the next board-loop run re-evaluates it from a fresh snapshot",
-          "claims": ["board_merges_next_run"]
         }
       ]
     },

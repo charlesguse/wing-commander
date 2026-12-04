@@ -426,23 +426,24 @@ change to the tiering above.
 - Humans merge every spec and plan PR into main, every constitution
   amendment, and — while `WING_COMMANDER_LIFECYCLE_AUTO_MERGE` is off, its
   default — every final PR; the bot cannot approve those, and never merges a
-  spec PR, a plan PR or an amendment. The bot merges three classes only
-  (constitution X). The board loop merges the fix PR and the Spec Kit
-  upgrade PR (spec 115) only while `WING_COMMANDER_BOARD_AUTO_MERGE` is on and
+  spec PR, a plan PR or an amendment. Constitution X names three classes
+  the bot may merge; it performs two. The board loop merges its own fix PR
+  (spec 115) only while `WING_COMMANDER_BOARD_AUTO_MERGE` is on and
   `WING_COMMANDER_BOARD_LOOP_PAUSED` is clear, re-derives every condition
   from a fresh snapshot of the exact head SHA, and hands any merge GitHub
   refuses to a maintainer
   ([board-merge contract](../specs/115-board-loop-self-merge/contracts/board-merge.md)).
-  No bot merge, in any of the three classes, lands a pull request that
+  It never merges the Spec Kit upgrade PR the auto-update stage opens,
+  whatever the switch says: only the owner does (owner decision,
+  2026-12-03), and the "Board status" issue lists an open one as waiting on
+  the owner. No bot merge lands a pull request that
   touches the decided-alert register (`.github/decided-alert-classes.json`,
   spec 138): such a pull request is left to the owner.
-  The classes: the bounded fix PR, behind a deterministic gate — checks
-  green on the exact head SHA (no checks is not green, and the gate suite
-  must have run on that SHA), zero open findings from an independent review,
-  the size-and-path backstop on the final diff, and a clear
-  `WING_COMMANDER_*_PAUSED` switch — the Spec Kit upgrade PR the auto-update
-  stage opened, after the verification that stage assigns to the jump passed
-  and the gate suite ran green on the exact head; and the lifecycle pull
+  The two it performs: the bounded fix PR, behind a deterministic gate —
+  checks green on the exact head SHA (no checks is not green, and the gate
+  suite must have run on that SHA), zero open findings from an independent
+  review, the size-and-path backstop on the final diff, and a clear
+  `WING_COMMANDER_*_PAUSED` switch — and the lifecycle pull
   request merge (spec 062), only while `WING_COMMANDER_LIFECYCLE_AUTO_MERGE`
   is on — the final PR, squash-merged once nine deterministic conditions
   hold on the exact head SHA (checks and gate suite green, mergeable, the
