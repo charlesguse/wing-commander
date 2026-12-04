@@ -42,6 +42,12 @@ A `./` reference fails when the longest tree path containing it is untrusted
 or any untrusted tree lies at or below the referenced directory. Local
 composites a job calls are walked at the point of the call, and their
 placements and `./` references are judged against the calling job's trees.
+Three narrow rules keep the tree honest without a waiver: a copy
+write-protected by an earlier `chmod -R a-w` (no `container:`, no later
+`sudo`/`chmod`/`chown`/`setfacl`) is not tainted by an enclosing placement; a
+later `./` step counts as gated when it requires a success-only step that ran
+after the last restoring step; a non-recursive `cp`/`mv` of one literal-named
+temp-root file places nothing.
 Each entry of the repo-only register must name an existing workflow that
 declares `workflow_call`.
 
@@ -73,7 +79,8 @@ RULES = ("taint", "restore-git", "restore-removal", "restore-guard",
          "restore-if", "needs-gating", "multi-placement", "git-root",
          "cd-tracking", "case-insensitive", "workspace-spellings",
          "env-literals", "temp-outside", "composite-walk",
-         "register-validate", "run-forms")
+         "register-validate", "run-forms", "write-protect", "gated-via-step",
+         "temp-file-copy")
 DISABLED = set()
 
 
@@ -271,7 +278,7 @@ def split_commands(script):
             put(s[i:j])
             i = j
         elif s.startswith("<<", i) and not s.startswith("<<<", i):
-            m = re.match(r"<<(-?)\s*(['\"]?)([^\s'\"<>;&|()]+)\2", s[i:])
+            m = re.match(r"<<(-?)(?:\s)*(['\"]?)([^\s'\"<>;&|()]+)\2", s[i:])
             if m:
                 pending.append((m.group(3), bool(m.group(1))))
                 i += m.end()
@@ -347,6 +354,32 @@ def _opt_value(args, shorts, longs):
     return val
 
 
+def _temp_file_copy(args, pos):
+    """FR-019: a non-recursive `cp`/`mv` of single literal-named files from a
+    temp root, to a target whose text names no `action.yml`/`action.yaml`,
+    places no tree even when the target is unresolved."""
+    if len(pos) < 2:
+        return False
+    for a in args:
+        if a in ("--recursive", "--archive") or (
+                a.startswith("-") and not a.startswith("--")
+                and any(c in "rRa" for c in a[1:])):
+            return False
+    if any(w in pos[-1].lower() for w in ("action.yml", "action.yaml")):
+        return False
+    for src in pos[:-1]:
+        m = TEMP_RE.match(src)
+        if not m:
+            return False
+        rest = src[m.end():]
+        name = posixpath.basename(rest)
+        if not rest.startswith("/") or not name or ".." in rest.split("/") \
+                or re.search(r"[*?\[\]{}$`~]", rest) \
+                or name.lower() in ("action.yml", "action.yaml"):
+            return False
+    return True
+
+
 def parse_run(script, wd, resolve, checkout_roots):
     """Yield, in order, every effect of a `run:` script on the workspace:
     ("place", path, kind) with kind `git` (a checkout-style placement) or
@@ -405,6 +438,22 @@ def parse_run(script, wd, resolve, checkout_roots):
             else:
                 cwd = p
             continue
+        pre = item[:len(item) - len(words)]
+        if "sudo" in pre or cmd in ("chown", "setfacl"):
+            yield ("priv",)
+        if cmd == "chmod":
+            pos = _positionals(args)
+            rec = any(a == "--recursive" or (
+                a.startswith("-") and not a.startswith("--") and "R" in a)
+                for a in args)
+            if rec and pos and pos[0] == "a-w" and len(pos) > 1:
+                for t in pos[1:]:
+                    kind, p = resolve(t, cwd if not lost else ".")
+                    if kind == "ws":
+                        yield ("protect", p)
+            else:
+                yield ("priv",)
+            continue
         if cmd == "git":
             gdir, i = None, 0
             while i < len(args) and args[i].startswith("-"):
@@ -461,6 +510,9 @@ def parse_run(script, wd, resolve, checkout_roots):
         if cmd in ("cp", "mv", "rsync"):
             d = _opt_value(args, ("-t",), ("--target-directory",))
             pos = _positionals(args)
+            if cmd != "rsync" and d is None and _on("temp-file-copy") and \
+                    _temp_file_copy(args, pos):
+                continue
             if d is None and len(pos) >= 2:
                 d = pos[-1]
             if d is not None:
@@ -493,13 +545,15 @@ def parse_run(script, wd, resolve, checkout_roots):
 # ----------------------------------------------------------------- walker
 
 class Tree:
-    __slots__ = ("path", "trusted", "taints", "restored_by", "checkout")
+    __slots__ = ("path", "trusted", "taints", "restored_by", "checkout",
+                 "restored_pos")
 
     def __init__(self, path, trusted, taints=None, checkout=False):
         self.path = path
         self.trusted = trusted
         self.taints = taints or []
         self.restored_by = []
+        self.restored_pos = None
         self.checkout = checkout
 
 
@@ -555,6 +609,10 @@ class Walker:
         self.seq = 0
         self.last_git = 0
         self.removals = []
+        self.container = bool(job.get("container"))
+        self.protected = []
+        self.pos = 0
+        self.steplog = {}
 
     # ---- path resolution (FR-008, FR-016)
     def _subst_env(self, t, scopes, run_text):
@@ -620,6 +678,8 @@ class Walker:
         for tree in self.trees:
             enclosed = path == "." or tree.path == path or \
                 tree.path.startswith(path + "/")
+            if enclosed and tree.path != path and self._shielded(tree, ctx):
+                continue
             gitdir = posixpath.join(tree.path, ".git")
             if tree.path == path:
                 hit = True
@@ -634,6 +694,30 @@ class Walker:
             tree.restored_by = []
         if not hit:
             self.trees.append(Tree(path, False, [t]))
+
+    def _shielded(self, tree, ctx):
+        """FR-017: is `tree` write-protected against this placement?"""
+        if not tree.trusted or self.container or not _on("write-protect"):
+            return False
+        return any(p["tree"] == tree.path and (
+            p["if"] is None or p["if"] == ctx["if"]) for p in self.protected)
+
+    def protect(self, path, ctx):
+        if ctx["coe"] or self.container or not _on("write-protect"):
+            return
+        tree = next((t for t in self.trees if t.path == path), None)
+        if tree is None:
+            # a path enclosing exactly one copy
+            inner = [t for t in self.trees if path == "." or
+                     t.path.startswith(path + "/")]
+            if path == "." or len(inner) != 1:
+                return
+            tree = inner[0]
+        elif any(t is not tree and (path == "." or t.path.startswith(
+                path + "/")) for t in self.trees):
+            return
+        if tree.trusted and tree.path != ".":
+            self.protected.append({"tree": tree.path, "if": ctx["if"]})
 
     def _clean_below(self, path):
         self.trees = [t for t in self.trees if not (
@@ -669,6 +753,7 @@ class Walker:
             return
         if clean:
             self._clean_below(path)
+        self.protected = [p for p in self.protected if p["tree"] != path]
         tree = next((t for t in self.trees if t.path == path), None)
         if tree is None:
             self.trees.append(Tree(path, True, None, True))
@@ -694,12 +779,14 @@ class Walker:
             if rem is None:
                 return
             used = [ctx["sid"], rem["sid"]]
+            ctx = dict(ctx, pos=max(ctx["pos"], rem["pos"]))
         tree.trusted, tree.taints, tree.restored_by = True, [], used
+        tree.restored_pos = ctx["pos"]
 
     def remove(self, path, ctx):
         self.removals.append({"path": path, "seq": self._next(),
                               "if": ctx["if"], "coe": ctx["coe"],
-                              "sid": ctx["sid"]})
+                              "sid": ctx["sid"], "pos": ctx["pos"]})
 
     def guard(self, ctx):
         tree = next((t for t in self.trees if t.path == SIDECAR), None)
@@ -711,6 +798,7 @@ class Walker:
                 self._qualifies(ctx, ts):
             tree.trusted, tree.taints, tree.restored_by = \
                 True, [], [ctx["sid"]]
+            tree.restored_pos = ctx["pos"]
 
     # ---- steps
     def steps(self, steps, outer=None):
@@ -724,8 +812,12 @@ class Walker:
         with_ = step.get("with") if isinstance(step.get("with"), dict) else {}
         senv = step.get("env") if isinstance(step.get("env"), dict) else {}
         scopes = self.scopes + [senv]
+        self.pos += 1
         ctx = {"if": _if_text(step), "coe": _coe(step),
-               "sid": step.get("id"), "label": label}
+               "sid": step.get("id"), "label": label, "pos": self.pos}
+        if step.get("id"):
+            self.steplog[str(step["id"])] = {"pos": self.pos,
+                                             "if": ctx["if"] or ""}
         action = _action(uses)
         run = str(step.get("run") or "")
 
@@ -761,7 +853,15 @@ class Walker:
                     tok, base, scopes, run),
                 lambda: [t.path for t in self.trees if t.checkout])
             placed = False
+            events = list(events)
+            if any(ev[0] == "priv" for ev in events):
+                self.protected = []
             for ev in events:
+                if ev[0] == "priv":
+                    continue
+                if ev[0] == "protect":
+                    self.protect(ev[1], ctx)
+                    continue
                 if ev[0] == "remove":
                     if _on("restore-removal"):
                         self.remove(ev[1], ctx)
@@ -787,7 +887,8 @@ class Walker:
         if best is not None and not best.trusted:
             bad = best.path
         elif best is not None and best.restored_by and \
-                not gate_ok(ctx["if"], best.restored_by):
+                not gate_ok(ctx["if"], best.restored_by) and \
+                not self._via_success_step(best, ctx["if"]):
             bad = best.path
         elif best is None and self.published and (
                 ref_path == ".github/actions"
@@ -813,6 +914,23 @@ class Walker:
         if _on("composite-walk"):
             self.walk_composite(uses, ref_path, best, label, step, scopes,
                                 ctx, outer_label, via)
+
+    def _via_success_step(self, tree, expr):
+        """FR-018: does `expr` require that a step X ran, X coming after the
+        tree's last restoring step and itself running only on success (so
+        every earlier step, the restoring ones included, succeeded)?"""
+        e = str(expr or "")
+        if not _on("gated-via-step") or tree.restored_pos is None \
+                or "||" in e:
+            return False
+        for m in re.finditer(
+                r"steps\.(\w+)\.(?:outcome|conclusion)\s*"
+                r"(?:!=\s*'skipped'|==\s*'success')", e):
+            st = self.steplog.get(m.group(1))
+            if st and st["pos"] > tree.restored_pos and \
+                    gate_ok(st["if"], []):
+                return True
+        return False
 
     def walk_composite(self, uses, ref_path, best, label, step, scopes, ctx,
                        outer_label, via):
@@ -971,10 +1089,12 @@ def scan(root, audit=None):
 
 # ---------------------------------------------------------------- self-test
 
-def _wf(on, steps, job_env=None):
+def _wf(on, steps, job_env=None, container=None):
     job = {"runs-on": "ubuntu-latest", "steps": steps}
     if job_env:
         job["env"] = job_env
+    if container:
+        job["container"] = container
     return yaml.safe_dump({"on": on, "jobs": {"j": job}}, sort_keys=False)
 
 
@@ -988,6 +1108,8 @@ SIDE = {"uses": "actions/checkout@v5", "with": {
 SREF = {"uses": "./" + SIDECAR + "/.github/actions/x"}
 GUARD = {"run": 'git -C "$p" cat-file blob HEAD:.github/scripts/'
                 'pipeline-checkout-guard.sh | bash -s'}
+PROT = {"run": "chmod -R a-w " + SIDECAR}
+XSTEP = {"run": "echo hi", "id": "x"}
 STUB_ACTION = yaml.safe_dump({"name": "x", "runs": {
     "using": "composite", "steps": [{"run": "echo hi", "shell": "bash"}]}})
 
@@ -1006,8 +1128,8 @@ def _co_at(path, **w):
     return {"uses": "actions/checkout@v5", "with": dict({"path": path}, **w)}
 
 
-def _job(*steps, on="push", job_env=None):
-    return {"a.yml": _wf(on, list(steps), job_env)}
+def _job(*steps, on="push", job_env=None, container=None):
+    return {"a.yml": _wf(on, list(steps), job_env, container)}
 
 
 def _composite(name, steps):
@@ -1491,6 +1613,100 @@ def _cases():
         ("composite call under a trusted sub-path copy is read from the "
          "checked-in tree",
          _job(CO, SIDE, SREF), "a.yml", False),
+        # --- FR-017: a write-protected copy
+        ("artifact at `.` over a write-protected copy passes",
+         _job(CO, SIDE, PROT, _dl("."), SREF), "a.yml", False),
+        ("extraction at `.` over a write-protected copy passes",
+         _job(CO, SIDE, PROT, _run("tar -xzf x.tgz -C ."), SREF),
+         "a.yml", False),
+        ("cp at `.` over a write-protected copy passes",
+         _job(CO, SIDE, PROT, _run("cp -r other/. ."), SREF), "a.yml", False),
+        ("cache restore at `.` over a write-protected copy passes",
+         _job(CO, SIDE, PROT, {"uses": "actions/cache/restore@v4",
+                               "with": {"path": ".", "key": "k"}}, SREF),
+         "a.yml", False),
+        ("untrusted checkout clean: false over a write-protected copy passes",
+         _job(CO, SIDE, PROT, dict(PR_HEAD, **{"with": dict(
+             PR_HEAD["with"], clean=False)}), SREF), "a.yml", False),
+        ("run git checkout over a write-protected copy passes",
+         _job(CO, SIDE, PROT, _run("git checkout origin/pr"), SREF),
+         "a.yml", False),
+        ("write protection in a container job does not shield the copy",
+         _job(CO, SIDE, PROT, _dl("."), SREF, container="ubuntu:24.04"),
+         "a.yml", True),
+        ("sudo in the placing step breaks the write protection",
+         _job(CO, SIDE, PROT, _run("sudo tar -xzf x.tgz -C ."), SREF),
+         "a.yml", True),
+        ("a later chmod breaks the write protection",
+         _job(CO, SIDE, PROT, _run("chmod -R u+w " + SIDECAR), _dl("."), SREF),
+         "a.yml", True),
+        ("a later chown breaks the write protection",
+         _job(CO, SIDE, PROT, _run("chown -R me " + SIDECAR), _dl("."), SREF),
+         "a.yml", True),
+        ("a chmod before the copy's checkout does not protect it",
+         _job(CO, SIDE, PROT, SIDE, _dl("."), SREF), "a.yml", True),
+        ("a chmod with a differing if: does not protect the copy",
+         _job(CO, SIDE, dict(PROT, **{"if": "github.event.a"}),
+              dict(_dl("."), **{"if": "github.event.b"}), SREF),
+         "a.yml", True),
+        ("a continue-on-error chmod does not protect the copy",
+         _job(CO, SIDE, dict(PROT, **{"continue-on-error": True}), _dl("."),
+              SREF), "a.yml", True),
+        ("a placement inside the copy's .git still taints it",
+         _job(CO, SIDE, PROT, _run("tar -xzf x.tgz -C " + SIDECAR + "/.git"),
+              SREF), "a.yml", True),
+        ("a placement at the copy itself still taints it",
+         _job(CO, SIDE, PROT, _dl(SIDECAR), SREF), "a.yml", True),
+        # --- FR-018: gated through a step that only runs on success
+        ("gated on a success-only step after the restore passes",
+         _job(CO, SIDE, _run("git checkout x"), SIDE, XSTEP,
+              dict(SREF, **{"if": "!cancelled() && steps.x.outcome != "
+                                  "'skipped'"})), "a.yml", False),
+        ("gated through a two-step chain passes",
+         _job(CO, SIDE, _run("git checkout x"), SIDE, XSTEP,
+              _run("echo", id="x2", **{"if": "steps.x.outcome == 'success'"}),
+              dict(SREF, **{"if": "always() && steps.x2.conclusion == "
+                                  "'success'"})), "a.yml", False),
+        ("gated on a step after an id-less guard passes",
+         _job(CO, SIDE, _run("git checkout x"), GUARD, XSTEP,
+              dict(SREF, **{"if": "!cancelled() && steps.x.outcome != "
+                                  "'skipped'"})), "a.yml", False),
+        ("gated on a step that carries always() fails",
+         _job(CO, SIDE, _run("git checkout x"), SIDE,
+              dict(XSTEP, **{"if": "always()"}),
+              dict(SREF, **{"if": "!cancelled() && steps.x.outcome != "
+                                  "'skipped'"})), "a.yml", True),
+        ("gated on a step that carries !cancelled() fails",
+         _job(CO, SIDE, _run("git checkout x"), SIDE,
+              dict(XSTEP, **{"if": "!cancelled()"}),
+              dict(SREF, **{"if": "!cancelled() && steps.x.outcome != "
+                                  "'skipped'"})), "a.yml", True),
+        ("gated on a step that comes before the restore fails",
+         _job(CO, SIDE, _run("git checkout x"), XSTEP, SIDE,
+              dict(SREF, **{"if": "!cancelled() && steps.x.outcome != "
+                                  "'skipped'"})), "a.yml", True),
+        ("a tainting placement between the step and the ./ step fails",
+         _job(CO, SIDE, _run("git checkout x"), SIDE, XSTEP, _dl("."),
+              dict(SREF, **{"if": "!cancelled() && steps.x.outcome != "
+                                  "'skipped'"})), "a.yml", True),
+        # --- FR-019: one fixed-name file from a temp root
+        ("cp of one temp file to an unresolved target passes",
+         _job(CO, _run('cp "$RUNNER_TEMP/out.json" "$target"'), LOCAL),
+         "a.yml", False),
+        ("a recursive cp from a temp root still taints",
+         _job(CO, _run('cp -r "$RUNNER_TEMP/out.json" "$target"'), LOCAL),
+         "a.yml", True),
+        ("a glob source from a temp root still taints",
+         _job(CO, _run('cp "$RUNNER_TEMP/"*.json "$target"'), LOCAL),
+         "a.yml", True),
+        ("a source outside a temp root still taints",
+         _job(CO, _run('cp out.json "$target"'), LOCAL), "a.yml", True),
+        ("a source named action.yml still taints",
+         _job(CO, _run('cp "$RUNNER_TEMP/action.yml" "$target"'), LOCAL),
+         "a.yml", True),
+        ("a target naming action.yml still taints",
+         _job(CO, _run('cp "$RUNNER_TEMP/out.json" "$target/action.yml"'),
+              LOCAL), "a.yml", True),
         # --- US4: register entries (FR-012)
         ("register entry naming a missing file fails",
          dict(_job(CO, LOCAL),
