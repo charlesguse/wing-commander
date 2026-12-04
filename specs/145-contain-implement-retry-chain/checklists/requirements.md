@@ -45,6 +45,13 @@
   `act` agent a narrowed token with no contents write. The fourth review
   finding (no gate-suite script is not a missing prerequisite) is folded into
   User Story 5 and FR-012.
+- The round-2 review marker (which post-agent git calls are hardened and
+  gated) was resolved from the third reply on #1504 (2026-12-04): only those
+  in a job that holds a credential; User Story 2's intro, independent test and
+  scenario 4 were narrowed to match FR-007 and the git-hook edge case. The
+  round's two other findings were folded into the edge cases: the retry-leg
+  suite runs the head's own suite in a separate worktree (no pre-agent gate
+  snapshot), and a no-commits cycle still gets a `pass` or `fail` verdict.
 - The subject of this feature is CI infrastructure, so workflow, job and
   credential names are the domain vocabulary, not implementation choices.
   Gate numbers, file names and job layout are left to the plan.

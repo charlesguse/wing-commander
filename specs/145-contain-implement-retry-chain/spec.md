@@ -68,6 +68,18 @@ one feature:
   not missing a prerequisite. Under spec 133's post-agent-verdict contract it
   still converges on tasks alone; User Story 5 and FR-012 apply only when a
   suite is configured but something it needs is missing.
+- Q: Must every git call after an agent step be hardened and gated, or only
+  those in a job that holds a credential? → A: Only those in a job that holds
+  a credential (matches spec 095 FR-015; a credential-free job has nothing for
+  agent-left hooks or configuration to reach). User Story 2 is narrowed to
+  match FR-007 and the git-hook edge case. (Owner, 2026-12-04.)
+- Review fold (round 2): when the cycle agent rewrites `.github/scripts/`, the
+  retry-leg suite works as the main leg does — it runs the head's own gate
+  suite in a separate worktree and takes only the verdict writer and the
+  suite-existence check from the trusted copy; it does not run a pre-agent
+  snapshot of the gates. When the cycle agent produces no commits, the suite
+  gives a `pass` or `fail` verdict on the unchanged head; there is no "nothing
+  to check" outcome, which spec 095's pass|fail verdict schema cannot hold.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -109,9 +121,10 @@ credential, and that the retry agent ran in a later job that read its verdict.
 
 As the repository owner, I want neither the implement agent nor the
 pr-conversation `act` agent to hold a credential that lets it push, and I want
-any git call the workflow makes after an agent ran to be hardened against
-configuration or hooks the agent left behind, so that agent-written code
-cannot reach a write credential through git.
+any git call the workflow makes after an agent ran, in a job that holds a
+credential, to be hardened against configuration or hooks the agent left
+behind, so that agent-written code cannot reach a write credential through
+git.
 
 **Why this priority**: The agent's own push is the remaining path by which
 agent-controlled execution holds a write grant; without closing it, removing
@@ -120,8 +133,8 @@ the gate-suite waiver alone does not meet the goal.
 **Independent Test**: Inspect the shipped implement and pr-conversation
 workflows: the implement agent's step carries no write token in its
 environment or git configuration; the `act` agent's step carries at most a
-token with no contents write; and every git call after an agent step is
-hardened. Drive one implement cycle and one `act` command and confirm the
+token with no contents write; and every git call after an agent step in a
+job that holds a credential is hardened. Drive one implement cycle and one `act` command and confirm the
 commits reached the branch.
 
 **Acceptance Scenarios**:
@@ -139,11 +152,13 @@ commits reached the branch.
    with no contents write, so it cannot push.
 3. **Given** the implement agent's environment, **When** the agent invokes the
    gate suite itself, **Then** no write token is present in that environment.
-4. **Given** any git command the workflow runs after an agent step in the same
-   job (fetch, rev-parse, diff, log, status and similar, not only push),
-   **When** it runs, **Then** it ignores repository-local hooks and
-   configuration the agent could have written, and a gate fails if such a call
-   is added unhardened.
+4. **Given** any git command the workflow runs after an agent step in a job
+   that holds a credential (fetch, rev-parse, diff, log, status and similar,
+   not only push), **When** it runs, **Then** it ignores repository-local
+   hooks and configuration the agent could have written, and a gate fails if
+   such a call is added unhardened. Git calls in a credential-free job are
+   neither required to be hardened nor gated: there is no credential there for
+   agent-left hooks or configuration to reach.
 
 ---
 
@@ -250,15 +265,17 @@ still converges on tasks alone, per spec 133.
 
 - The cycle agent produces no commits: the retry-leg gate-suite job still
   records a `pass` or `fail` verdict on the unchanged head, in spec 095's
-  unchanged schema, rather than leaving the retry agent's job without one.
+  unchanged schema, rather than leaving the retry agent's job without one;
+  there is no "nothing to check" outcome.
 - The credential-free retry-leg gate-suite job is cancelled or the runner is
   lost: the retry agent's job and any publish job treat a missing verdict as a
   failure, never as a pass.
 - The cycle agent rewrites files under `.github/scripts/` or the gate-suite
   runner itself: as on the main leg, the retry-leg suite runs the head's own
   suite in a separate worktree, while the verdict writer and the suite's
-  existence check come from the trusted checkout read before the head is,
-  so the agent's edits can shape the verdict but never reach a credential.
+  existence check come from the trusted checkout read before the head is; it
+  does not run a pre-agent snapshot of the gates. The agent's edits can shape
+  the verdict but never reach a credential.
 - The main leg and retry leg both time out: each records its own `fail` whose
   reason names its own timeout and budget; neither overwrites the other's
   verdict.
@@ -377,5 +394,3 @@ still converges on tasks alone, per spec 133.
 - Additional jobs add some runner minutes per cycle; the per-job minute floor
   (spec 058) applies and is accepted.
 - Gate numbering, file names and job names are left to the plan stage.
-
-[NEEDS CLARIFICATION: Must every git call after an agent step be hardened and gated, or only those in a job that holds a credential?]
