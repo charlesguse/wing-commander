@@ -191,7 +191,8 @@ gated:
 | `pull_request` | plan, tasks, cleanup, spec-kit update | same-repo pipeline branches only |
 | `pull_request_review`, `pull_request_review_comment` | PR conversation | same-repo PRs; commenter gate |
 | `workflow_dispatch` | implement, finalize and the redispatch targets | repository write access |
-| `workflow_run` | watchdog, metrics persistence, fold-cycle guard | the triggering workflow's conclusion |
+| `workflow_run` | watchdog, metrics persistence, fold-cycle guard, merge-evidence status | the triggering workflow's conclusion |
+| `pull_request_target` | merge-evidence status | runs the default branch's definition; checks out only the default branch, never the PR's code; read-only token where PR data is read |
 | `schedule` | cleanup, rebase, spec-kit update and the report wrappers | none needed: runs on the default branch |
 | `push` | rebase, reference-image build | branch filter; bot-actor loop guard |
 
@@ -204,6 +205,7 @@ events:
   issues: {gate: maintainer label}
   issue_comment: {gate: commenter check}
   pull_request: {gate: same-repo branches}
+  pull_request_target: {gate: default-branch definition, no PR checkout}
   pull_request_review: {gate: same-repo PRs}
   pull_request_review_comment: {gate: same-repo PRs}
   workflow_dispatch: {gate: write access}
