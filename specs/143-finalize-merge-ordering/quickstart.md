@@ -58,4 +58,6 @@ Drive one auto-release run; confirm the poll log shows the finalize run id waite
 ## Known limit
 
 Between a refresh run's dispatch and its first appearance in `gh run list` the earlier completed run
-reads as current (research D2).
+reads as current (research D2) only when no push to the final PR's branch landed after that run
+completed: a completed run older than the branch's head commit is stale and licenses nothing
+(data-model.md). A refresh dispatched with no new push is still exposed to that window.

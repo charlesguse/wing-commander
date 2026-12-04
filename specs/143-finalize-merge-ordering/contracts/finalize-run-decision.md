@@ -13,7 +13,7 @@ bash auto-release-e2e-finalize-run-decision.sh STATUS CONCLUSION STALLED WAIT_SI
 
 | Arg | Meaning |
 |-----|---------|
-| `STATUS` | current run's status, or the empty string when no matching run is visible |
+| `STATUS` | current run's status, or the empty string when no matching run is visible or the current run is stale (completed before the final PR's head commit, data-model.md) |
 | `CONCLUSION` | current run's conclusion, empty unless completed |
 | `STALLED` | `true` when the issue carries `stage:stalled`, else `false`; the poll computes it with `labels_have`, the single home for the comma-wrapped label match |
 | `WAIT_SINCE` | `$SECONDS` snapshot when the wait began, empty on the first observation |
@@ -33,7 +33,9 @@ Pure: reads only its arguments, never calls `gh`, never writes a verdict.
 | `fail-conclusion` | completed, non-success, `STALLED=false` | `fail-wrong-output` naming run id and conclusion |
 | `fail-timeout` | not completed (or none visible), `NOW - WAIT_SINCE >= ALLOWANCE` | `fail-wrong-output` naming run id and status |
 
-A missing required argument, or a `STALLED` other than `true`/`false`, exits non-zero (loud), like the sibling decision scripts.
+A missing required argument, a `STATUS` other than empty or a run status `gh run list` reports
+(`requested`, `queued`, `pending`, `waiting`, `in_progress`, `completed`), a non-integer `NOW`, `ALLOWANCE`
+or non-empty `WAIT_SINCE`, or a `STALLED` other than `true`/`false`, exits 2 (loud), like the sibling decision scripts.
 A completed run with an empty conclusion is treated as non-success.
 
 ## Wrapper contract change

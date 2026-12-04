@@ -30,7 +30,8 @@
 #   fail-conclusion  -- completed, non-success, no stage:stalled.
 #   fail-timeout     -- not completed (or none visible), allowance spent.
 # A completed run with an empty conclusion is non-success. A missing
-# required argument, or a STALLED other than true/false, exits non-zero.
+# required argument, a STATUS outside the run statuses `gh run list`
+# reports (or empty), or a STALLED other than true/false, exits non-zero.
 set -uo pipefail
 
 if [ "$#" -lt 6 ]; then
@@ -51,6 +52,9 @@ allowance="$6"
 case "$now" in ''|*[!0-9]*) echo "NOW must be an integer: '$now'" >&2; exit 2 ;; esac
 case "$allowance" in ''|*[!0-9]*) echo "ALLOWANCE must be an integer: '$allowance'" >&2; exit 2 ;; esac
 case "$wait_since" in *[!0-9]*) echo "WAIT_SINCE must be an integer or empty: '$wait_since'" >&2; exit 2 ;; esac
+# A mangled STATUS (e.g. `Completed`) would otherwise read as not
+# completed and wait: reject it.
+case "$status" in ''|requested|queued|pending|waiting|in_progress|completed) ;; *) echo "STATUS must be a run status or empty: '$status'" >&2; exit 2 ;; esac
 case "$stalled" in true|false) ;; *) echo "STALLED must be true or false: '$stalled'" >&2; exit 2 ;; esac
 
 if [ "$status" = "completed" ]; then

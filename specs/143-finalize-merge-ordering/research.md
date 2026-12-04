@@ -35,7 +35,9 @@ the older completed run is current. This is accepted: the dispatcher of a refres
 pipeline itself, which acts only after the final PR exists, and the `stage:review` label is
 already on the issue from the earlier run, so the window pre-exists and is bounded by
 GitHub's dispatch latency, not by the poll interval. Recorded as a known limit in
-quickstart.md; no mitigation beyond D1/D2.
+quickstart.md. Narrowed after review: a completed run whose completion (`updatedAt`) is earlier
+than the final PR branch's head commit date is stale and decided as none visible, so a refresh
+that follows a push (review fixes) cannot be pre-empted by the run before it (data-model.md).
 
 **No run listed at all**: treated as "current run not yet visible" and waits under D4's
 allowance (the label can only come from a finalize run, so absence is transient or an API gap).
