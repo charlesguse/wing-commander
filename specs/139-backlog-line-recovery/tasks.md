@@ -145,7 +145,7 @@ MVP is User Story 1 (T001–T009): it stops the takeover that already cost a run
 
   Detail: A person's release of an unmarked in-progress line can race the loop's first triage marker. The helper still holds marker=None and clears the live claim.
 
-- [ ] Review finding: loop_bot_login returns an empty string when no marker exists, so every in-progress line looks claimed outside the loop
+- [X] Review finding: loop_bot_login returns an empty string when no marker exists, so every in-progress line looks claimed outside the loop
 
   newest_marker and claimed_outside_lines treat an empty login as 'no marker'. Board status then lists the loop's own claims as outside claims, and release accepts them.
 

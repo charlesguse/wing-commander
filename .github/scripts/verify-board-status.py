@@ -184,6 +184,9 @@ def render_half():
     check("a line claimed outside the loop is listed with the release command's id (specs/139 FR-003)",
           "Line `bl-0b0b0b0b` on #889 is claimed outside the board loop" in outside
           and "claimed outside" not in body, outside)
+    unmarked = bs.outside_lines("- [ ] a line (bl-0c0c0c0c) -- in progress\n", [])
+    check("no readable loop login: no line is reported claimed outside (specs/139 FR-003)",
+          unmarked == [], unmarked)
     check("the waiting-on-you count is in its heading", "### Waiting on you (10)" in body, body)
     check("PRs outside any lifecycle are named", "not part of a lifecycle: #909" in body, body)
     check("the roadmap is linked", "Roadmap issue, #890" in body, body)

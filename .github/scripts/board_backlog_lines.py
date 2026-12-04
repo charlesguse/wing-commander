@@ -524,7 +524,13 @@ def claimed_outside_lines(body, comments):
     """The unchecked in-progress lines of `body` that no qualifying loop
     marker in `comments` names: a session's claims (specs/139 FR-002), the
     Board status report's list (FR-003)."""
-    markers = _line_markers(comments or [], loop_bot_login(comments))
+    try:
+        login = loop_bot_login(comments)
+    except ValueError:
+        return []  # several bots posted markers: the loop's cannot be told, claim nothing
+    if not login:
+        return []  # no loop marker readable (older page, fresh claim): cannot tell outside from the loop's own
+    markers = _line_markers(comments or [], login)
     return [line for line in parse_lines(body)
             if not line["checked"] and line["state"] == "in-progress" and line["id"]
             and marker_class(markers.get(line["id"])) != "qualifying"]
