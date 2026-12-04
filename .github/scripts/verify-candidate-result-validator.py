@@ -116,14 +116,14 @@ def race_cases():
     return out
 
 
-WRITER = os.path.join(HERE, "..", "actions", "wing-commander-candidate-result", "action.yml")
+VALIDATOR = os.path.join(HERE, "validate_candidate_result.py")
 
 
 def writer_cases():
-    """The envelope's one writer (the composite's run: text, run with its
-    inputs as env, the way the runner does) round-trips through the validator."""
-    import yaml
-    run = yaml.safe_load(open(WRITER, encoding="utf-8"))["runs"]["steps"][0]["run"]
+    """The envelope's one writer (validate_candidate_result.py --write, run
+    the way the candidate jobs run it: `python3 -I`, with the run and attempt
+    in the environment) round-trips through the validator, and refuses, writing
+    nothing, what it must refuse."""
     out = []
     for kind, outcome, payload_rel, claim, want_action in (
             ("verify", "pass", "h/payload.bin", "true", "proceed"),
@@ -131,17 +131,21 @@ def writer_cases():
             ("prepare-diff", "fail", "h/payload.bin", "false", "failure-arm"),
             ("bogus", "pass", "h/payload.bin", "true", None),
             ("verify", "maybe", "h/payload.bin", "true", None),
-            ("verify", "pass", "../h/payload.bin", "true", None),
-            ("verify", "pass", "/h/payload.bin", "true", None)):
+            ("verify", "pass", "h/absent.bin", "true", None),
+            ("verify", "pass", "h/link.bin", "true", None),
+            ("verify", "pass", "h/" + mod.ENVELOPE_NAME, "true", None)):
         with tempfile.TemporaryDirectory() as tmp:
             os.makedirs(os.path.join(tmp, "h"))
             with open(os.path.join(tmp, "h", "payload.bin"), "wb") as fh:
                 fh.write(b"payload bytes\n")
-            env = dict(os.environ, GITHUB_RUN_ID="1001", GITHUB_RUN_ATTEMPT="1",
-                       RUNNER_TEMP=tmp, KIND=kind, VERSION="v1.2.3",
-                       OUTCOME=outcome, PAYLOAD=payload_rel)
-            rc = subprocess.run(["bash", "-e", "-c", run], env=env,
-                                capture_output=True).returncode
+            os.symlink("payload.bin", os.path.join(tmp, "h", "link.bin"))
+            env = dict(os.environ, GITHUB_RUN_ID="1001", GITHUB_RUN_ATTEMPT="1")
+            env.pop("GITHUB_OUTPUT", None)
+            rc = subprocess.run(
+                [sys.executable, "-I", VALIDATOR, "--write", "--kind", kind,
+                 "--version", "v1.2.3", "--outcome", outcome,
+                 "--payload", os.path.join(tmp, payload_rel)],
+                env=env, capture_output=True).returncode
             name = f"writer {kind}/{outcome}/{payload_rel}"
             envelope = os.path.join(tmp, "h", mod.ENVELOPE_NAME)
             if want_action is None:

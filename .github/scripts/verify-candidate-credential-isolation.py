@@ -12,12 +12,18 @@ each registered workflow, fails when:
     to `github.token` outside CANDIDATE_CREDENTIAL_ALLOWLIST (FR-008,
     research D6) -- a PAT under any name, `github.token` as GH_TOKEN, or a
     checkout `token:` input fails unless that exact site is allowlisted;
+  * a candidate job with no agent session runs a local `uses: ./` action.
+    CodeQL counts such a job (no secret beyond the container registry's)
+    as unprivileged and reports any `./` action after its checkouts as
+    cache poisoning on the schedule trigger (PR #1514's alerts); the result
+    envelope's writer runs as `python3 -I ... --write` instead;
   * a credentialed job starts an agent session (claude-code-action) or
     interpolates a candidate job's output into `run:` text;
   * a job outside the register `needs` a candidate job (unclassified);
-  * the candidate result envelope's jq program appears anywhere under
-    `.github/workflows/` or `.github/actions/` other than its one home,
-    the `wing-commander-candidate-result` composite (CLAUDE.md
+  * the candidate result envelope's shape (a jq program or any other
+    object literal opening `schema: 1, ... "run-attempt":`) appears anywhere
+    under `.github/workflows/` or `.github/actions/`: its one home is
+    `validate_candidate_result.py --write`, beside its reader (CLAUDE.md
     "Shared logic has exactly one home"; it was once pasted into three
     jobs, where a shape change could drift one copy and leave that job's
     every result refused as malformed).
@@ -184,6 +190,13 @@ def check(doc, register, require_guard=False):
                     if not _allowed(name, step, loc, ref):
                         out.append(f"{name}: candidate job step {i} references a credential "
                                    f"outside the allowlist ({ref} at {loc})")
+            if not any(AGENT_USES.search(str(s.get("uses", ""))) for s in steps
+                       if isinstance(s, dict)):
+                for i, step in enumerate(steps):
+                    if isinstance(step, dict) and str(step.get("uses", "")).startswith("./"):
+                        out.append(f"{name}: candidate job with no agent session runs a local "
+                                   f"action ({step.get('uses')}) at step {i}; run pipeline code "
+                                   f"with `python3 -I` after the candidate's last step instead")
         else:
             for step in steps:
                 if AGENT_USES.search(str(step.get("uses", ""))):
@@ -198,14 +211,15 @@ def check(doc, register, require_guard=False):
     return out
 
 
-ENVELOPE_HOME = ".github/actions/wing-commander-candidate-result/action.yml"
+ENVELOPE_HOME = ".github/scripts/validate_candidate_result.py"
 # The envelope object's opening, as any jq spelling of it must write it:
 # `schema: 1` and a `run-attempt` key in one object literal.
 ENVELOPE_JQ = re.compile(r"""schema["']?\s*:\s*1\s*,[^}]{0,300}?["']run-attempt["']\s*:""")
 ENVELOPE_SELF_TEST = [
     ("""jq -n '{schema: 1, kind: "verify", "run-id": $run, "run-attempt": $attempt}'""", True),
     ("""jq -n '{"schema": 1, "kind": $k, "run-id": $r, "run-attempt": $a}'""", True),
-    ("uses: ./.wing-commander-pipeline/.github/actions/wing-commander-candidate-result", False),
+    ("python3 -I .wing-commander-pipeline/.github/scripts/validate_candidate_result.py "
+     "--write --kind verify --version \"$CANDIDATE\" --outcome pass --payload \"$P\"", False),
     ("""jq -n '{schema: 2, attempt: $a}'""", False),
 ]
 
@@ -267,8 +281,8 @@ def main():
         path = os.path.join(ROOT, ".github", "workflows", wf)
         doc = yaml.safe_load(open(path, encoding="utf-8"))
         problems += [f"{wf}: {m}" for m in check(doc, entries, require_guard=True)]
-    problems += [f"{rel}: carries the candidate result envelope's jq program; write it "
-                 f"through the composite at {ENVELOPE_HOME} instead"
+    problems += [f"{rel}: carries the candidate result envelope's shape; write it "
+                 f"with `python3 -I {ENVELOPE_HOME} --write` instead"
                  for rel in envelope_writer_copies(ROOT)]
     if problems:
         print("\n".join(problems))

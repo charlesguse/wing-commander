@@ -33,9 +33,6 @@ COMPOSITE_FILES = [
     # spec 134: t6 posts the ambiguous-options question through the shipped
     # callout, then reads its label record back as comment-reply does.
     ".github/actions/wing-commander-callout/action.yml",
-    # spec 136: the candidate result envelope's one writer, which t9 runs
-    # after the candidate step the way prepare-candidate does.
-    ".github/actions/wing-commander-candidate-result/action.yml",
 ]
 
 

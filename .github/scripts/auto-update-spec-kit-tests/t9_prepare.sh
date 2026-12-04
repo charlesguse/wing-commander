@@ -198,11 +198,14 @@ RCC=$?
 sed 's/^/      /' "$WORK/cand.log" | head -5
 check "S5a candidate step exit code" "$RCC" "0"
 check "S5a the candidate job hands on a bundle" "$([ -s "$RUNNER_TEMP/candidate-out/candidate.bundle" ] && echo yes || echo no)" "yes"
-# Its envelope, written by the one writer (the composite's env: block is
-# not part of the extracted text, so its inputs are exported), is one
-# prepare's validator accepts.
-KIND=prepare-diff VERSION=0.16.4 OUTCOME=pass PAYLOAD=candidate-out/candidate.bundle \
-  run_step 'actions__wing-commander-candidate-result__*' >"$WORK/envelope.log" 2>&1
+# Its envelope, written by prepare-candidate's own envelope step through the
+# one writer (validate_candidate_result.py --write, from the pipeline
+# checkout the job makes after the candidate step), is one prepare's
+# validator accepts.
+mkdir -p .wing-commander-pipeline/.github/scripts
+cp "$REPO/.github/scripts/validate_candidate_result.py" .wing-commander-pipeline/.github/scripts/
+run_step 'auto-update-spec-kit__prepare-candidate__*write-the-candidate-result-envelope*.sh' \
+  >"$WORK/envelope.log" 2>&1
 check "S5a the envelope writer exit code" "$?" "0"
 check "S5a the candidate's result envelope validates" \
   "$(CANDIDATE_CLAIM=true WANT_ATTEMPT=1 WANT_VERSION=0.16.4 GITHUB_OUTPUT= \

@@ -1,7 +1,21 @@
 #!/usr/bin/env python3
-"""Validate a candidate result envelope as DATA (spec 136, FR-003/FR-004).
+"""Write and validate a candidate result envelope (spec 136, FR-003/FR-004).
 
-The single home of envelope validation. Credentialed jobs call:
+The single home of the envelope: its one writer and its one reader, so the
+shape is spelled in this file and nowhere else (Gate 195,
+verify-candidate-credential-isolation.py, fails a workflow or action that
+carries a copy). A candidate job writes its envelope beside its payload:
+
+    python3 -I .wing-commander-pipeline/.github/scripts/validate_candidate_result.py \\
+      --write --kind K --version V --outcome pass|fail --payload FILE
+
+stamped with this run's GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT. It is a
+`run:` step, not a composite action: a local `uses: ./` action is a step
+CodeQL treats as executing checked-out code, and the candidate jobs hold a
+checkout CodeQL reads as untrusted (PR #1514's code-scanning alerts).
+`-I` also keeps PYTHON* variables a candidate step could have exported out.
+
+Credentialed jobs validate it as data:
 
     python -I .github/scripts/validate_candidate_result.py --kind K --dir D
 
@@ -167,12 +181,78 @@ def validate(kind, directory, claim, want_attempt, run_id, want_version=""):
     return {"accepted": True, "refusal-reason": "", "action": "proceed"}
 
 
+def write(kind, payload_path, version, outcome, run_id, run_attempt):
+    """Write candidate-result.json beside payload_path and return its path.
+
+    Raises ValueError, writing nothing, on an unknown kind or outcome or a
+    payload that is not a regular file (a symlink included).
+    """
+    if kind not in PAYLOAD_MAX:
+        raise ValueError(f"unknown kind {kind!r}")
+    if outcome not in ("pass", "fail"):
+        raise ValueError(f"outcome must be pass or fail, not {outcome!r}")
+    name = os.path.basename(payload_path)
+    if not name or name == ENVELOPE_NAME:
+        raise ValueError(f"payload {payload_path!r} is not a payload file name")
+    try:
+        st = os.lstat(payload_path)
+    except OSError:
+        raise ValueError(f"no payload file at {payload_path}") from None
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"payload {payload_path} is not a regular file")
+    digest, size = hashlib.sha256(), 0
+    try:
+        fd = os.open(payload_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        raise ValueError(f"payload {payload_path} cannot be opened") from None
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode) or (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino):
+            raise ValueError(f"payload {payload_path} changed while it was read")
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            digest.update(chunk)
+            size += len(chunk)
+    finally:
+        os.close(fd)
+    envelope = {"schema": 1, "kind": kind, "run-id": str(run_id), "run-attempt": str(run_attempt),
+                "version": version, "outcome": outcome,
+                "payload": {"name": name, "sha256": digest.hexdigest(), "bytes": size},
+                "diagnostics": ""}
+    out = os.path.join(os.path.dirname(os.path.abspath(payload_path)), ENVELOPE_NAME)
+    with open(out + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump(envelope, fh)
+        fh.write("\n")
+    os.replace(out + ".tmp", out)
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--kind", required=True)
-    ap.add_argument("--dir", required=True)
+    ap.add_argument("--dir")
+    ap.add_argument("--write", action="store_true",
+                    help="write the envelope beside --payload instead of validating")
+    ap.add_argument("--payload")
+    ap.add_argument("--version")
+    ap.add_argument("--outcome")
     args = ap.parse_args(argv)
     env = os.environ
+    if args.write:
+        if not args.payload or args.version is None or args.outcome is None:
+            ap.error("--write needs --payload, --version and --outcome")
+        try:
+            out = write(args.kind, args.payload, args.version, args.outcome,
+                        env.get("GITHUB_RUN_ID", ""), env.get("GITHUB_RUN_ATTEMPT", ""))
+        except (ValueError, OSError) as exc:
+            print(f"::error::candidate result envelope: {exc}")
+            return 1
+        print(f"wrote {out}")
+        return 0
+    if not args.dir:
+        ap.error("--dir is required to validate")
     result = validate(args.kind, args.dir, env.get("CANDIDATE_CLAIM", ""),
                       env.get("WANT_ATTEMPT", ""), env.get("GITHUB_RUN_ID", ""),
                       env.get("WANT_VERSION", ""))

@@ -1604,35 +1604,6 @@ jobs:
           ref: ${{ steps.defbranch.outputs.name }}
           persist-credentials: false
 
-      # The result envelope's one writer (wing-commander-candidate-result)
-      # lives in the pipeline repository.
-      # This job holds no id-token for the OIDC fallback, so the last resort
-      # is the commit evaluate-path resolved: every job in the run checks
-      # out the same one.
-      - name: Resolve pipeline ref
-        id: pipeline-ref
-        shell: bash
-        env:
-          JOB_WORKFLOW_SHA: ${{ github.job_workflow_sha }}
-          PIPELINE_REF_INPUT: ${{ inputs.pipeline-ref }}
-          FALLBACK_REF: ${{ needs.evaluate-path.outputs.pipeline-ref }}
-        run: |
-          ref="${PIPELINE_REF_INPUT:-${JOB_WORKFLOW_SHA:-$FALLBACK_REF}}"
-          if [ -z "$ref" ]; then
-            echo "::error::wing-commander auto-update-spec-kit prepare-candidate: cannot determine the pipeline commit to check out — github.job_workflow_sha is empty, evaluate-path resolved none, and this credential-free job holds no id-token for the OIDC fallback. Set the pipeline-ref input to the same ref as your uses: pin."
-            exit 1
-          fi
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-
-      - name: Checkout pipeline repository (shared composite actions)
-        uses: actions/checkout@v7
-        with:
-          repository: ${{ inputs.pipeline-repo }}
-          ref: ${{ steps.pipeline-ref.outputs.ref }}
-          token: ${{ github.token }}
-          path: .wing-commander-pipeline
-          persist-credentials: false
-
       # The step below drives Spec Kit through `uvx`, which is not on the
       # GitHub-hosted ubuntu image and was never installed here — so `prepare`
       # (whose CLI step this job now runs) could not have succeeded on any real candidate (run 31658562063).
@@ -1754,8 +1725,9 @@ jobs:
           sed -i -E "s/SPECKIT_SUPPORTED_VERSION: \"[^\"]+\"/SPECKIT_SUPPORTED_VERSION: \"$CANDIDATE\"/" \
             .github/actions/wing-commander-preflight/action.yml
 
-          # This job has no pipeline checkout, and the exclusion stays: the
-          # pathspec is what keeps one out of the commit wherever it appears.
+          # This job checks the pipeline out only after this step, and the
+          # exclusion stays: the pathspec is what keeps one out of the commit
+          # wherever it appears.
           # Excluding the pipeline checkout is correctness, not tidiness. Every
           # job in this file checks the pipeline repository out to
           # `.wing-commander-pipeline` INSIDE the consumer's working tree — it
@@ -1780,20 +1752,51 @@ jobs:
           echo "passed=true" >> "$GITHUB_OUTPUT"
           echo "prepare-candidate: ran Spec Kit v$CANDIDATE's upgrade CLI on $base (bundled for prepare)." >> "$GITHUB_STEP_SUMMARY"
 
+      # The result envelope's one writer (validate_candidate_result.py
+      # --write, beside its reader) lives in the pipeline repository, checked
+      # out here only AFTER the candidate's CLI has run, so nothing the
+      # candidate ran could rewrite it first, and run with `python3 -I`, not
+      # as a local `uses: ./` action: CodeQL treats a `./` action after this
+      # job's checkouts as running untrusted code (its cache-poisoning check
+      # covers credential-free jobs a schedule can reach). This job holds no
+      # id-token for the OIDC fallback, so the last resort is the commit
+      # evaluate-path resolved: every job in the run checks out the same one.
+      - name: Resolve pipeline ref
+        id: pipeline-ref
+        shell: bash
+        env:
+          JOB_WORKFLOW_SHA: ${{ github.job_workflow_sha }}
+          PIPELINE_REF_INPUT: ${{ inputs.pipeline-ref }}
+          FALLBACK_REF: ${{ needs.evaluate-path.outputs.pipeline-ref }}
+        run: |
+          ref="${PIPELINE_REF_INPUT:-${JOB_WORKFLOW_SHA:-$FALLBACK_REF}}"
+          if [ -z "$ref" ]; then
+            echo "::error::wing-commander auto-update-spec-kit prepare-candidate: cannot determine the pipeline commit to check out — github.job_workflow_sha is empty, evaluate-path resolved none, and this credential-free job holds no id-token for the OIDC fallback. Set the pipeline-ref input to the same ref as your uses: pin."
+            exit 1
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout pipeline repository (result envelope writer)
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.pipeline-repo }}
+          ref: ${{ steps.pipeline-ref.outputs.ref }}
+          token: ${{ github.token }}
+          path: .wing-commander-pipeline
+          persist-credentials: false
+
       # The result envelope (specs/136-candidate-credential-isolation/
       # contracts/candidate-result.md): the bundle's hash and size, this run
       # and attempt, and the outcome, beside the bundle. `prepare` validates
-      # it as data before it reads the bundle. The envelope's one writer is
-      # this composite; the candidate's CLI ran beside the pipeline checkout
-      # it comes from, which costs nothing: the envelope is this job's claim
-      # either way.
+      # it as data before it reads the bundle.
       - name: Write the candidate result envelope
-        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-candidate-result
-        with:
-          kind: prepare-diff
-          version: ${{ needs.evaluate-path.outputs.candidate-version }}
-          outcome: pass
-          payload: candidate-out/candidate.bundle
+        shell: bash
+        env:
+          CANDIDATE: ${{ needs.evaluate-path.outputs.candidate-version }}
+        run: |
+          python3 -I .wing-commander-pipeline/.github/scripts/validate_candidate_result.py \
+            --write --kind prepare-diff --version "$CANDIDATE" --outcome pass \
+            --payload "$RUNNER_TEMP/candidate-out/candidate.bundle"
 
       # The bundle and its result envelope are all this job hands on.
       # `overwrite: true` -- see pr-conversation.yml: a "Re-run all jobs"
@@ -2537,12 +2540,13 @@ jobs:
         id: agent-envelope
         if: steps.agent-output.outcome == 'success'
         continue-on-error: true
-        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-candidate-result
-        with:
-          kind: e2e-agent
-          version: ${{ needs.prepare.outputs.candidate-version }}
-          outcome: pass
-          payload: e2e-handoff/e2e-agent-output.bundle
+        shell: bash
+        env:
+          CANDIDATE: ${{ needs.prepare.outputs.candidate-version }}
+        run: |
+          python3 -I .wing-commander-pipeline/.github/scripts/validate_candidate_result.py \
+            --write --kind e2e-agent --version "$CANDIDATE" --outcome pass \
+            --payload "$RUNNER_TEMP/e2e-handoff/e2e-agent-output.bundle"
 
       - name: Upload the agent's output
         id: upload-agent-output
@@ -2961,8 +2965,9 @@ jobs:
         GIT_CONFIG_VALUE_0: "*"
     # Credential-free: this job runs the prepared candidate's own
     # .specify/scripts, so it holds only `contents: read` and no App token
-    # -- no Wing Commander context step, no pipeline checkout (no later step
-    # here reads either), no id-token. The precedent is spec 095's
+    # -- no Wing Commander context step, no id-token, and its one pipeline
+    # checkout (for the result envelope's writer) comes after every step
+    # that runs the candidate's scripts. The precedent is spec 095's
     # gate-suite jobs; verify-gate-suite-credential-free.py's
     # CREDENTIAL_FREE_JOBS holds this job to that shape.
     permissions:
@@ -2990,35 +2995,6 @@ jobs:
       - name: Checkout consumer repository (bootstrap, default token)
         uses: actions/checkout@v7
         with:
-          persist-credentials: false
-
-      # The result envelope's one writer (wing-commander-candidate-result)
-      # lives in the pipeline repository.
-      # This job holds no id-token for the OIDC fallback, so the last resort
-      # is the commit prepare resolved: every job in the run checks
-      # out the same one.
-      - name: Resolve pipeline ref
-        id: pipeline-ref
-        shell: bash
-        env:
-          JOB_WORKFLOW_SHA: ${{ github.job_workflow_sha }}
-          PIPELINE_REF_INPUT: ${{ inputs.pipeline-ref }}
-          FALLBACK_REF: ${{ needs.prepare.outputs.pipeline-ref }}
-        run: |
-          ref="${PIPELINE_REF_INPUT:-${JOB_WORKFLOW_SHA:-$FALLBACK_REF}}"
-          if [ -z "$ref" ]; then
-            echo "::error::wing-commander auto-update-spec-kit verify: cannot determine the pipeline commit to check out — github.job_workflow_sha is empty, prepare resolved none, and this credential-free job holds no id-token for the OIDC fallback. Set the pipeline-ref input to the same ref as your uses: pin."
-            exit 1
-          fi
-          echo "ref=$ref" >> "$GITHUB_OUTPUT"
-
-      - name: Checkout pipeline repository (shared composite actions)
-        uses: actions/checkout@v7
-        with:
-          repository: ${{ inputs.pipeline-repo }}
-          ref: ${{ steps.pipeline-ref.outputs.ref }}
-          token: ${{ github.token }}
-          path: .wing-commander-pipeline
           persist-credentials: false
 
       - name: Download prepared branch bundle
@@ -3376,6 +3352,60 @@ jobs:
             echo "verify: $tier verification **failed** — $detail" >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      # Spec 136: the envelope act validates before it acts on a pass, kind
+      # verify, recording the combined verdict -- see prepare-candidate's
+      # "Write the candidate result envelope", whose writer and placement
+      # this job shares: the pipeline is checked out only here, after every
+      # step that runs the candidate's own scripts, and the writer runs with
+      # `python3 -I`, never as a `uses: ./` action. All three steps are gated
+      # like the upload below and continue-on-error: a failed ref, checkout
+      # or write is a hand-off failure, which the handoff output reports to
+      # act, not a refusal, and the diagnostics upload still runs. This job
+      # holds no id-token for the OIDC fallback, so the last resort is the
+      # commit prepare resolved: every job in the run checks out the same
+      # one.
+      - name: Resolve pipeline ref
+        id: pipeline-ref
+        if: always() && steps.result.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        env:
+          JOB_WORKFLOW_SHA: ${{ github.job_workflow_sha }}
+          PIPELINE_REF_INPUT: ${{ inputs.pipeline-ref }}
+          FALLBACK_REF: ${{ needs.prepare.outputs.pipeline-ref }}
+        run: |
+          ref="${PIPELINE_REF_INPUT:-${JOB_WORKFLOW_SHA:-$FALLBACK_REF}}"
+          if [ -z "$ref" ]; then
+            echo "::error::wing-commander auto-update-spec-kit verify: cannot determine the pipeline commit to check out — github.job_workflow_sha is empty, prepare resolved none, and this credential-free job holds no id-token for the OIDC fallback. Set the pipeline-ref input to the same ref as your uses: pin."
+            exit 1
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout pipeline repository (result envelope writer)
+        id: pipeline-checkout
+        if: always() && steps.result.outcome == 'success' && steps.pipeline-ref.outcome == 'success'
+        continue-on-error: true
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.pipeline-repo }}
+          ref: ${{ steps.pipeline-ref.outputs.ref }}
+          token: ${{ github.token }}
+          path: .wing-commander-pipeline
+          persist-credentials: false
+
+      - name: Write the verify result envelope
+        id: verify-envelope
+        if: always() && steps.result.outcome == 'success' && steps.pipeline-checkout.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        env:
+          CANDIDATE: ${{ needs.prepare.outputs.candidate-version }}
+          OUTCOME: ${{ steps.result.outputs.passed == 'true' && 'pass' || 'fail' }}
+        run: |
+          python3 -I .wing-commander-pipeline/.github/scripts/validate_candidate_result.py \
+            --write --kind verify --version "$CANDIDATE" --outcome "$OUTCOME" \
+            --payload "$RUNNER_TEMP/verify-handoff/verify-diagnostics.json"
+
       # #736: the composed detail reaches act as an artifact, never as a job
       # output -- see the outputs: block above in this file. Uploaded on a
       # pass too: the pass path's PR body carries the scratch-repository
@@ -3386,22 +3416,6 @@ jobs:
       # that already exists in it. continue-on-error because act's load
       # step already degrades to a synthesized detail when the artifact is
       # missing, and this is the job's last step.
-      # Spec 136: the envelope act validates before it acts on a pass, kind
-      # verify, recording the combined verdict -- see prepare-candidate's
-      # "Write the candidate result envelope". Gated like the upload below.
-      # continue-on-error: a failed write is a hand-off failure, which the
-      # handoff output reports to act, not a refusal.
-      - name: Write the verify result envelope
-        id: verify-envelope
-        if: always() && steps.result.outcome == 'success'
-        continue-on-error: true
-        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-candidate-result
-        with:
-          kind: verify
-          version: ${{ needs.prepare.outputs.candidate-version }}
-          outcome: ${{ steps.result.outputs.passed == 'true' && 'pass' || 'fail' }}
-          payload: verify-handoff/verify-diagnostics.json
-
       - name: Upload verify diagnostics
         id: upload-verify-diagnostics
         if: always() && steps.result.outcome == 'success'

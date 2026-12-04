@@ -6,9 +6,12 @@ workflow; no published `workflow_call` input, secret or output name changes).
 ## Producer (candidate jobs)
 
 Each candidate job writes `candidate-result.json` (shape: data-model.md)
-beside its payload file, through the envelope's one writer, the
-`.github/actions/wing-commander-candidate-result` composite (Gate 195 fails
-a workflow or action that carries the envelope's jq program itself). Both files travel
+beside its payload file, through the envelope's one writer, which lives
+beside its reader: `python3 -I .github/scripts/validate_candidate_result.py
+--write --kind K --version V --outcome pass|fail --payload FILE`, run as a
+`run:` step after the job's last step that runs candidate code, never as a
+local `uses: ./` action (Gate 195 fails a workflow or action that carries
+the envelope's shape itself). Both files travel
 in the artifact the job already uploaded before spec 136; no new artifact
 name is introduced:
 

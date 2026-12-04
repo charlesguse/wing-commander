@@ -14,4 +14,5 @@
   reference outside the allowlist -- another secret, `github.token`, a
   checkout `token:`, `toJSON(secrets)`, `secrets: inherit` -- write
   permission, missing permissions, agent in credentialed job, output in
-  `run:` text, unclassified job). Line 1 `# expect:`, line 2 `# register:`.
+  `run:` text, unclassified job, a local `uses: ./` action in a candidate
+  job with no agent session). Line 1 `# expect:`, line 2 `# register:`.
