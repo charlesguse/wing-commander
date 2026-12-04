@@ -1315,13 +1315,14 @@ jobs:
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
           ISSUE: ${{ inputs.issue-number }}
           SLUG: ${{ steps.created-ref.outputs.slug }}
+          PROJECT: ${{ steps.num.outputs.project }}
         run: |
           set -euo pipefail
           if ! [[ "$SLUG" =~ ^[0-9]{3}-[a-z0-9][a-z0-9-]*$ ]]; then
             echo "::error::wing-commander intake stage: '$SLUG' is not an NNN-slug spec name, so the issue was not labelled."
             exit 1
           fi
-          gh label create "spec:$SLUG" --color C5DEF5 --description "Lifecycle: specs/$SLUG" --force >/dev/null
+          gh label create "spec:$SLUG" --color C5DEF5 --description "Lifecycle: ${PROJECT}specs/$SLUG" --force >/dev/null
           gh issue edit "$ISSUE" --add-label "spec:$SLUG,stage:spec" >/dev/null
 
       # The created [P/]NNN-slug names its spec dir through the shared parser
