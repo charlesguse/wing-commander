@@ -1,3 +1,11 @@
-{"issue": 1509, "spec_dir": "specs/147-merge-verdict-check",
- "feature_num": "147", "stage": "implement", "iteration": 1,
- "spec_branch": "spec/147-merge-verdict-check"}
+{
+  "issue": 1509,
+  "spec_dir": "specs/147-merge-verdict-check",
+  "feature_num": "147",
+  "stage": "implement",
+  "iteration": 1,
+  "spec_branch": "spec/147-merge-verdict-check",
+  "truncated_count": 0,
+  "truncated_tier": null,
+  "gate_suite_ready": true
+}
