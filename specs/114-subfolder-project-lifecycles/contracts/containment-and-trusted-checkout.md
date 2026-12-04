@@ -15,7 +15,7 @@ For a subfolder lifecycle in project `P`, `wing-commander-tool-args` adds to the
 | `P/.claude/**` | the project's own control surface |
 | `P/**/.claude/**` | nested projects |
 
-The denies hold under the default `no-write-paths` and under any override, whatever the agent's working directory. Root lifecycles keep today's semantics.
+The denies hold under the default `no-write-paths` and under any override, whatever the agent's working directory. Amended by specs/146-agent-grant-write-boundary (FR-007): the root `.claude/`, `.git/` and `.wing-commander-pipeline/` denies now render for a root lifecycle too, whatever `no-write-paths` holds; only the project-aware `.claude/` denies are subfolder-only. A broad adopter grant (bare `Bash`, `Bash(git:*)`, `Bash(gh:*)`) added through `extra-allowed-tools` is not stopped by prefix denies; the same residual gap applies to the git and `gh` prefixes `always-deny-tools` names.
 
 Agents covered on main: intake, clarify, plan, tasks, implement, rebase, finalize, cleanup, pr-conversation `act` and `act.fold`. A gate enumerates every `claude-code-action` step with `Edit` or `Write` in its grants and asserts it consumes `tool-args`.
 

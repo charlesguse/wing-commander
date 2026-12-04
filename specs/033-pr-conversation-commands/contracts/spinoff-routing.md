@@ -14,11 +14,10 @@ excludes a `manual-step-permission` leg with a confident dedup match, since
 that one creates nothing by design — an agent returning `mutated: true`
 with no `artifact-url` does **not** pass silently:
 
-1. the URL is derived from GitHub instead (`gh issue list --label
-   spec-request` / `gh pr list --base <default>` / `gh pr list --label
-   permission-request`, filtered to items created after the leg started and
-   authored by the pipeline's own App), and the run carries a `::warning::`
-   recording the recovery; failing which
+1. the URL is derived from GitHub instead (`gh pr list --base <default>`,
+   filtered to items created after the leg started and authored by the
+   pipeline's own App), and the run carries a `::warning::` recording the
+   recovery; failing which
 2. the leg replies on the PR saying the artifact could not be identified
    and needs a human link, then fails with `::error::`.
 
@@ -41,22 +40,22 @@ converts an untracked artifact into a loud one.
   was created outside the PR (FR-013's "implementation-detail discussion
   stays on the PR" — extending the current spec's own scope is not
   "larger than the PR").
-- **`new-spec`**: `pr-conversation.act` opens a new GitHub issue
-  (`drafted-content.issue-title`/`.issue-body`) labelled `spec-proposal`,
+- **`new-spec`**: a new GitHub issue is opened
+  (`drafted-content.issue-title`/`.issue-body`) and labelled `spec-proposal`,
   never `spec-request` (Maintenance backlog line `bl-cd9207b6`, owner
-  decision 2026-12-03, replacing research.md D7's `spec-request`). Only the
+  decision 2026-12-03, replacing research.md D7's `spec-request`), by the
+  deterministic post-agent step `wing-commander-act-file-issue`, never by the
+  act agent, which holds no issue-create or label tool
+  (specs/146-agent-grant-write-boundary, FR-004/FR-006). The step's `url`
+  output is the artifact URL; an empty drafted title or body files nothing
+  and fails the leg loudly. Only the
   repository owner applies `spec-request`, which is the label
   `wing-commander-1-intake.yml` gates its trigger on, so the proposal starts
   nothing: the owner promotes it by adding `spec-request`, or closes it —
-  the rule the board loop has followed since #901. The label is created by
-  `wing-commander-board-labels` (`labels: spec-proposal`) before the act
-  agent runs; the agent creates no label. The proposal is then listed under
-  the Roadmap issue's "Proposed" header through
+  the rule the board loop has followed since #901. The proposal is then
+  listed under the Roadmap issue's "Proposed" header through
   `board_roadmap.record_proposal()`, the board loop's own path, best effort
-  (a repository with no Roadmap issue gets a run-summary note). Only an
-  issue that carries `spec-proposal` and that the App opened is listed: the
-  issue number is the agent's own report, so any other issue it names gets
-  a warning and no Roadmap line. This **is**
+  (a repository with no Roadmap issue gets a run-summary note). This **is**
   a `SpinOffArtifact` (`kind: new-lifecycle-issue`) — outstanding task item
   required. Gate 93 (`verify-issue-context-single-home.py`, check 8) keeps
   `pr-conversation.yml` from applying `spec-request`.
@@ -126,7 +125,10 @@ Three sub-outcomes, chosen by `drafted-content`'s shape
 
 - **Performed** (`{performed: true, outcome}`): the step described was
   something `pr-conversation.act`'s own tool allowlist already covers
-  (e.g. a `gh` operation); executed, outcome reported on the PR. Not a
+  (e.g. a `gh pr comment`); executed, outcome reported on the PR. Narrowed
+  by specs/146-agent-grant-write-boundary (SC-005): the act step holds no
+  issue-create, issue-edit, label-create, `gh api` or `gh pr edit` tool, so
+  a step needing one is `performed: false` or `needs-permission`. Not a
   spin-off artifact (nothing created outside the PR).
 - **Cannot perform, no permission gap** (`{performed: false, reason}`):
   reported on the PR with the reason (FR-011's second clause). Not a
@@ -155,9 +157,10 @@ Three sub-outcomes, chosen by `drafted-content`'s shape
   A failed/errored search is treated as "no match" — a duplicate PR a human
   can close beats silently dropping a genuine request. Otherwise (`uncertain`/`none`, conservative
   bias — research.md D11): open a one-off permission-request PR to the
-  default branch, labeled `permission-request` (created via `gh label
-  create --force` on first use, same idiom every other stage's own labels
-  already follow). `SpinOffArtifact` (`kind: permission-request-pr`) —
+  default branch, labeled `permission-request` by the deterministic
+  post-agent step `wing-commander-act-file-issue` (which creates the label
+  with `--force` on first use; the agent opens the PR with no label).
+  `SpinOffArtifact` (`kind: permission-request-pr`) —
   outstanding task item required. The PR itself proposes only what git can
   express (a documentation/config diff describing the needed capability
   and why); an actual grant (e.g. a GitHub App permission scope) remains a

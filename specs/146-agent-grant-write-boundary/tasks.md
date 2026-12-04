@@ -18,8 +18,8 @@ Repository root paths: `.github/actions/`, `.github/workflows/`, `.github/script
 
 ## Phase 1: Setup
 
-- [ ] T001 Read `.github/actions/wing-commander-tool-args/action.yml`, `.github/scripts/git_read.py`, the `.wc-pristine-repo` steps in `.github/workflows/board-loop.yml`, and `.github/scripts/verify-write-boundary.py` (Gate 133) and `.github/scripts/verify-readonly-agent-git.py` or the Gate 93 script, so later tasks reuse their parsing helpers and the pristine-copy pattern instead of copying them
-- [ ] T002 List every agent step holding a raw `git log`/`git diff`/`git show` grant (about 13 files under `.github/workflows/`) and record the list in a comment block at the top of the new gate script created in T005, to drive US1 edits
+- [x] T001 Read `.github/actions/wing-commander-tool-args/action.yml`, `.github/scripts/git_read.py`, the `.wc-pristine-repo` steps in `.github/workflows/board-loop.yml`, and `.github/scripts/verify-write-boundary.py` (Gate 133) and `.github/scripts/verify-readonly-agent-git.py` or the Gate 93 script, so later tasks reuse their parsing helpers and the pristine-copy pattern instead of copying them
+- [x] T002 List every agent step holding a raw `git log`/`git diff`/`git show` grant (about 13 files under `.github/workflows/`) and record the list in a comment block at the top of the new gate script created in T005, to drive US1 edits
 
 ---
 
@@ -27,10 +27,10 @@ Repository root paths: `.github/actions/`, `.github/workflows/`, `.github/script
 
 **Purpose**: The appended-deny input and the gate skeleton every story builds on.
 
-- [ ] T003 Add input `always-deny-tools` (default empty) to `.github/actions/wing-commander-tool-args/action.yml`: appended to the disallowed list after composition for every project layout, deduped, and left out of the tooling statement and `shell-commands` (research D4, contracts/contract-amendments.md spec 026 row)
-- [ ] T004 [P] Amend `specs/026-configurable-tool-lists/contracts/tool-composition-action.md` to document `always-deny-tools` and the `write-paths-statement` row never rendering the empty-list sentence
-- [ ] T005 Create `.github/scripts/verify-agent-grant-write-boundary.py` with a resolver for each agent step's effective grant (literal, composite `default-allowed-tools`, input defaults, appended denies per data-model.md "Agent grant"), a `--fixtures` mode over `.github/scripts/fixtures/agent-grant-write-boundary/`, and failure output naming workflow, step and grant entry (contracts/agent-grant-boundary-gate.md)
-- [ ] T006 Register the gate in `.github/scripts/run-local-gates.py` and list it in `docs/reference.md` where gates are listed (FR-010)
+- [x] T003 Add input `always-deny-tools` (default empty) to `.github/actions/wing-commander-tool-args/action.yml`: appended to the disallowed list after composition for every project layout, deduped, and left out of the tooling statement and `shell-commands` (research D4, contracts/contract-amendments.md spec 026 row)
+- [x] T004 [P] Amend `specs/026-configurable-tool-lists/contracts/tool-composition-action.md` to document `always-deny-tools` and the `write-paths-statement` row never rendering the empty-list sentence
+- [x] T005 Create `.github/scripts/verify-agent-grant-write-boundary.py` with a resolver for each agent step's effective grant (literal, composite `default-allowed-tools`, input defaults, appended denies per data-model.md "Agent grant"), a `--fixtures` mode over `.github/scripts/fixtures/agent-grant-write-boundary/`, and failure output naming workflow, step and grant entry (contracts/agent-grant-boundary-gate.md)
+- [x] T006 Register the gate in `.github/scripts/run-local-gates.py` and list it in `docs/reference.md` where gates are listed (FR-010)
 
 **Checkpoint**: Gate runs with no checks yet; `always-deny-tools` is available.
 
@@ -44,17 +44,17 @@ Repository root paths: `.github/actions/`, `.github/workflows/`, `.github/script
 
 ### Fixtures and gate check
 
-- [ ] T007 [P] [US1] Add fixtures `git-log-output-git-config` and `clarify-git-diff-output` (each must fail) and passing fixtures for the trusted wrapper grant and raw `git status`/`git ls-tree`/`git branch`, plus a look-alike wrapper path fixture that must fail, under `.github/scripts/fixtures/agent-grant-write-boundary/`
-- [ ] T008 [US1] Implement check 1 (Git, FR-001/003) in `.github/scripts/verify-agent-grant-write-boundary.py`: fail raw `git log`/`diff`/`show`, bare `Bash` and `Bash(git:*)` in repo-owned grants; accept only the trusted pristine wrapper path
+- [x] T007 [P] [US1] Add fixtures `git-log-output-git-config` and `clarify-git-diff-output` (each must fail) and passing fixtures for the trusted wrapper grant and raw `git status`/`git ls-tree`/`git branch`, plus a look-alike wrapper path fixture that must fail, under `.github/scripts/fixtures/agent-grant-write-boundary/`
+- [x] T008 [US1] Implement check 1 (Git, FR-001/003) in `.github/scripts/verify-agent-grant-write-boundary.py`: fail raw `git log`/`diff`/`show`, bare `Bash` and `Bash(git:*)` in repo-owned grants; accept only the trusted pristine wrapper path
 
 ### Implementation
 
-- [ ] T009 [US1] Add a reusable pristine-pipeline-copy step (read-only checkout path, `.wing-commander-pipeline/` aware for adopter repos, research D2) as a composite under `.github/actions/` or by reusing the existing board-loop step, one home only, and document it in `docs/reference.md`
-- [ ] T010 [P] [US1] Remove raw git read grants and pass the three git prefixes through `always-deny-tools` in `.github/workflows/clarify.yml`, `.github/workflows/plan.yml` and `.github/workflows/tasks.yml`, switching to the pristine wrapper grant where the stage uses git reads
-- [ ] T011 [P] [US1] Same change in `.github/workflows/implement.yml`, `.github/workflows/finalize.yml` and `.github/workflows/cleanup.yml`
-- [ ] T012 [P] [US1] Same change in `.github/workflows/rebase.yml`, `.github/workflows/board-loop.yml` write steps, `.github/workflows/intake.yml` and `.github/workflows/pr-conversation.yml` (git part only), and any other workflow the T002 list names
-- [ ] T013 [US1] Update prompts that name `git log`/`git diff` by hand to the wrapper form wherever the tooling statement does not render it automatically (grep `.github/` prompt files)
-- [ ] T014 [US1] Run `verify-agent-grant-write-boundary`, Gate 93 and the tool-args gates by name; fix any workflow-comment byte-compare gate the edits trip
+- [x] T009 [US1] Add a reusable pristine-pipeline-copy step (read-only checkout path, `.wing-commander-pipeline/` aware for adopter repos, research D2) as a composite under `.github/actions/` or by reusing the existing board-loop step, one home only, and document it in `docs/reference.md`
+- [x] T010 [P] [US1] Remove raw git read grants and pass the three git prefixes through `always-deny-tools` in `.github/workflows/clarify.yml`, `.github/workflows/plan.yml` and `.github/workflows/tasks.yml`, switching to the pristine wrapper grant where the stage uses git reads
+- [x] T011 [P] [US1] Same change in `.github/workflows/implement.yml`, `.github/workflows/finalize.yml` and `.github/workflows/cleanup.yml`
+- [x] T012 [P] [US1] Same change in `.github/workflows/rebase.yml`, `.github/workflows/board-loop.yml` write steps, `.github/workflows/intake.yml` and `.github/workflows/pr-conversation.yml` (git part only), and any other workflow the T002 list names
+- [x] T013 [US1] Update prompts that name `git log`/`git diff` by hand to the wrapper form wherever the tooling statement does not render it automatically (grep `.github/` prompt files)
+- [x] T014 [US1] Run `verify-agent-grant-write-boundary`, Gate 93 and the tool-args gates by name; fix any workflow-comment byte-compare gate the edits trip
 
 **Checkpoint**: SC-001 holds on main; US1 deliverable alone closes #1466.
 
@@ -68,19 +68,19 @@ Repository root paths: `.github/actions/`, `.github/workflows/`, `.github/script
 
 ### Fixtures and gate checks
 
-- [ ] T015 [P] [US2] Add fixtures `act-route-issue-create` (also `gh api`, `gh issue edit` variants), `act-route-pr-label` (`gh pr edit`, label-capable `gh pr create`) and `intake-root-label-grant`, each must fail, under `.github/scripts/fixtures/agent-grant-write-boundary/`; add a passing fixture for a `gh pr create` grant paired with the label denies and one for a PR-label grant outside FR-006
-- [ ] T016 [US2] Implement checks 2 and 3 (act routes FR-004/006; `spec-request` on issues FR-006, ignoring PR-label grants) in `.github/scripts/verify-agent-grant-write-boundary.py`
+- [x] T015 [P] [US2] Add fixtures `act-route-issue-create` (also `gh api`, `gh issue edit` variants), `act-route-pr-label` (`gh pr edit`, label-capable `gh pr create`) and `intake-root-label-grant`, each must fail, under `.github/scripts/fixtures/agent-grant-write-boundary/`; add a passing fixture for a `gh pr create` grant paired with the label denies and one for a PR-label grant outside FR-006
+- [x] T016 [US2] Implement checks 2 and 3 (act routes FR-004/006; `spec-request` on issues FR-006, ignoring PR-label grants) in `.github/scripts/verify-agent-grant-write-boundary.py`
 
 ### Implementation
 
-- [ ] T017 [US2] Create the deterministic filing composite `.github/actions/wing-commander-act-file-issue/action.yml` and its script under `.github/actions/_shared/` or `.github/scripts/` per data-model.md "Filing request": inputs route, title, body, label, kind, target; refuses an empty title or body; dedupes on same-run bot title; outputs `url`; the label is an input (research D1/D6)
-- [ ] T018 [US2] In `.github/workflows/pr-conversation.yml`, reduce the act grant: remove `gh issue create`, `gh issue edit`, `gh label create`, `gh api`, `gh pr edit`; confine `gh pr create` with the research D5 denies via `always-deny-tools`; fall back to removing it if the T015 pairing fixture cannot prove it label-free
-- [ ] T019 [US2] In `.github/workflows/pr-conversation.yml`, have the new-spec route agent write a draft title and body, add the post-agent step calling the T017 composite for the new-spec issue (label per research D1: follow main's label at implement time) and for the needs-permission PR's `permission-request` label, and replace the artifact-url recovery with the composite's `url` output
-- [ ] T020 [US2] Update the classifier prompt in `.github/workflows/pr-conversation.yml` (and any prompt file it reads) to name the act step's reduced tools and to route steps needing a removed command to `needs-permission` or `performed:false` with a reason (research D7)
-- [ ] T021 [P] [US2] Amend `specs/033-*/contracts/spinoff-routing.md`: issue creation and labels belong to the post-agent step, artifact-url comes from its output, "Performed" narrows to the reduced tools (contracts/contract-amendments.md)
-- [ ] T022 [US2] In `.github/workflows/intake.yml`, run the existing deterministic `spec:`/`stage:spec` labelling steps for root lifecycles too, remove `gh issue edit` and `gh label create` from the agent grant, and pass both through `always-deny-tools` on every intake run (research D8)
-- [ ] T023 [US2] Update docs naming the act agent's label and issue behaviour (grep `docs/` and `.github/` prompts for `gh issue create`, `spec-request`) so they match the new split
-- [ ] T024 [US2] Run `verify-agent-grant-write-boundary` and the pr-conversation, intake, spec-request and tool-args gates by name
+- [x] T017 [US2] Create the deterministic filing composite `.github/actions/wing-commander-act-file-issue/action.yml` and its script under `.github/actions/_shared/` or `.github/scripts/` per data-model.md "Filing request": inputs route, title, body, label, kind, target; refuses an empty title or body; dedupes on same-run bot title; outputs `url`; the label is an input (research D1/D6)
+- [x] T018 [US2] In `.github/workflows/pr-conversation.yml`, reduce the act grant: remove `gh issue create`, `gh issue edit`, `gh label create`, `gh api`, `gh pr edit`; confine `gh pr create` with the research D5 denies via `always-deny-tools`; fall back to removing it if the T015 pairing fixture cannot prove it label-free
+- [x] T019 [US2] In `.github/workflows/pr-conversation.yml`, have the new-spec route agent write a draft title and body, add the post-agent step calling the T017 composite for the new-spec issue (label per research D1: follow main's label at implement time) and for the needs-permission PR's `permission-request` label, and replace the artifact-url recovery with the composite's `url` output
+- [x] T020 [US2] Update the classifier prompt in `.github/workflows/pr-conversation.yml` (and any prompt file it reads) to name the act step's reduced tools and to route steps needing a removed command to `needs-permission` or `performed:false` with a reason (research D7)
+- [x] T021 [P] [US2] Amend `specs/033-*/contracts/spinoff-routing.md`: issue creation and labels belong to the post-agent step, artifact-url comes from its output, "Performed" narrows to the reduced tools (contracts/contract-amendments.md)
+- [x] T022 [US2] In `.github/workflows/intake.yml`, run the existing deterministic `spec:`/`stage:spec` labelling steps for root lifecycles too, remove `gh issue edit` and `gh label create` from the agent grant, and pass both through `always-deny-tools` on every intake run (research D8)
+- [x] T023 [US2] Update docs naming the act agent's label and issue behaviour (grep `docs/` and `.github/` prompts for `gh issue create`, `spec-request`) so they match the new split
+- [x] T024 [US2] Run `verify-agent-grant-write-boundary` and the pr-conversation, intake, spec-request and tool-args gates by name
 
 **Checkpoint**: SC-003 holds; US2 deliverable alone closes #1488.
 
@@ -92,13 +92,13 @@ Repository root paths: `.github/actions/`, `.github/workflows/`, `.github/script
 
 **Independent Test**: Rendering for a root lifecycle with empty or overridden `no-write-paths` still denies all three, once each.
 
-- [ ] T025 [P] [US3] Add fixture `root-overridden-no-write-paths` (must fail) and a passing fixture where the paths are present once, under `.github/scripts/fixtures/agent-grant-write-boundary/`
-- [ ] T026 [US3] Implement check 4 (root denies, FR-008) in `.github/scripts/verify-agent-grant-write-boundary.py`: render `wing-commander-tool-args` for an empty project with `no-write-paths` empty and omitting each path
-- [ ] T027 [US3] In `.github/actions/wing-commander-tool-args/action.yml`, always render the three `Edit(<normalized>**)`/`Write(<normalized>**)` denies and name them once in the write-paths statement, deduped on the normalized form (`normalize-write-path-prefix.sh`), for root and subfolder, including empty `no-write-paths` (FR-007)
-- [ ] T028 [US3] Update Gate 133's empty-`no-write-paths` fixtures in `.github/scripts/verify-write-boundary.py` and its fixture directory from "may write any path" to the three-path statement
-- [ ] T029 [P] [US3] Amend `specs/090-stage-write-boundary/contracts/write-boundary-mechanism.md` §2 and `specs/090-stage-write-boundary/contracts/write-boundary-gate.md` pass condition (b)
-- [ ] T030 [P] [US3] Amend `specs/114-subfolder-project-lifecycles/contracts/containment-and-trusted-checkout.md`: remove "Root lifecycles keep today's semantics" and record the broad-grant residual gap for git and gh prefixes
-- [ ] T031 [US3] Run `verify-write-boundary`, `verify-agent-grant-write-boundary` and the tooling-statement and tool-args gates by name
+- [x] T025 [P] [US3] Add fixture `root-overridden-no-write-paths` (must fail) and a passing fixture where the paths are present once, under `.github/scripts/fixtures/agent-grant-write-boundary/`
+- [x] T026 [US3] Implement check 4 (root denies, FR-008) in `.github/scripts/verify-agent-grant-write-boundary.py`: render `wing-commander-tool-args` for an empty project with `no-write-paths` empty and omitting each path
+- [x] T027 [US3] In `.github/actions/wing-commander-tool-args/action.yml`, always render the three `Edit(<normalized>**)`/`Write(<normalized>**)` denies and name them once in the write-paths statement, deduped on the normalized form (`normalize-write-path-prefix.sh`), for root and subfolder, including empty `no-write-paths` (FR-007)
+- [x] T028 [US3] Update Gate 133's empty-`no-write-paths` fixtures in `.github/scripts/verify-write-boundary.py` and its fixture directory from "may write any path" to the three-path statement
+- [x] T029 [P] [US3] Amend `specs/090-stage-write-boundary/contracts/write-boundary-mechanism.md` §2 and `specs/090-stage-write-boundary/contracts/write-boundary-gate.md` pass condition (b)
+- [x] T030 [P] [US3] Amend `specs/114-subfolder-project-lifecycles/contracts/containment-and-trusted-checkout.md`: remove "Root lifecycles keep today's semantics" and record the broad-grant residual gap for git and gh prefixes
+- [x] T031 [US3] Run `verify-write-boundary`, `verify-agent-grant-write-boundary` and the tooling-statement and tool-args gates by name
 
 **Checkpoint**: SC-004 holds.
 
@@ -106,10 +106,10 @@ Repository root paths: `.github/actions/`, `.github/workflows/`, `.github/script
 
 ## Phase 6: Polish and cross-cutting
 
-- [ ] T032 Grep `.github/scripts/` for waiver registers citing #1466 or #1488 (`grep -rnE '"#N"|issue *= *\([^)]*\bN\b'`) and repoint any to the Maintenance backlog issue (`decided_by` hits stay)
-- [ ] T033 [P] Add the broad-grant residual gap note (bare `Bash`, `Bash(git:*)`, `Bash(gh:*)`) to the gate contract in `specs/146-agent-grant-write-boundary/contracts/agent-grant-boundary-gate.md` only if wording drifted during build, and to `docs/reference.md`
-- [ ] T034 Run the quickstart.md steps 1-4 locally and confirm every one of the six bypass fixtures fails the gate and the fixed workflows pass
-- [ ] T035 Check that no workflow comment edit broke a byte-compare gate, by running the gates for each changed workflow by name
+- [x] T032 Grep `.github/scripts/` for waiver registers citing #1466 or #1488 (`grep -rnE '"#N"|issue *= *\([^)]*\bN\b'`) and repoint any to the Maintenance backlog issue (`decided_by` hits stay)
+- [x] T033 [P] Add the broad-grant residual gap note (bare `Bash`, `Bash(git:*)`, `Bash(gh:*)`) to the gate contract in `specs/146-agent-grant-write-boundary/contracts/agent-grant-boundary-gate.md` only if wording drifted during build, and to `docs/reference.md`
+- [x] T034 Run the quickstart.md steps 1-4 locally and confirm every one of the six bypass fixtures fails the gate and the fixed workflows pass
+- [x] T035 Check that no workflow comment edit broke a byte-compare gate, by running the gates for each changed workflow by name
 
 ---
 
