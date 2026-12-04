@@ -1,1 +1,11 @@
-{"issue": 1231, "spec_dir": "specs/148-directed-run-exclusion", "feature_num": "148", "stage": "implement", "iteration": 1, "spec_branch": "spec/148-directed-run-exclusion"}
+{
+  "issue": 1231,
+  "spec_dir": "specs/148-directed-run-exclusion",
+  "feature_num": "148",
+  "stage": "implement",
+  "iteration": 1,
+  "spec_branch": "spec/148-directed-run-exclusion",
+  "truncated_count": 0,
+  "truncated_tier": null,
+  "gate_suite_ready": true
+}
