@@ -20,6 +20,14 @@ A separate Maintenance-backlog fix makes the suite run, report-only, on every pu
 - **A red default branch goes to the front of the queue**, and the fix starts from the failing run itself rather than waiting for the next scheduled pass.
 - **The failing run dispatches the board loop; it does not fix anything itself.** The gate-suite workflow gains no agent and no write credential of its own. Triage, review and merge logic stays in the board loop, its one home.
 
+## Clarifications
+
+### Session 2026-12-04
+
+- Q: Should the re-run be skipped when the first failure is plainly a gate's own failure rather than a transport fault? → A: No. Always re-run once, whatever the failure (FR-001).
+- Q: What happens to a later confirmed-red run that fails a gate whose item is still open? → A: It adds its run link and any new suspect merges to the open item (FR-012).
+- Q: How is a fix that edits the failing gate's own script, fixtures or waiver treated? → A: It is opened and reviewed, then held under the loop's existing hold for a person to merge (FR-013).
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - A confirmed red default branch becomes one board item, worked first (Priority: P1)
@@ -64,7 +72,7 @@ The default branch stays red for several pushes while a fix is in progress. Each
 
 **Acceptance Scenarios**:
 
-1. **Given** an open red-default-branch item for a gate, **When** a later confirmed-red run fails the same gate, **Then** no second open item for that gate is created; the later run is handled as FR-012 decides.
+1. **Given** an open red-default-branch item for a gate, **When** a later confirmed-red run fails the same gate, **Then** no second open item for that gate is created; the later run adds its run link and any new suspect merges to the open item (FR-012).
 2. **Given** a board-loop run already in flight when a dispatch arrives, **When** that run finishes, **Then** the red-default-branch item is taken first by the next run, and the run in flight is not interrupted.
 
 ---
@@ -79,7 +87,7 @@ The cheapest way to turn a gate green is to weaken it. When the board loop's fix
 
 **Acceptance Scenarios**:
 
-1. **Given** a fix pull request for a red-default-branch item that changes the failing gate's own script, fixtures or waiver register, **When** the loop's merge step evaluates it, **Then** it applies the treatment FR-010 decides, never a silent automatic merge.
+1. **Given** a fix pull request for a red-default-branch item that changes the failing gate's own script, fixtures or waiver register, **When** the loop's merge step evaluates it, **Then** the fix pull request is still reviewed, and is held for a person to merge under the loop's existing hold rather than merged automatically (FR-013).
 
 ---
 
@@ -100,7 +108,7 @@ The cheapest way to turn a gate green is to weaken it. When the board loop's fix
 
 **Confirming the failure**
 
-- **FR-001**: When a gate-suite run on the default branch (a push to it or the daily schedule) ends with one or more failed jobs, the system MUST re-run the failed jobs once before treating the default branch as red. [NEEDS CLARIFICATION: Should the re-run be skipped when the first failure is plainly not a transport error (a gate step that exited with its own failure status rather than a download, checkout or runner fault), halving the time to the first fix attempt, or must every first failure be re-run?]
+- **FR-001**: When a gate-suite run on the default branch (a push to it or the daily schedule) ends with one or more failed jobs, the system MUST re-run the failed jobs once before treating the default branch as red. Every first failure is re-run, whatever its kind: the system MUST NOT skip the re-run because the failure looks like a gate's own failure rather than a transport fault (owner answer, 2026-12-04).
 - **FR-002**: The system MUST NOT re-run any default-branch suite run more than once for this feature.
 - **FR-003**: A run whose failed jobs pass on that re-run MUST NOT file an item or dispatch the board loop.
 - **FR-004**: A cancelled run, or a run on any branch other than the default branch (including every pull-request run), MUST NOT be re-run, file an item or dispatch the board loop through this feature.
@@ -117,12 +125,12 @@ The cheapest way to turn a gate green is to weaken it. When the board loop's fix
 
 - **FR-010**: When the board loop selects its next item and an open red-default-branch item is eligible, it MUST select that item ahead of every ordinary backlog line and every other eligible issue. When a board-loop run is already in flight, the dispatch MUST NOT interrupt it; the item MUST be the first one the next board-loop run selects.
 - **FR-011**: The board loop MUST work a red-default-branch item through the same triage, route, fix, review, merge and prove steps, size-and-path backstop, merge conditions and kill switches as any other item, triaging against the current default branch. It MUST NOT revert a merge for this item.
-- **FR-012**: While a red-default-branch item for a gate is open, a later confirmed-red run that fails the same gate MUST NOT open a second item for it. [NEEDS CLARIFICATION: Should the later run add its run link and new suspect merges to the open item (one item per broken gate until it is fixed), or be dropped as a duplicate with no record beyond its own run log?]
-- **FR-013**: A fix pull request for a red-default-branch item that changes the failing gate's own script, its fixtures, or a waiver register entry for that gate MUST NOT be merged by the board loop without a person. [NEEDS CLARIFICATION: Should such a fix be held for a person under the loop's existing hold (`board:stalled`, or the line annotation for a backlog line) while still being reviewed, or should the loop refuse to open that fix at all and only report the item for a person?]
+- **FR-012**: While a red-default-branch item for a gate is open, a later confirmed-red run that fails the same gate MUST NOT open a second item for it. Instead it MUST add its run link, and any suspect merges the open item does not already list, to that open item, so there is one item per broken gate until it is fixed (owner answer, 2026-12-04).
+- **FR-013**: A fix pull request for a red-default-branch item that changes the failing gate's own script, its fixtures, or a waiver register entry for that gate MUST NOT be merged by the board loop without a person. The loop MUST still open and review such a fix, then hold it for a person to merge under the loop's existing hold (`board:stalled`, or the line annotation for a backlog line) rather than merge it (owner answer, 2026-12-04).
 
 **Reporting**
 
-- **FR-014**: Every red-default-branch run that files, updates, or declines to file an item (re-run passed, re-run could not start, duplicate) MUST state in its own run summary which of those happened and why.
+- **FR-014**: Every red-default-branch run that files an item, updates an open one (FR-012), or declines to file (re-run passed, re-run could not start) MUST state in its own run summary which of those happened and why.
 - **FR-015**: Every decision this feature adds — re-run, file, update, dispatch, select-first, hold — MUST have a checked-in fixture that exercises its failure branch (constitution VIII).
 - **FR-016**: The repository's reference documentation MUST list the new behaviour, its trigger, and any switch it adds, as `docs/reference.md` requires of a new loop or default.
 

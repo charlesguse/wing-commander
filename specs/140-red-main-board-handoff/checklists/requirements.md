@@ -13,7 +13,7 @@
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain
+- [x] No [NEEDS CLARIFICATION] markers remain
 - [x] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
@@ -31,5 +31,5 @@
 
 ## Notes
 
-- Three [NEEDS CLARIFICATION] markers remain (FR-001 re-run skip, FR-012 duplicate handling, FR-013 gate-weakening hold); they go to the clarify stage on #1450.
+- The three clarification markers (FR-001 re-run skip, FR-012 duplicate handling, FR-013 gate-weakening hold) were resolved from the answer on #1450 (2026-12-04): always re-run once; a later red run updates the open item; a gate-weakening fix is reviewed and then held for a person.
 - Names that appear (`board:stalled`, `WING_COMMANDER_BOARD_AUTO_MERGE`, `docs/reference.md`) are this repository's existing governance vocabulary, cited to bound scope, not implementation choices.
