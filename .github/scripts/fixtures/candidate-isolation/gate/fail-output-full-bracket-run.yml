@@ -1,0 +1,12 @@
+# expect: fail interpolated into run: text
+# register: [{"job":"cand","class":"candidate","claim-outputs":["passed"]},{"job":"cred","class":"credentialed"}]
+jobs:
+  cand:
+    permissions:
+      contents: read
+    steps:
+      - run: echo
+  cred:
+    needs: [cand]
+    steps:
+      - run: echo ${{ needs['cand'].outputs['passed'] }}

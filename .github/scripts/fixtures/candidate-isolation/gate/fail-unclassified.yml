@@ -1,0 +1,12 @@
+# expect: fail unclassified job
+# register: [{"job":"cand","class":"candidate"}]
+jobs:
+  cand:
+    permissions:
+      contents: read
+    steps:
+      - run: echo
+  extra:
+    needs: cand
+    steps:
+      - run: echo

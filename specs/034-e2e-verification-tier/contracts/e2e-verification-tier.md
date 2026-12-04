@@ -138,7 +138,26 @@ e2e-stage:
     # 5. Commit e2e-scaffold's tree onto it as data and push it (FR-022: the
     #    branch reflects the scaffold even when the agent never completes).
     # 6. Best-effort: if passed, commit e2e-agent's tree on top as data and
-    #    push it (non-gating — failure here does not flip `passed`).
+    #    push it (non-gating — failure here does not flip `passed`). Only
+    #    this push is best-effort; handing the tree to e2e-stage is not
+    #    (6a, spec 136 FR-007).
+    # 6a. When e2e-agent claims a pass, validate its result envelope
+    #    (kind e2e-agent) as data (validate_candidate_result.py, spec 136).
+    #    A refusal -- missing, malformed, wrong run, stale attempt,
+    #    oversized, hash mismatch, or an artifact that disagrees with the
+    #    claim -- FAILS e2e-stage, so verify's end-to-end tier fails and the
+    #    candidate takes the failure arm. This runs after step 5, so the
+    #    scaffold still reaches the scratch branch.
+    #    A pass whose output never reached e2e-stage (e2e-agent's
+    #    output-uploaded is not true, or the download failed) is a hand-off
+    #    failure, reported as a stage/infrastructure problem rather than a
+    #    refusal; it fails e2e-stage the same way. This holds when the
+    #    failure is e2e-agent's own (its bundle, envelope write or upload,
+    #    each continue-on-error in that job): a pass claim without its
+    #    result is never acted on (spec 136, FR-007 and SC-004), so a
+    #    runner fault in the hand-off fails the tier rather than passing it
+    #    unvalidated. e2e-stage's agent-result
+    #    output (not-handed-off | refused | accepted) is how verify words it.
     # 7. Fail unless e2e-agent succeeded.
     # Steps 5 and 6 read only each bundle's HEAD tree (git plumbing,
     # _shared/candidate-output.sh), never check it out, run git with hooks,
