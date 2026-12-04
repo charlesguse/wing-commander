@@ -40,7 +40,7 @@
 
 ### Asking (FR-002, FR-003)
 
-- [ ] T008 [P] [US1] Add a failing fixture to the `wc_message_parts` verifier gate for the line-identifier part; extend `wc_message_parts.py` with that part only, reusing `render_explanation` and `render_options` (FR-003, research R6).
+- [X] T008 [P] [US1] Add a failing fixture to the `wc_message_parts` verifier gate for the line-identifier part; extend `wc_message_parts.py` with that part only, reusing `render_explanation` and `render_options` (FR-003, research R6).
 - [ ] T009 [US1] In `board-loop.yml` post the question on #889 for a `fix-one-decision` route via the shared renderer (quoted line, issue, why it matters, >= 2 options, evidence, recommendation, `bl-` id) and annotate the line `asked` through `board_backlog_edit.py` (FR-002).
 
 ### Answering (FR-004, FR-004a, SC-002)
@@ -83,7 +83,7 @@
 
 - [ ] T022 [P] Update `docs/reference.md` if the new route changes any listed loop, default, limit or switch (CLAUDE.md says which changes must update it); skip if none does.
 - [ ] T023 Run the gates for the changed files by name (`verify-board-backlog-lines`, `verify-board-route-backstop`, `verify-board-decision-answer`, the `wc_message_parts` verifier, the Board status gate and any workflow-comment gate) and fix failures; follow quickstart.md steps 1-4.
-- [ ] T024 Add the "single home" check: assert in the nearest existing gate that the question is rendered only by `wc_message_parts` (no second renderer) (FR-003).
+- [X] T024 Add the "single home" check: assert in the nearest existing gate that the question is rendered only by `wc_message_parts` (no second renderer) (FR-003).
 
 ---
 
