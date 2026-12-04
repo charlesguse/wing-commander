@@ -42,12 +42,24 @@ converts an untracked artifact into a loud one.
   stays on the PR" — extending the current spec's own scope is not
   "larger than the PR").
 - **`new-spec`**: `pr-conversation.act` opens a new GitHub issue
-  (`drafted-content.issue-title`/`.issue-body`) and applies the
-  `spec-request` label (research.md D7) — the same label
-  `wing-commander-1-intake.yml` already gates its own trigger on, so intake
-  picks the new issue up with no new entry point. This **is** a
-  `SpinOffArtifact` (`kind: new-lifecycle-issue`) — outstanding task item
-  required.
+  (`drafted-content.issue-title`/`.issue-body`) labelled `spec-proposal`,
+  never `spec-request` (Maintenance backlog line `bl-cd9207b6`, owner
+  decision 2026-12-03, replacing research.md D7's `spec-request`). Only the
+  repository owner applies `spec-request`, which is the label
+  `wing-commander-1-intake.yml` gates its trigger on, so the proposal starts
+  nothing: the owner promotes it by adding `spec-request`, or closes it —
+  the rule the board loop has followed since #901. The label is created by
+  `wing-commander-board-labels` (`labels: spec-proposal`) before the act
+  agent runs; the agent creates no label. The proposal is then listed under
+  the Roadmap issue's "Proposed" header through
+  `board_roadmap.record_proposal()`, the board loop's own path, best effort
+  (a repository with no Roadmap issue gets a run-summary note). Only an
+  issue that carries `spec-proposal` and that the App opened is listed: the
+  issue number is the agent's own report, so any other issue it names gets
+  a warning and no Roadmap line. This **is**
+  a `SpinOffArtifact` (`kind: new-lifecycle-issue`) — outstanding task item
+  required. Gate 93 (`verify-issue-context-single-home.py`, check 8) keeps
+  `pr-conversation.yml` from applying `spec-request`.
 
 ## `small-unrelated-change` (FR-007, research.md D8)
 
@@ -82,7 +94,7 @@ converts an untracked artifact into a loud one.
    `issue-body` from the drafted `pr-body` plus an appended note naming
    the file paths and the measured size (files touched, lines changed)
    that tripped the backstop, so the spun-off issue records *why* it
-   became a spec request instead of a small PR. This mirrors the
+   became a spec proposal instead of a small PR. This mirrors the
    contract's normal rule for drafted content generally —
    validated/derived deterministically, never left for the agent to
    improvise from a diff it wasn't given the fields for.

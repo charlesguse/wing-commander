@@ -41,6 +41,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from board_item_marker import (BUMP_VERIFICATION_MARKER, is_loop_marker_author,  # noqa: E402
+                               app_slug as _slug,
                                last_converged_review_head, marker_regexes, read_marker_payload,
                                render_bump_verification, render_marker)
 from board_prove import actions_only  # noqa: E402
@@ -105,17 +106,6 @@ FIX_BRANCH_RE = re.compile(r"fix/\d+-[a-z0-9-]{1,40}")
 # A spec, plan or lifecycle (final implementation) PR is never a candidate
 # (FR-012); the fix-branch shape already excludes them, this names the reason.
 NON_CANDIDATE_BRANCH_PREFIXES = ("spec/", "plan/", "lifecycle/")
-
-
-def _slug(login):
-    """`app/<slug>`, `<slug>[bot]` and `<slug>` name the same App across the
-    REST and `gh pr view` shapes."""
-    login = (login or "").strip()
-    if login.startswith("app/"):
-        login = login[len("app/"):]
-    if login.endswith("[bot]"):
-        login = login[:-len("[bot]")]
-    return login.lower()
 
 
 def _is_bot(login, bot_login):

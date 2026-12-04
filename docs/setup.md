@@ -203,7 +203,7 @@ Create these labels (Issues → Labels):
 | Label | Purpose |
 |---|---|
 | `spec-request` | **The approval gate.** A maintainer applying this to an issue admits it into the pipeline. |
-| `spec-proposal` | Applied by the board loop (`board-loop.yml`) to spec-shaped work it files. It never starts intake; the owner promotes a proposal by adding `spec-request`, or closes it. Created by the loop on first use. The board loop never selects an issue carrying `spec-proposal` or `spec-request` — adding `spec-request` to an issue hands it to the feature lifecycle, and any fix PR the loop had open for it is left for a human |
+| `spec-proposal` | Applied by the board loop (`board-loop.yml`) to spec-shaped work it files, and by the PR conversation stage (`pr-conversation.yml`) to a request on a PR that needs its own spec. It never starts intake; the owner promotes a proposal by adding `spec-request`, or closes it. Created by either workflow on first use. The board loop never selects an issue carrying `spec-proposal` or `spec-request` — adding `spec-request` to an issue hands it to the feature lifecycle, and any fix PR the loop had open for it is left for a human |
 | `stage:spec` | Spec is being drafted / awaiting review |
 | `stage:clarify` | Spec has open clarification questions |
 | `stage:plan` | Plan PR in flight |

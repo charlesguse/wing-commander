@@ -386,8 +386,9 @@ change to the tiering above.
   lifecycle. The board loop (constitution X) acts on an issue a maintainer
   authored or labeled, or one the pipeline filed under a label only it
   applies; anything else gets a read-only triage proposal. Spec-shaped
-  work the loop finds is filed as a `spec-proposal`, which never starts
-  intake: only the owner's own `spec-request` does. A fix-shaped change
+  work the loop finds, or a PR conversation spins off, is filed as a
+  `spec-proposal`, which never starts intake: only the owner's own
+  `spec-request` does. A fix-shaped change
   the loop cannot push (a workflow file, while
   `WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS` is off) is held under `board:stalled` for a maintainer, never filed
   as a spec.
@@ -1391,7 +1392,9 @@ special standing. A
   reply says no dispatch was configured) — the same opt-in chaining
   contract every other stage uses, with zero trace left on the lifecycle
   issue; `new-functionality` warranting its own spec opens a
-  `spec-request`-labeled issue, picked up by intake with no new entry point;
+  `spec-proposal`-labeled issue, listed on the Roadmap issue's "Proposed"
+  list, best effort, that starts nothing until the owner adds
+  `spec-request` (the stage never applies `spec-request` itself);
   `small-unrelated-change` opens a PR to the default branch when a
   deterministic size backstop (≤ 3 files, ≤ 40 changed lines) holds, and
   re-routes to a new spec issue instead when it doesn't, regardless of the
@@ -1405,7 +1408,7 @@ special standing. A
   dispatched) — or, if it already finished, reports what that run's own
   reply already said rather than implying it was prevented.
 
-Every artifact this stage creates outside the PR (a new lifecycle issue, a
+Every artifact this stage creates outside the PR (a spec proposal, a
 small-unrelated-change PR, a permission-request PR) is cross-linked from the
 lifecycle issue as one unchecked `OutstandingTaskItem` line, the single
 mechanism every spin-off route posts through — never left to the agent's own

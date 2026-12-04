@@ -30,17 +30,29 @@
 # intake), so spec-proposal replaced spec-request here. spec-request
 # itself is still created by docs/setup.md's bootstrap, which the owner
 # needs anyway.
+#
+# Maintenance backlog line bl-cd9207b6 (owner decision 2026-12-03):
+# pr-conversation.yml's new-spec spin-off files a spec-proposal too, so this
+# stays the label's one home and pr-conversation calls it with
+# `labels: spec-proposal` -- a published stage creates no board:* label in
+# an adopter's repository.
 name: wing-commander-board-labels
 description: >
-  Idempotently creates board-loop.yml's own board:stalled, board:owned,
-  spec-proposal, and disposition:duplicate labels so its --add-label /
-  --label call sites never depend on any of them already existing in the
-  target repo.
+  Idempotently creates the board:stalled, board:owned, spec-proposal, and
+  disposition:duplicate labels (all four, or the `labels` subset) so the
+  --add-label / --label call sites of board-loop.yml and pr-conversation.yml
+  never depend on any of them already existing in the target repo.
 
 inputs:
   token:
     description: GH_TOKEN with issues:write on the target repo (the wing-commander-bot App token)
     required: true
+  labels:
+    description: >
+      Whitespace-separated subset of the four labels to create. Default: all
+      four (board-loop.yml). pr-conversation.yml passes `spec-proposal`.
+    required: false
+    default: "board:stalled board:owned spec-proposal disposition:duplicate"
 
 runs:
   using: composite
@@ -49,9 +61,23 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.token }}
+        LABELS: ${{ inputs.labels }}
       run: |
         set -uo pipefail
-        # All four creates always run -- a failed board:stalled create must
+        # One parse of the input, any whitespace between names (a `labels: |`
+        # block separates them with newlines), read by both the check below
+        # and wanted() (code review of #1481, pass 1).
+        known=" board:stalled board:owned spec-proposal disposition:duplicate "
+        requested=" "
+        for name in $LABELS; do
+          case "$known" in
+            *" $name "*) ;;
+            *) echo "::warning::wing-commander-board-labels: unknown label '$name' in the labels input -- it is not one of the four this composite creates." ;;
+          esac
+          requested="$requested$name "
+        done
+        wanted() { case "$requested" in *" $1 "*) return 0 ;; esac; return 1; }
+        # Every requested create always runs -- a failed board:stalled create must
         # never skip the board:owned, spec-proposal, or disposition:duplicate
         # creates (or vice versa). The caller step is continue-on-error:
         # true (board-loop.yml), so exiting non-zero here is safe and is
@@ -60,19 +86,19 @@ runs:
         # (wing-commander-durable-failure-issue/action.yml's own
         # ::warning:: pattern, action.yml:228-229).
         status=0
-        if ! gh label create "board:stalled" -R "$GITHUB_REPOSITORY" --color B60205 --description "Board loop: stalled awaiting a human (CLAUDE.md board-loop rules)" --force; then
+        if wanted board:stalled && ! gh label create "board:stalled" -R "$GITHUB_REPOSITORY" --color B60205 --description "Board loop: stalled awaiting a human (CLAUDE.md board-loop rules)" --force; then
           echo "::warning::wing-commander-board-labels: gh label create failed for board:stalled -- board-loop.yml's --add-label \"board:stalled\" call sites may fail until this label exists."
           status=1
         fi
-        if ! gh label create "board:owned" -R "$GITHUB_REPOSITORY" --color 0E8A16 --description "Board loop: this PR was opened by board-loop.yml" --force; then
+        if wanted board:owned && ! gh label create "board:owned" -R "$GITHUB_REPOSITORY" --color 0E8A16 --description "Board loop: this PR was opened by board-loop.yml" --force; then
           echo "::warning::wing-commander-board-labels: gh label create failed for board:owned -- board-loop.yml's --label board:owned call sites may fail until this label exists."
           status=1
         fi
-        if ! gh label create "spec-proposal" -R "$GITHUB_REPOSITORY" --color C5DEF5 --description "Board loop: spec-shaped work awaiting the owner; add spec-request to start intake" --force; then
-          echo "::warning::wing-commander-board-labels: gh label create failed for spec-proposal -- board-loop.yml's --label spec-proposal call sites may fail until this label exists."
+        if wanted spec-proposal && ! gh label create "spec-proposal" -R "$GITHUB_REPOSITORY" --color C5DEF5 --description "Spec-shaped work awaiting the owner; add spec-request to start intake" --force; then
+          echo "::warning::wing-commander-board-labels: gh label create failed for spec-proposal -- the --label spec-proposal filings (board-loop.yml, pr-conversation.yml's act agent) may fail until this label exists."
           status=1
         fi
-        if ! gh label create "disposition:duplicate" -R "$GITHUB_REPOSITORY" --color B60205 --description "Board loop: this issue was closed as a duplicate of the spec proposal routed for it" --force; then
+        if wanted disposition:duplicate && ! gh label create "disposition:duplicate" -R "$GITHUB_REPOSITORY" --color B60205 --description "Board loop: this issue was closed as a duplicate of the spec proposal routed for it" --force; then
           echo "::warning::wing-commander-board-labels: gh label create failed for disposition:duplicate -- board-loop.yml's --add-label \"disposition:duplicate\" call sites may fail until this label exists."
           status=1
         fi

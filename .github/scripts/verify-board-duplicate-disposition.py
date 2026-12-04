@@ -243,8 +243,12 @@ class _RoadmapGh:
     `drop_writes` writes that a concurrent editor overwrites."""
 
     def __init__(self, body, tracking=None, drop_writes=0, list_fails=False, title=PROPOSAL_TITLE,
-                 state="OPEN", verify_fails=False):
+                 state="OPEN", verify_fails=False, filing=None):
         self.body = body
+        # The issue's labels/author, read only for a pr-conversation filing.
+        self.filing = filing if filing is not None else {
+            "labels": [{"name": "spec-proposal"}],
+            "author": {"login": "app/wing-commander-bot", "is_bot": True}}
         self.state = state
         self.verify_fails = verify_fails
         self.tracking = _tracking() if tracking is None else tracking
@@ -263,6 +267,8 @@ class _RoadmapGh:
             return FakeProc(stdout="".join(json.dumps(i) + "\n" for i in self.tracking))
         if _is_title_read(args):
             return FakeProc(stdout="{0}\t{1}\n".format(self.state, self.title))
+        if args[:3] == ["gh", "issue", "view"] and "labels,author" in args:
+            return FakeProc(stdout=json.dumps(self.filing))
         raise AssertionError("unexpected gh call: {0!r}".format(args))
 
     def fetch(self, issue):
@@ -660,6 +666,148 @@ _case("R15: the line goes directly under the label, the label directly under the
 
 _case("R16: title escaping, two Proposed headings, an owner's list under the label",
       _case_r16_review_pass_4_shapes)
+
+
+# Maintenance backlog line bl-cd9207b6 (owner decision 2026-12-03):
+# pr-conversation's new-spec spin-off files a spec-proposal and lists it
+# through this same record_proposal(), as `board_roadmap.py --proposal N
+# --pull-request M`. A repository with no Roadmap (most adopters of the
+# published stage) gets a summary note there, never a warning.
+def _record_quietly(gh, **kwargs):
+    import contextlib
+    import io
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        outcome, _msg = gh.record(**kwargs)
+    return outcome, err.getvalue()
+
+
+def _case_r17_pr_conversation_line():
+    gh = _RoadmapGh(_fixture("roadmap-body.md"))
+    outcome, _warn = _record_quietly(gh, line_id=None, pull_request=1500)
+    want = "- #4242: {0}. Filed by pr-conversation {1} from PR #1500.\n".format(PROPOSAL_TITLE, TODAY)
+    if outcome != "applied" or want not in gh.body or "board loop {0}".format(TODAY) in gh.body:
+        return False
+    # A pr-conversation line continues the pipeline's own sub-list, so the
+    # next line joins it rather than being set apart from it.
+    newer = "- #4343: y. Filed by the board loop {0} from issue #7.\n".format(TODAY)
+    return newer + want in brm.add_line(gh.body, 4343, newer.rstrip("\n"))
+
+
+_case("R17: a pr-conversation proposal names its PR and joins the pipeline's sub-list",
+      _case_r17_pr_conversation_line)
+
+
+def _case_r18_roadmap_optional():
+    gh = _RoadmapGh(_fixture("roadmap-body.md"), tracking=_tracking(roadmap=False))
+    outcome, warn = _record_quietly(gh, line_id=None, pull_request=1500, roadmap_optional=True)
+    if outcome != brm.NOT_FOUND or "::warning::" in warn or gh.writes:
+        return False
+    # Without roadmap_optional (the board loop) a missing Roadmap still warns.
+    outcome, warn = _record_quietly(_RoadmapGh(_fixture("roadmap-body.md"), tracking=_tracking(roadmap=False)))
+    if outcome != brm.NOT_FOUND or "::warning::" not in warn:
+        return False
+    # Two Roadmaps is never "no Roadmap": it warns even when optional.
+    two = _tracking(extra=[dict(_tracking()[1], number=891)])
+    outcome, warn = _record_quietly(_RoadmapGh(_fixture("roadmap-body.md"), tracking=two),
+                                    line_id=None, pull_request=1500, roadmap_optional=True)
+    return outcome == brm.NOT_FOUND and "::warning::" in warn
+
+
+_case("R18: pr-conversation without a Roadmap is a note; the board loop and an ambiguous Roadmap warn",
+      _case_r18_roadmap_optional)
+
+
+def _case_r19_cli():
+    seen = []
+    saved = brm.record_proposal
+    brm.record_proposal = lambda number, **kwargs: seen.append((number, kwargs)) or ("failed", "x")
+    try:
+        code = brm.main(["--proposal", "4242", "--pull-request", "1500"])
+    finally:
+        brm.record_proposal = saved
+    return code == 0 and seen == [(4242, {"pull_request": 1500, "roadmap_optional": True})]
+
+
+_case("R19: board_roadmap.py --proposal/--pull-request lists it as pr-conversation's, exit 0 whatever happened",
+      _case_r19_cli)
+
+
+def _case_r20_reported_issue_must_be_the_bots_proposal():
+    """Code review of #1481, pass 1: the issue number pr-conversation lists
+    is the act agent's own report. An issue without `spec-proposal`, or one
+    the App did not open, is never written to the Roadmap; it warns."""
+    good = _RoadmapGh(_fixture("roadmap-body.md"))
+    if _record_quietly(good, line_id=None, pull_request=1500)[0] != "applied":
+        return False
+    for filing in ({"labels": [], "author": {"login": "app/wing-commander-bot", "is_bot": True}},
+                   {"labels": [{"name": "spec-proposal"}], "author": {"login": "someone", "is_bot": False}},
+                   {"labels": [{"name": "spec-proposal"}],
+                    "author": {"login": "wing-commander-bot", "is_bot": False}}):
+        gh = _RoadmapGh(_fixture("roadmap-body.md"), filing=filing)
+        outcome, warn = _record_quietly(gh, line_id=None, pull_request=1500, roadmap_optional=True)
+        if outcome != brm.NOT_PROPOSAL or gh.writes or "::warning::" not in warn:
+            return False
+    # The board loop's own filings are not re-read: it opened them itself.
+    gh = _RoadmapGh(_fixture("roadmap-body.md"), filing={"labels": []})
+    return gh.record()[0] == "applied" and not any("labels,author" in c for c in gh.calls)
+
+
+_case("R20: pr-conversation lists only a spec-proposal the App opened; the agent's other reports warn",
+      _case_r20_reported_issue_must_be_the_bots_proposal)
+
+
+def _case_r21_app_login_rule_has_one_home():
+    """Code review of #1481, pass 2: bot_filed_proposal() compares App
+    logins through the rule's one home, never a pasted copy of it, so a fix
+    to the `app/<slug>` / `<slug>[bot]` rule reaches both it and
+    board_merge (CLAUDE.md "Shared logic has exactly one home"). Pass 3
+    moved that home to board_item_marker.app_slug() (R22 says why)."""
+    import re
+    import board_item_marker
+    import board_merge
+    with open(brm.__file__, encoding="utf-8") as fh:
+        source = fh.read()
+    home = getattr(board_item_marker, "app_slug", None)
+    return (home is not None and brm._slug is home and board_merge._slug is home
+            and not re.search(r"^def _slug\(", source, re.MULTILINE))
+
+
+_case("R21: board_roadmap reads App logins through board_item_marker.app_slug(), its one home",
+      _case_r21_app_login_rule_has_one_home)
+
+
+def _case_r22_roadmap_cli_imports_without_pyyaml():
+    """Code review of #1481, pass 3: pr-conversation's Roadmap step runs
+    `python3 -I board_roadmap.py` inside the adopter's container-image,
+    whose contract (required-tools.txt) does not include PyYAML. Importing
+    board_merge for its login rule pulled in board_prove's module-level
+    `import yaml`, so the step died with ModuleNotFoundError and failed the
+    leg that had already filed the proposal. board_roadmap must import, and
+    its CLI must start, with `yaml` unimportable."""
+    import subprocess
+    import sys
+    scripts = os.path.dirname(os.path.abspath(brm.__file__))
+    probe = (
+        "import sys\n"
+        "class _NoYaml:\n"
+        "    def find_spec(self, name, path=None, target=None):\n"
+        "        if name == 'yaml' or name.startswith('yaml.'):\n"
+        "            raise ModuleNotFoundError(\"No module named 'yaml'\", name='yaml')\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, _NoYaml())\n"
+        "sys.path.insert(0, sys.argv[1])\n"
+        "import board_roadmap\n"
+        "print('imported')\n")
+    proc = subprocess.run([sys.executable, "-I", "-c", probe, scripts],
+                          capture_output=True, text=True)
+    assert proc.returncode == 0 and proc.stdout.strip() == "imported", (
+        "board_roadmap does not import without PyYAML: " + (proc.stderr.strip().splitlines() or ["?"])[-1])
+    return True
+
+
+_case("R22: board_roadmap (pr-conversation's Roadmap step) imports in an image without PyYAML",
+      _case_r22_roadmap_cli_imports_without_pyyaml)
 
 
 def run(verbose=True):
