@@ -1,1 +1,11 @@
-{"issue": 1444, "spec_dir": "specs/141-merge-candidate-redrive", "feature_num": "141", "stage": "implement", "iteration": 1, "spec_branch": "spec/141-merge-candidate-redrive"}
+{
+  "issue": 1444,
+  "spec_dir": "specs/141-merge-candidate-redrive",
+  "feature_num": "141",
+  "stage": "implement",
+  "iteration": 1,
+  "spec_branch": "spec/141-merge-candidate-redrive",
+  "truncated_count": 0,
+  "truncated_tier": null,
+  "gate_suite_ready": true
+}
