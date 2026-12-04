@@ -85,6 +85,29 @@ def run():
     if "```" not in fenced or "untrusted" not in fenced:
         failures += 1
         print("::error::verify-board-decision-answer: a custom answer is not fenced")
+    # The Options part round-trips: the keys the question renders are the
+    # keys the parser accepts, and the bound option's line is found again.
+    text = bda.options_text([{"key": "a", "summary": "first `x`", "implications": "cheap"},
+                             {"key": "b", "summary": "second"}])
+    qbody = bda.QUESTION_MARKER.format(ID) + "\n" + text
+    if bda.option_keys(qbody) != ["a", "b"] or "`x`" in (bda.option_line(qbody, "a") or "`x`"):
+        failures += 1
+        print("::error::verify-board-decision-answer: options_text/option_keys do not round-trip")
+    question = {"id": 10, "created_at": "2026-01-01T00:00:10Z", "body": qbody,
+                "user": {"login": BOT, "type": "Bot"}, "html_url": "https://example/q"}
+    comments = [question, reply(11, ID + " b")]
+    lines = [{"id": ID, "text": "the line", "state": "asked", "checked": False, "detail": "10"}]
+    got = bda.pending(comments, lines, BOT)
+    if [(g["line_id"], g["result"]["option"]) for g in got] != [(ID, "b")]:
+        failures += 1
+        print("::error::verify-board-decision-answer: pending() did not bind the asked line: {0!r}".format(got))
+    if bda.pending(comments, [dict(lines[0], state="in-progress")], BOT):
+        failures += 1
+        print("::error::verify-board-decision-answer: pending() read a line that is not asked")
+    bound = bda.bound_answer(comments + [app(12, marker(11))], ID, BOT)
+    if not bound or bound["option"] != "a" or bound["question_url"] != "https://example/q":
+        failures += 1
+        print("::error::verify-board-decision-answer: bound_answer() read {0!r}".format(bound))
     return failures
 
 

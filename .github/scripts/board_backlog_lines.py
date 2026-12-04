@@ -109,7 +109,7 @@ ANNOTATE_FROM = {
     "in-progress": (None, "in-progress", "answered"),
     "held": (None, "in-progress", "held", "answered"),
     "proposal": (None, "in-progress", "proposal", "answered"),
-    "asked": (None,),
+    "asked": (None, "in-progress"),
     "answered": ("asked",),
 }
 

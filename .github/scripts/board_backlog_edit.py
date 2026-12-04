@@ -126,6 +126,9 @@ def _operations(op, line_id, detail, url="", marker=None):
         # --detail and "<option> <answer id>" in --url.
         "ask": (lambda b: bbl.ask(b, line_id, detail, url), "asked", False),
         "answer": (lambda b: bbl.annotate(b, line_id, "answered", detail), "answered", False),
+        # `ask-claimed`: the route asks about a line the loop already claimed
+        # (--detail: the question comment id); the id is kept.
+        "ask-claimed": (lambda b: bbl.annotate(b, line_id, "asked", detail), "asked", False),
         "restore": (lambda b: bbl.restore_answered(b, line_id, detail, *_restore_args(url)),
                     "answered", False),
     }
@@ -146,7 +149,7 @@ def _operations(op, line_id, detail, url="", marker=None):
             return (line["detail"] or "").endswith(bbl._sanitise(detail))
         if op == "ask":
             return (line["detail"] or "") == bbl._sanitise(url)
-        if op == "answer":
+        if op in ("answer", "ask-claimed"):
             return (line["detail"] or "") == bbl._sanitise(detail)
         if op in ("progress", "hold", "route-proposal", "tick-evidence", "tick-fixed"):
             return (line["detail"] or "") == bbl._sanitise(detail)

@@ -36,18 +36,18 @@
 - [X] T004 [P] [US1] Create the replay corpus `fixtures/one-decision/sc001/corpus.json` with #1204, #1209, #1210, #1211 (option drafts, expected `fix-one-decision` when at least two drafts pass) and negatives #1174, #1185 (research R9, SC-001).
 - [X] T005 [US1] Add failing cases to `verify-board-route-backstop.py`: the corpus replay recording each draft's verdict; fewer than two passing drafts gives `spec` with reason `one_decision_options_failed`; `contract_widening` and `over_threshold` override the agent; an issue given `fix-one-decision` keeps today's routing.
 - [X] T006 [US1] In `board_route_backstop.py` add `fix-one-decision` to `PROPOSAL_CATEGORIES`, an `options` input (`{key, summary, implications, draft_diff}`, route proposal in data-model.md), the per-option vetting in `route()`, and `normalize_category` handling for issues (research R5; contract "route(...)").
-- [ ] T007 [US1] Add the `fix-one-decision` category and `options` array (>= 2 entries) to the route agent's output schema and prompt in `.github/workflows/board-loop.yml`, with a one-decision line routed only for backlog lines (FR-001).
+- [X] T007 [US1] Add the `fix-one-decision` category and `options` array (>= 2 entries) to the route agent's output schema and prompt in `.github/workflows/board-loop.yml`, with a one-decision line routed only for backlog lines (FR-001).
 
 ### Asking (FR-002, FR-003)
 
 - [X] T008 [P] [US1] Add a failing fixture to the `wc_message_parts` verifier gate for the line-identifier part; extend `wc_message_parts.py` with that part only, reusing `render_explanation` and `render_options` (FR-003, research R6).
-- [ ] T009 [US1] In `board-loop.yml` post the question on #889 for a `fix-one-decision` route via the shared renderer (quoted line, issue, why it matters, >= 2 options, evidence, recommendation, `bl-` id) and annotate the line `asked` through `board_backlog_edit.py` (FR-002).
+- [X] T009 [US1] In `board-loop.yml` post the question on #889 for a `fix-one-decision` route via the shared renderer (quoted line, issue, why it matters, >= 2 options, evidence, recommendation, `bl-` id) and annotate the line `asked` through `board_backlog_edit.py` (FR-002).
 
 ### Answering (FR-004, FR-004a, SC-002)
 
 - [X] T010 [P] [US1] Create `verify-board-decision-answer.py` with fixtures for a valid answer, non-maintainer, bot, the App, reply before the question, wrong id, withdrawn or already-answered question, two options, a second qualifying reply (`not_taken`), a reply carrying extra instructions, and a Custom reply (only the Custom line, fenced). Register the gate so `run-local-gates.py` finds it.
 - [X] T011 [US1] Create `board_decision_answer.py` with pure `parse(comments, question, bot_login)` returning `answered(option|custom, custom_text, comment_id)`, `not_taken(comment_id)` or `ignored` (contract "Answer parser"; data-model "Answer").
-- [ ] T012 [US1] In `board-loop.yml` call the parser for each `asked` line: on `answered`, annotate the line `answered` (id kept, option bound), write the App-authored line marker comment `<!-- wing-commander-line-marker id=… option=… answer=… held=… -->` (data-model.md `Line marker`), and on `not_taken` post the App's not-taken note on #889 (FR-004a, FR-005a).
+- [X] T012 [US1] In `board-loop.yml` call the parser for each `asked` line: on `answered`, annotate the line `answered` (id kept, option bound), write the App-authored line marker comment `<!-- wing-commander-line-marker id=… option=… answer=… held=… -->` (data-model.md `Line marker`), and on `not_taken` post the App's not-taken note on #889 (FR-004a, FR-005a).
 
 ### Line state: selection, hold, release, withdrawal (FR-005b-e, SC-004)
 
@@ -58,9 +58,9 @@
 
 ### Fixing and final-diff check (FR-006, FR-006a, FR-009)
 
-- [ ] T017 [US1] In `board-loop.yml` pass the bound option to the fix prompt as a fenced untrusted-data block (never prose instructions), skip re-routing for an offered option, and make the fix PR's first comment link both the question and the answer comments (FR-006; research R7).
-- [ ] T018 [US1] Add a failing case to `verify-board-route-backstop.py` for a final diff with a spec verdict, then wire `route_final_diff` in `board-loop.yml` for an answered line: on a spec verdict record the failure on #889, open no PR and file a `spec-proposal` citing the answer (FR-006a).
-- [ ] T019 [US1] In `board-loop.yml` route a `custom` answer back through `route()` with only the Custom line's fenced text bound; on a fix verdict fix per it with the id kept, on a spec verdict record on #889 and file a `spec-proposal` citing the answer (FR-009).
+- [X] T017 [US1] In `board-loop.yml` pass the bound option to the fix prompt as a fenced untrusted-data block (never prose instructions), skip re-routing for an offered option, and make the fix PR's first comment link both the question and the answer comments (FR-006; research R7).
+- [X] T018 [US1] Add a failing case to `verify-board-route-backstop.py` for a final diff with a spec verdict, then wire `route_final_diff` in `board-loop.yml` for an answered line: on a spec verdict record the failure on #889, open no PR and file a `spec-proposal` citing the answer (FR-006a).
+- [X] T019 [US1] In `board-loop.yml` route a `custom` answer back through `route()` with only the Custom line's fenced text bound; on a fix verdict fix per it with the id kept, on a spec verdict record on #889 and file a `spec-proposal` citing the answer (FR-009).
 
 **Checkpoint**: User Story 1 is complete and testable alone through `verify-board-route-backstop`, `verify-board-decision-answer` and `verify-board-backlog-lines`.
 
@@ -81,8 +81,8 @@
 
 ## Phase 5: Polish & Cross-Cutting Concerns
 
-- [ ] T022 [P] Update `docs/reference.md` if the new route changes any listed loop, default, limit or switch (CLAUDE.md says which changes must update it); skip if none does.
-- [ ] T023 Run the gates for the changed files by name (`verify-board-backlog-lines`, `verify-board-route-backstop`, `verify-board-decision-answer`, the `wc_message_parts` verifier, the Board status gate and any workflow-comment gate) and fix failures; follow quickstart.md steps 1-4.
+- [X] T022 [P] Update `docs/reference.md` if the new route changes any listed loop, default, limit or switch (CLAUDE.md says which changes must update it); skip if none does.
+- [X] T023 Run the gates for the changed files by name (`verify-board-backlog-lines`, `verify-board-route-backstop`, `verify-board-decision-answer`, the `wc_message_parts` verifier, the Board status gate and any workflow-comment gate) and fix failures; follow quickstart.md steps 1-4.
 - [X] T024 Add the "single home" check: assert in the nearest existing gate that the question is rendered only by `wc_message_parts` (no second renderer) (FR-003).
 
 ---

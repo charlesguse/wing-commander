@@ -1329,7 +1329,9 @@ def run():
                 print("[ok] mutation caught ({0})".format(label))
         # The check must be able to fail: the pre-#548 line, and the
         # import dropped, are both caught.
-        good = "extracted = normalize_category(parsed.get(\"category\")) is not None"
+        good = ("extracted = normalize_category(\n"
+                "                          parsed.get(\"category\"), "
+                "backlog_line=bool(os.environ.get(\"BOARD_LINE_ID\"))) is not None")
         for label, old, new in (
                 ("exact-match extracted line",
                  good, 'extracted = parsed.get("category") in ("fix", "spec")'),

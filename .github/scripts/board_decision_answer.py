@@ -126,6 +126,57 @@ def fenced_custom(text):
                           text, CUSTOM_CAP + 400)
 
 
+OPTION_LINE_RE = re.compile(r"^- `([a-z0-9-]{1,40})`: (.*)$", re.M)
+
+
+def options_text(options):
+    """The question's Options part: one `- `key`: summary` line per option
+    (agent text collapsed to one line, no backtick, no comment delimiter).
+    option_keys()/option_line() read it back, so the two stay one format."""
+    lines = []
+    for option in options or []:
+        summary = " ".join(str(option.get("summary") or "").split())
+        implications = " ".join(str(option.get("implications") or "").split())
+        text = summary + (" -- " + implications if implications else "")
+        text = text.replace("`", "'").replace("<!--", "").replace("-->", "")[:400]
+        lines.append("- `{0}`: {1}".format(option["key"], text))
+    return "\n".join(lines)
+
+
+def option_keys(question_body):
+    return [m.group(1) for m in OPTION_LINE_RE.finditer(question_body or "")]
+
+
+def option_line(question_body, key):
+    for m in OPTION_LINE_RE.finditer(question_body or ""):
+        if m.group(1) == key:
+            return m.group(2)
+    return None
+
+
+def pending(comments, lines, bot_login):
+    """The answers to act on: for every `asked` line (and every `answered`
+    line, which can only gain a not-taken note), the parse() result against
+    its App-authored question comment. Returns [{"line_id", "text",
+    "state", "result", "question_id"}] for results other than `ignored`."""
+    questions = question_ids(comments, bot_login)
+    out = []
+    for line in lines:
+        if line.get("checked") or line.get("id") not in questions:
+            continue
+        if line.get("state") not in ("asked", "answered") and not str(
+                line.get("detail") or "").startswith("answered:"):
+            continue
+        q = questions[line["id"]]
+        result = parse(comments, {"line_id": line["id"], "comment_id": q.get("id"),
+                                  "created_at": q.get("created_at"),
+                                  "options": option_keys(q.get("body"))}, bot_login)
+        if result["kind"] != "ignored":
+            out.append({"line_id": line["id"], "text": line["text"], "state": line["state"],
+                        "result": result, "question_id": q.get("id")})
+    return out
+
+
 def parse(comments, question, bot_login):
     """`question`: {"line_id", "comment_id", "created_at", "options": [keys]}."""
     ignored = {"kind": "ignored"}
@@ -151,3 +202,63 @@ def parse(comments, question, bot_login):
                 and (comment.get("id") or 0) > bound["answer"]:
             return {"kind": "not_taken", "comment_id": comment.get("id")}
     return ignored
+
+
+def bound_answer(comments, line_id, bot_login):
+    """What a fix is bound to (FR-006/FR-009): {"option", "answer",
+    "question_url", "answer_url", "option_line", "custom_fenced"} from the
+    App-authored line marker, or None. The option's line is read from the
+    question comment; a custom answer's text, fenced, from the answer
+    comment -- reply text is only ever data."""
+    marker = line_markers(comments, bot_login).get(line_id)
+    if marker is None:
+        return None
+    by_id = {c.get("id"): c for c in comments or []}
+    question = question_ids(comments, bot_login).get(line_id) or {}
+    reply = by_id.get(marker["answer"]) or {}
+    out = {"option": marker["option"], "answer": marker["answer"],
+           "question_url": question.get("html_url") or "",
+           "answer_url": reply.get("html_url") or "",
+           "option_line": None, "custom_fenced": None}
+    if marker["option"] == CUSTOM:
+        choice = read_choice(reply.get("body"), line_id, [])
+        if choice and choice[1]:
+            out["custom_fenced"] = fenced_custom(choice[1])
+    else:
+        out["option_line"] = option_line(question.get("body"), marker["option"])
+    return out
+
+
+def _fetch_comments(issue):
+    import json
+    import subprocess
+    repo = os.environ.get("GITHUB_REPOSITORY") or "{owner}/{repo}"
+    proc = subprocess.run(
+        ["gh", "api", "repos/{0}/issues/{1}/comments".format(repo, issue), "--paginate", "--jq",
+         ".[] | {id, html_url, created_at, body, author_association, "
+         "user: {login: .user.login, type: .user.type}}"],
+        capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise SystemExit("could not read the comments of #{0}: {1}".format(issue, proc.stderr.strip()))
+    return [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+
+
+def main(argv=None):
+    """`answers`: stdin {"body", "comments", "bot_login"} -> pending() JSON.
+    `bound ISSUE LINE_ID BOT_LOGIN`: bound_answer() JSON ({} when unbound)."""
+    import json
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["answers"]:
+        from board_backlog_lines import parse_lines
+        data = json.load(sys.stdin)
+        print(json.dumps(pending(data.get("comments") or [], parse_lines(data.get("body") or ""),
+                                 data.get("bot_login") or "")))
+        return 0
+    if len(argv) == 4 and argv[0] == "bound":
+        print(json.dumps(bound_answer(_fetch_comments(argv[1]), argv[2], argv[3]) or {}))
+        return 0
+    raise SystemExit("usage: board_decision_answer.py answers | bound ISSUE LINE_ID BOT_LOGIN")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
