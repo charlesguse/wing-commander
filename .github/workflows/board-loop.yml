@@ -2570,7 +2570,7 @@ jobs:
         id: red-main-evidence
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           ISSUE_NUMBER: ${{ needs.select.outputs.issue-number || inputs.directed-issue }}
         run: |
           set -uo pipefail
