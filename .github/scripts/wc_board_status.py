@@ -478,7 +478,7 @@ def _pl_block(status, built, last_good, summary, content, tag="wc-proof-list"):
             "<!-- {5}:end -->\n").format(status, built, last_good, summary, content.rstrip("\n"), tag)
 
 
-def _section_block(pl, body, label, notices, tag):
+def _section_block(pl, body, label, notices, tag, keys=("full", "names_only")):
     """The section for snapshot entry `pl`, placed after `body`: the full form
     if the whole body fits MAX_BODY_UNITS, else names-only, else the failed
     notice, else nothing (logged; as feature_health_block). Entries are never
@@ -491,7 +491,7 @@ def _section_block(pl, body, label, notices, tag):
         section = pl.get("section") or {}
         built = section.get("built_at", "none")
         summary = "{0}: built {1} (window 30 days)".format(label, built[:10])
-        for key in ("full", "names_only"):
+        for key in keys:
             block = _pl_block("built", built, last_good, summary, section.get(key, ""), tag)
             if section_fits(body, block):
                 return block
@@ -554,11 +554,16 @@ def candidate_list_text(section):
 def proof_list_block(pl, body):
     section = pl.get("section") if pl.get("status") == "built" else None
     extra = candidate_list_text(section) if section else ""
+    keys = ("full", "names_only")
     if extra:
-        section = dict(section, full=(section.get("full") or "").rstrip("\n") + "\n" + extra,
-                       names_only=(section.get("names_only") or "").rstrip("\n") + "\n" + extra)
+        # The list is tried last-resort-first: each form with the list, then
+        # without it, so a section too large with the list still shows.
+        section = dict(section,
+                       full_list=(section.get("full") or "").rstrip("\n") + "\n" + extra,
+                       names_only_list=(section.get("names_only") or "").rstrip("\n") + "\n" + extra)
         pl = dict(pl, section=section)
-    return _section_block(pl, body, "Proof list", PROOF_LIST_NOTICES, "wc-proof-list")
+        keys = ("full_list", "full", "names_only_list", "names_only")
+    return _section_block(pl, body, "Proof list", PROOF_LIST_NOTICES, "wc-proof-list", keys)
 
 
 # --------------------------------------------------------------------------

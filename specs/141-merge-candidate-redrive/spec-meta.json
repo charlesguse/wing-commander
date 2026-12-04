@@ -3,7 +3,7 @@
   "spec_dir": "specs/141-merge-candidate-redrive",
   "feature_num": "141",
   "stage": "implement",
-  "iteration": 6,
+  "iteration": 7,
   "spec_branch": "spec/141-merge-candidate-redrive",
   "truncated_count": 0,
   "truncated_tier": null,

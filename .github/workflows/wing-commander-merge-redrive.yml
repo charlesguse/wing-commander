@@ -31,6 +31,11 @@ jobs:
   decide:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # The already-acted check reads the PR's comments, so overlapping runs for
+    # one merge decide one at a time (the redrive job shares the group).
+    concurrency:
+      group: wing-commander-merge-redrive-${{ github.sha }}
+      cancel-in-progress: false
     outputs:
       action: ${{ steps.decide.outputs.action }}
       reason: ${{ steps.decide.outputs.reason }}
@@ -173,7 +178,7 @@ jobs:
           gh api -X PATCH "repos/$REPO/issues/comments/$COMMENT_ID" -F "body=@$RUNNER_TEMP/body.md" > /dev/null
 
       - name: Mark the claim not started when the dispatch step failed
-        if: failure() && steps.claim.outputs.comment-id != '' && steps.dispatch.outcome == 'failure'
+        if: failure() && steps.claim.outputs.comment-id != '' && steps.dispatch.outcome == 'failure' && (steps.dispatch.outputs.dispatch-rejected == 'true' || steps.dispatch.outputs.correlated-run-id == '')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

@@ -317,7 +317,10 @@ def attempt_with_time(entry, comments, repository=None):
             url = _RUN_URL_RE.search(text)
             # A set-apart reason in the notice wins over a run link: an
             # unfinished or displaced run's notice cites its run URL too.
-            reason = next((r for r in _PROVE_NOTICE_REASONS if r in text), None)
+            # Whole tokens only: "unfinished" inside a longer word or
+            # hyphenated name is prose, not the outcome reason.
+            reason = next((r for r in _PROVE_NOTICE_REASONS
+                           if re.search(r"(?<![\w-])" + re.escape(r) + r"(?![\w-])", text)), None)
             if reason:
                 result = ("set-apart", reason)
             elif url:

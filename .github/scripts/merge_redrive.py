@@ -46,6 +46,7 @@ MARKER_NAME = "wing-commander:merge-redrive"
 MARKER_RE, MARKER_OPEN_RE = marker_regexes(MARKER_NAME)
 MARKER_KINDS = ("candidate", "set-apart")
 REASON_TOKEN_RE = re.compile(r"[\w-]+")
+BOT_LOGIN = "github-actions[bot]"
 BOARD_LOOP_WORKFLOW = ".github/workflows/board-loop.yml"
 PAUSE_VAR_RE = re.compile(r"vars\.(WING_COMMANDER_[A-Z0-9_]+_PAUSED)")
 # A credential handed to anything: a `with:`/`secrets:`/`env:` key naming a
@@ -65,7 +66,7 @@ REASON_TEXT = {
     "nothing-reaches": "no workflow that can be dispatched reaches the changed files",
     "not-started": "the dispatch was rejected or the run never started",
     "unfinished": "the run had not finished when the wait ended",
-    "displaced": "the run was cancelled or skipped before it finished",
+    "displaced": "the run ended without a success or failure conclusion (cancelled, skipped or another status)",
     "uncorrelated": "the run could not be told apart from another run",
     "group-busy": "the run's concurrency group was busy",
     "no-target": "no job of the board loop reaches the change",
@@ -136,8 +137,28 @@ def is_agent_bearing(text):
 
 
 def pause_vars(text):
-    """The kill-switch variable names a wrapper's own text reads."""
-    return sorted(set(PAUSE_VAR_RE.findall(text or "")))
+    """The kill-switch variable names a file's text reads. Only parsed YAML
+    values and keys count, so a comment naming a switch never pauses a
+    wrapper; text that does not parse falls back to its non-comment lines."""
+    found = set()
+
+    def walk(node):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                walk(key)
+                walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+        elif isinstance(node, str):
+            found.update(PAUSE_VAR_RE.findall(node))
+
+    try:
+        walk(yaml.safe_load(text or ""))
+    except yaml.YAMLError:
+        code = "\n".join(l for l in (text or "").splitlines() if not l.lstrip().startswith("#"))
+        found.update(PAUSE_VAR_RE.findall(code))
+    return sorted(found)
 
 
 def gather_facts(changed_paths, vars_map, root=""):
@@ -353,7 +374,9 @@ def _cmd_decide(args):
                  "pr": ({"number": pr["number"], "merged": True, "labels": pr.get("labels"),
                          "head": pr.get("head")} if pr else None),
                  "changed_paths": changed,
-                 "comments": [c.get("body", "") for c in _load(args.comments, [])]}
+                 # Only this workflow's own (bot) comments count as acted.
+                 "comments": [c.get("body", "") for c in _load(args.comments, [])
+                              if (c.get("user") or {}).get("login") == BOT_LOGIN]}
         facts.update(gather_facts(changed, _load(args.vars, {})))
     decision = decide_from_facts(facts)
     if args.facts:
@@ -398,7 +421,7 @@ def _cmd_pr_number(args):
 def _cmd_marker_comment(args):
     """Prints the id of the PR comment carrying this step's marker, if any."""
     for comment in _load(args.comments, []):
-        if parse_marker(comment.get("body")):
+        if (comment.get("user") or {}).get("login") == BOT_LOGIN and parse_marker(comment.get("body")):
             print(comment.get("id"))
             return 0
     return 0

@@ -216,6 +216,34 @@ def check_paused_reach():
     return problems
 
 
+def check_round2_rules():
+    """Review round 2: kill-switch names in comments, the marker's author, and
+    the wording of an other-status conclusion."""
+    problems = []
+    if mr.pause_vars("# vars.WING_COMMANDER_X_PAUSED\non:\n  push:\njobs: {}\n"):
+        problems.append("pause_vars reads a kill switch named only in a comment")
+    if mr.pause_vars("jobs:\n  a:\n    if: vars.WING_COMMANDER_X_PAUSED != 'true'\n") != ["WING_COMMANDER_X_PAUSED"]:
+        problems.append("pause_vars misses a kill switch read in an if:")
+    if "cancelled or skipped before" in mr.REASON_TEXT["displaced"]:
+        problems.append("the displaced notice claims every other conclusion was cancelled or skipped")
+    import tempfile
+    marker = mr.build_marker("set-apart", "unfinished")
+    comments = [{"id": 1, "body": marker, "user": {"login": "someone"}}]
+    with tempfile.TemporaryDirectory() as root:
+        path = os.path.join(root, "c.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(comments, fh)
+        args = mr.argparse.Namespace(comments=path)
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            mr._cmd_marker_comment(args)
+        if buf.getvalue().strip():
+            problems.append("a marker pasted by another user counts as already acted")
+    return problems
+
+
 def check_workflow(text):
     """[problem] for the workflow's shape (FR-013..FR-016, FR-015)."""
     problems = []
@@ -308,6 +336,7 @@ def main():
     problems += check_real_tree()
     problems += check_pick_merged_pr()
     problems += check_paused_reach()
+    problems += check_round2_rules()
     with open(WORKFLOW, encoding="utf-8") as fh:
         workflow_text = fh.read()
     problems += check_workflow(workflow_text)
