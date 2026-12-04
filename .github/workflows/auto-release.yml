@@ -1494,6 +1494,14 @@ jobs:
           declare -A gate_merged=([spec-draft/]=false [plan/]=false [spec/]=false)
           declare -A gate_name=([spec-draft/]="spec-draft PR merge" [plan/]="plan PR merge" [spec/]="finalize PR merge")
           declare -A gate_failures=([spec-draft/]=0 [plan/]=0 [spec/]=0)
+          declare -A gate_finalize_failures=([spec-draft/]=0 [plan/]=0 [spec/]=0)
+          # The finalize run (id:attempt) last seen completed non-success: a
+          # second pass on the same run attempt confirms it was not
+          # superseded by a refresh. A re-run keeps the id and raises the
+          # attempt, so it is confirmed afresh; any other pass (merge, wait,
+          # stalled, error) clears the record, so the two sightings are
+          # consecutive.
+          declare -A gate_finalize_failed_run=([spec-draft/]="" [plan/]="" [spec/]="")
           declare -A gate_last_failure=([spec-draft/]="" [plan/]="" [spec/]="")
           declare -A gate_blocked_since=([spec-draft/]="" [plan/]="" [spec/]="")
           # The PR number last observed for each gate, so the post-loop
@@ -1524,6 +1532,11 @@ jobs:
           declare -A gate_ready_label=([spec-draft/]="" [plan/]="stage:plan" [spec/]="stage:review")
           declare -A gate_ready_stage=([spec-draft/]="" [plan/]="plan" [spec/]="finalize")
           declare -A gate_unreported_since=([spec-draft/]="" [plan/]="" [spec/]="")
+          # When the final PR first waited on its finalize run, whether one
+          # not yet completed, a stale one, or a failure not yet confirmed
+          # (only spec/ uses it); never reset, bounded by
+          # GATE_BLOCKED_ALLOWANCE_SECONDS.
+          declare -A gate_finalize_wait_since=([spec-draft/]="" [plan/]="" [spec/]="")
           # A gate-driving read OR write (fetching comments/PR state, a
           # decision-script crash, posting the clarification reply, a PR
           # merge) that fails at the API level -- e.g. the harness
@@ -1573,6 +1586,9 @@ jobs:
             state="$(printf '%s' "$info" | jq -r '.state')"
             labels="$(printf '%s' "$info" | jq -r '[.labels[].name] | join(",")')"
           }
+          # Whether the last-read labels carry one label (single home for the
+          # comma-wrapped match).
+          labels_have() { printf ',%s,' "$labels" | grep -q ",$1,"; }
           # A rate limit is an infrastructure condition, not the pipeline
           # under test taking too long -- reported distinctly rather than
           # left to exhaust the poll budget and read as fail-timeout
@@ -1720,13 +1736,158 @@ jobs:
                               ;;
                           esac
                         else
-                          if merge_err="$(GH_TOKEN="$HARNESS_TOKEN" gh pr merge "$merge_number" --merge --repo "$E2E_REPO" 2>&1 >/dev/null)"; then
-                            gate_merged[$prefix]="true"
-                            gate_failures[$prefix]=0
-                          else
-                            gate_failures[$prefix]=$(( gate_failures[$prefix] + 1 ))
-                            gate_last_failure[$prefix]="$merge_err"
+                          # finalize.yml writes stage:review first and commits
+                          # its metadata after, so the final PR is merged only
+                          # once THIS issue's current finalize run has
+                          # completed successfully (specs/143-finalize-merge-
+                          # ordering): a merge earlier can strand the run's
+                          # last write. The run is bound to the issue by the
+                          # (#<issue>) suffix of its run-name, and the wait is
+                          # bounded by the same allowance, never reset.
+                          finalize_token="merge"
+                          if [ "$prefix" = "spec/" ]; then
+                            # A completed run that finished before the final
+                            # PR's head commit was committed is stale: it does
+                            # not cover a push since (review fixes, then a
+                            # refresh dispatch whose run may not be listed
+                            # yet). It is decided as no run visible, so the
+                            # pass waits under the same allowance. The run's
+                            # updatedAt (its completion) is the side compared,
+                            # since a run's own metadata commit lands before
+                            # the run completes.
+                            finalize_stale=""
+                            finalize_failed_seen=""
+                            if ! finalize_head_date="$(GH_TOKEN="$HARNESS_TOKEN" gh api "repos/${E2E_REPO}/commits/heads/spec/${slug}" --jq .commit.committer.date \
+                                2>"$RUNNER_TEMP/auto-release-finalize-run-err.txt")" \
+                                || ! [[ "$finalize_head_date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T ]]; then
+                              finalize_token="error"
+                              gate_last_failure[$prefix]="reading the final PR's head commit failed: ${finalize_head_date:0:100} $(tail -c 300 "$RUNNER_TEMP/auto-release-finalize-run-err.txt")"
+                            elif ! finalize_runs="$(GH_TOKEN="$HARNESS_TOKEN" gh run list --repo "$E2E_REPO" --workflow wing-commander-6-finalize.yml \
+                                --json databaseId,attempt,status,conclusion,displayTitle,createdAt,updatedAt --limit 500 \
+                                2>"$RUNNER_TEMP/auto-release-finalize-run-err.txt")"; then
+                              finalize_token="error"
+                              gate_last_failure[$prefix]="listing finalize runs failed: $(tail -c 300 "$RUNNER_TEMP/auto-release-finalize-run-err.txt")"
+                            elif ! finalize_row="$(printf '%s' "$finalize_runs" | jq -r --arg suffix "(#${ISSUE})" --arg head "$finalize_head_date" \
+                                '[.[] | select((.displayTitle // "") | endswith($suffix))] | sort_by([.createdAt, .databaseId]) | last // {}
+                                 | [(.databaseId // ""), (.attempt // ""), (.status // ""), (.conclusion // ""),
+                                    (if .status == "completed" and ((.updatedAt // "") < $head) then "stale" else "" end)] | join("|")' \
+                                2>"$RUNNER_TEMP/auto-release-finalize-run-err.txt")"; then
+                              finalize_token="error"
+                              gate_last_failure[$prefix]="unparseable finalize run list: $(tail -c 300 "$RUNNER_TEMP/auto-release-finalize-run-err.txt")"
+                            else
+                              IFS='|' read -r finalize_run_id finalize_attempt finalize_status finalize_conclusion finalize_stale <<<"$finalize_row" || true
+                              if [ -n "$finalize_stale" ]; then
+                                finalize_status=""
+                                finalize_conclusion=""
+                              fi
+                              finalize_stalled="false"
+                              labels_have stage:stalled && finalize_stalled="true"
+                              if ! finalize_token="$(bash .github/actions/_shared/auto-release-e2e-finalize-run-decision.sh \
+                                "$finalize_status" "$finalize_conclusion" "$finalize_stalled" "${gate_finalize_wait_since[$prefix]}" "$SECONDS" "$GATE_BLOCKED_ALLOWANCE_SECONDS" \
+                                2>"$RUNNER_TEMP/auto-release-finalize-run-err.txt")"; then
+                                finalize_token="error"
+                                gate_last_failure[$prefix]="finalize-run decision script: $(tail -c 300 "$RUNNER_TEMP/auto-release-finalize-run-err.txt")"
+                              else
+                                gate_finalize_failures[$prefix]=0
+                                gate_last_failure[$prefix]=""
+                                # A failed run's stalled job may add stage:stalled
+                                # just after the run completes: re-read the labels
+                                # before a failure verdict is written.
+                                # A failed re-read is tolerated and retried; the
+                                # label is given up to three reads, 10s apart,
+                                # with no sleep after the last read and none that
+                                # would run past POLL_BUDGET_SECONDS. When no
+                                # read succeeded the labels are stale, so no
+                                # verdict is written from them: the pass waits.
+                                # A failed run may also be superseded by a refresh
+                                # dispatch whose run is not listed yet, so the
+                                # same failed run attempt must be seen on two
+                                # consecutive passes before it ends the attempt.
+                                if [ "$finalize_token" = "fail-conclusion" ]; then
+                                  finalize_reread_ok=""
+                                  for _reread in 1 2 3; do
+                                    if read_issue; then
+                                      finalize_reread_ok="true"
+                                      if labels_have stage:stalled; then
+                                        finalize_token="stalled"
+                                        break
+                                      fi
+                                    fi
+                                    [ "$_reread" -lt 3 ] && [ $(( SECONDS + 10 )) -lt "$POLL_BUDGET_SECONDS" ] || break
+                                    sleep 10
+                                  done
+                                  if [ "$finalize_token" = "fail-conclusion" ]; then
+                                    if [ -z "$finalize_reread_ok" ]; then
+                                      finalize_token="unconfirmed"
+                                    elif [ "${gate_finalize_failed_run[$prefix]}" != "${finalize_run_id}:${finalize_attempt}" ]; then
+                                      gate_finalize_failed_run[$prefix]="${finalize_run_id}:${finalize_attempt}"
+                                      finalize_failed_seen="true"
+                                      finalize_token="unconfirmed"
+                                    fi
+                                  fi
+                                  # An unconfirmed failure waits under the same
+                                  # allowance as a run not yet completed (its
+                                  # clock starts here when no pass started it);
+                                  # once the allowance is spent the attempt ends
+                                  # with the failure verdict naming the run.
+                                  if [ "$finalize_token" = "unconfirmed" ]; then
+                                    if ! finalize_token="$(bash .github/actions/_shared/auto-release-e2e-finalize-run-decision.sh \
+                                      "" "" "$finalize_stalled" "${gate_finalize_wait_since[$prefix]}" "$SECONDS" "$GATE_BLOCKED_ALLOWANCE_SECONDS" \
+                                      2>"$RUNNER_TEMP/auto-release-finalize-run-err.txt")"; then
+                                      finalize_token="error"
+                                      gate_last_failure[$prefix]="finalize-run decision script: $(tail -c 300 "$RUNNER_TEMP/auto-release-finalize-run-err.txt")"
+                                    elif [ "$finalize_token" = "fail-timeout" ]; then
+                                      finalize_token="fail-conclusion"
+                                    fi
+                                  fi
+                                fi
+                              fi
+                            fi
+                            # Only a failed run first seen on this pass stays
+                            # recorded; every other pass (merge, wait, stalled,
+                            # error) clears it, so a failure is confirmed only
+                            # by two consecutive sightings.
+                            [ -n "$finalize_failed_seen" ] || gate_finalize_failed_run[$prefix]=""
                           fi
+                          case "$finalize_token" in
+                            merge)
+                              if merge_err="$(GH_TOKEN="$HARNESS_TOKEN" gh pr merge "$merge_number" --merge --repo "$E2E_REPO" 2>&1 >/dev/null)"; then
+                                gate_merged[$prefix]="true"
+                                gate_failures[$prefix]=0
+                              else
+                                gate_failures[$prefix]=$(( gate_failures[$prefix] + 1 ))
+                                gate_last_failure[$prefix]="$merge_err"
+                              fi
+                              ;;
+                            start) gate_finalize_wait_since[$prefix]="$SECONDS" ;;
+                            fail-conclusion)
+                              write_verdict "fail-wrong-output" "the finalize run completes successfully before the final PR merges" \
+                                "finalize run for issue #${ISSUE} concludes success" \
+                                "finalize run ${finalize_run_id} completed with conclusion ${finalize_conclusion:-none}; issue is at [${labels}]"
+                              emit_verdict
+                              exit 0
+                              ;;
+                            fail-timeout)
+                              finalize_seen="finalize run ${finalize_run_id:-none visible} is still ${finalize_status:-not visible}"
+                              [ -z "$finalize_stale" ] || finalize_seen="finalize run ${finalize_run_id} completed before the final PR's head commit and no later run is listed"
+                              write_verdict "fail-wrong-output" "the finalize run completes successfully before the final PR merges" \
+                                "finalize run for issue #${ISSUE} completes within ${GATE_BLOCKED_ALLOWANCE_SECONDS}s of the issue reaching stage:review" \
+                                "${finalize_seen} after $(( SECONDS - gate_finalize_wait_since[$prefix] ))s"
+                              emit_verdict
+                              exit 0
+                              ;;
+                            # wait, stalled: no merge. stalled ends through the
+                            # terminal stage:stalled check below
+                            # (fail-incomplete).
+                            error)
+                              # Counted in its own array: gate_failures is
+                              # reset by every successful PR read above.
+                              gate_finalize_failures[$prefix]=$(( gate_finalize_failures[$prefix] + 1 ))
+                              if [ "${gate_finalize_failures[$prefix]}" -ge "$MAX_GATE_FAILURES" ]; then
+                                gate_failures[$prefix]="$MAX_GATE_FAILURES"
+                              fi
+                              ;;
+                          esac
                         fi
                         ;;
                       wait)
@@ -1810,7 +1971,7 @@ jobs:
                 fi
               done
               [ -z "$settle_unread" ] || break
-              if [ "$state" = "CLOSED" ] || printf ',%s,' "$labels" | grep -q ',stage:stalled,'; then
+              if [ "$state" = "CLOSED" ] || labels_have stage:stalled; then
                 terminal=true
                 break
               fi

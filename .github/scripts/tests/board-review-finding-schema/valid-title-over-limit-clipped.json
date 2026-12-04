@@ -1,0 +1,15 @@
+{
+  "title": "spec.md FR-012 says the round budget is five while plan.md and the workflow's ROUND_BUDGET default both say six, so the stop fires a round late",
+  "what": "The round count increments before checking the budget, so a budget of 5 permits a 6th round.",
+  "evidence": {
+    "file_paths": [
+      ".github/workflows/board-loop.yml"
+    ],
+    "detail": "round = round + 1 runs before the round < budget check"
+  },
+  "in_scope": true,
+  "fingerprint_basis": {
+    "file_path": ".github/workflows/board-loop.yml",
+    "gate_or_artifact": "review round loop"
+  }
+}

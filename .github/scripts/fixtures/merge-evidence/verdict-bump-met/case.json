@@ -1,0 +1,3 @@
+{"base": "bump", "patch": {"bump_comment": {"head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "tier": "t1", "result": "passed", "run_id": "99"},
+  "verificationRun": {"id": 99, "path": ".github/workflows/wing-commander-auto-update-spec-kit.yml", "event": "schedule", "head_branch": "main", "repository": "o/r", "status": "completed", "conclusion": "success", "referenced_workflows": [{"path": "o/r/.github/workflows/auto-update-spec-kit.yml@refs/heads/main", "ref": "refs/heads/main"}], "artifacts": ["wc-bump-verification-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}},
+ "expect": {"kind": "bump", "complete": true, "result_of": {"verification_confirmed": "met"}}}

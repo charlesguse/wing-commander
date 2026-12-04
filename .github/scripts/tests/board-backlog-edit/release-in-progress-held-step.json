@@ -1,0 +1,10 @@
+{
+  "initial": "- [ ] a [wc:bl-1 in-progress]\n- [ ] b",
+  "op": "release",
+  "line_id": "bl-1",
+  "marker": {"step": "stalled", "pr": 7, "line": "bl-1"},
+  "after_write": [],
+  "expect": "applied",
+  "expect_writes": 1,
+  "final_equals": "- [ ] a\n- [ ] b"
+}

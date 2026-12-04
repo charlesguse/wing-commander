@@ -1,0 +1,18 @@
+{
+  "op": "active-runs",
+  "own_run_id": 500,
+  "runs": [
+    {"id": 101, "event": "pull_request", "head_branch": "fix/889-bl-0a1b2c3d", "display_title": "board-loop"},
+    {"id": 102, "event": "pull_request", "head_branch": "fix/889-bl-0a1b2c3d", "display_title": "board-loop"},
+    {"id": 103, "event": "schedule", "head_branch": "main", "display_title": "board-loop"},
+    {"id": 500, "event": "workflow_dispatch", "head_branch": "main", "display_title": "board-loop [directed:prove]"},
+    {"id": 104, "event": "workflow_dispatch", "head_branch": "main", "display_title": "board-loop"}
+  ],
+  "expect": {"active_runs": ["fix/889-bl-0a1b2c3d"], "prove_runs_active": false},
+  "also": [
+    {"runs": [{"id": 105, "event": "workflow_dispatch", "head_branch": "main",
+               "display_title": "board-loop [attempt:abc] [directed:prove]"}],
+     "expect": {"active_runs": [], "prove_runs_active": true}},
+    {"runs": [], "expect": {"active_runs": [], "prove_runs_active": false}}
+  ]
+}

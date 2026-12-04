@@ -930,6 +930,9 @@ jobs:
       candidate-version: ${{ steps.entry.outputs.candidate-version }}
       release-type: ${{ steps.entry.outputs.release-type }}
       pinned-version: ${{ steps.entry.outputs.pinned-version }}
+      # For prepare-candidate, which holds no id-token for the OIDC fallback
+      # and runs before prepare resolves one.
+      pipeline-ref: ${{ steps.pipeline-ref.outputs.ref }}
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
         uses: actions/checkout@v7
@@ -1573,6 +1576,12 @@ jobs:
         GIT_CONFIG_VALUE_0: "*"
     permissions:
       contents: read
+    # Claims only (spec 136): `prepare` acts on the bundle only when its
+    # validator accepts the result envelope uploaded below and the claim
+    # here agrees with it.
+    outputs:
+      passed: ${{ steps.candidate.outputs.passed }}
+      diagnostics-attempt: ${{ github.run_attempt }}
     steps:
       # The job's own read-only token, for this one lookup, before any
       # candidate code runs. `prepare` resolves the branch again with its
@@ -1716,8 +1725,9 @@ jobs:
           sed -i -E "s/SPECKIT_SUPPORTED_VERSION: \"[^\"]+\"/SPECKIT_SUPPORTED_VERSION: \"$CANDIDATE\"/" \
             .github/actions/wing-commander-preflight/action.yml
 
-          # This job has no pipeline checkout, and the exclusion stays: the
-          # pathspec is what keeps one out of the commit wherever it appears.
+          # This job checks the pipeline out only after this step, and the
+          # exclusion stays: the pathspec is what keeps one out of the commit
+          # wherever it appears.
           # Excluding the pipeline checkout is correctness, not tidiness. Every
           # job in this file checks the pipeline repository out to
           # `.wing-commander-pipeline` INSIDE the consumer's working tree — it
@@ -1737,16 +1747,65 @@ jobs:
           git -c user.name=prepare-candidate -c user.email=prepare-candidate@localhost \
             commit --quiet --no-verify -m "candidate output for Spec Kit v$CANDIDATE"
 
-          git bundle create --quiet "$RUNNER_TEMP/candidate.bundle" "$base..HEAD" HEAD
+          mkdir -p "$RUNNER_TEMP/candidate-out"
+          git bundle create --quiet "$RUNNER_TEMP/candidate-out/candidate.bundle" "$base..HEAD" HEAD
+          echo "passed=true" >> "$GITHUB_OUTPUT"
           echo "prepare-candidate: ran Spec Kit v$CANDIDATE's upgrade CLI on $base (bundled for prepare)." >> "$GITHUB_STEP_SUMMARY"
 
-      # The bundle is the only thing this job hands on. `overwrite: true` --
-      # see pr-conversation.yml: a "Re-run all jobs" keeps the run id.
+      # The result envelope's one writer (validate_candidate_result.py
+      # --write, beside its reader) lives in the pipeline repository, checked
+      # out here only AFTER the candidate's CLI has run, so nothing the
+      # candidate ran could rewrite it first, and run with `python3 -I`, not
+      # as a local `uses: ./` action: CodeQL treats a `./` action after this
+      # job's checkouts as running untrusted code (its cache-poisoning check
+      # covers credential-free jobs a schedule can reach). This job holds no
+      # id-token for the OIDC fallback, so the last resort is the commit
+      # evaluate-path resolved: every job in the run checks out the same one.
+      - name: Resolve pipeline ref
+        id: pipeline-ref
+        shell: bash
+        env:
+          JOB_WORKFLOW_SHA: ${{ github.job_workflow_sha }}
+          PIPELINE_REF_INPUT: ${{ inputs.pipeline-ref }}
+          FALLBACK_REF: ${{ needs.evaluate-path.outputs.pipeline-ref }}
+        run: |
+          ref="${PIPELINE_REF_INPUT:-${JOB_WORKFLOW_SHA:-$FALLBACK_REF}}"
+          if [ -z "$ref" ]; then
+            echo "::error::wing-commander auto-update-spec-kit prepare-candidate: cannot determine the pipeline commit to check out — github.job_workflow_sha is empty, evaluate-path resolved none, and this credential-free job holds no id-token for the OIDC fallback. Set the pipeline-ref input to the same ref as your uses: pin."
+            exit 1
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout pipeline repository (result envelope writer)
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.pipeline-repo }}
+          ref: ${{ steps.pipeline-ref.outputs.ref }}
+          token: ${{ github.token }}
+          path: .wing-commander-pipeline
+          persist-credentials: false
+
+      # The result envelope (specs/136-candidate-credential-isolation/
+      # contracts/candidate-result.md): the bundle's hash and size, this run
+      # and attempt, and the outcome, beside the bundle. `prepare` validates
+      # it as data before it reads the bundle.
+      - name: Write the candidate result envelope
+        shell: bash
+        env:
+          CANDIDATE: ${{ needs.evaluate-path.outputs.candidate-version }}
+        run: |
+          python3 -I .wing-commander-pipeline/.github/scripts/validate_candidate_result.py \
+            --write --kind prepare-diff --version "$CANDIDATE" --outcome pass \
+            --payload "$RUNNER_TEMP/candidate-out/candidate.bundle"
+
+      # The bundle and its result envelope are all this job hands on.
+      # `overwrite: true` -- see pr-conversation.yml: a "Re-run all jobs"
+      # keeps the run id.
       - name: Upload the candidate's upgrade output
         uses: actions/upload-artifact@v7
         with:
           name: auto-update-spec-kit-prepare-candidate
-          path: ${{ runner.temp }}/candidate.bundle
+          path: ${{ runner.temp }}/candidate-out
           if-no-files-found: error
           overwrite: true
           retention-days: 1
@@ -1871,6 +1930,27 @@ jobs:
           name: auto-update-spec-kit-prepare-candidate
           path: ${{ runner.temp }}/prepare-candidate
 
+      # The candidate's result is data: validated, never executed, before
+      # anything reads the bundle (spec 136, FR-003/FR-004). The claim and
+      # attempt reach the validator through env:, never run: text. A
+      # refusal fails this job, which is `act`'s existing prepare-failure
+      # arm (auto-update:failed, failed=<version> hold); the reason is in
+      # this step's ::error:: line, which that arm points the maintainer at.
+      - name: Validate the candidate result
+        id: validate
+        shell: bash
+        env:
+          CANDIDATE_CLAIM: ${{ needs.prepare-candidate.outputs.passed }}
+          WANT_ATTEMPT: ${{ needs.prepare-candidate.outputs.diagnostics-attempt }}
+          WANT_VERSION: ${{ needs.evaluate-path.outputs.candidate-version }}
+        run: |
+          set -uo pipefail
+          if ! python3 -I .wing-commander-pipeline/.github/scripts/validate_candidate_result.py \
+            --kind prepare-diff --dir "$RUNNER_TEMP/prepare-candidate"; then
+            echo "::error::wing-commander auto-update-spec-kit prepare: the candidate's result was refused (see refusal-reason above); nothing was committed or pushed."
+            exit 1
+          fi
+
       # The version-bump commit, built from prepare-candidate's bundle as
       # data (.github/actions/_shared/candidate-output.sh): its HEAD's tree
       # becomes this commit's tree, on the candidate's base, which must be on
@@ -1904,6 +1984,34 @@ jobs:
           fi
           if ! git merge-base --is-ancestor "$parent" "refs/remotes/origin/$DB"; then
             echo "::error::wing-commander auto-update-spec-kit prepare: the candidate's output is not based on $DB; nothing was committed."
+            exit 1
+          fi
+          # Only paths a version bump may touch (spec 136, FR-005); a
+          # violation fails this job, `act`'s prepare-failure arm. Every
+          # added or changed `.specify/scripts/` file must be byte-for-byte the
+          # release's own (owner decision, 2026-12-04 -- see
+          # check_version_bump_paths.py's docstring), so this job fetches
+          # the release's source at its tag itself (wc_fetch_release_source),
+          # never from the candidate's output -- and only when the bump adds
+          # or changes one of those scripts (--needs-release), so a bump
+          # that leaves them alone never depends on reaching github.com
+          # (finding 2 of PR #1514's round-4 review). Without --release-dir
+          # the check rejects every added or changed script, so skipping the
+          # fetch never lets one through; exit 2 (an unreadable diff) still
+          # fetches, and the check below then fails on the same diff.
+          release_args=()
+          needs_release=0
+          python3 -I .wing-commander-pipeline/.github/scripts/check_version_bump_paths.py --base "$parent" --head "$head" --needs-release || needs_release=$?
+          if [ "$needs_release" != 1 ]; then
+            release_dir="$RUNNER_TEMP/speckit-release"
+            if ! wc_fetch_release_source "$CANDIDATE" "$release_dir"; then
+              echo "::error::wing-commander auto-update-spec-kit prepare: could not fetch Spec Kit v$CANDIDATE's source to pin the installed Spec Kit scripts against; nothing was committed."
+              exit 1
+            fi
+            release_args=(--release-dir "$release_dir")
+          fi
+          if ! python3 -I .wing-commander-pipeline/.github/scripts/check_version_bump_paths.py --base "$parent" --head "$head" "${release_args[@]}"; then
+            echo "::error::wing-commander auto-update-spec-kit prepare: the candidate's output changes paths outside the version-bump allowlist (listed above); nothing was committed."
             exit 1
           fi
           commit="$(wc_candidate_commit "$head" "$parent" "chore: bump Spec Kit to v$CANDIDATE")"
@@ -2405,8 +2513,14 @@ jobs:
           overwrite: true
           retention-days: 90
 
-      # e2e-scratch as the agent left it, bundled for e2e-stage's best-effort
-      # push (T012). Committed under the hardened git environment (no hooks,
+      # e2e-scratch as the agent left it, bundled for e2e-stage. The hand-off
+      # is not best-effort (spec 136, FR-007): continue-on-error keeps this
+      # job's own result about the agent, and a failure here, in the
+      # envelope write or in the upload leaves output-uploaded false, which
+      # e2e-stage reports as not-handed-off and fails the end-to-end tier on
+      # -- a pass claim is never acted on without its result. Only
+      # e2e-stage's push of it to the scratch repository is best-effort
+      # (T012). Committed under the hardened git environment (no hooks,
       # no fsmonitor, no global/system config): the agent could write
       # anywhere under e2e-scratch/, its .git included.
       - name: Bundle the agent's output
@@ -2414,6 +2528,8 @@ jobs:
         if: steps.readback.outputs.passed == 'true'
         continue-on-error: true
         shell: bash
+        env:
+          CANDIDATE: ${{ needs.prepare.outputs.candidate-version }}
         run: |
           set -euo pipefail
           # shellcheck source=/dev/null
@@ -2428,16 +2544,37 @@ jobs:
             git -c user.name=e2e-agent -c user.email=e2e-agent@localhost \
               commit --quiet --no-verify -m "chore: e2e-stage agent output"
           fi
-          git bundle create --quiet "$RUNNER_TEMP/e2e-agent-output.bundle" HEAD
+          # Both hand-off files sit in one directory so the upload's path is a
+          # single expression (the container-path gate reads that shape).
+          mkdir -p "$RUNNER_TEMP/e2e-handoff"
+          git bundle create --quiet "$RUNNER_TEMP/e2e-handoff/e2e-agent-output.bundle" HEAD
+
+      # The result envelope e2e-stage validates as data before it trusts
+      # the pass claim (spec 136, FR-007), kind e2e-agent -- see
+      # prepare-candidate's "Write the candidate result envelope". A failed
+      # write leaves nothing to upload, so output-uploaded stays false and
+      # e2e-stage reports a hand-off failure, not a refusal -- which still
+      # fails the end-to-end tier (FR-007; see "Bundle the agent's output").
+      - name: Write the agent's result envelope
+        id: agent-envelope
+        if: steps.agent-output.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        env:
+          CANDIDATE: ${{ needs.prepare.outputs.candidate-version }}
+        run: |
+          python3 -I .wing-commander-pipeline/.github/scripts/validate_candidate_result.py \
+            --write --kind e2e-agent --version "$CANDIDATE" --outcome pass \
+            --payload "$RUNNER_TEMP/e2e-handoff/e2e-agent-output.bundle"
 
       - name: Upload the agent's output
         id: upload-agent-output
-        if: steps.agent-output.outcome == 'success'
+        if: steps.agent-envelope.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: auto-update-spec-kit-e2e-agent-output
-          path: ${{ runner.temp }}/e2e-agent-output.bundle
+          path: ${{ runner.temp }}/e2e-handoff
           if-no-files-found: error
           overwrite: true
           retention-days: 1
@@ -2503,6 +2640,10 @@ jobs:
       scratch-branch: ${{ steps.scratch-repo.outputs.branch }}
       agent-ran: ${{ needs.e2e-agent.outputs.agent-ran }}
       agent-conclusion: ${{ needs.e2e-agent.outputs.agent-conclusion }}
+      # How "Validate the e2e agent's result" ended: not-handed-off,
+      # refused, accepted, or '' when it did not run. verify words the
+      # end-to-end failure from it.
+      agent-result: ${{ steps.agent-result.outputs.status }}
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
         uses: actions/checkout@v7
@@ -2725,6 +2866,7 @@ jobs:
           wc_push_from_shim "$commit" "$BRANCH" "$FULL_NAME" "$GH_TOKEN"
 
       - name: Download the agent's output
+        id: download-agent-output
         # output-uploaded, not passed alone: see e2e-agent's outputs: block.
         if: needs.e2e-agent.outputs.passed == 'true' && needs.e2e-agent.outputs.output-uploaded == 'true'
         continue-on-error: true
@@ -2733,10 +2875,51 @@ jobs:
           name: auto-update-spec-kit-e2e-agent-output
           path: ${{ runner.temp }}/e2e-agent-output
 
+      # The agent's pass claim is acted on only when its result envelope
+      # validates as data (spec 136, FR-007). Not best-effort: a refusal
+      # fails this job, so verify's end-to-end tier fails and the candidate
+      # takes the failure arm (FR-013). It runs after the scaffold push, so
+      # the scaffold still reaches the scratch branch (FR-022). The claim and
+      # attempt reach the validator through env:, never run: text.
+      #
+      # A hand-off failure is not a refusal: when this attempt's agent
+      # output never reached this job (e2e-agent's envelope write or upload
+      # failed, or the download here did), there is nothing to validate,
+      # and saying "refused" would blame the candidate for the runner. The
+      # pass still cannot be acted on without its result (FR-003), so the
+      # tier fails either way; `status` (not-handed-off | refused |
+      # accepted) is what verify reads to word the failure.
+      - name: Validate the e2e agent's result
+        id: agent-result
+        if: needs.e2e-agent.outputs.passed == 'true'
+        shell: bash
+        env:
+          CANDIDATE_CLAIM: ${{ needs.e2e-agent.outputs.passed }}
+          WANT_ATTEMPT: ${{ needs.e2e-agent.outputs.diagnostics-attempt }}
+          WANT_VERSION: ${{ needs.prepare.outputs.candidate-version }}
+          UPLOADED: ${{ needs.e2e-agent.outputs.output-uploaded }}
+          DOWNLOAD_OUTCOME: ${{ steps.download-agent-output.outcome }}
+        run: |
+          set -uo pipefail
+          if [ "${UPLOADED:-}" != "true" ] || [ "${DOWNLOAD_OUTCOME:-}" != "success" ]; then
+            echo "status=not-handed-off" >> "$GITHUB_OUTPUT"
+            echo "::error::wing-commander auto-update-spec-kit e2e-stage: the e2e agent claimed a pass, but this attempt's hand-off of its output failed (e2e-agent upload: '${UPLOADED:-unknown}', download here: '${DOWNLOAD_OUTCOME:-skipped}') — a stage/infrastructure problem, not a refusal of the candidate. A pass is never acted on without its result, so the end-to-end tier fails."
+            exit 1
+          fi
+          if ! python3 -I .wing-commander-pipeline/.github/scripts/validate_candidate_result.py \
+            --kind e2e-agent --dir "$RUNNER_TEMP/e2e-agent-output"; then
+            echo "status=refused" >> "$GITHUB_OUTPUT"
+            echo "::error::wing-commander auto-update-spec-kit e2e-stage: the e2e agent's pass claim was refused (see refusal-reason above); the end-to-end tier fails."
+            exit 1
+          fi
+          echo "status=accepted" >> "$GITHUB_OUTPUT"
+
       # T012: best-effort — a push failure here must never flip `passed`,
       # since the gating assertion already happened in e2e-agent, against
-      # its own working tree. The agent's tree goes onto the scaffold commit
-      # as data, the way the scaffold did.
+      # its own working tree, and the hand-off this push reads from was
+      # already required by "Validate the e2e agent's result" above (FR-007:
+      # only this push is best-effort, not the hand-off). The agent's tree
+      # goes onto the scaffold commit as data, the way the scaffold did.
       - name: Push agent-produced spec.md to the scratch repository (best-effort)
         shell: bash
         if: needs.e2e-agent.outputs.passed == 'true' && needs.e2e-agent.outputs.output-uploaded == 'true'
@@ -2765,7 +2948,10 @@ jobs:
       # job failed (FR-022). A job-level failure there (a step before its
       # read-back) leaves `passed` empty; this makes it a failed e2e-stage,
       # which verify reports as a stage problem, not a candidate defect.
+      # `!cancelled()`: a failed "Validate the e2e agent's result" above
+      # must not hide that the agent job itself also ended badly.
       - name: Require the agent job
+        if: ${{ !cancelled() }}
         shell: bash
         env:
           AGENT_RESULT: ${{ needs.e2e-agent.result }}
@@ -2800,8 +2986,9 @@ jobs:
         GIT_CONFIG_VALUE_0: "*"
     # Credential-free: this job runs the prepared candidate's own
     # .specify/scripts, so it holds only `contents: read` and no App token
-    # -- no Wing Commander context step, no pipeline checkout (no later step
-    # here reads either), no id-token. The precedent is spec 095's
+    # -- no Wing Commander context step, no id-token, and its one pipeline
+    # checkout (for the result envelope's writer) comes after every step
+    # that runs the candidate's scripts. The precedent is spec 095's
     # gate-suite jobs; verify-gate-suite-credential-free.py's
     # CREDENTIAL_FREE_JOBS holds this job to that shape.
     permissions:
@@ -2821,6 +3008,10 @@ jobs:
       passed: ${{ steps.result.outputs.passed }}
       tier: ${{ steps.result.outputs.tier }}
       diagnostics-attempt: ${{ github.run_attempt }}
+      # 'true' only when THIS attempt wrote the result envelope and
+      # uploaded it; act words a missing result as a hand-off failure on
+      # anything else, never as a refusal of the candidate.
+      handoff: ${{ steps.verify-envelope.outcome == 'success' && steps.upload-verify-diagnostics.outcome == 'success' }}
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
         uses: actions/checkout@v7
@@ -3072,6 +3263,7 @@ jobs:
         if: always()
         env:
           RELEASE_TYPE: ${{ needs.prepare.outputs.release-type }}
+          CANDIDATE: ${{ needs.prepare.outputs.candidate-version }}
           LW_OUTCOME: ${{ steps.lightweight.outcome }}
           LW_PASSED: ${{ steps.lightweight.outputs.passed }}
           LW_DETAIL: ${{ steps.lightweight.outputs.failure-detail }}
@@ -3080,6 +3272,7 @@ jobs:
           E2E_DETAIL: ${{ steps.end-to-end.outputs.failure-detail }}
           STAGE_RESULT: ${{ needs.e2e-stage.result }}
           STAGE_PASSED: ${{ needs.e2e-stage.outputs.passed }}
+          STAGE_AGENT_RESULT: ${{ needs.e2e-stage.outputs.agent-result }}
           STAGE_DETAIL: ${{ steps.stage-diagnostics.outputs.failure-detail }}
           SCRATCH_REPO: ${{ needs.e2e-stage.outputs.scratch-repo }}
           SCRATCH_BRANCH: ${{ needs.e2e-stage.outputs.scratch-branch }}
@@ -3095,11 +3288,17 @@ jobs:
           # a job output -- see the outputs: block above in this file.
           # Guarded so a failed write cannot kill the step before its
           # summary line; act synthesizes the detail when the file is gone.
+          # Spec 136: the detail file travels with a result envelope (kind
+          # verify) so act acts on a pass only when claim and artifact agree.
+          # The second argument is the verdict the envelope records.
+          # The result envelope beside the detail file is written by the
+          # step after this one ("Write the verify result envelope").
           write_detail() {
-            jq -n --arg detail "$1" --arg attempt "${GITHUB_RUN_ATTEMPT:-}" \
-              '{"failure-detail": $detail, attempt: $attempt}' \
-              > "$RUNNER_TEMP/verify-diagnostics.json" \
-              || echo "::warning::wing-commander auto-update-spec-kit verify: could not write verify-diagnostics.json — act will report a synthesized detail."
+            mkdir -p "$RUNNER_TEMP/verify-handoff" \
+              && jq -n --arg detail "$1" --arg attempt "${GITHUB_RUN_ATTEMPT:-}" \
+                '{"failure-detail": $detail, attempt: $attempt}' \
+                > "$RUNNER_TEMP/verify-handoff/verify-diagnostics.json" \
+              || echo "::warning::wing-commander auto-update-spec-kit verify: could not write the verify diagnostics file — act synthesizes the detail, and reports a pass as a hand-off (infrastructure) failure, not a refusal of the candidate."
           }
 
           # The lightweight tier is unconditional in this job, so any outcome
@@ -3113,7 +3312,7 @@ jobs:
               echo "tier=$tier"
               echo "passed=false"
             } >> "$GITHUB_OUTPUT"
-            write_detail "the verify job never reached its $tier check (the lightweight tier's outcome was '$LW_OUTCOME') — this is a stage/infrastructure problem, not a candidate defect. The pin is unchanged and nothing was pushed. Read the failing step's own log line for the cause: $RUN_URL"
+            write_detail "the verify job never reached its $tier check (the lightweight tier's outcome was '$LW_OUTCOME') — this is a stage/infrastructure problem, not a candidate defect. The pin is unchanged and nothing was pushed. Read the failing step's own log line for the cause: $RUN_URL" fail
             echo "verify: never reached the $tier check — the lightweight tier's outcome was '${LW_OUTCOME:-skipped}'." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -3133,7 +3332,14 @@ jobs:
               # synthesize a stage-did-not-complete message here so the
               # narration is never blank or reduced to just the
               # scratch-repo pointer below.
-              if [ -n "$STAGE_DETAIL" ]; then
+              # Spec 136: a refused pass claim is the candidate's; a pass
+              # that never reached e2e-stage is the runner's. Both fail the
+              # tier, worded apart (e2e-stage's agent-result output).
+              if [ "${STAGE_AGENT_RESULT:-}" = "refused" ]; then
+                detail="e2e-stage refused the e2e agent's pass claim: its result failed validation as data (the refusal reason is in e2e-stage's \"Validate the e2e agent's result\" step), so the end-to-end tier fails."
+              elif [ "${STAGE_AGENT_RESULT:-}" = "not-handed-off" ]; then
+                detail="the e2e agent claimed a pass, but this attempt's hand-off of its output to e2e-stage failed (envelope write, upload or download) — this is a stage/infrastructure problem, not a candidate defect or a refusal; a pass is never acted on without its result, so the end-to-end tier fails."
+              elif [ -n "$STAGE_DETAIL" ]; then
                 detail="$STAGE_DETAIL"
               else
                 detail="the e2e-stage job did not complete (result: $STAGE_RESULT) — this is a stage/infrastructure problem, not a candidate defect."
@@ -3159,12 +3365,67 @@ jobs:
             echo "tier=$tier"
             echo "passed=$passed"
           } >> "$GITHUB_OUTPUT"
-          write_detail "$detail"
+          if [ "$passed" = "true" ]; then outcome=pass; else outcome=fail; fi
+          write_detail "$detail" "$outcome"
           if [ "$passed" = "true" ]; then
             echo "verify: $tier verification passed for the prepared candidate." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "verify: $tier verification **failed** — $detail" >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      # Spec 136: the envelope act validates before it acts on a pass, kind
+      # verify, recording the combined verdict -- see prepare-candidate's
+      # "Write the candidate result envelope", whose writer and placement
+      # this job shares: the pipeline is checked out only here, after every
+      # step that runs the candidate's own scripts, and the writer runs with
+      # `python3 -I`, never as a `uses: ./` action. All three steps are gated
+      # like the upload below and continue-on-error: a failed ref, checkout
+      # or write is a hand-off failure, which the handoff output reports to
+      # act, not a refusal, and the diagnostics upload still runs. This job
+      # holds no id-token for the OIDC fallback, so the last resort is the
+      # commit prepare resolved: every job in the run checks out the same
+      # one.
+      - name: Resolve pipeline ref
+        id: pipeline-ref
+        if: always() && steps.result.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        env:
+          JOB_WORKFLOW_SHA: ${{ github.job_workflow_sha }}
+          PIPELINE_REF_INPUT: ${{ inputs.pipeline-ref }}
+          FALLBACK_REF: ${{ needs.prepare.outputs.pipeline-ref }}
+        run: |
+          ref="${PIPELINE_REF_INPUT:-${JOB_WORKFLOW_SHA:-$FALLBACK_REF}}"
+          if [ -z "$ref" ]; then
+            echo "::error::wing-commander auto-update-spec-kit verify: cannot determine the pipeline commit to check out — github.job_workflow_sha is empty, prepare resolved none, and this credential-free job holds no id-token for the OIDC fallback. Set the pipeline-ref input to the same ref as your uses: pin."
+            exit 1
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout pipeline repository (result envelope writer)
+        id: pipeline-checkout
+        if: always() && steps.result.outcome == 'success' && steps.pipeline-ref.outcome == 'success'
+        continue-on-error: true
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.pipeline-repo }}
+          ref: ${{ steps.pipeline-ref.outputs.ref }}
+          token: ${{ github.token }}
+          path: .wing-commander-pipeline
+          persist-credentials: false
+
+      - name: Write the verify result envelope
+        id: verify-envelope
+        if: always() && steps.result.outcome == 'success' && steps.pipeline-checkout.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        env:
+          CANDIDATE: ${{ needs.prepare.outputs.candidate-version }}
+          OUTCOME: ${{ steps.result.outputs.passed == 'true' && 'pass' || 'fail' }}
+        run: |
+          python3 -I .wing-commander-pipeline/.github/scripts/validate_candidate_result.py \
+            --write --kind verify --version "$CANDIDATE" --outcome "$OUTCOME" \
+            --payload "$RUNNER_TEMP/verify-handoff/verify-diagnostics.json"
 
       # #736: the composed detail reaches act as an artifact, never as a job
       # output -- see the outputs: block above in this file. Uploaded on a
@@ -3177,12 +3438,13 @@ jobs:
       # step already degrades to a synthesized detail when the artifact is
       # missing, and this is the job's last step.
       - name: Upload verify diagnostics
+        id: upload-verify-diagnostics
         if: always() && steps.result.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: verify-diagnostics
-          path: ${{ runner.temp }}/verify-diagnostics.json
+          path: ${{ runner.temp }}/verify-handoff
           if-no-files-found: error
           overwrite: true
           retention-days: 90
@@ -3406,6 +3668,7 @@ jobs:
       # verify whose combine step never ran, or whose upload failed, has no
       # artifact, and the load step below then synthesizes the detail.
       - name: Download verify diagnostics
+        id: download-verify-diagnostics
         if: needs.health-check.outputs.pinned-ok != 'false' && needs.prepare.result == 'success'
         continue-on-error: true
         uses: actions/download-artifact@v8
@@ -3429,10 +3692,28 @@ jobs:
         env:
           VERIFY_PASSED: ${{ needs.verify.outputs.passed }}
           WANT_ATTEMPT: ${{ needs.verify.outputs.diagnostics-attempt }}
+          WANT_VERSION: ${{ needs.prepare.outputs.candidate-version }}
+          CANDIDATE_CLAIM: ${{ needs.verify.outputs.passed }}
+          VERIFY_HANDOFF: ${{ needs.verify.outputs.handoff }}
+          DOWNLOAD_OUTCOME: ${{ steps.download-verify-diagnostics.outcome }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -uo pipefail
           f="$RUNNER_TEMP/verify-diagnostics/verify-diagnostics.json"
+          # Spec 136, FR-003: verify's pass claim is acted on only when its
+          # result envelope validates as data and agrees with the claim. Every
+          # refusal, and every failure claim, is `verified=false`, which the
+          # failure-arm guards below read. The validator's own outputs stay
+          # off GITHUB_OUTPUT; its stdout names the refusal reason.
+          verified=false
+          refusal=""
+          if vout="$(env -u GITHUB_OUTPUT python3 -I .wing-commander-pipeline/.github/scripts/validate_candidate_result.py \
+            --kind verify --dir "$RUNNER_TEMP/verify-diagnostics" 2>&1)"; then
+            verified=true
+          else
+            refusal="$(printf '%s\n' "$vout" | sed -n 's/^refusal-reason=//p' | head -n 1)"
+          fi
+          printf 'verified=%s\n' "$verified" >> "$GITHUB_OUTPUT"
           detail=""
           got_attempt=""
           [ -f "$f" ] && got_attempt=$(jq -r '.attempt // ""' "$f" 2>/dev/null || true)
@@ -3442,6 +3723,18 @@ jobs:
             echo "::warning::wing-commander auto-update-spec-kit act: the verify-diagnostics artifact is from run attempt '$got_attempt', not '$WANT_ATTEMPT' — this attempt's upload failed; the issue and PR text carry a synthesized detail instead of a stale one."
           else
             echo "::warning::wing-commander auto-update-spec-kit act: no verify-diagnostics artifact — the issue and PR text carry a synthesized detail instead of verify's own; read the verify job's log for it."
+          fi
+          # A pass whose result never reached this job (verify's envelope
+          # write or upload, or the download above, failed) is a hand-off
+          # failure, not a refusal: worded as the runner's problem, though
+          # still never acted on (FR-003). Only the wording depends on it.
+          if [ "$VERIFY_PASSED" = "true" ] && [ "$verified" != "true" ]; then
+            if [ "${VERIFY_HANDOFF:-}" != "true" ] || [ "${DOWNLOAD_OUTCOME:-}" != "success" ]; then
+              echo "::warning::wing-commander auto-update-spec-kit act: verify claimed a pass, but this attempt's hand-off of its result failed (verify hand-off: '${VERIFY_HANDOFF:-unknown}', download here: '${DOWNLOAD_OUTCOME:-skipped}') — a stage/infrastructure problem, not a refusal of the candidate."
+              detail="verify claimed a pass, but this attempt's hand-off of its result to act failed (envelope write, upload or download) — this is a stage/infrastructure problem, not a candidate defect or a refusal. A pass is never acted on without its result, so the candidate takes the failure arm; remove the label to retry. Read the verify job's log: $RUN_URL"
+            else
+              detail="verify claimed a pass but its result was refused (reason: ${refusal:-unknown}); the candidate takes the failure arm. Read the verify job's step summary: $RUN_URL"
+            fi
           fi
           if [ -z "$detail" ] && [ "$VERIFY_PASSED" != "true" ]; then
             detail="verification did not pass, and its detail could not be loaded (the verify-diagnostics artifact is missing, stale or unreadable) — read the verify job's step summary for the cause: $RUN_URL"
@@ -3467,7 +3760,7 @@ jobs:
       - name: Check for a pre-existing branch or pull request
         id: preflight
         shell: bash
-        if: needs.health-check.outputs.pinned-ok != 'false' && needs.prepare.result == 'success' && needs.verify.outputs.passed == 'true'
+        if: needs.health-check.outputs.pinned-ok != 'false' && needs.prepare.result == 'success' && steps.verify-diagnostics.outputs.verified == 'true'
         env:
           GH_TOKEN: ${{ steps.ctx.outputs.token }}
           BRANCH: ${{ needs.prepare.outputs.branch }}
@@ -3534,7 +3827,7 @@ jobs:
       - name: Open version-bump PR
         id: open-pr
         shell: bash
-        if: needs.health-check.outputs.pinned-ok != 'false' && needs.prepare.result == 'success' && needs.verify.outputs.passed == 'true' && steps.preflight.outputs.blocked != 'true'
+        if: needs.health-check.outputs.pinned-ok != 'false' && needs.prepare.result == 'success' && steps.verify-diagnostics.outputs.verified == 'true' && steps.preflight.outputs.blocked != 'true'
         env:
           GH_TOKEN: ${{ steps.ctx.outputs.token }}
           BRANCH: ${{ needs.prepare.outputs.branch }}
@@ -3642,13 +3935,13 @@ jobs:
       # issue is flagged and stays open (FR-006/FR-010). T018's shared
       # label-creation step: idempotent, safe to call every time.
       - name: Label the issue as failed
-        if: needs.health-check.outputs.pinned-ok != 'false' && needs.prepare.result == 'success' && needs.verify.outputs.passed != 'true'
+        if: needs.health-check.outputs.pinned-ok != 'false' && needs.prepare.result == 'success' && steps.verify-diagnostics.outputs.verified != 'true'
         env:
           GH_TOKEN: ${{ steps.ctx.outputs.token }}
         run: gh label create "auto-update:failed" --color E99695 --description "Spec Kit upgrade blocked or rolled back; needs maintainer attention" --force
 
       - name: Comment verification failure on the issue
-        if: needs.health-check.outputs.pinned-ok != 'false' && needs.prepare.result == 'success' && needs.verify.outputs.passed != 'true'
+        if: needs.health-check.outputs.pinned-ok != 'false' && needs.prepare.result == 'success' && steps.verify-diagnostics.outputs.verified != 'true'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-callout
         with:
           token: ${{ steps.ctx.outputs.token }}
@@ -3665,7 +3958,7 @@ jobs:
       - name: Apply the failed label
         id: apply-failed-label
         shell: bash
-        if: needs.health-check.outputs.pinned-ok != 'false' && needs.prepare.result == 'success' && needs.verify.outputs.passed != 'true'
+        if: needs.health-check.outputs.pinned-ok != 'false' && needs.prepare.result == 'success' && steps.verify-diagnostics.outputs.verified != 'true'
         env:
           GH_TOKEN: ${{ steps.ctx.outputs.token }}
           ISSUE: ${{ needs.prepare.outputs.issue-number }}
@@ -3754,7 +4047,7 @@ jobs:
           !cancelled() &&
           needs.health-check.outputs.pinned-ok != 'false' &&
           (needs.prepare.result == 'failure' ||
-           (needs.prepare.result == 'success' && needs.verify.outputs.passed != 'true')) &&
+           (needs.prepare.result == 'success' && steps.verify-diagnostics.outputs.verified != 'true')) &&
           (steps.apply-failed-label.outcome == 'success' ||
            steps.apply-failed-label.outcome == 'failure' ||
            steps.apply-failed-label-prepare.outcome == 'success' ||

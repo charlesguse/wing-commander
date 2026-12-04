@@ -102,7 +102,7 @@ API_CLASS, GH_CALLER = "Api", "_gh"
 PRECONDITIONS_MODULE = "decided_alert_preconditions"
 RUNNER = "run_precondition"
 REGISTER_READERS = {"read_register", "load_register", "validate_register",
-                    "_entry_problems", "read_verdicts"}
+                    "_entry_problems", "read_verdicts", "emit", "is_paused"}
 HEAD_REF = re.compile(r"workflow_run\.head_|pull_request\.head|github\.head_ref|refs/pull/")
 
 failures = []

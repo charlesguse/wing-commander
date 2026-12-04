@@ -152,18 +152,24 @@ def lifecycle_wait(issue, prs, switches):
     return who, what
 
 
-def bump_pr_for(issue, prs):
+def bump_pr_for(issue, prs, bot_login=""):
     """The open Spec Kit version-bump PR that closes this `auto-update:tracking`
     issue, or None: the App's PR whose body carries the auto-update stage's
     version-bump marker and `Closes #<issue>` (board_merge's BUMP_BODY_MARKER
     and BUMP_ISSUE_RE, their one home). Only the owner merges it (owner
-    decision, 2026-12-03), so it waits on the owner."""
+    decision, 2026-12-03), so it waits on the owner. The author must be the
+    App itself (`bot_login`, board_item_marker.is_loop_marker_author, the one
+    author predicate), not any Bot-typed account that copied the public
+    marker (the shared reviewer's F1-1 on #1484); with no `bot_login` nothing
+    matches."""
     _scripts_on_path()
     import board_merge
+    from board_item_marker import is_loop_marker_author
     for pr in sorted(prs, key=lambda p: p["number"]):
         body = pr.get("body") or ""
         closes = board_merge.BUMP_ISSUE_RE.search(body)
-        if (pr.get("user_type") == "Bot" and board_merge.BUMP_BODY_MARKER in body
+        author = {"user": {"type": pr.get("user_type"), "login": pr.get("user_login")}}
+        if (is_loop_marker_author(author, bot_login) and board_merge.BUMP_BODY_MARKER in body
                 and closes and int(closes.group(1)) == issue["number"]):
             return pr
     return None
@@ -188,11 +194,12 @@ def classify(snap):
                 ref = "#{0} spec {1}".format(issue["number"], spec.split(":", 1)[1].split("-", 1)[0])
             who, what = lifecycle_wait(issue, prs, switches)
             (owner if who == "owner" else pipeline).append((ref, what, age))
-        elif AUTO_UPDATE_TRACKING_LABEL in labels and bump_pr_for(issue, prs):
+        elif AUTO_UPDATE_TRACKING_LABEL in labels and bump_pr_for(issue, prs, snap.get("bot_login") or ""):
             # The board loop never merges a Spec Kit bump PR, whatever its
             # merge switch says: the owner does (board_merge.MERGE_CLASSES).
             owner.append((ref, "review and merge the Spec Kit bump PR (#{0}); the board loop never "
-                               "merges it".format(bump_pr_for(issue, prs)["number"]), age))
+                               "merges it".format(bump_pr_for(issue, prs, snap.get("bot_login") or "")["number"]),
+                          age))
         elif AUTO_RELEASE_FAILED_LABEL in labels:
             # The board loop never acts on it (board_eligibility.
             # SELF_MANAGED_LABELS; verify-board-status.py holds the label
@@ -302,6 +309,14 @@ def render(snap):
             lines.append("The board loop is working line `{0}` on #{1}{2}: {3}".format(
                 line["id"], maint["number"],
                 " ({0})".format(line["detail"]) if line.get("detail") else "", line["text"]))
+        # specs/139 FR-003: a claim no loop marker names is a session's; the
+        # loop never moves it, so a person releases it (board_backlog_edit.py
+        # --op release --line-id ID) when its session is done with it.
+        for line in maint.get("outside") or []:
+            lines.append("")
+            lines.append("Line `{0}` on #{1} is claimed outside the board loop, which leaves it "
+                         "alone until a person releases it: {2}".format(
+                             line["id"], maint["number"], line["text"]))
     else:
         lines.append("No open Maintenance backlog issue.")
     lines.append("")
@@ -554,20 +569,41 @@ def _gh_json(path, absent_on_404=False):
     return json.loads(r.stdout) if r.stdout.strip() else None
 
 
-def current_lines(body):
+def current_lines(body, comments=None, bot_login=""):
     """The backlog lines the board loop has claimed (annotation state
     `in-progress`), parsed by board_backlog_lines -- the single home of the
-    line grammar (specs/121-board-backlog-line-items FR-018)."""
+    line grammar (specs/121-board-backlog-line-items FR-018). With the
+    backlog issue's `comments`, a line no qualifying loop marker names is a
+    session's claim and is left out (outside_lines() lists it; specs/139
+    FR-003); without them, or without the loop's `bot_login`, every
+    in-progress line counts."""
+    _scripts_on_path()
+    import board_backlog_lines as bbl
+    skip = set()
+    if comments is not None:
+        skip = {line["id"] for line in bbl.claimed_outside_lines(body, comments, bot_login)}
+    return [{"id": line["id"], "text": line["text"], "detail": line["detail"] or ""}
+            for line in bbl.parse_lines(body)
+            if not line["checked"] and line["state"] == "in-progress" and line["id"] not in skip]
+
+
+def outside_lines(body, comments, bot_login=""):
+    """The in-progress lines claimed outside the loop (specs/139 FR-003):
+    no qualifying marker of the loop's `bot_login` (board-status.yml's
+    BOT_LOGIN) names them, so the loop leaves them alone until a person
+    releases them with board_backlog_edit.py --op release. No login, no
+    list: the loop's account is never guessed from the comments."""
     _scripts_on_path()
     import board_backlog_lines as bbl
     return [{"id": line["id"], "text": line["text"], "detail": line["detail"] or ""}
-            for line in bbl.parse_lines(body)
-            if not line["checked"] and line["state"] == "in-progress"]
+            for line in bbl.claimed_outside_lines(body, comments, bot_login)]
 
 
-def snapshot(repo, switches):
+def snapshot(repo, switches, bot_login=None):
+    if bot_login is None:
+        bot_login = os.environ.get("BOT_LOGIN", "")
     item_jq = ('.[] | {number, title, created_at, pull_request: (.pull_request != null), '
-               'labels: [.labels[].name], body: (.body // ""), user_type: .user.type}')
+               'labels: [.labels[].name], body: (.body // ""), user_type: .user.type, user_login: .user.login}')
     items = _gh_lines("repos/{0}/issues?state=open&per_page=100".format(repo), item_jq)
     issues = [i for i in items if not i["pull_request"]]
     prs = [i for i in items if i["pull_request"]]
@@ -578,10 +614,21 @@ def snapshot(repo, switches):
             continue
         if issue["title"].startswith("Maintenance backlog") and maintenance is None:
             body = issue["body"].splitlines()
+            # specs/139 FR-003: the loop's markers tell its lines from a
+            # session's. Comments that cannot be read leave every claimed
+            # line in `current` and none listed outside, never a guess.
+            try:
+                comments = _gh_lines(
+                    "repos/{0}/issues/{1}/comments?per_page=100".format(repo, issue["number"]),
+                    '.[] | {created_at, body: (.body // ""), user: {login: .user.login, type: .user.type}}')
+                outside = outside_lines(issue["body"], comments, bot_login)
+            except (subprocess.CalledProcessError, ValueError):
+                comments, outside = None, []
             maintenance = {"number": issue["number"],
                            "open": sum(1 for l in body if l.lstrip().startswith("- [ ]")),
                            "done": sum(1 for l in body if l.lstrip().lower().startswith("- [x]")),
-                           "current": current_lines(issue["body"])}
+                           "current": current_lines(issue["body"], comments, bot_login),
+                           "outside": outside}
         elif issue["title"].startswith("Roadmap") and roadmap is None:
             roadmap = issue["number"]
     for issue in issues:
@@ -616,7 +663,7 @@ def snapshot(repo, switches):
     rel = _gh_json("repos/{0}/releases/latest".format(repo), absent_on_404=True)
     release = {"tag": rel["tag_name"], "published_at": rel.get("published_at")} if rel else None
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return {"now": now, "issues": issues, "prs": prs, "maintenance": maintenance,
+    return {"now": now, "issues": issues, "prs": prs, "maintenance": maintenance, "bot_login": bot_login,
             "roadmap_number": roadmap, "release": release, "main_ci": main_ci,
             "switches": switches, "proof_list": proof_list_snapshot(repo, switches),
             "merge_evidence": merge_evidence_snapshot(repo, switches),

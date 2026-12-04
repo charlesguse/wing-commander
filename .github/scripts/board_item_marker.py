@@ -382,6 +382,14 @@ def is_line_marker(marker):
 
 STALLED_STEP = "stalled"
 
+# specs/139-backlog-line-recovery: the let-go marker steps. A line whose
+# newest loop marker is one of these is no longer the loop's: the loop
+# stood down from it, its hold was released, its closed attempt was
+# recovered (RECOVERED_STEP, carrying the closed PR's number), or it is
+# closed. board_backlog_lines.marker_class() is the one reader.
+RECOVERED_STEP = "recovered"
+LET_GO_STEPS = ("stood-down", "released", RECOVERED_STEP, "closed")
+
 # spec 115: the hidden marker the auto-update stage's act job posts on its
 # upgrade PR once per verification; board_merge.py reads it back (bot-authored
 # comments only) as the bump PR's verification evidence, which the merge

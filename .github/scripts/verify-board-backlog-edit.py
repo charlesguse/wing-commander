@@ -43,7 +43,9 @@ def run_case(case, max_attempts=5):
         if pending:
             store["body"] = pending.pop(0)
 
-    apply_fn, verify = bbe._operations(case["op"], case["line_id"], case.get("detail", ""))
+    # `marker`: the line's newest loop marker, which `release` reads (FR-015).
+    apply_fn, verify = bbe._operations(case["op"], case["line_id"], case.get("detail", ""),
+                                       marker=case.get("marker"))
     result = bbe.edit(1, apply_fn, verify, fetch=fetch, write=write, max_attempts=max_attempts)
     errors = []
     if result != case["expect"]:
@@ -136,8 +138,67 @@ def rest_only_errors():
     return errors
 
 
+def release_cli_errors():
+    """specs/139 FR-015 through the CLI (`--op release`), with gh stubbed:
+    an issue no board item marker is on releases a session's in-progress
+    line (exit 0; the round-3 review of #1517 found it exited 1); a marker
+    no Bot posted, or markers from two Bots, refuse with exit 1 and write
+    nothing (round 2); a qualifying loop marker refuses the release."""
+    import contextlib
+    import io
+    import board_item_marker as bim
+    line = "- [ ] a [wc:bl-1 in-progress]\n- [ ] b"
+
+    def marker(login, kind, step="review"):
+        return {"created_at": "2026-01-01T00:00:00Z", "user": {"login": login, "type": kind},
+                "body": bim.write_marker(step, 0, 7, None, None, line="bl-1")}
+
+    cases = [
+        ("no marker on the issue", [], 0, "- [ ] a\n- [ ] b"),
+        ("a marker no bot posted", [marker("someone", "User")], 1, line),
+        ("markers from two bots", [marker("a[bot]", "Bot"), marker("b[bot]", "Bot")], 1, line),
+        ("a qualifying loop marker", [marker("bot[bot]", "Bot")], 0, line),
+        ("a let-go loop marker", [marker("bot[bot]", "Bot", "recovered")], 0, "- [ ] a\n- [ ] b"),
+        # The round-4 review of #1517: a mistyped --bot-login that posted no
+        # marker must not read a live claim as unmarked and release it.
+        ("a wrong --bot-login", [marker("bot[bot]", "Bot")], 1, line, ["--bot-login", "typo[bot]"]),
+        ("the right --bot-login", [marker("bot[bot]", "Bot")], 0, line, ["--bot-login", "bot[bot]"]),
+        ("the right --bot-login, let go", [marker("bot[bot]", "Bot", "recovered")], 0,
+         "- [ ] a\n- [ ] b", ["--bot-login", "bot[bot]"]),
+    ]
+    errors = []
+    saved = (bbe.gh_fetch, bbe.gh_write, bbe.gh_comment, bbe.gh_comments, sys.argv)
+    saved_login = os.environ.pop("BOT_LOGIN", None)
+    try:
+        for name, comments, want_code, want_body, *extra in cases:
+            store = {"body": line}
+            bbe.gh_fetch = lambda _issue: store["body"]
+            bbe.gh_write = lambda _issue, body: store.__setitem__("body", body)
+            bbe.gh_comment = lambda _issue, _body: None
+            bbe.gh_comments = lambda _issue, c=comments: list(c)
+            sys.argv = (["board_backlog_edit.py", "--issue", "889", "--op", "release", "--line-id", "bl-1"]
+                        + (extra[0] if extra else []))
+            code = 0
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    bbe.main()
+                except SystemExit as exc:
+                    code = exc.code or 0
+            if code != want_code or store["body"] != want_body:
+                errors.append("release with {0}: exit {1}, body {2!r}; want exit {3}, body {4!r}".format(
+                    name, code, store["body"], want_code, want_body))
+    finally:
+        bbe.gh_fetch, bbe.gh_write, bbe.gh_comment, bbe.gh_comments, sys.argv = saved
+        if saved_login is not None:
+            os.environ["BOT_LOGIN"] = saved_login
+    return errors
+
+
 def run():
     failures = 0
+    for error in release_cli_errors():
+        failures += 1
+        print("::error::verify-board-backlog-edit: {0}".format(error))
     for error in rest_only_errors():
         failures += 1
         print("::error::verify-board-backlog-edit: {0}".format(error))
@@ -160,8 +221,8 @@ def self_test():
     case = json.load(open(os.path.join(HERE, "tests", "board-backlog-edit", "concurrent-append.json"), encoding="utf-8"))
     original = bbe._operations
 
-    def lax(op, line_id, detail):
-        apply_fn, _verify = original(op, line_id, detail)
+    def lax(op, line_id, detail, *rest, **kw):
+        apply_fn, _verify = original(op, line_id, detail, *rest, **kw)
         return apply_fn, lambda _body: True
 
     bbe._operations = lax

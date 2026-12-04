@@ -15,7 +15,7 @@ name: "lifecycle-review-gate"
 
 on:
   schedule:
-    - cron: "27 * * * *"   # one-line, PR-reviewed knob (research.md D12's sibling decision) -- not repository-variable-configurable
+    - cron: "7,17,27,37,47,57 * * * *"   # one-line, PR-reviewed knob (research.md D12's sibling decision) -- not repository-variable-configurable
   workflow_dispatch:
 
 run-name: lifecycle-review-gate
@@ -759,7 +759,7 @@ jobs:
             array when the skill found nothing):
 
             ```wing-commander-review-findings
-            [{"title": "one line", "what": "one line, no line breaks",
+            [{"title": "one line, at most 120 characters", "what": "one line, no line breaks",
               "evidence": {"file_paths": ["..."], "detail": "optional"},
               "in_scope": true|false,
               "line": 42,
@@ -874,7 +874,7 @@ jobs:
           exit 1
 
       # T021: reuse wc_fence_extract.extract_fenced_json +
-      # verify-board-review-finding-schema.py's validate_finding() (both
+      # verify-board-review-finding-schema.py's admit_finding() (both
       # loaded from the pristine snapshot, unmodified). A missing
       # transcript, a missing/malformed fenced block, or a non-healthy
       # agent verdict MUST NOT be read as "zero findings" (fail-closed,
@@ -901,7 +901,7 @@ jobs:
                            "verify-board-review-finding-schema.py"))
           _vbrfs = importlib.util.module_from_spec(_spec)
           _spec.loader.exec_module(_vbrfs)
-          validate_finding = _vbrfs.validate_finding
+          admit_finding = _vbrfs.admit_finding
 
           path = os.path.join(os.environ["RUNNER_TEMP"], "claude-execution-output.json")
           raw = []
@@ -940,18 +940,27 @@ jobs:
 
           kept = []
           dropped = 0
+          # #889: a finding whose only fault is an over-long title is kept,
+          # clipped -- see spec-pr-review.yml's extract step.
+          clipped = []
           for item in raw:
               if isinstance(item, dict) and isinstance(item.get("title"), str):
                   item["title"] = clean_output_value(item["title"], " ").strip()
-              ok, reason = validate_finding(item)
+              ok, reason, clipped_from = admit_finding(item)
               if ok:
                   kept.append(item)
+                  if clipped_from is not None:
+                      clipped.append(clipped_from)
+                      print("::warning::lifecycle-review-gate review: {0}".format(_vbrfs.clip_log_line(clipped_from)))
               else:
                   dropped += 1
                   print("lifecycle-review-gate review: dropping a malformed finding -- {0}".format(reason))
 
-          if dropped > 0 and not kept:
-              print("::warning::lifecycle-review-gate reviewer: {0} finding(s) were extracted but all were malformed -- the round will be treated as not completed, not as zero findings".format(dropped))
+          # A dropped finding may have been in scope, so a round with none
+          # kept in scope cannot resolve clean (an out-of-scope survivor
+          # does not make it so) -- the same rule as board-loop.yml's #583.
+          if dropped > 0 and not any(f.get("in_scope") is True for f in kept):
+              print("::warning::lifecycle-review-gate reviewer: {0} finding(s) were malformed and dropped, and none kept is in scope -- the round will be treated as not completed, not as zero findings".format(dropped))
               parse_failed = True
 
           # specs/128: annotate each finding with its triage outcome; the
@@ -978,6 +987,7 @@ jobs:
               fh.write("in-scope-count={0}\n".format(len(in_scope)))
               fh.write("out-of-scope-count={0}\n".format(len(out_of_scope)))
               fh.write("dropped-count={0}\n".format(dropped))
+              fh.write("title-clip-note={0}\n".format(_vbrfs.clipped_titles_note(clipped)))
               fh.write("parse-failed={0}\n".format("true" if parse_failed else "false"))
           PYEOF
 
@@ -1010,6 +1020,7 @@ jobs:
         env:
           PARSE_FAILED: ${{ steps.extract.outputs.parse-failed }}
           DROPPED_COUNT: ${{ steps.extract.outputs.dropped-count }}
+          TITLE_CLIP_NOTE: ${{ steps.extract.outputs.title-clip-note }}
           ROUND: ${{ steps.gather.outputs.round }}
           HEAD_SHA: ${{ needs.select.outputs.head-sha }}
           ISSUE: ${{ needs.select.outputs.issue }}
@@ -1059,6 +1070,9 @@ jobs:
                   "{0} further finding(s) failed validation and were "
                   "dropped; they are not shown, and this round is not read "
                   "as a clean review.".format(dropped))
+          if os.environ.get("TITLE_CLIP_NOTE"):
+              lines.append("")
+              lines.append(os.environ["TITLE_CLIP_NOTE"])
           # The round record goes after the findings, so its length comes
           # out of their 57000 -- see board-loop.yml's "Compose the review
           # body".
