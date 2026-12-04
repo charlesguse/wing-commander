@@ -60,7 +60,8 @@ STEP = "Poll the test repository to a verdict"
 REPO = "wc-fixture/test-repo"
 SLUG = "070-foo"
 SHARED = ["auto-release-verdict.sh", "auto-release-e2e-clarify-decision.sh",
-          "auto-release-e2e-merge-decision.sh", "auto-release-e2e-gate-allowance-decision.sh"]
+          "auto-release-e2e-merge-decision.sh", "auto-release-e2e-gate-allowance-decision.sh",
+          "auto-release-e2e-finalize-run-decision.sh"]
 
 BASE_ENV = {
     "GH_TOKEN": "dummy-gh-token", "HARNESS_TOKEN": "dummy-harness-token",
@@ -92,6 +93,9 @@ case "$*" in
       printf '[]\n'
     fi
     exit 0 ;;
+  "run list --repo wc-fixture/test-repo --workflow wing-commander-6-finalize.yml --json databaseId,status,conclusion,displayTitle,createdAt --limit 100")
+    # This gate covers the stage-label wait only: the finalize run is done.
+    printf '%s\n' '[{"databaseId":7,"status":"completed","conclusion":"success","displayTitle":"Wing Commander · 6 finalize (#42)","createdAt":"2026-01-01T00:00:00Z"}]'; exit 0 ;;
   "pr merge 9 --merge --repo wc-fixture/test-repo")
     echo merged >> "$STUB_MERGES"; exit 0 ;;
   "issue view 42 --repo wc-fixture/test-repo --json state,labels")
