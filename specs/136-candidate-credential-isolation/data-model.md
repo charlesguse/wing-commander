@@ -27,7 +27,13 @@ Every `accepted=false` maps to `failure-arm` (FR-013); a failure claim maps to
 Ordered rules: allow `.specify/**` minus `.specify/memory/**`; allow
 `.claude/skills/speckit-*/**`; allow the preflight action file only for the
 `SPECKIT_SUPPORTED_VERSION` line; everything else rejected. Applies to both
-sides of renames; symlinks rejected.
+sides of renames; symlinks rejected. Within `.specify/scripts/`, which
+credentialed stages execute, an added or modified file must match by sha256
+the corresponding file of the release being installed
+(`.specify/scripts/<variant>/<rel>` ↔ the release's `scripts/<variant>/<rel>`,
+and `<variant>/markdown_sections.py` ↔ `src/specify_cli/markdown_sections.py`),
+read from upstream's source at the release tag that the credentialed job
+fetches itself; deletions are allowed (owner decision, 2026-12-04).
 
 ## Job classification register
 

@@ -2505,6 +2505,7 @@ jobs:
               "wc_push_from_shim",  # _shared/git-push-hardening.sh (spec 095)
               "wc_current_branch",  # _shared/git-push-hardening.sh (spec 095)
               "kv",                 # _shared/kv.sh (read-spec-meta.sh sources it)
+              "wc_fetch_release_source",    # _shared/candidate-output.sh (spec 136)
           }
           NOT_A_COMMAND = ALWAYS_AVAILABLE | SHARED_SHELL_FUNCTIONS | {
               "[", "[[", "]]", "]", "{", "}", "DOLLARSUBST", "GHEXPR"}

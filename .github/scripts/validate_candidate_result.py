@@ -61,10 +61,36 @@ def validate(kind, directory, claim, want_attempt, run_id, want_version=""):
         return _refuse("path-violation")
     if st.st_size > ENVELOPE_MAX:
         return _refuse("oversized")
+    # Same discipline as the payload below: never follow a link swapped in
+    # after the lstat, check the opened file is the one lstat saw, and read
+    # at most the bound from the descriptor (a file that grew after the
+    # lstat is refused, not read whole).
     try:
-        with open(path, "rb") as fh:
-            env = json.loads(fh.read().decode("utf-8"))
-    except (OSError, ValueError):
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return _refuse("path-violation")
+    try:
+        fst = os.fstat(fd)
+        if (not stat.S_ISREG(fst.st_mode)
+                or (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino)):
+            return _refuse("path-violation")
+        chunks, remaining = [], ENVELOPE_MAX + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(65536, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+    except OSError:
+        return _refuse("malformed")
+    finally:
+        os.close(fd)
+    raw = b"".join(chunks)
+    if len(raw) > ENVELOPE_MAX:
+        return _refuse("oversized")
+    try:
+        env = json.loads(raw.decode("utf-8"))
+    except ValueError:
         return _refuse("malformed")
     if not isinstance(env, dict) or set(env) != KEYS:
         return _refuse("malformed")

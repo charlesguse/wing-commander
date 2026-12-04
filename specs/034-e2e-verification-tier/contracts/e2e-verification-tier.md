@@ -146,6 +146,11 @@ e2e-stage:
     #    claim -- FAILS e2e-stage, so verify's end-to-end tier fails and the
     #    candidate takes the failure arm. This runs after step 5, so the
     #    scaffold still reaches the scratch branch.
+    #    A pass whose output never reached e2e-stage (e2e-agent's
+    #    output-uploaded is not true, or the download failed) is a hand-off
+    #    failure, reported as a stage/infrastructure problem rather than a
+    #    refusal; it fails e2e-stage the same way. e2e-stage's agent-result
+    #    output (not-handed-off | refused | accepted) is how verify words it.
     # 7. Fail unless e2e-agent succeeded.
     # Steps 5 and 6 read only each bundle's HEAD tree (git plumbing,
     # _shared/candidate-output.sh), never check it out, run git with hooks,

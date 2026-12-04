@@ -387,6 +387,9 @@ load_verify() { # load_verify <verify-passed> [detail [file-attempt]] -- no deta
   new_step_env
   GHA_SUBST=()
   export VERIFY_PASSED="$1" CANDIDATE_CLAIM="$1" WANT_ATTEMPT=2 WANT_VERSION=0.15.1 RUN_URL="https://github.com/charlesguse/wing-commander/actions/runs/424242"
+  # verify's own report that this attempt wrote and uploaded its result,
+  # and this job's download of it; LV_HANDOFF / LV_DOWNLOAD override.
+  export VERIFY_HANDOFF="${LV_HANDOFF:-true}" DOWNLOAD_OUTCOME="${LV_DOWNLOAD:-success}"
   if [ "$#" -gt 1 ]; then
     local d="$RUNNER_TEMP/verify-diagnostics" oc=fail
     [ "$1" = "true" ] && oc=pass
@@ -421,6 +424,17 @@ load_verify true
 # candidate is not adopted and the failure arm names the reason.
 check "act load: a pass claim with no artifact is not verified" "$(out verified)" "false"
 check_contains "act load: a pass claim with no artifact names the refusal" "$(out failure-detail)" "reason: missing"
+check_not_contains "act load: a refusal is not worded as a hand-off failure" "$(out failure-detail)" "hand-off"
+# A pass whose result never reached act (verify's envelope write or upload,
+# or act's download, failed) is the runner's problem, not a refusal of the
+# candidate: still not verified, but worded apart (PR #1514 review).
+LV_HANDOFF=false load_verify true
+check "act load: a pass with a failed hand-off is not verified" "$(out verified)" "false"
+check_contains "act load: a failed hand-off is worded as infrastructure" "$(out failure-detail)" "stage/infrastructure problem"
+check_not_contains "act load: a failed hand-off is not called a refusal" "$(out failure-detail)" "was refused"
+check_contains "act load: a failed hand-off warns" "$(cat "$WORK/load-verify.log")" "not a refusal of the candidate"
+LV_DOWNLOAD=failure load_verify true
+check_contains "act load: a failed download is worded as infrastructure" "$(out failure-detail)" "stage/infrastructure problem"
 load_verify true "The e2e-stage ran in charlesguse/wing-commander-e2e-42"
 check "act load: a pass claim with a valid envelope is verified" "$(out verified)" "true"
 load_verify false "e2e: spec.md never landed"

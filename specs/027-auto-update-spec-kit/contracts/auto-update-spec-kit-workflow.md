@@ -238,7 +238,10 @@ Before it reads the bundle it validates the envelope as data
 (`validate_candidate_result.py`: present, well-formed, this run, the
 producing attempt, within size bounds, hash and size matching, and the
 job's output claim agreeing with the artifact), and it checks the diff
-against the version-bump path allowlist (`check_version_bump_paths.py`).
+against the version-bump path allowlist (`check_version_bump_paths.py`),
+which also requires every added or changed `.specify/scripts/` file to be
+byte-for-byte the release's own, read from upstream's source at the release
+tag that `prepare` fetches itself.
 Every refusal fails the job, so `act`'s prepare-failure arm labels the
 issue `auto-update:failed` and holds `failed=<version>`; a failure claim
 takes that arm with or without a valid artifact. An output alone never

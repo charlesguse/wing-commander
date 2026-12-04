@@ -1,0 +1,69 @@
+name: wing-commander-candidate-result
+description: >-
+  The one home of the candidate result envelope's WRITER (spec 136,
+  specs/136-candidate-credential-isolation/contracts/candidate-result.md).
+  Writes candidate-result.json beside a candidate job's payload file:
+  schema, kind, this run's id and attempt, the candidate version, the
+  outcome, and the payload's name, sha256 and size. Its reader is
+  .github/scripts/validate_candidate_result.py, which a credentialed job
+  runs on the envelope as data; a change to the shape here changes it
+  there in the same commit. Gate 195
+  (verify-candidate-credential-isolation.py) fails a workflow or action
+  that carries the envelope's jq program anywhere else.
+
+inputs:
+  kind:
+    description: "prepare-diff, verify or e2e-agent."
+    required: true
+  version:
+    description: "The candidate Spec Kit version the result is for."
+    required: true
+  outcome:
+    description: "pass or fail."
+    required: true
+  payload:
+    description: >-
+      The payload file, relative to RUNNER_TEMP (for example
+      candidate-out/candidate.bundle). The envelope is written beside it,
+      as candidate-result.json, so both travel in one artifact.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Write the candidate result envelope
+      shell: bash
+      env:
+        KIND: ${{ inputs.kind }}
+        VERSION: ${{ inputs.version }}
+        OUTCOME: ${{ inputs.outcome }}
+        PAYLOAD: ${{ inputs.payload }}
+      run: |
+        set -euo pipefail
+        if [ "$KIND" != prepare-diff ] && [ "$KIND" != verify ] && [ "$KIND" != e2e-agent ]; then
+          echo "::error::wing-commander-candidate-result: unknown kind '$KIND'"
+          exit 1
+        fi
+        if [ "$OUTCOME" != pass ] && [ "$OUTCOME" != fail ]; then
+          echo "::error::wing-commander-candidate-result: outcome must be pass or fail, not '$OUTCOME'"
+          exit 1
+        fi
+        case "/$PAYLOAD/" in
+          //*|*/../*|*/./*)
+            echo "::error::wing-commander-candidate-result: payload '$PAYLOAD' must be a plain path under RUNNER_TEMP"
+            exit 1 ;;
+        esac
+        payload="$RUNNER_TEMP/$PAYLOAD"
+        if [ ! -f "$payload" ] || [ -L "$payload" ]; then
+          echo "::error::wing-commander-candidate-result: no payload file at $payload"
+          exit 1
+        fi
+        out="$(dirname "$payload")/candidate-result.json"
+        sha="$(sha256sum "$payload" | cut -d' ' -f1)"
+        bytes="$(wc -c < "$payload" | tr -d ' ')"
+        jq -n --arg kind "$KIND" --arg run "${GITHUB_RUN_ID:-}" --arg attempt "${GITHUB_RUN_ATTEMPT:-}" \
+          --arg version "$VERSION" --arg outcome "$OUTCOME" --arg name "$(basename "$payload")" \
+          --arg sha "$sha" --argjson bytes "$bytes" \
+          '{schema: 1, kind: $kind, "run-id": $run, "run-attempt": $attempt, version: $version, outcome: $outcome, payload: {name: $name, sha256: $sha, bytes: $bytes}, diagnostics: ""}' \
+          > "$out.tmp"
+        mv -f "$out.tmp" "$out"

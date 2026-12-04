@@ -157,8 +157,28 @@ prep_checkout() { # prep_checkout <candidate checkout> -> echoes its path
   # The version-bump path allowlist the step runs (spec 136, FR-005).
   mkdir -p "$p/.wing-commander-pipeline/.github/scripts"
   cp "$REPO/.github/scripts/check_version_bump_paths.py" "$p/.wing-commander-pipeline/.github/scripts/"
+  # No network here: the release's source is the fixture release_source
+  # builds, standing in for upstream's tag (wc_fetch_release_source).
+  cat >> "$p/.wing-commander-pipeline/.github/actions/_shared/candidate-output.sh" <<'FETCH'
+wc_fetch_release_source() {
+  rm -rf "$2"
+  [ -d "${WC_TEST_RELEASE:-}" ] || return 1
+  cp -r "$WC_TEST_RELEASE" "$2"
+}
+FETCH
   printf '%s' "$p"
 }
+# release_source <version> -> echoes a directory holding what mk_uvx's stub
+# installs to .specify/scripts/, at upstream's own paths: the release the
+# bump's scripts must match byte for byte (owner decision, 2026-12-04).
+release_source() {
+  local d; d="$(mktemp -d)/spec-kit"
+  mkdir -p "$d/scripts/bash"
+  echo "echo common at $1" > "$d/scripts/bash/common.sh"
+  echo "echo resolve-template at $1" > "$d/scripts/bash/resolve-template.sh"
+  printf '%s' "$d"
+}
+export WC_TEST_RELEASE; WC_TEST_RELEASE="$(release_source 0.16.4)"
 # What "Download the candidate's upgrade output" does: the bundle lands in a
 # directory of its own under RUNNER_TEMP.
 hand_over() {
@@ -178,6 +198,16 @@ RCC=$?
 sed 's/^/      /' "$WORK/cand.log" | head -5
 check "S5a candidate step exit code" "$RCC" "0"
 check "S5a the candidate job hands on a bundle" "$([ -s "$RUNNER_TEMP/candidate-out/candidate.bundle" ] && echo yes || echo no)" "yes"
+# Its envelope, written by the one writer (the composite's env: block is
+# not part of the extracted text, so its inputs are exported), is one
+# prepare's validator accepts.
+KIND=prepare-diff VERSION=0.16.4 OUTCOME=pass PAYLOAD=candidate-out/candidate.bundle \
+  run_step 'actions__wing-commander-candidate-result__*' >"$WORK/envelope.log" 2>&1
+check "S5a the envelope writer exit code" "$?" "0"
+check "S5a the candidate's result envelope validates" \
+  "$(CANDIDATE_CLAIM=true WANT_ATTEMPT=1 WANT_VERSION=0.16.4 GITHUB_OUTPUT= \
+     python3 -I "$REPO/.github/scripts/validate_candidate_result.py" --kind prepare-diff \
+     --dir "$RUNNER_TEMP/candidate-out" | sed -n 's/^action=//p')" "proceed"
 check "S5a the candidate job makes no branch of its own" \
   "$(git for-each-ref --format='%(refname)' 'refs/heads/auto-update-spec-kit/*' | wc -l | tr -d ' ')" "0"
 P="$(prep_checkout "$R")"; hand_over; cd "$P"
@@ -327,6 +357,35 @@ P9="$(prep_checkout "$R9")"; hand_over; cd "$P9"
 run_step "$STEP" >"$WORK/prep9.log" 2>&1
 check "S5h step fails" "$?" "1"
 check_contains "S5h the error says why" "$(cat "$WORK/prep9.log")" "not one commit on one parent"
+cd - >/dev/null
+
+echo
+echo "=== Scenario 5i: a .specify/scripts/ change that is not the release's own bytes is refused ==="
+# Credentialed stages execute .specify/scripts/, so a bump may only move it
+# to upstream's bytes for the tag (owner decision, 2026-12-04, PR #1514).
+RI="$(build)"; new_step_env; cd "$RI"
+GHA_SUBST=("steps.ctx.outputs.bot-slug=wing-commander")
+BIN="$(mk_uvx)"; OLDPATH="$PATH"; PATH="$BIN:$PATH"
+export UVX_ARGV="$WORK/uvx-argv.log"; : > "$UVX_ARGV"
+export DB=main CANDIDATE=0.16.4 BOT_SLUG=wing-commander
+run_step "$CAND_STEP" >"$WORK/candi.log" 2>&1
+check "S5i candidate step exit code" "$?" "0"
+PI="$(prep_checkout "$RI")"; hand_over; cd "$PI"
+SAVED_RELEASE="$WC_TEST_RELEASE"; WC_TEST_RELEASE="$(release_source 0.16.4)"
+echo "echo common at 0.16.4 -- upstream's, not the candidate's" > "$WC_TEST_RELEASE/scripts/bash/common.sh"
+run_step "$STEP" >"$WORK/prepi.log" 2>&1
+check "S5i step fails" "$?" "1"
+check_contains "S5i the violation names the script" "$(cat "$WORK/prepi.log")" \
+  ".specify/scripts/bash/common.sh: specify-scripts-not-release-content"
+check "S5i no branch was written" \
+  "$(git rev-parse --verify -q auto-update-spec-kit/v0.16.4 >/dev/null && echo yes || echo no)" "no"
+# No release content at all (the fetch failed): nothing is committed.
+rm -rf "$WC_TEST_RELEASE"
+run_step "$STEP" >"$WORK/prepi2.log" 2>&1
+check "S5i an unfetchable release fails the step" "$?" "1"
+check_contains "S5i and says why" "$(cat "$WORK/prepi2.log")" "could not fetch Spec Kit v0.16.4's source"
+WC_TEST_RELEASE="$SAVED_RELEASE"
+PATH="$OLDPATH"
 cd - >/dev/null
 
 echo

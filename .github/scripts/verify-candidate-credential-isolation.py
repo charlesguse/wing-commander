@@ -6,15 +6,26 @@ Reads `candidate-job-classes.json` (the Job classification register) and, for
 each registered workflow, fails when:
 
   * a candidate job holds a credential route: a `wing-commander-context` /
-    app-token step, a `speckit-app-*` secret, a write permission (including
-    `id-token: write`), or no job-level `permissions:` block (it would inherit
-    the workflow's write grants);
+    app-token step, a write permission (including `id-token: write`), no
+    job-level `permissions:` block (it would inherit the workflow's write
+    grants), `secrets: inherit`, or ANY reference to the `secrets` context or
+    to `github.token` outside CANDIDATE_CREDENTIAL_ALLOWLIST (FR-008,
+    research D6) -- a PAT under any name, `github.token` as GH_TOKEN, or a
+    checkout `token:` input fails unless that exact site is allowlisted;
   * a credentialed job starts an agent session (claude-code-action) or
     interpolates a candidate job's output into `run:` text;
-  * a job outside the register `needs` a candidate job (unclassified).
+  * a job outside the register `needs` a candidate job (unclassified);
+  * the candidate result envelope's jq program appears anywhere under
+    `.github/workflows/` or `.github/actions/` other than its one home,
+    the `wing-commander-candidate-result` composite (CLAUDE.md
+    "Shared logic has exactly one home"; it was once pasted into three
+    jobs, where a shape change could drift one copy and leave that job's
+    every result refused as malformed).
 
-Model credentials and container registry credentials are not repository
-write credentials and are not flagged. Self-tests run first against
+The allowlist holds only model credentials and container registry
+credentials (not repository credentials) and the job's own `github.token`,
+which a candidate job's mandatory read-only `permissions:` block keeps
+read-only, each at the one kind of site it is used at. Anything else fails. Self-tests run first against
 `fixtures/candidate-isolation/gate/*.yml`: each fixture's first line is
 `# expect: pass` or `# expect: fail <substring>`, and its register is the
 `# register:` JSON on line 2.
@@ -30,10 +41,83 @@ import yaml
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 CRED_USES = re.compile(r"wing-commander-context|app-token|create-github-app-token")
-CRED_SECRET = re.compile(
-    r"secrets\.[A-Za-z0-9_-]*(speckit[-_]app|app[-_]id|private[-_]key|app[-_]private)",
-    re.IGNORECASE)
 AGENT_USES = re.compile(r"claude-code-action")
+
+# Every credential reference a candidate job may hold, by site. An entry is
+# (job, step selector, location, reference): job "*" is any candidate job; the
+# step selector is None for a job-level location, ("uses", regex) or
+# ("id", step id) for a step; location is the dotted key path inside the job
+# (job level) or the step; reference is the canonical name `secrets.<name>`
+# or `github.token`. A reference at any other site fails the gate (FR-008).
+CANDIDATE_CREDENTIAL_ALLOWLIST = [
+    # Container registry pull credentials: not a repository credential.
+    ("*", None, "container.credentials", "secrets.container-registry-username"),
+    ("*", None, "container.credentials", "secrets.container-registry-password"),
+    # Model credentials for the agent session: not a repository credential.
+    ("*", ("uses", r"^anthropics/claude-code-action@"), "with.claude_code_oauth_token",
+     "secrets.claude-code-oauth-token"),
+    ("*", ("uses", r"^anthropics/claude-code-action@"), "with.anthropic_api_key",
+     "secrets.anthropic-api-key"),
+    # The job's own token, read-only under the job's mandatory read-only
+    # permissions block (checked above): the agent's GitHub client, the
+    # pipeline checkout, and prepare-candidate's default-branch lookup, which
+    # runs before any candidate code.
+    ("*", ("uses", r"^anthropics/claude-code-action@"), "with.github_token", "github.token"),
+    ("*", ("uses", r"^actions/checkout@"), "with.token", "github.token"),
+    ("prepare-candidate", ("id", "defbranch"), "env.GH_TOKEN", "github.token"),
+]
+
+EXPR = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
+SECRETS_REF = re.compile(
+    r"\bsecrets\b(?:\s*\.\s*([A-Za-z0-9_-]+)|\s*\[\s*['\"]([^'\"]+)['\"]\s*\])?")
+GITHUB_TOKEN_REF = re.compile(r"\bgithub\s*(?:\.\s*token\b|\[\s*['\"]token['\"]\s*\])")
+
+
+def _leaves(value, path=()):
+    """Yield (dotted path, string) for every string leaf under value."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield from _leaves(v, path + (str(k),))
+    elif isinstance(value, list):
+        for i, v in enumerate(value):
+            yield from _leaves(v, path + (str(i),))
+    elif isinstance(value, str):
+        yield ".".join(path), value
+
+
+def credential_refs(value, path=()):
+    """Yield (location, reference) for every secrets/github.token use.
+
+    Looks inside `${{ }}` expressions, and at `if:` values whole (GitHub
+    evaluates a bare `if:` as an expression). A bare `secrets` (for example
+    `toJSON(secrets)`) is reported as `secrets` and never allowlisted.
+    """
+    for loc, text in _leaves(value, path):
+        exprs = [m.group(1) for m in EXPR.finditer(text)]
+        if loc == "if" or loc.endswith(".if"):
+            exprs.append(text)
+        for expr in exprs:
+            for m in SECRETS_REF.finditer(expr):
+                name = m.group(1) or m.group(2)
+                yield loc, f"secrets.{name}" if name else "secrets"
+            for _ in GITHUB_TOKEN_REF.finditer(expr):
+                yield loc, "github.token"
+
+
+def _allowed(job_name, step, loc, ref):
+    for job, sel, where, want in CANDIDATE_CREDENTIAL_ALLOWLIST:
+        if job not in ("*", job_name) or where != loc or want.lower() != ref.lower():
+            continue
+        if sel is None:
+            if step is None:
+                return True
+        elif step is not None:
+            kind, val = sel
+            if kind == "uses" and re.search(val, str(step.get("uses", ""))):
+                return True
+            if kind == "id" and step.get("id") == val:
+                return True
+    return False
 
 
 def _needs(job):
@@ -82,15 +166,24 @@ def check(doc, register, require_guard=False):
                 out.append(f"{name}: candidate job has no job-level permissions (inherits write)")
             elif _write_perms(job["permissions"]):
                 out.append(f"{name}: candidate job holds a write permission")
-            job_level = json.dumps({k: v for k, v in job.items() if k != "steps"})
-            if CRED_SECRET.search(job_level) or CRED_USES.search(str(job.get("uses", ""))):
-                out.append(f"{name}: candidate job references an App credential at job level")
-            for step in steps:
-                text = json.dumps(step)
+            if CRED_USES.search(str(job.get("uses", ""))):
+                out.append(f"{name}: candidate job calls a credential workflow at job level")
+            if job.get("secrets") == "inherit":
+                out.append(f"{name}: candidate job inherits every secret at job level (secrets: inherit)")
+            job_level = {k: v for k, v in job.items() if k != "steps"}
+            for loc, ref in credential_refs(job_level):
+                if not _allowed(name, None, loc, ref):
+                    out.append(f"{name}: candidate job references a credential at job level "
+                               f"outside the allowlist ({ref} at {loc})")
+            for i, step in enumerate(steps):
+                if not isinstance(step, dict):
+                    continue
                 if CRED_USES.search(str(step.get("uses", ""))):
                     out.append(f"{name}: candidate job has a credential step ({step.get('uses')})")
-                if CRED_SECRET.search(text):
-                    out.append(f"{name}: candidate job references an App credential secret")
+                for loc, ref in credential_refs(step):
+                    if not _allowed(name, step, loc, ref):
+                        out.append(f"{name}: candidate job step {i} references a credential "
+                                   f"outside the allowlist ({ref} at {loc})")
         else:
             for step in steps:
                 if AGENT_USES.search(str(step.get("uses", ""))):
@@ -105,8 +198,45 @@ def check(doc, register, require_guard=False):
     return out
 
 
+ENVELOPE_HOME = ".github/actions/wing-commander-candidate-result/action.yml"
+# The envelope object's opening, as any jq spelling of it must write it:
+# `schema: 1` and a `run-attempt` key in one object literal.
+ENVELOPE_JQ = re.compile(r"""schema["']?\s*:\s*1\s*,[^}]{0,300}?["']run-attempt["']\s*:""")
+ENVELOPE_SELF_TEST = [
+    ("""jq -n '{schema: 1, kind: "verify", "run-id": $run, "run-attempt": $attempt}'""", True),
+    ("""jq -n '{"schema": 1, "kind": $k, "run-id": $r, "run-attempt": $a}'""", True),
+    ("uses: ./.wing-commander-pipeline/.github/actions/wing-commander-candidate-result", False),
+    ("""jq -n '{schema: 2, attempt: $a}'""", False),
+]
+
+
+def envelope_writer_copies(root):
+    """Paths, relative to root, that carry the envelope's jq outside its home."""
+    found = []
+    for base in (".github/workflows", ".github/actions"):
+        for dirpath, _dirs, files in os.walk(os.path.join(root, base)):
+            for f in sorted(files):
+                path = os.path.join(dirpath, f)
+                rel = os.path.relpath(path, root)
+                if rel == ENVELOPE_HOME:
+                    continue
+                try:
+                    text = open(path, encoding="utf-8").read()
+                except (OSError, UnicodeDecodeError):
+                    continue
+                if ENVELOPE_JQ.search(text):
+                    found.append(rel)
+    return sorted(found)
+
+
 def self_test():
     failures = []
+    for text, want in ENVELOPE_SELF_TEST:
+        if bool(ENVELOPE_JQ.search(text)) != want:
+            failures.append(f"envelope single-home pattern: {text!r} should "
+                            f"{'match' if want else 'not match'}")
+    if not ENVELOPE_JQ.search(open(os.path.join(ROOT, ENVELOPE_HOME), encoding="utf-8").read()):
+        failures.append(f"envelope single-home pattern does not match its home {ENVELOPE_HOME}")
     files = sorted(glob.glob(os.path.join(HERE, "fixtures", "candidate-isolation", "gate", "*.yml")))
     if not files:
         return ["no gate fixtures found"]
@@ -137,6 +267,9 @@ def main():
         path = os.path.join(ROOT, ".github", "workflows", wf)
         doc = yaml.safe_load(open(path, encoding="utf-8"))
         problems += [f"{wf}: {m}" for m in check(doc, entries, require_guard=True)]
+    problems += [f"{rel}: carries the candidate result envelope's jq program; write it "
+                 f"through the composite at {ENVELOPE_HOME} instead"
+                 for rel in envelope_writer_copies(ROOT)]
     if problems:
         print("\n".join(problems))
         return 1

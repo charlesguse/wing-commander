@@ -7,8 +7,11 @@
 - `allowlist-cases.json`: version-bump path allowlist cases (workflow edit,
   other action file, preflight non-version line, `.specify/memory/`,
   non-speckit `.claude/`, renames, symlink, mode change, `..`, absolute path,
-  allowed bump). Run by `test-check-version-bump-paths.py`.
-- `gate/*.yml`: one passing and one failing workflow per branch of
-  `verify-candidate-credential-isolation.py` (context step, App secret, write
+  allowed bump, `.specify/scripts/` files pinned to the release's bytes).
+  Run by `verify-version-bump-paths.py`.
+- `gate/*.yml`: passing and failing workflows for each branch of
+  `verify-candidate-credential-isolation.py` (context step, any credential
+  reference outside the allowlist -- another secret, `github.token`, a
+  checkout `token:`, `toJSON(secrets)`, `secrets: inherit` -- write
   permission, missing permissions, agent in credentialed job, output in
   `run:` text, unclassified job). Line 1 `# expect:`, line 2 `# register:`.
