@@ -1,0 +1,6 @@
+{
+  "fn": "weakening",
+  "input": {"gate_script": ".github/scripts/verify-x.py", "fixtures_dir": ".github/scripts/tests/x/", "waiver_paths": [], "suite_workflow": ".github/workflows/lint-workflows.yml",
+    "files": [{"path": ".github/workflows/lint-workflows.yml", "status": "modified", "patch": "+        if: false"}]},
+  "expected": {"weakens": true, "reasons": ["if:.github/workflows/lint-workflows.yml"]}
+}

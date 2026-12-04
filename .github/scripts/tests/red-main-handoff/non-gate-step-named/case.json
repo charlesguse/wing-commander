@@ -1,0 +1,21 @@
+{
+  "fn": "body",
+  "input": {
+    "open_body": null,
+    "jobs": [
+      {"name": "lint-shard-2", "conclusion": "failure", "steps": [
+        {"name": "Install actionlint", "conclusion": "failure"}
+      ]},
+      {"name": "unrelated", "conclusion": "cancelled", "steps": []}
+    ],
+    "run_url": "https://github.com/example/repo/actions/runs/102",
+    "head": "bbb",
+    "last_green_head": null,
+    "commits": ["bbb", "aaa"]
+  },
+  "expected": {
+    "title": "Default branch is red: lint-shard-2 / Install actionlint",
+    "gates": ["step:lint-shard-2 / Install actionlint"],
+    "body_contains": ["gates:\n- step:lint-shard-2 / Install actionlint\n", "since-last-green: no earlier green run found\n"]
+  }
+}

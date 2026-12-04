@@ -1,0 +1,5 @@
+{
+  "fn": "outcome",
+  "input": {"run": {"head_branch": "main", "run_attempt": 2, "conclusion": "failure"}, "open_issue": {"number": 7, "labels": ["red-main", "board:stalled"]}},
+  "expected": {"summary": "updated-held", "rerun": false, "file": false, "update": true, "dispatch": false}
+}
