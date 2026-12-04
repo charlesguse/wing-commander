@@ -81,7 +81,7 @@ A reader of the proof list sees, among entries with nothing on record, which hav
 **Acceptance Scenarios**:
 
 1. **Given** an entry whose pull request carries a candidate record, **When** the proof list is built, **Then** the entry is not in state 2 by that record alone, and the report shows it as having a candidate run, linking it.
-2. **Given** an entry whose pull request or board item carries a `prove`-step notice or a "could not dispatch" notice from this step, **When** the proof list is built, **Then** the report shows that an attempt was made and set apart, with its reason, distinct from an entry with no attempt.
+2. **Given** an entry whose pull request or board item carries a notice of an outcome FR-011 sets apart, whether a board loop `prove`-step notice or this step's FR-005 or FR-008 notice (a finished success or failure run is a candidate, scenario 4), **When** the proof list is built, **Then** the report shows that an attempt was made and set apart, with its reason, distinct from an entry with no attempt.
 3. **Given** a candidate record older than the unconfirmed-candidate threshold (one day, FR-012) and no record comment naming a run for that entry, **When** the Board status report is built, **Then** it lists that candidate among what waits on a person.
 4. **Given** an entry whose merge the board loop's `prove` step drove and whose dispatched run finished (success or failure), **When** the proof list is built, **Then** the report shows it as having a candidate run, the same as a finished run this step dispatched, and not as set apart.
 5. **Given** the proof list's report is shortened to its names-only form, **When** a reader looks at a state-4/5 entry, **Then** the entry still carries a one-word attempt status (candidate / set apart / none).
@@ -202,3 +202,5 @@ The owner can leave the step on: it stops when its kill switch is set, acts only
 - Changing spec 124's five states or its record rule, beyond setting the candidate marker apart (FR-009) and showing attempt status, including in the names-only form of its report contract (FR-011).
 - Dispatching `board-loop.yml` from this step (FR-005).
 - Proving direct pushes to the default branch.
+
+[NEEDS CLARIFICATION: FR-010 never names where a record goes when a PR comment would start a pipeline run, and FR-016's credential can't write an issue: drop the relocation or name a place and widen the grant?]
