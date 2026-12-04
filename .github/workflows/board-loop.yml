@@ -6263,7 +6263,7 @@ jobs:
           gh pr view "$PR_NUMBER" -R "$GITHUB_REPOSITORY" --json headRefOid,statusCheckRollup > "$RUNNER_TEMP/board-readiness-snapshot.json"
           # specs/144-exact-head-evidence C1: the head the last converged
           # review covered, read once; an unreadable list reads as none.
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" > "$RUNNER_TEMP/board-readiness-comments.json" || echo '[]' > "$RUNNER_TEMP/board-readiness-comments.json"
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --paginate --jq '.[] | {id, body, user: {login: .user.login, type: .user.type}, created_at}' | jq -s '.' > "$RUNNER_TEMP/board-readiness-comments.json" || echo '[]' > "$RUNNER_TEMP/board-readiness-comments.json"
 
           python3 -I - <<'PYEOF'
           import json
