@@ -31,7 +31,7 @@ checks it against the workflows yet (see [Keeping this current](#keeping-this-cu
 | [Feature lifecycle](#feature-lifecycle) | issue → spec → plan → tasks → implement → final PR → cleanup | published stages, this repository's wrappers | events and dispatches | yes | no |
 | [Spec PR review](#spec-pr-review) | reviews a settled draft spec PR, pushes small fixes, reports | this repository | hourly | yes | no |
 | [Shared PR reviewer](#shared-pr-reviewer) | reviews one session fix PR on request and posts a round record, report-only | this repository | dispatch | yes | no |
-| [Lifecycle review gate](#lifecycle-review-gate) | reviews a final PR, sends findings back for a fix cycle, may merge | this repository | hourly | yes | final PRs, behind a switch |
+| [Lifecycle review gate](#lifecycle-review-gate) | reviews a final PR, sends findings back for a fix cycle, may merge | this repository | every 10 minutes | yes | final PRs, behind a switch |
 | [PR conversation](#pr-conversation) | acts on a maintainer's comment or review on a final PR | published stage, this repository's wrapper | PR comments and reviews | yes | no |
 | [Board loop](#board-loop) | works one open issue: triage → route → fix → review → merge → prove | this repository | hourly | yes | its own fix PRs and verified Spec Kit bumps, behind a switch |
 | [Watchdog](#watchdog) | inspects every finished stage run and files defects | published stage, this repository's wrapper | after each stage run | yes | no |
@@ -118,7 +118,7 @@ on one of its fix PRs; it posts one round record and writes nothing else.
 
 ### Lifecycle review gate
 
-*This repository only: `lifecycle-review-gate.yml`, hourly at :27 UTC.*
+*This repository only: `lifecycle-review-gate.yml`, every 10 minutes at :07, :17, :27, :37, :47 and :57 UTC.*
 
 | Rule | Value |
 |---|---|
@@ -319,7 +319,7 @@ All times UTC.
 |---|---|
 | hourly at :07 | merge evidence verdicts |
 | hourly at :13 | board loop |
-| hourly at :27 | lifecycle review gate |
+| every 10 minutes from :07 (:07, :17, :27, :37, :47, :57) | lifecycle review gate |
 | hourly at :41 | spec PR review |
 | 04:17 | rebase |
 | 05:41 | merge evidence audit |
