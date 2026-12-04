@@ -76,6 +76,25 @@ fi
 # Fetched here (before check 2) because check 2's duration-floor arm below
 # needs the rate-limited evidence this section computes.
 jobs_json="$(api "actions/runs/$RUN_ID/jobs?per_page=100")" || { echo "::error::cannot fetch jobs"; exit 2; }
+# GitHub publishes a finished job's step list after the job itself: for a
+# short while the jobs API reports the job completed while its steps are
+# still `pending` with no conclusion (#1501 -- every check run within
+# seconds of the inspected run's end read the diagnose read-back as
+# 'absent' and filed a false defect). Re-read until no step of a completed
+# job is unsettled; a step the API never settles still fails check 4 below
+# (fail closed). A fixture step with no `status` counts as settled.
+unsettled_steps() {
+  jq '[.jobs[] | select(.status // "completed" | . == "completed")
+       | .steps[]? | select((.status // "completed") != "completed")] | length' <<<"$jobs_json"
+}
+settle_tries="${WD_STEP_SETTLE_TRIES:-6}"
+settle_delay="${WD_STEP_SETTLE_DELAY:-10}"
+for (( t = 1; t <= settle_tries; t++ )); do
+  [ "$(unsettled_steps)" = "0" ] && break
+  note "the jobs API still lists $(unsettled_steps) unsettled step(s) of completed jobs; re-reading in ${settle_delay}s ($t/$settle_tries)"
+  sleep "$settle_delay"
+  jobs_json="$(api "actions/runs/$RUN_ID/jobs?per_page=100")" || { echo "::error::cannot fetch jobs"; exit 2; }
+done
 
 # step <job-name-suffix> <step-name> -> conclusion (empty if job/step absent).
 # Job display names carry the reusable-workflow prefix ("watchdog / diagnose");
