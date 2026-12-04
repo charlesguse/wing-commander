@@ -123,3 +123,8 @@ A root lifecycle (no subfolder project) must not depend on the caller leaving `n
 - The read-only wrapper is reachable from write-capable stages through a copy the agent cannot edit (a pristine copy, as the reviewer step uses); how that copy is provided is the plan's choice.
 - Gate 93's read-only check stays. The new or extended gate covers write-capable steps too, and the plan stage decides whether that means extending Gate 93 or adding a gate.
 - Closing #1466 and #1488 is part of this lifecycle once the gates land. Any waiver register citing either is repointed in the same change.
+
+[NEEDS CLARIFICATION: How should FR-006 treat intake's root-lifecycle agent, which can apply spec-request through its gh issue edit grant?]
+[NEEDS CLARIFICATION: Does FR-002's 'other raw git read grant' include commands with no write-to-file option (git status, git ls-tree, git branch)?]
+[NEEDS CLARIFICATION: Must the git write-option and label-write boundaries hold even when an adopter's extra-allowed-tools or allowed-tools-override re-grants them?]
+[NEEDS CLARIFICATION: Should FR-007 override spec 090 §2's empty-list rendering for every tool-args caller, or only for lifecycle agents that hold Edit/Write?]
