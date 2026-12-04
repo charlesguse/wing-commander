@@ -162,8 +162,15 @@ def _without_maintainer_comments(snap, bot_login):
 
 
 def case_dirs(prefix):
-    return sorted(d for d in os.listdir(FIXTURES) if d.startswith(prefix)
-                  and os.path.isdir(os.path.join(FIXTURES, d)))
+    found = [d for d in os.listdir(FIXTURES) if d.startswith(prefix)
+             and os.path.isdir(os.path.join(FIXTURES, d))]
+    if prefix == "verdict-":
+        # tasks.md T003: one case per moved merger-only condition.
+        nested = os.path.join(FIXTURES, "moved-conditions")
+        if os.path.isdir(nested):
+            found += ["moved-conditions/" + d for d in os.listdir(nested)
+                      if os.path.isdir(os.path.join(nested, d))]
+    return sorted(found)
 
 
 def check_verdicts(base_doc, evaluate=None):

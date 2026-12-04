@@ -414,6 +414,41 @@ def _register_condition(snap):
     return _cond(REGISTER_CONDITION, "met")
 
 
+def _backstop_condition(snap):
+    """Moved from board_merge (FR-004, D3a): the size-and-path backstop held
+    on the exact head. The measurement is the caller's input
+    (`backstop_holds`, `backstop_head`); absent, it was not read."""
+    if "backstop_holds" not in snap:
+        return _cond("size_path_backstop", "not-read", "the size-and-path backstop was not measured")
+    if snap.get("backstop_head") != snap.get("headRefOid") or not snap.get("headRefOid"):
+        return _cond("size_path_backstop", "unmet", "the backstop was measured at another commit")
+    if not snap.get("backstop_holds"):
+        return _cond("size_path_backstop", "unmet", "the size-and-path backstop does not hold on the final diff")
+    return _cond("size_path_backstop", "met")
+
+
+def _mergeable_condition(snap):
+    """Moved from lifecycle_merge_preconditions (FR-004, D3a): GitHub's own
+    `mergeable` at the exact head."""
+    value = snap.get("mergeable")
+    if value is None:
+        return _cond("mergeable", "not-read", "GitHub's mergeable state was not read")
+    if value != "MERGEABLE":
+        return _cond("mergeable", "unmet", "GitHub reports the pull request as {0}".format(value))
+    return _cond("mergeable", "met")
+
+
+def _principle_x_condition(snap):
+    """Moved from lifecycle_merge_preconditions (FR-004, D3a): Principle X,
+    read from the default branch, names the register refusal."""
+    text = snap.get("constitution_text")
+    if text is None:
+        return _cond("principle_x_names_register", "not-read", "the default branch's constitution was not read")
+    if not lmp._register.principle_x_names_register(text):
+        return _cond("principle_x_names_register", "unmet", "Principle X does not name the register refusal")
+    return _cond("principle_x_names_register", "met")
+
+
 # The kinds whose conditions read records the pipeline App writes.
 APP_EVIDENCE_KINDS = ("bump", "board-fix", "final")
 
@@ -461,6 +496,12 @@ def evaluate(snap, bot_login, now, final_prefix="spec/", spec_prefix="spec-draft
         conditions.append(_cond("review_round_record", "unmet", NO_ROUND_RECORD_REASON))
     if kind in APP_EVIDENCE_KINDS:
         conditions.append(_register_condition(snap))
+    if kind == "board-fix" and not snap.get("as_of"):
+        # A merged PR's audit replay (as_of set) has no backstop measurement
+        # to read; the merge itself was gated on it, so it is not re-asked.
+        conditions.append(_backstop_condition(snap))
+    elif kind == "final":
+        conditions += [_mergeable_condition(snap), _principle_x_condition(snap)]
     reported_conditions = [_ci_definition_condition(snap)]
     if not complete:
         # FR-005: nothing that depended on a part not read may report met.
@@ -966,6 +1007,17 @@ def _extend_with_evidence(repo, snap, bot_login, not_read, base_branch=None, fin
     kind = _assign_once(snap, bot_login, final_prefix, spec_prefix, base_branch)
     if kind == "maintainer":
         _read_shared_review_runs(repo, snap, bot_login, actions_token, not_read)
+    if kind == "final":
+        try:
+            snap["mergeable"] = json.loads(_gh_ok(["pr", "view", str(snap["number"]), "-R", repo, "--json",
+                                                   "mergeable"])).get("mergeable")
+            snap["constitution_text"] = _gh_ok(
+                ["api", "-H", "Accept: application/vnd.github.raw",
+                 "repos/{0}/contents/{1}?ref={2}".format(repo, board_merge.CONSTITUTION_PATH,
+                                                        base_branch or "main")])
+        except (subprocess.CalledProcessError, ValueError) as exc:
+            not_read.append("mergeable state or constitution: {0}".format(
+                (getattr(exc, "stderr", "") or str(exc)).strip()))
     issue = linked_issue(kind, snap, repo)
     snap["issue_comments"] = None
     snap["labels"] = None

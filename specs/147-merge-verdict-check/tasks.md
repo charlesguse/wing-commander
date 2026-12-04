@@ -17,9 +17,9 @@
 
 ## Phase 2: Foundational (blocks all stories)
 
-- [ ] T003 [P] Add fixtures for each moved merger-only condition (one per condition, failing only that condition) under `.github/scripts/fixtures/merge-evidence/moved-conditions/` per the T001 table
+- [X] T003 [P] Add fixtures for each moved merger-only condition (one per condition, failing only that condition) under `.github/scripts/fixtures/merge-evidence/moved-conditions/` per the T001 table
 - [X] T004 [P] Unit tests for `fresh_verdict()` outcomes (`pass`, `unmet`, `no-verdict` for unreadable, incomplete, head moved, `--head` mismatch; data-model.md `FreshVerdict result.outcome`) in `.github/scripts/tests/test_merge_evidence_fresh_verdict.py`
-- [ ] T005 Move the T001-listed merger-only conditions into `evaluate()` per kind in `.github/scripts/wc_merge_evidence.py` (result `met` for kinds that never bot-merge, research D3 risk note); extend `validate_record` to accept the extended condition list (data-model.md `Verdict.conditions`)
+- [X] T005 Move the T001-listed merger-only conditions into `evaluate()` per kind in `.github/scripts/wc_merge_evidence.py` (result `met` for kinds that never bot-merge, research D3 risk note); extend `validate_record` to accept the extended condition list (data-model.md `Verdict.conditions`)
 - [X] T006 Implement `fresh_verdict(repo, pr, ...)` in `.github/scripts/wc_merge_evidence.py`: fetch fresh snapshot of one PR, run `evaluate()`, re-read head, return outcome per data-model.md `FreshVerdict result`; make the "checks green" condition exclude the status context (D7, FR-012)
 - [X] T007 Add the `verdict --pr N [--head SHA]` CLI subcommand in `.github/scripts/wc_merge_evidence.py` with exit codes 0/1/2 per `contracts/verdict-entry-point.md`
 
