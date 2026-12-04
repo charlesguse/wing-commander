@@ -54,6 +54,16 @@ WORKFLOW_FILE = "wing-commander-merge-evidence.yml"
 LEDGER_FILE = "ledger.json"
 SECTION_FILE = "merge-evidence-section.json"
 
+# Spec 147: the one home of the status name, the poster's environment and the
+# poster's kill switch. The ruleset file, the poster, the audit and the gates
+# read these; no other file spells the status name.
+STATUS_CONTEXT = "wing-commander/merge-evidence"
+STATUS_ENVIRONMENT = "merge-evidence-status"
+STATUS_KILL_SWITCH = "WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED"
+# Statuses the "checks green" condition never counts: the review gate's own
+# (final PRs) and the one this verdict produces (FR-012, research D7).
+EXCLUDED_STATUS_CONTEXTS = (lifecycle_readiness.OWN_STATUS_CONTEXT, STATUS_CONTEXT)
+
 KINDS = ("bump", "board-fix", "final", "spec", "maintainer")
 RESULTS = ("met", "unmet", "not-read")
 WINDOW_DAYS = 30
@@ -159,6 +169,8 @@ def _first_failing_entry(rollup, state_of):
 def _checks_condition(rollup, rule):
     if rollup is None:
         return _cond("checks_green_with_gate_suite", "not-read", "the head's checks were not read")
+    # The status this verdict produces never feeds the next verdict (FR-012).
+    rollup = [e for e in rollup if e.get("context") != STATUS_CONTEXT]
     if rule == RULE_NO_GATE:
         green = lmp.checks_green_without_gate_status(rollup)
         gate = lmp.gate_suite_green_in_rollup(rollup)
@@ -957,9 +969,14 @@ def _extend_with_evidence(repo, snap, bot_login, not_read, base_branch=None, fin
 def collect(repo, bot_login, actions_token=None, default_branch="main", final_prefix="spec/",
             spec_prefix="spec-draft/"):
     """FR-004: a fresh whole snapshot per open PR head into the default branch."""
-    snapshots = []
     prs = board_merge.gh_items("repos/{0}/pulls?state=open&base={1}&per_page=100".format(repo, default_branch))
-    for pr in prs:
+    return [_collect_pr(repo, pr, bot_login, actions_token, default_branch, final_prefix, spec_prefix)
+            for pr in prs]
+
+
+def _collect_pr(repo, pr, bot_login, actions_token, default_branch, final_prefix, spec_prefix):
+    """One open PR's snapshot (the body of collect(), shared with fresh_verdict())."""
+    if True:
         not_read = []
         try:
             snap = board_merge.fetch_snapshot(repo, pr["number"], bot_login, actions_token)
@@ -984,8 +1001,55 @@ def collect(repo, bot_login, actions_token=None, default_branch="main", final_pr
             # does not file the record under 'maintainer' by default.
             _assign_once(snap, bot_login, final_prefix, spec_prefix, default_branch)
             snap["read_at"] = _now()
-        snapshots.append(snap)
-    return snapshots
+        return snap
+
+
+def _head_now(repo, number):
+    """The PR's head sha right now, or None when it cannot be read."""
+    try:
+        return (json.loads(_gh_ok(["api", "repos/{0}/pulls/{1}".format(repo, number)])).get("head") or {}).get("sha")
+    except (subprocess.CalledProcessError, ValueError):
+        return None
+
+
+def fresh_verdict(repo, pr, bot_login, default_branch="main", final_prefix="spec/", spec_prefix="spec-draft/",
+                  actions_token=None, head=None, collect_pr=None, head_now=None):
+    """FR-003: the one fresh verdict every merger and the poster read. Reads
+    one PR now, evaluates it, re-reads its head, and returns
+    {verdict, outcome, read_at, reason}. outcome is `pass`, `unmet`, or
+    `no-verdict` (unreadable, incomplete, head moved, or `head` not the
+    PR's head). Never reads the ledger. `collect_pr` and `head_now` are the
+    two reads, replaceable by a test."""
+    collect_pr = collect_pr or _collect_pr
+    head_now = head_now or _head_now
+    read_at = _now()
+
+    def no_verdict(reason, verdict=None):
+        return {"verdict": verdict, "outcome": "no-verdict", "read_at": read_at, "reason": reason}
+
+    try:
+        item = _gh_json(["api", "repos/{0}/pulls/{1}".format(repo, pr)], "gh api pulls") if collect_pr is _collect_pr \
+            else {"number": pr}
+        if item is None:
+            return no_verdict("the pull request could not be read")
+        snap = collect_pr(repo, item, bot_login, actions_token, default_branch, final_prefix, spec_prefix)
+        verdict = validate_record(evaluate(snap, bot_login, snap.get("read_at") or _now(), final_prefix,
+                                           spec_prefix, default_branch))
+    except (subprocess.CalledProcessError, ValueError, RecordError) as exc:
+        return no_verdict("the verdict could not be computed: {0}".format(
+            (getattr(exc, "stderr", "") or str(exc)).strip()))
+    if not verdict["complete"]:
+        return no_verdict("incomplete: " + "; ".join(verdict["not_read"]), verdict)
+    current = head_now(repo, pr)
+    if not current:
+        return no_verdict("the head could not be re-read", verdict)
+    if current != verdict["head"]:
+        return no_verdict("the head moved from {0} to {1}".format(verdict["head"][:12], current[:12]), verdict)
+    if head and head != current:
+        return no_verdict("the head is {0}, not the {1} asked about".format(current[:12], head[:12]), verdict)
+    if verdict["first_unmet"] is not None:
+        return {"verdict": verdict, "outcome": "unmet", "read_at": read_at, "reason": verdict["first_unmet"]}
+    return {"verdict": verdict, "outcome": "pass", "read_at": read_at, "reason": ""}
 
 
 def _pr_state(repo, number):
@@ -1266,6 +1330,14 @@ def main(argv=None):
         p.add_argument("--final-prefix", default=os.environ.get("FINAL_PREFIX") or "spec/")
         p.add_argument("--spec-prefix", default=os.environ.get("SPEC_PREFIX") or "spec-draft/")
         p.add_argument("--out", default={"verdicts": LEDGER_FILE, "audit": SECTION_FILE}.get(name, "-"))
+    ver = sub.add_parser("verdict", help="print the fresh verdict for one PR (exit 0 pass, 1 unmet, 2 no verdict)")
+    ver.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY"))
+    ver.add_argument("--bot-login", default=os.environ.get("BOT_LOGIN", ""))
+    ver.add_argument("--default-branch", default="main")
+    ver.add_argument("--final-prefix", default=os.environ.get("FINAL_PREFIX") or "spec/")
+    ver.add_argument("--spec-prefix", default=os.environ.get("SPEC_PREFIX") or "spec-draft/")
+    ver.add_argument("--pr", type=int, required=True)
+    ver.add_argument("--head", default=None)
     # The SC-003 corpus (maintainer only); its window is the replay's, never a report's.
     cap = sub.add_parser("capture", help="write the SC-003 replay corpus (maintainer only)")
     cap.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY"))
@@ -1277,6 +1349,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not args.repo:
         parser.error("--repo or GITHUB_REPOSITORY is required")
+    if args.command == "verdict":
+        result = fresh_verdict(args.repo, args.pr, args.bot_login, args.default_branch, args.final_prefix,
+                               args.spec_prefix, os.environ.get("WC_ACTIONS_TOKEN") or None, args.head)
+        print(json.dumps(result, sort_keys=True))
+        print("merge verdict for #{0}: {1}{2}".format(args.pr, result["outcome"],
+                                                      " ({0})".format(result["reason"]) if result["reason"] else ""))
+        return {"pass": 0, "unmet": 1}.get(result["outcome"], 2)
     if args.command == "capture":
         doc = capture_corpus(args.repo, args.bot_login, {"start": args.start, "end": args.end}, args.default_branch,
                              actions_token=os.environ.get("WC_ACTIONS_TOKEN") or None)

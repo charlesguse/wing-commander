@@ -62,6 +62,51 @@ No `[NEEDS CLARIFICATION]` markers remain in spec.md. The spec delegated six cho
 - `verify-merge-evidence.py` extended with enforcement fixtures for all five ruleset states and status present/absent/foreign.
 - Each registered in `run-local-gates.py` and `lint-workflows.yml`; comments canonical per CLAUDE.md "single home".
 
+## Appendix D3a. FR-004 parity table
+
+Left column: the condition in the merger today. Right column: where the verdict covers it (spec 125 condition in `wc_merge_evidence.evaluate()`), or "move" with the kind that gains it.
+
+### `board_merge.evaluate_fix` (`CONDITIONS_FIX`, kind `board-fix`)
+
+| Merger condition | Verdict home |
+|---|---|
+| `switch_on` | stays in merger (`WING_COMMANDER_BOARD_AUTO_MERGE`) |
+| `kill_switch_clear` | stays in merger (`WING_COMMANDER_BOARD_LOOP_PAUSED`) |
+| `snapshot_complete` | covered: `complete` / `not_read` (`board_merge.snapshot_complete`) |
+| `eligible_class` | covered: `assign_kind()` (kind `board-fix`) |
+| `decided_alert_register_untouched` | move: `decided_alert_register_untouched` for kinds `bump`, `board-fix`, `final`; `met` for `spec`, `maintainer` |
+| `checks_green` | covered: `checks_green_with_gate_suite` |
+| `gate_suite_green` | covered: `checks_green_with_gate_suite` |
+| `review_converged` | covered: `review_verdict_at_head` |
+| `backstop_holds` | move: `size_path_backstop` for `board-fix` (size and path measured at the exact head; `met` for other kinds) |
+
+### `board_merge.evaluate_bump` (`CONDITIONS_BUMP`, kind `bump`)
+
+| Merger condition | Verdict home |
+|---|---|
+| `switch_on`, `kill_switch_clear` | stay in merger |
+| `snapshot_complete` | covered: `complete` |
+| `attributed_to_auto_update` | covered: `assign_kind()` (kind `bump`) |
+| `decided_alert_register_untouched` | move (as above) |
+| `checks_green`, `gate_suite_green` | covered: `checks_green_with_gate_suite` |
+| `verification_passed_at_head` | covered: `verification_confirmed` |
+
+### `lifecycle_merge_preconditions.CONDITIONS` (kind `final`)
+
+| Merger condition | Verdict home |
+|---|---|
+| `checks_green`, `gate_suite_green` | covered: `checks_green_with_gate_suite` (rule `without-gate-status`) |
+| `mergeable` | move: `mergeable` for kind `final` (GitHub's `mergeable` at the exact head) |
+| `reviewed_at_this_head` | covered: `gate_round_at_head` |
+| `kill_switch_clear` | stays in merger (`WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED`) |
+| `round_clean` | covered: `round_clean` |
+| `no_open_findings` | covered: `zero_open_in_scope` |
+| `no_unresolved_human_review` | covered: `no_unresolved_changes_requested` |
+| `decided_alert_register_untouched` | move (as above) |
+| `principle_x_names_register` | move: `principle_x_names_register` for kind `final` |
+
+Also stays in the merger: `WING_COMMANDER_LIFECYCLE_AUTO_MERGE`, and the refusal handling after GitHub refuses.
+
 ## D10. Documentation and rules
 
 - `docs/reference.md` (FR-021) and `docs/setup.md` (App creation, environment, apply, break-glass, removal; audit App); live contract amendments (FR-022).

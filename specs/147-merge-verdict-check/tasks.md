@@ -10,18 +10,18 @@
 
 ## Phase 1: Setup
 
-- [ ] T001 Write the FR-004 parity table in `specs/147-merge-verdict-check/research.md` appendix D3a: every condition in `board_merge.evaluate_fix` / `evaluate_bump` (`.github/scripts/board_merge.py`) and `lifecycle_merge_preconditions.CONDITIONS` (`.github/scripts/lifecycle_merge_preconditions.py`) mapped to the spec 125 condition in `.github/scripts/wc_merge_evidence.py` that covers it, or marked "move into `evaluate()` for kind K"; switches marked "stays in merger"
-- [ ] T002 [P] Add the shared constants in `.github/scripts/wc_merge_evidence.py`: status context `wing-commander/merge-evidence` (data-model.md `Merge-evidence status.context`), the shared exclusion tuple for the "checks green" condition (research D7), environment name `merge-evidence-status`, kill switch name `WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED`
+- [X] T001 Write the FR-004 parity table in `specs/147-merge-verdict-check/research.md` appendix D3a: every condition in `board_merge.evaluate_fix` / `evaluate_bump` (`.github/scripts/board_merge.py`) and `lifecycle_merge_preconditions.CONDITIONS` (`.github/scripts/lifecycle_merge_preconditions.py`) mapped to the spec 125 condition in `.github/scripts/wc_merge_evidence.py` that covers it, or marked "move into `evaluate()` for kind K"; switches marked "stays in merger"
+- [X] T002 [P] Add the shared constants in `.github/scripts/wc_merge_evidence.py`: status context `wing-commander/merge-evidence` (data-model.md `Merge-evidence status.context`), the shared exclusion tuple for the "checks green" condition (research D7), environment name `merge-evidence-status`, kill switch name `WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED`
 
 ---
 
 ## Phase 2: Foundational (blocks all stories)
 
 - [ ] T003 [P] Add fixtures for each moved merger-only condition (one per condition, failing only that condition) under `.github/scripts/fixtures/merge-evidence/moved-conditions/` per the T001 table
-- [ ] T004 [P] Unit tests for `fresh_verdict()` outcomes (`pass`, `unmet`, `no-verdict` for unreadable, incomplete, head moved, `--head` mismatch; data-model.md `FreshVerdict result.outcome`) in `.github/scripts/tests/test_merge_evidence_fresh_verdict.py`
+- [X] T004 [P] Unit tests for `fresh_verdict()` outcomes (`pass`, `unmet`, `no-verdict` for unreadable, incomplete, head moved, `--head` mismatch; data-model.md `FreshVerdict result.outcome`) in `.github/scripts/tests/test_merge_evidence_fresh_verdict.py`
 - [ ] T005 Move the T001-listed merger-only conditions into `evaluate()` per kind in `.github/scripts/wc_merge_evidence.py` (result `met` for kinds that never bot-merge, research D3 risk note); extend `validate_record` to accept the extended condition list (data-model.md `Verdict.conditions`)
-- [ ] T006 Implement `fresh_verdict(repo, pr, ...)` in `.github/scripts/wc_merge_evidence.py`: fetch fresh snapshot of one PR, run `evaluate()`, re-read head, return outcome per data-model.md `FreshVerdict result`; make the "checks green" condition exclude the status context (D7, FR-012)
-- [ ] T007 Add the `verdict --pr N [--head SHA]` CLI subcommand in `.github/scripts/wc_merge_evidence.py` with exit codes 0/1/2 per `contracts/verdict-entry-point.md`
+- [X] T006 Implement `fresh_verdict(repo, pr, ...)` in `.github/scripts/wc_merge_evidence.py`: fetch fresh snapshot of one PR, run `evaluate()`, re-read head, return outcome per data-model.md `FreshVerdict result`; make the "checks green" condition exclude the status context (D7, FR-012)
+- [X] T007 Add the `verdict --pr N [--head SHA]` CLI subcommand in `.github/scripts/wc_merge_evidence.py` with exit codes 0/1/2 per `contracts/verdict-entry-point.md`
 
 **Checkpoint**: one fresh verdict function and CLI exist; conditions have one home.
 
