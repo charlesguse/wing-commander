@@ -1,3 +1,3 @@
 {"issue": 1141, "spec_dir": "specs/137-spec-off-main",
- "feature_num": "137", "stage": "spec", "iteration": 0,
- "spec_branch": null}
+ "feature_num": "137", "stage": "plan", "iteration": 0,
+ "spec_branch": "spec/137-spec-off-main"}
