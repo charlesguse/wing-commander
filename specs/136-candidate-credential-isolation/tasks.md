@@ -84,7 +84,7 @@ MVP = Phases 1–3 (validator, allowlist, failure-arm routing). Then US1 (e2e ga
 
 ## Review Gate Round 1 Findings
 
-- [ ] Review finding: Preflight action.yml allowlist accepts any changed line that merely mentions SPECKIT_SUPPORTED_VERSION
+- [X] Review finding: Preflight action.yml allowlist accepts any changed line that merely mentions SPECKIT_SUPPORTED_VERSION
 
   preflight_lines_ok matches the substring, so a malicious step with a trailing comment naming the constant passes and is committed under the App token.
 
@@ -92,7 +92,7 @@ MVP = Phases 1–3 (validator, allowlist, failure-arm routing). Then US1 (e2e ga
 
   Detail: Require each changed line to match the version assignment itself, require equal added and removed counts, and add a bypass fixture.
 
-- [ ] Review finding: Credential-isolation gate ignores job-level env/with/container/services and non-lowercase-hyphen secret names
+- [X] Review finding: Credential-isolation gate ignores job-level env/with/container/services and non-lowercase-hyphen secret names
 
   Only entries in steps: are scanned, and CRED_SECRET matches only lowercase hyphenated names, so a candidate job can gain a credential route while the gate stays green.
 
@@ -100,7 +100,7 @@ MVP = Phases 1–3 (validator, allowlist, failure-arm routing). Then US1 (e2e ga
 
   Detail: Scan json.dumps(job) minus steps, make the name pattern case-insensitive and accept - and _, and add fixtures.
 
-- [ ] Review finding: Validate-the-candidate-result step in prepare has no if: guard, so non-candidate paths fail with 'missing'
+- [X] Review finding: Validate-the-candidate-result step in prepare has no if: guard, so non-candidate paths fail with 'missing'
 
   The step reads needs.prepare-candidate outputs unconditionally; when prepare-candidate did not run, the validator refuses and prepare fails, which conflicts with FR-009.
 
@@ -108,7 +108,7 @@ MVP = Phases 1–3 (validator, allowlist, failure-arm routing). Then US1 (e2e ga
 
   Detail: Gate the step with the same condition as the download step and add a t9 fixture for the no-candidate path.
 
-- [ ] Review finding: Unclassified-job check only catches direct needs on candidate jobs and scans only run: text for candidate outputs
+- [X] Review finding: Unclassified-job check only catches direct needs on candidate jobs and scans only run: text for candidate outputs
 
   Transitive dependants, and interpolation of needs.<cand>.outputs in with:, script: or env:, escape the gate.
 
@@ -116,7 +116,7 @@ MVP = Phases 1–3 (validator, allowlist, failure-arm routing). Then US1 (e2e ga
 
   Detail: Compute the transitive needs closure and scan run, with and script values.
 
-- [ ] Review finding: Mode check skips added files, so a new 100755 file outside .specify/scripts is accepted
+- [X] Review finding: Mode check skips added files, so a new 100755 file outside .specify/scripts is accepted
 
   Entries whose old or new mode is 000000 are skipped, so a new executable under .specify/ or .claude/skills/speckit-* lands in the bump commit.
 
@@ -124,7 +124,7 @@ MVP = Phases 1–3 (validator, allowlist, failure-arm routing). Then US1 (e2e ga
 
   Detail: Reject new_mode 100755 on added files outside .specify/scripts/ and add a fixture.
 
-- [ ] Review finding: prepare-candidate upload uses a candidate* glob in RUNNER_TEMP rather than a dedicated directory
+- [X] Review finding: prepare-candidate upload uses a candidate* glob in RUNNER_TEMP rather than a dedicated directory
 
   Any stray candidate-* file or directory in the runner temp dir would be uploaded and could change the artifact root.
 
@@ -132,7 +132,7 @@ MVP = Phases 1–3 (validator, allowlist, failure-arm routing). Then US1 (e2e ga
 
   Detail: Put the two files in a dedicated directory, as e2e-handoff and verify-handoff do.
 
-- [ ] Review finding: WANT_ATTEMPT is not validated as digits, so an empty claim reports stale-attempt
+- [X] Review finding: WANT_ATTEMPT is not validated as digits, so an empty claim reports stale-attempt
 
   If the producing job was skipped its output is empty, and every artifact is refused as stale-attempt instead of missing or invalid-claim.
 
@@ -140,7 +140,7 @@ MVP = Phases 1–3 (validator, allowlist, failure-arm routing). Then US1 (e2e ga
 
   Detail: Validate want_attempt against DIGITS and refuse it with a distinct reason, per data-model and research D2.
 
-- [ ] Review finding: Payload hash opens the file by path after lstat, with a single large read and no O_NOFOLLOW
+- [X] Review finding: Payload hash opens the file by path after lstat, with a single large read and no O_NOFOLLOW
 
   A swap between lstat and open could make the validator hash a different file than it size-checked, and the read pulls up to 10 MiB in one call.
 

@@ -48,6 +48,9 @@ def validate(kind, directory, claim, want_attempt, run_id, want_version=""):
         return _refuse("malformed")
     if claim not in ("true", "false", ""):
         return _refuse("claim-disagrees")
+    if not isinstance(want_attempt, str) or not DIGITS.match(want_attempt):
+        # A skipped producer leaves its attempt output empty: not a stale claim.
+        return _refuse("malformed")
     failure_claim = claim == "false"
     path = os.path.join(directory, ENVELOPE_NAME)
     try:
@@ -109,8 +112,24 @@ def validate(kind, directory, claim, want_attempt, run_id, want_version=""):
     if pst.st_size != payload["bytes"]:
         return _refuse("hash-mismatch")
     digest = hashlib.sha256()
-    with open(ppath, "rb") as fh:
-        digest.update(fh.read(PAYLOAD_MAX[kind] + 1))
+    try:
+        fd = os.open(ppath, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return _refuse("path-violation")
+    try:
+        fst = os.fstat(fd)
+        if (not stat.S_ISREG(fst.st_mode) or fst.st_size != payload["bytes"]
+                or (fst.st_dev, fst.st_ino) != (pst.st_dev, pst.st_ino)):
+            return _refuse("hash-mismatch")
+        remaining = payload["bytes"] + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(65536, remaining))
+            if not chunk:
+                break
+            digest.update(chunk)
+            remaining -= len(chunk)
+    finally:
+        os.close(fd)
     if digest.hexdigest() != payload["sha256"]:
         return _refuse("hash-mismatch")
     # The artifact is well-formed. A failure claim takes the failure arm

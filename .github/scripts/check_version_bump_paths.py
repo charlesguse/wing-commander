@@ -11,11 +11,13 @@ are rejected. Exit 0 = every change allowed, 1 = at least one violation
 (printed, one per line), 2 = could not read the diff.
 """
 import argparse
+import re
 import subprocess
 import sys
 
 PREFLIGHT = ".github/actions/wing-commander-preflight/action.yml"
 VERSION_MARK = "SPECKIT_SUPPORTED_VERSION"
+ASSIGN = re.compile(r"^\s*(?:export\s+)?" + VERSION_MARK + r"\s*[:=]\s*['\"]?[0-9A-Za-z._-]+['\"]?\s*$")
 
 
 def path_allowed(path):
@@ -38,13 +40,23 @@ def path_allowed(path):
 
 
 def preflight_lines_ok(diff_text):
-    """True when every added/removed line in a unified diff names the version."""
+    """True when every added/removed line is the version assignment itself.
+
+    Each changed line must be `SPECKIT_SUPPORTED_VERSION: <value>` (or `=`)
+    with nothing else, and added and removed counts must be equal.
+    """
+    added = removed = 0
     for line in diff_text.splitlines():
         if line.startswith(("+++", "---")):
             continue
-        if line.startswith(("+", "-")) and VERSION_MARK not in line:
-            return False
-    return True
+        if line.startswith(("+", "-")):
+            if not ASSIGN.match(line[1:]):
+                return False
+            if line[0] == "+":
+                added += 1
+            else:
+                removed += 1
+    return added == removed
 
 
 def check_entries(entries, preflight_diff=""):
@@ -66,6 +78,9 @@ def check_entries(entries, preflight_diff=""):
         if (e["old_mode"] != e["new_mode"] and "000000" not in modes
                 and not e["path"].startswith(".specify/scripts/")):
             problems.append(f"{e['path']}: mode-change")
+        if (e["old_mode"] == "000000" and e["new_mode"] == "100755"
+                and not e["path"].startswith(".specify/scripts/")):
+            problems.append(f"{e['path']}: new-executable")
         if e["status"].startswith("T"):
             problems.append(f"{e['path']}: type-change")
     return problems

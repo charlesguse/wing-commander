@@ -30,7 +30,9 @@ import yaml
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 CRED_USES = re.compile(r"wing-commander-context|app-token|create-github-app-token")
-CRED_SECRET = re.compile(r"secrets\.speckit-app-|secrets\.[A-Za-z0-9_-]*(app-id|private-key|app-private)")
+CRED_SECRET = re.compile(
+    r"secrets\.[A-Za-z0-9_-]*(speckit[-_]app|app[-_]id|private[-_]key|app[-_]private)",
+    re.IGNORECASE)
 AGENT_USES = re.compile(r"claude-code-action")
 
 
@@ -54,12 +56,22 @@ def check(doc, register, require_guard=False):
         if name not in jobs:
             out.append(f"{name}: registered job not found in the workflow")
     candidates = {n for n, c in classes.items() if c == "candidate"}
+
+    def closure(name, seen=()):
+        found = set()
+        job = jobs.get(name)
+        for dep in _needs(job) if isinstance(job, dict) else []:
+            if dep not in seen:
+                found.add(dep)
+                found |= closure(dep, seen + (name,))
+        return found
+
     for name, job in jobs.items():
         if not isinstance(job, dict):
             continue
         cls = classes.get(name)
         if cls is None:
-            if candidates & set(_needs(job)):
+            if candidates & closure(name):
                 out.append(f"{name}: unclassified job depends on a candidate job")
             continue
         steps = job.get("steps") or []
@@ -70,6 +82,9 @@ def check(doc, register, require_guard=False):
                 out.append(f"{name}: candidate job has no job-level permissions (inherits write)")
             elif _write_perms(job["permissions"]):
                 out.append(f"{name}: candidate job holds a write permission")
+            job_level = json.dumps({k: v for k, v in job.items() if k != "steps"})
+            if CRED_SECRET.search(job_level) or CRED_USES.search(str(job.get("uses", ""))):
+                out.append(f"{name}: candidate job references an App credential at job level")
             for step in steps:
                 text = json.dumps(step)
                 if CRED_USES.search(str(step.get("uses", ""))):
@@ -80,9 +95,9 @@ def check(doc, register, require_guard=False):
             for step in steps:
                 if AGENT_USES.search(str(step.get("uses", ""))):
                     out.append(f"{name}: credentialed job starts an agent session")
-                run = str(step.get("run", ""))
+                text = json.dumps({k: step.get(k) for k in ("run", "with") if k in step})
                 for cand in candidates:
-                    if re.search(r"needs\.%s\.outputs\." % re.escape(cand), run):
+                    if re.search(r"needs\.%s\.outputs\." % re.escape(cand), text):
                         out.append(f"{name}: candidate output of {cand} interpolated into run: text")
     return out
 

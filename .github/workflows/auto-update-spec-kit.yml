@@ -1743,18 +1743,19 @@ jobs:
           git -c user.name=prepare-candidate -c user.email=prepare-candidate@localhost \
             commit --quiet --no-verify -m "candidate output for Spec Kit v$CANDIDATE"
 
-          git bundle create --quiet "$RUNNER_TEMP/candidate.bundle" "$base..HEAD" HEAD
+          mkdir -p "$RUNNER_TEMP/candidate-out"
+          git bundle create --quiet "$RUNNER_TEMP/candidate-out/candidate.bundle" "$base..HEAD" HEAD
           # The result envelope (specs/136-candidate-credential-isolation/
           # contracts/candidate-result.md): the bundle's hash and size, this
           # run and attempt, and the outcome. `prepare` validates it as data
           # before it reads the bundle. This job has no pipeline checkout, so
           # the envelope is written with jq.
-          bundle_sha="$(sha256sum "$RUNNER_TEMP/candidate.bundle" | cut -d' ' -f1)"
-          bundle_bytes="$(wc -c < "$RUNNER_TEMP/candidate.bundle" | tr -d ' ')"
+          bundle_sha="$(sha256sum "$RUNNER_TEMP/candidate-out/candidate.bundle" | cut -d' ' -f1)"
+          bundle_bytes="$(wc -c < "$RUNNER_TEMP/candidate-out/candidate.bundle" | tr -d ' ')"
           jq -n --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
             --arg version "$CANDIDATE" --arg sha "$bundle_sha" --argjson bytes "$bundle_bytes" \
             '{schema: 1, kind: "prepare-diff", "run-id": $run, "run-attempt": $attempt, version: $version, outcome: "pass", payload: {name: "candidate.bundle", sha256: $sha, bytes: $bytes}, diagnostics: ""}' \
-            > "$RUNNER_TEMP/candidate-result.json"
+            > "$RUNNER_TEMP/candidate-out/candidate-result.json"
           echo "passed=true" >> "$GITHUB_OUTPUT"
           echo "prepare-candidate: ran Spec Kit v$CANDIDATE's upgrade CLI on $base (bundled for prepare)." >> "$GITHUB_STEP_SUMMARY"
 
@@ -1765,7 +1766,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: auto-update-spec-kit-prepare-candidate
-          path: ${{ runner.temp }}/candidate*
+          path: ${{ runner.temp }}/candidate-out
           if-no-files-found: error
           overwrite: true
           retention-days: 1

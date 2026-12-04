@@ -163,9 +163,9 @@ prep_checkout() { # prep_checkout <candidate checkout> -> echoes its path
 # directory of its own under RUNNER_TEMP.
 hand_over() {
   mkdir -p "$RUNNER_TEMP/prepare-candidate"
-  cp "$RUNNER_TEMP/candidate.bundle" "$RUNNER_TEMP/prepare-candidate/candidate.bundle"
+  cp "$RUNNER_TEMP/candidate-out/candidate.bundle" "$RUNNER_TEMP/prepare-candidate/candidate.bundle"
 }
-no_candidate_bundle() { [ -e "$RUNNER_TEMP/candidate.bundle" ] && echo yes || echo no; }
+no_candidate_bundle() { [ -e "$RUNNER_TEMP/candidate-out/candidate.bundle" ] && echo yes || echo no; }
 
 echo "=== Scenario 5a: candidate regenerated, committed, and bundled ==="
 R="$(build)"; new_step_env; cd "$R"
@@ -177,7 +177,7 @@ run_step "$CAND_STEP" >"$WORK/cand.log" 2>&1
 RCC=$?
 sed 's/^/      /' "$WORK/cand.log" | head -5
 check "S5a candidate step exit code" "$RCC" "0"
-check "S5a the candidate job hands on a bundle" "$([ -s "$RUNNER_TEMP/candidate.bundle" ] && echo yes || echo no)" "yes"
+check "S5a the candidate job hands on a bundle" "$([ -s "$RUNNER_TEMP/candidate-out/candidate.bundle" ] && echo yes || echo no)" "yes"
 check "S5a the candidate job makes no branch of its own" \
   "$(git for-each-ref --format='%(refname)' 'refs/heads/auto-update-spec-kit/*' | wc -l | tr -d ' ')" "0"
 P="$(prep_checkout "$R")"; hand_over; cd "$P"
@@ -305,7 +305,8 @@ export DB=main CANDIDATE=0.16.4 BOT_SLUG=wing-commander
 # default branch never had.
 git commit -q --allow-empty -m "not on the default branch"
 echo x > stray; git add stray; git commit -qm "candidate output"
-git bundle create -q "$RUNNER_TEMP/candidate.bundle" HEAD 2>/dev/null
+mkdir -p "$RUNNER_TEMP/candidate-out"
+git bundle create -q "$RUNNER_TEMP/candidate-out/candidate.bundle" HEAD 2>/dev/null
 P8="$(prep_checkout "$R8")"; hand_over; cd "$P8"
 run_step "$STEP" >"$WORK/prep8.log" 2>&1
 check "S5g step fails" "$?" "1"
@@ -320,7 +321,8 @@ echo "=== Scenario 5h: a root commit (no parent) is refused ==="
 R9="$(build)"; new_step_env; cd "$R9"
 export DB=main CANDIDATE=0.16.4 BOT_SLUG=wing-commander
 git checkout -q --orphan rootless; echo x > stray; git add -A; git commit -qm "candidate output"
-git bundle create -q "$RUNNER_TEMP/candidate.bundle" HEAD 2>/dev/null
+mkdir -p "$RUNNER_TEMP/candidate-out"
+git bundle create -q "$RUNNER_TEMP/candidate-out/candidate.bundle" HEAD 2>/dev/null
 P9="$(prep_checkout "$R9")"; hand_over; cd "$P9"
 run_step "$STEP" >"$WORK/prep9.log" 2>&1
 check "S5h step fails" "$?" "1"

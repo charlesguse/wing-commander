@@ -17,6 +17,7 @@
     {"name": "wrong-kind", "set": {"kind": "verify"}, "expect_reason": "malformed", "expect_action": "failure-arm"},
     {"name": "wrong-run", "set": {"run-id": "999"}, "expect_reason": "wrong-run", "expect_action": "failure-arm"},
     {"name": "stale-attempt", "want_attempt": "2", "expect_reason": "stale-attempt", "expect_action": "failure-arm"},
+    {"name": "empty-want-attempt", "want_attempt": "", "expect_reason": "malformed", "expect_action": "failure-arm"},
     {"name": "oversized-envelope", "pad_envelope": 70000, "expect_reason": "oversized", "expect_action": "failure-arm"},
     {"name": "oversized-payload-claim", "payload_bytes_claim": 20971520, "expect_reason": "oversized", "expect_action": "failure-arm"},
     {"name": "hash-mismatch", "payload_override": "tampered after hashing\n", "expect_reason": "hash-mismatch", "expect_action": "failure-arm"},
