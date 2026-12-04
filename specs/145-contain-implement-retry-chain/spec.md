@@ -190,8 +190,10 @@ cannot converge.
 **Why this priority**: It wastes cycles and hides the cause, but no unsafe
 publish follows from it.
 
-**Independent Test**: Run an implement cycle in a checkout without the
-gate-suite script; confirm the prescribed outcome happens once and a second
+**Independent Test**: Run an implement cycle on a runner missing a gate-suite
+prerequisite (for example pyyaml) in a repository that has the gate-suite
+script (a repository with no gate-suite script has no suite, is not missing
+a prerequisite, and still converges on tasks alone per spec 133); confirm the prescribed outcome happens once and a second
 cycle does not repeat it silently.
 
 **Acceptance Scenarios**:
@@ -323,3 +325,7 @@ cycle does not repeat it silently.
 - Additional jobs add some runner minutes per cycle; the per-job minute floor
   (spec 058) applies and is accepted.
 - Gate numbering, file names and job names are left to the plan stage.
+
+[NEEDS CLARIFICATION: The retry-leg suite gates the cycle agent's head and feeds the retry agent's prompt; how should it be contained?]
+[NEEDS CLARIFICATION: Should a retry-leg timeout be its own verdict outcome (amending spec 095's gate-verdict schema), or a fail whose reason names the budget, as spec 133 FR-007 records it?]
+[NEEDS CLARIFICATION: What may the implement and act agent steps hold for their GitHub writes (gh issue comment; gh pr create/comment, gh issue create, gh api) once they cannot push?]
