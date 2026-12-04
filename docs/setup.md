@@ -266,6 +266,43 @@ gh label create board:owned                 --color 0E8A16 --description "Board 
 5. Review the spec PR; merge to accept (later stages take over from there) or
    close to reject.
 
+## 6. Optional: enforce the merge-evidence verdict (spec 147)
+
+Nothing here is required, and nothing in this repository applies it for you:
+each step is a repository setting that is yours alone. Without it the
+`wing-commander/merge-evidence` status is still posted and the mergers still
+decide from the same verdict; the steps only make GitHub refuse a merge whose
+head has no passing status.
+
+1. **Create the posting App** (separate from the wing-commander-bot App).
+   Permission: **Commit statuses: Read and write**, and nothing else. Install it
+   on this repository only. Store its client id as the repository variable
+   `WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_CLIENT_ID` and its private key as
+   the secret `WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_PRIVATE_KEY`, both in
+   the environment below, not at repository level.
+2. **Create the environment `merge-evidence-status`** (Settings → Environments)
+   and restrict its deployment branches to the default branch. Put the App's
+   key in that environment's secrets. Only the `post` job of
+   `wing-commander-merge-evidence-status.yml` names it.
+3. **Apply the ruleset** when you choose to: Settings → Rules → Rulesets → New
+   → *Import a ruleset*, with `.github/rulesets/main-merge-evidence.json`. Before
+   saving, replace the placeholder `integration_id` (`0`) with the posting
+   App's id, so only that App's status satisfies the rule. The ruleset targets
+   `main` only, requires a pull request and the status, and has no bypass.
+4. **Break-glass**: to merge a pull request the verdict will not pass, set the
+   ruleset's enforcement to *Disabled*, merge, and set it back to *Active*. The
+   daily merge-evidence audit lists the switch-off and any widened bypass list.
+5. **Remove the ruleset** (Settings → Rules → Rulesets → Delete) to stop
+   enforcing. The status keeps being posted; the mergers keep deciding from the
+   verdict.
+6. **Create the audit App** if you want the daily audit to report whether a
+   ruleset was enforcing: **Administration: Read-only** and nothing else,
+   installed on this repository only. Its key is held by the `audit` job alone;
+   without it the audit's `ruleset` field reads `not read`, never `active`.
+
+The kill switch for the posting workflow is the repository variable
+`WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED`.
+
 ## Notes
 
 - The pipeline pins **spec-kit** at the `speckit_version` in `.specify/init-options.json`

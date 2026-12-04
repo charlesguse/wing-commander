@@ -72,10 +72,10 @@
 
 **Independent Test**: gate confirms ruleset shape; no code path applies it.
 
-- [ ] T025 [P] [US3] Create `.github/rulesets/main-merge-evidence.json` per data-model.md ruleset section (`main` only, `pull_request`, required status context from constant, posting App `integration_id` placeholder, `bypass_actors: []`, `enforcement: active`)
-- [ ] T026 [P] [US3] Write gate `.github/scripts/verify-merge-evidence-ruleset.py` with failing fixtures (extra branch, missing context, non-empty bypass, a `rulesets` create call anywhere in `.github/`; SC-007) under `.github/scripts/fixtures/merge-evidence/ruleset/`
-- [ ] T027 [US3] Add `docs/setup.md` steps: create the posting App (Commit statuses: write only), the `merge-evidence-status` environment confined to the default branch, apply the ruleset, break-glass (off, merge, on), remove the ruleset, and create the audit App (Administration: read, key held by the audit job only) (FR-015, FR-017, FR-023)
-- [ ] T028 [US3] Register `verify-merge-evidence-ruleset.py` in `.github/scripts/run-local-gates.py` and `.github/workflows/lint-workflows.yml`
+- [X] T025 [P] [US3] Create `.github/rulesets/main-merge-evidence.json` per data-model.md ruleset section (`main` only, `pull_request`, required status context from constant, posting App `integration_id` placeholder, `bypass_actors: []`, `enforcement: active`)
+- [X] T026 [P] [US3] Write gate `.github/scripts/verify-merge-evidence-ruleset.py` with failing fixtures (extra branch, missing context, non-empty bypass, a `rulesets` create call anywhere in `.github/`; SC-007) under `.github/scripts/fixtures/merge-evidence/ruleset/`
+- [X] T027 [US3] Add `docs/setup.md` steps: create the posting App (Commit statuses: write only), the `merge-evidence-status` environment confined to the default branch, apply the ruleset, break-glass (off, merge, on), remove the ruleset, and create the audit App (Administration: read, key held by the audit job only) (FR-015, FR-017, FR-023)
+- [X] T028 [US3] Register `verify-merge-evidence-ruleset.py` in `.github/scripts/run-local-gates.py` and `.github/workflows/lint-workflows.yml`
 
 **Checkpoint**: US3 independently verifiable.
 
