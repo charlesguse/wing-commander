@@ -3412,7 +3412,7 @@ jobs:
               fh.write(render_question(parts, os.environ["BOARD_LINE_ID"]))
           PYEOF
           [ -s "$RUNNER_TEMP/board-question.md" ] || { echo "::error::board-loop route: the one-decision question could not be rendered -- nothing is posted (specs/149)."; exit 1; }
-          question_id="$(gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" -F "body=@$RUNNER_TEMP/board-question.md" --jq .id)"
+          question_id="$(gh api -X POST "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" -F "body=@$RUNNER_TEMP/board-question.md" --jq .id)" || question_id=""
           [[ "$question_id" =~ ^[0-9]+$ ]] || { echo "::error::board-loop route: posting the one-decision question returned no comment id (got '$question_id')."; exit 1; }
           asked="$(python3 .github/scripts/board_backlog_edit.py --issue "$ISSUE_NUMBER" --op ask-claimed --line-id "$BOARD_LINE_ID" --detail "$question_id")" || asked="failed"
           if [ "$asked" != "applied" ]; then
