@@ -217,6 +217,17 @@ scenarios() {
   mv "$work/jobs.json.bak" "$work/fixtures/jobs.json"
   mv "$work/artifact.json.bak" "$work/fixtures/artifact.json"
 
+  # s4b (#1499): a cancelled run is stood down on -- exit 0, no issue filed.
+  sed -i 's/"conclusion": "success"/"conclusion": "cancelled"/' "$work/fixtures/run.json"
+  run_scenario "$script" '' true
+  created="$(grep -c '^issue create' "$work/calls.log" || true)"
+  if [ "$rc" = "0" ] && [ "$created" = "0" ] && grep -q "was cancelled" <<<"$out"; then
+    ok "$tag s4b: a cancelled run is not a defect (exit 0, nothing filed)"
+  else
+    fail "$tag s4b: expected exit 0, no issue, got rc=$rc create=$created: $(tail -2 <<<"$out")"
+  fi
+  sed -i 's/"conclusion": "cancelled"/"conclusion": "success"/' "$work/fixtures/run.json"
+
   # s5: a failing run wants to file, but the dedup SEARCH fails -> no issue
   # is created (a failed search is not an empty result - the #167 shape).
   sed -i 's/"conclusion": "success"/"conclusion": "failure"/' "$work/fixtures/run.json"
