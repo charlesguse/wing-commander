@@ -141,3 +141,55 @@ Repository root paths: `.github/actions/`, `.github/workflows/`, `.github/script
 
 - The label for the new-spec route follows main at implement time (research D1).
 - Keep the gate green by naming gates for changed files only; the full suite runs after the agent step.
+
+## Review Gate Round 1 Findings
+
+- [ ] Review finding: implement always-deny-tools denies the git_read.py wrapper that default-allowed-tools grants
+
+  Deny wins over the grant, so implement.cycle and implement.retry lose git log/diff/show; gate 200 does not notice
+
+  - .github/workflows/implement.yml
+
+  Detail: Lines ~1269 and ~2287; other stages deny git log/diff/show instead
+
+- [ ] Review finding: needs-permission recovery can label an unrelated bot PR with permission-request
+
+  The recovery query no longer filters on permission-request, so the first bot PR created since leg start is labelled
+
+  - .github/workflows/pr-conversation.yml
+
+  Detail: gh pr list recovery step; the composite only checks open, bot-authored and created since leg start
+
+- [ ] Review finding: Gate 200 misses claude_args --allowedTools values that are single-quoted or unquoted
+
+  grants() yields an empty allowed list for such steps, so raw git log or issue-write grants pass silently
+
+  - .github/scripts/verify-agent-grant-write-boundary.py
+
+  Detail: Regex matches double-quoted values only; the deny subtraction is an exact string match and ignores extra-allowed-tools
+
+- [ ] Review finding: Gate 200 prefix checks miss narrower gh api/gh issue grants and git --no-pager forms
+
+  Whole-prefix equality does not flag Bash(gh api graphql:*), Bash(gh issue edit 5:*) or Bash(git --no-pager log:*)
+
+  - .github/scripts/verify-agent-grant-write-boundary.py
+
+- [ ] Review finding: act-file-issue reuse check lists only 50 issues, compares timestamps as strings and swallows gh errors
+
+  A failed or truncated lookup returns nothing, so a re-run files a duplicate spec-request issue
+
+  - .github/actions/wing-commander-act-file-issue/action.yml
+
+- [ ] Review finding: intake root label step has dead PROJECT variable and trusts created-ref slug without checking the issue number
+
+  A pushed branch from another lifecycle could be picked up, giving this issue the wrong spec: label and stage:spec
+
+  - .github/workflows/intake.yml
+
+  Detail: The step's if: requires project == '', so PROJECT is always empty
+
+- [ ] Review finding: Read the drafted issue step silences jq errors and gives a generic failure when the draft file is missing
+
+  A missing or malformed act-drafted-content.json gives empty title and body, and the composite only warns; a multi-line title is silently truncated
+
+  - .github/workflows/pr-conversation.yml
