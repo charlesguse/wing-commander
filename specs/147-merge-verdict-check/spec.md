@@ -221,3 +221,5 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 - **Protected environment naming**: how the posting job names the protected environment that confines the separate App's credential (FR-015) is left to the plan.
 - **Posting job timing**: when the posting job runs (schedule, pull request or check events), so that a head's status follows its passing verdict soon enough once a ruleset is applied, is left to the plan.
 - **Session verdict entry point**: the command-line entry point a session runs to compute a fresh verdict for its fix PR's exact head (FR-007) is named and shaped by the plan.
+
+[NEEDS CLARIFICATION: Is the lifecycle gate's kill switch (WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED) a switch the merger keeps, like FR-001's board-loop switches, or a condition FR-004 moves into the verdict?]
