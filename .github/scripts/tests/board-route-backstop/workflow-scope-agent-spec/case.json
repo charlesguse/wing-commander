@@ -1,5 +1,6 @@
 {
   "agent_proposal": "spec",
+  "grounds": {"trade-off": ["hold", "file"]},
   "board_max_files": 6,
   "board_max_lines": 120,
   "measure": {"over_threshold": false, "files": 1, "lines": 10},

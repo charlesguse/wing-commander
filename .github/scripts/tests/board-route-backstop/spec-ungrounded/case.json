@@ -1,0 +1,19 @@
+{
+  "agent_proposal": "spec",
+  "board_max_files": 6,
+  "board_max_lines": 120,
+  "measure": {
+    "over_threshold": false,
+    "files": 0,
+    "lines": 0
+  },
+  "diff_paths": [],
+  "diff_text": "",
+  "_note": "bl-d9e2306f: the agent's own spec naming no ground is refused and routed as a fix (#1096/#1097 went to spec-proposals on a bare spec).",
+  "expected": {
+    "backstop_verdict": "fix",
+    "reason": "spec_ungrounded",
+    "agent_proposal": "spec",
+    "spec_refused": true
+  }
+}

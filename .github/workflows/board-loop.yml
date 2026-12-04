@@ -2678,8 +2678,9 @@ jobs:
           retention-days: 90
 
   # Phase 4 (User Story 2, contracts/route-backstop.md): the route-propose
-  # agent's fix/spec proposal is only ever narrowed by code, never widened
-  # (FR-017) -- board_route_backstop.py's route() has the last word.
+  # agent's fix/spec proposal is narrowed by code, never widened (FR-017),
+  # except that a spec naming no ground is refused and routed as a fix
+  # (bl-d9e2306f) -- board_route_backstop.py's route() has the last word.
   route:
     needs: [select, resolve-model, triage]
     # Gate 15 (shape-only: does the `if:` carry a status-check function at
@@ -2776,6 +2777,17 @@ jobs:
         with:
           intended-turns: 25
 
+      # bl-d9e2306f: the stage names a spec's "stages" ground may cite,
+      # read from their one home (board_route_backstop.PIPELINE_STAGES) so
+      # the prompt and route()'s check can never list different stages.
+      - name: Name the pipeline stages a spec may span (route-propose)
+        id: route-stages
+        run: |
+          set -uo pipefail
+          stages="$(python3 -c "import sys; sys.path.insert(0, '.github/scripts'); from board_route_backstop import PIPELINE_STAGES; print(', '.join(PIPELINE_STAGES))")" \
+            || { echo "::error::board-loop route: could not read PIPELINE_STAGES from board_route_backstop.py."; exit 1; }
+          echo "stages=$stages" >> "$GITHUB_OUTPUT"
+
       # FR-016: the agent proposes shape AND drafts the prospective change
       # (the same drafted-content.file-changes shape pr-conversation.yml
       # already uses) so the backstop can measure something real before any
@@ -2796,12 +2808,14 @@ jobs:
             You are the board loop's route-propose step for issue
             #${{ needs.select.outputs.issue-number }} in ${{ github.repository }}.
             You are read-only: you never write, commit, or push anything.
-            Your job is to propose whether this issue is fix-shaped (small
-            enough for this loop to open a PR for directly) or spec-shaped
-            (needs the clarify/plan/tasks pipeline instead), and, if
-            fix-shaped, to draft what the change would look like. A
-            separate, deterministic gate (board_route_backstop.py) has the
-            final say and can only narrow your proposal, never widen it.
+            Your job is to propose whether this issue is fix-shaped (this
+            loop opens a PR for it directly) or spec-shaped (it needs the
+            clarify/plan/tasks pipeline instead), and to draft what the
+            change would look like either way. A separate, deterministic
+            gate (board_route_backstop.py) has the final say: it narrows a
+            fix that is too large or changes a published contract to a
+            spec, and it refuses a spec that names no ground (below) and
+            routes it as a fix, measured against your draft.
 
             Read the issue at ${{ steps.issue-context-route.outputs.context-file }}
             (its own title, body, and every comment that passed this
@@ -2814,21 +2828,45 @@ jobs:
             with `log`, `diff` or `show` and git's usual arguments -- plain
             `git` is denied.
 
+            Route by shape. Work that is deterministic and gate-shaped (a
+            new or widened check, a plumbing fix, a missing guard, a
+            comment or doc correction) and carries no design trade-off is
+            "fix", even when it edits a workflow file, adds a gate, touches
+            several jobs or steps of one workflow, or its line is terse.
+            "spec" is only for work where the owner must choose between
+            options, that spans two or more pipeline stages
+            (${{ steps.route-stages.outputs.stages }}), or that needs
+            clarify-stage questions answered before anyone could build it.
+            Work that is blocked on something not yet on main is not
+            spec-shaped either: say so in "reasoning" and propose "fix".
+            A "spec" must name its ground in "spec-grounds"; a spec that
+            names none is refused by the gate and routed as a fix.
+
             End your final message with exactly one fenced block:
 
             ```board-route-proposal
             {"category": "fix"|"spec",
              "reasoning": "one line: why this is fix- or spec-shaped",
+             "spec-grounds": {"trade-off": ["option", "option", ...]|null,
+                              "stages": ["stage", "stage", ...]|null,
+                              "questions": ["question?", ...]|null}|null,
              "pr-title": "one line"|null,
              "pr-body": "..."|null,
              "file-changes": [{"path": "...", "diff": "<unified diff text>"}]}
             ```
 
-            "file-changes" is your best draft of the actual change (empty
-            array when category is "spec"); it is never applied to the
-            repository by you or by this step -- it exists only so the
-            backstop can measure it. "reasoning" is quoted on the issue
-            when the route ends in a spec request.
+            "spec-grounds" is null for a fix. For a spec, fill at least
+            one key: "trade-off" lists two or more options the owner must
+            choose between; "stages" lists two or more of the stage names
+            above that the change spans; "questions" lists the clarify
+            questions, each of three or more words ending in "?". They
+            are shown on the spec proposal. "file-changes" is your best
+            draft of the actual
+            change, for a "spec" as well as a "fix" (a refused spec is
+            measured by it before any fix is attempted); it is never
+            applied to the repository by you or by this step -- it exists
+            only so the backstop can measure it. "reasoning" is quoted on
+            the issue when the route ends in a spec request.
           claude_args: |
             --model ${{ needs.resolve-model.outputs.model }}
             --max-turns ${{ steps.route-ceiling.outputs.ceiling }}
@@ -3010,8 +3048,9 @@ jobs:
           import sys
 
           sys.path.insert(0, ".github/scripts")
-          from board_route_backstop import (drafted_contract_widened, normalize_repo_path,
-                                            one_line_rationale, route, workflow_push_blocked_paths)
+          from board_route_backstop import (drafted_contract_widened, grounds_line,
+                                            normalize_repo_path, one_line_rationale, route,
+                                            workflow_push_blocked_paths)
 
           runner_temp = os.environ["RUNNER_TEMP"]
           with open(os.path.join(runner_temp, "board-route-proposal.json"), encoding="utf-8") as fh:
@@ -3053,13 +3092,15 @@ jobs:
               proposal_extracted=proposal_extracted,
               workflow_push_blocked=blocked,
               agent_rate_limited=os.environ.get("ROUTE_AGENT_VERDICT") == "rate-limited",
-              contract_unknown_paths=contract_unknown)
+              contract_unknown_paths=contract_unknown,
+              grounds=proposal.get("spec-grounds"))
 
           runner_temp = os.environ["RUNNER_TEMP"]
           with open(os.path.join(runner_temp, "board-route-decision.json"), "w", encoding="utf-8") as fh:
               json.dump({"decision": decision, "proposal": proposal,
                          "proposal_extracted": proposal_extracted,
-                         "rationale": one_line_rationale(proposal)}, fh)
+                         "rationale": one_line_rationale(proposal),
+                         "grounds": grounds_line(decision.get("spec_grounds"))}, fh)
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write("verdict={0}\n".format(decision["backstop_verdict"]))
@@ -3103,6 +3144,8 @@ jobs:
               echo "board-loop: route verdict is hold (reason: $reason) -- no spec proposal is filed; the next step holds the issue for a maintainer." >> "$GITHUB_STEP_SUMMARY"
             elif [ "$verdict" = "defer" ]; then
               echo "board-loop: route verdict is defer (reason: $reason) -- the route agent was rate-limited and judged nothing, so nothing is filed or closed; the issue's route marker keeps it in flight, and the next run triages and routes it again." >> "$GITHUB_STEP_SUMMARY"
+            elif [ "$reason" = "spec_ungrounded" ]; then
+              echo "board-loop: route verdict is fix (reason: $reason) -- the route agent proposed a spec but named no trade-off, stages or clarify questions, so no spec proposal is filed; proceeding to the fix step." >> "$GITHUB_STEP_SUMMARY"
             else
               echo "board-loop: route verdict is fix (reason: $reason) -- proceeding to the fix step." >> "$GITHUB_STEP_SUMMARY"
             fi
@@ -3136,6 +3179,13 @@ jobs:
           if [ -n "$rationale" ]; then
             rationale_line="$(printf 'Route agent'"'"'s rationale: `%s`' "$rationale")"
             rationale_footer="$rationale_line"$'\n'
+          fi
+          # bl-d9e2306f: the ground route() accepted for the agent's own
+          # spec, made safe by grounds_line() the way the rationale is.
+          grounds="$(jq -r '.grounds // empty' "$RUNNER_TEMP/board-route-decision.json")"
+          if [ -n "$grounds" ]; then
+            grounds_footer_line="$(printf 'Spec grounds: `%s`' "$grounds")"
+            rationale_footer="$rationale_footer$grounds_footer_line"$'\n'
           fi
           agent_proposal="$(jq -r '.decision.agent_proposal' "$RUNNER_TEMP/board-route-decision.json")"
           proposal_extracted="$(jq -r '.proposal_extracted' "$RUNNER_TEMP/board-route-decision.json")"
