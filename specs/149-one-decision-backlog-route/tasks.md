@@ -112,3 +112,77 @@ MVP is User Story 1 (the whole feature per the spec); US2 follows as a small inc
 ## Phase 6: Convergence
 
 - [X] T026 In `.github/workflows/board-loop.yml` run the final-diff backstop for an answered line (`ROUTE_REASON == answered_option`, or a custom answer) before "Push the fix branch"/"Open the PR", so a spec verdict opens no PR: record the failure on the backlog issue and file a `spec-proposal` citing the answer comment, instead of leaving an open PR under a breach notice; add a fixture to `verify-board-route-backstop.py` per FR-006a (partial)
+
+## Review Gate Round 1 Findings
+
+- [ ] Review finding: Answer marker posted before backlog edit; a failed edit leaves the line stuck asked forever
+
+  If board_backlog_edit --op answer fails after the marker comment posts, bda.parse sees bound set and never returns answered again, so the line is never answered.
+
+  - .github/workflows/board-loop.yml
+
+  Detail: Maintainer replies bl-x opt-a; marker posts; edit loses the concurrency race; later runs report asked indefinitely.
+
+- [ ] Review finding: Held-answered-line restore is dead code: progress op drops the option and no held=true marker is ever posted
+
+  Claiming with the progress op turns the answered token into in-progress and drops the option, so a later hold/release withdraws the line instead of restoring its answer.
+
+  - .github/scripts/board_backlog_lines.py
+  - .github/workflows/board-loop.yml
+
+  Detail: The workflow only renders held as False; the answered: detail branch in annotate is unreachable.
+
+- [ ] Review finding: Answered-breach step files a spec-proposal but leaves the backlog line in-progress
+
+  When an answered line's final diff breaches the backstop, the line is never moved to proposal, so later runs may resume it and file duplicate spec-proposals.
+
+  - .github/workflows/board-loop.yml
+
+  Detail: data-model.md says answered -> proposal; the existing route-proposal op is not called after filing.
+
+- [ ] Review finding: HTML-comment marker sanitising by sequential replace can be defeated by nesting, allowing forged markers
+
+  Replacing '<!--' then '-->' once lets input like '<!<!---->--' rebuild a working marker inside an App-authored comment, which the parser trusts.
+
+  - .github/scripts/board_decision_answer.py
+  - .github/workflows/board-loop.yml
+
+  Detail: The same one-pass pattern is in the workflow's one() lambda. _app_matches trusts any marker in an App comment body.
+
+- [ ] Review finding: Re-asked line after a custom answer can never be answered: old marker for the id shadows replies
+
+  Once a marker exists, parse ignores later qualifying replies unless their id is greater than the bound answer, and never returns answered again, so a re-ask is unanswerable.
+
+  - .github/scripts/board_decision_answer.py
+
+  Detail: The maintainer replies Custom, routing re-asks with a new question id, and the reply to the new question is treated as not_taken.
+
+- [ ] Review finding: clear_note restores answered token for any line carrying the detail, not just held lines
+
+  release and recover-release now return a released answered line to answered with the same id, instead of requiring a fresh claim.
+
+  - .github/scripts/board_backlog_lines.py
+
+  Detail: Restrict the restore to line['state'] == 'held'. A held line whose annotation regex fails would also raise on match.start().
+
+- [ ] Review finding: Empty-string membership test ('' in '+-') counts blank diff lines as changed in measure_backstop
+
+  ln[:1] in "+-" is True for an empty string, so blank lines inflate the changed count and can wrongly drop an option as over_threshold.
+
+  - .github/workflows/board-loop.yml
+
+  Detail: The same idiom is in the final-diff step's counter. Use ln.startswith(('+', '-')).
+
+- [ ] Review finding: Gate assertion 'a and b or c' passes regardless of backstop_verdict
+
+  Because 'or' binds looser than 'and', the final-diff check passes whenever the reason is post_push_final_diff_breach, so a wrong verdict is not caught.
+
+  - .github/scripts/verify-board-route-backstop.py
+
+  Detail: Parenthesise as (verdict == 'spec') and (reason in (...)).
+
+- [ ] Review finding: Unrelated whitespace edit: 'outside =bs.render(' in verify-board-status.py
+
+  The diff changes 'outside = bs.render(' to 'outside =bs.render(' on a line the PR has no reason to touch.
+
+  - .github/scripts/verify-board-status.py
