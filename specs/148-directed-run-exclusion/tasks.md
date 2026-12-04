@@ -12,7 +12,7 @@
 
 ## Phase 1: Setup
 
-- [ ] T001 Read `.github/scripts/board_eligibility.py` (`is_excluded()`, `_find_duplicate_marker()`), `.github/scripts/board_prove.py` (`OUTCOME_REASONS`, `aimable_jobs`) and the `select` and `prove` jobs of `.github/workflows/board-loop.yml`, and note the gate registry location used by `run-local-gates.py` (no file changes).
+- [X] T001 Read `.github/scripts/board_eligibility.py` (`is_excluded()`, `_find_duplicate_marker()`), `.github/scripts/board_prove.py` (`OUTCOME_REASONS`, `aimable_jobs`) and the `select` and `prove` jobs of `.github/workflows/board-loop.yml`, and note the gate registry location used by `run-local-gates.py` (no file changes).
 
 ---
 
@@ -20,8 +20,8 @@
 
 **Purpose**: the single shared rule and the per-stage table that all stories use.
 
-- [ ] T002 Add `directed_admission()` to `.github/scripts/board_eligibility.py` per data-model.md `DirectedAdmission` (`admitted`, `reason`, `unreadable`): delegate to `is_excluded()` after `_find_duplicate_marker()`, never re-derive labels; treat unreadable, non-numeric or PR input as `unreadable` (FR-001, FR-004).
-- [ ] T003 Add the `DIRECTED_EXCLUSION` table to `.github/scripts/board_eligibility.py` per data-model.md (`triage`/`review`/`readiness` = `checked`, `prove` = `exempt` with its reason); its keys must equal `board_prove.aimable_jobs` (FR-003).
+- [X] T002 Add `directed_admission()` to `.github/scripts/board_eligibility.py` per data-model.md `DirectedAdmission` (`admitted`, `reason`, `unreadable`): delegate to `is_excluded()` after `_find_duplicate_marker()`, never re-derive labels; treat unreadable, non-numeric or PR input as `unreadable` (FR-001, FR-004).
+- [X] T003 Add the `DIRECTED_EXCLUSION` table to `.github/scripts/board_eligibility.py` per data-model.md (`triage`/`review`/`readiness` = `checked`, `prove` = `exempt` with its reason); its keys must equal `board_prove.aimable_jobs` (FR-003).
 
 **Checkpoint**: shared rule and table exist.
 
@@ -33,10 +33,10 @@
 
 **Independent Test**: fixtures for every exclusion reason, including `auto-release:failed`, the duplicate carve-out and unreadable input, give the expected admission result; the workflow job gates the stages.
 
-- [ ] T004 [US1] Create `.github/scripts/verify-directed-run-exclusion.py` with checked-in fixtures covering every exclusion reason (closed, `board:stalled`, settled disposition, lifecycle labels, `auto-release:failed`, `auto-update:tracking`), the duplicate re-admission carve-out, an admitted issue, and unreadable/non-numeric/PR input; assert `directed_admission()` results (SC-001, SC-002).
-- [ ] T005 [US1] Add the `directed-admission` job to `.github/workflows/board-loop.yml` per contracts/directed-exclusion.md: runs for `directed-stage` triage, review or readiness; reads the issue live; calls only `board_eligibility.directed_admission()`; outputs `admitted`; on exclusion writes the reason to the step summary, uploads artifact `directed-stand-down` (`{"reason": ...}`) and succeeds; on unreadable fails; adds no override input (FR-002, FR-004).
-- [ ] T006 [US1] Gate the directed triage, review and readiness stage jobs in `.github/workflows/board-loop.yml` on `directed-admission` output `admitted`, leaving ordinary-run and prove paths unchanged (FR-003, FR-007).
-- [ ] T007 [US1] Extend `.github/scripts/verify-directed-run-exclusion.py` to fail when the `directed-admission` job inlines the rule instead of calling `directed_admission()`, when a checked stage is not gated on it, or when it gains an override input (FR-008). Add a fixture per failure branch.
+- [X] T004 [US1] Create `.github/scripts/verify-directed-run-exclusion.py` with checked-in fixtures covering every exclusion reason (closed, `board:stalled`, settled disposition, lifecycle labels, `auto-release:failed`, `auto-update:tracking`), the duplicate re-admission carve-out, an admitted issue, and unreadable/non-numeric/PR input; assert `directed_admission()` results (SC-001, SC-002).
+- [X] T005 [US1] Add the `directed-admission` job to `.github/workflows/board-loop.yml` per contracts/directed-exclusion.md: runs for `directed-stage` triage, review or readiness; reads the issue live; calls only `board_eligibility.directed_admission()`; outputs `admitted`; on exclusion writes the reason to the step summary, uploads artifact `directed-stand-down` (`{"reason": ...}`) and succeeds; on unreadable fails; adds no override input (FR-002, FR-004).
+- [X] T006 [US1] Gate the directed triage, review and readiness stage jobs in `.github/workflows/board-loop.yml` on `directed-admission` output `admitted`, leaving ordinary-run and prove paths unchanged (FR-003, FR-007).
+- [X] T007 [US1] Extend `.github/scripts/verify-directed-run-exclusion.py` to fail when the `directed-admission` job inlines the rule instead of calling `directed_admission()`, when a checked stage is not gated on it, or when it gains an override input (FR-008). Add a fixture per failure branch.
 
 **Checkpoint**: directed runs at excluded issues no longer act.
 
@@ -48,9 +48,9 @@
 
 **Independent Test**: prove fixtures with a stand-down artifact or a failed `directed-admission` yield `excluded`, issue open, metrics label set.
 
-- [ ] T008 [P] [US2] Add failing `excluded` cases to `.github/scripts/verify-board-prove.py`: redrive success plus artifact gives `excluded` with the artifact reason; redrive failure plus failed `directed-admission` gives `excluded` with reason `unreadable`; a `board:stalled` reason comment tells the maintainer to remove the label and re-dispatch; an acted-and-succeeded run is unchanged (SC-003, SC-004).
-- [ ] T009 [US2] Add `excluded` to `OUTCOME_REASONS` in `.github/scripts/board_prove.py` and implement `directed_run_effect()`: issue stays open, marker `step=prove`, `outcome_reason=excluded`, metrics label `proof: not proven, target excluded`, not recoverable, comment states the proof did not run and why without the Actions tab; prove never removes `board:stalled` (FR-005, FR-006).
-- [ ] T010 [US2] Wire the prove step in `.github/workflows/board-loop.yml` to download the `directed-stand-down` artifact and pass the `directed-admission` result to `board_prove.py`, so a stand-down never closes the issue as proven; keep the directed prove and recovery paths exempt and unchanged.
+- [X] T008 [P] [US2] Add failing `excluded` cases to `.github/scripts/verify-board-prove.py`: redrive success plus artifact gives `excluded` with the artifact reason; redrive failure plus failed `directed-admission` gives `excluded` with reason `unreadable`; a `board:stalled` reason comment tells the maintainer to remove the label and re-dispatch; an acted-and-succeeded run is unchanged (SC-003, SC-004).
+- [X] T009 [US2] Add `excluded` to `OUTCOME_REASONS` in `.github/scripts/board_prove.py` and implement `directed_run_effect()`: issue stays open, marker `step=prove`, `outcome_reason=excluded`, metrics label `proof: not proven, target excluded`, not recoverable, comment states the proof did not run and why without the Actions tab; prove never removes `board:stalled` (FR-005, FR-006).
+- [X] T010 [US2] Wire the prove step in `.github/workflows/board-loop.yml` to download the `directed-stand-down` artifact and pass the `directed-admission` result to `board_prove.py`, so a stand-down never closes the issue as proven; keep the directed prove and recovery paths exempt and unchanged.
 
 **Checkpoint**: no proof is recorded on a run that never exercised the fix.
 
@@ -62,17 +62,17 @@
 
 **Independent Test**: adding an aimable stage with no table row turns the gate red naming it.
 
-- [ ] T011 [US3] Extend `.github/scripts/verify-directed-run-exclusion.py` to fail naming any `board_prove.aimable_jobs` stage missing from `DIRECTED_EXCLUSION` (or an extra key), a `checked` stage without a gate in the workflow, and an `exempt` stage without a reason; add fixtures for each (FR-008, SC-005).
-- [ ] T012 [US3] Register `verify-directed-run-exclusion.py` in the gate registry used by `.github/scripts/run-local-gates.py` and `lint-workflows.yml` following how existing `verify-*.py` gates are registered, and run `python .github/scripts/run-local-gates.py verify-directed-run-exclusion` and the `verify-board-prove` gate.
-- [ ] T013 [P] [US3] Fold the amendments into `specs/060-self-redrive-concurrency/contracts/directed-proof-run.md` (per-stage table, `directed-admission`) and `specs/060-self-redrive-concurrency/contracts/proof-outcome-taxonomy.md` (new `excluded` row incl. `unreadable` reason), per contracts/directed-exclusion.md (FR-009).
-- [ ] T014 [P] [US3] Update `docs/reference.md` if it lists directed-run behaviour or the proof outcome set, and add the new gate if gates are listed there (FR-009).
+- [X] T011 [US3] Extend `.github/scripts/verify-directed-run-exclusion.py` to fail naming any `board_prove.aimable_jobs` stage missing from `DIRECTED_EXCLUSION` (or an extra key), a `checked` stage without a gate in the workflow, and an `exempt` stage without a reason; add fixtures for each (FR-008, SC-005).
+- [X] T012 [US3] Register `verify-directed-run-exclusion.py` in the gate registry used by `.github/scripts/run-local-gates.py` and `lint-workflows.yml` following how existing `verify-*.py` gates are registered, and run `python .github/scripts/run-local-gates.py verify-directed-run-exclusion` and the `verify-board-prove` gate.
+- [X] T013 [P] [US3] Fold the amendments into `specs/060-self-redrive-concurrency/contracts/directed-proof-run.md` (per-stage table, `directed-admission`) and `specs/060-self-redrive-concurrency/contracts/proof-outcome-taxonomy.md` (new `excluded` row incl. `unreadable` reason), per contracts/directed-exclusion.md (FR-009).
+- [X] T014 [P] [US3] Update `docs/reference.md` if it lists directed-run behaviour or the proof outcome set, and add the new gate if gates are listed there (FR-009). (`docs/reference.md` lists neither, so nothing to update.)
 
 ---
 
 ## Phase 6: Polish
 
-- [ ] T015 Run the gates for every changed file by name (`board_eligibility`, `board_prove`, `board-loop.yml` related gates and comment-pointer gates) and fix failures; workflow comments are load-bearing, so treat comment edits as code edits.
-- [ ] T016 Walk through `specs/148-directed-run-exclusion/quickstart.md` fixture scenarios and confirm ordinary runs and existing directed-run fixtures are unchanged (FR-007, SC-002).
+- [X] T015 Run the gates for every changed file by name (`board_eligibility`, `board_prove`, `board-loop.yml` related gates and comment-pointer gates) and fix failures; workflow comments are load-bearing, so treat comment edits as code edits.
+- [X] T016 Walk through `specs/148-directed-run-exclusion/quickstart.md` fixture scenarios and confirm ordinary runs and existing directed-run fixtures are unchanged (FR-007, SC-002).
 
 ---
 
