@@ -191,3 +191,7 @@ The owner can leave the step on: it stops when its kill switch is set, acts only
 - Re-dispatching after a failed, displaced or unfinished candidate run.
 - Changing spec 124's five states or its record rule, beyond setting the candidate marker apart (FR-009) and showing attempt status (FR-011).
 - Proving direct pushes to the default branch.
+
+[NEEDS CLARIFICATION: When the rule picks board-loop.yml for a merge with no board item, should this step dispatch a directed run (and is it agent-bearing by wrapper or by job), or treat board-loop.yml as not dispatchable?]
+[NEEDS CLARIFICATION: In the proof list's names-only (shortened) form, does each state-4/5 entry keep its attempt status, with the live contract proof-list-report.md updated to say so?]
+[NEEDS CLARIFICATION: Should a board-loop prove-step run that finished (success or failure) on the merge count as a candidate in FR-011, not as set apart?]
