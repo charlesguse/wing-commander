@@ -101,6 +101,41 @@ one feature:
   095's boundary amended? → A: Extend Gate 181
   (`verify-agent-credential-scrub.py`), which already checks which token an
   agent step holds. No new gate, and spec 095's boundary is not amended.
+- Q: A token that can comment can also label, and `pull-requests: write` can
+  open PRs; how are act's "no `gh pr create`, no label" limits enforced? → A:
+  The token level limits act to `issues: write` and `pull-requests: write`
+  with no `contents: write`. The act agent's tool allowlist enforces
+  "comments only": it grants only `gh issue comment`, `gh pr comment` and the
+  read-only `gh` calls it needs, with no `Bash(gh api:*)`, `gh pr create`,
+  `gh issue create`, `gh issue edit`, `gh pr edit` or `gh label`. The
+  extended Gate 181 checks act's allowlist as well as which token the job
+  holds (FR-006, SC-001). (Owner, 2026-12-04.)
+- Q: Who performs act's new-spec route and its manual-step route once act
+  loses those grants? → A: The post-agent publish job, as for PR opening. The
+  act agent drafts the issue title and body (and the `spec-request` label
+  where that route applies it today) into its output, and the publish job
+  creates the issue and applies the label. For manual steps the agent drafts
+  each write it would have made; the publish job performs only writes from a
+  fixed, recognised set and posts anything else as a comment for the owner
+  instead of performing it (FR-016). (Owner, 2026-12-04.)
+- Q: Is act's limit job-level (User Story 2) or step-level (FR-006)? → A:
+  Job-level. The act agent's job holds at most its narrowed token, with no App
+  token, no App private key and no `contents: write`; every later write that
+  job makes today moves to the publish job. This closes the `$GITHUB_ENV` and
+  leftover-hook routes for act too. (Owner, 2026-12-04.)
+- Q: The agent jobs' "only credential is the model's OIDC credential"
+  contradicts the documented OAuth and API-key model credentials. → A: The
+  agent jobs hold the model credential the adopter configured (the OIDC role
+  when `use-bedrock` is set, otherwise `CLAUDE_CODE_OAUTH_TOKEN` or
+  `ANTHROPIC_API_KEY` as `docs/setup.md` documents), plus a read-only
+  `github.token` for checkout, and nothing else; the gate allows exactly that
+  set. This supersedes the OIDC-only wording of the whole-job answer above.
+  (Owner, 2026-12-04.)
+- Review fold (round 4, finding 5): FR-012 declares its amendment the way
+  FR-015 does: it amends spec 133's post-agent-verdict data-model row for a
+  missing prerequisite (below the cap, after the escalation, the cycle stops
+  rather than dispatching another), and spec 133's live contract and Gate 193
+  are updated in the same change. (Owner, 2026-12-04.)
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -153,40 +188,57 @@ the gate-suite waiver alone does not meet the goal.
 
 **Independent Test**: Inspect the shipped implement and pr-conversation
 workflows: the jobs running the implement cycle agent and the retry agent
-hold no App token, App private key or `contents: write`, only the model's
-OIDC credential; the `act` agent's job carries at most its named, narrowed
-token with no contents write, no `gh pr create` and no label grant; and every
-git call after an agent step in a job that holds a credential is hardened.
-Drive one implement cycle and one `act` command and confirm the commits
-reached the branch and, on an `act` route that opens a PR, that the publish
-job opened it.
+hold no App token, App private key or `contents: write`, only the model
+credential the adopter configured and a read-only `github.token`; the `act`
+agent's job carries at most its named, narrowed token (`issues: write` and
+`pull-requests: write`, no `contents: write`) and no App token or App private
+key, and the `act` agent's tool allowlist grants only comment commands and
+read-only `gh` calls; and every git call after an agent step in a job that
+holds a credential is hardened. Drive one implement cycle and one `act`
+command and confirm the commits reached the branch and, on an `act` route
+that opens a PR or an issue, that the publish job opened it.
 
 **Acceptance Scenarios**:
 
 1. **Given** an implement cycle, **When** the agent runs, **Then** the
    push that publishes the agent's commits is performed by a separate
    post-agent job, and the job running the agent (cycle agent or retry agent)
-   holds no App token, App private key or `contents: write` in any step; the
-   only credential it holds is the model's OIDC credential that `use-bedrock`
-   needs. The board loop is the reference for the push layout only: in `board-loop.yml`
+   holds no App token, App private key or `contents: write` in any step; it
+   holds only the model credential the adopter configured (the OIDC role when
+   `use-bedrock` is set, otherwise `CLAUDE_CODE_OAUTH_TOKEN` or
+   `ANTHROPIC_API_KEY`, as `docs/setup.md` documents) and a read-only
+   `github.token` for checkout. The board loop is the reference for the push layout only: in `board-loop.yml`
    a separate fix job pushes the fix agent's commits, but that loop's fixer
    step still holds the App token, so it is not the reference for the agent
    step's credentials.
 2. **Given** a pr-conversation `act` command, **When** its agent runs, **Then**
-   its commits are published by a separate post-agent job, and the agent
-   holds at most a token narrowed to its comment tools, with no contents
-   write, no `gh pr create` and no label grant, so it cannot push, open a PR
-   or label one. This narrowed token is the one named exception SC-001
-   allows, and a gate checks it.
+   its commits are published by a separate post-agent job; the agent's whole
+   job holds at most a token narrowed to `issues: write` and
+   `pull-requests: write`, with no `contents: write`, no App token and no App
+   private key, so it cannot push; and the agent's tool allowlist grants only
+   `gh issue comment`, `gh pr comment` and the read-only `gh` calls it needs
+   (no `Bash(gh api:*)`, `gh pr create`, `gh issue create`, `gh issue edit`,
+   `gh pr edit` or `gh label`), so it cannot open a PR or an issue or label
+   one, even though its token level would allow it. This narrowed token is
+   the one named exception SC-001 allows, and Gate 181 checks both the token
+   the job holds and the allowlist.
 3. **Given** an `act` route that opens a PR (small unrelated change or needs
    permission), **When** the agent has drafted the PR's title and body,
    **Then** the post-agent publish job pushes the branch and opens the PR
    from that draft.
-4. **Given** the implement agent's environment, **When** the agent invokes the
+4. **Given** `act`'s new-spec route, **When** the agent has drafted the
+   issue's title and body (and the `spec-request` label where that route
+   applies it today), **Then** the post-agent publish job creates the issue
+   and applies the label.
+5. **Given** `act`'s manual-step route, **When** the agent has drafted each
+   write it would have made, **Then** the post-agent publish job performs
+   only writes from a fixed, recognised set and posts any other drafted write
+   as a comment for the owner instead of performing it.
+6. **Given** the implement agent's environment, **When** the agent invokes the
    gate suite itself, or writes to `$GITHUB_ENV` or leaves a hook for a later
    step, **Then** no write token is present in that environment or anywhere
    else in its job.
-5. **Given** any git command the workflow runs after an agent step in a job
+7. **Given** any git command the workflow runs after an agent step in a job
    that holds a credential (fetch, rev-parse, diff, log, status and similar,
    not only push), **When** it runs, **Then** it ignores repository-local
    hooks and configuration the agent could have written, and a gate fails if
@@ -348,10 +400,21 @@ still converges on tasks alone, per spec 133.
   `contents: write` in any step, so no write token is present in the
   environment from which the agent can invoke the gate suite, nor reachable
   through `$GITHUB_ENV` or a hook the agent leaves for a later step in that
-  job. The model's OIDC credential, which `use-bedrock` needs, is the only
-  credential those jobs hold. The `act` agent MAY hold only a token narrowed
-  to its comment tools, with no contents write, no `gh pr create` and no
-  label grant; this is the named exception in SC-001.
+  job. Those jobs MUST hold only the model credential the adopter configured
+  (the OIDC role when `use-bedrock` is set, otherwise
+  `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`, as `docs/setup.md`
+  documents) and a read-only `github.token` for checkout, and nothing else.
+  The whole job running the `act` agent MAY hold at most a token narrowed to
+  `issues: write` and `pull-requests: write`, with no `contents: write`, no
+  App token and no App private key (besides the same model credential); every
+  later write that job makes today moves to the post-agent publish job
+  (FR-016). Because that token level still permits labelling and opening PRs,
+  the `act` agent's tool allowlist MUST grant only `gh issue comment`,
+  `gh pr comment` and the read-only `gh` calls it needs, and MUST NOT grant
+  `Bash(gh api:*)`, `gh pr create`, `gh issue create`, `gh issue edit`,
+  `gh pr edit` or `gh label`. This narrowed token, limited by that allowlist,
+  is the named exception in SC-001; Gate 181 checks both the token the job
+  holds and the allowlist, and allows exactly the credential set above.
 - **FR-007**: Every git command the workflow runs after an agent step, in a job
   that holds a credential, MUST be hardened against repository-local hooks and
   configuration (spec 095 FR-015 extended from pushes to all git calls), and a
@@ -372,8 +435,12 @@ still converges on tasks alone, per spec 133.
   missing, the verdict MUST be `fail` with a reason naming what is missing,
   and the cycle MUST escalate once to the owner on the lifecycle issue,
   naming it, and stop further implement cycles for that lifecycle until a
-  manual dispatch clears the stop (User Story 5), amending spec 133's post-agent-verdict decision rule (a missing prerequisite no longer dispatches the next cycle) and Gate 193 in the same change; it MUST NOT leave gate-run
-  tasks unchecked silently across cycles. A repository with no gate-suite
+  manual dispatch clears the stop (User Story 5); it MUST NOT leave gate-run
+  tasks unchecked silently across cycles. This feature amends spec 133's
+  post-agent-verdict data-model row for a missing prerequisite: below the
+  cap, after the escalation, the cycle now stops rather than dispatching
+  another cycle. Spec 133's live contract and Gate 193 are updated in the
+  same change. A repository with no gate-suite
   script is not missing a prerequisite and MUST still converge on tasks alone
   (spec 133).
 - **FR-013**: Every new default, limit or verdict reason this feature
@@ -391,8 +458,14 @@ still converges on tasks alone, per spec 133.
   post-agent-verdict contract and Gate 193 in the same change.
 - **FR-016**: For the `act` routes that open a PR (small unrelated change and
   needs permission), the post-agent publish job MUST push the branch and open
-  the PR from the title and body the agent drafted; the `act` agent MUST NOT
-  hold `gh pr create` or any label grant.
+  the PR from the title and body the agent drafted. For `act`'s new-spec
+  route, the publish job MUST create the issue from the title and body the
+  agent drafted and apply the `spec-request` label where that route applies
+  it today. For `act`'s manual-step route, the agent drafts each write it
+  would have made, and the publish job MUST perform only writes from a fixed,
+  recognised set and MUST post any other drafted write as a comment for the
+  owner rather than perform it. The `act` agent's tool allowlist MUST NOT
+  grant `gh pr create`, `gh issue create` or any label command (FR-006).
 - **FR-017**: Any deterministic step that acts on a PR the publish job opens
   (such as spec 146's `permission-request` label on the needs-permission PR)
   MUST run in or after that publish job, never in the agent's job.
@@ -418,9 +491,14 @@ still converges on tasks alone, per spec 133.
 - **SC-001**: Zero steps across the implement and pr-conversation workflows
   run agent-written code in a job holding a write credential, as reported by
   the credential-containment gate and Gate 181. The single named exception is
-  the pr-conversation `act` agent's narrowed token (comment tools only, no
-  contents write, no `gh pr create`, no label grant), which Gate 181 checks;
-  the model's OIDC credential is not a write credential for this count.
+  the pr-conversation `act` agent's job-level narrowed token (`issues: write`
+  and `pull-requests: write`, no `contents: write`, no App token or private
+  key), limited to comments by the `act` agent's tool allowlist (no
+  `Bash(gh api:*)`, `gh pr create`, `gh issue create`, `gh issue edit`,
+  `gh pr edit` or `gh label`); Gate 181 checks both. The model credential the
+  adopter configured (OIDC role, `CLAUDE_CODE_OAUTH_TOKEN` or
+  `ANTHROPIC_API_KEY`) and a read-only `github.token` are not write
+  credentials for this count.
 - **SC-002**: `EXEMPT_GATE_SUITE_SITES` has zero entries on main after merge.
 - **SC-003**: One re-driven implement cycle that reaches the retry leg after
   merge completes with its retry-leg verdict produced by a credential-free job
@@ -453,8 +531,5 @@ still converges on tasks alone, per spec 133.
 - Spec 146's deterministic step that applies `permission-request` to the
   needs-permission PR moves with the opening of that PR into the post-agent
   publish job (FR-017); where exactly is left to the plan stage.
-
-[NEEDS CLARIFICATION: Since a comment-capable GitHub token can also label and open PRs, should FR-006/SC-001 enforce act's no-gh-pr-create and no-label limits through its tool allowlist (dropping gh api) rather than as token properties?]
-[NEEDS CLARIFICATION: Who performs act's new-spec route (gh issue create + spec-request label) and its performed manual steps once the act agent loses label grants and its token is narrowed to comments?]
-[NEEDS CLARIFICATION: Must the whole act job be free of contents: write and the App token (as US2's Independent Test says), or only the act agent's step (as FR-006 says)?]
-[NEEDS CLARIFICATION: Should FR-006/US2 say the agent jobs hold no write credential (any configured model credential and a read-only github.token allowed), rather than that the Bedrock OIDC credential is their only credential?]
+- The fixed, recognised set of manual-step writes the publish job performs
+  for `act` (FR-016) is left to the plan stage.

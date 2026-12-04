@@ -62,6 +62,20 @@
   PRs, and `act` loses `gh pr create` and label grants (FR-016, FR-017);
   Gate 181 is extended to check agent credentials, with no new gate and no
   amendment to spec 095's boundary (FR-014).
+- The round-4 review markers were resolved from the fifth reply on #1504
+  (2026-12-04): act's token is limited at the token level to `issues: write`
+  and `pull-requests: write` with no `contents: write`, and its tool
+  allowlist enforces comments only (no `gh api`, `gh pr create`,
+  `gh issue create`, `gh issue edit`, `gh pr edit` or `gh label`), with
+  Gate 181 checking both (FR-006, SC-001); act's new-spec and manual-step
+  routes move to the post-agent publish job, which performs only a fixed,
+  recognised set of writes and posts anything else as a comment (FR-016,
+  User Story 2 scenarios 4-5); act's limit is job-level (FR-006 now matches
+  User Story 2); the agent jobs hold the adopter's configured model
+  credential (OIDC role, OAuth token or API key) plus a read-only
+  `github.token` and nothing else. The round's fifth finding was folded into
+  FR-012, which now declares its amendment of spec 133's post-agent-verdict
+  data-model row, live contract and Gate 193.
 - The subject of this feature is CI infrastructure, so workflow, job and
   credential names are the domain vocabulary, not implementation choices.
   Gate numbers, file names and job layout are left to the plan.
