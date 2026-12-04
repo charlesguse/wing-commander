@@ -308,3 +308,5 @@ on the exclusion rule for directed runs nor listed as exempt.
   rather than folded into an existing one (for example `no-target`),
   because the maintainer's next action differs: `no-target` points at the
   mechanism's reach, this one points at the target issue's state.
+
+[NEEDS CLARIFICATION: When a hand-merged stalled item's proof is aimed at the prove stage, which is exempt, should the directed prove run stand down on board:stalled or go ahead as today?]
