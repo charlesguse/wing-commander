@@ -3,7 +3,7 @@
   "spec_dir": "specs/144-exact-head-evidence",
   "feature_num": "144",
   "stage": "implement",
-  "iteration": 4,
+  "iteration": 5,
   "spec_branch": "spec/144-exact-head-evidence",
   "truncated_count": 0,
   "truncated_tier": null,

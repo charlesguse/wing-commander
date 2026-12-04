@@ -82,9 +82,9 @@
 
 ## Phase 7: Polish and cross-cutting
 
-- [ ] T017 [P] Update `docs/reference.md` entries for readiness (reviewed-head condition, `head-moved` routing), the gate-suite reader (SKIPPED passed over), the review round budget (hard cap, directed exempt, fresh budget on every resume) and the merge-evidence audit review condition (`last_head`), as `docs/reference.md` says which changes must update it.
-- [ ] T018 Run the gates for every file changed, by name (`python .github/scripts/run-local-gates.py <name>`), including the gates that byte-compare `.github/workflows/board-loop.yml` comments and the comment-pointer gate; fix any failure. Verify `git diff` shows no change to `.github/workflows/lint-workflows.yml`. Do not run the full suite; it runs after the agent step.
-- [ ] T019 Walk through `specs/144-exact-head-evidence/quickstart.md` against the new fixtures and confirm SC-001 (0 of 4 defect replays read ready/met) and SC-005 (re-audit of the existing corpus only moves met to unmet/unreadable) in `.github/scripts/verify-merge-evidence.py`.
+- [X] T017 [P] Update `docs/reference.md` entries for readiness (reviewed-head condition, `head-moved` routing), the gate-suite reader (SKIPPED passed over), the review round budget (hard cap, directed exempt, fresh budget on every resume) and the merge-evidence audit review condition (`last_head`), as `docs/reference.md` says which changes must update it.
+- [X] T018 Run the gates for every file changed, by name (`python .github/scripts/run-local-gates.py <name>`), including the gates that byte-compare `.github/workflows/board-loop.yml` comments and the comment-pointer gate; fix any failure. Verify `git diff` shows no change to `.github/workflows/lint-workflows.yml`. Do not run the full suite; it runs after the agent step.
+- [X] T019 Walk through `specs/144-exact-head-evidence/quickstart.md` against the new fixtures and confirm SC-001 (0 of 4 defect replays read ready/met) and SC-005 (re-audit of the existing corpus only moves met to unmet/unreadable) in `.github/scripts/verify-merge-evidence.py`.
 
 ---
 
