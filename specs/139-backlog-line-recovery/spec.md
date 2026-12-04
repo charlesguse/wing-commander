@@ -154,3 +154,6 @@ A maintainer reading why the loop did or did not touch a line finds one rule, no
 - Sessions keep claiming lines only through the shared helper (CLAUDE.md "Working the issue board"); a hand edit that writes an in-progress annotation is read the same way as a helper claim (claimed outside the loop).
 - No constitution amendment is needed: Principle X already names backlog lines and the line annotation as the hold (spec 121 FR-022); this feature narrows when the loop acts, it does not add a new kind of action. FR-003 was answered with no automatic action on a session's claim, so this holds.
 - The issue path's own resume rule is out of scope; this feature changes only backlog-line handling.
+
+[NEEDS CLARIFICATION: Should an unchecked in-progress line whose newest loop marker is merged or prove (the loop's own merge whose tick failed) count as a qualifying marker the loop ticks after the fact, rather than a let-go step read as claimed outside the loop?]
+[NEEDS CLARIFICATION: Does board_backlog_edit.py --op release accept an unchecked in-progress line whose newest loop marker is at the held step (FR-017), as it accepts a held line?]
