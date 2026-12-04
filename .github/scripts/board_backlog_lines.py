@@ -538,16 +538,15 @@ def claimed_outside_lines(body, comments):
 
 def marker_class(marker):
     """specs/139 FR-001, contracts/line-recovery.md rule 1: "none" for no
-    loop marker, "qualifying" when its step is one the loop works a line at
-    (an active step, awaiting-merge, handed-over, stalled, merged, prove),
-    "let-go" for every other step (stood-down, released, recovered, closed).
+    loop marker, "let-go" when its step is in
+    board_item_marker.LET_GO_STEPS (stood-down, released, recovered, closed),
+    "qualifying" for every other step.
     The one reader of that split; never copied elsewhere (FR-012)."""
     if not marker:
         return "none"
-    from board_eligibility import AWAITING_MERGE_STEP, HANDED_OVER_STEP
     from board_item_marker import LET_GO_STEPS
-    # The let-go set is board_item_marker.LET_GO_STEPS; any other step is one
-    # the loop works a line at, so an unknown step never silently lets go.
+    # The let-go set is board_item_marker.LET_GO_STEPS; every other step,
+    # including one added later, qualifies (the loop works a line there).
     return "let-go" if marker.get("step") in LET_GO_STEPS else "qualifying"
 
 
@@ -608,8 +607,8 @@ def _recover_lines(lines, by_id, markers, request, issue, out):
             if request.get("runs_unknown"):
                 out["notes"].append("line {0}: PR #{1} merged but the run list could not be read -- "
                                     "waiting".format(line_id, pr))
-            elif (str(pr) in active or "fix/{0}-{1}".format(issue, line_id) in active
-                  or any(line_id in ref for ref in active)):
+            elif str(pr) in active or any(line_id in ref for ref in active):
+                # An entry is a PR number or a head branch naming the line id.
                 out["notes"].append("line {0}: PR #{1} merged but a run for it is still active -- "
                                     "waiting".format(line_id, pr))
             else:

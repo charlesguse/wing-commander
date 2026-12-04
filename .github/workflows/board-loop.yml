@@ -1132,10 +1132,11 @@ jobs:
                 fi
                 ;;
               tick)
-                if ! jq -n --argjson issue "$backlog" --arg id "$rid" --argjson pr "$rpr" \
+                tick_out="$(jq -n --argjson issue "$backlog" --arg id "$rid" --argjson pr "$rpr" \
                     '{op: "tick-fixed", issue: $issue, line_id: $id, pr: $pr, decided: "merged; the merge run did not tick it"}' \
-                    | python3 .github/scripts/board_backlog_lines.py >/dev/null; then
-                  echo "::error::board-loop: backlog line $rid's merged PR #$rpr could not be ticked this run -- the next run retries (specs/139 FR-009)."
+                    | python3 .github/scripts/board_backlog_lines.py)" || tick_out=failed
+                if [ "$tick_out" != '"applied"' ]; then
+                  echo "::error::board-loop: backlog line $rid's merged PR #$rpr could not be ticked this run ($tick_out) -- no proof run is driven; the next run retries (specs/139 FR-009)."
                   continue
                 fi
                 echo "board-loop: backlog line $rid on #$backlog ticked -- PR #$rpr merged and no run for it is active (specs/139 FR-008)." >> "$GITHUB_STEP_SUMMARY"

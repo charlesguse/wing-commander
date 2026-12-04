@@ -55,6 +55,10 @@ def newest_marker(comments, line_id, bot_login=None):
     item marker; with several, ValueError (a person passes --bot-login)."""
     if not bot_login:
         bot_login = bbl.loop_bot_login(comments)
+    if not bot_login:
+        # No loop marker is readable, so the loop's own claim cannot be told
+        # from a session's: never judge a line against "no marker".
+        raise ValueError("no loop marker found to identify the loop's bot account; pass --bot-login")
     return bbl._line_markers(comments, bot_login).get(line_id)
 
 
@@ -66,8 +70,12 @@ def _operations(op, line_id, detail, url="", marker=None):
             return body
         # `marker` may be a callable, re-read on every attempt so a loop claim
         # made after the first read is never judged against a stale marker.
-        current = marker() if callable(marker) else marker
-        if not bbl.release_allowed(bbl.find_line(body, line_id), current):
+        line = bbl.find_line(body, line_id)
+        if line is not None and line["state"] == "in-progress" and not line["checked"]:
+            current = marker() if callable(marker) else marker
+        else:
+            current = None  # only an in-progress line is judged by its marker
+        if not bbl.release_allowed(line, current):
             return None
         return bbl.clear_note(body, line_id, ("held", "in-progress"))
 
@@ -198,17 +206,11 @@ def main():
     if args.op == "release":
         def marker():
             return newest_marker(gh_comments(args.issue), args.line_id, args.bot_login)
-        try:
-            marker()  # fail early and loudly when the markers cannot be read
-        except (RuntimeError, ValueError, OSError) as exc:
-            print("::error::board_backlog_edit: cannot read the line's loop marker -- {0}".format(exc),
-                  file=sys.stderr)
-            sys.exit(1)
     apply_fn, verify = _operations(args.op, args.line_id, args.detail, args.url, marker)
     try:
         result = edit(args.issue, apply_fn, verify, fetch=gh_fetch, write=gh_write)
     except (RuntimeError, ValueError, OSError) as exc:
-        print("::error::board_backlog_edit: cannot read the line's loop marker -- {0}".format(exc),
+        print("::error::board_backlog_edit: {0} failed, nothing was written -- {1}".format(args.op, exc),
               file=sys.stderr)
         sys.exit(1)
     report(args.issue, args.op, args.line_id, result)

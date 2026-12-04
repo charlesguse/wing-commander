@@ -944,8 +944,29 @@ def closing_pattern_single_home(paths=None, sources=None, exempt=None):
     return errors
 
 
+def release_login_errors():
+    """Round 2: a release must refuse when the loop's bot login cannot be
+    resolved, and the tick recovery must require "applied" before a proof."""
+    errors = []
+    import board_backlog_edit as bbe
+    try:
+        bbe.newest_marker([], "bl-x")
+        errors.append("newest_marker([]) returned instead of refusing with no bot login")
+    except ValueError:
+        pass
+    with open(os.path.join(HERE, "..", "workflows", "board-loop.yml"), encoding="utf-8") as fh:
+        text = fh.read()
+    if 'tick_out" != \'"applied"\'' not in text:
+        errors.append("board-loop.yml's tick recovery does not require \"applied\" before a proof run")
+    return errors
+
+
 def run(fixtures=None, verbose=True):
     failures = 0
+    if fixtures is None:
+        for error in release_login_errors():
+            failures += 1
+            print("::error::verify-board-backlog-lines: {0}".format(error))
     paths = sorted(glob.glob(FIXTURES)) if fixtures is None else fixtures
     if not paths:
         print("::error::verify-board-backlog-lines: no fixtures found")
