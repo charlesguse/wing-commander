@@ -43,6 +43,10 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          # specs/139 FR-003: the board loop's own login, so a line claimed
+          # outside the loop is told from the loop's by its markers alone --
+          # the same variable and default wing-commander-merge-evidence.yml reads.
+          BOT_LOGIN: ${{ vars.WING_COMMANDER_BOT_LOGIN || 'wing-commander-bot[bot]' }}
           AUTO_RELEASE_PAUSED: ${{ vars.WING_COMMANDER_AUTO_RELEASE_PAUSED }}
           BOARD_AUTO_MERGE: ${{ vars.WING_COMMANDER_BOARD_AUTO_MERGE }}
           BOARD_BACKLOG_LINES: ${{ vars.WING_COMMANDER_BOARD_BACKLOG_LINES }}

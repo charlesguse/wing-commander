@@ -1,0 +1,15 @@
+{
+  "body": "- [ ] first [wc:bl-0a1b2c3d in-progress]\n",
+  "request": {
+    "issue_selected": true
+  },
+  "pr_states": {"7": "closed"},
+  "markers": [
+    ["awaiting-merge", "bl-0a1b2c3d", 7]
+  ],
+  "expect": {
+    "action": "none",
+    "recover": [{"line_id": "bl-0a1b2c3d", "pr": 7, "action": "release", "proof": false}]
+  },
+  "op": "line-item"
+}

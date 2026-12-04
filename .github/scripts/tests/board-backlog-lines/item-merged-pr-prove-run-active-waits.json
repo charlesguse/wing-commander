@@ -1,0 +1,18 @@
+{
+  "body": "- [ ] first [wc:bl-0a1b2c3d in-progress]\n",
+  "request": {
+    "issue_selected": true,
+    "prove_runs_active": true
+  },
+  "pr_states": {"7": "merged"},
+  "pr_branches": {"7": "fix/889-bl-0a1b2c3d"},
+  "active_runs": [],
+  "markers": [
+    ["merged", "bl-0a1b2c3d", 7]
+  ],
+  "expect": {
+    "recover": [],
+    "notes": ["line bl-0a1b2c3d: PR #7 merged but a directed prove run is still active -- waiting"]
+  },
+  "op": "line-item"
+}

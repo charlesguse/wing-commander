@@ -1,0 +1,16 @@
+{
+  "body": "- [ ] first [wc:bl-0a1b2c3d held review not converged]\n",
+  "request": {
+    "issue_selected": true
+  },
+  "pr_states": {"7": "merged"},
+  "pr_branches": {"7": "fix/889-bl-0a1b2c3d"},
+  "active_runs": ["fix/889-bl-0a1b2c3d"],
+  "markers": [
+    ["stalled", "bl-0a1b2c3d", 7]
+  ],
+  "expect": {
+    "recover": []
+  },
+  "op": "line-item"
+}
