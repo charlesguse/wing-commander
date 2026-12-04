@@ -754,6 +754,95 @@ def _measure_from(spec):
     return measure
 
 
+ONE_DECISION_CORPUS = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "tests", "fixtures", "one-decision", "sc001",
+    "corpus.json")
+
+
+def _drafts(entry):
+    """The corpus entry's options as route()'s `options`, plus the stand-ins
+    for the size and contract backstops keyed by each option's drafted path."""
+    vet = {o["draft_path"]: o["vet"] for o in entry["options"]}
+    options = [{"key": o["key"], "summary": o["summary"], "implications": o["implications"],
+                "draft_diff": [{"path": o["draft_path"], "diff": "@@ -1 +1 @@\n-a\n+b\n"}]}
+               for o in entry["options"]]
+
+    def measure(file_changes, _max_files, _max_lines):
+        over = any(vet.get(fc["path"], {}).get("over_threshold") for fc in file_changes or [])
+        return over, len(file_changes or []), 2
+
+    def widened(file_changes):
+        return [fc["path"] for fc in file_changes if vet.get(fc["path"], {}).get("widened")]
+
+    return options, measure, widened
+
+
+def one_decision_failures():
+    """specs/149 SC-001, FR-001, FR-001a, FR-007: the replay corpus gives
+    its recorded verdicts; the backstop overrides the agent; an issue given
+    `fix-one-decision` keeps today's routing."""
+    failures = 0
+
+    def ck(name, ok, detail=""):
+        nonlocal failures
+        if ok:
+            print("[ok] one-decision: {0}".format(name))
+        else:
+            failures += 1
+            print("::error::verify-board-route-backstop: one-decision: {0} {1}".format(name, detail))
+
+    corpus = _load(ONE_DECISION_CORPUS)
+    for entry in corpus["entries"]:
+        options, measure, widened = _drafts(entry)
+        got = route("fix-one-decision", None, corpus["board_max_files"], corpus["board_max_lines"],
+                    measure, backlog_line=True, options=options, option_widened=widened)
+        ck("{0} replays to {1}".format(entry["line"], entry["expected"]),
+           got["backstop_verdict"] == entry["expected"]
+           and got["reason"] == entry.get("reason", "options_vetted"), repr(got))
+        # A draft that passed or failed is recorded either way (SC-001).
+        ck("{0} records every dropped draft".format(entry["line"]),
+           len(got["measured"].get("dropped_options", []))
+           == sum(1 for o in entry["options"] if o["vet"]["over_threshold"] or o["vet"]["widened"]),
+           repr(got["measured"]))
+    options, measure, widened = _drafts(corpus["entries"][0])
+    # The proposal itself widening a contract or going over size overrides the agent.
+    ck("contract_widening overrides the agent",
+       route("fix-one-decision", None, 3, 40, measure, backlog_line=True, options=options,
+             widened_paths_override=[".github/workflows/w.yml"])["reason"] == "contract_widening")
+    ck("over_threshold overrides the agent",
+       route("fix-one-decision", None, 3, 40, lambda *_a: (True, 9, 900), backlog_line=True,
+             options=options)["reason"] == "over_threshold")
+    # Fewer than two options never asks, however many keys are repeated or malformed.
+    ck("one option is not a decision",
+       route("fix-one-decision", None, 3, 40, measure, backlog_line=True,
+             options=options[:1])["reason"] == "one_decision_options_failed")
+    ck("duplicate keys count once",
+       route("fix-one-decision", None, 3, 40, measure, backlog_line=True,
+             options=[options[0], dict(options[1], key=options[0]["key"])])["reason"]
+       == "one_decision_options_failed")
+    ck("malformed options are dropped",
+       route("fix-one-decision", None, 3, 40, measure, backlog_line=True,
+             options=[options[0], {"key": "x"}, "junk"])["reason"] == "one_decision_options_failed")
+    # FR-006a: an answered line's pushed diff is judged again as a fix.
+    asked = route("fix-one-decision", None, 3, 40, measure, backlog_line=True, options=options)
+    after_over = route_final_diff(asked, None, 3, 40, lambda *_a: (True, 9, 900))
+    after_ok = route_final_diff(asked, None, 3, 40, lambda *_a: (False, 1, 2))
+    ck("a final diff over the threshold is a spec verdict",
+       after_over["backstop_verdict"] == "spec"
+       and after_over["reason"] == "over_threshold" or after_over["reason"] == "post_push_final_diff_breach",
+       repr(after_over))
+    ck("a final diff within bounds stays a fix",
+       after_ok["backstop_verdict"] == "fix", repr(after_ok))
+    # An issue (not a backlog line) given the category keeps today's routing.
+    issue = route("fix-one-decision", None, 3, 40, measure, options=options)
+    ck("an issue keeps today's routing",
+       issue["backstop_verdict"] == "spec" and issue["reason"] == "no_usable_proposal"
+       and normalize_category("fix-one-decision") is None
+       and normalize_category("Fix-One-Decision", backlog_line=True) == "fix-one-decision",
+       repr(issue))
+    return failures
+
+
 def run():
     failures = 0
 
@@ -1062,6 +1151,7 @@ def run():
                   "{0!r}) == {1!r}, expected {2!r}.".format(raw, got, want))
 
     failures += hold_helper_failures()
+    failures += one_decision_failures()
 
     # An unappliable drafted diff on a held workflow file never reaches
     # route_final_diff() (a hold never pushes): route() records it.

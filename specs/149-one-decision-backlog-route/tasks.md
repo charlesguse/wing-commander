@@ -33,9 +33,9 @@
 
 ### Routing and backstop (FR-001, FR-001a, FR-007, FR-011)
 
-- [ ] T004 [P] [US1] Create the replay corpus `fixtures/one-decision/sc001/corpus.json` with #1204, #1209, #1210, #1211 (option drafts, expected `fix-one-decision` when at least two drafts pass) and negatives #1174, #1185 (research R9, SC-001).
-- [ ] T005 [US1] Add failing cases to `verify-board-route-backstop.py`: the corpus replay recording each draft's verdict; fewer than two passing drafts gives `spec` with reason `one_decision_options_failed`; `contract_widening` and `over_threshold` override the agent; an issue given `fix-one-decision` keeps today's routing.
-- [ ] T006 [US1] In `board_route_backstop.py` add `fix-one-decision` to `PROPOSAL_CATEGORIES`, an `options` input (`{key, summary, implications, draft_diff}`, route proposal in data-model.md), the per-option vetting in `route()`, and `normalize_category` handling for issues (research R5; contract "route(...)").
+- [X] T004 [P] [US1] Create the replay corpus `fixtures/one-decision/sc001/corpus.json` with #1204, #1209, #1210, #1211 (option drafts, expected `fix-one-decision` when at least two drafts pass) and negatives #1174, #1185 (research R9, SC-001).
+- [X] T005 [US1] Add failing cases to `verify-board-route-backstop.py`: the corpus replay recording each draft's verdict; fewer than two passing drafts gives `spec` with reason `one_decision_options_failed`; `contract_widening` and `over_threshold` override the agent; an issue given `fix-one-decision` keeps today's routing.
+- [X] T006 [US1] In `board_route_backstop.py` add `fix-one-decision` to `PROPOSAL_CATEGORIES`, an `options` input (`{key, summary, implications, draft_diff}`, route proposal in data-model.md), the per-option vetting in `route()`, and `normalize_category` handling for issues (research R5; contract "route(...)").
 - [ ] T007 [US1] Add the `fix-one-decision` category and `options` array (>= 2 entries) to the route agent's output schema and prompt in `.github/workflows/board-loop.yml`, with a one-decision line routed only for backlog lines (FR-001).
 
 ### Asking (FR-002, FR-003)
