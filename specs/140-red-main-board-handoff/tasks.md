@@ -89,3 +89,8 @@ Run only the gates for files you changed, by name (`python .github/scripts/run-l
 ## Implementation Strategy
 
 MVP = Phases 1-3 (US1) plus US2 (needed so flaky failures don't spend agent runs). Then US3, US4, polish. Each fixture covers a failure branch (FR-015).
+
+## Phase 9: Convergence
+
+- [ ] T027 Feed `board_triage.check_red_main_green()` from `.github/workflows/board-loop.yml`'s triage "Decide the triage verdict" step: for an issue labelled `red-main`, read its `gates:` entries from the managed block (`red_main_handoff.parse`) and the latest completed default-branch suite run (url, conclusion, failed gates via `red_main_handoff.gates_from_jobs`) into `issue["red_main"]`, so the `red_main_green` ground can fire at runtime; apply `review-step-gating` to any `if:` touched (FR-011, partial)
+- [ ] T028 Wire the gate-weakening hold into `.github/workflows/board-loop.yml`'s merge job: compute `board_gate_weakening.weakens()` for a `red-main` item's fix PR, pass it to `board_merge.decide` as `weakens_gate`, and on `stall_hold` apply `board:stalled` and announce the hold instead of merging; apply `review-step-gating` to any `if:` touched (FR-013, partial)
