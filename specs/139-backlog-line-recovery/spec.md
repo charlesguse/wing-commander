@@ -84,7 +84,7 @@ A maintainer reading why the loop did or did not touch a line finds one rule, no
 
 **Why this priority**: The three defects came from three special cases added at different times. One stated rule is what stops a fourth.
 
-**Independent Test**: For each combination of line state (in progress, held) × newest loop record (none, active step, awaiting or handed over, held, merged or prove, let-go) × PR state (open, merged, closed unmerged, unreadable), a checked-in fixture asserts the loop's decision; no combination is missing.
+**Independent Test**: For each combination of line state (in progress, held) × newest loop record (none, active step, awaiting or handed over, held, merged or prove, let-go) × PR state (open, merged, closed unmerged, unreadable, none named), a checked-in fixture asserts the loop's decision; no combination is missing.
 
 **Acceptance Scenarios**:
 
@@ -157,3 +157,5 @@ A maintainer reading why the loop did or did not touch a line finds one rule, no
 - Sessions keep claiming lines only through the shared helper (CLAUDE.md "Working the issue board"); a hand edit that writes an in-progress annotation is read the same way as a helper claim (claimed outside the loop).
 - No constitution amendment is needed: Principle X already names backlog lines and the line annotation as the hold (spec 121 FR-022); this feature narrows when the loop acts, it does not add a new kind of action. FR-003 was answered with no automatic action on a session's claim, so this holds.
 - The issue path's own resume rule is out of scope; this feature changes only backlog-line handling.
+
+[NEEDS CLARIFICATION: How does the loop identify a held line's PR (FR-008, and FR-006 for FR-017 lines) when today's hold markers for review stalls and keyword holds name no PR?]
