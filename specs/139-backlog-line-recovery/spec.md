@@ -96,7 +96,7 @@ A maintainer reading why the loop did or did not touch a line finds one rule, no
 - The loop's record names PR N, but a different PR for the same line merged (a person opened a replacement): the loop does not tick on PR M's merge without a record naming it (FR-008); it reports the line so a maintainer can tick it with the helper.
 - Two loop records for the same line disagree (an older one names PR N, the newest names PR M): only the newest counts.
 - A loop marker authored by anyone other than the loop's own identity names a line: it is ignored as today (only loop-authored markers are read).
-- The backlog issue is ambiguous, the kill switch is set, or the backlog-lines switch is off: recovery follows spec 121's FR-020 and FR-023 as written. Ticking a merged line-born PR is not gated by the switch; resuming and reclaiming are. A closed-unmerged recovery that only releases a line (FR-007) is a release, not a claim, and runs whatever the switch says.
+- The backlog issue is ambiguous, the kill switch is set, or the backlog-lines switch is off: recovery follows spec 121's FR-020 and FR-023 as written. Ticking a merged line-born PR and resuming a line the loop already claimed are not gated by the switch (spec 121 FR-023); only a new claim is. A closed-unmerged recovery that only releases a line (FR-007) is a release, not a claim, and runs whatever the switch says.
 - A line ticked by a person while its PR is closed unmerged: the loop's existing stand-down (spec 121 FR-016) applies; recovery writes nothing.
 
 ## Requirements *(mandatory)*
@@ -150,3 +150,5 @@ A maintainer reading why the loop did or did not touch a line finds one rule, no
 - Sessions keep claiming lines only through the shared helper (CLAUDE.md "Working the issue board"); a hand edit that writes an in-progress annotation is read the same way as a helper claim (claimed outside the loop).
 - No constitution amendment is needed: Principle X already names backlog lines and the line annotation as the hold (spec 121 FR-022); this feature narrows when the loop acts, it does not add a new kind of action. FR-003 was answered with no automatic action on a session's claim, so this holds.
 - The issue path's own resume rule is out of scope; this feature changes only backlog-line handling.
+
+[NEEDS CLARIFICATION: Does FR-010's one directed recovery proof run also apply to a handed-over line ticked after the fact, or only to awaiting-merge and held lines?]
