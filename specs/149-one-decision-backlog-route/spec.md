@@ -21,6 +21,11 @@ The board loop's route step cannot ask the owner anything. A Maintenance backlog
 - Q2: Where is a one-decision question posted and how is the answer picked up? → A: a comment on the Maintenance backlog issue (#889) against the line's `bl-` identifier; the owner answers by replying with that identifier and the chosen option. → FR-002, FR-003, Story 1. *(Owner's choice, option A.)*
 - Constitution X: settled by the argument in Background, not by an amendment (owner decision, spec 130 review round 1).
 
+### Session 2026-12-04 (round-1 spec review questions, answered on #1249)
+
+- Q: Should an answered line be taken ahead of other untouched backlog lines, and how should SC-005 state its bound given X's issues-first rule? → A: Option 1. An answered line is taken ahead of other backlog lines; eligible issues still come first, per constitution X. SC-005's bound is the owner's answer plus the cycles spent on eligible issues waiting ahead of it, and X's issues-first rule is the only thing that can delay it. → FR-005c, SC-005, Story 1 scenario 4.
+- Q: How is a Custom answer judged fix-shaped or spec-shaped, given FR-005a says an answered line is not routed again? → A: Option 1. A Custom answer goes back through the route step and its deterministic backstop (constitution IX), as a stated exception to FR-005a. An answer that picks an offered option is not routed again. → FR-005a, FR-009, Edge Cases.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - A line needing one small decision is fixed, not turned into a spec (Priority: P1)
@@ -36,7 +41,8 @@ When a backlog line needs one small owner decision but is otherwise fix-shaped, 
 1. **Given** a backlog line that is deterministic except for one reversible choice and draws no backstop spec verdict, **When** the route step runs, **Then** it records the outcome "fix, but needs one decision" and files no `spec-proposal`.
 2. **Given** a line routed as needing one decision, **When** the loop posts its question, **Then** the question is a comment on the Maintenance backlog issue (#889) naming the line's `bl-` identifier and contains the quoted line, the issue, why it matters, two or more options with their implications, the evidence, and a recommendation.
 3. **Given** the question is unanswered, **When** later loop cycles run, **Then** the line stays awaiting decision: it is not fixed, not asked again, and not re-routed to a spec.
-4. **Given** a maintainer replies on #889, after the question, with the line's `bl-` identifier and a chosen option, **When** a later loop cycle takes the line (constitution X: a line is taken only when no eligible issue is waiting), **Then** the loop takes that reply as the answer, keeps the line's `bl-` identifier, binds the chosen option to the line, fixes the line per that option without routing it again, and the fix PR's first comment cites the question and the answer.
+4. **Given** a maintainer replies on #889, after the question, with the line's `bl-` identifier and a chosen option, **When** a later loop cycle takes the line (constitution X: a line is taken only when no eligible issue is waiting; among backlog lines, an answered line is taken first, FR-005c), **Then** the loop takes that reply as the answer, keeps the line's `bl-` identifier, binds the chosen option to the line, fixes the line per that option without routing it again (an offered option; a "Custom" answer is routed again, FR-009), and the fix PR's first comment cites the question and the answer.
+9. **Given** an answered line and other untouched backlog lines, with no eligible issue waiting, **When** a loop cycle selects a line, **Then** it takes the answered line first.
 5. **Given** a line that is spec-shaped by CLAUDE.md's routing rule (a design trade-off across several stages, or work that needs the clarify stage's questions), or that the route backstop classes as a spec verdict (`contract_widening`, `over_threshold`), **When** the route step runs, **Then** it still files a `spec-proposal`, whatever the route agent proposes.
 6. **Given** a line awaiting decision, **When** a reply on #889 names its `bl-` identifier and an option but comes from a non-maintainer, a bot or the pipeline's own App, **Then** the loop ignores the reply and the line stays awaiting decision.
 7. **Given** a backlog line that needs two or more owner decisions, **When** the route step runs, **Then** it files a `spec-proposal`, not a one-decision question.
@@ -61,7 +67,7 @@ A line awaiting decision appears among the items waiting on the owner in the dai
 
 ### Edge Cases
 
-- A maintainer answers with an option not offered ("Custom"): the loop fixes per the custom answer if it is fix-shaped; otherwise it records on #889 that the answer makes the line spec-shaped and files a `spec-proposal` citing the answer.
+- A maintainer answers with an option not offered ("Custom"): the line, with the custom answer bound, goes back through the route step and its deterministic backstop (FR-009). If it routes as a fix, the loop fixes per the custom answer; otherwise it records on #889 that the answer makes the line spec-shaped and files a `spec-proposal` citing the answer.
 - No maintainer answers: the line stays awaiting decision and listed in Board status (Story 2); it is not re-asked and not routed to a spec by timeout.
 - A maintainer removes the awaiting-decision annotation by hand: this withdraws the question. The line is routed afresh on a later cycle, a fresh question may be asked, and the withdrawn question can no longer be answered (a later reply to it is ignored).
 - A reply posted before the question (for example on an earlier, withdrawn question for the same line) does not count as an answer.
@@ -94,14 +100,15 @@ Requirement numbers from spec 130 at `9478cf2` are given in brackets for traceab
 **Line state**
 
 - **FR-005** [130 FR-021]: "Awaiting decision" MUST be a line state of its own, distinct from spec 121's `held` / `board:stalled` hold. Line selection MUST skip a line in that state.
-- **FR-005a**: A qualifying answer MUST move the line out of awaiting decision with its `bl-` identifier kept and the chosen option bound to it; it is not a release in spec 121's sense (which would drop the identifier). The loop then fixes the line per the bound option without routing it again. *(Settles spec 130 review round 2, finding 2.)*
+- **FR-005a**: A qualifying answer MUST move the line out of awaiting decision with its `bl-` identifier kept and the chosen option bound to it; it is not a release in spec 121's sense (which would drop the identifier). When the bound option is an offered one, the loop then fixes the line per that option without routing it again. The one exception is a "Custom" answer, which is routed again (FR-009). *(Settles spec 130 review round 2, finding 2; the Custom exception is the owner's answer of 2026-12-04.)*
 - **FR-005b**: A maintainer removing the awaiting-decision annotation by hand MUST withdraw the question: the line is released as from any line hold (constitution X), is routed afresh on a later cycle, may be asked again, and the withdrawn question can no longer be answered. *(Settles spec 130 review round 2, finding 2.)*
+- **FR-005c**: Line selection MUST take an answered line (one with a bound option, not yet fixed) ahead of every other backlog line. Eligible issues still come first, per constitution X's issues-first rule; this ordering applies only among backlog lines. *(Owner's answer, 2026-12-04: the owner has already waited on the question, so the line does not wait again behind unanswered lines.)*
 
 **Fixing and reporting**
 
 - **FR-006** [130 FR-015]: After a qualifying answer, the loop MUST fix the line per the bound option, carrying the option into the fix as data, and the fix PR's first comment MUST cite the question and the answer (links to both comments on #889).
 - **FR-008** [130 FR-014]: A line awaiting decision MUST appear among the items waiting on the owner in the Board status report until it is answered or withdrawn.
-- **FR-009**: A "Custom" answer that would make the line spec-shaped (FR-007) MUST be recorded on #889 as such, and the line MUST be filed as a `spec-proposal` citing the answer instead of being fixed.
+- **FR-009**: A "Custom" answer is the stated exception to FR-005a: the line, with the custom answer bound as data, MUST go back through the route step and its deterministic route backstop (constitution IX), which judge whether it is fix-shaped or spec-shaped. When it routes as a fix, the loop fixes it per the custom answer (FR-006), keeping its `bl-` identifier, and asks no second question. When the route step or the backstop yields a spec verdict, or the line would now need another owner decision, the loop MUST record on #889 that the answer makes the line spec-shaped (FR-007), and the line MUST be filed as a `spec-proposal` citing the answer instead of being fixed. An answer that picks an offered option is never routed again.
 
 ### Key Entities
 
@@ -118,7 +125,7 @@ Requirement numbers from spec 130 at `9478cf2` are given in brackets for traceab
 - **SC-002**: Zero lines are fixed before a qualifying answer, and zero replies from non-maintainers, bots, the pipeline's App, or replies posted before the question, change a line's state (checked against fixtures covering each case).
 - **SC-003**: 100% of lines awaiting decision appear in the Board status report's waiting-on-owner items; 0% of answered or withdrawn lines do.
 - **SC-004**: An answered line keeps the same `bl-` identifier from question to fix PR in 100% of cases, and no answered line is asked a second question.
-- **SC-005**: For a line of this kind, the time from routing to an open fix PR is bounded by the owner's answer plus one loop cycle, instead of a full spec lifecycle.
+- **SC-005**: For a line of this kind answered with an offered option, the time from routing to an open fix PR is bounded by the owner's answer plus the loop cycles spent on eligible issues waiting ahead of it, plus the one cycle that fixes it, instead of a full spec lifecycle. Constitution X's issues-first rule is the only thing that can delay it: no other backlog line is taken ahead of it (FR-005c).
 
 ## Assumptions
 
@@ -128,6 +135,3 @@ Requirement numbers from spec 130 at `9478cf2` are given in brackets for traceab
 - No reminder or timeout is added for an unanswered question: Board status (FR-008) is the owner's single view of what waits on them.
 - The literal form of the awaiting-decision annotation, the backlog-edit operation that moves an answered line out with its identifier kept, how the option is carried into the fix prompt, the `verify-board-backlog-lines.py` fixtures for kept and hand-removed identifiers, the pinned SC-001 replay, and the outcome's name in the route schema and `board_route_backstop.py` are plan-stage decisions (spec 130 review round 2's plan notes).
 - Edits to #889's body continue to go only through the existing fetch-apply-write-read-back path (`board_backlog_edit.py`).
-
-[NEEDS CLARIFICATION: Should an answered line be taken ahead of other untouched backlog lines, and how should SC-005 state its bound given X's issues-first rule?]
-[NEEDS CLARIFICATION: How is a Custom answer judged fix-shaped or spec-shaped, given FR-005a says an answered line is not routed again?]

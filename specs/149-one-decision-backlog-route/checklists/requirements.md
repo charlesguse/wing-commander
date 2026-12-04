@@ -33,4 +33,4 @@
 
 - The spec names existing repository artefacts (#889, `bl-` identifiers, the route backstop's verdict names, Board status) because they are the surfaces the owner works with; build details (annotation literal, edit op, fixtures, schema names) are deferred to the plan stage in Assumptions.
 - The four open findings of spec 130's review round 2 are settled in FR-004, FR-004a, FR-005a, FR-005b, SC-001 and the Background's clarify-clause sentence.
-- No open clarification questions: the owner's Q2 answer and constitution X decision carry over from spec 130.
+- No open clarification questions: the owner's Q2 answer and constitution X decision carry over from spec 130, and the two round-1 spec review questions were answered on #1249 (2026-12-04): an answered line is taken ahead of other backlog lines (FR-005c, SC-005), and a Custom answer is routed again through the route step and backstop as a stated exception to FR-005a (FR-009).
