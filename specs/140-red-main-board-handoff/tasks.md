@@ -94,3 +94,75 @@ MVP = Phases 1-3 (US1) plus US2 (needed so flaky failures don't spend agent runs
 
 - [x] T027 Feed `board_triage.check_red_main_green()` from `.github/workflows/board-loop.yml`'s triage "Decide the triage verdict" step: for an issue labelled `red-main`, read its `gates:` entries from the managed block (`red_main_handoff.parse`) and the latest completed default-branch suite run (url, conclusion, failed gates via `red_main_handoff.gates_from_jobs`) into `issue["red_main"]`, so the `red_main_green` ground can fire at runtime; apply `review-step-gating` to any `if:` touched (FR-011, partial)
 - [x] T028 Wire the gate-weakening hold into `.github/workflows/board-loop.yml`'s merge job: compute `board_gate_weakening.weakens()` for a `red-main` item's fix PR, pass it to `board_merge.decide` as `weakens_gate`, and on `stall_hold` apply `board:stalled` and announce the hold instead of merging; apply `review-step-gating` to any `if:` touched (FR-013, partial)
+
+## Review Gate Round 1 Findings
+
+- [ ] Review finding: decide() ignores timed_out/startup_failure suite runs on main
+
+  decide() treats only conclusion==failure as red, though _FAILED also counts timed_out and startup_failure, so those runs are ignored.
+
+  - .github/scripts/red_main_handoff.py
+
+  Detail: A suite timeout on push to main yields ignore; no red-main item is filed.
+
+- [ ] Review finding: Weakened-gate check fails open when the label read errors
+
+  The gh issue view label read warns and exits 0 with weakens:false on error, so a gate-weakening fix PR can merge without the hold.
+
+  - .github/workflows/board-loop.yml
+
+  Detail: Should write weakens:true (fail_closed) when labels are unreadable.
+
+- [ ] Review finding: Missing PR-file patch is treated as no change, so weakening goes undetected
+
+  (.patch // "") turns an omitted patch (large file like lint-workflows.yml) into empty, so weakens:false.
+
+  - .github/workflows/board-loop.yml
+
+  Detail: Count a suite-workflow file with an absent patch as weakening.
+
+- [ ] Review finding: if:/continue-on-error: prefix test misses list-item form and is over-broad
+
+  Lines like '- if: false' do not match the stripped prefix test, and any if: change in the file counts regardless of the failing step.
+
+  - .github/scripts/board_gate_weakening.py
+
+  Detail: Strip a leading '- ' and scope checks to the gate's step block.
+
+- [ ] Review finding: Removal of a step: gate or an edit that keeps the script filename is not flagged
+
+  Step deletion and arg changes are detected only when the script filename appears in a removed line, so step: gates and neutered scripts pass.
+
+  - .github/scripts/board_gate_weakening.py
+
+  Detail: Treat removal of a '- name:' line in the suite workflow, or an added '|| true', as weakening.
+
+- [ ] Review finding: Red-main close evidence has no event filter and can close on a non-main run
+
+  The latest completed suite run on --branch main is used without an event filter, so a green fork-PR run from a branch named main can close the item.
+
+  - .github/workflows/board-loop.yml
+
+  Detail: Filter with --event push/schedule, matching DEFAULT_BRANCH_EVENTS.
+
+- [ ] Review finding: Handoff concurrency group can drop a pending confirmed-red event
+
+  GitHub keeps only one pending run per group even with cancel-in-progress false, so an attempt-2 event can be replaced and never processed.
+
+  - .github/workflows/red-main-handoff.yml
+
+  Detail: Key the group per workflow_run.id or head sha.
+
+- [ ] Review finding: Composite folds only the oldest open red-main item and leaves duplicates open
+
+  It lists up to 5 open items and updates only the oldest, so extra items stay open and eligible.
+
+  - .github/actions/red-main-handoff/action.yml
+
+  Detail: Close or name the duplicates.
+
+- [ ] Review finding: Whitespace-only re-indent breaks table alignment in gate 12 script
+
+  The ("workflow","run") frozenset line is re-indented, breaking alignment and adding diff noise.
+
+  - .github/scripts/verify-gate-12-token-permissions.py
