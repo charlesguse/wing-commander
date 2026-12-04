@@ -305,7 +305,7 @@ the hold, and confirm the clearing is recorded against the exact head.
   clause 0.5b does for a moved head), not held.
 - **FR-002**: A not-ready verdict caused by FR-001 MUST state the current
   head and the reviewed head (or that none was found) in its reason.
-- **FR-003**: The merge-evidence audit's review condition MUST be met only
+- **FR-003**: For a board-loop fix merge (spec 125 kind `board-fix`), the merge-evidence audit's review condition MUST be met only
   when the last converged review covered exactly the audit's judged head:
   the PR's last head before the merge (spec 125's `last_head`), never the
   squash commit on `main`.
@@ -419,3 +419,5 @@ the hold, and confirm the clearing is recorded against the exact head.
 - `resume-recovery.md` clause 0.5a is amended so a person's resume of a
   not-ready handover starts a fresh round budget, as clause 2b does
   (FR-007).
+
+[NEEDS CLARIFICATION: Should FR-004's rule (a SKIPPED lint aggregate is never green) apply through the shared gate-suite reader to every caller, including the lifecycle merge gate, or only to board readiness and the audit?]
