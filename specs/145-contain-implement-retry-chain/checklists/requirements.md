@@ -36,6 +36,15 @@
   (2026-12-04): post-agent publish job; a fixed retry-leg budget of its own
   with a named timeout; escalate once and stop cycles until a manual
   dispatch. See the spec's Clarifications section.
+- The round-1 review markers (retry-leg containment, timeout outcome,
+  agent-step credential) were resolved from the second reply on #1504
+  (2026-12-04): the retry-leg suite runs credential-free after the
+  cycle-agent job and gates its head before a later retry-agent job; a
+  timeout or missing prerequisite is a `fail` naming the cause (spec 095's
+  verdict schema unchanged); the implement agent holds no write token and the
+  `act` agent a narrowed token with no contents write. The fourth review
+  finding (no gate-suite script is not a missing prerequisite) is folded into
+  User Story 5 and FR-012.
 - The subject of this feature is CI infrastructure, so workflow, job and
   credential names are the domain vocabulary, not implementation choices.
   Gate numbers, file names and job layout are left to the plan.
