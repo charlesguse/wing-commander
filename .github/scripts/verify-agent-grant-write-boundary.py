@@ -42,6 +42,9 @@ denies; the repo-owned grants are what this gate reads.
 Fixtures (`.github/scripts/fixtures/agent-grant-write-boundary/<name>/`):
 each directory holds workflow files (named as in `.github/workflows/`) or
 an `action.yml` for check 4. `pass-*` must pass; every other must fail.
+
+NOTE ON GATE NUMBERING: first registered as Gate 195; renumbered to 200
+because spec 136's gate took 195 on main first.
 """
 import glob
 import os
