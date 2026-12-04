@@ -213,3 +213,49 @@ MVP is Phase 1–3 (US1, #1473): stops the loop reporting ready for an unreviewe
   - .github/scripts/board_readiness.py
 
   Detail: Require 40 hex and use full-length SHAs in the fixtures.
+
+## Review Gate Round 3 Findings
+
+- [ ] Review finding: Directed converged review can silently drop a durable not-ready hold (carried_not_ready reads only newest marker)
+
+  Missing comments file becomes '[]' and only the newest loop marker is read, so a durable nr_* record in an older readiness marker is not carried and the item reads as unheld.
+
+  - .github/workflows/board-loop.yml
+
+  Detail: carried_not_ready should scan back to the newest marker holding nr_* and fail rather than substitute '[]'.
+
+- [ ] Review finding: Hold clearing (cleared head/actor) recorded only when resumed review converges
+
+  If the resumed review stalls, finds issues or is inconclusive, nr_cleared_* is never written, so a later directed review re-carries an already-lifted hold.
+
+  - .github/workflows/board-loop.yml
+
+  Detail: Record clearing on whichever review outcome marker comes first, or at resume time.
+
+- [ ] Review finding: hold_cleared_by uses strict created_at ordering; same-second label/unlabel misattributed as head-moved
+
+  A person's unlabel in the same second as the labeled event yields no match, so nr_cleared_by is head-moved.
+
+  - .github/scripts/board_eligibility.py
+
+  Detail: Order by event position/id or use >=.
+
+- [ ] Review finding: Head-moved routing is a bare && chain; non-numeric NR_COUNT errors before override
+
+  Use an explicit if for head-moved and skip the python call for that class.
+
+  - .github/workflows/board-loop.yml
+
+- [ ] Review finding: _gate_suite_green drops all SKIPPED entries, so an old lint FAILURE can persist as latest
+
+  SKIPPED filter applies to the whole rollup before latest_per_check, not only lint entries.
+
+  - .github/scripts/board_readiness.py
+
+  Detail: Apply the SKIPPED filter only to entries that pass the lint/gate-suite filter.
+
+- [ ] Review finding: Budget-stall marker carries no --round or nr_* fields, so resume has no round to continue from
+
+  Pass --round to the stalled marker so resume clauses can handle it after label removal.
+
+  - .github/workflows/board-loop.yml
