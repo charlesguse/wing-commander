@@ -249,14 +249,16 @@ still converges on tasks alone, per spec 133.
 ### Edge Cases
 
 - The cycle agent produces no commits: the retry-leg gate-suite job still
-  records a verdict on the unchanged head (or a named "nothing to check")
-  rather than leaving the retry agent's job without one.
+  records a `pass` or `fail` verdict on the unchanged head, in spec 095's
+  unchanged schema, rather than leaving the retry agent's job without one.
 - The credential-free retry-leg gate-suite job is cancelled or the runner is
   lost: the retry agent's job and any publish job treat a missing verdict as a
   failure, never as a pass.
 - The cycle agent rewrites files under `.github/scripts/` or the gate-suite
-  runner itself: the retry-leg suite that gates its head runs the snapshot
-  taken before any agent ran, as the main leg does.
+  runner itself: as on the main leg, the retry-leg suite runs the head's own
+  suite in a separate worktree, while the verdict writer and the suite's
+  existence check come from the trusted checkout read before the head is,
+  so the agent's edits can shape the verdict but never reach a credential.
 - The main leg and retry leg both time out: each records its own `fail` whose
   reason names its own timeout and budget; neither overwrites the other's
   verdict.
@@ -375,3 +377,5 @@ still converges on tasks alone, per spec 133.
 - Additional jobs add some runner minutes per cycle; the per-job minute floor
   (spec 058) applies and is accepted.
 - Gate numbering, file names and job names are left to the plan stage.
+
+[NEEDS CLARIFICATION: Must every git call after an agent step be hardened and gated, or only those in a job that holds a credential?]
