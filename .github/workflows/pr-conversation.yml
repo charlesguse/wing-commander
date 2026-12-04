@@ -2702,7 +2702,8 @@ jobs:
                 # `permission-request`. No drafted title means no recovery.
                 perm_title="$(jq -r '.["pr-title"] // empty' /tmp/wing-commander/act-drafted-content.json 2>/dev/null | head -n 1)" || perm_title=""
                 if [ -n "$perm_title" ]; then
-                  artifact_url=$(PERM_TITLE="$perm_title" gh pr list -R "$GITHUB_REPOSITORY" --base "$DEFAULT_BRANCH" \
+                  export PERM_TITLE="$perm_title"
+                  artifact_url=$(gh pr list -R "$GITHUB_REPOSITORY" --base "$DEFAULT_BRANCH" \
                     --state open --limit 50 --json url,createdAt,author,title \
                     --jq "[.[] | select(.createdAt >= \"$LEG_START\") | select(.author.login == \"$BOT_LOGIN\") | select(.title == env.PERM_TITLE)] | .[0].url // empty" 2>/dev/null) || artifact_url=""
                 fi
