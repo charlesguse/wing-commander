@@ -2,7 +2,7 @@
   "issue": 1350,
   "spec_dir": "specs/136-candidate-credential-isolation",
   "feature_num": "136",
-  "stage": "review",
+  "stage": "implement",
   "iteration": 6,
   "spec_branch": "spec/136-candidate-credential-isolation",
   "truncated_count": 0,
