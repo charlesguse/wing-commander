@@ -752,7 +752,7 @@ def directed_proof_group_busy(run_list_json, own_run_id=None):
 
 OUTCOME_REASONS = (
     "group-busy", "not-started", "unfinished", "displaced", "uncorrelated",
-    "no-target", "nothing-reaches", "success", "failure",
+    "no-target", "nothing-reaches", "success", "failure", "excluded",
 )
 # specs/141-merge-candidate-redrive: reasons only the merge re-drive step
 # (merge_redrive.py) gives for a run it chose not to dispatch.
@@ -791,8 +791,35 @@ def merge_driver(pr, repo, owned_jq=None):
     return DRIVER_BOARD_LOOP if out.stdout.strip() == "true" else DRIVER_MERGE_REDRIVE
 
 
+def directed_run_effect(stand_down_reason):
+    """specs/148-directed-run-exclusion FR-005/FR-006: what the prove step
+    records when the directed run it dispatched stood down on an excluded
+    target (`stand_down_reason`: the exclusion reason from the
+    directed-stand-down artifact, or "unreadable" when directed-admission
+    failed). The issue stays open, nothing is proven, the outcome is not
+    recoverable, and prove never removes board:stalled itself."""
+    reason = stand_down_reason or "unreadable"
+    if reason == "board:stalled":
+        why = ("the issue carries `board:stalled`; remove that label and re-dispatch "
+               "the proof run (prove never removes it)")
+    elif reason == "unreadable":
+        why = "the target issue could not be read"
+    else:
+        why = f"the target issue is excluded from the board ({reason})"
+    return {
+        "issue_open": True,
+        "marker_step": "prove",
+        "outcome_reason": "excluded",
+        "metrics_label": "proof: not proven, target excluded",
+        "recoverable": False,
+        "comment": ("Not proven: the directed proof run stood down without acting -- "
+                    f"{why}. The proof did not run. This issue stays open."),
+    }
+
+
 def outcome_reason(group_busy, redrive_workflow, directed_stage_value,
-                    conclusion, disambiguated_reason):
+                    conclusion, disambiguated_reason,
+                    stand_down_reason=None, admission_failed=False):
     """contracts/proof-outcome-taxonomy.md's eight-reason table (research.md
     D6), computed in one place rather than a workflow `run:` block's own
     shell `if`/`elif` chain (Principle IX) -- the judgment gates whether an
@@ -818,6 +845,13 @@ def outcome_reason(group_busy, redrive_workflow, directed_stage_value,
         return "nothing-reaches"
     if redrive_workflow == "board-loop.yml" and not directed_stage_value:
         return "no-target"
+    # specs/148 FR-005: a directed run that stood down on an excluded
+    # target (success + stand-down artifact) or whose admission could not
+    # read the issue (failure + failed directed-admission) never proved
+    # anything -- it must not read as success or as a plain failure.
+    if (conclusion == "success" and stand_down_reason) or (
+            conclusion == "failure" and admission_failed):
+        return "excluded"
     if conclusion in ("success", "failure"):
         return conclusion
     return disambiguated_reason

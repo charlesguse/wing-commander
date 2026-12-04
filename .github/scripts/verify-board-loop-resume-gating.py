@@ -178,7 +178,7 @@ RESUME_JOBS = ("fix-agent", "fix", "review", "readiness")
 # is found by its own killswitch-recheck, which records the stand-down; a
 # job-level pause check would skip it silently (code review of #990).
 PAUSE_BY_STEP = ("fix",)
-SIM_JOBS = ("select", "resolve-model", "triage", "route", "fix-agent", "gate-suite-fix", "fix",
+SIM_JOBS = ("directed-admission", "select", "resolve-model", "triage", "route", "fix-agent", "gate-suite-fix", "fix",
             "review", "readiness")
 PAUSE_VAR = "vars.WING_COMMANDER_BOARD_LOOP_PAUSED"
 
@@ -688,7 +688,7 @@ SCENARIOS = [
      {"outputs": {"select": _item("triage"), "triage": {"outcome": "proceed"},
                   "route": {"decision": "fix"}, "fix": {"pr-number": "42", "breach": "false"},
                   "review": {"pr-number": "42", "outcome": "converged"}}},
-     SIM_JOBS),
+     tuple(j for j in SIM_JOBS if j != "directed-admission")),
     ("fresh: route=fix, review continues (not converged)",
      {"outputs": {"select": _item("triage"), "triage": {"outcome": "proceed"},
                   "route": {"decision": "fix"}, "fix": {"pr-number": "42", "breach": "false"},
@@ -827,12 +827,44 @@ SCENARIOS = [
     # review/readiness dispatch conclude 'success' -- and outcome_reason
     # record 'proven' -- while cascade-skipping the job it was dispatched
     # to run.
+    # specs/148-directed-run-exclusion: directed-admission runs first on a
+    # directed triage/review/readiness dispatch and gates the stage on its
+    # `admitted` output; an excluded target stands the stage down.
     ("directed dispatch: review reaches the job",
-     {"vars": {"__inputs": {"directed-stage": "review", "directed-issue": "396"}}},
-     ("resolve-model", "review")),
+     {"vars": {"__event": "workflow_dispatch",
+               "__inputs": {"directed-stage": "review", "directed-issue": "396"}},
+      "outputs": {"directed-admission": {"admitted": "true"}}},
+     ("directed-admission", "resolve-model", "review")),
     ("directed dispatch: readiness reaches the job",
-     {"vars": {"__inputs": {"directed-stage": "readiness", "directed-issue": "396"}}},
-     ("resolve-model", "readiness")),
+     {"vars": {"__event": "workflow_dispatch",
+               "__inputs": {"directed-stage": "readiness", "directed-issue": "396"}},
+      "outputs": {"directed-admission": {"admitted": "true"}}},
+     ("directed-admission", "resolve-model", "readiness")),
+    ("directed dispatch: triage reaches the job",
+     {"vars": {"__event": "workflow_dispatch",
+               "__inputs": {"directed-stage": "triage", "directed-issue": "396"}},
+      "outputs": {"directed-admission": {"admitted": "true"}}},
+     ("directed-admission", "resolve-model", "triage")),
+    ("directed dispatch: an excluded target stands triage down",
+     {"vars": {"__event": "workflow_dispatch",
+               "__inputs": {"directed-stage": "triage", "directed-issue": "396"}},
+      "outputs": {"directed-admission": {"admitted": "false"}}},
+     ("directed-admission", "resolve-model")),
+    ("directed dispatch: an excluded target stands review down",
+     {"vars": {"__event": "workflow_dispatch",
+               "__inputs": {"directed-stage": "review", "directed-issue": "396"}},
+      "outputs": {"directed-admission": {"admitted": "false"}}},
+     ("directed-admission", "resolve-model")),
+    ("directed dispatch: an excluded target stands readiness down",
+     {"vars": {"__event": "workflow_dispatch",
+               "__inputs": {"directed-stage": "readiness", "directed-issue": "396"}},
+      "outputs": {"directed-admission": {"admitted": "false"}}},
+     ("directed-admission", "resolve-model")),
+    ("directed dispatch: an unreadable target fails admission and nothing runs after it",
+     {"vars": {"__event": "workflow_dispatch",
+               "__inputs": {"directed-stage": "triage", "directed-issue": "abc"}},
+      "fail": ("directed-admission",)},
+     ("directed-admission", "resolve-model")),
 ]
 
 
