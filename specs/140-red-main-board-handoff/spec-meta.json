@@ -3,7 +3,7 @@
   "spec_dir": "specs/140-red-main-board-handoff",
   "feature_num": "140",
   "stage": "implement",
-  "iteration": 3,
+  "iteration": 4,
   "spec_branch": "spec/140-red-main-board-handoff",
   "truncated_count": 0,
   "truncated_tier": null,
