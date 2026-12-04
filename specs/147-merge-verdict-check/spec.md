@@ -20,19 +20,19 @@ This feature is the next two steps of that design: every merger reads the one ve
 
 ### Owner decisions (2026-12-04, recorded on #1509)
 
-- While nothing requires the check, it is posted with the workflow's own `github.token`, as the `lifecycle-review-gate` status already is (the existing App has no Commit statuses permission; see Clarifications, round 2). Before any ruleset requires the check, posting moves to a separate App whose key is held only by the posting job. Reason: a ruleset trusts an App, not a token, and the existing App's key and full-permission tokens are present in jobs where agents and candidate code run, so they could post the check themselves.
+- The check is posted from the start by a separate posting App whose only permission is Commit statuses: write and whose key is held only by the posting job; there is no earlier phase in which the existing App or the workflow's `github.token` posts it, and so no later swap (Clarifications, round 2, as corrected). Reason: a ruleset trusts an App, not a token, and the existing App's key and full-permission tokens are present in jobs where agents and candidate code run, so they could post the check themselves.
 - The posting job only posts. It never presses merge; the board loop, the final-PR gate, sessions and the owner keep merging as today.
 - The owner's own merges pass by break-glass: switch the ruleset off, merge, switch it on, and the audit records it. There is no bypass list, because sessions act under the owner's account and a bypass for the owner would be a bypass for every session.
 
 ### Clarifications (2026-12-04, answered on #1509)
 
 - Q: Commit status or check run? → A: A commit status; the posting App needs only `statuses: write`, matching the existing `lifecycle-review-gate` status (FR-008). Owner's answer.
-- Q: While the existing App posts, is the status visible to existing "checks green" reads? → A: Post only a passing status, under the final name; nothing is posted for an unmet verdict, and the later swap is a credential change only (FR-012). Settled by precedent (this issue's scope items 2 and 3). *Narrowed in round 2: the poster is `github.token`, not the existing App, so the swap changes the workflow; and a head that was given a passing status gets it overwritten with failure when its verdict later fails.*
+- Q: While the existing App posts, is the status visible to existing "checks green" reads? → A: Post only a passing status, under the final name; nothing is posted for an unmet verdict, and the later swap is a credential change only (FR-012). Settled by precedent (this issue's scope items 2 and 3). *Narrowed in round 2: the poster is the separate posting App from the start, so there is no swap; and a head that was given a passing status gets it overwritten with failure when its verdict later fails.*
 - Q: When a session's fix PR has a failing verdict but the standing fix-PR rule is met, which governs? → A: The verdict wins; the session does not merge (FR-007). Owner's answer; it changes CLAUDE.md's fix-PR merge rule from the owner's standing instruction of 2026-11-13.
 
 #### Round 2 (2026-12-04, answered on #1509)
 
-- Q: The existing App has no Commit statuses permission (docs/setup.md); who posts the status while no ruleset requires it? → A: The posting job posts with the workflow's `github.token`, as the `lifecycle-review-gate` status already is. The later swap to the separate posting App changes the workflow, so it is not a credential-only change (FR-014, SC-004). Owner's answer.
+- Q: The existing App has no Commit statuses permission (docs/setup.md); who posts the status while no ruleset requires it? → A: A separate posting App, created now with only Commit statuses: write and confined to the posting job; there is no existing-App or `github.token` phase and so no later swap (FR-014, FR-015, SC-004). Owner's answer, corrected in chat on 2026-12-04 from the earlier choice of `github.token`.
 - Q: When a head that already carries the passing status later gets a failing verdict, what happens to the status? → A: The posting job overwrites that status with a failing one under the same name, only on heads where it posted a passing status; a pull request that never passed still never turns red (FR-008, FR-012). Reviewer's recommendation, accepted under the owner's standing rule.
 - Q: Does a merger read only the verdict, or does it also require the posting identity's status on the head? → A: The verdict only. Mergers do not read the status, so the posting job's kill switch never blocks a merge (FR-001, FR-002, Edge Cases). Reviewer's recommendation, accepted under the owner's standing rule.
 - Q: The audit needs a credential with Administration read to see the ruleset's bypass list and switch-off history; add one, or narrow FR-019/FR-020? → A: Add a read-only credential with Administration read, used only by the audit job, documented in `docs/setup.md`, never reachable by an agent (FR-023). Owner's answer.
@@ -68,7 +68,7 @@ When, and only when, the verdict for a pull request's exact head passes, one com
 
 **Why this priority**: A status or check on the head is the only form a GitHub ruleset can require. Without it, the merge conditions can be read but never enforced.
 
-**Independent Test**: For a pull request whose verdict passes at its head, confirm the status appears on that head. Push a new commit and confirm the new head carries no passing status until its own verdict passes. For a pull request whose verdict fails, whose verdict is incomplete, or whose record cannot be read, confirm no passing status appears. After the swap to the separate App, open a pull request that adds a workflow posting a status under the same name and confirm the status it posts is not from the posting identity (before the swap, see the `github.token` edge case).
+**Independent Test**: For a pull request whose verdict passes at its head, confirm the status appears on that head. Push a new commit and confirm the new head carries no passing status until its own verdict passes. For a pull request whose verdict fails, whose verdict is incomplete, or whose record cannot be read, confirm no passing status appears. Open a pull request that adds a workflow posting a status under the same name and confirm the status it posts is not from the posting identity.
 
 **Acceptance Scenarios**:
 
@@ -84,17 +84,17 @@ When, and only when, the verdict for a pull request's exact head passes, one com
 
 ### User Story 3 - The owner can turn enforcement on by applying a shipped ruleset (Priority: P2)
 
-The feature ships a ruleset definition for `main` — changes need a pull request, the posting identity's status is required, and the bypass list is empty — and written steps to apply it, to swap the posting identity to a separate App, and to merge by break-glass. It does not apply the ruleset or create the App. When the owner later creates the App, the swap from `github.token` to that App is a small workflow change (Clarifications, round 2) plus a credential; applying the ruleset is then a repository setting.
+The feature ships a ruleset definition for `main` — changes need a pull request, the posting identity's status is required, and the bypass list is empty — and written steps to create and confine the separate posting App, to apply the ruleset, and to merge by break-glass. It does not apply the ruleset or create the App. The posting job uses that App from the start (Clarifications, round 2, as corrected), so once the owner has created it, applying the ruleset is only a repository setting.
 
 **Why this priority**: Enforcement is the owner's to switch on (it is a setting and a security boundary). The feature makes it a setting change rather than a project.
 
-**Independent Test**: Read the shipped definition and confirm it targets `main`, requires a pull request, requires the feature's status from the posting identity, and lists no bypass actors. Follow the written steps on a scratch repository (or confirm they match the 2026-11-12 probe) and confirm a merge without the passing status is refused. Confirm the written swap steps name the workflow change and the credential the separate App needs.
+**Independent Test**: Read the shipped definition and confirm it targets `main`, requires a pull request, requires the feature's status from the posting identity, and lists no bypass actors. Follow the written steps on a scratch repository (or confirm they match the 2026-11-12 probe) and confirm a merge without the passing status is refused. Confirm the written App steps name the single permission the separate App needs and how its credential is confined to the posting job.
 
 **Acceptance Scenarios**:
 
 1. **Given** the repository as shipped, **When** its rulesets are listed, **Then** this feature has applied none.
 2. **Given** the shipped ruleset definition, **When** it is read, **Then** it targets only `main`, requires changes through a pull request, requires the feature's status from the posting identity, and has an empty bypass list.
-3. **Given** the written swap steps, **When** they are read, **Then** they name the workflow change that moves posting from `github.token` to the separate App, the App's credential and how it is confined (FR-014, FR-015).
+3. **Given** the written App steps, **When** they are read, **Then** they say how to create the separate posting App with only Commit statuses: write, name its credential, and say how it is confined to the posting job (FR-014, FR-015).
 4. **Given** the written steps, **When** the owner follows the break-glass procedure, **Then** they switch the ruleset off, merge, and switch it on, and the audit records that merge as a break-glass merge (FR-019).
 
 ---
@@ -120,7 +120,7 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 ### Edge Cases
 
 - **Head changes between verdict and merge**: every merger re-reads the head immediately before merging and requires the verdict to name that head; a mismatch is "verdict missing". Mergers do not read the status (Clarifications, round 2), so the posting job's kill switch or an outage of it never blocks a merge.
-- **Status posted with `github.token` before the swap**: while the posting job uses `github.token`, its statuses are attributed to the same identity as any other workflow's `github.token`, so a workflow a pull request adds could post a status of the same name that looks like the posting identity's. Nothing reads the status to decide a merge in that phase, and no ruleset requires it; the audit's status-presence report (FR-018) is advisory until the swap, and the written steps (FR-017) say so.
+- **Posting App not yet created**: until the owner creates the separate posting App and provides its credential, the posting job has no credential, fails visibly and posts nothing (see "Posting identity credential missing or refused"); mergers read only the verdict, so merging is unaffected, and the audit reports the status as absent.
 - **Passing status, then a failing verdict on the same head**: the posting job overwrites its passing status with a failing one under the same name (FR-008); it never posts a failing status on a head it did not first mark passing.
 - **Verdict computed hourly**: a merger that finds no verdict for the current head does not merge on an older one; it waits for, or requests, a verdict for the current head (Assumptions).
 - **Spec PRs with no checks**: under spec 125 a spec PR reads unmet ("no checks on the head"). Spec PRs are merged by the owner, so in the watching phase nothing changes; once a ruleset is applied, a spec PR merges by break-glass until it carries the checks its kind needs.
@@ -150,18 +150,18 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 - **FR-009**: The posting job MUST NOT check out, build or run any code from the pull request, MUST NOT run an agent, and MUST run only from the default branch's definition; dispatched on any other ref, it MUST refuse before reading anything.
 - **FR-010**: The posting job MUST fail closed: no verdict, a verdict for another commit, an incomplete verdict, a changed head, or an unreadable record MUST result in no passing status. It MUST never post a passing status on any other basis.
 - **FR-011**: The posting job MUST NOT merge, approve, label, push or comment; posting the status is its only write.
-- **FR-012**: Before any ruleset, the status is posted under its final name, and a failing status appears only as the overwrite FR-008 describes: nothing changes for a pull request whose verdict was never met (spec and maintainer PRs do not turn red while the verdict is only being watched), and the later swap to a separate App never changes the status name. The status MUST NOT be counted by the verdict's own "checks green" condition in any case.
+- **FR-012**: Before any ruleset, the status is posted under its final name, and a failing status appears only as the overwrite FR-008 describes: nothing changes for a pull request whose verdict was never met (spec and maintainer PRs do not turn red while the verdict is only being watched), and applying the ruleset later never changes the status name. The status MUST NOT be counted by the verdict's own "checks green" condition in any case.
 - **FR-013**: The posting job MUST carry a repository-level kill switch in the `WING_COMMANDER_*_PAUSED` family; while it is set, the job posts nothing.
 
 **Posting identity**
 
-- **FR-014**: Until the owner creates the separate posting App, the posting job MUST post with the workflow's own `github.token` (granted `statuses: write`), as the `lifecycle-review-gate` status already is; the pipeline's existing App, which has no Commit statuses permission, does not post it. The swap to the separate App is a workflow change plus a credential, not a credential-only change; the written steps (FR-017) MUST describe that change, and it MUST keep the status name and the FR-008–FR-013 behaviour unchanged.
-- **FR-015**: The credential of the posting identity, once it is a separate App, MUST be available only to the posting job (for example through a protected environment), and to no job that runs an agent or candidate code. The written steps (FR-017) MUST say how to confine it.
+- **FR-014**: The posting job MUST post only as a separate posting App whose sole repository permission is Commit statuses: write. It MUST NOT post with the workflow's `github.token` or with the pipeline's existing App, at any phase; there is no interim poster and no later swap of the posting identity.
+- **FR-015**: The credential of the separate posting App MUST be available only to the posting job (for example through a protected environment), and to no job that runs an agent or candidate code. The written steps (FR-017) MUST say how to confine it.
 
 **Ruleset, shipped but not applied**
 
 - **FR-016**: The feature MUST ship a ruleset definition for `main` that requires changes through a pull request, requires the feature's status from the posting identity, and has an empty bypass list. The feature MUST NOT apply it.
-- **FR-017**: The feature MUST ship written steps for: creating and confining the separate posting App, swapping the posting identity, applying the ruleset, the break-glass merge (switch off, merge, switch on), and removing the ruleset.
+- **FR-017**: The feature MUST ship written steps for: creating the separate posting App with only Commit statuses: write and confining its credential to the posting job, applying the ruleset, the break-glass merge (switch off, merge, switch on), and removing the ruleset.
 
 **Audit of enforcement**
 
@@ -179,7 +179,7 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 
 - **Verdict**: spec 125's per-head record — pull request, head commit, kind, each condition, first unmet, completeness — now read by every merger.
 - **Merge-evidence status**: one status on a head commit, posted by the posting identity, meaning "the verdict for this exact commit passes".
-- **Posting identity**: what the posting job posts as: the workflow's `github.token` until the owner swaps it for a separate App.
+- **Posting identity**: the separate posting App, with only Commit statuses: write, whose credential only the posting job holds.
 - **Audit credential**: a read-only credential with Administration read, used only by the audit job to read ruleset state.
 - **Ruleset definition**: a file describing the `main` ruleset the owner may apply; never applied by the feature.
 - **Enforcement entry**: per merge, the audit's record of status presence and ruleset state at the merge.
@@ -192,7 +192,7 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 - **SC-001**: After the feature ships, 100% of merges by the board loop and the lifecycle review gate name a passing verdict for the exact merged head; zero merges by either happen on a failing, missing or stale verdict.
 - **SC-002**: The merge conditions for each kind are evaluated in exactly one place; a gate fails on any second copy.
 - **SC-003**: Across a test set covering pass, fail, incomplete, stale-head and unreadable verdicts, a passing status appears only on the pass case — zero passing statuses on any other.
-- **SC-004**: Swapping the posting identity from `github.token` to the separate App changes only the posting job's credential wiring, and leaves the status name and the posted/not-posted outcome for every case in SC-003 unchanged.
+- **SC-004**: 100% of merge-evidence statuses the posting job posts are attributed to the separate posting App; zero are posted with the workflow's `github.token` or the pipeline's existing App, and no step anywhere swaps the posting identity.
 - **SC-005**: Every merge into `main` after the feature ships has an audit entry, within one day, that reports both status presence and ruleset state.
 - **SC-006**: The feature adds zero agent turns to the shared usage window.
 - **SC-007**: The repository has no ruleset applied by this feature on the day it ships.
