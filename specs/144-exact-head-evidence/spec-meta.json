@@ -1,3 +1,11 @@
-{"issue": 1503, "spec_dir": "specs/144-exact-head-evidence",
- "feature_num": "144", "stage": "implement", "iteration": 1,
- "spec_branch": "spec/144-exact-head-evidence"}
+{
+  "issue": 1503,
+  "spec_dir": "specs/144-exact-head-evidence",
+  "feature_num": "144",
+  "stage": "implement",
+  "iteration": 1,
+  "spec_branch": "spec/144-exact-head-evidence",
+  "truncated_count": 0,
+  "truncated_tier": null,
+  "gate_suite_ready": true
+}
