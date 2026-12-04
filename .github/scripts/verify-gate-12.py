@@ -1495,7 +1495,11 @@ def differential():
                 under_bash = under_bash.replace(e, "EXPRV")
             if "${{" in under_bash:
                 continue
-            calls = bash_run(bash, bin_dir, under_bash)
+            try:
+                calls = bash_run(bash, bin_dir, under_bash)
+            except ValueError as e:
+                failures.append((label, [str(e), f"script: {script!r}"], ""))
+                continue
             if calls is None:
                 continue
             ran += 1
