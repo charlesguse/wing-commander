@@ -119,7 +119,7 @@ The register `.github/scripts/repo-only-reusable-workflows.json` tells the gate 
 **Composites walked in the calling job (gap c)**
 
 - **FR-009**: When a job step uses a local composite action (`./...` resolving to a directory with an `action.yml` or `action.yaml`), the gate MUST walk that composite's steps in order, applying their placements to the calling job's trees and judging their `./` references against those trees, at the point of the call. Nested local composites MUST be walked the same way.
-- **FR-010**: A local composite the gate cannot read or parse, or a cycle of local composites, MUST fail the gate and name the composite. Composite resolution MUST read the composite from this repository's checked-in tree, the tree the gate is run on.
+- **FR-010**: A local composite the gate cannot read or parse, or a cycle of local composites, MUST fail the gate and name the composite. Composite resolution MUST read the composite from this repository's checked-in tree, the tree the gate is run on: a `./` reference that resolves inside a trusted copy placed at a sub-path (for example `.wing-commander-pipeline/` or `.wc-pristine-repo/`) is read at its path relative to that copy's root, and a reference already reported as exposed need not be walked.
 - **FR-011**: An exposure found inside a composite MUST name the calling workflow, job and step, and the composite step that placed or used the tree.
 
 **Repo-only register validated (gap d)**
@@ -158,3 +158,7 @@ The register `.github/scripts/repo-only-reusable-workflows.json` tells the gate 
 - This feature does not change the published contract: no stage workflow input, secret or output changes. A required restructuring that would is raised to the owner (FR-013).
 - Live `cp`/`mv` steps write to environment-variable targets (for example in `wing-commander-chain-stop-notice`, `implement.yml`, the stage-findings and containment composites). FR-016 resolves those whose value is a literal in a step, job or composite `env:`, so they are read at their real path; any that remain unresolved fall back to `.` and are handled under FR-013, with the plan stage reporting the remaining count first. (Clarification answer, Q1 option 2, 2026-12-04.)
 - A non-git placement over a nested trusted copy can write that copy's `.git/` config or hooks, which a `clean: true` checkout does not remove, so a cleaning re-checkout restores trust after one only when a recognised removal of the copy's directory comes first (FR-003; owner decision, Q2 option 3, 2026-12-04).
+
+[NEEDS CLARIFICATION: Should FR-003 also require that no ./ step into the restored copy can run when its restoring step was skipped or failed (e.g. under if: always() or !cancelled())?]
+[NEEDS CLARIFICATION: Should a trusted cleaning checkout at a path restore trust after a non-git untrusted placement at that same path or an enclosing one (including the root) without a recognised removal first?]
+[NEEDS CLARIFICATION: When a variable's env: literal can be overridden at run time (reassigned in the run: script, or written to $GITHUB_ENV by an earlier step), should FR-016 still resolve it to the literal?]
