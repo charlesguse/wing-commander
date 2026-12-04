@@ -104,6 +104,26 @@ silently treated as satisfied.
   before the merge (spec 125's `last_head`), never the squash commit on
   `main`; FR-003, SC-002 and US1 scenario 4 compare against it.
 
+### Session 2026-12-04 (round 4)
+
+- Q: Should FR-004's rule (a SKIPPED `lint` aggregate is never green)
+  apply through the shared gate-suite reader to every caller, including
+  the lifecycle merge gate, or only to board readiness and the audit?
+  → A: Every caller. `board_readiness.gate_suite_green` is the single
+  reader that `lifecycle_readiness` and `lifecycle_merge_preconditions`
+  (the final-PR merge gate) already call, and shared logic has exactly one
+  home, so the fix changes that one reader and never forks a board-only
+  copy. The lifecycle merge gate has the same silent false-green from an
+  off-default dispatch's SKIPPED aggregate (#1459), so it stops reading it
+  as green too. Each caller's existing behaviour for an aggregate that has
+  not reported (`gate_suite_pending`) is unchanged (FR-004, US2
+  scenario 8).
+- Folded review finding: a durable hold lifts when the live head
+  **differs from** the head it was recorded for (spec 093's
+  `not_ready_head_moved` rule), not only when it "moves past" it, so a
+  force-pushed head that is not a descendant also lifts the hold (FR-009,
+  Edge Cases).
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - A push after the last converged review is never reported ready (Priority: P1)
@@ -185,6 +205,12 @@ and confirm neither reports the gate suite green.
 7. **Given** an off-default dispatch of the gate-suite workflow, **When** it
    runs, **Then** it behaves exactly as today (it may still leave a SKIPPED
    aggregate); this feature does not change the gate-suite workflow.
+8. **Given** a lifecycle final PR whose only `lint` aggregate entry for its
+   head is SKIPPED, **When** the lifecycle merge gate
+   (`lifecycle_merge_preconditions`) or `lifecycle_readiness` evaluates it,
+   **Then** the gate-suite condition is unmet and the PR is not mergeable;
+   a head whose aggregate has not yet reported is handled as today
+   (`gate_suite_pending`).
 
 ---
 
@@ -282,6 +308,10 @@ the hold, and confirm the clearing is recorded against the exact head.
   treated as no reviewed head (not-ready, reason stated), never as a match.
 - A head rewritten by force-push to a commit with the same tree as the
   reviewed one: a different commit is a different head; it does not match.
+- A durable hold recorded for head A when the head is force-pushed to a
+  commit that is not a descendant of A: the live head differs from A, so
+  the hold lifts (spec 093's `not_ready_head_moved` rule); the hold lifts
+  on any difference, not only on a head that moves past A.
 - More than one gate-suite aggregate result exists for the head (re-runs,
   dispatches): SKIPPED results are passed over and the rest are read under
   the per-run `latest_per_check` rule (a re-run attempt supersedes an
@@ -315,7 +345,14 @@ the hold, and confirm the clearing is recorded against the exact head.
   aggregate entries MUST be read under the existing per-run
   `latest_per_check` rule, so a later run never masks an earlier run's
   failure. A head with no non-SKIPPED entry has an unmet gate-suite
-  condition.
+  condition. The rule MUST be implemented once, in the shared gate-suite
+  reader (`board_readiness.gate_suite_green`), and so MUST apply to every
+  caller of that reader: board readiness, the merge-evidence audit,
+  `lifecycle_readiness` and the lifecycle merge gate
+  (`lifecycle_merge_preconditions`); no caller MUST keep or fork a copy
+  that reads SKIPPED as green. Each caller's existing handling of an
+  aggregate that has not reported (`gate_suite_pending`) MUST be
+  unchanged.
 - **FR-005**: This feature MUST NOT change the gate-suite workflow: an
   off-default-branch dispatch may still produce a SKIPPED aggregate (the
   live contract `specs/129-parallel-pr-lint/contracts/lint-workflow-layout.md`
@@ -340,8 +377,10 @@ the hold, and confirm the clearing is recorded against the exact head.
   not-ready records. On a PR under a durable hold, a converged directed
   review MUST write its converged marker carrying the existing
   `nr_head_sha`, `nr_class` and `nr_count` unchanged (spec 093's carry
-  rule). A durable hold MUST lift only when the PR's head moves past the
-  head it was recorded for, or when a person clears it.
+  rule). A durable hold MUST lift only when the PR's live head differs
+  from the head it was recorded for (spec 093's `not_ready_head_moved`
+  rule — a force-pushed head that is not a descendant also lifts it), or
+  when a person clears it.
 - **FR-014**: Directed reviews MUST be exempt from the round budget count,
   and MUST NOT write a marker that changes the round count.
 - **FR-010**: Every condition the readiness verdict and the merge-evidence
@@ -419,5 +458,3 @@ the hold, and confirm the clearing is recorded against the exact head.
 - `resume-recovery.md` clause 0.5a is amended so a person's resume of a
   not-ready handover starts a fresh round budget, as clause 2b does
   (FR-007).
-
-[NEEDS CLARIFICATION: Should FR-004's rule (a SKIPPED lint aggregate is never green) apply through the shared gate-suite reader to every caller, including the lifecycle merge gate, or only to board readiness and the audit?]

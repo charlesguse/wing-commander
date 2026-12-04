@@ -48,7 +48,13 @@
   were folded in too: US2 scenario 5 (entries `latest_per_check` sets
   aside do not count) and the audit's judged head being the PR's last
   head before the merge (FR-003, SC-002, US1 scenario 4, Edge Cases).
-  No open markers remain.
+- The round-4 question (does FR-004's SKIPPED rule reach every caller of
+  the shared gate-suite reader?) was answered on #1503: every caller,
+  including `lifecycle_readiness` and the lifecycle merge gate, through
+  the one shared reader (FR-004, US2 scenario 8). The round's other
+  finding was folded too: a durable hold lifts when the live head differs
+  from its recorded head, not only when it moves past it (FR-009, Edge
+  Cases). No open markers remain.
 - Which action clears a durable hold by hand, and whose account counts, is
   left to the plan stage.
 - The spec names repository concepts (`lint` aggregate check, readiness
