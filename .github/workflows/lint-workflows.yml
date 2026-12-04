@@ -5651,6 +5651,14 @@ jobs:
         if: "!cancelled()"
         run: bash .github/scripts/e2e-provisioning-tests/run-tests.sh
 
+      # The unittest modules under .github/scripts/tests (test_*.py) ran in
+      # no gate or workflow, so a regression in the code they cover stayed
+      # green (#1531). They run here, the same convention as Gate 4: a
+      # broken test fails the PR.
+      - name: Unit tests under .github/scripts/tests
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-script-unit-tests.py
+
   # The one PR check named `lint` (specs/129-parallel-pr-lint,
   # contracts/lint-workflow-layout.md). The suite runs as eight shard jobs
   # plus `harness tests`; this aggregate is what every verdict reader keeps
