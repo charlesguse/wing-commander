@@ -2,7 +2,7 @@
 """Gate - no `./` reference resolves inside an untrusted tree.
 
 specs/132-workflow-trigger-security, contracts/untrusted-checkout-gate.md
-(FR-016a, FR-016b).
+(FR-016a, FR-016b); tightened by specs/142-untrusted-checkout-gate-gaps.
 
 WHY THIS EXISTS
 ---------------
@@ -17,8 +17,14 @@ THE RULE
 Steps of each job are walked in order, tracking the trees placed in the
 workspace:
   * actions/checkout places a tree at `path:` (default `.`).
-  * actions/download-artifact, and a `run:` that extracts an archive
-    (`tar -x`, `unzip`), place an untrusted tree at their target.
+  * actions/download-artifact, a cache restore, and a `run:` that extracts an
+    archive, copies or moves files, or checks out / applies another ref
+    (`git checkout|switch|reset --hard|restore --source|pull|merge|rebase|am|
+    apply|stash pop`, `gh pr checkout`, `gh run|release download`) place an
+    untrusted tree at their target. Every placement a step makes is applied,
+    in order; `cd`, `pushd`, `popd`, `git -C` and `working-directory` are
+    followed; a target is resolved through the workspace spellings and `env:`
+    literals, and an unresolvable one is applied at `.` (fail closed).
 A tree is TRUSTED only when it is
   * the running repository at `github.sha` (or no `ref:`), in a top-level
     workflow or a repo-only reusable workflow, or
@@ -27,9 +33,17 @@ A tree is TRUSTED only when it is
 In a published stage (a `workflow_call` workflow not listed in
 repo-only-reusable-workflows.json) the running repository is the CONSUMER's,
 so a checkout without `repository:` is untrusted there.
-A `./` reference fails when the longest tree path containing it is untrusted.
-Composites are judged per calling job (a composite's own steps are not walked
-here; the calling job's workspace decides).
+An untrusted placement at a path also taints every trusted tree at or below
+it. A tainted copy is trusted again only by a cleaning re-checkout (after a
+git checkout-style placement) or a recognised removal followed by one (after
+any other placement), or by the sidecar integrity guard (root-made git
+checkout-style placements only); see the contract for the conditions.
+A `./` reference fails when the longest tree path containing it is untrusted
+or any untrusted tree lies at or below the referenced directory. Local
+composites a job calls are walked at the point of the call, and their
+placements and `./` references are judged against the calling job's trees.
+Each entry of the repo-only register must name an existing workflow that
+declares `workflow_call`.
 
 Usage:
     python3 .github/scripts/verify-untrusted-checkout-local-uses.py
@@ -51,23 +65,24 @@ import yaml
 
 REPO_ONLY_PATH = ".github/scripts/repo-only-reusable-workflows.json"
 ERROR_JOB = "<error>"  # scan() entries with this job are failures, not exposures
-# Anchored to command position: start of a line, or after `;`, `&`, `|`, `(`.
-EXTRACT_RE = re.compile(
-    r"(?m)(?:^|[;&|(])[ \t]*(?:sudo[ \t]+)?(tar[ \t]+-?[a-zA-Z]*x|unzip\b)")
-DEST_RE = re.compile(r"(?:-C|-d|--directory)\s+(\S+)")
-# Run steps that put another ref's or run's files into the workspace.
-CHECKOUT_CMD_RE = re.compile(
-    r"(?m)(?:^|[;&|(])[ \t]*(?:gh[ \t]+pr[ \t]+checkout|gh[ \t]+run[ \t]+"
-    r"download|gh[ \t]+release[ \t]+download|git[ \t]+(?:checkout|switch)"
-    r"(?![ \t]+--[ \t]))\b")
-COPY_RE = re.compile(
-    r"(?m)(?:^|[;&|(])[ \t]*cp[ \t]+(?:-[a-zA-Z]+[ \t]+)*-[a-zA-Z]*[rRa]"
-    r"[a-zA-Z]*[ \t]+[^;&|\n]*?[ \t]+(\S+)[ \t]*(?:$|[;&|])")
+SIDECAR = ".wing-commander-pipeline"
+GUARD_NAME = "pipeline-checkout-guard"
+
+# Every rule the self-test proves load-bearing by disabling it (SC-004).
+RULES = ("taint", "restore-git", "restore-removal", "restore-guard",
+         "restore-if", "needs-gating", "multi-placement", "git-root",
+         "cd-tracking", "case-insensitive", "workspace-spellings",
+         "env-literals", "temp-outside", "composite-walk",
+         "register-validate", "run-forms")
+DISABLED = set()
+
+
+def _on(rule):
+    return rule not in DISABLED
 
 
 def _norm(path):
-    p = posixpath.normpath(str(path or ".").strip().strip("'\""))
-    return p
+    return posixpath.normpath(str(path or ".").strip().strip("'\""))
 
 
 def load_repo_only(root):
@@ -139,108 +154,802 @@ def _inside(ref_path, tree_path):
         ref_path.startswith(tree_path + "/")
 
 
-def _place(trees, path, trusted, clean=True):
-    """A tree placed at `path` replaces everything at or below it, because
-    actions/checkout's default `git clean` deletes the untracked nested
-    trees. `clean: false` keeps them, so only the tree at `path` itself is
-    replaced."""
-    trees = [t for t in trees if not (t[0] == path or (
-        clean and (path == "." or t[0].startswith(path + "/"))))]
-    trees.append((path, trusted))
-    return trees
+def _action(uses):
+    """-> the action name (before `@`), lower-cased (FR-007)."""
+    name = str(uses).split("@", 1)[0]
+    return name.lower() if _on("case-insensitive") else name
 
 
-def _extract_dest(step):
-    """-> workspace-relative extraction directory for a tar/unzip step: the
-    -C/-d target, else the step's working-directory or a leading `cd`, else
-    the workspace root (where a bare extraction lands)."""
-    run = str(step["run"])
-    base = _norm(step.get("working-directory"))
-    m = re.match(r"\s*cd\s+(\S+)\s*(?:&&|;|\n)", run)
-    if m:
-        base = posixpath.normpath(posixpath.join(base, _norm(m.group(1))))
-    d = DEST_RE.search(run)
-    if d:
-        target = _norm(d.group(1))
-        return target if target.startswith("/") else \
-            posixpath.normpath(posixpath.join(base, target))
-    return base
+# ------------------------------------------------------------ run: scanner
+
+WS_RE = re.compile(
+    r"\$\{\{\s*github\.workspace\s*\}\}|\$\{GITHUB_WORKSPACE\}"
+    r"|\$GITHUB_WORKSPACE(?![A-Za-z0-9_])")
+TEMP_RE = re.compile(
+    r"^(?:\$\{\{\s*runner\.temp\s*\}\}|\$\{RUNNER_TEMP\}"
+    r"|\$RUNNER_TEMP(?![A-Za-z0-9_]))")
+ENV_RE = re.compile(r"\$\{\{\s*env\.(\w+)\s*\}\}|\$\{(\w+)\}|\$(\w+)")
+WS_MARK = "\x00"
+SHELL_KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "!",
+                  "time", "{", "}", "fi", "done", "esac", "function", "sudo",
+                  "command", "exec"}
+REDIRECT_RE = re.compile(r"^\d*(?:>>?|<|&>>?|>&)(.*)$")
+ROOT_GLOBS = {"*", ".[!.]*", ".??*", ".*", ".[^.]*"}
+GIT_STYLE = {"checkout", "switch", "pull", "merge", "rebase"}
 
 
-def analyse_job(job, published, pr_merge=False):
-    """-> [(step_label, ref, tree_path)] for every exposed `./` reference."""
-    trees = []  # (path, trusted); a later entry at the same path replaces
-    exposed = []
-    for i, step in enumerate(job.get("steps") or []):
-        if not isinstance(step, dict):
+def split_commands(script):
+    """-> list of commands, each a list of words (quotes removed), plus the
+    marker strings "(" and ")" for subshell boundaries. Comments, heredoc
+    bodies and redirections are dropped; `$(...)`, backticks and `${...}`
+    stay inside their word so a later resolver sees the `$`."""
+    s = str(script).replace("\\\r\n", " ").replace("\\\n", " ")
+    n = len(s)
+    items, words, buf = [], [], []
+    state = {"inword": False}
+    pending = []  # heredoc delimiters waiting for the next newline
+
+    def end_word():
+        if state["inword"]:
+            words.append("".join(buf))
+        del buf[:]
+        state["inword"] = False
+
+    def end_cmd():
+        end_word()
+        if words:
+            items.append(list(words))
+        del words[:]
+
+    def put(text):
+        buf.append(text)
+        state["inword"] = True
+
+    i = 0
+    while i < n:
+        c = s[i]
+        if c in " \t\r":
+            end_word()
+            i += 1
+        elif c == "\n":
+            end_cmd()
+            i += 1
+            while pending and i <= n:
+                delim, strip = pending.pop(0)
+                while i < n:
+                    j = s.find("\n", i)
+                    j = n if j < 0 else j
+                    line = s[i:j]
+                    i = min(j + 1, n)
+                    if (line.strip() if strip else line) == delim:
+                        break
+        elif c == "#" and not state["inword"]:
+            while i < n and s[i] != "\n":
+                i += 1
+        elif c in ";|" or (c == "&" and not (
+                (buf and buf[-1] in "<>") or s[i + 1:i + 2] == ">")):
+            end_cmd()
+            i += 1
+            while i < n and s[i] in ";&|":
+                i += 1
+        elif c == ")" or (c == "(" and not state["inword"]):
+            end_cmd()
+            items.append(c)
+            i += 1
+        elif c == "'":
+            j = s.find("'", i + 1)
+            j = n if j < 0 else j
+            put(s[i + 1:j])
+            i = j + 1
+        elif c == '"':
+            j = i + 1
+            while j < n and s[j] != '"':
+                j += 2 if s[j] == "\\" else 1
+            put(s[i + 1:j].replace('\\"', '"'))
+            i = j + 1
+        elif c == "\\":
+            put(s[i + 1:i + 2])
+            i += 2
+        elif s.startswith("$(", i):
+            depth, j = 0, i + 1
+            while j < n:
+                depth += s[j] == "("
+                depth -= s[j] == ")"
+                j += 1
+                if depth == 0:
+                    break
+            put(s[i:j])
+            i = j
+        elif c == "`":
+            j = s.find("`", i + 1)
+            j = n if j < 0 else j + 1
+            put(s[i:j])
+            i = j
+        elif s.startswith("${", i):
+            j = s.find("}", i)
+            j = n if j < 0 else j + 1
+            put(s[i:j])
+            i = j
+        elif s.startswith("<<", i) and not s.startswith("<<<", i):
+            m = re.match(r"<<(-?)\s*(['\"]?)([^\s'\"<>;&|()]+)\2", s[i:])
+            if m:
+                pending.append((m.group(3), bool(m.group(1))))
+                i += m.end()
+            else:
+                put(c)
+                i += 1
+        else:
+            put(c)
+            i += 1
+    end_cmd()
+    out = []
+    for item in items:
+        if isinstance(item, str):
+            out.append(item)
             continue
+        ws, skip = [], False
+        for w in item:
+            if skip:
+                skip = False
+                continue
+            m = REDIRECT_RE.match(w)
+            if m:
+                skip = not m.group(1)
+                continue
+            ws.append(w)
+        if ws:
+            out.append(ws)
+    return out
+
+
+def _strip_command(words):
+    """Drop leading keywords and `NAME=value` assignments."""
+    ws = list(words)
+    while ws and (ws[0] in SHELL_KEYWORDS or re.match(r"^\w+=", ws[0])):
+        ws.pop(0)
+    return ws
+
+
+def _positionals(args):
+    pos, after = [], False
+    for a in args:
+        if after or not a.startswith("-") or a == "-":
+            pos.append(a)
+        elif a == "--":
+            after = True
+    return pos
+
+
+def _opt_value(args, shorts, longs):
+    """-> the value of the last `-X V`, `-XV`, `--long V` or `--long=V`."""
+    val = None
+    i = 0
+    while i < len(args):
+        a = args[i]
+        for s_ in shorts:
+            if a == s_ and i + 1 < len(args):
+                val = args[i + 1]
+                i += 1
+                break
+            if a.startswith(s_) and len(a) > len(s_) and \
+                    not a.startswith("--") and len(s_) == 2 and \
+                    s_ in ("-d", "-C", "-D", "-t"):
+                val = a[len(s_):]
+                break
+        else:
+            for l_ in longs:
+                if a == l_ and i + 1 < len(args):
+                    val = args[i + 1]
+                    i += 1
+                elif a.startswith(l_ + "="):
+                    val = a.split("=", 1)[1]
+        i += 1
+    return val
+
+
+def parse_run(script, wd, resolve, checkout_roots):
+    """Yield, in order, every effect of a `run:` script on the workspace:
+    ("place", path, kind) with kind `git` (a checkout-style placement) or
+    `other`, and ("remove", path) for a recognised recursive removal.
+    `resolve(token, cwd)` -> ("ws", path) | ("out", None) | ("unres", ".").
+    `wd` is the step's resolved working directory (path or None = outside)."""
+    cwd, lost, stack, subs = wd, False, [], []
+    follow = _on("cd-tracking")
+
+    def where(tok=None, base=None):
+        if lost:
+            return "."
+        b = cwd if base is None else base
+        if tok is None:
+            return b
+        kind, p = resolve(tok, b)
+        return None if kind == "out" else p
+
+    def git_root(p):
+        if p is None or not _on("git-root"):
+            return p
+        best = "."
+        for r in checkout_roots():
+            if r != "." and _inside(p, r) and len(r) > len(best):
+                best = r
+        return best
+
+    for item in split_commands(script):
+        if item == "(":
+            subs.append((cwd, lost, list(stack)))
+            continue
+        if item == ")":
+            if subs:
+                cwd, lost, stack = subs.pop()
+            continue
+        words = _strip_command(item)
+        if not words:
+            continue
+        cmd, args = posixpath.basename(words[0]), words[1:]
+        if cmd in ("cd", "pushd", "popd") and follow:
+            if cmd == "popd":
+                if stack:
+                    cwd, lost = stack.pop()
+                else:
+                    lost = True
+                continue
+            pos = _positionals(args)
+            if cmd == "pushd":
+                stack.append((cwd, lost))
+            if not pos or pos[-1] == "-":
+                lost = True
+                continue
+            kind, p = resolve(pos[-1], cwd)
+            if kind == "unres":
+                lost = True
+            else:
+                cwd = p
+            continue
+        if cmd == "git":
+            gdir, i = None, 0
+            while i < len(args) and args[i].startswith("-"):
+                a = args[i]
+                if a == "-C" and i + 1 < len(args):
+                    gdir = args[i + 1]
+                    i += 1
+                elif a in ("-c", "--exec-path") and i + 1 < len(args):
+                    i += 1
+                i += 1
+            if i >= len(args):
+                continue
+            verb, rest = args[i], args[i + 1:]
+            kind = None
+            if verb == "checkout" and not (rest and rest[0] == "--"):
+                kind = "git"
+            elif verb in GIT_STYLE - {"checkout"}:
+                kind = "git"
+            elif verb == "reset" and "--hard" in rest:
+                kind = "git"
+            elif verb == "restore" and any(
+                    r.startswith("--source") or r == "-s" for r in rest):
+                kind = "other"
+            elif verb in ("am", "apply") and "--check" not in rest:
+                kind = "other"
+            elif verb == "stash" and rest and rest[0] in ("pop", "apply"):
+                kind = "other"
+            if kind is None:
+                continue
+            base = where(gdir) if gdir is not None else where()
+            yield ("place", git_root(base), kind)
+            continue
+        if cmd == "gh" and len(args) >= 2:
+            sub = (args[0], args[1])
+            if sub == ("pr", "checkout"):
+                yield ("place", git_root(where()), "git")
+            elif sub in (("run", "download"), ("release", "download")):
+                d = _opt_value(args[2:], ("-D",), ("--dir",))
+                yield ("place", where(d) if d else where(), "other")
+            continue
+        if cmd == "tar":
+            ext = any((a.startswith("-") and not a.startswith("--")
+                       and "x" in a) or a in ("--extract", "--get")
+                      or (k == 0 and re.fullmatch(r"[a-zA-Z]+", a)
+                          and "x" in a) for k, a in enumerate(args))
+            if ext:
+                d = _opt_value(args, ("-C",), ("--directory",))
+                yield ("place", where(d) if d else where(), "other")
+            continue
+        if cmd == "unzip":
+            d = _opt_value(args, ("-d",), ())
+            yield ("place", where(d) if d else where(), "other")
+            continue
+        if cmd in ("cp", "mv", "rsync"):
+            d = _opt_value(args, ("-t",), ("--target-directory",))
+            pos = _positionals(args)
+            if d is None and len(pos) >= 2:
+                d = pos[-1]
+            if d is not None:
+                yield ("place", where(d), "other")
+            continue
+        if cmd == "rm":
+            rec = any(a == "--recursive" or (
+                a.startswith("-") and not a.startswith("--")
+                and ("r" in a or "R" in a)) for a in args)
+            if not rec:
+                continue
+            for t in _positionals(args):
+                kind, p = resolve(t, cwd if not lost else ".")
+                if kind != "ws":
+                    continue
+                if posixpath.basename(p) in ROOT_GLOBS and \
+                        posixpath.dirname(p) in ("", "."):
+                    p = "."
+                yield ("remove", p)
+            continue
+        if cmd == "find" and "-delete" in args and any(
+                a == "-mindepth" and k + 1 < len(args) and args[k + 1] == "1"
+                for k, a in enumerate(args)):
+            if args and not args[0].startswith("-"):
+                kind, p = resolve(args[0], cwd if not lost else ".")
+                if kind == "ws":
+                    yield ("remove", p)
+
+
+# ----------------------------------------------------------------- walker
+
+class Tree:
+    __slots__ = ("path", "trusted", "taints", "restored_by", "checkout")
+
+    def __init__(self, path, trusted, taints=None, checkout=False):
+        self.path = path
+        self.trusted = trusted
+        self.taints = taints or []
+        self.restored_by = []
+        self.checkout = checkout
+
+
+def _if_text(step):
+    x = step.get("if")
+    if x is None:
+        return None
+    t = str(x).strip()
+    m = re.fullmatch(r"\$\{\{(.*)\}\}", t, re.S)
+    return (m.group(1) if m else t).strip()
+
+
+def _coe(step):
+    return str(step.get("continue-on-error")).strip().lower() == "true"
+
+
+STATUS_FN_RE = re.compile(r"\b(?:always|cancelled|failure)\s*\(")
+
+
+def gate_ok(if_expr, restored_by):
+    """May a `./` step into a restored tree run after a restoring step was
+    skipped or failed? -> False when it may (FR-003)."""
+    e = str(if_expr or "")
+    if not _on("needs-gating"):
+        return True
+    if restored_by and all(restored_by) and all(re.search(
+            r"steps\.{0}\.(?:outcome|conclusion)\s*==\s*'success'".format(
+                re.escape(sid)), e) for sid in restored_by):
+        return True
+    if STATUS_FN_RE.search(e):
+        return False
+    for m in re.finditer(r"success\s*\(\s*\)", e):
+        before, after = e[:m.start()].rstrip(), e[m.end():].lstrip()
+        if before.endswith(("!", "==", "!=")) or \
+                after.startswith(("==", "!=")):
+            return False
+    return True
+
+
+class Walker:
+    """One job's workspace: the trees placed so far and what they came from."""
+
+    def __init__(self, root, published, pr_merge, job):
+        self.root, self.published, self.pr_merge = root, published, pr_merge
+        self.trees = []
+        self.scopes = [job.get("env") if isinstance(job.get("env"), dict)
+                       else {}]
+        self.github_env_written = False
+        self.stack = []
+        self.exposed = []
+        self.errors = []
+        self.walked = set()
+        self.seq = 0
+        self.last_git = 0
+        self.removals = []
+
+    # ---- path resolution (FR-008, FR-016)
+    def _subst_env(self, t, scopes, run_text):
+        def rep(m):
+            name = m.group(1) or m.group(2) or m.group(3)
+            if name in ("GITHUB_WORKSPACE", "RUNNER_TEMP") or \
+                    self.github_env_written:
+                return m.group(0)
+            if run_text and re.search(
+                    r"(?<![\w$.-])" + re.escape(name) + "=", run_text):
+                return m.group(0)
+            for sc in reversed(scopes):
+                if name in sc:
+                    v = str(sc[name])
+                    if "$" in v or "`" in v:
+                        return m.group(0)
+                    return v
+            return m.group(0)
+        return ENV_RE.sub(rep, t)
+
+    def resolve(self, token, cwd, scopes, run_text=""):
+        t = str(token).strip()
+        if _on("workspace-spellings"):
+            t = WS_RE.sub(WS_MARK, t)
+        if _on("env-literals"):
+            t = self._subst_env(t, scopes, run_text)
+        m = TEMP_RE.match(t)
+        if m and _on("temp-outside"):
+            rest = t[m.end():]
+            if ".." in rest.split("/"):
+                return ("unres", ".")
+            if rest == "" or rest.startswith("/"):
+                return ("out", None)
+        if t.startswith(WS_MARK):
+            rest = t[1:]
+            if rest and not rest.startswith("/"):
+                return ("unres", ".")
+            t, cwd = rest.lstrip("/"), "."
+        if "$" in t or "`" in t or WS_MARK in t or t.startswith(("/", "~")):
+            return ("unres", ".")
+        if cwd is None:
+            return ("out", None)
+        p = posixpath.normpath(posixpath.join(cwd, t or "."))
+        if p == ".." or p.startswith("../"):
+            return ("unres", ".")
+        return ("ws", p)
+
+    # ---- tree bookkeeping
+    def _next(self):
+        self.seq += 1
+        return self.seq
+
+    def taint(self, path, kind, ctx):
+        """An untrusted placement at `path`."""
+        seq = self._next()
+        if kind == "git":
+            self.last_git = seq
+        if path is None:
+            return
+        t = {"kind": kind, "at_root": path == ".", "if": ctx["if"],
+             "seq": seq, "step": ctx["label"]}
+        hit = False
+        for tree in self.trees:
+            enclosed = path == "." or tree.path == path or \
+                tree.path.startswith(path + "/")
+            gitdir = posixpath.join(tree.path, ".git")
+            if tree.path == path:
+                hit = True
+            elif (enclosed and _on("taint")) or (
+                    _on("taint") and (path == gitdir
+                                      or path.startswith(gitdir + "/"))):
+                pass
+            else:
+                continue
+            tree.trusted = False
+            tree.taints.append(dict(t))
+            tree.restored_by = []
+        if not hit:
+            self.trees.append(Tree(path, False, [t]))
+
+    def _clean_below(self, path):
+        self.trees = [t for t in self.trees if not (
+            t.path != path and (path == "." or t.path.startswith(path + "/")))]
+
+    def _qualifies(self, ctx, taints):
+        if not _on("restore-if"):
+            return True
+        if ctx["coe"]:
+            return False
+        return ctx["if"] is None or all(ctx["if"] == t["if"] for t in taints)
+
+    def _encloses(self, rpath, path):
+        return rpath == "." or path == rpath or path.startswith(rpath + "/")
+
+    def checkout(self, path, trusted, clean, ctx):
+        if path is None:
+            return
+        if not trusted:
+            if clean:
+                self._clean_below(path)
+                seq = self._next()
+                self.last_git = seq
+                self.trees = [t for t in self.trees if t.path != path]
+                self.trees.append(Tree(path, False, [
+                    {"kind": "git", "at_root": path == ".", "if": ctx["if"],
+                     "seq": seq, "step": ctx["label"]}], True))
+            else:
+                self.taint(path, "git", ctx)
+                for t in self.trees:
+                    if t.path == path:
+                        t.checkout = True
+            return
+        if clean:
+            self._clean_below(path)
+        tree = next((t for t in self.trees if t.path == path), None)
+        if tree is None:
+            self.trees.append(Tree(path, True, None, True))
+            return
+        tree.checkout = True
+        if tree.trusted or not clean:
+            return
+        taints = tree.taints
+        if not self._qualifies(ctx, taints):
+            return
+        nongit = [t for t in taints if t["kind"] != "git"]
+        if not nongit:
+            if not _on("restore-git"):
+                return
+            used = [ctx["sid"]]
+        else:
+            if not _on("restore-removal"):
+                return
+            last = max(t["seq"] for t in nongit)
+            rem = next((r for r in self.removals if r["seq"] > last
+                        and self._encloses(r["path"], path)
+                        and self._qualifies(r, taints)), None)
+            if rem is None:
+                return
+            used = [ctx["sid"], rem["sid"]]
+        tree.trusted, tree.taints, tree.restored_by = True, [], used
+
+    def remove(self, path, ctx):
+        self.removals.append({"path": path, "seq": self._next(),
+                              "if": ctx["if"], "coe": ctx["coe"],
+                              "sid": ctx["sid"]})
+
+    def guard(self, ctx):
+        tree = next((t for t in self.trees if t.path == SIDECAR), None)
+        if tree is None or tree.trusted or not _on("restore-guard"):
+            return
+        ts = tree.taints
+        if all(t["kind"] == "git" and t["at_root"] for t in ts) and \
+                max(t["seq"] for t in ts) == self.last_git and \
+                self._qualifies(ctx, ts):
+            tree.trusted, tree.taints, tree.restored_by = \
+                True, [], [ctx["sid"]]
+
+    # ---- steps
+    def steps(self, steps, outer=None):
+        for i, step in enumerate(steps or []):
+            if isinstance(step, dict):
+                self.one(i, step, outer)
+
+    def one(self, i, step, outer):
         label = str(step.get("id") or step.get("name") or "#{0}".format(i))
         uses = str(step.get("uses") or "")
         with_ = step.get("with") if isinstance(step.get("with"), dict) else {}
-        if uses.startswith("actions/checkout@"):
-            trees = _place(trees, _norm(with_.get("path")),
-                           checkout_trusted(with_, published, pr_merge),
-                           clean=str(with_.get("clean", True)).lower()
-                           != "false")
-        elif uses.startswith("actions/download-artifact@"):
-            trees = _place(trees, _norm(with_.get("path")), False, clean=False)
-        elif uses.startswith("actions/cache/restore@") or \
-                uses.startswith("actions/cache@"):
-            first = str(with_.get("path") or ".").splitlines()
-            trees = _place(trees, _norm(first[0] if first else "."), False,
-                           clean=False)
-        elif step.get("run") and EXTRACT_RE.search(str(step["run"])):
-            trees = _place(trees, _extract_dest(step), False, clean=False)
-        elif step.get("run") and CHECKOUT_CMD_RE.search(str(step["run"])):
-            # Replaces only the tree at the working directory: nested trusted
-            # trees (a pristine copy, a pipeline sidecar) stay in place.
-            trees = _place(trees, _norm(step.get("working-directory")), False,
-                           clean=False)
-        elif step.get("run") and COPY_RE.search(str(step["run"])):
-            dest = _norm(COPY_RE.search(str(step["run"])).group(1))
-            base = _norm(step.get("working-directory"))
-            dest = dest if dest.startswith("/") else \
-                posixpath.normpath(posixpath.join(base, dest))
-            trees = _place(trees, dest, False, clean=False)
+        senv = step.get("env") if isinstance(step.get("env"), dict) else {}
+        scopes = self.scopes + [senv]
+        ctx = {"if": _if_text(step), "coe": _coe(step),
+               "sid": step.get("id"), "label": label}
+        action = _action(uses)
+        run = str(step.get("run") or "")
+
+        def res(tok, cwd="."):
+            return self.resolve(tok, cwd, scopes, run)
+
+        def target(tok):
+            kind, p = res(tok if tok is not None else ".")
+            return None if kind == "out" else p
+
+        if action == "actions/checkout":
+            kind, p = res(with_.get("path") or ".")
+            trusted = checkout_trusted(with_, self.published, self.pr_merge)
+            if not (kind == "unres" and trusted):
+                self.checkout(None if kind == "out" else p, trusted,
+                              str(with_.get("clean", True)).lower() != "false",
+                              ctx)
+        elif action == "actions/download-artifact":
+            self.taint(target(with_.get("path")), "other", ctx)
+        elif action in ("actions/cache/restore", "actions/cache"):
+            lines = [x.strip() for x in str(with_.get("path") or ".")
+                     .splitlines() if x.strip() and not x.strip()
+                     .startswith("!")]
+            for line in lines or ["."]:
+                self.taint(target(line), "other", ctx)
         elif uses.startswith("./"):
-            ref_path = _norm(uses[2:] if uses != "./" else ".")
-            best = None
-            for path, trusted in trees:
-                if _inside(ref_path, path) and (
-                        best is None or len(path) >= len(best[0])):
-                    best = (path, trusted)
-            if best is not None and not best[1]:
-                exposed.append((label, uses, best[0]))
-            elif published and best is None and (
-                    ref_path == ".github/actions"
-                    or ref_path.startswith(".github/actions/")):
-                # A published stage's workspace is the consumer's: a raw
-                # ./.github/actions reference never resolves to pipeline code.
-                exposed.append((label, uses, "."))
-    return exposed
+            self.local(uses, label, step, scopes, ctx, outer)
+        if run:
+            kind, wd = res(step.get("working-directory") or ".")
+            cwd = None if kind == "out" else wd
+            events = parse_run(
+                run, cwd, lambda tok, base: self.resolve(
+                    tok, base, scopes, run),
+                lambda: [t.path for t in self.trees if t.checkout])
+            placed = False
+            for ev in events:
+                if ev[0] == "remove":
+                    if _on("restore-removal"):
+                        self.remove(ev[1], ctx)
+                    continue
+                if placed and not _on("multi-placement"):
+                    continue
+                if _on("run-forms") or not placed:
+                    placed = True
+                    self.taint(ev[1], ev[2], ctx)
+            if GUARD_NAME in run:
+                self.guard(ctx)
+            if "GITHUB_ENV" in run:
+                self.github_env_written = True
+
+    def local(self, uses, label, step, scopes, ctx, outer):
+        ref_path = _norm(uses[2:] if uses != "./" else ".")
+        best = None
+        for tree in self.trees:
+            if _inside(ref_path, tree.path) and (
+                    best is None or len(tree.path) >= len(best.path)):
+                best = tree
+        bad = None
+        if best is not None and not best.trusted:
+            bad = best.path
+        elif best is not None and best.restored_by and \
+                not gate_ok(ctx["if"], best.restored_by):
+            bad = best.path
+        elif best is None and self.published and (
+                ref_path == ".github/actions"
+                or ref_path.startswith(".github/actions/")):
+            # A published stage's workspace is the consumer's: a raw
+            # ./.github/actions reference never resolves to pipeline code.
+            bad = "."
+        if bad is None and _on("taint"):
+            for tree in self.trees:
+                if not tree.trusted and (
+                        ref_path == "." or tree.path == ref_path
+                        or tree.path.startswith(ref_path + "/")):
+                    bad = tree.path
+                    break
+        outer_label, via = outer if outer else (label, "")
+        if bad is not None:
+            tree = next((t for t in self.trees if t.path == bad), None)
+            if tree is not None and tree.taints:
+                via = " (placed by step `{0}`){1}".format(
+                    tree.taints[-1]["step"], via)
+            self.exposed.append((outer_label, uses, bad, via))
+            return
+        if _on("composite-walk"):
+            self.walk_composite(uses, ref_path, best, label, step, scopes,
+                                ctx, outer_label, via)
+
+    def walk_composite(self, uses, ref_path, best, label, step, scopes, ctx,
+                       outer_label, via):
+        rel = ref_path
+        if best is not None and best.trusted and best.path != ".":
+            rel = ref_path[len(best.path):].lstrip("/") or "."
+        name = uses
+        if rel == ".." or rel.startswith("../"):
+            self.errors.append("local composite `{0}`: unreadable".format(name))
+            return
+        if rel in self.stack:
+            self.errors.append("local composite `{0}`: cycle".format(name))
+            return
+        doc = None
+        for fn in ("action.yml", "action.yaml"):
+            p = os.path.join(self.root, rel, fn)
+            if os.path.isfile(p):
+                try:
+                    with io.open(p, encoding="utf-8") as fh:
+                        doc = yaml.safe_load(fh)
+                except (OSError, yaml.YAMLError):
+                    self.errors.append(
+                        "local composite `{0}`: unparsable".format(name))
+                    return
+                break
+        else:
+            self.errors.append("local composite `{0}`: unreadable".format(name))
+            return
+        runs = doc.get("runs") if isinstance(doc, dict) else None
+        if not isinstance(runs, dict) or runs.get("using") != "composite" \
+                or not isinstance(runs.get("steps"), list):
+            self.errors.append(
+                "local composite `{0}`: unparsable (not a composite action)"
+                .format(name))
+            return
+        self.walked.add(rel)
+        pushed = [step.get("env") if isinstance(step.get("env"), dict) else {}]
+        if isinstance(doc.get("env"), dict):
+            pushed.append(doc["env"])
+        self.stack.append(rel)
+        self.scopes.extend(pushed)
+        try:
+            for j, cstep in enumerate(runs["steps"]):
+                if not isinstance(cstep, dict):
+                    continue
+                clabel = str(cstep.get("id") or cstep.get("name")
+                             or "#{0}".format(j))
+                text = " via composite `{0}` step `{1}`".format(rel, clabel)
+                self.one(j, cstep, (outer_label, via + text))
+        finally:
+            self.scopes[len(self.scopes) - len(pushed):] = []
+            self.stack.pop()
 
 
-def scan(root):
-    """-> [(file, job, step, uses, tree)] over every workflow."""
+def analyse_job(job, published, pr_merge=False, root="."):
+    """-> (exposures [(step_label, ref, tree_path, via)], errors, walked)."""
+    w = Walker(root, published, pr_merge, job)
+    w.steps(job.get("steps"))
+    return w.exposed, w.errors, w.walked
+
+
+def _placing_composites(root):
+    """-> sorted composite directories (relative) with a placement step."""
+    out = []
+    for p in sorted(glob.glob(os.path.join(root, ".github", "actions", "*",
+                                           "action.y*ml"))):
+        try:
+            with io.open(p, encoding="utf-8") as fh:
+                doc = yaml.safe_load(fh)
+            steps = doc["runs"]["steps"]
+        except (OSError, yaml.YAMLError, KeyError, TypeError):
+            continue
+        w = Walker(root, False, False, {})
+        found = False
+        for st in steps if isinstance(steps, list) else []:
+            if not isinstance(st, dict):
+                continue
+            if _action(st.get("uses") or "") in (
+                    "actions/checkout", "actions/download-artifact",
+                    "actions/cache", "actions/cache/restore"):
+                found = True
+            elif st.get("run"):
+                found = found or any(
+                    ev[0] == "place" for ev in parse_run(
+                        str(st["run"]), ".",
+                        lambda tok, base: w.resolve(tok, base, [{}], ""),
+                        lambda: []))
+        if found:
+            out.append(os.path.relpath(os.path.dirname(p), root)
+                       .replace(os.sep, "/"))
+    return out
+
+
+def scan(root, audit=None):
+    """-> [(file, job, step, uses, tree, via)] over every workflow. `audit`,
+    when a dict, is filled with the walked and placing composites."""
     repo_only = load_repo_only(root)
     out = []
+    walked = set()
     if repo_only is None:
         # Fail closed: without the register every reusable workflow would
         # silently be judged a published stage (or a repo-only one).
         out.append((REPO_ONLY_PATH, ERROR_JOB, "register",
-                    "an unreadable or invalid register", "-"))
+                    "an unreadable or invalid register", "-", ""))
         repo_only = set()
+    elif _on("register-validate"):
+        for name in sorted(repo_only):
+            p = os.path.join(root, ".github", "workflows", name)
+            reason = None
+            if not os.path.isfile(p):
+                reason = "missing file"
+            else:
+                try:
+                    with io.open(p, encoding="utf-8") as fh:
+                        d = yaml.safe_load(fh)
+                    if not isinstance(d, dict):
+                        reason = "unparsable workflow"
+                    elif "workflow_call" not in _events(d):
+                        reason = "no workflow_call trigger"
+                except (OSError, yaml.YAMLError):
+                    reason = "unparsable workflow"
+            if reason:
+                out.append((REPO_ONLY_PATH, ERROR_JOB, "register",
+                            "register entry `{0}`: {1}".format(name, reason),
+                            "-", ""))
     for p in sorted(glob.glob(os.path.join(root, ".github", "workflows", "*.y*ml"))):
         rel = os.path.relpath(p, root).replace(os.sep, "/")
         try:
             with io.open(p, encoding="utf-8") as fh:
                 doc = yaml.safe_load(fh)
         except (OSError, yaml.YAMLError):
-            out.append((rel, ERROR_JOB, "parse", "an unparsable workflow", "-"))
+            out.append((rel, ERROR_JOB, "parse", "an unparsable workflow",
+                        "-", ""))
             continue
         if not isinstance(doc, dict):
             out.append((rel, ERROR_JOB, "parse", "a workflow that is not a "
-                        "mapping", "-"))
+                        "mapping", "-", ""))
             continue
         published = _is_published_stage(os.path.basename(p), doc, repo_only)
         pr_merge = (bool(_events(doc) & PR_MERGE_EVENTS)
@@ -248,22 +957,78 @@ def scan(root):
         for jid, job in sorted((doc.get("jobs") or {}).items()):
             if not isinstance(job, dict):
                 continue
-            for label, uses, tree in analyse_job(job, published, pr_merge):
-                out.append((rel, jid, label, uses, tree))
+            exposed, errors, w = analyse_job(job, published, pr_merge, root)
+            walked |= w
+            for label, uses, tree, via in exposed:
+                out.append((rel, jid, label, uses, tree, via))
+            for msg in errors:
+                out.append((rel, ERROR_JOB, jid, msg, "-", ""))
+    if audit is not None:
+        audit["walked"] = walked
+        audit["placing"] = _placing_composites(root)
     return out
 
 
 # ---------------------------------------------------------------- self-test
 
-def _wf(on, checkouts_and_steps):
-    return yaml.safe_dump({"on": on, "jobs": {"j": {
-        "runs-on": "ubuntu-latest", "steps": checkouts_and_steps}}},
-        sort_keys=False)
+def _wf(on, steps, job_env=None):
+    job = {"runs-on": "ubuntu-latest", "steps": steps}
+    if job_env:
+        job["env"] = job_env
+    return yaml.safe_dump({"on": on, "jobs": {"j": job}}, sort_keys=False)
 
 
 PR_HEAD = {"uses": "actions/checkout@v5",
            "with": {"ref": "${{ github.event.pull_request.head.sha }}"}}
 LOCAL = {"uses": "./.github/actions/x"}
+CO = {"uses": "actions/checkout@v5"}
+SIDE = {"uses": "actions/checkout@v5", "with": {
+    "repository": "${{ inputs.pipeline-repo }}",
+    "ref": "${{ steps.pipeline-ref.outputs.ref }}", "path": SIDECAR}}
+SREF = {"uses": "./" + SIDECAR + "/.github/actions/x"}
+GUARD = {"run": 'git -C "$p" cat-file blob HEAD:.github/scripts/'
+                'pipeline-checkout-guard.sh | bash -s'}
+STUB_ACTION = yaml.safe_dump({"name": "x", "runs": {
+    "using": "composite", "steps": [{"run": "echo hi", "shell": "bash"}]}})
+
+
+def _dl(path):
+    return {"uses": "actions/download-artifact@v5", "with": {"path": path}}
+
+
+def _run(text, **kw):
+    d = {"run": text}
+    d.update(kw)
+    return d
+
+
+def _co_at(path, **w):
+    return {"uses": "actions/checkout@v5", "with": dict({"path": path}, **w)}
+
+
+def _job(*steps, on="push", job_env=None):
+    return {"a.yml": _wf(on, list(steps), job_env)}
+
+
+def _composite(name, steps):
+    return {".github/actions/{0}/action.yml".format(name): yaml.safe_dump({
+        "name": name, "runs": {"using": "composite", "steps": [
+            dict({"shell": "bash"}, **s) if "run" in s else s
+            for s in steps]}})}
+
+
+def _call(name, **kw):
+    d = {"uses": "./.github/actions/" + name}
+    d.update(kw)
+    return d
+
+
+def _mut_consumer_raw_reference(docs):
+    """pr-conversation.yml's act job resolves its outstanding-task-item
+    composite from the PR branch it checked out at the root."""
+    step = _real_step(docs, "pr-conversation.yml", "act", lambda s: (
+        "wing-commander-outstanding-task-item" in str(s.get("uses", ""))))
+    step["uses"] = "./.github/actions/wing-commander-outstanding-task-item"
 
 
 def _real_step(docs, fname, job_id, pred):
@@ -273,14 +1038,6 @@ def _real_step(docs, fname, job_id, pred):
     raise LookupError("the step this mutation needs is gone from {0} job {1}; "
                       "update the self-test alongside the workflow."
                       .format(fname, job_id))
-
-
-def _mut_consumer_raw_reference(docs):
-    """pr-conversation.yml's act job resolves its outstanding-task-item
-    composite from the PR branch it checked out at the root."""
-    step = _real_step(docs, "pr-conversation.yml", "act", lambda s: (
-        "wing-commander-outstanding-task-item" in str(s.get("uses", ""))))
-    step["uses"] = "./.github/actions/wing-commander-outstanding-task-item"
 
 
 def _mut_untrusted_root_ref(docs):
@@ -322,10 +1079,11 @@ def _real_tree_mutations(root="."):
               .format(src))
         return 1
     bad = 0
-    if scan(root):
+    shipped = scan(root)
+    if shipped:
         bad += 1
         print("SELF-TEST FAIL: the shipped workflows already fail: {0}"
-              .format(scan(root)))
+              .format(shipped))
     for name, fname, mutate in REAL_MUTATIONS:
         docs = {}
         for f in os.listdir(src):
@@ -350,6 +1108,9 @@ def _real_tree_mutations(root="."):
                 os.makedirs(os.path.dirname(os.path.join(d, REPO_ONLY_PATH)),
                             exist_ok=True)
                 shutil.copy(reg, os.path.join(d, REPO_ONLY_PATH))
+            acts = os.path.join(root, ".github", "actions")
+            if os.path.isdir(acts):
+                shutil.copytree(acts, os.path.join(d, ".github", "actions"))
             got = [r for r in scan(d) if r[0].endswith("/" + fname)]
         finally:
             shutil.rmtree(d, ignore_errors=True)
@@ -359,24 +1120,16 @@ def _real_tree_mutations(root="."):
     return bad
 
 
-def self_test():
-    sidecar = {"uses": "actions/checkout@v5", "with": {
-        "repository": "${{ inputs.pipeline-repo }}",
-        "ref": "${{ steps.pipeline-ref.outputs.ref }}",
-        "path": ".wing-commander-pipeline"}}
+def _cases():
+    ART_OVER_SIDE = [CO, SIDE, _dl(".")]
     cases = [
         ("exposed job (PR-head checkout)",
          {"a.yml": _wf("pull_request_target", [PR_HEAD, LOCAL])},
          "a.yml", True),
         ("artifact-extracted tree",
-         {"a.yml": _wf("push", [
-             {"uses": "actions/checkout@v5"},
-             {"uses": "actions/download-artifact@v5", "with": {"path": "."}},
-             LOCAL])}, "a.yml", True),
+         _job(CO, _dl("."), LOCAL), "a.yml", True),
         ("run-step extraction",
-         {"a.yml": _wf("push", [
-             {"uses": "actions/checkout@v5"},
-             {"run": "tar -xzf x.tgz -C ."}, LOCAL])}, "a.yml", True),
+         _job(CO, _run("tar -xzf x.tgz -C ."), LOCAL), "a.yml", True),
         ("safe job: pristine repo at github.sha",
          {"a.yml": _wf("pull_request_target", [
              {"uses": "actions/checkout@v5", "with": {
@@ -384,131 +1137,445 @@ def self_test():
              {"uses": "./.wc-pristine-repo/.github/actions/x"}])},
          "a.yml", False),
         ("safe job: PR head elsewhere, ref inside trusted tree",
-         {"a.yml": _wf("push", [
-             {"uses": "actions/checkout@v5"},
-             {"uses": "actions/checkout@v5", "with": {
-                 "ref": "${{ github.event.pull_request.head.sha }}",
-                 "path": "pr"}},
-             LOCAL])}, "a.yml", False),
+         _job(CO, dict(PR_HEAD, **{"with": dict(PR_HEAD["with"], path="pr")}),
+              LOCAL), "a.yml", False),
         ("sidecar at pipeline ref in a published stage",
-         {"a.yml": _wf({"workflow_call": {}}, [
-             {"uses": "actions/checkout@v5"}, sidecar,
-             {"uses": "./.wing-commander-pipeline/.github/actions/x"}])},
-         "a.yml", False),
+         _job(CO, SIDE, SREF, on={"workflow_call": {}}), "a.yml", False),
         ("published stage: consumer tree at `.` is untrusted",
-         {"a.yml": _wf({"workflow_call": {}}, [
-             {"uses": "actions/checkout@v5"}, LOCAL])}, "a.yml", True),
-        ("unlisted workflow_call treated as published stage",
-         {"a.yml": _wf({"workflow_call": {}}, [
-             {"uses": "actions/checkout@v5"}, LOCAL])}, "a.yml", True),
+         _job(CO, LOCAL, on={"workflow_call": {}}), "a.yml", True),
         ("listed workflow_call is repo-only (trusted)",
-         {"a.yml": _wf({"workflow_call": {}}, [
-             {"uses": "actions/checkout@v5"}, LOCAL]),
-          REPO_ONLY_PATH: json.dumps({"workflows": ["a.yml"]})},
+         dict(_job(CO, LOCAL, on={"workflow_call": {}}),
+              **{REPO_ONLY_PATH: json.dumps({"workflows": ["a.yml"]})}),
          "a.yml", False),
         ("published stage: raw ./.github/actions with no checkout",
-         {"a.yml": _wf({"workflow_call": {}}, [LOCAL])}, "a.yml", True),
+         _job(LOCAL, on={"workflow_call": {}}), "a.yml", True),
         ("pull_request: default checkout is the merge commit",
-         {"a.yml": _wf("pull_request", [
-             {"uses": "actions/checkout@v5"}, LOCAL])}, "a.yml", True),
+         _job(CO, LOCAL, on="pull_request"), "a.yml", True),
         ("pull_request: github.sha checkout is the merge commit",
-         {"a.yml": _wf("pull_request", [
-             {"uses": "actions/checkout@v5",
-              "with": {"ref": "${{ github.sha }}"}}, LOCAL])}, "a.yml", True),
+         _job({"uses": "actions/checkout@v5",
+               "with": {"ref": "${{ github.sha }}"}}, LOCAL,
+              on="pull_request"), "a.yml", True),
         ("pull_request: default-branch checkout is trusted",
-         {"a.yml": _wf("pull_request", [
-             {"uses": "actions/checkout@v5", "with": {
-                 "ref": "${{ github.event.repository.default_branch }}"}},
-             LOCAL])}, "a.yml", False),
+         _job({"uses": "actions/checkout@v5", "with": {
+             "ref": "${{ github.event.repository.default_branch }}"}}, LOCAL,
+              on="pull_request"), "a.yml", False),
         ("unzip in a scratch working-directory leaves the root trusted",
-         {"a.yml": _wf("push", [
-             {"uses": "actions/checkout@v5"},
-             {"run": "unzip x.zip", "working-directory": "scratch"},
-             LOCAL])}, "a.yml", False),
+         _job(CO, _run("unzip x.zip", **{"working-directory": "scratch"}),
+              LOCAL), "a.yml", False),
         ("tar -C into a scratch dir leaves the root trusted",
-         {"a.yml": _wf("push", [
-             {"uses": "actions/checkout@v5"},
-             {"run": "tar -xzf x.tgz -C scratch"}, LOCAL])}, "a.yml", False),
+         _job(CO, _run("tar -xzf x.tgz -C scratch"), LOCAL), "a.yml", False),
         ("re-checkout at `.` drops an earlier nested untrusted tree",
-         {"a.yml": _wf("push", [
-             {"uses": "actions/download-artifact@v5", "with": {"path": "art"}},
-             {"uses": "actions/checkout@v5"},
-             {"uses": "./art/.github/actions/x"}])}, "a.yml", False),
-        ("re-checkout with clean: false keeps an earlier nested tree",
-         {"a.yml": _wf({"workflow_call": {}}, [
-             {"uses": "actions/checkout@v5"}, sidecar,
-             {"uses": "actions/checkout@v5", "with": {"clean": False}},
-             {"uses": "./.wing-commander-pipeline/.github/actions/x"}])},
+         dict(_job(_dl("art"), CO, {"uses": "./art/.github/actions/x"}),
+              **{"art/.github/actions/x/action.yml": STUB_ACTION}),
          "a.yml", False),
+        ("trusted re-checkout with clean: false keeps a nested trusted tree",
+         _job(CO, SIDE, {"uses": "actions/checkout@v5",
+                         "with": {"clean": False}}, SREF), "a.yml", False),
         ("pull_request_review: default checkout is the merge commit",
-         {"a.yml": _wf("pull_request_review", [
-             {"uses": "actions/checkout@v5"}, LOCAL])}, "a.yml", True),
+         _job(CO, LOCAL, on="pull_request_review"), "a.yml", True),
         ("pull_request_review_comment: github.sha is the merge commit",
-         {"a.yml": _wf({"pull_request_review_comment": {}}, [
-             {"uses": "actions/checkout@v5",
-              "with": {"ref": "${{ github.sha }}"}}, LOCAL])}, "a.yml", True),
-        ("gh pr checkout places an untrusted tree",
-         {"a.yml": _wf("push", [
-             {"uses": "actions/checkout@v5"},
-             {"run": "gh pr checkout 5"}, LOCAL])}, "a.yml", True),
-        ("git checkout of another ref places an untrusted tree",
-         {"a.yml": _wf("push", [
-             {"uses": "actions/checkout@v5"},
-             {"run": "git checkout origin/pr-branch"}, LOCAL])},
-         "a.yml", True),
-        ("gh run download places an untrusted tree",
-         {"a.yml": _wf("push", [
-             {"uses": "actions/checkout@v5"},
-             {"run": "gh run download 7"}, LOCAL])}, "a.yml", True),
-        ("cp -r into the root places an untrusted tree",
-         {"a.yml": _wf("push", [
-             {"uses": "actions/checkout@v5"},
-             {"run": "cp -r other/. ."}, LOCAL])}, "a.yml", True),
+         _job({"uses": "actions/checkout@v5",
+               "with": {"ref": "${{ github.sha }}"}}, LOCAL,
+              on={"pull_request_review_comment": {}}), "a.yml", True),
         ("cache restore into the root places an untrusted tree",
-         {"a.yml": _wf("push", [
-             {"uses": "actions/checkout@v5"},
-             {"uses": "actions/cache/restore@v4",
-              "with": {"path": ".", "key": "k"}}, LOCAL])}, "a.yml", True),
-        ("artifact download keeps a nested trusted sidecar",
-         {"a.yml": _wf({"workflow_call": {}}, [
-             {"uses": "actions/checkout@v5"}, sidecar,
-             {"uses": "actions/download-artifact@v5", "with": {"path": "."}},
-             {"uses": "./.wing-commander-pipeline/.github/actions/x"}])},
-         "a.yml", False),
+         _job(CO, {"uses": "actions/cache/restore@v4",
+                   "with": {"path": ".", "key": "k"}}, LOCAL), "a.yml", True),
         ("`unzip` inside an echo is not an extraction",
-         {"a.yml": _wf("push", [
-             {"uses": "actions/checkout@v5"},
-             {"run": "echo 'run unzip later'"}, LOCAL])}, "a.yml", False),
+         _job(CO, _run("echo 'run unzip later'"), LOCAL), "a.yml", False),
         ("unparsable workflow fails",
          {"a.yml": "on: [push\njobs: {"}, "a.yml", True),
         ("missing register fails",
-         {"a.yml": _wf("push", [{"uses": "actions/checkout@v5"}, LOCAL]),
-          REPO_ONLY_PATH: None}, "a.yml", True),
+         dict(_job(CO, LOCAL), **{REPO_ONLY_PATH: None}), "a.yml", True),
+        # --- US1: an untrusted placement over a trusted copy (FR-001/2/4)
+        ("artifact at `.` taints a nested trusted copy",
+         _job(*ART_OVER_SIDE, SREF), "a.yml", True),
+        ("artifact at a sibling directory leaves the copy trusted",
+         _job(CO, SIDE, _dl("art"), SREF), "a.yml", False),
+        ("extraction at `.` taints a nested trusted copy",
+         _job(CO, SIDE, _run("tar -xzf x.tgz -C ."), SREF), "a.yml", True),
+        ("cp at `.` taints a nested trusted copy",
+         _job(CO, SIDE, _run("cp -r other/. ."), SREF), "a.yml", True),
+        ("mv at `.` taints a nested trusted copy",
+         _job(CO, SIDE, _run("mv other/x ."), SREF), "a.yml", True),
+        ("rsync at `.` taints a nested trusted copy",
+         _job(CO, SIDE, _run("rsync -a other/ ."), SREF), "a.yml", True),
+        ("cache restore at `.` taints a nested trusted copy",
+         _job(CO, SIDE, {"uses": "actions/cache/restore@v4",
+                         "with": {"path": ".", "key": "k"}}, SREF),
+         "a.yml", True),
+        ("untrusted checkout clean: false taints a nested trusted copy",
+         _job(CO, SIDE, dict(PR_HEAD, **{"with": dict(
+             PR_HEAD["with"], clean=False)}), SREF), "a.yml", True),
+        ("run git checkout taints a nested trusted copy",
+         _job(CO, SIDE, _run("git checkout origin/pr"), SREF), "a.yml", True),
+        ("placement inside the copy taints only that sub-path",
+         _job(CO, SIDE, _run("tar -xzf x.tgz -C " + SIDECAR + "/tmp"), SREF),
+         "a.yml", False),
+        ("placement at the copy's .git taints the whole copy",
+         _job(CO, SIDE, _run("tar -xzf x.tgz -C " + SIDECAR + "/.git"), SREF),
+         "a.yml", True),
+        ("untrusted tree below the referenced directory fails the ref",
+         _job(CO, _dl(".github/actions/x/inner"), LOCAL), "a.yml", True),
+        # --- FR-003/004 restoring means
+        ("git-style taint restored by a cleaning checkout alone",
+         _job(CO, SIDE, _run("git checkout origin/x"), SIDE, SREF),
+         "a.yml", False),
+        ("git-style taint with no restoring step fails",
+         _job(CO, SIDE, _run("git checkout origin/x"), SREF), "a.yml", True),
+        ("non-git taint, cleaning checkout with no removal fails",
+         _job(*ART_OVER_SIDE, SIDE, SREF), "a.yml", True),
+        ("non-git taint, removal then cleaning checkout restores",
+         _job(*ART_OVER_SIDE, _run("rm -rf " + SIDECAR), SIDE, SREF),
+         "a.yml", False),
+        ("removal with flags in any order restores",
+         _job(*ART_OVER_SIDE, _run("rm -fr -- " + SIDECAR), SIDE, SREF),
+         "a.yml", False),
+        ("removal of an enclosing path restores",
+         _job(CO, SIDE, _dl(SIDECAR + "/tmp"), _run("rm -rf ./" + SIDECAR),
+              SIDE, SREF), "a.yml", False),
+        ("removal before the placement does not restore",
+         _job(CO, SIDE, _run("rm -rf " + SIDECAR), _dl("."), SIDE, SREF),
+         "a.yml", True),
+        ("rm without -r is not a removal",
+         _job(*ART_OVER_SIDE, _run("rm -f " + SIDECAR), SIDE, SREF),
+         "a.yml", True),
+        ("root: non-git placement then cleaning checkout needs a removal",
+         _job(CO, _dl("."), CO, LOCAL), "a.yml", True),
+        ("root: removal then cleaning checkout restores",
+         _job(CO, _dl("."), _run("find . -mindepth 1 -delete"), CO, LOCAL),
+         "a.yml", False),
+        ("root: rm -rf ./* then cleaning checkout restores",
+         _job(CO, _dl("."), _run("rm -rf ./*"), CO, LOCAL), "a.yml", False),
+        ("root: rm -rf workspace glob then cleaning checkout restores",
+         _job(CO, _dl("."), _run('rm -rf "$GITHUB_WORKSPACE"/*'), CO, LOCAL),
+         "a.yml", False),
+        ("guard restores the sidecar after a root git-style placement",
+         _job(CO, SIDE, _run("git checkout origin/x"), GUARD, SREF),
+         "a.yml", False),
+        ("guard restores nothing after a non-git placement",
+         _job(*ART_OVER_SIDE, GUARD, SREF), "a.yml", True),
+        ("guard does not restore a non-sidecar copy",
+         _job(CO, _co_at(".wc-pristine-repo", ref="${{ github.sha }}"),
+              _run("git checkout origin/x"), GUARD,
+              {"uses": "./.wc-pristine-repo/.github/actions/x"}),
+         "a.yml", True),
+        ("guard after a git command elsewhere fails",
+         _job(CO, SIDE, _co_at("art"), _run("git checkout origin/x"),
+              _run("git -C art checkout y"), GUARD, SREF), "a.yml", True),
+        ("guard step with a later git command elsewhere fails",
+         _job(CO, SIDE, _co_at("art"), _run("git checkout origin/x"),
+              _run(GUARD["run"] + "\ngit -C art checkout y"), SREF),
+         "a.yml", True),
+        ("guard over a placement inside the sidecar fails",
+         _job(CO, SIDE, _run("git -C " + SIDECAR + " checkout x"), GUARD,
+              SREF), "a.yml", True),
+        ("restoring step with a different if: fails",
+         _job(CO, SIDE, _run("git checkout x", **{"if": "github.event.a"}),
+              dict(SIDE, **{"if": "github.event.b"}), SREF), "a.yml", True),
+        ("restoring step with the same if: restores",
+         _job(CO, SIDE, _run("git checkout x", **{"if": "github.event.a"}),
+              dict(SIDE, **{"if": "github.event.a"}), SREF), "a.yml", False),
+        ("restoring step with continue-on-error fails",
+         _job(CO, SIDE, _run("git checkout x"),
+              dict(SIDE, **{"continue-on-error": True}), SREF),
+         "a.yml", True),
+        ("guard with continue-on-error fails",
+         _job(CO, SIDE, _run("git checkout x"),
+              dict(GUARD, **{"continue-on-error": True}), SREF),
+         "a.yml", True),
+        ("later ./ step with always() after a restore fails",
+         _job(CO, SIDE, _run("git checkout x"), SIDE,
+              dict(SREF, **{"if": "always()"})), "a.yml", True),
+        ("later ./ step with !cancelled() after a restore fails",
+         _job(CO, SIDE, _run("git checkout x"), SIDE,
+              dict(SREF, **{"if": "!cancelled()"})), "a.yml", True),
+        ("later ./ step with cancelled() after a restore fails",
+         _job(CO, SIDE, _run("git checkout x"), SIDE,
+              dict(SREF, **{"if": "cancelled()"})), "a.yml", True),
+        ("later ./ step with failure() after a restore fails",
+         _job(CO, SIDE, _run("git checkout x"), SIDE,
+              dict(SREF, **{"if": "failure()"})), "a.yml", True),
+        ("later ./ step with negated success() after a restore fails",
+         _job(CO, SIDE, _run("git checkout x"), SIDE,
+              dict(SREF, **{"if": "!success()"})), "a.yml", True),
+        ("later ./ step with compared success() after a restore fails",
+         _job(CO, SIDE, _run("git checkout x"), SIDE,
+              dict(SREF, **{"if": "success() == false"})), "a.yml", True),
+        ("later ./ step with bare success() after a restore passes",
+         _job(CO, SIDE, _run("git checkout x"), SIDE,
+              dict(SREF, **{"if": "success() && github.event.a"})),
+         "a.yml", False),
+        ("later ./ step gated on the restoring step's outcome passes",
+         _job(CO, SIDE, _run("git checkout x"), dict(SIDE, id="rc"),
+              dict(SREF, **{"if": "always() && steps.rc.outcome == "
+                                  "'success'"})), "a.yml", False),
+        ("gated on only the re-checkout of two restoring steps fails",
+         _job(*ART_OVER_SIDE, _run("rm -rf " + SIDECAR, id="rm"),
+              dict(SIDE, id="rc"),
+              dict(SREF, **{"if": "always() && steps.rc.outcome == "
+                                  "'success'"})), "a.yml", True),
+        ("gated on only the removal of two restoring steps fails",
+         _job(*ART_OVER_SIDE, _run("rm -rf " + SIDECAR, id="rm"),
+              dict(SIDE, id="rc"),
+              dict(SREF, **{"if": "always() && steps.rm.outcome == "
+                                  "'success'"})), "a.yml", True),
+        ("gated on both restoring steps passes",
+         _job(*ART_OVER_SIDE, _run("rm -rf " + SIDECAR, id="rm"),
+              dict(SIDE, id="rc"),
+              dict(SREF, **{"if": "always() && steps.rm.outcome == "
+                                  "'success' && steps.rc.conclusion == "
+                                  "'success'"})), "a.yml", False),
+        ("gated on the guard passes",
+         _job(CO, SIDE, _run("git checkout x"), dict(GUARD, id="g"),
+              dict(SREF, **{"if": "always() && steps.g.outcome == "
+                                  "'success'"})), "a.yml", False),
+        ("restoring step with no id cannot satisfy the gating clause",
+         _job(CO, SIDE, _run("git checkout x"), SIDE,
+              dict(SREF, **{"if": "always() && steps.rc.outcome == "
+                                  "'success'"})), "a.yml", True),
+        ("re-taint after a restore fails again",
+         _job(CO, SIDE, _run("git checkout x"), SIDE, _dl("."), SREF),
+         "a.yml", True),
+        # --- US2: placement forms (FR-005 to FR-008, FR-016)
+        ("git fetch then git reset --hard places a tree",
+         _job(CO, _run("git fetch origin x && git reset --hard FETCH_HEAD"),
+              LOCAL), "a.yml", True),
+        ("git -C . checkout places at the root",
+         _job(CO, _run("git -C . checkout x"), LOCAL), "a.yml", True),
+        ("git -C <sub> without a checkout there applies at the root",
+         _job(CO, _run("git -C scratch checkout x"), LOCAL), "a.yml", True),
+        ("git -C <sub> with a checkout there stays in the sub-tree",
+         _job(CO, _co_at("scratch"), _run("git -C scratch checkout x"),
+              LOCAL), "a.yml", False),
+        ("cd <sub> then git checkout applies at the root",
+         _job(CO, _run("cd scratch && git checkout x"), LOCAL), "a.yml", True),
+        ("cd <sub> then git checkout in a checkout there stays in it",
+         _job(CO, _co_at("scratch"), _run("cd scratch && git checkout x"),
+              LOCAL), "a.yml", False),
+        ("tar then cp in one step applies both",
+         _job(CO, _run("tar -xzf a.tgz -C scratch\ncp -r b ."), LOCAL),
+         "a.yml", True),
+        ("tar then cp aimed elsewhere passes",
+         _job(CO, _run("tar -xzf a.tgz -C scratch\ncp -r b scratch"), LOCAL),
+         "a.yml", False),
+        ("mixed-case Actions/Checkout@v5 is recognised",
+         _job({"uses": "Actions/Checkout@v5", "with": PR_HEAD["with"]},
+              LOCAL), "a.yml", True),
+        ("mixed-case download-artifact is recognised",
+         _job(CO, {"uses": "Actions/Download-Artifact@v5",
+                   "with": {"path": "."}}, LOCAL), "a.yml", True),
+        ("mixed-case cache restore is recognised",
+         _job(CO, {"uses": "ACTIONS/cache/Restore@v4",
+                   "with": {"path": ".", "key": "k"}}, LOCAL), "a.yml", True),
+        ("path: ${{ github.workspace }} is the root",
+         _job(CO, _dl("${{ github.workspace }}"), LOCAL), "a.yml", True),
+        ("path: ${{ github.workspace }}/sub is the sub-path",
+         _job(CO, _dl("${{ github.workspace }}/sub"), LOCAL), "a.yml", False),
+        ("tar -C $GITHUB_WORKSPACE is the root",
+         _job(CO, _run('tar -xzf a.tgz -C "$GITHUB_WORKSPACE"'), LOCAL),
+         "a.yml", True),
+        ("tar -C ${GITHUB_WORKSPACE}/sub is the sub-path",
+         _job(CO, _run("tar -xzf a.tgz -C ${GITHUB_WORKSPACE}/sub"), LOCAL),
+         "a.yml", False),
+        ("pushd then popd returns to the root before a placement",
+         _job(CO, _run("pushd scratch\npopd\ntar -xzf a.tgz"), LOCAL),
+         "a.yml", True),
+        ("cd then cd .. returns to the root before a placement",
+         _job(CO, _run("cd scratch\ncd ..\ntar -xzf a.tgz"), LOCAL),
+         "a.yml", True),
+        ("a non-leading cd is followed",
+         _job(CO, _run("echo hi\ncd scratch\ntar -xzf a.tgz"), LOCAL),
+         "a.yml", False),
+        ("an unfollowable cd puts later placements at the root",
+         _job(CO, _run('cd "$SOMEWHERE"\ntar -xzf a.tgz -C scratch'), LOCAL),
+         "a.yml", True),
+        ("a cd inside a subshell does not leak",
+         _job(CO, _run("(cd scratch && echo hi)\ntar -xzf a.tgz"), LOCAL),
+         "a.yml", True),
+        ("working-directory is the placement base",
+         _job(CO, _run("tar -xzf a.tgz", **{"working-directory": "scratch"}),
+              LOCAL), "a.yml", False),
+        ("working-directory . is the root",
+         _job(CO, _run("tar -xzf a.tgz", **{"working-directory": "."}),
+              LOCAL), "a.yml", True),
+        ("gh release download places a tree",
+         _job(CO, _run("gh release download v1"), LOCAL), "a.yml", True),
+        ("gh run download -D elsewhere leaves the root trusted",
+         _job(CO, _run("gh run download 7 -D scratch"), LOCAL),
+         "a.yml", False),
+        ("git apply places a tree",
+         _job(CO, _run("git apply x.patch"), LOCAL), "a.yml", True),
+        ("git am places a tree",
+         _job(CO, _run("git am x.patch"), LOCAL), "a.yml", True),
+        ("git stash pop places a tree",
+         _job(CO, _run("git stash pop"), LOCAL), "a.yml", True),
+        ("git restore --source places a tree",
+         _job(CO, _run("git restore --source=origin/x ."), LOCAL),
+         "a.yml", True),
+        ("git checkout -- file is not a placement",
+         _job(CO, _run("git checkout -- file.txt"), LOCAL), "a.yml", False),
+        ("a heredoc body is not read as commands",
+         _job(CO, _run("cat <<EOF\ncp a .\nEOF\n"), LOCAL), "a.yml", False),
+        ("cp -t DIR places at DIR",
+         _job(CO, _run("cp -t . a b"), LOCAL), "a.yml", True),
+        # --- FR-016 env resolution
+        ("step env literal target resolves",
+         _job(CO, _run("cp a $OUT", env={"OUT": "scratch"}), LOCAL),
+         "a.yml", False),
+        ("job env literal target resolves",
+         _job(CO, _run("cp a ${OUT}"), LOCAL, job_env={"OUT": "scratch"}),
+         "a.yml", False),
+        ("expression env target resolves",
+         _job(CO, _run("cp a ${{ env.OUT }}", env={"OUT": "scratch"}),
+              LOCAL), "a.yml", False),
+        ("composite env literal target resolves",
+         dict(_job(CO, _call("c", env={"OUT": "scratch"}), LOCAL),
+              **_composite("c", [{"run": "cp a $OUT"}])), "a.yml", False),
+        ("no literal value falls back to the root",
+         _job(CO, _run("cp a $OUT"), LOCAL), "a.yml", True),
+        ("a run: reassignment disables the env literal",
+         _job(CO, _run("OUT=.\ncp a $OUT", env={"OUT": "scratch"}), LOCAL),
+         "a.yml", True),
+        ("an earlier $GITHUB_ENV write disables the env literal",
+         _job(CO, _run("echo OUT=. >> $GITHUB_ENV"),
+              _run("cp a $OUT", env={"OUT": "scratch"}), LOCAL),
+         "a.yml", True),
+        ("$RUNNER_TEMP target is outside the workspace",
+         _job(CO, _run('cp a "$RUNNER_TEMP/out"'), LOCAL), "a.yml", False),
+        ("${{ runner.temp }} target is outside the workspace",
+         _job(CO, _run("cp a ${{ runner.temp }}/out"), LOCAL), "a.yml", False),
+        ("${RUNNER_TEMP} target is outside the workspace",
+         _job(CO, _run("tar -xzf a.tgz -C ${RUNNER_TEMP}/x"), LOCAL),
+         "a.yml", False),
+        ("temp-prefixed target with .. is unresolved",
+         _job(CO, _run("cp a $RUNNER_TEMP/../out"), LOCAL), "a.yml", True),
+        ("a non-temp absolute path is unresolved",
+         _job(CO, _run("cp a /tmp/out"), LOCAL), "a.yml", True),
+        # --- US3: composites (FR-009 to FR-011)
+        ("composite placing at the root taints the caller's tree",
+         dict(_job(CO, _call("c"), LOCAL),
+              **_composite("c", [{"run": "tar -xzf a.tgz"}])), "a.yml", True),
+        ("composite that places elsewhere leaves the caller trusted",
+         dict(_job(CO, _call("c"), LOCAL),
+              **_composite("c", [{"run": "tar -xzf a.tgz -C scratch"}])),
+         "a.yml", False),
+        ("nested composite placement is walked",
+         dict(_job(CO, _call("c1"), LOCAL),
+              **dict(_composite("c1", [_call("c2")]),
+                     **_composite("c2", [{"run": "tar -xzf a.tgz"}]))),
+         "a.yml", True),
+        ("composite checking out a PR head at the root",
+         dict(_job(CO, SIDE, _call("c"), SREF),
+              **_composite("c", [PR_HEAD])), "a.yml", True),
+        ("self-calling composite is an error",
+         dict(_job(CO, _call("c")), **_composite("c", [_call("c")])),
+         "a.yml", True),
+        ("mutually calling composites are an error",
+         dict(_job(CO, _call("c1")),
+              **dict(_composite("c1", [_call("c2")]),
+                     **_composite("c2", [_call("c1")]))), "a.yml", True),
+        ("a composite's own ./ reference is judged against the caller",
+         dict(_job(CO, _run("tar -xzf a.tgz -C .github/actions/x/sub"),
+                   _call("c")), **_composite("c", [LOCAL])), "a.yml", True),
+        ("unreadable composite is an error",
+         _job(CO, _call("gone")), "a.yml", True),
+        ("unparsable composite is an error",
+         dict(_job(CO, _call("c")),
+              **{".github/actions/c/action.yml": "runs: [unclosed"}),
+         "a.yml", True),
+        ("non-composite action.yml is an error",
+         dict(_job(CO, _call("c")),
+              **{".github/actions/c/action.yml": yaml.safe_dump({
+                  "runs": {"using": "node20", "main": "x.js"}})}),
+         "a.yml", True),
+        ("composite call under a trusted sub-path copy is read from the "
+         "checked-in tree",
+         _job(CO, SIDE, SREF), "a.yml", False),
+        # --- US4: register entries (FR-012)
+        ("register entry naming a missing file fails",
+         dict(_job(CO, LOCAL),
+              **{REPO_ONLY_PATH: json.dumps({"workflows": ["nope.yml"]})}),
+         "a.yml", True),
+        ("register entry without workflow_call fails",
+         dict(_job(CO, LOCAL),
+              **{REPO_ONLY_PATH: json.dumps({"workflows": ["a.yml"]})}),
+         "a.yml", True),
     ]
-    bad = _real_tree_mutations()
-    for name, files, wf, want_exposed in cases:
+    return cases
+
+
+def _write_case(d, files):
+    files = dict({REPO_ONLY_PATH: json.dumps({"workflows": []})}, **files)
+    if ".github/actions/x/action.yml" not in files:
+        files[".github/actions/x/action.yml"] = STUB_ACTION
+    for rel, text in files.items():
+        if text is None:
+            continue
+        path = os.path.join(d, rel if "/" in rel
+                            else ".github/workflows/" + rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with io.open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+
+def _run_cases(cases):
+    """-> [(name, got, want)] for every case whose verdict differs."""
+    bad = []
+    for name, files, wf, want in cases:
         d = tempfile.mkdtemp(prefix="untrusted-selftest-")
-        files = dict({REPO_ONLY_PATH: json.dumps({"workflows": []})}, **files)
         try:
-            for rel, text in files.items():
-                if text is None:
-                    continue
-                path = os.path.join(d, rel if rel == REPO_ONLY_PATH
-                                    else ".github/workflows/" + rel)
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-                with io.open(path, "w", encoding="utf-8") as fh:
-                    fh.write(text)
+            _write_case(d, files)
             got = bool(scan(d))
         finally:
             shutil.rmtree(d, ignore_errors=True)
-        if got != want_exposed:
+        if got != want:
+            bad.append((name, got, want))
+    return bad
+
+
+def _audit_case():
+    d = tempfile.mkdtemp(prefix="untrusted-selftest-")
+    try:
+        _write_case(d, dict(
+            _job(CO, _call("c"), LOCAL),
+            **dict(_composite("c", [{"run": "tar -xzf a.tgz -C scratch"}]),
+                   **_composite("lonely", [{"run": "cp -r a ."}]))))
+        audit = {}
+        scan(d, audit)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    return ("audit lists a walked and a not-called placing composite" if
+            ".github/actions/c" in audit.get("walked", ()) and
+            ".github/actions/lonely" not in audit.get("walked", ()) and
+            audit.get("placing") == [".github/actions/c",
+                                     ".github/actions/lonely"] else None)
+
+
+def self_test():
+    cases = _cases()
+    bad = _real_tree_mutations()
+    for name, got, want in _run_cases(cases):
+        bad += 1
+        print("SELF-TEST FAIL: {0}: exposed={1}, wanted {2}".format(
+            name, got, want))
+    if _audit_case() is None:
+        bad += 1
+        print("SELF-TEST FAIL: --audit does not list the placing composites.")
+    for rule in RULES:
+        DISABLED.add(rule)
+        try:
+            flipped = _run_cases(cases)
+        finally:
+            DISABLED.discard(rule)
+        if not flipped:
             bad += 1
-            print("SELF-TEST FAIL: {0}: exposed={1}, wanted {2}".format(
-                name, got, want_exposed))
+            print("SELF-TEST FAIL: no case fails with the `{0}` rule removed."
+                  .format(rule))
     if bad:
         return 1
-    print("verify-untrusted-checkout-local-uses self-test: {0} cases and {1} "
-          "shipped-workflow mutations ok.".format(len(cases), len(REAL_MUTATIONS)))
+    print("verify-untrusted-checkout-local-uses self-test: {0} cases, {1} "
+          "shipped-workflow mutations and {2} rule-removal checks ok."
+          .format(len(cases), len(REAL_MUTATIONS), len(RULES)))
     return 0
 
 
@@ -520,18 +1587,24 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.self_test:
         return self_test()
-    found = scan(args.root)
-    for f, job, step, uses, tree in found:
+    info = {} if args.audit else None
+    found = scan(args.root, info)
+    for f, job, step, uses, tree, via in found:
         if job == ERROR_JOB:
             print("{0}{1}: cannot judge `./` references: {2}.".format(
                 "" if args.audit else "::error::", f, uses))
             continue
         print("{0}{1}: job `{2}` step `{3}` runs `{4}` from an untrusted "
-              "tree at `{5}`.".format("" if args.audit else "::error::",
-                                       f, job, step, uses, tree))
+              "tree at `{5}`{6}.".format("" if args.audit else "::error::",
+                                         f, job, step, uses, tree, via))
     if args.audit:
+        for c in info["placing"]:
+            print("audit: composite `{0}` has a placement step: {1}.".format(
+                c, "walked" if c in info["walked"] else "not called"))
         print("verify-untrusted-checkout-local-uses audit: {0} exposed "
-              "reference(s).".format(len(found)))
+              "reference(s); {1} composite(s) with a placement step, {2} "
+              "walked.".format(len(found), len(info["placing"]), len(
+                  [c for c in info["placing"] if c in info["walked"]])))
         return 0
     if found:
         return 1
