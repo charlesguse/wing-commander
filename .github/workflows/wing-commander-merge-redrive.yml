@@ -116,7 +116,7 @@ jobs:
           set -euo pipefail
           python3 .github/scripts/merge_redrive.py body --pr "$PR" --reaching "$REACHING" \
             --notice-reason "$REASON" --out "$RUNNER_TEMP/body.md"
-          gh api "repos/$REPO/issues/$PR/comments" -F "body=@$RUNNER_TEMP/body.md" > /dev/null
+          gh api -X POST "repos/$REPO/issues/$PR/comments" -F "body=@$RUNNER_TEMP/body.md" > /dev/null
 
       - name: Post the claim
         id: claim
@@ -131,7 +131,7 @@ jobs:
           set -euo pipefail
           python3 .github/scripts/merge_redrive.py body --pr "$PR" --workflow "$WORKFLOW" \
             --claim --out "$RUNNER_TEMP/body.md"
-          id="$(gh api "repos/$REPO/issues/$PR/comments" -F "body=@$RUNNER_TEMP/body.md" --jq .id)"
+          id="$(gh api -X POST "repos/$REPO/issues/$PR/comments" -F "body=@$RUNNER_TEMP/body.md" --jq .id)"
           echo "comment-id=$id" >> "$GITHUB_OUTPUT"
 
       - name: Dispatch one run and wait for it
