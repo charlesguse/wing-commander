@@ -8364,9 +8364,11 @@ jobs:
           adm="$(gh run view "$run_id" -R "$GITHUB_REPOSITORY" --json jobs \
             --jq '[.jobs[] | select(.name == "directed-admission")] | (.[0].conclusion // "")')" \
             || { echo "::error::board-loop prove: could not read the jobs of run $run_id (specs/148)."; exit 1; }
-          count="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts" \
-            --jq '[.artifacts[] | select(.name == "directed-stand-down")] | length')" \
-            || { echo "::error::board-loop prove: could not list the artifacts of run $run_id (specs/148)."; exit 1; }
+          if ! count="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts" \
+            --jq '[.artifacts[] | select(.name == "directed-stand-down")] | length')"; then
+            echo "::error::board-loop prove: could not list the artifacts of run $run_id (specs/148)."
+            exit 1
+          fi
           reason=""
           if [ "$count" -gt 0 ]; then
             gh run download "$run_id" -R "$GITHUB_REPOSITORY" -n directed-stand-down -D "$RUNNER_TEMP/directed-stand-down" \
