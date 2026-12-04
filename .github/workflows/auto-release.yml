@@ -1495,6 +1495,9 @@ jobs:
           declare -A gate_name=([spec-draft/]="spec-draft PR merge" [plan/]="plan PR merge" [spec/]="finalize PR merge")
           declare -A gate_failures=([spec-draft/]=0 [plan/]=0 [spec/]=0)
           declare -A gate_finalize_failures=([spec-draft/]=0 [plan/]=0 [spec/]=0)
+          # The finalize run id last seen completed non-success: a second
+          # pass on the same run confirms it was not superseded by a refresh.
+          declare -A gate_finalize_failed_run=([spec-draft/]="" [plan/]="" [spec/]="")
           declare -A gate_last_failure=([spec-draft/]="" [plan/]="" [spec/]="")
           declare -A gate_blocked_since=([spec-draft/]="" [plan/]="" [spec/]="")
           # The PR number last observed for each gate, so the post-loop
@@ -1752,15 +1755,33 @@ jobs:
                                   # just after the run completes: re-read the labels
                                   # before a failure verdict is written.
                                   # A failed re-read is tolerated and retried; the
-                                  # label is given three reads, 10s apart.
+                                  # label is given three reads, 10s apart. When no
+                                  # read succeeded the labels are stale, so no
+                                  # verdict is written from them: the pass waits.
+                                  # A failed run may also be superseded by a refresh
+                                  # dispatch whose run is not listed yet, so the
+                                  # same failed run must be seen on two passes
+                                  # before it ends the attempt.
                                   if [ "$finalize_token" = "fail-conclusion" ]; then
+                                    finalize_reread_ok=""
                                     for _reread in 1 2 3; do
-                                      if read_issue && labels_have stage:stalled; then
-                                        finalize_token="stalled"
-                                        break
+                                      if read_issue; then
+                                        finalize_reread_ok="true"
+                                        if labels_have stage:stalled; then
+                                          finalize_token="stalled"
+                                          break
+                                        fi
                                       fi
                                       sleep 10
                                     done
+                                    if [ "$finalize_token" = "fail-conclusion" ]; then
+                                      if [ -z "$finalize_reread_ok" ]; then
+                                        finalize_token="wait"
+                                      elif [ "${gate_finalize_failed_run[$prefix]}" != "$finalize_run_id" ]; then
+                                        gate_finalize_failed_run[$prefix]="$finalize_run_id"
+                                        finalize_token="wait"
+                                      fi
+                                    fi
                                   fi
                                 else
                                   finalize_token="error"
@@ -1895,7 +1916,7 @@ jobs:
                 fi
               done
               [ -z "$settle_unread" ] || break
-              if [ "$state" = "CLOSED" ] || printf ',%s,' "$labels" | grep -q ',stage:stalled,'; then
+              if [ "$state" = "CLOSED" ] || labels_have stage:stalled; then
                 terminal=true
                 break
               fi

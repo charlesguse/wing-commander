@@ -73,8 +73,15 @@ case "$*" in
     fi
     exit 0 ;;
   "run list --repo wc-fixture/test-repo --workflow wing-commander-6-finalize.yml --json databaseId,status,conclusion,displayTitle,createdAt --limit 500")
-    if [ "$(cat "$STUB_RUNS")" = "FAIL" ]; then echo "boom" >&2; exit 1; fi
-    cat "$STUB_RUNS"; exit 0 ;;
+    # One JSON list per line: the Nth listing returns line N (the last
+    # line repeats), so a refresh run can appear on a later poll.
+    rn="$(cat "$STUB_RUNCOUNT" 2>/dev/null || echo 0)"
+    echo $((rn + 1)) > "$STUB_RUNCOUNT"
+    rtotal="$(wc -l < "$STUB_RUNS")"
+    ridx=$((rn + 1)); [ "$ridx" -gt "$rtotal" ] && ridx="$rtotal"
+    line="$(sed -n "${ridx}p" "$STUB_RUNS")"
+    if [ "$line" = "FAIL" ]; then echo "boom" >&2; exit 1; fi
+    printf '%s\n' "$line"; exit 0 ;;
   "pr merge 9 --merge --repo wc-fixture/test-repo")
     echo merged >> "$STUB_MERGES"; exit 0 ;;
   "issue view 42 --repo wc-fixture/test-repo --json state,labels")
@@ -128,13 +135,16 @@ def run(script, runs, label_seq, **env_over):
         os.chmod(path, 0o755)
         files = {}
         for key, body in (("labels", "\n".join(label_seq) + "\n"),
-                          ("runs", "FAIL" if runs is None else json.dumps(runs)), ("merges", ""), ):
+                          ("runs", "FAIL\n" if runs is None else
+                           "\n".join(json.dumps(r) for r in (runs if runs and isinstance(runs[0], list) else [runs])) + "\n"),
+                          ("merges", ""), ):
             files[key] = os.path.join(root, key)
             with open(files[key], "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(body)
         env = dict(BASE_ENV)
         env.update({"STUB_LABELS": files["labels"], "STUB_RUNS": files["runs"],
-                    "STUB_MERGES": files["merges"], "STUB_COUNTER": os.path.join(root, "counter")})
+                    "STUB_MERGES": files["merges"], "STUB_COUNTER": os.path.join(root, "counter"),
+                    "STUB_RUNCOUNT": os.path.join(root, "runcounter")})
         env.update(env_over)
         env["PATH"] = bindir + os.pathsep + os.environ["PATH"]
         rc, out, outputs, _ = run_step(BASH, VIRTUAL_CLOCK + script, workdir, env, runner_temp)
@@ -219,6 +229,19 @@ def cases(script, ck):
         ck("... and with stage:stalled on the issue ({0!r}) it ends fail-incomplete, still unmerged".format(conclusion),
            merges == 0 and v.get("outcome") == "fail-incomplete", "merges={0} verdict={1}".format(merges, v))
 
+    # A failed run superseded by a refresh run that is listed one poll later.
+    failed7 = [runrec(7, "completed", "failure", "2026-01-01T00:00:00Z")]
+    refreshed = failed7 + [runrec(8, "completed", "success", "2026-01-01T00:05:00Z")]
+    rc, out, v, merges = run(script, [failed7, refreshed], rv)
+    ck("a failed run superseded by a refresh run listed on the next poll merges on the refresh run",
+       rc == 0 and merges == 1, "rc={0} merges={1} verdict={2}\n{3}".format(rc, merges, v, out))
+    # The failed run is the newest by createdAt even when listed first.
+    newest = [runrec(9, "completed", "success", "2026-01-01T00:00:00Z"),
+              runrec(8, "completed", "failure", "2026-01-01T03:00:00Z")]
+    rc, out, v, merges = run(script, newest, rv)
+    ck("the newest run by createdAt decides, not an older success",
+       merges == 0 and v.get("outcome") == "fail-wrong-output", "merges={0} verdict={1}".format(merges, v))
+
     # The pure decision script.
     table = [
         (("completed", "success", "", "", "10", "1200"), "merge"),
@@ -248,6 +271,14 @@ MUTATIONS = (
      '"$finalize_conclusion" "$labels" "${gate_finalize_wait_since', '"success" "$labels" "${gate_finalize_wait_since'),
     ("the issue match on the run title dropped",
      'select(.displayTitle | endswith($suffix))', 'select(true)'),
+    ("the newest-run choice reversed to the oldest",
+     "sort_by([.createdAt, .databaseId]) | last", "sort_by([.createdAt, .databaseId]) | first"),
+    ("the second-pass confirmation of a failed run dropped",
+     'elif [ "${gate_finalize_failed_run[$prefix]}" != "$finalize_run_id" ]; then',
+     'elif false; then'),
+    ("the finalize lookup failures never accumulated",
+     'gate_finalize_failures[$prefix]=$(( gate_finalize_failures[$prefix] + 1 ))',
+     'gate_finalize_failures[$prefix]=0'),
     ("the wait left unbounded",
      'start) gate_finalize_wait_since[$prefix]="$SECONDS" ;;', 'start) ;;'),
 )

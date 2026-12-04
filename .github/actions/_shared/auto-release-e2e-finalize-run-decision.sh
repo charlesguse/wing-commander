@@ -53,6 +53,8 @@ case "$wait_since" in *[!0-9]*) echo "WAIT_SINCE must be an integer or empty: '$
 if [ "$status" = "completed" ]; then
   if [ "$conclusion" = "success" ]; then
     echo "merge"
+  # This script is standalone (no sourcing of the poll step), so it keeps its
+  # own comma-wrapped match; the poll step's labels_have is the shared home.
   elif printf ',%s,' "$labels" | grep -q ',stage:stalled,'; then
     echo "stalled"
   else
