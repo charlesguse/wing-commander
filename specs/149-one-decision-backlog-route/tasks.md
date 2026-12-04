@@ -111,4 +111,4 @@ MVP is User Story 1 (the whole feature per the spec); US2 follows as a small inc
 
 ## Phase 6: Convergence
 
-- [ ] T026 In `.github/workflows/board-loop.yml` run the final-diff backstop for an answered line (`ROUTE_REASON == answered_option`, or a custom answer) before "Push the fix branch"/"Open the PR", so a spec verdict opens no PR: record the failure on the backlog issue and file a `spec-proposal` citing the answer comment, instead of leaving an open PR under a breach notice; add a fixture to `verify-board-route-backstop.py` per FR-006a (partial)
+- [X] T026 In `.github/workflows/board-loop.yml` run the final-diff backstop for an answered line (`ROUTE_REASON == answered_option`, or a custom answer) before "Push the fix branch"/"Open the PR", so a spec verdict opens no PR: record the failure on the backlog issue and file a `spec-proposal` citing the answer comment, instead of leaving an open PR under a breach notice; add a fixture to `verify-board-route-backstop.py` per FR-006a (partial)
