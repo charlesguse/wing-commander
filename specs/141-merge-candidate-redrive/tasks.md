@@ -10,8 +10,8 @@
 
 ## Phase 1: Setup
 
-- [ ] T001 Read `.github/scripts/board_prove.py` (`actions_only`, `reaching_workflows`, `redrive_target`, `is_safe_redrive_target`, `OUTCOME_REASONS`) and `.github/actions/wing-commander-dispatch-and-wait` to confirm the reuse points named in plan.md; note them in a comment header of the new `.github/scripts/merge_redrive.py`
-- [ ] T002 [P] Create the fixture directory `.github/scripts/tests/merge-redrive/` with a README-free first fixture `needs-run-dispatchable.json` (SC-007)
+- [X] T001 Read `.github/scripts/board_prove.py` (`actions_only`, `reaching_workflows`, `redrive_target`, `is_safe_redrive_target`, `OUTCOME_REASONS`) and `.github/actions/wing-commander-dispatch-and-wait` to confirm the reuse points named in plan.md; note them in a comment header of the new `.github/scripts/merge_redrive.py`
+- [X] T002 [P] Create the fixture directory `.github/scripts/tests/merge-redrive/` with a README-free first fixture `needs-run-dispatchable.json` (SC-007)
 
 ---
 
@@ -19,9 +19,9 @@
 
 **Purpose**: The shared rules every story reads. No story starts before these.
 
-- [ ] T003 Add the single "who drives this merge" rule (`merge_driver`: `board-loop` | `merge-redrive`) to `.github/scripts/board_prove.py`, consulted by both mechanisms (FR-003, research D-rule); add the new outcome reasons `paused`, `agent-bearing`, `not-dispatchable-unattended` next to `OUTCOME_REASONS`
-- [ ] T004 Create `.github/scripts/merge_redrive.py` with the marker builder/parser per `contracts/record-markers.md` (`<!-- wing-commander:merge-redrive kind=… reason=… run=… -->`) and `attempt_status(outcome)` per `data-model.md` (Attempt status): `success`/`failure` → candidate, every other reason → set-apart
-- [ ] T005 Add to `.github/scripts/merge_redrive.py` the dispatchable-set narrowing (Dispatchable set in `data-model.md`): start from `is_safe_redrive_target`, drop `board-loop.yml`, paused wrappers (kill-switch variable per wrapper) and agent-bearing wrappers (any job passing a model credential to the agent action, applied by deterministic code, FR-006), keeping the drop reason per workflow (FR-002, FR-005, FR-006)
+- [X] T003 Add the single "who drives this merge" rule (`merge_driver`: `board-loop` | `merge-redrive`) to `.github/scripts/board_prove.py`, consulted by both mechanisms (FR-003, research D-rule); add the new outcome reasons `paused`, `agent-bearing`, `not-dispatchable-unattended` next to `OUTCOME_REASONS`
+- [X] T004 Create `.github/scripts/merge_redrive.py` with the marker builder/parser per `contracts/record-markers.md` (`<!-- wing-commander:merge-redrive kind=… reason=… run=… -->`) and `attempt_status(outcome)` per `data-model.md` (Attempt status): `success`/`failure` → candidate, every other reason → set-apart
+- [X] T005 Add to `.github/scripts/merge_redrive.py` the dispatchable-set narrowing (Dispatchable set in `data-model.md`): start from `is_safe_redrive_target`, drop `board-loop.yml`, paused wrappers (kill-switch variable per wrapper) and agent-bearing wrappers (any job passing a model credential to the agent action, applied by deterministic code, FR-006), keeping the drop reason per workflow (FR-002, FR-005, FR-006)
 
 **Checkpoint**: Shared decision logic exists; stories can begin.
 
@@ -33,11 +33,11 @@
 
 **Independent Test**: Fixture merge reaching a dispatchable wrapper yields one dispatch decision and, for a finished run, one candidate body that says "candidate" and never "proven"; a docs-only merge yields nothing.
 
-- [ ] T006 [P] [US1] Add fixtures `candidate-success.json`, `candidate-failure.json`, `candidate-run-sha-differs.json`, `needs-no-run.json` in `.github/scripts/tests/merge-redrive/` (US1 scenarios 1–4)
-- [ ] T007 [US1] Implement in `.github/scripts/merge_redrive.py` the decision function (order of decisions in `contracts/merge-redrive-step.md`: merged PR, driver, `actions_only`, existing marker, narrow, `redrive_target`) returning a plain decision object (FR-001, FR-002)
-- [ ] T008 [US1] Implement in `.github/scripts/merge_redrive.py` the candidate record body (run link, workflow, conclusion, run commit, flag when it differs from the merge commit, wording "candidate, not a proof", no verdict; FR-007, FR-009) and the outcome classer (success/failure → candidate, else set-apart with the board loop's reason; FR-008)
-- [ ] T009 [US1] Create `.github/workflows/wing-commander-merge-redrive.yml`: `push` to the default branch, workflow default permissions `contents: read`, `actions: read`, `pull-requests: read`; a read-only `decide` job that calls `merge_redrive.py` and exposes outputs; a single `redrive` job that dispatches through the `wing-commander-dispatch-and-wait` composite with a bounded wait (research D5) and posts one comment (create, edit in place) with `GITHUB_TOKEN` (FR-002, FR-007, FR-016)
-- [ ] T010 [US1] Add a CLI entry to `.github/scripts/merge_redrive.py` used by the workflow's run steps so the workflow carries no decision logic or comment prose of its own (single home)
+- [X] T006 [P] [US1] Add fixtures `candidate-success.json`, `candidate-failure.json`, `candidate-run-sha-differs.json`, `needs-no-run.json` in `.github/scripts/tests/merge-redrive/` (US1 scenarios 1–4)
+- [X] T007 [US1] Implement in `.github/scripts/merge_redrive.py` the decision function (order of decisions in `contracts/merge-redrive-step.md`: merged PR, driver, `actions_only`, existing marker, narrow, `redrive_target`) returning a plain decision object (FR-001, FR-002)
+- [X] T008 [US1] Implement in `.github/scripts/merge_redrive.py` the candidate record body (run link, workflow, conclusion, run commit, flag when it differs from the merge commit, wording "candidate, not a proof", no verdict; FR-007, FR-009) and the outcome classer (success/failure → candidate, else set-apart with the board loop's reason; FR-008)
+- [X] T009 [US1] Create `.github/workflows/wing-commander-merge-redrive.yml`: `push` to the default branch, workflow default permissions `contents: read`, `actions: read`, `pull-requests: read`; a read-only `decide` job that calls `merge_redrive.py` and exposes outputs; a single `redrive` job that dispatches through the `wing-commander-dispatch-and-wait` composite with a bounded wait (research D5) and posts one comment (create, edit in place) with `GITHUB_TOKEN` (FR-002, FR-007, FR-016)
+- [X] T010 [US1] Add a CLI entry to `.github/scripts/merge_redrive.py` used by the workflow's run steps so the workflow carries no decision logic or comment prose of its own (single home)
 
 **Checkpoint**: US1 works alone; this is the MVP.
 
@@ -49,9 +49,9 @@
 
 **Independent Test**: Fixtures for event-only, no-reaching, all-paused, agent-bearing-only and board-loop-only merges each produce no dispatch and one notice with the named reason; an unpaused eligible wrapper is still dispatched when another is paused.
 
-- [ ] T011 [P] [US2] Add fixtures `nothing-reaches.json`, `event-only.json`, `all-paused.json`, `paused-and-eligible.json`, `agent-bearing-only.json`, `board-loop-only.json` in `.github/scripts/tests/merge-redrive/` (US2 scenarios 1–5, SC-007)
-- [ ] T012 [US2] Implement the set-apart notice body in `.github/scripts/merge_redrive.py`: reason, reaching workflows, "the proof stays manual", no verdict; reason selection per FR-005 (`paused` only when every otherwise dispatchable wrapper is paused; `agent-bearing` likewise; `not-dispatchable-unattended` when only `board-loop.yml` reaches)
-- [ ] T013 [US2] Wire the notice path (no dispatch, one comment) and the notices for never-started, displaced, uncorrelated, unfinished and other-conclusion runs into the `redrive` job of `.github/workflows/wing-commander-merge-redrive.yml` (FR-008)
+- [X] T011 [P] [US2] Add fixtures `nothing-reaches.json`, `event-only.json`, `all-paused.json`, `paused-and-eligible.json`, `agent-bearing-only.json`, `board-loop-only.json` in `.github/scripts/tests/merge-redrive/` (US2 scenarios 1–5, SC-007)
+- [X] T012 [US2] Implement the set-apart notice body in `.github/scripts/merge_redrive.py`: reason, reaching workflows, "the proof stays manual", no verdict; reason selection per FR-005 (`paused` only when every otherwise dispatchable wrapper is paused; `agent-bearing` likewise; `not-dispatchable-unattended` when only `board-loop.yml` reaches)
+- [X] T013 [US2] Wire the notice path (no dispatch, one comment) and the notices for never-started, displaced, uncorrelated, unfinished and other-conclusion runs into the `redrive` job of `.github/workflows/wing-commander-merge-redrive.yml` (FR-008)
 
 ---
 
@@ -61,10 +61,10 @@
 
 **Independent Test**: A proof-list build over one candidate, one set-apart and one untried entry shows each with its own status and counts; names-only form keeps the one-word status.
 
-- [ ] T014 [P] [US3] Edit `.github/scripts/wc_proof_list.py`: ignore comments carrying the `merge-redrive` marker in the record rule (FR-009); read both this step's markers and the board loop's `prove`-step notices; add per-entry attempt status for states 4 and 5 and the three attempt-status counts, in full and names-only forms, named apart from the existing set-apart run count (FR-011); leave the five-state classification and read-only behaviour unchanged (FR-017)
-- [ ] T015 [P] [US3] Edit `.github/scripts/wc_board_status.py`: add the list "Candidate runs nobody has confirmed", oldest first, with PR, run and age, for candidates older than one day with no record comment under spec 124's rule (FR-012)
-- [ ] T016 [US3] Extend `.github/scripts/verify-proof-list.py` with attempt-status cases: candidate, set apart, none, board-loop-driven finished run as candidate, names-only form, and a candidate marker never counting as a proof (US3 scenarios 1–5, SC-003, SC-005)
-- [ ] T017 [US3] Update the live contract `specs/124-merge-proof-list/contracts/proof-list-report.md` to describe the per-entry attempt status and the three counts in both the full and names-only forms (FR-011)
+- [X] T014 [P] [US3] Edit `.github/scripts/wc_proof_list.py`: ignore comments carrying the `merge-redrive` marker in the record rule (FR-009); read both this step's markers and the board loop's `prove`-step notices; add per-entry attempt status for states 4 and 5 and the three attempt-status counts, in full and names-only forms, named apart from the existing set-apart run count (FR-011); leave the five-state classification and read-only behaviour unchanged (FR-017)
+- [X] T015 [P] [US3] Edit `.github/scripts/wc_board_status.py`: add the list "Candidate runs nobody has confirmed", oldest first, with PR, run and age, for candidates older than one day with no record comment under spec 124's rule (FR-012)
+- [X] T016 [US3] Extend `.github/scripts/verify-proof-list.py` with attempt-status cases: candidate, set apart, none, board-loop-driven finished run as candidate, names-only form, and a candidate marker never counting as a proof (US3 scenarios 1–5, SC-003, SC-005)
+- [X] T017 [US3] Update the live contract `specs/124-merge-proof-list/contracts/proof-list-report.md` to describe the per-entry attempt status and the three counts in both the full and names-only forms (FR-011)
 
 ---
 
@@ -74,9 +74,9 @@
 
 **Independent Test**: A board-loop merge fixture yields no action from this step; a repeat of a handled merge yields no action.
 
-- [ ] T018 [P] [US4] Add fixtures `board-loop-driven.json` and `already-acted.json` in `.github/scripts/tests/merge-redrive/` (US4 scenarios 1–3)
-- [ ] T019 [US4] Make the board loop's `prove` step in `.github/scripts/board_prove.py` (and its caller in `.github/workflows/board-loop.yml` only if it holds its own copy of the rule) consult `merge_driver` and skip merges this step drives (FR-003, SC-002)
-- [ ] T020 [US4] Implement the idempotency check in `.github/scripts/merge_redrive.py` (an existing comment with this merge's marker, or a dispatch already claimed, stops the step; FR-004) and use a concurrency group per merge commit in `.github/workflows/wing-commander-merge-redrive.yml`
+- [X] T018 [P] [US4] Add fixtures `board-loop-driven.json` and `already-acted.json` in `.github/scripts/tests/merge-redrive/` (US4 scenarios 1–3)
+- [X] T019 [US4] Make the board loop's `prove` step in `.github/scripts/board_prove.py` (and its caller in `.github/workflows/board-loop.yml` only if it holds its own copy of the rule) consult `merge_driver` and skip merges this step drives (FR-003, SC-002)
+- [X] T020 [US4] Implement the idempotency check in `.github/scripts/merge_redrive.py` (an existing comment with this merge's marker, or a dispatch already claimed, stops the step; FR-004) and use a concurrency group per merge commit in `.github/workflows/wing-commander-merge-redrive.yml`
 
 ---
 
@@ -86,18 +86,18 @@
 
 **Independent Test**: Kill-switch, non-default ref fixtures yield no dispatch and no comment; permissions are write only on the one job.
 
-- [ ] T021 [P] [US5] Add fixtures `kill-switch-set.json` and `non-default-ref.json` in `.github/scripts/tests/merge-redrive/` (US5 scenarios 1–2, SC-007)
-- [ ] T022 [US5] In `.github/workflows/wing-commander-merge-redrive.yml` add the `WING_COMMANDER_MERGE_REDRIVE_PAUSED` guard (via the `wing-commander-watch-guard` composite as other watchers do) and the default-branch ref refusal before any dispatch or post (FR-013, FR-014); confirm `actions: write` and `pull-requests: write` appear only on the `redrive` job (FR-016) and no agent step exists (FR-015)
-- [ ] T023 [US5] Review `.github/workflows/wing-commander-merge-redrive.yml` against the `review-step-gating` skill (every `if:` and failing step) and, if the job gets a `container:` block, the `container-shell-safety` skill
+- [X] T021 [P] [US5] Add fixtures `kill-switch-set.json` and `non-default-ref.json` in `.github/scripts/tests/merge-redrive/` (US5 scenarios 1–2, SC-007)
+- [X] T022 [US5] In `.github/workflows/wing-commander-merge-redrive.yml` add the `WING_COMMANDER_MERGE_REDRIVE_PAUSED` guard (via the `wing-commander-watch-guard` composite as other watchers do) and the default-branch ref refusal before any dispatch or post (FR-013, FR-014); confirm `actions: write` and `pull-requests: write` appear only on the `redrive` job (FR-016) and no agent step exists (FR-015)
+- [X] T023 [US5] Review `.github/workflows/wing-commander-merge-redrive.yml` against the `review-step-gating` skill (every `if:` and failing step) and, if the job gets a `container:` block, the `container-shell-safety` skill
 
 ---
 
 ## Phase 8: Polish & Cross-Cutting Concerns
 
-- [ ] T024 Create `.github/scripts/verify-merge-redrive.py`: run every fixture in `.github/scripts/tests/merge-redrive/` through `merge_redrive.py`, assert no dispatch/post where SC-007 says none, assert no body contains "proven"/"not proven" (SC-003), and fail when a copy of the shared rules (needs-a-run, reaching, pick, driver) reappears in a workflow or other script (SC-006); register it so `run-local-gates.py` picks it up and update any gate list/count the repository keeps
-- [ ] T025 [P] Edit `docs/reference.md`: list the new step with trigger, kill switch `WING_COMMANDER_MERGE_REDRIVE_PAUSED`, credential and what it posts, and correct the board loop prove-step and proof-list descriptions where this feature changes them (FR-018)
-- [ ] T026 Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py verify-merge-redrive`, the proof-list gate, and the workflow-lint gates for the new workflow) and fix any failure; workflow comments are byte-compared by gates, so re-run after any comment edit
-- [ ] T027 Walk through `specs/141-merge-candidate-redrive/quickstart.md` against the fixtures and fix any mismatch between the quickstart and the built behaviour
+- [X] T024 Create `.github/scripts/verify-merge-redrive.py`: run every fixture in `.github/scripts/tests/merge-redrive/` through `merge_redrive.py`, assert no dispatch/post where SC-007 says none, assert no body contains "proven"/"not proven" (SC-003), and fail when a copy of the shared rules (needs-a-run, reaching, pick, driver) reappears in a workflow or other script (SC-006); register it so `run-local-gates.py` picks it up and update any gate list/count the repository keeps
+- [X] T025 [P] Edit `docs/reference.md`: list the new step with trigger, kill switch `WING_COMMANDER_MERGE_REDRIVE_PAUSED`, credential and what it posts, and correct the board loop prove-step and proof-list descriptions where this feature changes them (FR-018)
+- [X] T026 Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py verify-merge-redrive`, the proof-list gate, and the workflow-lint gates for the new workflow) and fix any failure; workflow comments are byte-compared by gates, so re-run after any comment edit
+- [X] T027 Walk through `specs/141-merge-candidate-redrive/quickstart.md` against the fixtures and fix any mismatch between the quickstart and the built behaviour
 
 ---
 

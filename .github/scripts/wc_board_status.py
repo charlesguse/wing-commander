@@ -506,7 +506,54 @@ def _section_block(pl, body, label, notices, tag):
                         "{0} {1}.".format(notice, when[0].upper() + when[1:]), tag), label.lower())
 
 
+CANDIDATE_CONFIRM_HOURS = 24
+
+
+def unconfirmed_candidates(section):
+    """specs/141 FR-012: the merge re-drive candidates, oldest first, that the
+    section's build (the section's own `built_at`, so the same build always
+    gives the same list) found older than a day with nothing on record.
+    Every candidate in the section is in state 4 or 5, which means nothing is
+    on record. Each is {"pr", "run", "age_days"}."""
+    import datetime
+
+    def parse(value):
+        return datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+
+    try:
+        built = parse(section.get("built_at") or "")
+    except ValueError:
+        return []
+    rows = []
+    for item in section.get("candidates") or ():
+        try:
+            age = built - parse(item.get("posted_at") or "")
+        except ValueError:
+            continue
+        if age >= datetime.timedelta(hours=CANDIDATE_CONFIRM_HOURS):
+            rows.append((parse(item["posted_at"]), item.get("pr"), item.get("run"), age.days))
+    return [{"pr": pr, "run": run, "age_days": days} for _when, pr, run, days in sorted(rows, key=lambda r: r[0])]
+
+
+def candidate_list_text(section):
+    """The "Candidate runs nobody has confirmed" list, or "" when none."""
+    rows = unconfirmed_candidates(section)
+    if not rows:
+        return ""
+    lines = ["", "Candidate runs nobody has confirmed (oldest first):", ""]
+    for row in rows:
+        pr = "PR #{0}".format(row["pr"]) if row["pr"] is not None else "direct push"
+        lines.append("- {0}, run {1}, {2} day(s) old".format(pr, row["run"] or "unknown", row["age_days"]))
+    return "\n".join(lines) + "\n"
+
+
 def proof_list_block(pl, body):
+    section = pl.get("section") if pl.get("status") == "built" else None
+    extra = candidate_list_text(section) if section else ""
+    if extra:
+        section = dict(section, full=(section.get("full") or "").rstrip("\n") + "\n" + extra,
+                       names_only=(section.get("names_only") or "").rstrip("\n") + "\n" + extra)
+        pl = dict(pl, section=section)
     return _section_block(pl, body, "Proof list", PROOF_LIST_NOTICES, "wc-proof-list")
 
 

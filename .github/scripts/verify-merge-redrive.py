@@ -168,6 +168,31 @@ def check_single_home(workflow_text, scripts):
     return problems
 
 
+def check_driver_rule(board_loop_text):
+    """FR-003: board_prove.merge_driver() and board-loop.yml's
+    BOARD_PR_OWNED_JQ (the filter prove-gate enters prove by) are one rule: a
+    merge the filter owns is the board loop's, every other is this step's. A
+    change to either that the other does not follow fails here."""
+    from board_prove import BOARD_OWNED_LABEL, DRIVER_BOARD_LOOP, DRIVER_MERGE_REDRIVE, merge_driver
+    problems = []
+    match = re.search(r"^\s*BOARD_PR_OWNED_JQ:\s*'([^']*)'", board_loop_text, re.M)
+    if not match:
+        return ["board-loop.yml no longer defines BOARD_PR_OWNED_JQ; merge_driver() has nothing to agree with"]
+    jq = match.group(1)
+    if BOARD_OWNED_LABEL not in jq or ".head.repo.full_name" not in jq or "$repo" not in jq:
+        problems.append("BOARD_PR_OWNED_JQ reads something other than the {0} label and the head repository".format(
+            BOARD_OWNED_LABEL))
+    owned = {"labels": [{"name": BOARD_OWNED_LABEL}], "head": {"repo": {"full_name": "o/r"}}}
+    cases = [(owned, "o/r", DRIVER_BOARD_LOOP),
+             (owned, "o/other", DRIVER_MERGE_REDRIVE),
+             (dict(owned, labels=[]), "o/r", DRIVER_MERGE_REDRIVE),
+             ({}, "o/r", DRIVER_MERGE_REDRIVE)]
+    for pr, repo, want in cases:
+        if merge_driver(pr, repo) != want:
+            problems.append("merge_driver({0}, {1!r}) is not {2}".format(pr, repo, want))
+    return problems
+
+
 def _scripts():
     out = {}
     for path in glob.glob(os.path.join(HERE, "*.py")):
@@ -186,6 +211,9 @@ def main():
     problems += check_workflow(workflow_text)
     scripts = _scripts()
     problems += check_single_home(workflow_text, scripts)
+    with open(os.path.join(REPO, ".github", "workflows", "board-loop.yml"), encoding="utf-8") as fh:
+        board_loop_text = fh.read()
+    problems += check_driver_rule(board_loop_text)
 
     # Each check fails on a mutated copy of its subject.
     mutants = []
@@ -199,6 +227,8 @@ def main():
     mutants.append(("an agent credential", check_workflow(agent)))
     copy_ = workflow_text + "\ndef redrive_target(x):\n    pass\n"
     mutants.append(("a copied rule", check_single_home(copy_, scripts)))
+    mutants.append(("a board-loop filter that stopped reading the label",
+                    check_driver_rule(board_loop_text.replace("board:owned", "board:other"))))
     for label, found in mutants:
         if not found:
             problems.append("the gate did not fail on {0}".format(label))
