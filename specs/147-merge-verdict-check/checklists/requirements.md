@@ -13,7 +13,7 @@
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain
+- [x] No [NEEDS CLARIFICATION] markers remain
 - [x] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
@@ -31,5 +31,5 @@
 
 ## Notes
 
-- Three [NEEDS CLARIFICATION] markers remain (FR-007 session fix-PR conflict, FR-008 status vs check run, FR-012 visibility while the existing App posts); they are the three questions the issue itself raised for clarify and are posted to #1509.
+- The three clarification questions (FR-007 session fix-PR conflict, FR-008 status vs check run, FR-012 visibility while the existing App posts) were answered on #1509 on 2026-12-04 and folded into the spec: the verdict wins over the standing fix-PR rule, the status is a commit status, and only a passing status is posted, under the final name. No markers remain.
 - The feature's subject is GitHub merge enforcement, so GitHub concepts (commit status, check run, ruleset, App) are the domain, not an implementation choice; names of files, scripts and the status itself are left to the plan.
