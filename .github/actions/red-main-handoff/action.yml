@@ -28,6 +28,9 @@ inputs:
   conclusion:
     description: The finished suite run's conclusion
     required: true
+  event:
+    description: The event that started the finished suite run (a pull-request run is ignored)
+    required: true
   head-branch:
     description: The finished suite run's head branch
     required: true
@@ -57,6 +60,7 @@ runs:
         RUN_ID: ${{ inputs.run-id }}
         RUN_ATTEMPT: ${{ inputs.run-attempt }}
         CONCLUSION: ${{ inputs.conclusion }}
+        RUN_EVENT: ${{ inputs.event }}
         HEAD_BRANCH: ${{ inputs.head-branch }}
         HEAD_SHA: ${{ inputs.head-sha }}
         RUN_URL: ${{ inputs.run-url }}
@@ -65,8 +69,8 @@ runs:
         set -uo pipefail
         script=".github/scripts/red_main_handoff.py"
         # A non-numeric attempt is a malformed input, which is loud.
-        run_json=$(jq -n --arg b "$HEAD_BRANCH" --argjson a "${RUN_ATTEMPT:-1}" --arg c "$CONCLUSION" \
-          '{head_branch: $b, run_attempt: $a, conclusion: $c}') || exit 1
+        run_json=$(jq -n --arg e "$RUN_EVENT" --arg b "$HEAD_BRANCH" --argjson a "${RUN_ATTEMPT:-1}" --arg c "$CONCLUSION" \
+          '{event: $e, head_branch: $b, run_attempt: $a, conclusion: $c}') || exit 1
         action=$(printf '%s' "$run_json" | python3 "$script" decide) || exit 1
 
         rerun_started=false
@@ -127,5 +131,5 @@ runs:
         fi
 
         echo "summary=$summary" >> "$GITHUB_OUTPUT"
-        echo "red-main-handoff: $summary (run $RUN_ID, attempt $RUN_ATTEMPT, conclusion $CONCLUSION, branch $HEAD_BRANCH)." >> "$GITHUB_STEP_SUMMARY"
+        echo "red-main-handoff: $summary (run $RUN_ID, attempt $RUN_ATTEMPT, conclusion $CONCLUSION, event $RUN_EVENT, branch $HEAD_BRANCH)." >> "$GITHUB_STEP_SUMMARY"
         exit "$failed"

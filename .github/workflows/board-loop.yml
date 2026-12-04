@@ -7016,7 +7016,6 @@ jobs:
           set -uo pipefail
           out="$RUNNER_TEMP/board-merge-weakens.json"
           echo '{"weakens": false, "reasons": []}' > "$out"
-          scripts="$RUNNER_TEMP/wc-pristine/scripts"
           issue="$(gh issue view "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --json labels,body 2>/dev/null)" \
             || { echo "::warning::board-loop merge: could not read issue #$ISSUE_NUMBER's labels -- not checked for a weakened gate."; exit 0; }
           printf '%s' "$issue" | jq -e '[.labels[].name] | index("red-main")' > /dev/null || exit 0
@@ -7025,18 +7024,21 @@ jobs:
             echo '{"weakens": true, "reasons": ["unreadable"]}' > "$out"
             exit 0
           }
-          files="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --paginate \
-            --jq '.[] | {path: .filename, status: .status, patch: (.patch // "")}' | jq -s '.')" \
-            || fail_closed "could not read the PR's files"
-          suite_text="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/lint-workflows.yml?ref=main" -H 'Accept: application/vnd.github.raw' 2>/dev/null)" \
-            || fail_closed "could not read the suite workflow"
-          waivers="$(gh api "repos/$GITHUB_REPOSITORY/git/trees/main?recursive=1" --jq '[.tree[].path | select(startswith(".github/scripts/") and endswith("waivers.json"))]' 2>/dev/null)" \
-            || fail_closed "could not list the waiver registers"
+          if ! files="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --paginate \
+            --jq '.[] | {path: .filename, status: .status, patch: (.patch // "")}' | jq -s '.')"; then
+            fail_closed "could not read the PR's files"
+          fi
+          if ! suite_text="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/lint-workflows.yml?ref=main" -H 'Accept: application/vnd.github.raw' 2>/dev/null)"; then
+            fail_closed "could not read the suite workflow"
+          fi
+          if ! waivers="$(gh api "repos/$GITHUB_REPOSITORY/git/trees/main?recursive=1" --jq '[.tree[].path | select(startswith(".github/scripts/") and endswith("waivers.json"))]' 2>/dev/null)"; then
+            fail_closed "could not list the waiver registers"
+          fi
           printf '%s' "$issue" | jq --argjson files "$files" --arg suite "$suite_text" --argjson waivers "$waivers" \
             '{gates: ([.body // "" | split("\n")[] | select(startswith("- gate:") or startswith("- step:")) | .[2:]]),
               suite_workflow: ".github/workflows/lint-workflows.yml", suite_text: $suite,
               waiver_paths: $waivers, files: $files}' \
-            | python3 -I "$scripts/board_gate_weakening.py" gates > "$out" \
+            | python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_gate_weakening.py" gates > "$out" \
             || fail_closed "board_gate_weakening.py could not decide"
 
       # The decision's inputs other than the snapshot are written once, so
@@ -7080,7 +7082,10 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       # specs/140 FR-013: the existing board:stalled hold, applied when the
-      # decision held a merge only because the fix weakens its gate.
+      # decision held a merge only because the fix weakens its gate. It goes
+      # through the line-aware stall rule (board_item_marker.py --add-label,
+      # before its marker, #604; spec 121 FR-017), so a backlog line is held
+      # by its annotation and its backlog issue is never labelled.
       - name: Hold a red-main fix that weakens its gate
         if: steps.decide.outputs.stall-hold == 'true' && steps.killswitch-recheck.outputs.paused == 'false'
         env:
@@ -7089,8 +7094,12 @@ jobs:
           PR_NUMBER: ${{ steps.candidate.outputs.pr }}
         run: |
           set -uo pipefail
-          gh issue edit "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --add-label "board:stalled" \
-            || { echo "::error::board-loop merge: could not apply board:stalled to issue #$ISSUE_NUMBER -- PR #$PR_NUMBER is not merged either way."; exit 1; }
+          marker="$(python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_item_marker.py" --step stalled --issue "$ISSUE_NUMBER" --add-label "board:stalled")" \
+            || { echo "::error::board-loop merge (weakened gate): board:stalled could not be added to issue #$ISSUE_NUMBER -- no stalled marker is posted, and PR #$PR_NUMBER is not merged either way (#604)."; exit 1; }
+          # FR-011 (spec 097) -- see triage's own comment on this idiom.
+          gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --body "$(printf 'PR #%s edits, removes or softens the gate this red-main item names. It was reviewed and is left open, unmerged, for a person to judge. Removing board:stalled is the sole re-eligibility condition.\n\n%s' "$PR_NUMBER" "$marker")" \
+            || { echo "::error::board-loop merge (weakened gate): board:stalled was applied to issue #$ISSUE_NUMBER but the stalled-marker comment could not be posted."; exit 1; }
+          python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_item_marker.py" --record-stall-summary --issue "$ISSUE_NUMBER" --from-step "merge (weakened gate)"
           echo "board-loop merge: PR #$PR_NUMBER weakens its red-main gate -- reviewed, not merged; issue #$ISSUE_NUMBER is held with board:stalled for a person." >> "$GITHUB_STEP_SUMMARY"
 
       # The App token, not GITHUB_TOKEN: the merge's pull_request: closed

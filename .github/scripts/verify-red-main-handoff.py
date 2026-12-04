@@ -19,6 +19,7 @@ CASES = os.path.join(HERE, "tests", "red-main-handoff")
 
 REQUIRED = {
     "rerun-first-failure", "pass-on-rerun", "rerun-cannot-start", "cancelled", "non-main",
+    "pull-request-named-main",
     "file-new", "update-open", "update-held-no-dispatch", "non-gate-step-named",
     "weakening-script", "weakening-fixture", "weakening-waiver", "weakening-step-delete",
     "weakening-if", "weakening-continue-on-error", "weakening-args",
@@ -102,6 +103,12 @@ def main():
          lambda run: "rerun" if run.get("conclusion") == "failure" else "ignore"),
         ("decide ignores branch", handoff, "decide",
          lambda run: "confirmed-red" if run.get("conclusion") == "failure" else "ignore"),
+        ("decide ignores the triggering event", handoff, "decide",
+         lambda run: ("ignore" if run.get("head_branch") != "main"
+                      else "rerun" if run.get("conclusion") == "failure" and int(run.get("run_attempt") or 1) <= 1
+                      else "confirmed-red" if run.get("conclusion") == "failure"
+                      else "passed-on-rerun" if run.get("conclusion") == "success" and int(run.get("run_attempt") or 1) >= 2
+                      else "ignore")),
         ("weakens never true", weakening, "weakens", lambda change: {"weakens": False, "reasons": []}),
     )
     for label, module, attr, replacement in mutations:

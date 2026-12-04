@@ -10,7 +10,7 @@ script's answers call for. Run text (job and step names) is rendered as data
 into the issue body and is never executed.
 
 Subcommands (JSON on stdin, JSON or one word on stdout):
-  decide   {head_branch, run_attempt, conclusion}          -> action word
+  decide   {event, head_branch, run_attempt, conclusion}   -> action word
   outcome  {run, rerun_started, open_issue}                -> outcome object
   body     {open_body, jobs, run_url, head, last_green_head, commits}
                                                            -> {title, body, gates}
@@ -32,11 +32,18 @@ FORWARD_ONLY = ("Forward-only: this item records the red run(s) above. It is clo
 
 _GATE_STEP_RE = re.compile(r"^\s*Gate\s+(\d+)\b", re.IGNORECASE)
 _FAILED = {"failure", "timed_out", "startup_failure"}
+# FR-001's default-branch triggers. A pull-request run is never one (FR-004),
+# even when its head branch is named `main` (a fork's `main`, say): the
+# workflow_run `branches:` filter and head_branch match that run too, so the
+# triggering event is what tells them apart. A missing event is not trusted.
+DEFAULT_BRANCH_EVENTS = {"push", "schedule", "workflow_dispatch"}
 
 
 def decide(run):
-    """FR-001..FR-004. Action = f(head_branch, run_attempt, conclusion)."""
+    """FR-001..FR-004. Action = f(event, head_branch, run_attempt, conclusion)."""
     if (run.get("head_branch") or "") != DEFAULT_BRANCH:
+        return "ignore"
+    if run.get("event") not in DEFAULT_BRANCH_EVENTS:
         return "ignore"
     conclusion = run.get("conclusion")
     attempt = int(run.get("run_attempt") or 1)

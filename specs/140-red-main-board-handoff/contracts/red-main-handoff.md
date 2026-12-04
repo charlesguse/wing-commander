@@ -1,12 +1,12 @@
 # Contract: red-main handoff
 
 ## Workflow `red-main-handoff.yml`
-- Trigger: `workflow_run` of the gate-suite workflow (by display name), `completed`, branch `main` only.
+- Trigger: `workflow_run` of the gate-suite workflow (by display name), `completed`, branch `main` only. The triggering run's `event` is passed in, and only a `push`, `schedule` or `workflow_dispatch` run is acted on: a pull-request run whose head branch is named `main` passes the branch filter too (FR-004).
 - Permissions: `actions: write`, `issues: write`, `contents: read`. No agent step.
 - Outputs per run: a step summary stating exactly one of: `rerun`, `passed-on-rerun`, `filed`, `updated`, `updated-held`, `not-confirmed` (re-run could not start), `ignored` (cancelled/other branch) (FR-014).
 
 ## `red_main_handoff.py`
-- `decide(run) -> action` (table in data-model.md).
+- `decide(run) -> action` (table in data-model.md); `run` carries `event`, and any event outside FR-001's list is `ignore`.
 - `gates_from_jobs(jobs) -> list[str]` never empty.
 - `suspects(head, last_green_head, commits) -> dict`.
 - `render(body_state) / merge(open_body, new_state)` set-union of gates, runs, suspects.
@@ -18,4 +18,4 @@
 - Merge: `weakens_gate` true -> review done, `board:stalled` hold, no merge.
 
 ## Fixtures (FR-015), one failure branch each
-rerun-first-failure, pass-on-rerun, rerun-cannot-start, cancelled, non-main, file-new, update-open, update-held-no-dispatch, non-gate-step-named, select-first, select-behind-in-flight, close-on-green, no-close-when-one-red, weakening-script/fixture/waiver/step-delete/if/continue-on-error/args.
+rerun-first-failure, pass-on-rerun, rerun-cannot-start, cancelled, non-main, pull-request-named-main, file-new, update-open, update-held-no-dispatch, non-gate-step-named, select-first, select-behind-in-flight, close-on-green, no-close-when-one-red, weakening-script/fixture/waiver/step-delete/if/continue-on-error/args.
