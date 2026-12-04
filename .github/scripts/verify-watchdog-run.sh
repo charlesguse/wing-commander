@@ -57,6 +57,17 @@ run_url="$(jq -r '.html_url' <<<"$run_json")"
 duration=$(( $(date -d "$updated" +%s) - $(date -d "$started" +%s) ))
 note "run $RUN_ID conclusion=$conclusion duration=${duration}s"
 
+# A cancelled run (a newer run superseded it via concurrency, or someone
+# cancelled it) was stopped from outside before it could decide anything: its
+# jobs are cancelled or skipped by design, so every check below would read
+# that as a defect (#1499). Nothing of the watchdog's own was verified, and
+# nothing failed -- stand down. A watchdog that breaks concludes 'failure' or
+# 'timed_out', never 'cancelled', so this hides no defect.
+if [ "$conclusion" = "cancelled" ]; then
+  note "run $RUN_ID was cancelled before it finished; nothing to verify"
+  exit 0
+fi
+
 # ── Check 1: honest conclusion ──────────────────────────────────────────────
 if [ "$conclusion" != "success" ]; then
   reason "run conclusion is '$conclusion', not success"
