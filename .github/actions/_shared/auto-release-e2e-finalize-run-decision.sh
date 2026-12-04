@@ -54,7 +54,8 @@ case "$allowance" in ''|*[!0-9]*) echo "ALLOWANCE must be an integer: '$allowanc
 case "$wait_since" in *[!0-9]*) echo "WAIT_SINCE must be an integer or empty: '$wait_since'" >&2; exit 2 ;; esac
 # A mangled STATUS (e.g. `Completed`) would otherwise read as not
 # completed and wait: reject it.
-case "$status" in ''|requested|queued|pending|waiting|in_progress|completed) ;; *) echo "STATUS must be a run status or empty: '$status'" >&2; exit 2 ;; esac
+known_statuses=" requested queued pending waiting in_progress completed "
+if [ -n "$status" ] && [[ "$known_statuses" != *" $status "* ]]; then echo "STATUS must be a run status or empty: '$status'" >&2; exit 2; fi
 case "$stalled" in true|false) ;; *) echo "STALLED must be true or false: '$stalled'" >&2; exit 2 ;; esac
 
 if [ "$status" = "completed" ]; then
