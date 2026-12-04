@@ -110,3 +110,59 @@ After T015: T016 (hold markers record PR) alongside T024 (spec 121 contract amen
 ## Implementation Strategy
 
 MVP is User Story 1 (T001–T009): it stops the takeover that already cost a run. Then US2 (stuck lines), then US3 (displaced merge ticks and proof), then US4 (full table and single-home gate), then the release operation. Run only the gates for changed files per task; the full suite runs after the agent step.
+
+## Review Gate Round 1 Findings
+
+- [ ] Review finding: unclaim() treats a stand_down result as success, so a release can be reported when nothing was released
+
+  board_backlog_lines.py exits 0 on stand_down; the board-loop unclaim helper then posts a recovered marker and a 'released' summary line although the line was not released.
+
+  - .github/workflows/board-loop.yml
+
+  Detail: A duplicated or just-ticked line gives recover-release stand_down with no write. unclaim still returns 0, and the let-go marker then hides the line from the PR-closed evidence.
+
+- [ ] Review finding: Active-run guard compares str(pr) against branch names, so a merged PR with a differently named branch gets ticked whil…
+
+  active_runs holds only headBranch strings, so the PR-number comparison can never match. Only the exact branch fix/<issue>-<line_id> is guarded.
+
+  - .github/scripts/board_backlog_lines.py
+
+  Detail: A merge run still active on a review-fixup branch or an older-id branch does not match. The recovery tick and proof dispatch then race the merge run's own tick, and the proof can run twice.
+
+- [ ] Review finding: Closed-PR release clears the claim before posting the recovered marker; a failed comment leaves a stale marker for an i…
+
+  If gh issue comment fails after unclaim succeeds, only a warning is printed. The old id's newest marker stays active with no line to act on.
+
+  - .github/workflows/board-loop.yml
+
+  Detail: Post the idempotent marker first, or record the failure where a later run reads it.
+
+- [ ] Review finding: --op release reads the newest loop marker once before edit()'s retries, so it can clear a live claim from a stale read
+
+  The release closure judges a body fetched later against a marker read earlier. A loop claim made in between can be cleared.
+
+  - .github/scripts/board_backlog_edit.py
+
+  Detail: A person's release of an unmarked in-progress line can race the loop's first triage marker. The helper still holds marker=None and clears the live claim.
+
+- [ ] Review finding: loop_bot_login returns an empty string when no marker exists, so every in-progress line looks claimed outside the loop
+
+  newest_marker and claimed_outside_lines treat an empty login as 'no marker'. Board status then lists the loop's own claims as outside claims, and release accepts them.
+
+  - .github/scripts/board_backlog_lines.py
+
+  Detail: This happens when the bot's comments are older than the first page or a fresh claim has no marker yet. It raises ValueError when two Bot accounts posted markers.
+
+- [ ] Review finding: LET_GO_STEPS is defined but unused; marker_class treats every non-qualifying step as let-go
+
+  The comment says marker_class() reads LET_GO_STEPS, but nothing does. The two definitions of let-go can drift, and any unknown step silently becomes let-go.
+
+  - .github/scripts/board_item_marker.py
+
+- [ ] Review finding: Recovery tick sets proof = (step != 'prove'), so a merged-step marker always re-requests a proof run
+
+  A merge whose proof already ran but whose newest marker is 'merged' gets a second directed prove workflow.
+
+  - .github/scripts/board_backlog_lines.py
+
+  Detail: The marker record cannot show whether a proof ran.
