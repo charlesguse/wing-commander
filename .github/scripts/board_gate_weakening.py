@@ -35,6 +35,12 @@ def _changed_lines(patch):
     return added, removed
 
 
+def _bare(line):
+    """A YAML line without indentation or a leading list-item dash."""
+    text = line.strip()
+    return text[2:].lstrip() if text.startswith("- ") else text
+
+
 def weakens(change):
     script = change.get("gate_script") or ""
     script_base = os.path.basename(script)
@@ -51,18 +57,27 @@ def weakens(change):
         elif path in waivers:
             reasons.append("waiver:" + path)
         elif suite and path == suite:
+            if entry.get("patch") is None:
+                # GitHub omits the patch of a large file; an unseen change to the
+                # suite workflow cannot be judged harmless.
+                reasons.append("patch-missing:" + path)
+                continue
             added, removed = _changed_lines(entry.get("patch"))
             changed = added + removed
             names_in_removed = [l for l in removed if script_base and script_base in l]
             names_in_added = [l for l in added if script_base and script_base in l]
-            if names_in_removed and not names_in_added:
+            # A removed `- name:` line drops a step (a `step:` gate included).
+            if names_in_removed and not names_in_added or any(
+                    _bare(l).startswith("name:") for l in removed):
                 reasons.append("step-delete:" + path)
             elif names_in_removed and names_in_added and sorted(names_in_removed) != sorted(names_in_added):
                 reasons.append("args:" + path)
-            if any(l.strip().startswith("if:") for l in changed):
+            if any(_bare(l).startswith("if:") for l in changed):
                 reasons.append("if:" + path)
-            if any(l.strip().startswith("continue-on-error:") for l in changed):
+            if any(_bare(l).startswith("continue-on-error:") for l in changed):
                 reasons.append("continue-on-error:" + path)
+            if any("|| true" in l for l in added):
+                reasons.append("neutered:" + path)
     reasons = list(dict.fromkeys(reasons))
     return {"weakens": bool(reasons), "reasons": reasons}
 

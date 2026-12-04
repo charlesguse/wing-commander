@@ -20,7 +20,10 @@ on:
 permissions: {}
 
 concurrency:
-  group: wing-commander-red-main-handoff
+  # One group per suite run and attempt: GitHub keeps only one pending run per
+  # group, so a shared group could replace a queued confirmed-red event unseen.
+  # The composite folds any duplicate item two simultaneous runs file.
+  group: wing-commander-red-main-handoff-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
   cancel-in-progress: false
 
 jobs:

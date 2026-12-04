@@ -97,7 +97,7 @@ MVP = Phases 1-3 (US1) plus US2 (needed so flaky failures don't spend agent runs
 
 ## Review Gate Round 1 Findings
 
-- [ ] Review finding: decide() ignores timed_out/startup_failure suite runs on main
+- [x] Review finding: decide() ignores timed_out/startup_failure suite runs on main
 
   decide() treats only conclusion==failure as red, though _FAILED also counts timed_out and startup_failure, so those runs are ignored.
 
@@ -105,7 +105,7 @@ MVP = Phases 1-3 (US1) plus US2 (needed so flaky failures don't spend agent runs
 
   Detail: A suite timeout on push to main yields ignore; no red-main item is filed.
 
-- [ ] Review finding: Weakened-gate check fails open when the label read errors
+- [x] Review finding: Weakened-gate check fails open when the label read errors
 
   The gh issue view label read warns and exits 0 with weakens:false on error, so a gate-weakening fix PR can merge without the hold.
 
@@ -113,7 +113,7 @@ MVP = Phases 1-3 (US1) plus US2 (needed so flaky failures don't spend agent runs
 
   Detail: Should write weakens:true (fail_closed) when labels are unreadable.
 
-- [ ] Review finding: Missing PR-file patch is treated as no change, so weakening goes undetected
+- [x] Review finding: Missing PR-file patch is treated as no change, so weakening goes undetected
 
   (.patch // "") turns an omitted patch (large file like lint-workflows.yml) into empty, so weakens:false.
 
@@ -121,7 +121,7 @@ MVP = Phases 1-3 (US1) plus US2 (needed so flaky failures don't spend agent runs
 
   Detail: Count a suite-workflow file with an absent patch as weakening.
 
-- [ ] Review finding: if:/continue-on-error: prefix test misses list-item form and is over-broad
+- [x] Review finding: if:/continue-on-error: prefix test misses list-item form and is over-broad
 
   Lines like '- if: false' do not match the stripped prefix test, and any if: change in the file counts regardless of the failing step.
 
@@ -129,7 +129,7 @@ MVP = Phases 1-3 (US1) plus US2 (needed so flaky failures don't spend agent runs
 
   Detail: Strip a leading '- ' and scope checks to the gate's step block.
 
-- [ ] Review finding: Removal of a step: gate or an edit that keeps the script filename is not flagged
+- [x] Review finding: Removal of a step: gate or an edit that keeps the script filename is not flagged
 
   Step deletion and arg changes are detected only when the script filename appears in a removed line, so step: gates and neutered scripts pass.
 
@@ -137,7 +137,7 @@ MVP = Phases 1-3 (US1) plus US2 (needed so flaky failures don't spend agent runs
 
   Detail: Treat removal of a '- name:' line in the suite workflow, or an added '|| true', as weakening.
 
-- [ ] Review finding: Red-main close evidence has no event filter and can close on a non-main run
+- [x] Review finding: Red-main close evidence has no event filter and can close on a non-main run
 
   The latest completed suite run on --branch main is used without an event filter, so a green fork-PR run from a branch named main can close the item.
 
@@ -145,7 +145,7 @@ MVP = Phases 1-3 (US1) plus US2 (needed so flaky failures don't spend agent runs
 
   Detail: Filter with --event push/schedule, matching DEFAULT_BRANCH_EVENTS.
 
-- [ ] Review finding: Handoff concurrency group can drop a pending confirmed-red event
+- [x] Review finding: Handoff concurrency group can drop a pending confirmed-red event
 
   GitHub keeps only one pending run per group even with cancel-in-progress false, so an attempt-2 event can be replaced and never processed.
 
@@ -153,7 +153,7 @@ MVP = Phases 1-3 (US1) plus US2 (needed so flaky failures don't spend agent runs
 
   Detail: Key the group per workflow_run.id or head sha.
 
-- [ ] Review finding: Composite folds only the oldest open red-main item and leaves duplicates open
+- [x] Review finding: Composite folds only the oldest open red-main item and leaves duplicates open
 
   It lists up to 5 open items and updates only the oldest, so extra items stay open and eligible.
 
@@ -161,7 +161,7 @@ MVP = Phases 1-3 (US1) plus US2 (needed so flaky failures don't spend agent runs
 
   Detail: Close or name the duplicates.
 
-- [ ] Review finding: Whitespace-only re-indent breaks table alignment in gate 12 script
+- [x] Review finding: Whitespace-only re-indent breaks table alignment in gate 12 script
 
   The ("workflow","run") frozenset line is re-indented, breaking alignment and adding diff noise.
 

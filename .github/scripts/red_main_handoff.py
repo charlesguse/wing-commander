@@ -47,7 +47,7 @@ def decide(run):
         return "ignore"
     conclusion = run.get("conclusion")
     attempt = int(run.get("run_attempt") or 1)
-    if conclusion == "failure":
+    if conclusion in _FAILED:
         return "rerun" if attempt <= 1 else "confirmed-red"
     if conclusion == "success" and attempt >= 2:
         return "passed-on-rerun"

@@ -129,7 +129,7 @@ SUBCOMMAND_PERMS = {
     # POST /repos/{o}/{r}/actions/runs/{id}/rerun-failed-jobs, which needs
     # actions:write (the workflow grants it).
     ("run", "rerun"):      frozenset({("actions", "write")}),
-    ("workflow", "run"):  frozenset({("actions", "write")}),
+    ("workflow", "run"):   frozenset({("actions", "write")}),
     ("workflow", "view"):  frozenset({("actions", "read")}),
     ("workflow", "list"):  frozenset({("actions", "read")}),
     ("issue", "view"):     frozenset({("issues", "read")}),

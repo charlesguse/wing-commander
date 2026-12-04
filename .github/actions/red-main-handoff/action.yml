@@ -120,6 +120,11 @@ runs:
           else
             number=$(printf '%s' "$open_issue" | jq -r '.number')
             gh issue edit "$number" -R "$GITHUB_REPOSITORY" --title "$title" --body-file "$body_file" || failed=1
+            # Any other open red-main item is a duplicate of this one: name it and close it.
+            for dup in $(printf '%s' "$open_list" | jq -r --argjson n "$number" '.[] | select(.number != $n) | .number'); do
+              gh issue comment "$dup" -R "$GITHUB_REPOSITORY" --body "Duplicate of #${number}, the one open red-main item; its block records this run too." || failed=1
+              gh issue close "$dup" -R "$GITHUB_REPOSITORY" --reason "not planned" || failed=1
+            done
             if [ "$summary" = "updated-held" ]; then
               gh issue comment "$number" -R "$GITHUB_REPOSITORY" \
                 --body "The default branch is red again (${RUN_URL}). This item is held (\`board:stalled\`), so the board loop was not dispatched; it stays held until a person releases it." || failed=1

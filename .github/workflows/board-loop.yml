@@ -2578,7 +2578,7 @@ jobs:
           echo '{}' > "$out"
           issue="$(gh issue view "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --json labels,body 2>/dev/null)" || exit 0
           printf '%s' "$issue" | jq -e '[.labels[].name] | index("red-main")' > /dev/null || exit 0
-          run="$(gh run list -R "$GITHUB_REPOSITORY" --workflow lint-workflows.yml --branch main --status completed --limit 1 --json databaseId,url,conclusion --jq '.[0] // empty' 2>/dev/null)" || run=""
+          run="$(gh run list -R "$GITHUB_REPOSITORY" --workflow lint-workflows.yml --branch main --status completed --limit 20 --json databaseId,url,conclusion,event --jq '[.[] | select(.event == "push" or .event == "schedule" or .event == "workflow_dispatch")] | .[0] // empty' 2>/dev/null)" || run=""
           [ -n "$run" ] || exit 0
           run_id="$(printf '%s' "$run" | jq -r '.databaseId')"
           jobs='[]'
@@ -7016,16 +7016,16 @@ jobs:
           set -uo pipefail
           out="$RUNNER_TEMP/board-merge-weakens.json"
           echo '{"weakens": false, "reasons": []}' > "$out"
-          issue="$(gh issue view "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --json labels,body 2>/dev/null)" \
-            || { echo "::warning::board-loop merge: could not read issue #$ISSUE_NUMBER's labels -- not checked for a weakened gate."; exit 0; }
-          printf '%s' "$issue" | jq -e '[.labels[].name] | index("red-main")' > /dev/null || exit 0
           fail_closed() {
             echo "::warning::board-loop merge: $1 -- holding PR #$PR_NUMBER as if it weakened the gate."
             echo '{"weakens": true, "reasons": ["unreadable"]}' > "$out"
             exit 0
           }
+          issue="$(gh issue view "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --json labels,body 2>/dev/null)" \
+            || fail_closed "could not read issue #$ISSUE_NUMBER's labels"
+          printf '%s' "$issue" | jq -e '[.labels[].name] | index("red-main")' > /dev/null || exit 0
           if ! files="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --paginate \
-            --jq '.[] | {path: .filename, status: .status, patch: (.patch // "")}' | jq -s '.')"; then
+            --jq '.[] | {path: .filename, status: .status, patch: .patch}' | jq -s '.')"; then
             fail_closed "could not read the PR's files"
           fi
           if ! suite_text="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/lint-workflows.yml?ref=main" -H 'Accept: application/vnd.github.raw' 2>/dev/null)"; then
