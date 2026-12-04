@@ -904,6 +904,8 @@ def _resume_env(step, marker_pr, pr_from_marker, pr_state, pr_number,
         "PR_STATE": pr_state, "PR_NUMBER": pr_number, "PR_HEAD_SHA": pr_head_sha,
         "MARKER_ROUND": round_, "MARKER_BASE_SHA": base_sha, "MARKER_NR_COUNT": nr_count,
         "PR_OWNED": "true" if pr_owned else "false", "ISSUE_NUMBER": "396",
+        # specs/144-exact-head-evidence C4: the workflow-level budget.
+        "BOARD_LOOP_ROUND_BUDGET": "5",
         # spec 100 FR-006b: clause 2b reads COMMENTS_PATH unconditionally
         # once pr_from_fallback fires (board_item_marker.
         # head_moved_since_last_review()'s own comments argument) -- an
@@ -1026,10 +1028,28 @@ RESUME_CASES = [
     # converged review comment, no gh stub) only pins the safe default.
     # The readiness side lives in verify-board-loop-readmission.py's
     # not-ready-handover-* fixtures.
-    ("not-ready handover (stalled, pr+nr_head_sha), no converged review resolvable -> review, round + 1",
+    # specs/144-exact-head-evidence FR-007: clause 0.5a starts a fresh budget
+    # (round 0), as clause 2b does -- a person removed board:stalled.
+    ("not-ready handover (stalled, pr+nr_head_sha), no converged review resolvable -> review, fresh round budget",
      _resume_env("stalled", "42", True, "OPEN", "42",
                  marker_extra={"pr": 42, "nr_head_sha": "deadbeef"}, pr_head_sha="deadbeef"),
-     {"step": "review", "pr_number": "42", "round": "3"}),
+     {"step": "review", "pr_number": "42", "round": "0", "budget_spent": False}),
+    # specs/144 FR-006/C4: a loop-started review past the budget never runs,
+    # converged earlier or not; at the budget it still does.
+    ("review marker at round 6 (past the budget of 5) -> budget spent, no review",
+     _resume_env("review", "42", True, "OPEN", "42", round_="6"),
+     {"step": "review", "round": "6", "budget_spent": True}),
+    ("review marker at round 5 (the budget itself) -> still reviews",
+     _resume_env("review", "42", True, "OPEN", "42", round_="5"),
+     {"step": "review", "round": "5", "budget_spent": False}),
+    ("review marker at round 2 -> still reviews",
+     _resume_env("review", "42", True, "OPEN", "42", round_="2"),
+     {"step": "review", "round": "2", "budget_spent": False}),
+    ("readiness marker, head moved, round 5 -> round 6 past the budget",
+     _resume_env("readiness", "42", True, "OPEN", "42", round_="5",
+                 marker_extra={"pr": 42, "nr_count": 1, "nr_head_sha": "aaaa", "nr_class": "durable"},
+                 pr_head_sha="bbbb"),
+     {"step": "review", "round": "6", "budget_spent": True}),
     # A handover whose PR was merged or closed since is not resumed on that
     # PR (code review of #1010): it falls to a fresh triage with the PR
     # cleared, like any pr-less stall with no open PR -- never prove, which
@@ -2530,9 +2550,11 @@ def _mutations(text):
         "        || (needs.select.outputs.step == 'breach' && needs.select.outputs.pr != '')\n", "",
         after="\n  readiness:\n")
     sub("review resumes on a breach marker",
-        "|| (needs.select.outputs.step == 'review' && needs.select.outputs.pr != '')",
+        "|| (needs.select.outputs.step == 'review' && needs.select.outputs.pr != '' "
+        "&& needs.select.outputs.budget-spent != 'true')",
         "|| ((needs.select.outputs.step == 'review' || needs.select.outputs.step == 'breach') "
-        "&& needs.select.outputs.pr != '')", after="\n  review:\n")
+        "&& needs.select.outputs.pr != '' && needs.select.outputs.budget-spent != 'true')",
+        after="\n  review:\n")
     sub("readiness backstop does not force a breach on step=breach",
         "          if breach_retry:\n              holds = False\n", "")
     sub("readiness backstop without RESUME_STEP",
@@ -2555,9 +2577,10 @@ def _mutations(text):
     # review-fixup's) render theirs inside board_workflow_scope_hold.py,
     # their one home, which verify-board-route-backstop.py gates.
     # specs/093-not-ready-board-release adds a fifth: readiness's
-    # not-ready handover.
-    if len(render_at) != 5:
-        raise AssertionError("self-test: expected 5 literal stalled renders, found {0}".format(len(render_at)))
+    # not-ready handover. specs/144-exact-head-evidence adds a sixth:
+    # select's round-budget stall.
+    if len(render_at) != 6:
+        raise AssertionError("self-test: expected 6 literal stalled renders, found {0}".format(len(render_at)))
     for n, at in enumerate(render_at):
         flags_at = text.index(stall_flags, at)
         muts.append(("stalled render #{0}: no --issue/--add-label".format(n + 1),

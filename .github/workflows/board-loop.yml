@@ -185,6 +185,7 @@ jobs:
       branch: ${{ steps.resume.outputs.branch }}
       base-sha: ${{ steps.resume.outputs.base-sha }}
       nr-count: ${{ steps.resume.outputs.nr-count }}
+      budget-spent: ${{ steps.resume.outputs.budget-spent }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -1615,7 +1616,8 @@ jobs:
           sys.path.insert(0, ".github/scripts")
           from board_eligibility import (
               PRE_FIX_STEPS, FIX_OR_LATER_STEPS, AWAITING_MERGE_STEP, BREACH_STEP, HANDED_OVER_STEP,
-              is_not_ready_handover, not_ready_head_moved, readmission_round)
+              is_not_ready_handover, not_ready_head_moved, readmission_round,
+              review_over_budget)
           from board_item_marker import (
               STALLED_STEP, current_line_id, head_moved_since_last_review, is_line_branch, is_loop_branch)
 
@@ -1755,10 +1757,11 @@ jobs:
                       pr_number, marker_full.get("nr_head_sha"))
               else:
                   step = "review"
-                  # FR-007/SC-009: a moved head spends one round of the
-                  # continued budget (board_eligibility.readmission_round()).
-                  round_ = readmission_round(round_)
-                  note = "recorded pr {0} was handed off not-ready at head_sha {1}; head has moved -- resuming at review, round {2}".format(
+                  # specs/144-exact-head-evidence FR-007: a person removed
+                  # board:stalled, so the review budget starts fresh
+                  # (clause 2b's own rule), not one past the marker's round.
+                  round_ = "0"
+                  note = "recorded pr {0} was handed off not-ready at head_sha {1}; head has moved -- resuming at review, fresh round budget, round {2}".format(
                       pr_number, marker_full.get("nr_head_sha"), round_)
           elif (marker_step == "readiness" and pr_from_marker and pr_state == "OPEN"
                 and not_ready_head_moved(marker_full, pr_head_sha)):
@@ -1901,6 +1904,11 @@ jobs:
               "round": round_,
               "base_sha": base_sha,
               "nr_count": nr_count_,
+              # specs/144-exact-head-evidence C4: a loop-started review past
+              # the round budget never runs; "Stall a review past its round
+              # budget" below records the stall.
+              "budget_spent": step == "review" and review_over_budget(
+                  round_, os.environ.get("BOARD_LOOP_ROUND_BUDGET")),
           }))
           PYEOF
           )"
@@ -1934,7 +1942,31 @@ jobs:
             echo "round=$marker_round"
             echo "base-sha=$marker_base_sha"
             echo "nr-count=$marker_nr_count"
+            echo "budget-spent=$(printf '%s' "$step_resolution_json" | jq -r '.budget_spent')"
           } >> "$GITHUB_OUTPUT"
+
+      # specs/144-exact-head-evidence FR-006/C4: a loop-started review whose
+      # round is past BOARD_LOOP_ROUND_BUDGET never runs, converged earlier
+      # or not -- the item stalls for a person, and removing board:stalled
+      # starts a fresh budget. A directed run has no select job, so it is
+      # never checked here. The decision is
+      # board_eligibility.review_over_budget(); the review job's `if:` reads
+      # this step's resume output, so no review starts.
+      - name: Stall a review past its round budget
+        id: budget-stall
+        if: steps.resume.outputs.budget-spent == 'true'
+        env:
+          GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
+          ISSUE_NUMBER: ${{ steps.line.outputs.issue-number || steps.select.outputs.issue-number }}
+          PR_NUMBER: ${{ steps.resume.outputs.pr }}
+          ROUND: ${{ steps.resume.outputs.round }}
+        run: |
+          set -uo pipefail
+          marker="$(python3 .github/scripts/board_item_marker.py --step stalled --issue "$ISSUE_NUMBER" --add-label "board:stalled")" \
+            || { echo "::error::board-loop select (budget-spent): board:stalled could not be added to issue #$ISSUE_NUMBER -- no stalled marker is posted (#604)."; exit 1; }
+          gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --body "$(printf 'Review round budget (%s) spent on PR #%s: the next review would be round %s. No further review is started by the loop. The PR is left open, unmerged. Removing board:stalled starts a fresh round budget.\n\n%s' "$BOARD_LOOP_ROUND_BUDGET" "$PR_NUMBER" "$ROUND" "$marker")" \
+            || { echo "::error::board-loop select (budget-spent): board:stalled was applied to issue #$ISSUE_NUMBER but the stalled-marker comment could not be posted."; exit 1; }
+          python3 .github/scripts/board_item_marker.py --record-stall-summary --issue "$ISSUE_NUMBER" --from-step "select (round budget spent)"
 
       # T067/FR-047/SC-010: this job runs no agent, but every run of this
       # workflow -- including a paused, stood-down, or nothing-to-do one --
@@ -4457,7 +4489,7 @@ jobs:
       && needs.resolve-model.result == 'success'
       && (
         (needs.fix.result == 'success' && needs.fix.outputs.pr-number != '' && needs.fix.outputs.breach != 'true')
-        || (needs.select.outputs.step == 'review' && needs.select.outputs.pr != '')
+        || (needs.select.outputs.step == 'review' && needs.select.outputs.pr != '' && needs.select.outputs.budget-spent != 'true')
         || inputs.directed-stage == 'review'
       ) && vars.WING_COMMANDER_BOARD_LOOP_PAUSED != 'true'
     runs-on: ubuntu-latest

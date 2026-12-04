@@ -198,6 +198,18 @@ def readmission_round(round_):
         return "0"
 
 
+def review_over_budget(round_, budget):
+    """specs/144-exact-head-evidence FR-006/C4: True when a loop-started
+    review would run at a round past the budget (`round > budget`), whether
+    or not an earlier round converged. A round or budget that does not
+    parse as an integer reads as over -- an unreadable count never buys a
+    review. A directed run never reaches this check (select skips it)."""
+    try:
+        return int(round_) > int(budget)
+    except (TypeError, ValueError):
+        return True
+
+
 def not_ready_handover_due(nr_count):
     """FR-004(a): True when `nr_count` has reached NOT_READY_THRESHOLD."""
     return nr_count >= NOT_READY_THRESHOLD
