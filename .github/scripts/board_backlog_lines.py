@@ -158,11 +158,14 @@ def tick(body, line_id, annotation_state, detail=""):
     return _replace(body, line["index"], _rewrite(line, "x", token))
 
 
-def clear_note(body, line_id):
+def clear_note(body, line_id, states=("held",)):
     """Removes the line's annotation (releasing a hold). None when the line
-    is missing, duplicated, ticked or not held (it never clears a claim)."""
+    is missing, duplicated, ticked or its state is not in `states` (by
+    default only a held line: it never clears a claim). specs/139's release
+    passes ("held", "in-progress") once release_allowed() or a recovery
+    decision has said the claim may go."""
     line = _find(body, line_id)
-    if line is None or line["checked"] or line["state"] != "held":
+    if line is None or line["checked"] or line["state"] not in states:
         return None
     rest = line["raw"][6:]
     match = ANNOTATION_RE.search(rest)
@@ -501,13 +504,107 @@ def _line_markers(comments, bot_login):
     return newest
 
 
+def marker_class(marker):
+    """specs/139 FR-001, contracts/line-recovery.md rule 1: "none" for no
+    loop marker, "qualifying" when its step is one the loop works a line at
+    (an active step, awaiting-merge, handed-over, stalled, merged, prove),
+    "let-go" for every other step (stood-down, released, recovered, closed).
+    The one reader of that split; never copied elsewhere (FR-012)."""
+    if not marker:
+        return "none"
+    from board_eligibility import AWAITING_MERGE_STEP, HANDED_OVER_STEP
+    from board_item_marker import STALLED_STEP
+    step = marker.get("step")
+    if step in ACTIVE_STEPS or step in (AWAITING_MERGE_STEP, HANDED_OVER_STEP, STALLED_STEP,
+                                        "merged", "prove"):
+        return "qualifying"
+    return "let-go"
+
+
+def release_allowed(line, marker):
+    """FR-015: whether `--op release` accepts `line` given its newest loop
+    marker: a held line, an unchecked in-progress line no qualifying marker
+    names, and one whose newest marker is the held step. Never a ticked
+    line, nor an in-progress line another qualifying marker names."""
+    if line is None or line["checked"]:
+        return False
+    if line["state"] == "held":
+        return True
+    if line["state"] != "in-progress":
+        return False
+    from board_item_marker import STALLED_STEP
+    return marker_class(marker) != "qualifying" or (marker or {}).get("step") == STALLED_STEP
+
+
+def _pr_state(pr_states, pr):
+    state = (pr_states or {}).get(str(pr)) if pr is not None else None
+    return state if state in ("open", "merged", "closed") else "unreadable"
+
+
+def _recover_lines(lines, by_id, markers, request, issue, out):
+    """specs/139 FR-006, FR-008, FR-017, FR-019 (contracts/line-recovery.md
+    rules 2-5): fills `out`'s claimed_outside, recover, unrecorded_holds and
+    notes, and returns the ids the loop must neither resume nor keep the
+    board for. Pure over `request`'s pr_states and active_runs."""
+    from board_eligibility import AWAITING_MERGE_STEP, HANDED_OVER_STEP
+    from board_item_marker import STALLED_STEP
+    active = {str(a) for a in request.get("active_runs") or []}
+    pr_states = request.get("pr_states") or {}
+    skip = set()
+    for line in lines:
+        line_id = line["id"]
+        if (line["checked"] or line["state"] not in ("in-progress", "held")
+                or len(by_id.get(line_id, [])) != 1 or line_id in out["stand_down"]):
+            continue
+        marker = markers.get(line_id)
+        cls = marker_class(marker)
+        if cls != "qualifying":
+            if line["state"] == "in-progress":
+                out["claimed_outside"].append(line_id)
+                skip.add(line_id)
+            continue
+        step, pr = marker.get("step"), marker.get("pr")
+        if pr is None:
+            if step == STALLED_STEP:
+                out["unrecorded_holds"].append(line_id)
+                skip.add(line_id)
+            continue
+        state = _pr_state(pr_states, pr)
+        if state == "closed":
+            out["recover"].append({"line_id": line_id, "pr": pr, "action": "release", "proof": False})
+            skip.add(line_id)
+        elif state == "merged":
+            skip.add(line_id)
+            if str(pr) in active or "fix/{0}-{1}".format(issue, line_id) in active:
+                out["notes"].append("line {0}: PR #{1} merged but a run for it is still active -- "
+                                    "waiting".format(line_id, pr))
+            else:
+                out["recover"].append({"line_id": line_id, "pr": pr, "action": "tick",
+                                       "proof": step != "prove"})
+        else:
+            out["notes"].append("line {0}: PR #{1} is {2} -- nothing changes".format(
+                line_id, pr, "unreadable" if state == "unreadable" else "open"))
+            if step == STALLED_STEP:
+                skip.add(line_id)
+    return skip
+
+
 def decide_line_item(request):
     """The select job's line decision (FR-001, FR-002, FR-006, FR-016,
     FR-020, FR-023, FR-025), pure over what the job read. `request`:
     tracking_issues (open `disposition:tracking` issues with title, body,
     author, authorAssociation, labels, state), comments (the backlog
     issue's comments), bot_login, issue_selected (an eligible issue was
-    selected), switch, paused, constitution_text (None when unreadable).
+    selected), switch, paused, constitution_text (None when unreadable),
+    and for specs/139-backlog-line-recovery pr_states ({pr: open|merged|
+    closed|unreadable}; an absent PR is unreadable) and active_runs (the
+    PRs or branches with a queued or running run).
+
+    The 139 outputs, empty by default: `claimed_outside` (an unchecked
+    in-progress line no qualifying loop marker names -- never resumed,
+    selected, held, ticked or edited), `recover` ({line_id, pr, action
+    release|tick, proof}), `unrecorded_holds` (held-step markers naming no
+    PR) and `notes` (one line each, naming line and PR, no closing keyword).
 
     Returns {"action", "issue", "line_id", "text", "reason", "stand_down",
     "pr", "awaiting"} (`pr`: the PR a resumed line's newest marker names;
@@ -526,7 +623,8 @@ def decide_line_item(request):
     deleted by hand), so the caller closes that attempt's open PR
     (release_attempt()) before anything is claimed (#1135, option (c))."""
     out = {"action": "none", "issue": None, "line_id": None, "text": None,
-           "reason": None, "stand_down": [], "pr": None, "awaiting": [], "released": []}
+           "reason": None, "stand_down": [], "pr": None, "awaiting": [], "released": [],
+           "claimed_outside": [], "recover": [], "unrecorded_holds": [], "notes": []}
     issue, reason = resolve_backlog(request.get("tracking_issues") or [],
                                     request.get("bot_login") or "")
     if issue is None:
@@ -560,10 +658,17 @@ def decide_line_item(request):
         if not line["checked"] and line["state"] == "in-progress"
         and (markers.get(line["id"]) or {}).get("step") in (AWAITING_MERGE_STEP, HANDED_OVER_STEP)
         and (markers.get(line["id"]) or {}).get("pr")]
+    # specs/139: a line no qualifying loop marker names is a session's, one
+    # whose recorded PR closed or merged is recovered, and neither is the
+    # loop's current work.
+    skip = _recover_lines(lines, by_id, markers, request, issue, out)
+    from board_item_marker import STALLED_STEP as _STALLED
     claimed = [line for line in lines
                if not line["checked"] and line["state"] == "in-progress"
                and len(by_id.get(line["id"], [])) == 1 and line["id"] not in out["stand_down"]
-               and (markers.get(line["id"]) or {}).get("step") not in (AWAITING_MERGE_STEP, HANDED_OVER_STEP)]
+               and line["id"] not in skip
+               and (markers.get(line["id"]) or {}).get("step") not in (AWAITING_MERGE_STEP, HANDED_OVER_STEP,
+                                                                       _STALLED)]
     if claimed:
         out.update(action="resume", line_id=claimed[0]["id"], text=claimed[0]["text"],
                    pr=(markers.get(claimed[0]["id"]) or {}).get("pr"))
@@ -886,7 +991,7 @@ def main():
         elif op == "check-closing-keywords":
             result = closing_keyword_hits(request.get("title", ""), body,
                                           request.get("commits", []))
-        elif op in ("claim", "progress", "hold", "release", "route-proposal",
+        elif op in ("claim", "progress", "hold", "recover-release", "route-proposal",
                     "tick-evidence", "tick-fixed", "note-proof"):
             import board_backlog_edit as bbe
             detail = request.get("detail", "")

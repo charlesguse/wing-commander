@@ -2,6 +2,7 @@
   "initial": "- [ ] a [wc:bl-1 in-progress]\n- [ ] b",
   "op": "release",
   "line_id": "bl-1",
+  "marker": {"step": "review", "pr": 7, "line": "bl-1"},
   "after_write": [],
   "expect": "stand_down",
   "expect_writes": 0,

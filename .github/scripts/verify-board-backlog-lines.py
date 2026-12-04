@@ -141,6 +141,10 @@ def run_case(case):
         return run_route_line(case)
     if op == "line-item":
         return run_line_item(case)
+    if op == "recovery-table":
+        return run_recovery_table(case)
+    if op == "recovery-text":
+        return run_recovery_text(case)
     if op == "stall":
         return run_stall(case)
     if op == "line-readers":
@@ -503,6 +507,10 @@ def run_line_item(case):
         "constitution_text": "### X. Bounded autonomy\nA Maintenance backlog line is an entry.\n### XI. Next\n",
     }
     base.update(case.get("request", {}))
+    if "pr_states" in case:  # specs/139: {pr: state}; an absent PR is unreadable
+        base["pr_states"] = case["pr_states"]
+    if "active_runs" in case:
+        base["active_runs"] = case["active_runs"]
     base["tracking_issues"] = base["tracking_issues"] + case.get("extra_issues", [])
     base["comments"] = [
         {"created_at": "2026-01-0{0}T00:00:00Z".format(n + 1),
@@ -520,6 +528,105 @@ def run_line_item(case):
     for key, value in want.items():
         if actual.get(key) != value:
             errors.append("{0}: got {1!r}, want {2!r}".format(key, actual.get(key), value))
+    return "; ".join(errors) or None
+
+
+# specs/139 FR-013: the decision table's axes. Marker names map to one loop
+# marker step; "none" and "let-go" carry no qualifying step.
+TABLE_LINE_STATES = ("in-progress", "held")
+TABLE_MARKERS = {"none": None, "active": "review", "awaiting": "awaiting-merge",
+                 "held": "stalled", "merged": "merged", "let-go": "recovered"}
+TABLE_PR_STATES = ("open", "merged", "closed", "unreadable", "none")
+TABLE_OUTCOMES = ("resume", "claimed-outside", "release", "tick", "wait", "unrecorded-hold")
+
+
+def table_outcome(decision, line_id):
+    """The one outcome a decision gave `line_id`, read from its outputs;
+    ValueError when the outputs name it twice."""
+    hits = []
+    if line_id in decision.get("claimed_outside", []):
+        hits.append("claimed-outside")
+    if line_id in decision.get("unrecorded_holds", []):
+        hits.append("unrecorded-hold")
+    hits += [r["action"] for r in decision.get("recover", []) if r["line_id"] == line_id]
+    if decision.get("action") == "resume" and decision.get("line_id") == line_id:
+        hits.append("resume")
+    if len(hits) > 1:
+        raise ValueError("{0} has several outcomes {1!r}".format(line_id, hits))
+    return hits[0] if hits else "wait"
+
+
+def run_recovery_table(case):
+    """FR-013/SC-005: every line state x marker x PR state cell has exactly
+    one fixture outcome, and decide_line_item() gives it."""
+    import board_item_marker as bim
+    errors = []
+    rows = case["rows"]
+    line_id = "bl-0a1b2c3d"
+    for line_state in TABLE_LINE_STATES:
+        for marker_name, step in TABLE_MARKERS.items():
+            row = rows.get("{0}/{1}".format(line_state, marker_name))
+            if not isinstance(row, dict):
+                errors.append("no fixture row for {0}/{1}".format(line_state, marker_name))
+                continue
+            for extra in sorted(set(row) - set(TABLE_PR_STATES)):
+                errors.append("{0}/{1}: unknown PR state {2!r}".format(line_state, marker_name, extra))
+            for pr_state in TABLE_PR_STATES:
+                want = row.get(pr_state)
+                cell = "{0}/{1}/{2}".format(line_state, marker_name, pr_state)
+                if want not in TABLE_OUTCOMES:
+                    errors.append("{0}: no fixture outcome (got {1!r})".format(cell, want))
+                    continue
+                note = "" if line_state == "in-progress" else " reason"
+                body = "- [ ] a [wc:{0} {1}{2}]\n".format(line_id, line_state, note)
+                pr = 7 if pr_state != "none" else None
+                comments = []
+                if step is not None:
+                    comments.append({"created_at": "2026-01-01T00:00:00Z",
+                                     "body": bim.write_marker(step, 0, pr, None, None, line=line_id),
+                                     "user": {"login": "bot[bot]", "type": "Bot"}})
+                states = {"7": pr_state} if pr_state in ("open", "merged", "closed") else {}
+                try:
+                    got = table_outcome(bbl.decide_line_item({
+                        "tracking_issues": [{"number": 889, "title": "Maintenance backlog",
+                                             "labels": [{"name": "disposition:tracking"}], "state": "OPEN",
+                                             "author": {"login": "owner"}, "authorAssociation": "OWNER",
+                                             "body": body}],
+                        "comments": comments, "bot_login": "bot[bot]", "issue_selected": True,
+                        "pr_states": states, "active_runs": []}), line_id)
+                except ValueError as exc:
+                    got = str(exc)
+                if got != want:
+                    errors.append("{0}: got {1!r}, want {2!r}".format(cell, got, want))
+    for key in sorted(set(rows) - {"{0}/{1}".format(s, m) for s in TABLE_LINE_STATES for m in TABLE_MARKERS}):
+        errors.append("fixture row {0!r} is not a cell of the table".format(key))
+    return "; ".join(errors) or None
+
+
+def run_recovery_text(case):
+    """FR-014: every note and recovery record the decision gives names the
+    line id and the PR and carries no closing keyword."""
+    import board_item_marker as bim
+    line_id = "bl-0a1b2c3d"
+    decision = bbl.decide_line_item({
+        "tracking_issues": [{"number": 889, "title": "Maintenance backlog",
+                             "labels": [{"name": "disposition:tracking"}], "state": "OPEN",
+                             "author": {"login": "owner"}, "authorAssociation": "OWNER",
+                             "body": "- [ ] a [wc:{0} in-progress]\n".format(line_id)}],
+        "comments": [{"created_at": "2026-01-01T00:00:00Z",
+                      "body": bim.write_marker("review", 0, 7, None, None, line=line_id),
+                      "user": {"login": "bot[bot]", "type": "Bot"}}],
+        "bot_login": "bot[bot]", "issue_selected": True,
+        "pr_states": {"7": case["pr_state"]}, "active_runs": case.get("active_runs", [])})
+    errors = []
+    texts = list(decision["notes"])
+    if not texts:
+        errors.append("no note for PR state {0!r}".format(case["pr_state"]))
+    for text in texts:
+        if line_id not in text or "#7" not in text:
+            errors.append("note does not name the line and PR: {0!r}".format(text))
+        if bbl.closing_keyword_hits("", text, []):
+            errors.append("note carries a closing keyword: {0!r}".format(text))
     return "; ".join(errors) or None
 
 

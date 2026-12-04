@@ -43,7 +43,9 @@ def run_case(case, max_attempts=5):
         if pending:
             store["body"] = pending.pop(0)
 
-    apply_fn, verify = bbe._operations(case["op"], case["line_id"], case.get("detail", ""))
+    # `marker`: the line's newest loop marker, which `release` reads (FR-015).
+    apply_fn, verify = bbe._operations(case["op"], case["line_id"], case.get("detail", ""),
+                                       marker=case.get("marker"))
     result = bbe.edit(1, apply_fn, verify, fetch=fetch, write=write, max_attempts=max_attempts)
     errors = []
     if result != case["expect"]:
@@ -160,8 +162,8 @@ def self_test():
     case = json.load(open(os.path.join(HERE, "tests", "board-backlog-edit", "concurrent-append.json"), encoding="utf-8"))
     original = bbe._operations
 
-    def lax(op, line_id, detail):
-        apply_fn, _verify = original(op, line_id, detail)
+    def lax(op, line_id, detail, *rest, **kw):
+        apply_fn, _verify = original(op, line_id, detail, *rest, **kw)
         return apply_fn, lambda _body: True
 
     bbe._operations = lax

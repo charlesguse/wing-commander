@@ -42,8 +42,43 @@ def edit(issue, apply_fn, verify_fn, *, fetch, write, max_attempts=5):
     return FAILED
 
 
-def _operations(op, line_id, detail, url=""):
-    """(apply_fn, verify_fn) for a named CLI operation."""
+def gh_comments(issue):
+    """The issue's comments, as the REST API returns them."""
+    out = _gh(["api", _issue_path(issue) + "/comments", "--paginate", "--jq",
+               '.[] | {created_at, body: (.body // ""), user: {login: .user.login, type: .user.type}}'])
+    return [json.loads(row) for row in out.splitlines() if row.strip()]
+
+
+def newest_marker(comments, line_id, bot_login=None):
+    """The newest loop marker for `line_id` in `comments`, or None. Without
+    a `bot_login` it is the one Bot account whose comments carry a board
+    item marker; with several, ValueError (a person passes --bot-login)."""
+    import board_item_marker as bim
+    if not bot_login:
+        logins = {c["user"]["login"] for c in comments
+                  if (c.get("user") or {}).get("type") == "Bot"
+                  and bim.MARKER_OPEN_RE.search(c.get("body") or "")}
+        if len(logins) > 1:
+            raise ValueError("more than one bot account posted markers; pass --bot-login")
+        bot_login = next(iter(logins), "")
+    return bbl._line_markers(comments, bot_login).get(line_id)
+
+
+def _operations(op, line_id, detail, url="", marker=None):
+    """(apply_fn, verify_fn) for a named CLI operation. `marker` is the
+    line's newest loop marker, read by `release` (FR-015)."""
+    def release(body):
+        if released(body):
+            return body
+        if not bbl.release_allowed(bbl.find_line(body, line_id), marker):
+            return None
+        return bbl.clear_note(body, line_id, ("held", "in-progress"))
+
+    def recover_release(body):
+        # The decision (decide_line_item()'s `recover`) already weighed the
+        # marker and the closed PR; this only clears the claim or hold.
+        return body if released(body) else bbl.clear_note(body, line_id, ("held", "in-progress"))
+
     def state_of(body):
         hits = [line for line in bbl.parse_lines(body) if line["id"] == line_id]
         return hits[0] if len(hits) == 1 else None
@@ -59,14 +94,15 @@ def _operations(op, line_id, detail, url=""):
         "tick-evidence": (lambda b: bbl.tick(b, line_id, "evidence", detail), "evidence", True),
         "tick-fixed": (lambda b: bbl.tick(b, line_id, "fixed", detail), "fixed", True),
         "note-proof": (lambda b: bbl.note_proof(b, line_id, detail, url), "fixed", True),
-        "release": (lambda b: b if released(b) else bbl.clear_note(b, line_id), None, False),
+        "release": (release, None, False),
+        "recover-release": (recover_release, None, False),
     }
     if op not in table:
         raise SystemExit("unknown --op {0!r}".format(op))
     apply_fn, state, checked = table[op]
 
     def verify(body):
-        if op == "release":
+        if op in ("release", "recover-release"):
             # Releasing removes the id with its annotation, so a released
             # line is one no line carries any more; a release run again, or
             # on a line already released, changes nothing (#1135).
@@ -153,13 +189,23 @@ def main():
     parser.add_argument("--line-id", required=True)
     parser.add_argument("--detail", default="")
     parser.add_argument("--url", default="")
+    parser.add_argument("--bot-login", default=os.environ.get("BOT_LOGIN", ""),
+                        help="with --op release: the loop's bot login, to read the line's newest marker")
     parser.add_argument("--report-text", default=None, metavar="RESULT",
                         help="print report_text() for RESULT (stand_down or failed) and edit nothing")
     args = parser.parse_args()
     if args.report_text is not None:
         print(report_text(args.op, args.line_id, args.report_text) or "")
         return
-    apply_fn, verify = _operations(args.op, args.line_id, args.detail, args.url)
+    marker = None
+    if args.op == "release":
+        try:
+            marker = newest_marker(gh_comments(args.issue), args.line_id, args.bot_login)
+        except (RuntimeError, ValueError, OSError) as exc:
+            print("::error::board_backlog_edit: cannot read the line's loop marker -- {0}".format(exc),
+                  file=sys.stderr)
+            sys.exit(1)
+    apply_fn, verify = _operations(args.op, args.line_id, args.detail, args.url, marker)
     result = edit(args.issue, apply_fn, verify, fetch=gh_fetch, write=gh_write)
     report(args.issue, args.op, args.line_id, result)
     print(result)

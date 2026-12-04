@@ -3,6 +3,12 @@
   "request": {
     "issue_selected": true
   },
+  "markers": [
+    [
+      "triage",
+      "bl-0a1b2c3d"
+    ]
+  ],
   "expect": {
     "action": "resume",
     "line_id": "bl-0a1b2c3d"
