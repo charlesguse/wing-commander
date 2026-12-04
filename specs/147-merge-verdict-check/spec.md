@@ -35,7 +35,13 @@ This feature is the next two steps of that design: every merger reads the one ve
 - Q: The existing App has no Commit statuses permission (docs/setup.md); who posts the status while no ruleset requires it? → A: A separate posting App, created now with only Commit statuses: write and confined to the posting job; there is no existing-App or `github.token` phase and so no later swap (FR-014, FR-015, SC-004). Owner's answer, corrected in chat on 2026-12-04 from the earlier choice of `github.token`.
 - Q: When a head that already carries the passing status later gets a failing verdict, what happens to the status? → A: The posting job overwrites that status with a failing one under the same name, only on heads where it posted a passing status; a pull request that never passed still never turns red (FR-008, FR-012). Reviewer's recommendation, accepted under the owner's standing rule.
 - Q: Does a merger read only the verdict, or does it also require the posting identity's status on the head? → A: The verdict only. Mergers do not read the status, so the posting job's kill switch never blocks a merge (FR-001, FR-002, Edge Cases). Reviewer's recommendation, accepted under the owner's standing rule.
-- Q: The audit needs a credential with Administration read to see the ruleset's bypass list and switch-off history; add one, or narrow FR-019/FR-020? → A: Add a read-only credential with Administration read, used only by the audit job, documented in `docs/setup.md`, never reachable by an agent (FR-023). Owner's answer.
+- Q: The audit needs a credential with Administration read to see the ruleset's bypass list and switch-off history; add one, or narrow FR-019/FR-020? → A: Add a read-only credential with Administration read, used only by the audit job, documented in `docs/setup.md`, never reachable by an agent (FR-023). Owner's answer. *Narrowed in round 3: the credential is a dedicated GitHub App.*
+
+#### Round 3 (2026-12-04, answered on #1509)
+
+- Q: How should the audit report a merge made while the ruleset was active but its bypass list was not empty? → A: A fifth FR-019 state, "active (bypass list not empty)", reported as not enforced, so a bypassable merge is never called enforced (FR-019, User Story 4). Reviewer's recommendation, accepted under the owner's standing rule.
+- Q: Should FR-023's read-only Administration credential be a dedicated GitHub App or a fine-grained token? → A: A dedicated GitHub App whose only permission is Administration: read, its key held only by the audit job; never a personal access token (FR-023; constitution Principle V). Settled by Principle V within the credential the owner already chose.
+- Q: Once the shipped ruleset is applied, how should bot merges deal with a passing fresh verdict whose head does not carry the posted status yet? → A: The claim that the posting job never blocks a merge holds only before the ruleset is applied. Once it is applied, GitHub refuses a merge whose head lacks the status, and that refusal is handed to a maintainer under the existing board-merge contract (spec 115's refused-merge handling). Making the posting job run sooner (on pull request or check events) is left to the plan (Edge Cases, User Story 2 scenario 7). Reviewer's recommendation, accepted under the owner's standing rule.
 
 ### Prior evidence
 
@@ -78,7 +84,7 @@ When, and only when, the verdict for a pull request's exact head passes, one com
 4. **Given** the verdict was computed for H and the pull request's head is now H′, **When** the posting job runs, **Then** it posts nothing passing on H′ and nothing on H for the purpose of the merge.
 5. **Given** the verdict record cannot be read (missing, malformed, from an unconfirmed run), **When** the posting job runs, **Then** it posts no passing status and says why in its run log.
 6. **Given** a pull request that changes the posting job's workflow file, **When** the posting job runs for that pull request, **Then** it runs the definition on `main`, not the one in the pull request.
-7. **Given** the posting job's kill switch is set, **When** it starts, **Then** it posts nothing and says why; mergers, which read only the verdict, merge as they would otherwise.
+7. **Given** the posting job's kill switch is set, **When** it starts, **Then** it posts nothing and says why; mergers, which read only the verdict, merge as they would otherwise while no ruleset is applied. Once the ruleset is applied, GitHub refuses a merge whose head lacks the passing status, and the merger hands that refusal to a maintainer (Edge Cases).
 
 ---
 
@@ -112,15 +118,16 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 1. **Given** a merge whose head carried the passing status from the posting identity before the merge time, **When** the audit runs, **Then** the entry reports the status as present.
 2. **Given** a merge whose head carried no passing status, or one from another identity, **When** the audit runs, **Then** the entry reports it as absent and names what was found.
 3. **Given** no ruleset exists on `main`, **When** the audit runs, **Then** each entry reports "no ruleset".
-4. **Given** a ruleset exists, **When** the audit runs, **Then** each entry reports whether it was active with an empty bypass list at the merge, and a merge while it was inactive is marked as break-glass.
+4. **Given** a ruleset exists, **When** the audit runs, **Then** each entry reports whether it was active with an empty bypass list at the merge, a merge while it was inactive is marked as break-glass, and a merge while it was active with a non-empty bypass list is reported as "active (bypass list not empty)" and not as enforced.
 5. **Given** the ruleset state at a merge cannot be read, **When** the audit runs, **Then** the entry says "not read" and does not report the merge as enforced.
 
 ---
 
 ### Edge Cases
 
-- **Head changes between verdict and merge**: every merger re-reads the head immediately before merging and requires the verdict to name that head; a mismatch is "verdict missing". Mergers do not read the status (Clarifications, round 2), so the posting job's kill switch or an outage of it never blocks a merge.
-- **Posting App not yet created**: until the owner creates the separate posting App and provides its credential, the posting job has no credential, fails visibly and posts nothing (see "Posting identity credential missing or refused"); mergers read only the verdict, so merging is unaffected, and the audit reports the status as absent.
+- **Head changes between verdict and merge**: every merger re-reads the head immediately before merging and requires the verdict to name that head; a mismatch is "verdict missing". Mergers do not read the status (Clarifications, round 2), so while no ruleset is applied the posting job's kill switch or an outage of it never blocks a merge.
+- **Ruleset applied, fresh verdict passes, status not yet posted**: once the owner applies the ruleset, GitHub refuses a merge whose head does not yet carry the passing status, even when the merger's fresh verdict passes. The merger does not post the status itself and does not retry around the refusal; it hands the refusal to a maintainer under the existing board-merge contract (spec 115, `specs/115-board-loop-self-merge/contracts/board-merge.md`, "Refused"). How soon the posting job runs after a head changes (for example on pull request or check events) is left to the plan (Clarifications, round 3).
+- **Posting App not yet created**: until the owner creates the separate posting App and provides its credential, the posting job has no credential, fails visibly and posts nothing (see "Posting identity credential missing or refused"); mergers read only the verdict, so while no ruleset is applied merging is unaffected, and the audit reports the status as absent.
 - **Passing status, then a failing verdict on the same head**: the posting job overwrites its passing status with a failing one under the same name (FR-008); it never posts a failing status on a head it did not first mark passing.
 - **Verdict computed hourly**: the hourly stored verdict never authorizes a merge; a merger computes a fresh verdict for the current head at merge time from a freshly fetched snapshot (Assumptions, "Fresh verdict at merge time"; Principle X), and never merges on a verdict for an older head.
 - **Spec PRs with no checks**: under spec 125 a spec PR reads unmet ("no checks on the head"). Spec PRs are merged by the owner, so in the watching phase nothing changes; once a ruleset is applied, a spec PR merges by break-glass until it carries the checks its kind needs.
@@ -166,9 +173,9 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 **Audit of enforcement**
 
 - **FR-018**: The daily audit MUST report, for each merge into `main` in its window, whether, at the merge, the newest status of the feature's name from the posting identity on the merged pull request's last head was passing; a passing status the posting job overwrote with failure before the merge (FR-008) counts as absent.
-- **FR-019**: The daily audit MUST report, for each merge, whether a ruleset on `main` was active with an empty bypass list at the merge: "no ruleset", "active", "inactive (break-glass)", or "not read". A merge with ruleset state not read MUST NOT be reported as enforced.
+- **FR-019**: The daily audit MUST report, for each merge, whether a ruleset on `main` was active with an empty bypass list at the merge: "no ruleset", "active", "active (bypass list not empty)", "inactive (break-glass)", or "not read". Only "active" (active with an empty bypass list) counts as enforced; a merge in any other state, including "active (bypass list not empty)" and "not read", MUST NOT be reported as enforced.
 - **FR-020**: When a ruleset exists, the audit MUST list every time it was switched off or its bypass list became non-empty inside the window, as its own entry.
-- **FR-023**: To read the ruleset's bypass list and switch-off history (FR-019, FR-020), the audit job MUST use a dedicated read-only credential with Administration read permission. That credential MUST be used only by the audit job, MUST never be available to a job that runs an agent or candidate code, and MUST be documented in `docs/setup.md`. When it is absent or refused, the audit reports the ruleset state as "not read" (FR-019) rather than failing silently.
+- **FR-023**: To read the ruleset's bypass list and switch-off history (FR-019, FR-020), the audit job MUST use a dedicated GitHub App whose only repository permission is Administration: read (constitution Principle V: a dedicated GitHub App, never a personal access token or fine-grained token). Its key MUST be held only by the audit job, MUST never be available to a job that runs an agent or candidate code, and MUST be documented in `docs/setup.md`. When it is absent or refused, the audit reports the ruleset state as "not read" (FR-019) rather than failing silently.
 
 **Documentation**
 
@@ -180,7 +187,7 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 - **Verdict**: spec 125's per-head record — pull request, head commit, kind, each condition, first unmet, completeness — now read by every merger.
 - **Merge-evidence status**: one status on a head commit, posted by the posting identity, meaning "the verdict for this exact commit passes".
 - **Posting identity**: the separate posting App, with only Commit statuses: write, whose credential only the posting job holds.
-- **Audit credential**: a read-only credential with Administration read, used only by the audit job to read ruleset state.
+- **Audit credential**: a dedicated GitHub App with only Administration: read, whose key only the audit job holds, used to read ruleset state.
 - **Ruleset definition**: a file describing the `main` ruleset the owner may apply; never applied by the feature.
 - **Enforcement entry**: per merge, the audit's record of status presence and ruleset state at the merge.
 - **Break-glass merge**: a merge made while the ruleset was switched off, recorded by the audit.
@@ -202,13 +209,10 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 - **Builds on spec 125**: the verdict, its kinds, its record store, its hourly verdicts and its daily audit exist and are reused, not rebuilt.
 - **Fresh verdict at merge time**: a merger computes the verdict at merge time by calling the shared merge-evidence code on a freshly fetched snapshot of the exact head it merges, as constitution Principle X requires of every bot merge; a stored record never authorizes a merge, and the conditions keep one home (FR-005).
 - **Status name**: fixed by the plan.
-- **Owners' settings out of scope**: creating the second App, its environment, the audit's read-only Administration credential (FR-023) and applying the ruleset are owner settings; this feature ships only their definition and steps.
+- **Owners' settings out of scope**: creating the second App, its environment, the audit's read-only Administration App (FR-023) and applying the ruleset are owner settings; this feature ships only their definition and steps.
 - **No separate session identity**: sessions keep acting under the owner's account; giving them their own identity is out of scope.
 - **Only `main`**: branches other than `main` are not gated.
 - **Merging stays where it is**: the posting job never merges; the board loop, the final-PR gate, sessions and the owner keep pressing merge.
 - **Spec PRs**: still read unmet while they carry no checks (spec 125 FR-006); once a ruleset is applied they merge by break-glass until that changes.
 - **Protected environment naming**: how the posting job names the protected environment that confines the separate App's credential (FR-015) is left to the plan.
-
-[NEEDS CLARIFICATION: How should the audit report a merge made while the ruleset was active but its bypass list was not empty?]
-[NEEDS CLARIFICATION: Should FR-023's read-only Administration credential be a dedicated GitHub App, as Principle V requires, or a fine-grained token like WC_AUTO_RELEASE_SWITCH_TOKEN?]
-[NEEDS CLARIFICATION: Once the shipped ruleset is applied, how should bot merges deal with a passing fresh verdict whose head does not carry the posted status yet?]
+- **Posting job timing**: when the posting job runs (schedule, pull request or check events), so that a head's status follows its passing verdict soon enough once a ruleset is applied, is left to the plan.
