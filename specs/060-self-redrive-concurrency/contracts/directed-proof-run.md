@@ -44,6 +44,28 @@ call uses to find the dispatched run, passed through
 | `readiness` | Yes | report-only, never merges (FR-068) |
 | `prove-gate` / `prove` | Yes (jointly, as `"prove"`) | the FR-002a-mandated target |
 
+### Board exclusion per stage (specs/148-directed-run-exclusion)
+
+Each aimable stage takes a side (`board_eligibility.DIRECTED_EXCLUSION`,
+held by `verify-directed-run-exclusion.py`):
+
+| Stage | On a directed run | Reason |
+|---|---|---|
+| `triage` | exclusion-checked | can close the issue |
+| `review` | exclusion-checked | comments on the issue |
+| `readiness` | exclusion-checked | comments on the issue |
+| `prove` (incl. `directed-recovery=true`) | exempt | an ordinary prove never consults the rule; admits its target by its own checks |
+
+A `directed-admission` job (`board-loop.yml`) runs for a directed `triage`,
+`review` or `readiness` dispatch. It reads the issue live and calls
+`board_eligibility.directed_admission()` only. Admitted: output
+`admitted=true`. Excluded: `admitted=false`, the step summary names the
+reason, artifact `directed-stand-down` (`{"reason": ...}`) is uploaded, the
+run concludes success and touches nothing on the issue. Unreadable,
+non-numeric or a PR: the job fails and nothing downstream runs. There is no
+override input. The prove step records such a run as `excluded`
+(proof-outcome-taxonomy.md).
+
 A changed path whose only executor (per the job-uses-graph, research.md
 D1) is `select`, `route`, or `fix` renders `directed_stage() == None` —
 FR-010a's "no directed run reaches the changed behaviour" — never a
