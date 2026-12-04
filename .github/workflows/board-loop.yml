@@ -6257,9 +6257,13 @@ jobs:
           BACKSTOP_HOLDS: ${{ steps.final-diff-backstop.outputs.holds }}
           BACKSTOP_HEAD_SHA: ${{ steps.final-diff-backstop.outputs.head-sha }}
           PAUSED: ${{ steps.killswitch-recheck.outputs.paused }}
+          BOT_LOGIN: ${{ steps.ctx.outputs.bot-slug }}[bot]
         run: |
           set -uo pipefail
           gh pr view "$PR_NUMBER" -R "$GITHUB_REPOSITORY" --json headRefOid,statusCheckRollup > "$RUNNER_TEMP/board-readiness-snapshot.json"
+          # specs/144-exact-head-evidence C1: the head the last converged
+          # review covered, read once; an unreadable list reads as none.
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" > "$RUNNER_TEMP/board-readiness-comments.json" || echo '[]' > "$RUNNER_TEMP/board-readiness-comments.json"
 
           python3 -I - <<'PYEOF'
           import json
@@ -6268,14 +6272,23 @@ jobs:
 
           sys.path.insert(0, os.path.join(os.environ["RUNNER_TEMP"], "wc-pristine", "scripts"))
           from board_readiness import evaluate_from_snapshot
+          from board_item_marker import last_converged_review_head
 
           runner_temp = os.environ["RUNNER_TEMP"]
           with open(os.path.join(runner_temp, "board-readiness-snapshot.json"), encoding="utf-8") as fh:
               snapshot = json.load(fh)
+          try:
+              with open(os.path.join(runner_temp, "board-readiness-comments.json"), encoding="utf-8") as fh:
+                  pages = json.load(fh)
+              comments = [c for page in pages for c in (page if isinstance(page, list) else [page])]
+          except (OSError, ValueError, TypeError):
+              comments = []
+          reviewed_head = last_converged_review_head(
+              int(os.environ["PR_NUMBER"]), comments, os.environ["BOT_LOGIN"])
 
           decision = evaluate_from_snapshot(
               snapshot, 0, os.environ["BACKSTOP_HOLDS"] == "true",
-              os.environ["PAUSED"] == "true")
+              os.environ["PAUSED"] == "true", reviewed_head=reviewed_head)
 
           with open(os.path.join(runner_temp, "board-readiness-decision.json"), "w", encoding="utf-8") as fh:
               json.dump(decision, fh)

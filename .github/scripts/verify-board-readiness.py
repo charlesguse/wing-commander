@@ -47,6 +47,10 @@ FIXTURES_DIR = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "tests", "board-readiness")
 
 EXPECTED_CASES = {
+    # specs/144-exact-head-evidence: the reviewed-head condition and the
+    # SKIPPED-aggregate reading of the shared gate-suite reader.
+    "exact-head-moved", "exact-head-none", "exact-head-malformed",
+    "exact-head-skipped-lint-only", "exact-head-skipped-beside-success",
     "stale-check-summary", "no-checks", "open-findings",
     "backstop-breach", "kill-switch-set", "all-clear",
     # specs/093-not-ready-board-release FR-005: the unmet condition's
@@ -292,7 +296,8 @@ def run():
         got = evaluate_from_snapshot(
             spec["snapshot"], spec["open_in_scope_findings"],
             spec["backstop_holds"], spec["kill_switch_paused"],
-            now=spec.get("now"))
+            now=spec.get("now"),
+            reviewed_head=spec.get("reviewed_head", spec["snapshot"].get("headRefOid")))
         expected = spec["expected"]
 
         ok = got["ready"] == expected["ready"]

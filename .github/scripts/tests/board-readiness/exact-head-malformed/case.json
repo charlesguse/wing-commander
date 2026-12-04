@@ -1,0 +1,13 @@
+{
+  "snapshot": {
+    "headRefOid": "bbbb222",
+    "statusCheckRollup": [
+      {"name": "lint", "workflowName": "lint · workflows", "status": "COMPLETED", "conclusion": "SUCCESS"}
+    ]
+  },
+  "reviewed_head": "not-a-sha",
+  "open_in_scope_findings": 0,
+  "backstop_holds": true,
+  "kill_switch_paused": false,
+  "expected": {"ready": false, "reason_contains": "covered none found", "unmet_class": "head-moved"}
+}

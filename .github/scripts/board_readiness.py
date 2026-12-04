@@ -20,8 +20,12 @@ import json
 import re
 import sys
 
-CONDITIONS = ("checks_green", "gate_suite_green", "zero_open_findings",
-              "backstop_holds", "kill_switch_clear")
+CONDITIONS = ("checks_green", "gate_suite_green", "reviewed_head_matches",
+              "zero_open_findings", "backstop_holds", "kill_switch_clear")
+
+# A commit SHA as the marker records it (full 40 hex; the fixtures use
+# abbreviated heads, so 7 or more is read as a SHA).
+_HEX40_RE = re.compile(r"[0-9a-fA-F]{7,40}")
 
 
 GREEN_STATES = ("SUCCESS", "NEUTRAL", "SKIPPED")
@@ -181,11 +185,14 @@ def _gate_suite_green(rollup):
     among any repository's same-named jobs, rather than a `name` guess
     that never matches a real rollup entry. Only the lint job's newest
     result counts (latest_per_check)."""
-    for entry in latest_per_check(rollup):
-        name = entry.get("name") or entry.get("context") or ""
-        if name == "lint" and is_gate_suite_workflow(entry.get("workflowName")):
-            return _entry_state(entry) in GREEN_STATES
-    return False
+    # specs/144-exact-head-evidence C2: a SKIPPED `lint` aggregate did not
+    # run the suite, so it is passed over, never read as green. Green needs
+    # at least one remaining lint entry, every one SUCCESS or NEUTRAL.
+    lint = [entry for entry in latest_per_check(rollup)
+            if (entry.get("name") or entry.get("context") or "") == "lint"
+            and is_gate_suite_workflow(entry.get("workflowName"))
+            and _entry_state(entry) != "SKIPPED"]
+    return bool(lint) and all(_entry_state(e) in ("SUCCESS", "NEUTRAL") for e in lint)
 
 
 # How long after its last unit concluded a missing `lint` aggregate still
@@ -294,7 +301,7 @@ def _unmet_class(rollup, checks_green):
 
 
 def evaluate_from_snapshot(snapshot, open_in_scope_findings, backstop_holds,
-                            kill_switch_paused, now=None):
+                            kill_switch_paused, now=None, reviewed_head=None):
     """snapshot: {"headRefOid": str, "statusCheckRollup": [{"state"|
     "conclusion": str, "name"|"context": str, "workflowName": str}, ...]}
     -- the `gh pr view --json headRefOid,statusCheckRollup` shape, fetched
@@ -309,12 +316,25 @@ def evaluate_from_snapshot(snapshot, open_in_scope_findings, backstop_holds,
     zero_open_findings = open_in_scope_findings == 0
     kill_switch_clear = not kill_switch_paused
 
-    ready = (checks_green and gate_suite_green and zero_open_findings
-             and backstop_holds and kill_switch_clear)
+    # Contract C1: only a review that covered this exact head counts. A
+    # malformed or empty reviewed head reads as none found.
+    reviewed = reviewed_head if (isinstance(reviewed_head, str)
+                                 and _HEX40_RE.fullmatch(reviewed_head)) else None
+    reviewed_head_matches = bool(
+        reviewed and head_sha and reviewed.lower() == str(head_sha).lower())
+
+    ready = (checks_green and gate_suite_green and reviewed_head_matches
+             and zero_open_findings and backstop_holds and kill_switch_clear)
 
     unmet_reason = None
     unmet_class = None
-    if not ready:
+    others_met = (checks_green and gate_suite_green and zero_open_findings
+                  and backstop_holds and kill_switch_clear)
+    if not ready and others_met:
+        unmet_class = "head-moved"
+        unmet_reason = ("the last converged review covered {0}, not head_sha {1}".format(
+            reviewed or "none found", head_sha))
+    elif not ready:
         # Open findings, a breached backstop or the kill switch stay unmet
         # when the checks finish, so they are durable whatever the rollup
         # says.
@@ -370,6 +390,8 @@ def evaluate_from_snapshot(snapshot, open_in_scope_findings, backstop_holds,
         "head_sha": head_sha,
         "checks_green": checks_green,
         "gate_suite_green": gate_suite_green,
+        "reviewed_head": reviewed,
+        "reviewed_head_matches": reviewed_head_matches,
         "open_findings": open_in_scope_findings,
         "backstop_holds": backstop_holds,
         "ready": ready,
@@ -403,7 +425,8 @@ def main():
     payload = json.load(sys.stdin)
     decision = evaluate_from_snapshot(
         payload["snapshot"], payload["open_in_scope_findings"],
-        payload["backstop_holds"], payload["kill_switch_paused"])
+        payload["backstop_holds"], payload["kill_switch_paused"],
+        reviewed_head=payload.get("reviewed_head"))
     print(json.dumps(decision))
 
 
