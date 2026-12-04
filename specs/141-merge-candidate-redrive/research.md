@@ -38,7 +38,7 @@ No `[NEEDS CLARIFICATION]` markers remain in spec.md; the spec's Clarifications 
 
 ## D7 Record markers and the proof list's record rule
 
-- **Decision**: all bodies start with a hidden marker line, `<!-- wing-commander:merge-redrive kind=candidate|set-apart reason=R run=ID -->`. Spec 124's record rule ignores comments carrying the `wing-commander:merge-redrive` marker, so a candidate never counts as a proof (FR-009). Bodies never contain the words "proven" or "not proven"; a gate fixture checks it.
+- **Decision**: all bodies start with a hidden marker line, `<!-- wing-commander:merge-redrive: {"kind": "candidate|set-apart", "reason": "R", "run": "ID"} -->`, written and read through `board_item_marker.render_marker()`/`marker_regexes()` (the marker wrapper's one home). Spec 124's record rule ignores comments carrying the `wing-commander:merge-redrive` marker, so a candidate never counts as a proof (FR-009). Bodies never contain the words "proven" or "not proven"; a gate fixture checks it.
 - **Rationale**: spec 124 counts comments by form; a bot comment with the marker is set apart explicitly.
 
 ## D8 Attempt status in the proof list

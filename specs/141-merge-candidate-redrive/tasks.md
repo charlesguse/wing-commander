@@ -20,7 +20,7 @@
 **Purpose**: The shared rules every story reads. No story starts before these.
 
 - [X] T003 Add the single "who drives this merge" rule (`merge_driver`: `board-loop` | `merge-redrive`) to `.github/scripts/board_prove.py`, consulted by both mechanisms (FR-003, research D-rule); add the new outcome reasons `paused`, `agent-bearing`, `not-dispatchable-unattended` next to `OUTCOME_REASONS`
-- [X] T004 Create `.github/scripts/merge_redrive.py` with the marker builder/parser per `contracts/record-markers.md` (`<!-- wing-commander:merge-redrive kind=… reason=… run=… -->`) and `attempt_status(outcome)` per `data-model.md` (Attempt status): `success`/`failure` → candidate, every other reason → set-apart
+- [X] T004 Create `.github/scripts/merge_redrive.py` with the marker builder/parser per `contracts/record-markers.md` (`<!-- wing-commander:merge-redrive: {"kind": …, "reason": …, "run": …} -->`) and `attempt_status(outcome)` per `data-model.md` (Attempt status): `success`/`failure` → candidate, every other reason → set-apart
 - [X] T005 Add to `.github/scripts/merge_redrive.py` the dispatchable-set narrowing (Dispatchable set in `data-model.md`): start from `is_safe_redrive_target`, drop `board-loop.yml`, paused wrappers (kill-switch variable per wrapper) and agent-bearing wrappers (any job passing a model credential to the agent action, applied by deterministic code, FR-006), keeping the drop reason per workflow (FR-002, FR-005, FR-006)
 
 **Checkpoint**: Shared decision logic exists; stories can begin.

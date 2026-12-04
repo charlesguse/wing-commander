@@ -38,11 +38,14 @@ from board_prove import (  # noqa: E402
     actions_only, merge_driver, pull_changed_paths, reach, reaching_workflows,
     redrive_target, scan_dispatchable_and_uses_graph,
 )
+from board_item_marker import marker_regexes, read_marker_payload, render_marker  # noqa: E402
 
 MARKER_NAME = "wing-commander:merge-redrive"
-MARKER_RE = re.compile(
-    r"<!--\s*" + re.escape(MARKER_NAME)
-    + r"\s+kind=(candidate|set-apart)\s+reason=([\w-]+)\s+run=(\S+?)\s*-->")
+# The wrapper is board_item_marker's (CLAUDE.md single home): the payload
+# is {kind, reason, run} as JSON, read back by read_marker_payload().
+MARKER_RE, MARKER_OPEN_RE = marker_regexes(MARKER_NAME)
+MARKER_KINDS = ("candidate", "set-apart")
+REASON_TOKEN_RE = re.compile(r"[\w-]+")
 BOARD_LOOP_WORKFLOW = ".github/workflows/board-loop.yml"
 PAUSE_VAR_RE = re.compile(r"vars\.(WING_COMMANDER_[A-Z0-9_]+_PAUSED)")
 # A credential handed to anything: a `with:`/`secrets:`/`env:` key naming a
@@ -73,20 +76,25 @@ REASON_TEXT = {
 
 def build_marker(kind, reason, run_id=None):
     """The hidden first line of every comment this step posts."""
-    if kind not in ("candidate", "set-apart"):
+    if kind not in MARKER_KINDS:
         raise ValueError("kind must be candidate or set-apart: {0}".format(kind))
     if reason not in ALL_REASONS:
         raise ValueError("unknown reason: {0}".format(reason))
-    return "<!-- {0} kind={1} reason={2} run={3} -->".format(
-        MARKER_NAME, kind, reason, run_id or "none")
+    return render_marker(MARKER_NAME, {"kind": kind, "reason": reason,
+                                       "run": str(run_id or "none")})
 
 
 def parse_marker(body):
     """{kind, reason, run} for a comment body carrying the marker, else None."""
-    match = MARKER_RE.search(body or "")
-    if not match:
+    payload = read_marker_payload(body, MARKER_RE, MARKER_OPEN_RE)
+    if not payload:
         return None
-    return {"kind": match.group(1), "reason": match.group(2), "run": match.group(3)}
+    kind, reason, run = payload.get("kind"), payload.get("reason"), payload.get("run")
+    if kind not in MARKER_KINDS or not all(isinstance(v, str) for v in (reason, run)):
+        return None
+    if not REASON_TOKEN_RE.fullmatch(reason) or not run or any(c.isspace() for c in run):
+        return None
+    return {"kind": kind, "reason": reason, "run": run}
 
 
 def has_marker(comments):

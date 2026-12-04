@@ -12,7 +12,7 @@
 - State transitions: `claimed` (comment created) → `dispatched` → `finished(success|failure)` → candidate record; or → set-apart notice for any other end.
 
 ## Record / notice (one PR comment, edited in place)
-- Marker: `<!-- wing-commander:merge-redrive kind=candidate|set-apart reason=R run=ID -->`.
+- Marker: `<!-- wing-commander:merge-redrive: {"kind": "candidate|set-apart", "reason": "R", "run": "ID"} -->`.
 - Candidate body: run link, workflow, conclusion, run commit (flagging when it differs from the merge commit), the sentence that it is a candidate and not a proof.
 - Set-apart body: reason, reaching workflows, "the proof stays manual".
 

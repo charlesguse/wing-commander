@@ -5,9 +5,10 @@
 First line of every comment this step posts:
 
 ```text
-<!-- wing-commander:merge-redrive kind=candidate|set-apart reason=<reason> run=<run id or none> -->
+<!-- wing-commander:merge-redrive: {"kind": "candidate|set-apart", "reason": "<reason>", "run": "<run id or none>"} -->
 ```
 
+- The wrapper is `board_item_marker.render_marker()`'s and is read back with `marker_regexes()` / `read_marker_payload()` (the marker's one home, verify-convergence-single-home); `run` is a string.
 - `reason` is one of `OUTCOME_REASONS` plus `paused`, `agent-bearing`, `not-dispatchable-unattended`.
 - Spec 124's record rule ignores any comment carrying this marker (FR-009).
 - Bodies never say a change is proven or not proven.

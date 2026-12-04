@@ -21,6 +21,7 @@ import yaml
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import merge_redrive as mr  # noqa: E402
+import board_item_marker as bim  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(HERE))
 FIXTURES = os.path.join(HERE, "tests", "merge-redrive")
@@ -111,6 +112,10 @@ def check_outcome_rules():
     marker = mr.build_marker("candidate", "success", 5)
     if mr.parse_marker(marker) != {"kind": "candidate", "reason": "success", "run": "5"}:
         problems.append("the marker does not round-trip")
+    # The wrapper's one home is board_item_marker (verify-convergence-single-home).
+    if bim.read_marker_payload(marker, *bim.marker_regexes(mr.MARKER_NAME)) != {
+            "kind": "candidate", "reason": "success", "run": "5"}:
+        problems.append("the marker is not board_item_marker's render_marker() shape")
     if not mr.is_agent_bearing("jobs:\n  a:\n    steps:\n      - uses: x/y@v1\n        with:\n          anthropic_api_key: ${{ secrets.K }}\n"):
         problems.append("is_agent_bearing misses a credential passed in `with:`")
     if mr.is_agent_bearing("jobs:\n  a:\n    steps:\n      - run: echo hi\n"):
