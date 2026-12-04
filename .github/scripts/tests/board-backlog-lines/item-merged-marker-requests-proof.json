@@ -1,0 +1,15 @@
+{
+  "body": "- [ ] first [wc:bl-0a1b2c3d in-progress]\n",
+  "request": {
+    "issue_selected": true
+  },
+  "pr_states": {"7": "merged"},
+  "active_runs": [],
+  "markers": [
+    ["merged", "bl-0a1b2c3d", 7]
+  ],
+  "expect": {
+    "recover": [{"line_id": "bl-0a1b2c3d", "pr": 7, "action": "tick", "proof": true}]
+  },
+  "op": "line-item"
+}

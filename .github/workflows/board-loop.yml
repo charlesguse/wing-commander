@@ -1000,18 +1000,23 @@ jobs:
           PYEOF
           )" || { echo "::error::board-loop: the backlog line request could not be built -- no backlog line is taken this run (specs/121)."; exit 1; }
 
-          # specs/139 FR-006/FR-008, FR-012: the live PR state of every PR a
-          # line's newest loop marker names, and the branches with a queued
-          # or running run, are read here; the rule over them is
-          # board_backlog_lines.decide_line_item() alone. A PR whose state
-          # cannot be read is "unreadable" and changes nothing; no run list
-          # means a merged PR waits.
+          # specs/139 FR-006/FR-008, FR-012: the live state and head branch
+          # of every PR a line's newest loop marker names, and the branches
+          # with a queued or running run, are read here; the rule over them
+          # is board_backlog_lines.decide_line_item() alone, which matches a
+          # run to a line by the PR's head branch. A PR whose state cannot be
+          # read is "unreadable" and changes nothing; no run list means a
+          # merged PR waits.
           pr_states='{}'
+          pr_branches='{}'
           while read -r named_pr; do
             [ -n "$named_pr" ] || continue
-            pr_state="$(gh pr view "$named_pr" -R "$GITHUB_REPOSITORY" --json state,mergedAt \
-              --jq 'if .mergedAt != null then "merged" elif .state == "CLOSED" then "closed" elif .state == "OPEN" then "open" else "unreadable" end' 2>/dev/null)" || pr_state=unreadable
+            pr_view="$(gh pr view "$named_pr" -R "$GITHUB_REPOSITORY" --json state,mergedAt,headRefName \
+              --jq '[(if .mergedAt != null then "merged" elif .state == "CLOSED" then "closed" elif .state == "OPEN" then "open" else "unreadable" end), (.headRefName // "")] | @tsv' 2>/dev/null)" || pr_view=unreadable
+            pr_state="" pr_branch=""
+            IFS=$'\t' read -r pr_state pr_branch <<<"$pr_view" || true
             pr_states="$(jq -c --arg n "$named_pr" --arg s "${pr_state:-unreadable}" '. + {($n): $s}' <<<"$pr_states")"
+            pr_branches="$(jq -c --arg n "$named_pr" --arg b "$pr_branch" '. + {($n): $b}' <<<"$pr_branches")"
           done < <(jq '. + {op: "line-prs"}' <<<"$request" | python3 .github/scripts/board_backlog_lines.py | jq -r '.[]')
           active_runs='[]'
           runs_unknown=true
@@ -1021,8 +1026,8 @@ jobs:
           else
             active_runs='[]'
           fi
-          decision="$(jq -c --argjson states "$pr_states" --argjson runs "$active_runs" --argjson unknown "$runs_unknown" \
-            '. + {op: "line-item", pr_states: $states, active_runs: $runs, runs_unknown: $unknown}' <<<"$request" \
+          decision="$(jq -c --argjson states "$pr_states" --argjson branches "$pr_branches" --argjson runs "$active_runs" --argjson unknown "$runs_unknown" \
+            '. + {op: "line-item", pr_states: $states, pr_branches: $branches, active_runs: $runs, runs_unknown: $unknown}' <<<"$request" \
             | python3 .github/scripts/board_backlog_lines.py)" \
             || { echo "::error::board-loop: the backlog line decision failed -- no backlog line is taken this run (specs/121)."; exit 1; }
 

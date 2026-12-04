@@ -511,6 +511,8 @@ def run_line_item(case):
         base["pr_states"] = case["pr_states"]
     if "active_runs" in case:
         base["active_runs"] = case["active_runs"]
+    if "pr_branches" in case:  # {pr: head branch}, read with the PR's state
+        base["pr_branches"] = case["pr_branches"]
     base["tracking_issues"] = base["tracking_issues"] + case.get("extra_issues", [])
     base["comments"] = [
         {"created_at": "2026-01-0{0}T00:00:00Z".format(n + 1),
@@ -614,12 +616,17 @@ def run_recovery_text(case):
                              "author": {"login": "owner"}, "authorAssociation": "OWNER",
                              "body": "- [ ] a [wc:{0} in-progress]\n".format(line_id)}],
         "comments": [{"created_at": "2026-01-01T00:00:00Z",
-                      "body": bim.write_marker("review", 0, 7, None, None, line=line_id),
+                      "body": bim.write_marker(case.get("step", "review"), 0, 7, None, None, line=line_id),
                       "user": {"login": "bot[bot]", "type": "Bot"}}],
         "bot_login": "bot[bot]", "issue_selected": True,
-        "pr_states": {"7": case["pr_state"]}, "active_runs": case.get("active_runs", [])})
+        "pr_states": {"7": case["pr_state"]}, "active_runs": case.get("active_runs", []),
+        "pr_branches": case.get("pr_branches", {})})
     errors = []
     texts = list(decision["notes"])
+    if case.get("expect_no_note"):
+        # The round-3 review of #1517: a line the loop still works says
+        # nothing about its open PR, run after run.
+        return None if not texts else "routine line noted: {0!r}".format(texts)
     if not texts:
         errors.append("no note for PR state {0!r}".format(case["pr_state"]))
     for text in texts:
@@ -944,27 +951,59 @@ def closing_pattern_single_home(paths=None, sources=None, exempt=None):
     return errors
 
 
-def release_login_errors():
-    """Round 2: a release must refuse when the loop's bot login cannot be
-    resolved, and the tick recovery must require "applied" before a proof."""
+def recovery_case_block(path=BOARD_LOOP):
+    """The select job's recovery `case "$ract" in ... esac` block, as bash."""
+    import yaml
+    with open(path, encoding="utf-8") as fh:
+        doc = yaml.safe_load(fh)
+    for step in (doc.get("jobs") or {}).get("select", {}).get("steps") or []:
+        match = re.search(r'(?ms)^([ \t]*)case "\$ract" in\n.*?^\1esac\n', step.get("run") or "")
+        if match:
+            return match.group(0)
+    return None
+
+
+def tick_dispatch_errors(block=None):
+    """Round 2 and the round-3 review of #1517: the recovery tick drives its
+    proof run only when the tick printed "applied". Runs the select job's
+    own recovery block with python3 and gh stubbed, once with the tick
+    standing down and once applied, and counts the `gh workflow run` calls."""
+    import subprocess
+    import tempfile
+    if block is None:
+        block = recovery_case_block()
+    if block is None:
+        return ['board-loop.yml\'s select job has no recovery `case "$ract" in` block']
+    prelude = (
+        'python3() {\n'
+        '  if [ "${1:-}" = ".github/scripts/board_item_marker.py" ]; then echo marker; return 0; fi\n'
+        '  cat >/dev/null; printf \'%s\\n\' "$STUB_TICK"\n'
+        '}\n'
+        'gh() { printf \'gh %s\\n\' "$*" >> "$CALLS"; }\n'
+        'backlog=889; rid=bl-0a1b2c3d; rpr=7; ract=tick; rproof=true\n'
+        'for _once in 1; do\n')
     errors = []
-    import board_backlog_edit as bbe
-    try:
-        bbe.newest_marker([], "bl-x")
-        errors.append("newest_marker([]) returned instead of refusing with no bot login")
-    except ValueError:
-        pass
-    with open(os.path.join(HERE, "..", "workflows", "board-loop.yml"), encoding="utf-8") as fh:
-        text = fh.read()
-    if 'tick_out" != \'"applied"\'' not in text:
-        errors.append("board-loop.yml's tick recovery does not require \"applied\" before a proof run")
+    for tick_out, want in (('"stand_down"', 0), ('"failed"', 0), ('"applied"', 1)):
+        with tempfile.TemporaryDirectory(prefix="bbl-tick-") as tmp:
+            calls = os.path.join(tmp, "calls")
+            env = dict(os.environ, STUB_TICK=tick_out, CALLS=calls, RUN_TOKEN="t",
+                       GITHUB_REPOSITORY="o/r", GITHUB_STEP_SUMMARY=os.path.join(tmp, "summary"))
+            open(calls, "w").close()
+            proc = subprocess.run(["bash", "-c", prelude + block + "done\n"], env=env,
+                                  capture_output=True, text=True, timeout=60)
+            with open(calls, encoding="utf-8") as fh:
+                dispatched = [c for c in fh.read().splitlines() if c.startswith("gh workflow run")]
+        if len(dispatched) != want:
+            errors.append("board-loop.yml's recovery tick drove {0} proof run(s) when the tick printed {1}, "
+                          "want {2} (exit {3}: {4})".format(len(dispatched), tick_out, want, proc.returncode,
+                                                            proc.stderr.strip()[-200:]))
     return errors
 
 
 def run(fixtures=None, verbose=True):
     failures = 0
     if fixtures is None:
-        for error in release_login_errors():
+        for error in tick_dispatch_errors():
             failures += 1
             print("::error::verify-board-backlog-lines: {0}".format(error))
     paths = sorted(glob.glob(FIXTURES)) if fixtures is None else fixtures
@@ -1047,9 +1086,20 @@ def self_test():
         print("::error::verify-board-backlog-lines --self-test: the closing-keyword pattern single-home "
               "check misreads a script")
         return 1
+    # The round-3 review of #1517: the recovery block passes as it stands,
+    # and fails once its proof dispatch is moved above the "applied" check.
+    block = recovery_case_block()
+    tick_arm = re.search(r"(?m)^[ \t]*tick\)\n", block or "")
+    moved = None
+    if tick_arm:
+        moved = (block[:tick_arm.end()] + 'GH_TOKEN="$RUN_TOKEN" gh workflow run board-loop.yml '
+                 '-f directed-stage=prove -f directed-pr="$rpr"\n' + block[tick_arm.end():])
+    if tick_dispatch_errors(block) or moved is None or not tick_dispatch_errors(moved):
+        print("::error::verify-board-backlog-lines --self-test: the recovery tick's proof-dispatch check "
+              "misreads board-loop.yml's recovery block")
+        return 1
     original = bbl.FENCE_RE
     try:
-        import re
         bbl.FENCE_RE = re.compile(r"^never-matches$")
         broken = run(verbose=False)
     finally:

@@ -570,14 +570,23 @@ def _pr_state(pr_states, pr):
     return state if state in ("open", "merged", "closed") else "unreadable"
 
 
+# The marker steps the prove job writes: a line whose newest marker is one
+# of these had its proof run, so a recovery tick requests none.
+PROOF_STEPS = ("prove", "proven")
+
+
 def _recover_lines(lines, by_id, markers, request, issue, out):
     """specs/139 FR-006, FR-008, FR-017, FR-019 (contracts/line-recovery.md
     rules 2-5): fills `out`'s claimed_outside, recover, unrecorded_holds and
     notes, and returns the ids the loop must neither resume nor keep the
-    board for. Pure over `request`'s pr_states and active_runs."""
-    from board_eligibility import AWAITING_MERGE_STEP, HANDED_OVER_STEP
+    board for. Pure over `request`'s pr_states, pr_branches and
+    active_runs."""
     from board_item_marker import STALLED_STEP
-    active = {str(a) for a in request.get("active_runs") or []}
+    # active_runs holds the head branches of queued or running pull_request
+    # runs; pr_branches maps a PR number to its head branch, so a merge or
+    # review-fixup run on a branch whose name lacks the line id still counts.
+    active = {str(a) for a in request.get("active_runs") or [] if a}
+    pr_branches = request.get("pr_branches") or {}
     pr_states = request.get("pr_states") or {}
     skip = set()
     for line in lines:
@@ -607,19 +616,23 @@ def _recover_lines(lines, by_id, markers, request, issue, out):
             if request.get("runs_unknown"):
                 out["notes"].append("line {0}: PR #{1} merged but the run list could not be read -- "
                                     "waiting".format(line_id, pr))
-            elif str(pr) in active or any(line_id in ref for ref in active):
-                # An entry is a PR number or a head branch naming the line id.
+            elif pr_branches.get(str(pr)) in active or any(line_id in ref for ref in active):
+                # The PR's own head branch, or a branch naming the line id.
                 out["notes"].append("line {0}: PR #{1} merged but a run for it is still active -- "
                                     "waiting".format(line_id, pr))
             else:
-                # The marker record cannot show whether a proof ran, so only a
-                # "prove" marker (a proof already driven) skips it; a "merged"
-                # marker alone must not re-request one once "prove" follows.
+                # Only a prove-job marker (prove, proven) shows a proof ran; a
+                # "merged" marker shows only that the merge job ran, so its
+                # line is ticked with a recovery proof requested (rule 3).
                 out["recover"].append({"line_id": line_id, "pr": pr, "action": "tick",
-                                       "proof": step not in ("prove", "merged")})
+                                       "proof": step not in PROOF_STEPS})
         else:
-            out["notes"].append("line {0}: PR #{1} is {2} -- nothing changes".format(
-                line_id, pr, "unreadable" if state == "unreadable" else "open"))
+            # An open PR on a line the loop still works (resumed, awaiting a
+            # merge) is routine and noted nowhere; a held line waiting on its
+            # open PR, and any PR whose state is unreadable, are (rule 4).
+            if state == "unreadable" or step == STALLED_STEP or line["state"] == "held":
+                out["notes"].append("line {0}: PR #{1} is {2} -- nothing changes".format(
+                    line_id, pr, "unreadable" if state == "unreadable" else "open"))
             if step == STALLED_STEP:
                 skip.add(line_id)
     return skip
@@ -652,8 +665,9 @@ def decide_line_item(request):
     issue's comments), bot_login, issue_selected (an eligible issue was
     selected), switch, paused, constitution_text (None when unreadable),
     and for specs/139-backlog-line-recovery pr_states ({pr: open|merged|
-    closed|unreadable}; an absent PR is unreadable) and active_runs (the
-    PRs or branches with a queued or running run).
+    closed|unreadable}; an absent PR is unreadable), pr_branches ({pr:
+    head branch}) and active_runs (the head branches with a queued or
+    running run).
 
     The 139 outputs, empty by default: `claimed_outside` (an unchecked
     in-progress line no qualifying loop marker names -- never resumed,

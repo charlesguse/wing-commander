@@ -1,5 +1,6 @@
 {
   "op": "recovery-text",
   "pr_state": "merged",
-  "active_runs": ["7"]
+  "active_runs": ["review-fixup/7-round-2"],
+  "pr_branches": {"7": "review-fixup/7-round-2"}
 }
