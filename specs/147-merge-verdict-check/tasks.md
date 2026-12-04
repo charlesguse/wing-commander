@@ -33,14 +33,14 @@
 
 **Independent Test**: passing verdict merges; head change blocks until a new verdict passes; the single-home gate fails on a planted condition copy.
 
-- [ ] T008 [P] [US1] Unit tests for `board_merge.decide()` reading `fresh_verdict()` (pass, unmet with first unmet reported, stale head, read failure = no verdict, switches still gate) in `.github/scripts/tests/test_board_merge_verdict.py`
-- [ ] T009 [P] [US1] Unit tests for `lifecycle_merge_preconditions.evaluate()` reading `fresh_verdict()` (same cases; kill switch `WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED` and `WING_COMMANDER_LIFECYCLE_AUTO_MERGE` stay in the merger) in `.github/scripts/tests/test_lifecycle_merge_verdict.py`
-- [ ] T010 [P] [US1] Write gate `.github/scripts/verify-merge-verdict-single-home.py` with a planted-copy failing fixture under `.github/scripts/fixtures/merge-evidence/single-home/` (FR-005, SC-002)
-- [ ] T011 [US1] Rewrite `board_merge.decide()` in `.github/scripts/board_merge.py` to call `fresh_verdict()` and delete its own condition code; keep `WING_COMMANDER_BOARD_AUTO_MERGE` and kill switches; record verdict and head on merge and refusal (FR-001, FR-006)
-- [ ] T012 [US1] Rewrite `lifecycle_merge_preconditions.evaluate()` in `.github/scripts/lifecycle_merge_preconditions.py` the same way; switches stay (FR-002, FR-006)
-- [ ] T013 [US1] Update the merge steps in `.github/workflows/board-loop.yml` and `.github/workflows/lifecycle-review-gate.yml` to pass the verdict/head into the merge record and report first unmet; keep refused-merge handoff to a maintainer (spec Edge Cases)
-- [ ] T014 [US1] Register `verify-merge-verdict-single-home.py` in `.github/scripts/run-local-gates.py` and `.github/workflows/lint-workflows.yml`
-- [ ] T015 [US1] Amend live contracts `specs/115-board-loop-self-merge/contracts/board-merge.md` and `specs/062-lifecycle-review-gate/contracts/readiness-and-merge.md` to say the merge decides solely from the verdict for the exact head, switches excepted (FR-022)
+- [X] T008 [P] [US1] Unit tests for `board_merge.decide()` reading `fresh_verdict()` (pass, unmet with first unmet reported, stale head, read failure = no verdict, switches still gate) in `.github/scripts/tests/test_board_merge_verdict.py`
+- [X] T009 [P] [US1] Unit tests for `lifecycle_merge_preconditions.evaluate()` reading `fresh_verdict()` (same cases; kill switch `WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED` and `WING_COMMANDER_LIFECYCLE_AUTO_MERGE` stay in the merger) in `.github/scripts/tests/test_lifecycle_merge_verdict.py`
+- [X] T010 [P] [US1] Write gate `.github/scripts/verify-merge-verdict-single-home.py` with a planted-copy failing fixture under `.github/scripts/fixtures/merge-evidence/single-home/` (FR-005, SC-002)
+- [X] T011 [US1] Rewrite `board_merge.decide()` in `.github/scripts/board_merge.py` to call `fresh_verdict()` and delete its own condition code; keep `WING_COMMANDER_BOARD_AUTO_MERGE` and kill switches; record verdict and head on merge and refusal (FR-001, FR-006)
+- [X] T012 [US1] Rewrite `lifecycle_merge_preconditions.evaluate()` in `.github/scripts/lifecycle_merge_preconditions.py` the same way; switches stay (FR-002, FR-006)
+- [X] T013 [US1] Update the merge steps in `.github/workflows/board-loop.yml` and `.github/workflows/lifecycle-review-gate.yml` to pass the verdict/head into the merge record and report first unmet; keep refused-merge handoff to a maintainer (spec Edge Cases)
+- [X] T014 [US1] Register `verify-merge-verdict-single-home.py` in `.github/scripts/run-local-gates.py` and `.github/workflows/lint-workflows.yml`
+- [X] T015 [US1] Amend live contracts `specs/115-board-loop-self-merge/contracts/board-merge.md` and `specs/062-lifecycle-review-gate/contracts/readiness-and-merge.md` to say the merge decides solely from the verdict for the exact head, switches excepted (FR-022)
 - [ ] T016 [US1] Rewrite CLAUDE.md's fix-PR merge rule as a separate commit: compute `python3 -I .github/scripts/wc_merge_evidence.py verdict --pr N --head SHA` fresh, never read the ledger, the verdict wins (FR-007); flag the wording in the PR for owner approval (rules agents run under)
 
 **Checkpoint**: US1 independently functional.

@@ -7,11 +7,13 @@ WHY THIS EXISTS
 board-loop.yml's `merge` job may squash-merge one class of PR when
 `vars.WING_COMMANDER_BOARD_AUTO_MERGE` is on: the fix PR the loop opened for a
 board item (MERGE_CLASSES). Whether it may is decided HERE, in deterministic
-code (Principle IX), from a snapshot of the PR's exact head SHA that the job
-fetched fresh -- never in workflow shell and never by an agent. This module is
-the one home of the condition names, the class rule and the refusal
-classifier; the workflow and the gate (verify-board-merge.py) read them from
-here.
+code (Principle IX), solely from the fresh merge-evidence verdict for the PR's
+exact head (wc_merge_evidence.fresh_verdict(), spec 147 FR-001) -- never in
+workflow shell and never by an agent. The verdict is the one home of every
+merge condition; this module keeps only the two switches, the class-to-kind
+map, the refusal classifier and the snapshot helpers the verdict itself reads
+(`fetch_snapshot()`: every list a condition reads is fetched whole over REST,
+with the counts that prove it whole).
 
 A Spec Kit version-bump PR the auto-update stage opens is merged only by the
 owner, never by this loop, whatever the switch says (owner decision,
@@ -23,13 +25,8 @@ bump merge path comes back. The bump evidence helpers below
 merge evidence audit, which reports a bump PR's verification beside the
 owner's merge.
 
-`evaluate_fix()` is the pure decision, fixturable without a live `gh` call;
-`decide()` is the payload wrapper the CLI and the gate share.
-`fetch_snapshot()` is the one place the job's snapshot is read from GitHub:
-every list a condition reads is fetched whole over REST, with the counts that
-prove it whole, so `decide()` stays pure.
-The fix class reuses board_readiness's `_checks_green`/`_gate_suite_green`, so
-an empty rollup is never green (Principle VIII).
+`decide()` is a pure function of the payload and the verdict result passed in
+it, fixturable without a live `gh` call; the CLI reads the verdict fresh.
 """
 import argparse
 import json
@@ -42,20 +39,24 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from board_item_marker import (BUMP_VERIFICATION_MARKER, is_loop_marker_author,  # noqa: E402
                                app_slug as _slug,
-                               last_converged_review_head, marker_regexes, read_marker_payload,
+                               marker_regexes, read_marker_payload,
                                render_bump_verification, render_marker)
 from board_prove import actions_only  # noqa: E402
-from board_readiness import _checks_green, _gate_suite_green  # noqa: E402
 from wc_constitution import CONSTITUTION_PATH  # noqa: E402
-from wc_decided_alert_register import (file_entry, touches, touches_register,  # noqa: E402
+from wc_decided_alert_register import (file_entry, touches,  # noqa: E402
                                        whole_file_list)
 
-CONDITIONS_FIX = ("switch_on", "kill_switch_clear", "snapshot_complete", "eligible_class",
-                  "decided_alert_register_untouched", "checks_green", "gate_suite_green", "review_converged",
-                  "backstop_holds")
+# Spec 147 FR-001: the merge decides solely from the fresh merge-evidence
+# verdict for the exact head (wc_merge_evidence.fresh_verdict(), the one home
+# of every merge condition). Only the two switches stay here: the board
+# loop's auto-merge variable and its kill switch. `merge_verdict` is the
+# verdict's own result, named by its first unmet condition when it fails.
+CONDITIONS = ("switch_on", "kill_switch_clear", "merge_verdict")
 # The classes decide() may let merge. A Spec Kit bump PR is not one of them
 # (owner decision, 2026-12-03): the owner merges it.
 MERGE_CLASSES = ("fix",)
+# The verdict kind each class merges (wc_merge_evidence.KINDS).
+CLASS_KINDS = {"fix": "board-fix"}
 REFUSAL_CLASSES = ("workflow-scope", "transient", "conflict", "protection", "other")
 # A `transient` failure (the head or base moved under --match-head-commit, a
 # 5xx, mergeability still being computed) is not a refusal of this PR: the
@@ -160,22 +161,6 @@ def _touches_constitution(snapshot):
     return touches(snapshot.get("files"), CONSTITUTION_PATH)
 
 
-def _register_untouched(snapshot):
-    """Spec 138 FR-011, Principle X: the fix merge never lands a PR that
-    touches the decided-alert register, read from the files of the snapshot
-    it merges, a rename to or from the path counting (the rule's one home is
-    wc_decided_alert_register.py). Such a PR is left to the owner. The
-    snapshot's wholeness is `snapshot_complete`, decided before this."""
-    return not touches_register(snapshot.get("files"))
-
-
-def _decision(snapshot, klass, names, results):
-    conditions = {name: bool(results[name]) for name in names}
-    unmet = next((name for name in names if not conditions[name]), None)
-    return {"head_sha": snapshot.get("headRefOid"), "class": klass,
-            "may_merge": unmet is None, "unmet_reason": unmet, "conditions": conditions}
-
-
 def eligible_fix_class(snapshot, bot_login):
     """FR-001/FR-012: a fix PR is one the loop opened -- its App is the PR's
     author (a branch name anyone can push or fork under is not enough) -- on
@@ -191,23 +176,6 @@ def eligible_fix_class(snapshot, bot_login):
     if FIX_BRANCH_RE.fullmatch(branch) is None:
         return False
     return not _touches_constitution(snapshot)
-
-
-def evaluate_fix(snapshot, review_converged, backstop_holds, paused, switch_on, bot_login):
-    rollup = snapshot.get("statusCheckRollup") or []
-    checks_green = _checks_green(rollup)
-    results = {
-        "switch_on": switch_on,
-        "kill_switch_clear": not paused,
-        "snapshot_complete": snapshot_complete(snapshot),
-        "eligible_class": eligible_fix_class(snapshot, bot_login),
-        "decided_alert_register_untouched": _register_untouched(snapshot),
-        "checks_green": checks_green,
-        "gate_suite_green": checks_green and _gate_suite_green(rollup),
-        "review_converged": review_converged,
-        "backstop_holds": backstop_holds,
-    }
-    return _decision(snapshot, "fix", CONDITIONS_FIX, results)
 
 
 def _bot_commit(commit, bot_login):
@@ -334,6 +302,14 @@ def verification_run_confirms(record, run, head_sha):
     return BUMP_VERIFICATION_ARTIFACT_PREFIX + head_sha in (run.get("artifacts") or [])
 
 
+def verification_passed_at_head(records, head_sha, run=None):
+    """The latest record bound to `head_sha` passed, and the Actions API
+    confirms the run it names (verification_run_confirms)."""
+    record = latest_record_at_head(records, head_sha)
+    return (record is not None and record.get("result") == "passed"
+            and verification_run_confirms(record, run, head_sha))
+
+
 # Checked in this order: a missing scope is never mistaken for a transient
 # failure, and a transient one is checked before `not mergeable`, which
 # GitHub also says while mergeability is still being computed. gh refuses a
@@ -402,27 +378,34 @@ def _gate_weakening_hold(decision, weakens_gate):
 
 
 def decide(payload):
-    """payload: {"class": "fix", "snapshot": fetch_snapshot() JSON,
-    "switch_on", "paused", "review_converged", "backstop_holds",
-    "readiness_head_sha", "issue_comments", "bot_login"}. Any class but the
+    """payload: {"class": "fix", "switch_on", "paused", "fresh"}.
+    `fresh` is wc_merge_evidence.fresh_verdict()'s result for this PR, read
+    just now (the CLI reads it given --repo and --pr). The merge decides
+    solely from that verdict for the exact head, the two switches excepted
+    (spec 147 FR-001, FR-006). A read that gave no verdict, or a verdict of
+    another kind than the class merges, never merges. Any class but the
     ones MERGE_CLASSES names raises ValueError: a Spec Kit bump PR is merged
-    only by the owner (owner decision, 2026-12-03). A fix backstop
-    measured on a head other than the snapshot's is not a backstop that
-    holds. Nor is readiness's "ready" a converged review unless the
-    issue's newest review verdict, read fresh by the merge job, converged on
-    the snapshot's head (FR-003): readiness resumed from an earlier run's
-    marker never re-checks that the review saw this head."""
-    if payload.get("class") not in MERGE_CLASSES:
-        raise ValueError("class {0!r} is not in MERGE_CLASSES ({1})".format(
-            payload.get("class"), ", ".join(MERGE_CLASSES)))
-    snapshot = payload["snapshot"]
-    bot_login = payload.get("bot_login") or ""
-    head = snapshot.get("headRefOid")
-    backstop = bool(payload.get("backstop_holds")) and payload.get("readiness_head_sha") == head
-    review = bool(payload.get("review_converged")) and bool(head) and last_converged_review_head(
-        snapshot.get("number"), payload.get("issue_comments"), bot_login) == head
-    decision = evaluate_fix(snapshot, review, backstop,
-                            bool(payload["paused"]), bool(payload["switch_on"]), bot_login)
+    only by the owner (owner decision, 2026-12-03). The decision names the
+    verdict's outcome and read time beside its head."""
+    klass = payload["class"]
+    if klass not in MERGE_CLASSES:
+        raise ValueError("class {0!r} is not in MERGE_CLASSES ({1})".format(klass, ", ".join(MERGE_CLASSES)))
+    fresh = payload.get("fresh") or {"outcome": "no-verdict", "verdict": None, "reason": "no verdict was read"}
+    verdict = fresh.get("verdict") or {}
+    outcome = fresh.get("outcome")
+    conditions = {"switch_on": bool(payload["switch_on"]), "kill_switch_clear": not payload["paused"],
+                  "merge_verdict": outcome == "pass" and verdict.get("kind") == CLASS_KINDS.get(klass)}
+    unmet = next((name for name in CONDITIONS if not conditions[name]), None)
+    if unmet == "merge_verdict":
+        if outcome == "unmet":
+            unmet = fresh.get("reason") or "merge_verdict"
+        elif outcome == "pass":
+            unmet = "wrong_kind"
+        else:
+            unmet = "no_verdict"
+    decision = {"head_sha": verdict.get("head"), "class": klass, "may_merge": unmet is None,
+                "unmet_reason": unmet, "conditions": conditions, "verdict_outcome": outcome,
+                "verdict_read_at": fresh.get("read_at"), "verdict_reason": fresh.get("reason") or ""}
     return _gate_weakening_hold(decision, payload.get("weakens_gate"))
 
 
@@ -608,25 +591,28 @@ def fetch_snapshot(repo, pr, bot_login, actions_token=None):
 def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
-    decide_cmd = sub.add_parser("decide", help="inputs JSON + snapshot JSON -> MergeDecision JSON on stdout")
-    decide_cmd.add_argument("--inputs", required=True, help="the payload without its snapshot (JSON file)")
-    decide_cmd.add_argument("--snapshot", required=True, help="gh pr view JSON file")
-    decide_cmd.add_argument("--issue-comments", default=None,
-                            help="the fix issue's REST comments array (JSON file)")
+    decide_cmd = sub.add_parser("decide", help="inputs JSON + a fresh merge-evidence verdict -> "
+                                               "MergeDecision JSON on stdout")
+    decide_cmd.add_argument("--inputs", required=True, help="the payload: class, switch_on, paused, bot_login")
+    decide_cmd.add_argument("--repo", required=True)
+    decide_cmd.add_argument("--pr", required=True)
+    decide_cmd.add_argument("--snapshot", default=None,
+                            help="gh pr view JSON file; only its head names a decision that has no verdict")
 
     def _decide(a):
         with open(a.inputs, encoding="utf-8") as fh:
             payload = json.load(fh)
-        with open(a.snapshot, encoding="utf-8") as fh:
-            payload["snapshot"] = json.load(fh)
-        if a.issue_comments:
-            with open(a.issue_comments, encoding="utf-8") as fh:
-                payload["issue_comments"] = json.load(fh)
+        import wc_merge_evidence  # the verdict's home imports this module, so it is read lazily
+        payload["fresh"] = wc_merge_evidence.fresh_verdict(
+            a.repo, int(a.pr), payload.get("bot_login") or "", actions_token=os.environ.get("WC_ACTIONS_TOKEN") or None)
         try:
             decision = decide(payload)
         except ValueError as exc:
             print("board_merge.py decide: {0} -- nothing is merged".format(exc), file=sys.stderr)
             sys.exit(1)
+        if decision["head_sha"] is None and a.snapshot:
+            with open(a.snapshot, encoding="utf-8") as fh:
+                decision["head_sha"] = json.load(fh).get("headRefOid")
         print(json.dumps(decision))
     decide_cmd.set_defaults(func=_decide)
     snapshot_cmd = sub.add_parser("snapshot", help="fetch one PR's whole snapshot -> JSON on stdout "

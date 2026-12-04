@@ -1,0 +1,10 @@
+"""A board_merge.py that kept its own evaluator: a planted copy (must fail)."""
+
+
+def evaluate_fix(snapshot, review_converged, backstop_holds, paused, switch_on, bot_login):
+    return {"may_merge": bool(review_converged and backstop_holds)}
+
+
+def decide(payload):
+    fresh = payload.get("fresh")
+    return evaluate_fix(payload["snapshot"], fresh, True, False, True, "bot")

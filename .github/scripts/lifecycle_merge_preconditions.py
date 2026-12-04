@@ -184,40 +184,47 @@ def evaluate_from_snapshot(snapshot, review_gate, kill_switch_paused,
     return decision
 
 
-def evaluate(pr_number, review_gate, kill_switch_paused, bot_login,
-             repo=None):
-    """Runtime entry point: both `gh pr view` reads, the changed-file list
-    and the default branch's constitution are read here, fresh at this
-    exact moment, never a value an earlier step or an earlier job captured
-    (FR-026). The file list is read after the head, so a list read at
-    another head fails the register condition rather than standing in for
-    this one; a failed file or constitution read fails its condition by
-    name instead of the step. `review_gate` is the caller's own fresh read of the
-    lifecycle issue's marker (wc_lifecycle_review_marker.read_marker()) --
-    this function performs no git operation of its own, unlike the T069
-    era, since there is no longer a bookkeeping commit on the reviewed
-    branch to peel past (T074)."""
-    proc = subprocess.run(
-        ["gh", "pr", "view", str(pr_number), "--json",
-         "headRefOid,statusCheckRollup,mergeable,mergeStateStatus"],
-        capture_output=True, text=True, check=True)
-    snapshot = json.loads(proc.stdout)
-    proc = subprocess.run(
-        ["gh", "pr", "view", str(pr_number), "--json", "reviews"],
-        capture_output=True, text=True, check=True)
-    reviews = json.loads(proc.stdout).get("reviews") or []
+MERGER_CONDITIONS = ("kill_switch_clear", "merge_verdict")
+
+
+def decide_from_verdict(fresh, kill_switch_paused):
+    """Spec 147 FR-002: the lifecycle merge decides solely from the fresh
+    merge-evidence verdict for the exact head (wc_merge_evidence.
+    fresh_verdict(), the one home of every condition), the kill switch
+    excepted. `pending` is true when the only thing missing is the gate
+    suite's own report, which clears on its own. A read that gave no verdict,
+    or a verdict of another kind than `final`, never merges."""
+    import wc_merge_evidence  # the verdict's home imports this module, so it is read lazily
+    fresh = fresh or {"outcome": "no-verdict", "verdict": None, "reason": "no verdict was read"}
+    verdict = fresh.get("verdict") or {}
+    outcome = fresh.get("outcome")
+    conditions = {"kill_switch_clear": not kill_switch_paused,
+                  "merge_verdict": outcome == "pass" and verdict.get("kind") == "final"}
+    unmet = next((name for name in MERGER_CONDITIONS if not conditions[name]), None)
+    pending = False
+    if unmet == "merge_verdict":
+        if outcome == "unmet":
+            unmet = fresh.get("reason") or "merge_verdict"
+            failing = next((c for c in verdict.get("conditions") or [] if c.get("name") == unmet), {})
+            pending = (conditions["kill_switch_clear"]
+                       and failing.get("reason") == wc_merge_evidence.GATE_SUITE_MISSING_REASON)
+        elif outcome == "pass":
+            unmet = "wrong_kind"
+        else:
+            unmet = "no_verdict"
+    return {"head_sha": verdict.get("head"), "may_merge": unmet is None, "unmet_reason": unmet,
+            "pending": pending, "conditions": conditions, "verdict_outcome": outcome,
+            "verdict_read_at": fresh.get("read_at"), "verdict_reason": fresh.get("reason") or ""}
+
+
+def evaluate(pr_number, kill_switch_paused, bot_login, repo=None, fresh_verdict=None):
+    """Runtime entry point (FR-026): the verdict is read here, fresh at this
+    exact moment, never a value an earlier step or an earlier job captured;
+    the head is re-read after it, so a head that moved is no verdict."""
+    import wc_merge_evidence
     repo = repo or os.environ["GITHUB_REPOSITORY"]
-    try:
-        snapshot.update(_register.fetch_files(repo, pr_number))
-    except (subprocess.CalledProcessError, OSError, ValueError) as exc:
-        print("::warning::lifecycle_merge_preconditions: could not read PR "
-              "#{0}'s changed files: {1}".format(
-                  pr_number, (getattr(exc, "stderr", None) or str(exc)).strip()),
-              file=sys.stderr)
-        snapshot["files"] = None
-    return evaluate_from_snapshot(snapshot, review_gate, kill_switch_paused,
-                                  reviews, bot_login,
-                                  constitution_text=_register.fetch_constitution(repo))
+    read = fresh_verdict or wc_merge_evidence.fresh_verdict
+    return decide_from_verdict(read(repo, int(pr_number), bot_login), kill_switch_paused)
 
 
 def main():

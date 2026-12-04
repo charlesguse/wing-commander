@@ -166,6 +166,11 @@ def _first_failing_entry(rollup, state_of):
     return None
 
 
+# Every other check is green and only the gate suite (lint) has not reported:
+# the lifecycle merge reports that as pending, since it clears on its own.
+GATE_SUITE_MISSING_REASON = "the gate suite (lint) is not among the green checks"
+
+
 def _checks_condition(rollup, rule):
     if rollup is None:
         return _cond("checks_green_with_gate_suite", "not-read", "the head's checks were not read")
@@ -186,7 +191,7 @@ def _checks_condition(rollup, rule):
                                     board_readiness._entry_state) or "a check is not green")
         return _cond("checks_green_with_gate_suite", "unmet", why)
     if not gate:
-        return _cond("checks_green_with_gate_suite", "unmet", "the gate suite (lint) is not among the green checks")
+        return _cond("checks_green_with_gate_suite", "unmet", GATE_SUITE_MISSING_REASON)
     return _cond("checks_green_with_gate_suite", "met")
 
 

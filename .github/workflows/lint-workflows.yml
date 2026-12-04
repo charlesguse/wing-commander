@@ -3822,6 +3822,14 @@ jobs:
         if: "!cancelled()"
         run: python3 .github/scripts/verify-merge-evidence.py
 
+      # Every merger decides from the one fresh merge-evidence verdict
+      # (specs/147-merge-verdict-check): board_merge.py and
+      # lifecycle_merge_preconditions.py keep only their switches. Not
+      # numbered: gate numbers are allocated by hand and collide (#773).
+      - name: Mergers decide solely from the fresh merge-evidence verdict
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-merge-verdict-single-home.py
+
       # The decided-alert dismissal path (specs/138-auto-dismiss-decided-alerts)
       # runs only on schedule and workflow_dispatch, in two main-only jobs:
       # preconditions, credential-free, runs the register's commands and

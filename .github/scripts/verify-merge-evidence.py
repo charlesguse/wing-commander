@@ -912,13 +912,16 @@ def check_guard_negatives(text, action):
 
 
 def check_no_reader(files=None):
-    """FR-019: no merge job or rule mentions the artifacts or the module."""
+    """Spec 125 FR-019 as spec 147 FR-003 amends it: a merge path reads the
+    verdict fresh (wc_merge_evidence.fresh_verdict) but never the ledger or
+    the audit's section, which only record what happened."""
     problems = []
-    needles = (me.LEDGER_ARTIFACT, me.SECTION_ARTIFACT, "wc_merge_evidence", "merge-evidence")
+    needles = (me.LEDGER_ARTIFACT, me.SECTION_ARTIFACT, me.LEDGER_FILE, me.SECTION_FILE)
     for rel, text in (files or {r: read(r) for r in NO_READER_FILES}).items():
         for needle in needles:
             if needle in text:
-                problems.append("{0} references {1}: a merge path must read none of this feature".format(rel, needle))
+                problems.append("{0} references {1}: a merge path never reads the ledger or the audit "
+                                "section".format(rel, needle))
     return problems
 
 
