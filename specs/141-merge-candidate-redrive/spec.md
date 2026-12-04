@@ -32,6 +32,7 @@ Decided by the owner (2026-12-02): the step records a candidate run and no more.
 - Q: Are `board-loop.yml` and agent-bearing wrappers removed from the dispatchable set before `redrive_target` picks, or is the pick made first and the notice posted when it is excluded? → A: Narrow first. They are dropped from the dispatchable set passed to `redrive_target`, the way FR-002 already narrows by `is_safe_redrive_target`, so an eligible reaching wrapper is still dispatched; FR-005's "not dispatchable unattended" notice applies when only `board-loop.yml` reaches the change. This supersedes the earlier "when the rule picks `board-loop.yml`" wording. (FR-002, FR-005, FR-006)
 - Q (from the spec review): Must the dispatched run be on the merge commit exactly? → A: No. Since a dispatch names a branch, not a commit, FR-002 requires a run on a commit that contains the merge, consistent with FR-007 and the edge cases. (FR-002)
 - Q (from the spec review): Is a dispatched run that ends cancelled, timed_out, skipped or with any conclusion other than success or failure a candidate or set apart? → A: Set apart. A dispatched run is a candidate only when it ends success or failure; any other conclusion gets FR-008's set-apart notice with the board loop's reason, matching FR-011 and the board loop's existing taxonomy, so neither mechanism changes how it classes an outcome. (FR-007, FR-008, FR-011, US1 scenario 2)
+- Q (from the spec review, round 4): FR-010 never named where a record goes when a PR comment would start a pipeline run, and FR-016's credential can't write an issue: drop the relocation, or name a place and widen the grant? → A: Drop the relocation. Every record and notice stays on the merged pull request: comments posted with `GITHUB_TOKEN` never start a workflow (`docs/setup.md`) and comment-triggered stages ignore bots (Principle V), so SC-004 still holds and FR-016 and FR-011 need no change. The round's other finding is folded in: US3 scenario 2 sets apart only a board-loop `prove`-step notice whose outcome is a set-apart one. (FR-010, US3 scenario 2, US5 scenario 3)
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -81,7 +82,7 @@ A reader of the proof list sees, among entries with nothing on record, which hav
 **Acceptance Scenarios**:
 
 1. **Given** an entry whose pull request carries a candidate record, **When** the proof list is built, **Then** the entry is not in state 2 by that record alone, and the report shows it as having a candidate run, linking it.
-2. **Given** an entry whose pull request or board item carries a notice of an outcome FR-011 sets apart, whether a board loop `prove`-step notice or this step's FR-005 or FR-008 notice (a finished success or failure run is a candidate, scenario 4), **When** the proof list is built, **Then** the report shows that an attempt was made and set apart, with its reason, distinct from an entry with no attempt.
+2. **Given** an entry whose pull request or board item carries a notice of an outcome FR-011 sets apart — a board loop `prove`-step notice only when its outcome is a set-apart one, or this step's FR-005 or FR-008 notice (a board-loop `prove`-step notice of a finished success or failure run is a candidate, scenario 4, not set apart) — **When** the proof list is built, **Then** the report shows that an attempt was made and set apart, with its reason, distinct from an entry with no attempt.
 3. **Given** a candidate record older than the unconfirmed-candidate threshold (one day, FR-012) and no record comment naming a run for that entry, **When** the Board status report is built, **Then** it lists that candidate among what waits on a person.
 4. **Given** an entry whose merge the board loop's `prove` step drove and whose dispatched run finished (success or failure), **When** the proof list is built, **Then** the report shows it as having a candidate run, the same as a finished run this step dispatched, and not as set apart.
 5. **Given** the proof list's report is shortened to its names-only form, **When** a reader looks at a state-4/5 entry, **Then** the entry still carries a one-word attempt status (candidate / set apart / none).
@@ -116,7 +117,7 @@ The owner can leave the step on: it stops when its kill switch is set, acts only
 
 1. **Given** the kill switch is set, **When** a merge lands, **Then** the step stands down with no dispatch and no comment.
 2. **Given** a push to a branch other than the default branch, **When** it would trigger the step, **Then** the step does nothing.
-3. **Given** a merged pull request where a comment would start a pipeline run (for example a final PR), **When** the step records a candidate or a notice, **Then** no pipeline run starts because of it.
+3. **Given** a merged pull request where a person's comment would start a pipeline run (for example a final PR), **When** the step records a candidate or a notice on that pull request, **Then** no pipeline run starts because of it (FR-010).
 
 ---
 
@@ -150,7 +151,7 @@ The owner can leave the step on: it stops when its kill switch is set, acts only
 - **FR-007**: When the dispatched run finishes with success or failure, the system MUST post one record on the merged pull request that links the run and names its workflow, its conclusion and the commit it ran on, and that states it is a **candidate**: a run of a workflow that reaches this change finished on the merged commit (or, when the run's commit differs, on which commit), and nobody has yet confirmed it took the changed path.
 - **FR-008**: When the dispatched run never starts, is displaced, cannot be correlated, is still unfinished when the step stops waiting, or ends with any conclusion other than success or failure (for example cancelled, timed_out or skipped), the system MUST post one notice on the merged pull request naming that reason (using the board loop's outcome reasons, from their one home) and MUST NOT post a candidate record.
 - **FR-009**: The system MUST NEVER claim a proof: no record or notice it posts says a change is proven or not proven, and none reads a run's conclusion as a verdict. The candidate record MUST carry a marker that the proof list sets apart, so that under spec 124's record rule (its FR-007) it never counts as a proof.
-- **FR-010**: No record or notice the system posts MUST start a pipeline run. Where a comment on the merged pull request would start one, the record goes where it starts none and the pull request is named in it.
+- **FR-010**: No record or notice the system posts MUST start a pipeline run. Every record and notice goes on the merged pull request itself, including a final PR; there is no relocation elsewhere. This holds because a comment posted with `GITHUB_TOKEN` (FR-016) starts no workflow (`docs/setup.md`) and comment-triggered stages ignore bot authors (Principle V) (owner decision, 2026-12-04).
 
 #### The proof list and Board status
 
@@ -202,5 +203,3 @@ The owner can leave the step on: it stops when its kill switch is set, acts only
 - Changing spec 124's five states or its record rule, beyond setting the candidate marker apart (FR-009) and showing attempt status, including in the names-only form of its report contract (FR-011).
 - Dispatching `board-loop.yml` from this step (FR-005).
 - Proving direct pushes to the default branch.
-
-[NEEDS CLARIFICATION: FR-010 never names where a record goes when a PR comment would start a pipeline run, and FR-016's credential can't write an issue: drop the relocation or name a place and widen the grant?]
