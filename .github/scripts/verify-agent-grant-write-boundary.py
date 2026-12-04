@@ -66,7 +66,9 @@ TOOL_ARGS = os.path.join(ROOT, ".github", "actions", "wing-commander-tool-args",
 FIXTURES = os.path.join(HERE, "fixtures", "agent-grant-write-boundary")
 COMPOSE_STEP = "Compose tool args"
 
-GIT_RAW = re.compile(r"^Bash\(git (log|diff|show)\b")
+# Global options (`--no-pager`, `-c k=v` is not matched) may sit before the
+# subcommand.
+GIT_RAW = re.compile(r"^Bash\(git\s+(?:--?[\w-]+\s+)*(log|diff|show)\b")
 GIT_BROAD = re.compile(r"^Bash\(git(:\*| \*|\*)?\)$")
 WRAPPER = re.compile(
     r"^Bash\(python3 -I (\.wing-commander-pipeline/\.github/scripts|"
@@ -97,6 +99,24 @@ def bash_prefix(entry):
     return cmd.rstrip("*").strip()
 
 
+def flag_value(args, flag):
+    """The value of a CLI flag in a claude_args string, whether it is
+    double-quoted, single-quoted or a bare word; "" when absent."""
+    m = re.search(re.escape(flag) + r'''\s+(?:"([^"]*)"|'([^']*)'|(\S+))''',
+                  args)
+    if not m:
+        return ""
+    return next(g for g in m.groups() if g is not None)
+
+
+def under(prefix, names):
+    """True when a Bash command prefix is one of `names` or a narrower form
+    of one (`gh api graphql`, `gh issue edit 5`)."""
+    if prefix is None:
+        return False
+    return any(prefix == n or prefix.startswith(n + " ") for n in names)
+
+
 def grants(path):
     """Yield (workflow, job, step, allowed list, denied list, label) for
     every agent step of one workflow file."""
@@ -109,24 +129,34 @@ def grants(path):
             w = step.get("with") or {}
             if str(step.get("uses", "")).endswith("wing-commander-tool-args"):
                 denied = (split(w.get("default-disallowed-tools"))
-                          + split(w.get("always-deny-tools")))
+                          + split(w.get("always-deny-tools"))
+                          + split(w.get("extra-disallowed-tools")))
+                # An adopter-supplied extra grant is a workflow expression
+                # the gate cannot read; a literal one is checked like any.
+                extra = [e for e in split(w.get("extra-allowed-tools"))
+                         if "${{" not in e]
                 allowed = [e for e in split(w.get("default-allowed-tools"))
-                           if e not in denied]
+                           + extra if e not in denied]
                 yield wf, job_id, name, allowed, denied, str(
                     w.get("step-label", ""))
             args = w.get("claude_args")
             if isinstance(args, str) and "--allowedTools" in args:
-                m = re.search(r'--allowedTools\s+"([^"]*)"', args)
-                d = re.search(r'--disallowedTools\s+"([^"]*)"', args)
-                denied = split(d.group(1)) if d else []
-                allowed = [e for e in split(m.group(1) if m else "")
-                           if e not in denied]
+                m = flag_value(args, "--allowedTools")
+                d = flag_value(args, "--disallowedTools")
+                denied = split(d)
+                allowed = [e for e in split(m) if e not in denied]
                 yield wf, job_id, name, allowed, denied, ""
 
 
 def check_git(g):
-    wf, job, step, allowed, _denied, _label = g
+    wf, job, step, allowed, denied, _label = g
     out = []
+    for e in denied:
+        if WRAPPER.match(e):
+            out.append(f"(1 git) {wf} job {job!r} step {step!r}: deny {e!r} "
+                       f"blocks the git_read.py wrapper, the only git "
+                       f"log/diff/show form an agent may use; deny the raw "
+                       f"git forms instead.")
     for e in allowed:
         where = f"{wf} job {job!r} step {step!r}: grant {e!r}"
         if e == "Bash" or GIT_BROAD.match(e) or GIT_RAW.match(e):
@@ -151,7 +181,7 @@ def check_act(g):
         if e == "Bash" or p == "gh":
             out.append(f"(2 act) {where} -- bare gh/Bash reaches every "
                        f"issue and label write.")
-        elif p in LABEL_WRITES or p in PR_LABEL_WRITES:
+        elif under(p, LABEL_WRITES + PR_LABEL_WRITES):
             out.append(f"(2 act) {where} -- an act route files and labels "
                        f"through the deterministic post-agent step.")
         elif p == PR_CREATE and not all(d in denied for d in PR_CREATE_DENIES):
@@ -165,7 +195,7 @@ def check_spec_request(g):
     out = []
     for e in allowed:
         p = bash_prefix(e)
-        if e == "Bash" or p == "gh" or p in LABEL_WRITES:
+        if e == "Bash" or p == "gh" or under(p, LABEL_WRITES):
             out.append(f"(3 spec-request) {wf} job {job!r} step {step!r}: "
                        f"grant {e!r} can put spec-request on an issue; only "
                        f"a deterministic step and the owner apply it.")

@@ -85,9 +85,15 @@ runs:
               out ""
               exit 0
             fi
-            existing="$(gh issue list -R "$GITHUB_REPOSITORY" --state all --limit 50 \
+            # A failed lookup must not read as "nothing filed yet": a re-run
+            # would then file a duplicate. Timestamps compare as epoch
+            # seconds, not strings, and the search covers 200 issues.
+            if ! existing="$(gh issue list -R "$GITHUB_REPOSITORY" --state all --limit 200 \
               --json url,title,createdAt,author \
-              --jq '[.[] | select(.title == env.TITLE) | select(.createdAt >= env.LEG_START) | select(.author.login == env.BOT_LOGIN)] | .[0].url // empty' 2>/dev/null || true)"
+              --jq 'def ts: sub("\\.[0-9]+"; "") | fromdateiso8601; [.[] | select(.title == env.TITLE) | select(.createdAt | ts >= (env.LEG_START | ts)) | select(.author.login == env.BOT_LOGIN)] | .[0].url // empty')"; then
+              echo "::error::wing-commander-act-file-issue: could not list issues to check for an earlier filing of this draft, so nothing was filed."
+              exit 1
+            fi
             if [ -n "$existing" ]; then
               echo "wing-commander-act-file-issue: $existing already files this draft; not filing it again." >> "$GITHUB_STEP_SUMMARY"
               out "$existing"

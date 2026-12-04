@@ -2696,10 +2696,16 @@ jobs:
               manual-step-permission)
                 # The agent opened this PR with no label (the label is the
                 # "File the spin-off" step's), so it is found by author and
-                # time, like the small-unrelated-change PR above.
-                artifact_url=$(gh pr list -R "$GITHUB_REPOSITORY" --base "$DEFAULT_BRANCH" \
-                  --state all --limit 20 --json url,createdAt,author \
-                  --jq "[.[] | select(.createdAt >= \"$LEG_START\") | select(.author.login == \"$BOT_LOGIN\")] | .[0].url // empty" 2>/dev/null) || artifact_url=""
+                # time, like the small-unrelated-change PR above, and also
+                # by the drafted `pr-title`, so an unrelated bot PR opened
+                # in the same window is never picked up and then labelled
+                # `permission-request`. No drafted title means no recovery.
+                perm_title="$(jq -r '.["pr-title"] // empty' /tmp/wing-commander/act-drafted-content.json 2>/dev/null | head -n 1)" || perm_title=""
+                if [ -n "$perm_title" ]; then
+                  artifact_url=$(PERM_TITLE="$perm_title" gh pr list -R "$GITHUB_REPOSITORY" --base "$DEFAULT_BRANCH" \
+                    --state open --limit 50 --json url,createdAt,author,title \
+                    --jq "[.[] | select(.createdAt >= \"$LEG_START\") | select(.author.login == \"$BOT_LOGIN\") | select(.title == env.PERM_TITLE)] | .[0].url // empty" 2>/dev/null) || artifact_url=""
+                fi
                 ;;
             esac
             if [ -n "$artifact_url" ]; then
@@ -2738,13 +2744,30 @@ jobs:
         if: steps.act-result.outputs.mutated == 'true' && steps.leg.outputs.out-of-pr == 'true' && steps.route.outputs.effective-category == 'new-functionality' && steps.route.outputs.effective-fold-target == 'new-spec'
         run: |
           f=/tmp/wing-commander/act-drafted-content.json
+          if [ ! -s "$f" ]; then
+            echo "::error::wing-commander pr-conversation stage: the new-spec leg's drafted content file $f is missing or empty, so no issue can be filed."
+            exit 1
+          fi
+          # A title is one line: a multi-line title is a malformed draft,
+          # not something to truncate to its first line unseen.
+          title="$(jq -er '.["issue-title"] // empty' "$f")" || {
+            echo "::error::wing-commander pr-conversation stage: $f is not valid JSON or has no issue-title."
+            exit 1
+          }
+          body="$(jq -er '.["issue-body"] // empty' "$f")" || {
+            echo "::error::wing-commander pr-conversation stage: $f is not valid JSON or has no issue-body."
+            exit 1
+          }
+          case "$title" in
+            *$'\n'*) echo "::error::wing-commander pr-conversation stage: the drafted issue-title spans several lines."; exit 1 ;;
+          esac
           # A random delimiter: the body is drafted text and must not be
           # able to close the multi-line output and write others.
           delim="WC_BODY_$(openssl rand -hex 12)"
           {
-            echo "title=$(jq -r '.["issue-title"] // empty' "$f" 2>/dev/null | head -n 1)"
+            echo "title=$title"
             echo "body<<$delim"
-            jq -r '.["issue-body"] // empty' "$f" 2>/dev/null
+            printf '%s\n' "$body"
             echo "$delim"
           } >> "$GITHUB_OUTPUT"
 

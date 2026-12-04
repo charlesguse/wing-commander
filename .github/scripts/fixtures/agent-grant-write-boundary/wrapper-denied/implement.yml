@@ -1,0 +1,13 @@
+name: fixture
+on: workflow_call
+jobs:
+  implement:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compose tool args (implement)
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
+        with:
+          default-allowed-tools: "Read,Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*)"
+          default-disallowed-tools: "WebFetch"
+          always-deny-tools: "Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*),Bash(git show:*)"
+          step-label: "implement"
