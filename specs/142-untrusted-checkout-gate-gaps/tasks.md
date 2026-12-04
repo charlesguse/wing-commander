@@ -102,6 +102,26 @@ Decision references (D1–D10) are in research.md. Field names are in data-model
 - [ ] T036 For each remaining group A site, add a restoring step after the placement (the recognised sidecar integrity guard after a git checkout-style placement at the root, with the same `if:` as the placement and no `continue-on-error`; otherwise a recognised removal and a cleaning re-checkout), so the gate passes on main with no waiver (FR-013, SC-002). Apply the `review-step-gating` skill to each edited workflow. This is how T028 is met; tick T028 when the gate passes on main.
 - [x] T037 Update the live contract (`specs/132-workflow-trigger-security/contracts/untrusted-checkout-gate.md`), the gate's docstring and the Gate 178 entry in `docs/reference.md` with FR-017 to FR-019 (FR-014).
 
+**Owner decision 2026-12-04 on #1316 (spec FR-020): gate post-agent steps on the re-checkout's success. Build these before T036 and T028.**
+
+- [ ] T038 Add FR-020 to `.github/scripts/verify-untrusted-checkout-local-uses.py`: a trusted cleaning checkout of an already-trusted copy becomes its restoring step (with a recognised removal before it, when one ran since the previous restore), `restored_pos` moves to it, a removal is covered when the `./` step or the re-checkout's own `if:` requires its success, and a `continue-on-error: true` re-checkout or removal leaves the copy untrusted. Fix FR-018's step-id pattern to accept `-` (today `steps\.(\w+)\.` misses `steps.agent-auto.outcome`). Add the self-test cases FR-020 names first; each must fail on the current gate or with its rule disabled (FR-015, SC-004).
+- [ ] T039 Re-run `--audit` after T038 and list, per workflow, the post-agent `./` steps with a status check that are not gated on their re-checkout; that list is the scope of T040–T050.
+- [ ] T040 auto-update-spec-kit.yml: give each post-agent removal and re-checkout an `id:` and add the FR-020 gate to each flagged post-agent step.
+- [ ] T041 cleanup.yml: same as T040.
+- [ ] T042 clarify.yml: same as T040.
+- [ ] T043 finalize.yml: same as T040.
+- [ ] T044 implement.yml (cycle, retry, progress re-checkouts): same as T040.
+- [ ] T045 intake.yml: same as T040.
+- [ ] T046 plan.yml (auto and pr re-checkouts, which have no `id:` today): same as T040.
+- [ ] T047 pr-conversation.yml (both jobs with a post-agent re-checkout): same as T040.
+- [ ] T048 rebase.yml: same as T040.
+- [ ] T049 tasks.yml (auto and pr): same as T040.
+- [ ] T050 watchdog.yml (main and diagnose-shadow re-checkouts): same as T040. The shadow re-checkout is `continue-on-error: true`; under FR-020 its later steps fail the gate unless that is removed or they stop running pipeline code after it. Raise to the owner on #1316 before removing it.
+- [ ] T051 Steps that run before or without an agent and are restored by a sidecar guard with no `id:` (implement.yml `stalled`, pr-conversation.yml `fold-turn-dispatch` and the `act` ticket release, the spec-artifacts refusal reports in finalize.yml and implement.yml, intake.yml's reservation release): give the guard an `id:` and gate each on it, or route through a success-only step X (FR-003, FR-018).
+- [ ] T052 Git placements at `.` with no restoring step (rebase.yml `attempt` and `escalate`, auto-update-spec-kit.yml `rollback`, implement.yml `record-truncation-commit`): T036 (FR-003).
+- [ ] T053 Unresolved non-git targets built from a script-assigned `$RUNNER_TEMP` path (FR-016 treats them as unresolved and applies them at `.`): the stage-findings composite's `mv "$tmp" "$STATE_FILE"` (clarify `post-in-flight`, `record-N`), finalize.yml `body`'s `cp`, watchdog.yml `stage-job-logs`'s `cp`/`mv`, and `gh run download -D "$mr_dir"` in the inspected-run-identity composite (fold-cycle-guard.yml `stage`) and watchdog.yml `collect-branch-drift`: write each target as a literal `$RUNNER_TEMP/...` path in the command so FR-016's temp-root rule reads it (FR-016, FR-019, FR-013).
+- [ ] T054 Re-run the gate with `--audit` on the branch until it reports zero flags, or only sites T036 or T051–T053 still cover; record the result on #1316 (`gh issue comment`). Run `python .github/scripts/run-local-gates.py <name>` for each gate the edited workflows touch, and apply the `review-step-gating` skill to every edited workflow.
+
 - [ ] T028 For each flagged job, fix it in its workflow (for example by resolving a target through an `env:` literal or adding a recognised removal and cleaning re-checkout) without adding a waiver, allowlist entry or exemption (SC-002). If a fix would add a published stage input, secret or output, do not make it: list the job in the lifecycle issue comment for the owner. Treat comment edits in workflows as code edits.
 - [x] T029 [P] Update the live contract `specs/132-workflow-trigger-security/contracts/untrusted-checkout-gate.md` with the six rule groups from `contracts/gate-changes.md`, including the two named known limits (FR-005 command list; FR-016 `$GITHUB_ENV` writes by called scripts or remote actions) (FR-014).
 - [x] T030 [P] Update the Gate 178 entry in `docs/reference.md` and the gate script's docstring (remove the stated composite gap) to match (FR-014).
