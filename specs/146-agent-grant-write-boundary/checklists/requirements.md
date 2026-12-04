@@ -13,7 +13,7 @@
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain
+- [x] No [NEEDS CLARIFICATION] markers remain
 - [x] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
@@ -31,7 +31,7 @@
 
 ## Notes
 
-- Two [NEEDS CLARIFICATION] markers remain (FR-002, FR-005). Both are the questions the request itself reserved for clarify. They go to the issue for the owner.
-- The feature is about the pipeline's own tool grants. Naming the commands, labels and paths being bounded (`git log --output`, `spec-request`, `.git/`) states the requirement itself, not an implementation choice. Gate names, file layout and the wrapper-vs-removal mechanism are left to the plan.
+- Both clarifications resolved on 2026-12-04 (#1505): FR-002 is both removal and routing through the read-only wrapper (Q1: C, from precedent); FR-005 moves the new-spec route's issue creation and labelling into a deterministic post-agent step (Q2: C, owner's choice). See the spec's Clarifications section.
+- The feature is about the pipeline's own tool grants. Naming the commands, labels and paths being bounded (`git log --output`, `spec-request`, `.git/`) states the requirement itself, not an implementation choice. Gate names, file layout and how the pristine wrapper copy reaches write-capable stages are left to the plan.
 - The third in-scope item was confirmed against main on 2026-12-04. In `wing-commander-tool-args/action.yml` the three root denies are added only under the subfolder-project branch. FR-007/FR-008 therefore stand without a clarification.
 - `.specify/feature.json` was not written: the CI intake run may not edit files outside the spec directory.

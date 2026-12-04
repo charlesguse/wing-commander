@@ -14,11 +14,18 @@
 - pr-conversation's act agent holds one grant shared by all of its routes, including `gh issue edit`, `gh api` and `gh label create`. Its new-spec route is told by its prompt to create an issue and apply `spec-request`; nothing but the prompt keeps a different route from doing the same.
 - Confirmed on main: `wing-commander-tool-args/action.yml` adds the `.claude/`, `.git/` and `.wing-commander-pipeline/` write denies only when a subfolder project is set. A root lifecycle gets them only if the caller's `no-write-paths` input still contains them. A caller that overrides `no-write-paths` drops them without any error.
 
+## Clarifications
+
+### Session 2026-12-04
+
+- Q: Deny write options on every git read command in every grant (via the existing read-only wrapper), or remove those commands from grants that do not need them, or both? → A: Both (C). Remove git read grants where a step does not use them, and route every remaining git read through the read-only wrapper (`.github/scripts/git_read.py`). No agent step keeps a raw git read grant. Precedent: constitution V (least-privilege allowlist per stage) and the wrapper's own rationale (#513/#518) that a deny rule cannot close the bypass reliably, so agents get no raw git grant.
+- Q: Split pr-conversation's act routes so only the route that needs label writes holds them, or move label writes out of the agent into a deterministic post-agent step? → A: Move both issue creation and labelling for the new-spec route into a deterministic post-agent step that works from the agent's drafted title and body (C, owner's choice). An agent that keeps `gh issue create` could still create a labelled issue, so only this closes the hole (constitution X: filing happens through a deterministic filing step, never by the agent's own hand). The label the step applies follows whichever label is on main when this is planned (open PR #1481 switches this route's label to `spec-proposal`).
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - No git grant can write under protected paths (Priority: P1)
 
-The owner relies on the stage write boundary (specs 090/095) to keep every agent from writing `.git/`, `.claude/` and `.wing-commander-pipeline/`. Today an agent holding a raw git read grant can write into any of them through a write option on a read command, and nothing reports it. After this feature, no agent grant in any workflow lets a git command write a file. A gate fails any grant that brings the bypass back.
+The owner relies on the stage write boundary (specs 090/095) to keep every agent from writing `.git/`, `.claude/` and `.wing-commander-pipeline/`. Today an agent holding a raw git read grant can write into any of them through a write option on a read command, and nothing reports it. After this feature, no agent step holds a raw git read grant: steps that do not use git reads lose the grant, and every remaining git read goes through the read-only wrapper, which refuses write options. A gate fails any grant that brings the bypass back.
 
 **Why this priority**: `.git/config` holds the persisted credential header and hook configuration. A write there can change what later trusted steps run, and nothing would show it.
 
@@ -34,17 +41,18 @@ The owner relies on the stage write boundary (specs 090/095) to keep every agent
 
 ### User Story 2 - Label writes reach only the route that needs them (Priority: P1)
 
-The owner alone starts intake by applying `spec-request` (CLAUDE.md, "Working the issue board"). pr-conversation's act agent can apply any label from every route, so only its prompt keeps a small-change or permission route from labelling an issue `spec-request` and starting a lifecycle. After this feature, a route that has no label to apply holds no grant that can apply one, and a gate fails any act-agent grant that reopens it.
+The owner alone starts intake by applying `spec-request` (CLAUDE.md, "Working the issue board"). pr-conversation's act agent can apply any label from every route, so only its prompt keeps a small-change or permission route from labelling an issue `spec-request` and starting a lifecycle. After this feature, the new-spec route's issue is created and labelled by a deterministic post-agent step from the title and body the agent drafted, no act route holds a grant that can create an issue or apply a label, and a gate fails any act-agent grant that reopens it.
 
 **Why this priority**: an unwanted `spec-request` starts a full pipeline run, spending agent budget, and nothing flags that the owner never applied the label.
 
-**Independent Test**: Run the gate against pr-conversation.yml and a fixture in which a non-label route's agent holds `gh issue edit`, `gh api` or `gh label create`. The gate fails the fixture, naming the route and the grant entry.
+**Independent Test**: Run the gate against pr-conversation.yml and a fixture in which any act route's agent holds `gh issue create`, `gh issue edit`, `gh api` or `gh label create` in a form that can create an issue or write a label. The gate fails the fixture, naming the route and the grant entry.
 
 **Acceptance Scenarios**:
 
-1. **Given** pr-conversation's act agent on a route that applies no label, **When** it attempts to add `spec-request` to any issue by any granted command, **Then** the attempt is refused.
-2. **Given** the route that does create a spec-request issue, **When** it runs, **Then** the issue is created and labelled exactly as it is today, in the way FR-005 settles.
-3. **Given** a fixture grant that gives a non-label route `gh api` or `gh issue edit`, **When** the gate runs, **Then** it fails.
+1. **Given** pr-conversation's act agent on any route, **When** it attempts to create an issue or add `spec-request` (or any label) to any issue by any granted command, **Then** the attempt is refused.
+2. **Given** the new-spec route, **When** it runs, **Then** the agent drafts the issue title and body, and a deterministic post-agent step creates the issue from that draft and applies the route's label (the label on main when this is planned), with the same title, body and label outcome as today.
+3. **Given** a fixture grant that gives any act route `gh issue create`, `gh api` or `gh issue edit` able to create an issue or write a label, **When** the gate runs, **Then** it fails.
+4. **Given** the new-spec route's agent produced no draft, **When** the post-agent step runs, **Then** no issue is created.
 
 ---
 
@@ -78,21 +86,21 @@ A root lifecycle (no subfolder project) must not depend on the caller leaving `n
 ### Functional Requirements
 
 - **FR-001**: No agent step in any workflow MAY hold a grant that lets a git command write its output to a file the agent names. This covers read-only and write-capable steps alike.
-- **FR-002**: The remedy for git read grants MUST be one of: route every git read through a wrapper that refuses write options, or remove the git read grant from steps that do not need it. [NEEDS CLARIFICATION: Deny write options on every git read command in every grant (via the existing read-only wrapper), or remove those commands from grants that do not need them, or both?]
+- **FR-002**: The remedy MUST do both: remove the git read grant from every agent step that does not use it, and route every remaining git read through the read-only wrapper (`.github/scripts/git_read.py`), which refuses write options. No agent step, read-only or write-capable, MAY keep a raw `git log`, `git diff`, `git show` or other raw git read grant. A write-capable step MUST invoke a copy of the wrapper the agent cannot have modified, as the reviewer step already does.
 - **FR-003**: A gate MUST fail when any agent step's effective grant reopens the FR-001 bypass, naming the workflow, step and grant entry. It MUST read the grant the agent actually receives, including values supplied through composites and input defaults.
-- **FR-004**: On pr-conversation's act agent, only the route that has to apply a label MAY hold a grant able to write labels (`gh issue edit`, `gh label create`, `gh api`, or any equivalent). Every other route MUST be refused label writes by grant, not by prompt alone.
-- **FR-005**: The new-spec route MUST keep creating the spec-request issue it creates today. How the label write is confined is open. [NEEDS CLARIFICATION: Split pr-conversation's act routes so only the route that needs label writes holds them, or move label writes out of the agent into a deterministic post-agent step?]
-- **FR-006**: A gate MUST fail when any pr-conversation act route other than the one FR-005 settles holds a label-write grant, and MUST fail if `spec-request` can be applied by any agent grant outside that path.
+- **FR-004**: No route of pr-conversation's act agent MAY hold a grant able to create an issue or write a label (`gh issue create`, `gh issue edit`, `gh label create`, `gh api`, or any equivalent). Where a route still needs one of those commands for another purpose, its grant MUST be confined so it cannot create an issue or write a label. Refusal is by grant, not by prompt.
+- **FR-005**: The new-spec route MUST keep producing the issue it produces today, but the agent only drafts its title and body. A deterministic post-agent step MUST create the issue from that draft and apply the route's label; the agent neither creates the issue nor applies the label. The label is whichever one this route uses on main when the feature is planned (`spec-request` today; open PR #1481 switches it to `spec-proposal`). With no draft, the step creates nothing.
+- **FR-006**: A gate MUST fail when any pr-conversation act route holds a grant able to create an issue or write a label, and MUST fail if `spec-request` can be applied by any agent grant in any workflow.
 - **FR-007**: The `.claude/`, `.git/` and `.wing-commander-pipeline/` Edit/Write denies MUST apply to every lifecycle, root and subfolder alike, whatever the caller passes as `no-write-paths`. Each path appears once in the rendered denies and the write-paths statement.
 - **FR-008**: A gate MUST fail when the rendered tool arguments for a root lifecycle, given a `no-write-paths` that omits any of the three paths, lack a deny for it.
-- **FR-009**: Each gate MUST carry a fixture for each bypass this spec names, and MUST fail on it: `git log --output=` into `.git/`, `git diff --output=` from clarify's grant, a non-label pr-conversation route holding a label-write grant, and a root lifecycle with an overridden `no-write-paths`. It MUST also pass on the fixed workflows.
+- **FR-009**: Each gate MUST carry a fixture for each bypass this spec names, and MUST fail on it: `git log --output=` into `.git/`, `git diff --output=` from clarify's grant, any pr-conversation act route holding an issue-create or label-write grant, and a root lifecycle with an overridden `no-write-paths`. It MUST also pass on the fixed workflows.
 - **FR-010**: Each gate added or extended MUST run in the PR-time gate suite and be listed where `docs/reference.md` lists gates.
 
 ### Key Entities
 
 - **Agent grant**: the allowed-tools value an agent step receives, after composites and defaults are resolved.
 - **Protected path set**: `.git/`, `.claude/`, `.wing-commander-pipeline/`, always denied to agent writes. A subfolder lifecycle adds its project-specific `.claude/` paths.
-- **Protected label set**: labels no agent may apply outside a sanctioned path. At minimum, `spec-request`.
+- **Protected label set**: labels no agent grant may apply; only deterministic steps (and the owner) apply them. At minimum, `spec-request`.
 - **Act route**: one of pr-conversation's act-agent routes (fold, new-spec, small-unrelated-change, manual-step-permission and its variants).
 
 ## Success Criteria *(mandatory)*
@@ -101,7 +109,7 @@ A root lifecycle (no subfolder project) must not depend on the caller leaving `n
 
 - **SC-001**: Zero agent steps across all workflows hold a grant that allows a git write-to-file option, as reported by the gate on main.
 - **SC-002**: Each of the four named bypasses has a fixture, and the gate fails on 100% of them.
-- **SC-003**: Zero pr-conversation act routes other than the sanctioned one can apply any label. A refused attempt shows in that run's output.
+- **SC-003**: Zero pr-conversation act routes can create an issue or apply any label through the agent's grant; the new-spec route's issue is created and labelled only by the deterministic post-agent step. A refused attempt shows in that run's output.
 - **SC-004**: Root and subfolder lifecycles render the same three always-denied paths in 100% of tested `no-write-paths` values, including empty and overridden ones.
 - **SC-005**: No stage changes what it produces on its normal path. Existing gates and e2e runs pass unchanged apart from the new denies.
 
@@ -110,6 +118,8 @@ A root lifecycle (no subfolder project) must not depend on the caller leaving `n
 - "Write options" means any option of a granted command that writes to a file the caller names. For git log/diff/show that is `--output` in all spellings git accepts. The existing read-only wrapper's refusal rules are the reference.
 - Write-capable stages may keep their Write/Edit tools. This feature narrows only Bash routes around the Edit/Write deny, not the deny itself.
 - The protected label set starts as `spec-request`. Adding more labels is a later change to the same gate.
-- The new-spec route's spec-request issue stays a maintainer-confirmed path in adopter repositories. This feature confines where the label write happens and does not remove it.
+- The new-spec route's issue stays a maintainer-confirmed path in adopter repositories. This feature moves its creation and labelling out of the agent into a deterministic step and does not remove it.
+- If PR #1481 has merged when this is planned, the new-spec route's label is `spec-proposal`; `spec-request` stays in the protected label set either way.
+- The read-only wrapper is reachable from write-capable stages through a copy the agent cannot edit (a pristine copy, as the reviewer step uses); how that copy is provided is the plan's choice.
 - Gate 93's read-only check stays. The new or extended gate covers write-capable steps too, and the plan stage decides whether that means extending Gate 93 or adding a gate.
 - Closing #1466 and #1488 is part of this lifecycle once the gates land. Any waiver register citing either is repointed in the same change.
