@@ -130,3 +130,7 @@ A root lifecycle (no subfolder project) must not depend on the caller leaving `n
 - The read-only wrapper is reachable from write-capable stages through a copy the agent cannot edit (a pristine copy, as the reviewer step uses); how that copy is provided is the plan's choice.
 - Gate 93's read-only check stays. The new or extended gate covers write-capable steps too, and the plan stage decides whether that means extending Gate 93 or adding a gate.
 - Closing #1466 and #1488 is part of this lifecycle once the gates land. Any waiver register citing either is repointed in the same change.
+
+[NEEDS CLARIFICATION: How should FR-004's ban on act-route label writes treat the needs-permission route's permission-request label and the gh pr create grants it needs?]
+[NEEDS CLARIFICATION: Must FR-001 and FR-004 hold against broad adopter grants (bare Bash, Bash(git:*), Bash(gh:*)) that prefix-matching denies cannot stop?]
+[NEEDS CLARIFICATION: Does FR-006's 'spec-request can be applied by any agent grant' include putting the label on a pull request (gh pr create --label, gh pr edit --add-label)?]
