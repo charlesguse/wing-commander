@@ -28,8 +28,8 @@ Workflow comments are byte-compared by gates, so treat comment edits as code edi
 
 **Independent Test**: In a repository with `WING_COMMANDER_SPEC_LAYOUT=series`, file a lifecycle, merge the draft PR, and confirm the base was the feature branch, main's head is unchanged and plan found the spec.
 
-- [ ] T007 [US1] Add the optional input `spec-layout` (default `main`) to `.github/workflows/intake.yml`. Under `series`, create `spec/NNN-slug` from the default branch before opening the draft PR, use it as the PR base, write `layout` and `spec_branch` into `spec-meta.json`, reuse an existing branch only when it belongs to this lifecycle, and otherwise stop and post on the lifecycle issue (FR-001, FR-021)
-- [ ] T008 [US1] Pass `vars.WING_COMMANDER_SPEC_LAYOUT` (default `main`) to intake in `.github/workflows/wing-commander-1-intake.yml`; no stage workflow reads `vars.*` for it
+- [x] T007 [US1] Add the optional input `spec-layout` (default `main`) to `.github/workflows/intake.yml`. Under `series`, create `spec/NNN-slug` from the default branch before opening the draft PR, use it as the PR base, write `layout` and `spec_branch` into `spec-meta.json`, reuse an existing branch only when it belongs to this lifecycle, and otherwise stop and post on the lifecycle issue (FR-001, FR-021)
+- [x] T008 [US1] Pass `vars.WING_COMMANDER_SPEC_LAYOUT` (default `main`) to intake in `.github/workflows/wing-commander-1-intake.yml`; no stage workflow reads `vars.*` for it
 - [ ] T009 [US1] Make `.github/workflows/wing-commander-3-plan.yml` start plan when a draft PR merges with base `main` or a base starting `spec/`, and keep the bot-never-merges and maintainer-only rules (FR-002, FR-004)
 - [ ] T010 [US1] In `.github/workflows/plan.yml`, read the spec and `spec-meta.json` from the feature branch when the recorded `layout` is `series`, and post where it looked if it cannot find the spec (FR-003, FR-021)
 - [ ] T011 [US1] Add a `record` step to the plan path (`.github/workflows/plan.yml`) that calls the `wing-commander-approval-point` action once after the draft PR merges, and posts the result or the failure on the lifecycle issue (FR-005, FR-006)

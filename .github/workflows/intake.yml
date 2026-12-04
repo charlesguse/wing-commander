@@ -84,6 +84,17 @@ on:
         type: string
         required: false
         default: spec-draft/
+      spec-layout:
+        description: >
+          Where an approved spec lives until the feature merges (specs/137-spec-off-main).
+          `main` (default) keeps today's behaviour: the draft PR targets the default
+          branch. `series` bases the draft PR on a per-feature `spec/NNN-slug` branch,
+          so the spec reaches main only in the final PR. Set only by the wrapper from
+          the repository variable WING_COMMANDER_SPEC_LAYOUT; stages read the recorded
+          `layout` in spec-meta.json afterwards.
+        type: string
+        required: false
+        default: main
       spec-prefix:
         description: >
           Branch prefix for the persistent spec branch. Not used for any git
@@ -987,19 +998,20 @@ jobs:
                {"issue": ${{ inputs.issue-number }}, "spec_dir": "<spec-dir>",
                 "feature_num": "<NNN>", "stage": "spec", "iteration": 0,
                 "spec_branch": null}
-            5. Create branch ${{ inputs.spec-draft-prefix }}<NNN-slug> from
-               ${{ steps.defbranch.outputs.name }}, commit ONLY the new
+               ${{ inputs.spec-layout == 'series' && 'LAYOUT IS series: write "layout": "series" and "spec_branch": "spec/<NNN-slug>" in that file instead of "spec_branch": null.' || '' }}
+            5. ${{ inputs.spec-layout == 'series' && format('Layout is series. First create the feature branch spec/<NNN-slug> from {0} and push it, unless it already exists on the remote: reuse it only when its spec-meta.json names issue #{1}, otherwise STOP and comment on issue #{1} saying the branch belongs to another lifecycle (return specified false). Then create branch {2}<NNN-slug> from spec/<NNN-slug>', steps.defbranch.outputs.name, inputs.issue-number, inputs.spec-draft-prefix) || format('Create branch {0}<NNN-slug> from {1}', inputs.spec-draft-prefix, steps.defbranch.outputs.name) }},
+               commit ONLY the new
                spec directory (git add <spec-dir>), and push it.
 
                ${{ steps.commit-guidance-intake.outputs.guidance }}
-            6. Open a pull request to ${{ steps.defbranch.outputs.name }}. First
+            6. Open a pull request to ${{ inputs.spec-layout == 'series' && 'spec/<NNN-slug> (the feature branch, not the default branch)' || steps.defbranch.outputs.name }}. First
                write its body (a summary of the spec, then the line
                'Closes nothing — lifecycle issue: #${{ inputs.issue-number }}')
                with the Write tool to exactly
                ${{ steps.ctx.outputs.runner-temp }}/intake-pr-body.md -- not under the
                repository; --body-file avoids the quoting hazards of a
                multi-line --body on the command line -- then run:
-               gh pr create --base ${{ steps.defbranch.outputs.name }} --head ${{ inputs.spec-draft-prefix }}<NNN-slug> \
+               gh pr create --base ${{ inputs.spec-layout == 'series' && 'spec/<NNN-slug>' || steps.defbranch.outputs.name }} --head ${{ inputs.spec-draft-prefix }}<NNN-slug> \
                  --title "Spec: <feature name> (#${{ inputs.issue-number }})" \
                  --body-file ${{ steps.ctx.outputs.runner-temp }}/intake-pr-body.md
             7. Update the lifecycle issue #${{ inputs.issue-number }}:
@@ -1194,11 +1206,20 @@ jobs:
           SLUG: ${{ steps.publish-stranded.outputs.label-first-slug }}
           PREFIX: ${{ inputs.spec-draft-prefix }}
           BASE: ${{ steps.defbranch.outputs.name }}
+          LAYOUT: ${{ inputs.spec-layout }}
           BODY_FILE: ${{ runner.temp }}/intake-pr-body.md
           RECORD: ${{ runner.temp }}/wing-commander-intake-hooks/validated-slug
         run: |
           set -euo pipefail
           branch="$PREFIX$PROJECT/$SLUG"
+          if [ "$LAYOUT" = "series" ]; then
+            # series layout (specs/137-spec-off-main): the PR base is the feature branch.
+            feature="spec/$PROJECT/$SLUG"
+            if ! git ls-remote --exit-code --heads origin "$feature" >/dev/null 2>&1; then
+              git push origin "origin/$BASE:refs/heads/$feature"
+            fi
+            BASE="$feature"
+          fi
           if [ ! -s "$RECORD" ]; then
             echo "Note: the agent never pushed $branch itself; the pipeline published it." >> "$GITHUB_STEP_SUMMARY"
           fi
