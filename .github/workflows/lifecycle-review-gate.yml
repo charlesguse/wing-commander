@@ -15,7 +15,7 @@ name: "lifecycle-review-gate"
 
 on:
   schedule:
-    - cron: "27 * * * *"   # one-line, PR-reviewed knob (research.md D12's sibling decision) -- not repository-variable-configurable
+    - cron: "7,17,27,37,47,57 * * * *"   # one-line, PR-reviewed knob (research.md D12's sibling decision) -- not repository-variable-configurable
   workflow_dispatch:
 
 run-name: lifecycle-review-gate
