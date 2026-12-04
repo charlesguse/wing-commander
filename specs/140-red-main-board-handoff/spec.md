@@ -32,6 +32,8 @@ A separate Maintenance-backlog fix makes the suite run, report-only, on every pu
 - Q: When the default branch is green again before the loop takes the item, how is it closed? → A: On a new deterministic close ground: the latest default-branch suite run is green for every gate the item names, read by code, recorded as a named triage change (FR-011, Assumptions).
 - Q: Is there one open red-default-branch item at a time, or one per broken gate? → A: One open red-default-branch item at a time. Every later confirmed-red run updates it, adding any new failing gates, its run link and any new suspect merges (FR-012, SC-004).
 - Q: Is a red `workflow_dispatch` suite run on the default branch handled like a push or scheduled run? → A: Yes. It is added to FR-001's trigger list; a red dispatch on the default branch is the same evidence as a red push run (FR-001).
+- Q: Should FR-013's hold also cover a fix that deletes, skips (`if:`) or softens (`continue-on-error:`, changed arguments) the failing gate's step in the suite workflow? → A: Yes. FR-013 and SC-005 cover any change that deletes, skips or softens that step, as well as the gate's script, fixtures and waiver entry: removing or skipping the step is the cheapest way to weaken a gate (FR-013, US4, SC-005).
+- Q: When the open red-default-branch item is held (`board:stalled`), what does a later confirmed-red run that fails a gate the item does not name do? → A: It updates the held item as FR-012 says and keeps it held for a person, stating in the update and in its run summary that the item is held (FR-012, FR-014).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -85,7 +87,7 @@ The default branch stays red for several pushes while a fix is in progress. Each
 
 ### User Story 4 - A fix that weakens the failing gate is not merged without a person (Priority: P2)
 
-The cheapest way to turn a gate green is to weaken it. When the board loop's fix for a red-default-branch item edits the failing gate's own script, fixtures or waiver register, the fix is not merged automatically.
+The cheapest way to turn a gate green is to weaken it. When the board loop's fix for a red-default-branch item edits the failing gate's own script, fixtures or waiver register, or deletes, skips or softens the failing gate's step in the suite workflow, the fix is not merged automatically.
 
 **Why this priority**: It protects the meaning of a green check (constitution VIII) at the exact moment the loop is under pressure to produce one.
 
@@ -94,6 +96,7 @@ The cheapest way to turn a gate green is to weaken it. When the board loop's fix
 **Acceptance Scenarios**:
 
 1. **Given** a fix pull request for a red-default-branch item that changes the failing gate's own script, fixtures or waiver register, **When** the loop's merge step evaluates it, **Then** the fix pull request is still reviewed, and is held for a person to merge under the loop's existing hold rather than merged automatically (FR-013).
+2. **Given** a fix pull request for a red-default-branch item that deletes the failing gate's step from the suite workflow, adds or changes an `if:` that skips it, adds `continue-on-error:` to it, or changes its arguments, **When** the loop's merge step evaluates it, **Then** the fix pull request is still reviewed, and is held for a person to merge rather than merged automatically (FR-013).
 
 ---
 
@@ -108,6 +111,7 @@ The cheapest way to turn a gate green is to weaken it. When the board loop's fix
 - **The fix pull request edits a workflow file** while the loop is not set to push workflow files. The item is held for a maintainer under the loop's existing workflow-push hold, unchanged by this feature.
 - **The failing gate is not one gate** (several gates fail together). One item names every failing gate from that run.
 - **A later red run fails a different gate while the item is open.** The open item gains the new gate; no second item is opened (FR-012). It is closed only when the latest default-branch suite run is green for every gate it names (FR-011).
+- **A later red run arrives while the open item is held for a person** (`board:stalled`). The run updates the held item as FR-012 says and leaves it held; the update and the run summary both say that the item is held (FR-012, FR-014).
 - **The board loop has an item mid-flight, or an implement cycle is in flight, when the dispatch arrives.** The red-default-branch item waits and is the first fresh item afterwards (FR-010).
 
 ## Requirements *(mandatory)*
@@ -133,12 +137,12 @@ The cheapest way to turn a gate green is to weaken it. When the board loop's fix
 
 - **FR-010**: When the board loop selects its next item and an open red-default-branch item is eligible, it MUST select that item as the first fresh item after any item already in flight: ahead of every ordinary backlog line and every other eligible fresh issue. An item already in flight (mid-flight across runs) MUST NOT be interrupted; the red-default-branch item waits until that item finishes or is held, keeping constitution Principle X's one item at a time and the in-flight-first rule of the spec 061 `select()` contract. This ranking is the one addition placed in front of that contract's oldest-first fallback, and `specs/061-marker-owned-in-flight/contracts/in-flight-detection.md` is updated to name it. When an implement cycle is in flight, the dispatched board-loop run MUST stand down as it does today (board-loop entry gate 2); the item MUST then be taken first by the first board-loop run after the cycle ends (owner answer, 2026-12-04).
 - **FR-011**: The board loop MUST work a red-default-branch item through the same triage, route, fix, review, merge and prove steps, size-and-path backstop, merge conditions and kill switches as any other item, triaging against the current default branch. It MUST NOT revert a merge for this item. Triage gains one named change for this item: it MUST close the item, citing the run, when the latest default-branch suite run is green for every gate the item names, a check made by deterministic code (constitution IX), not by a model (owner answer, 2026-12-04).
-- **FR-012**: There MUST be at most one open red-default-branch item at a time. While it is open, a later confirmed-red run MUST NOT open a second one, whichever gates it fails. Instead it MUST update the open item, adding any failing gates the item does not already name, its run link, and any suspect merges the item does not already list (owner answer, 2026-12-04).
-- **FR-013**: A fix pull request for a red-default-branch item that changes the failing gate's own script, its fixtures, or a waiver register entry for that gate MUST NOT be merged by the board loop without a person. The loop MUST still open and review such a fix, then hold it for a person to merge under the loop's existing hold (`board:stalled`, or the line annotation for a backlog line) rather than merge it (owner answer, 2026-12-04).
+- **FR-012**: There MUST be at most one open red-default-branch item at a time. While it is open, a later confirmed-red run MUST NOT open a second one, whichever gates it fails. Instead it MUST update the open item, adding any failing gates the item does not already name, its run link, and any suspect merges the item does not already list (owner answer, 2026-12-04). When the open item is held for a person (`board:stalled`), the run MUST still update it this way and MUST leave it held, not release it, stating in the update and in its run summary that the item is held (answer, 2026-12-04).
+- **FR-013**: A fix pull request for a red-default-branch item that changes the failing gate's own script, its fixtures, or a waiver register entry for that gate, or that deletes the failing gate's step from the suite workflow, skips it (an added or changed `if:`), or softens it (an added `continue-on-error:` or changed arguments), MUST NOT be merged by the board loop without a person. The loop MUST still open and review such a fix, then hold it for a person to merge under the loop's existing hold (`board:stalled`, or the line annotation for a backlog line) rather than merge it (owner answer, 2026-12-04).
 
 **Reporting**
 
-- **FR-014**: Every red-default-branch run that files an item, updates an open one (FR-012), or declines to file (re-run passed, re-run could not start) MUST state in its own run summary which of those happened and why.
+- **FR-014**: Every red-default-branch run that files an item, updates an open one (FR-012), or declines to file (re-run passed, re-run could not start) MUST state in its own run summary which of those happened and why, and, when it updated an item that is held for a person, that the item is held (FR-012).
 - **FR-015**: Every decision this feature adds — re-run, file, update, dispatch, select-first, close-on-green, hold — MUST have a checked-in fixture that exercises its failure branch (constitution VIII).
 - **FR-016**: The repository's reference documentation MUST list the new behaviour, its trigger, and any switch it adds, as `docs/reference.md` requires of a new loop or default.
 
@@ -156,7 +160,7 @@ The cheapest way to turn a gate green is to weaken it. When the board loop's fix
 - **SC-002**: A board-loop run starts on a confirmed-red default branch within 5 minutes of the re-run's failure when no board-loop item and no implement cycle is in flight. When a board-loop item is in flight, the red-default-branch item is the first fresh item after it; when an implement cycle is in flight, it is the first item of the first board-loop run after the cycle ends.
 - **SC-003**: A first-attempt failure that passes on re-run starts no agent run: zero items filed, zero board-loop dispatches.
 - **SC-004**: At most one red-default-branch item is open at any time, however many red default-branch runs follow, and whichever gates they fail, before it is fixed; each confirmed-red run is reflected in it as the one item FR-005 files or FR-012 updates.
-- **SC-005**: No red-default-branch fix that edits the failing gate's own script, fixtures or waiver entry is merged without a person, across every recorded instance.
+- **SC-005**: No red-default-branch fix that edits the failing gate's own script, fixtures or waiver entry, or deletes, skips or softens the failing gate's step in the suite workflow, is merged without a person, across every recorded instance.
 - **SC-006**: No merge is reverted by the pipeline as a result of this feature.
 
 ## Assumptions
@@ -169,6 +173,3 @@ The cheapest way to turn a gate green is to weaken it. When the board loop's fix
 - Whether a release should refuse while the default branch's latest suite run is red is deferred until there are a few weeks of data on how often red is real; it is out of scope here.
 - This feature is an early exercise of the board loop merging its own fix pull request, and possibly one that edits a workflow file; both remain under the existing `WING_COMMANDER_BOARD_AUTO_MERGE` and workflow-push settings, which this feature does not change.
 - Out of scope: reverting merges automatically, and a merge queue.
-
-[NEEDS CLARIFICATION: Should FR-013's hold also cover a fix that deletes, skips (if:) or softens (continue-on-error:, changed arguments) the failing gate's step in the suite workflow?]
-[NEEDS CLARIFICATION: When the open red-default-branch item is held (board:stalled), what should a later confirmed-red run that fails a gate the item does not name do?]
