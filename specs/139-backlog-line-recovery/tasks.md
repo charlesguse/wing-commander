@@ -121,7 +121,7 @@ MVP is User Story 1 (T001–T009): it stops the takeover that already cost a run
 
   Detail: A duplicated or just-ticked line gives recover-release stand_down with no write. unclaim still returns 0, and the let-go marker then hides the line from the PR-closed evidence.
 
-- [ ] Review finding: Active-run guard compares str(pr) against branch names, so a merged PR with a differently named branch gets ticked whil…
+- [X] Review finding: Active-run guard compares str(pr) against branch names, so a merged PR with a differently named branch gets ticked whil…
 
   active_runs holds only headBranch strings, so the PR-number comparison can never match. Only the exact branch fix/<issue>-<line_id> is guarded.
 
@@ -153,13 +153,13 @@ MVP is User Story 1 (T001–T009): it stops the takeover that already cost a run
 
   Detail: This happens when the bot's comments are older than the first page or a fresh claim has no marker yet. It raises ValueError when two Bot accounts posted markers.
 
-- [ ] Review finding: LET_GO_STEPS is defined but unused; marker_class treats every non-qualifying step as let-go
+- [X] Review finding: LET_GO_STEPS is defined but unused; marker_class treats every non-qualifying step as let-go
 
   The comment says marker_class() reads LET_GO_STEPS, but nothing does. The two definitions of let-go can drift, and any unknown step silently becomes let-go.
 
   - .github/scripts/board_item_marker.py
 
-- [ ] Review finding: Recovery tick sets proof = (step != 'prove'), so a merged-step marker always re-requests a proof run
+- [X] Review finding: Recovery tick sets proof = (step != 'prove'), so a merged-step marker always re-requests a proof run
 
   A merge whose proof already ran but whose newest marker is 'merged' gets a second directed prove workflow.
 

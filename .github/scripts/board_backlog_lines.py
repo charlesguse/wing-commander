@@ -539,12 +539,10 @@ def marker_class(marker):
     if not marker:
         return "none"
     from board_eligibility import AWAITING_MERGE_STEP, HANDED_OVER_STEP
-    from board_item_marker import STALLED_STEP
-    step = marker.get("step")
-    if step in ACTIVE_STEPS or step in (AWAITING_MERGE_STEP, HANDED_OVER_STEP, STALLED_STEP,
-                                        "merged", "prove"):
-        return "qualifying"
-    return "let-go"
+    from board_item_marker import LET_GO_STEPS
+    # The let-go set is board_item_marker.LET_GO_STEPS; any other step is one
+    # the loop works a line at, so an unknown step never silently lets go.
+    return "let-go" if marker.get("step") in LET_GO_STEPS else "qualifying"
 
 
 def release_allowed(line, marker):
@@ -604,12 +602,16 @@ def _recover_lines(lines, by_id, markers, request, issue, out):
             if request.get("runs_unknown"):
                 out["notes"].append("line {0}: PR #{1} merged but the run list could not be read -- "
                                     "waiting".format(line_id, pr))
-            elif str(pr) in active or "fix/{0}-{1}".format(issue, line_id) in active:
+            elif (str(pr) in active or "fix/{0}-{1}".format(issue, line_id) in active
+                  or any(line_id in ref for ref in active)):
                 out["notes"].append("line {0}: PR #{1} merged but a run for it is still active -- "
                                     "waiting".format(line_id, pr))
             else:
+                # The marker record cannot show whether a proof ran, so only a
+                # "prove" marker (a proof already driven) skips it; a "merged"
+                # marker alone must not re-request one once "prove" follows.
                 out["recover"].append({"line_id": line_id, "pr": pr, "action": "tick",
-                                       "proof": step != "prove"})
+                                       "proof": step not in ("prove", "merged")})
         else:
             out["notes"].append("line {0}: PR #{1} is {2} -- nothing changes".format(
                 line_id, pr, "unreadable" if state == "unreadable" else "open"))
