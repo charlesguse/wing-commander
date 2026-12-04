@@ -13,7 +13,7 @@
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain
+- [x] No [NEEDS CLARIFICATION] markers remain
 - [x] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
@@ -31,6 +31,6 @@
 
 ## Notes
 
-- Three [NEEDS CLARIFICATION] markers remain (FR-003 abandoned session claim, FR-007 end state after a closed-unmerged PR, FR-010 proof of a displaced held-line merge); they are posted to #1475 for the clarify stage.
+- The three clarification questions (FR-003 abandoned session claim, FR-007 end state after a closed-unmerged PR, FR-010 proof of an after-the-fact tick) were answered on #1475 on 2026-12-04 (A, A, C) and folded into the spec; none remain open.
 - The spec names existing repository artifacts (`decide_line_item()`, the shared backlog-edit helper, spec 121 requirement numbers) because this is a pipeline-internal feature whose stakeholders are its maintainers; these name the state machine being changed, not a new design.
 - Items marked incomplete require spec updates before `/speckit-clarify` or `/speckit-plan`.
