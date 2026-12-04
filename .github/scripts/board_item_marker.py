@@ -311,7 +311,13 @@ def carried_round(issue_comments, bot_login):
     return pair[1]["round"] if pair else 0
 
 
-def carried_not_ready(issue_comments, bot_login):
+# specs/144-exact-head-evidence C5: the `nr_cleared_by` value for a hold the
+# live head's move lifted, rather than a person (board_eligibility re-exports
+# it for hold_cleared_by()).
+HEAD_MOVED_CLEARER = "head-moved"
+
+
+def carried_not_ready(issue_comments, bot_login, live_head=None):
     """specs/144-exact-head-evidence FR-008/C5: the durable not-ready record
     the newest loop marker holds unresolved, as `{"nr_head_sha", "nr_class",
     "nr_count"}` for a readiness-step marker to carry unchanged -- so a
@@ -319,20 +325,31 @@ def carried_not_ready(issue_comments, bot_login):
     when there is none: no marker, a `self-clearing` record (a directed
     review clears only those), or a record already cleared for its own head.
     A clearing recorded for another head (`nr_cleared_head_sha` differing
-    from `nr_head_sha`) never covers this record."""
-    # The newest marker that holds an nr_* record, not merely the newest
-    # marker: an intervening marker without one (e.g. a stalled marker) must
-    # not hide an unresolved durable hold (round 3).
+    from `nr_head_sha`) never covers this record.
+
+    With `live_head` (the head the directed review covered) differing from
+    the record's head, the move lifted the hold (C5): the answer is the
+    clearing instead, `{"nr_cleared_head_sha", "nr_cleared_by"}`, so a hold
+    a resumed review lifted but never recorded clearing for (it stalled or
+    found issues) is not carried again (round 4)."""
+    # The newest readiness-step marker, or the newest marker that holds an
+    # nr_* record: an intervening marker of another step without one (e.g.
+    # a stalled marker) must not hide an unresolved durable hold (round 3),
+    # but a later readiness marker without one (a converged review after
+    # the hold lifted) ends the scan -- its record is resolved (round 4).
     pair = find_latest_marker_matching(
         issue_comments, bot_login,
-        lambda m: any(isinstance(m.get(k), str) and bool(m.get(k))
-                      for k in ("nr_head_sha", "nr_cleared_head_sha")))
+        lambda m: m.get("step") == "readiness" or any(
+            isinstance(m.get(k), str) and bool(m.get(k))
+            for k in ("nr_head_sha", "nr_cleared_head_sha")))
     marker = pair[1] if pair else {}
     head = marker.get("nr_head_sha")
     if marker.get("nr_class") != "durable" or not isinstance(head, str) or not head:
         return {}
     if marker.get("nr_cleared_head_sha") == head:
         return {}
+    if isinstance(live_head, str) and live_head and live_head.lower() != head.lower():
+        return {"nr_cleared_head_sha": head, "nr_cleared_by": HEAD_MOVED_CLEARER}
     count = marker.get("nr_count")
     return {"nr_head_sha": head, "nr_class": "durable",
             "nr_count": count if isinstance(count, int) and not isinstance(count, bool) else 0}
@@ -746,6 +763,9 @@ def main():
                         help="specs/144-exact-head-evidence: carry the newest marker's unresolved "
                              "durable not-ready record (nr_head_sha, nr_class, nr_count) unchanged "
                              "(needs --bot-login)")
+    parser.add_argument("--live-head", default=None,
+                        help="specs/144-exact-head-evidence: with --carry-nr-from, the head the "
+                             "review covered; a record for another head is recorded cleared, not carried")
     parser.add_argument("--merge-sha", default=None,
                         help="spec 115: the squash commit SHA, with --step merged")
     parser.add_argument("--bump-verification", nargs=4, default=None,
@@ -768,11 +788,9 @@ def main():
         if not args.bot_login:
             parser.error("--carry-nr-from needs --bot-login")
         with open(args.carry_nr_from, encoding="utf-8") as fh:
-            carried = carried_not_ready(json.load(fh), args.bot_login)
-        if carried:
-            args.nr_head_sha = carried["nr_head_sha"]
-            args.nr_class = carried["nr_class"]
-            args.nr_count = carried["nr_count"]
+            carried = carried_not_ready(json.load(fh), args.bot_login, live_head=args.live_head)
+        for key, value in carried.items():
+            setattr(args, key, value)
     if (args.nr_cleared_head_sha is None) != (args.nr_cleared_by is None):
         parser.error("--nr-cleared-head-sha and --nr-cleared-by go together")
     if args.bump_verification:

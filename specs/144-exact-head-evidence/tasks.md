@@ -224,7 +224,7 @@ MVP is Phase 1–3 (US1, #1473): stops the loop reporting ready for an unreviewe
 
   Detail: carried_not_ready should scan back to the newest marker holding nr_* and fail rather than substitute '[]'.
 
-- [ ] Review finding: Hold clearing (cleared head/actor) recorded only when resumed review converges
+- [X] Review finding: Hold clearing (cleared head/actor) recorded only when resumed review converges
 
   If the resumed review stalls, finds issues or is inconclusive, nr_cleared_* is never written, so a later directed review re-carries an already-lifted hold.
 

@@ -40,7 +40,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from board_item_marker import (  # noqa: E402
-    find_latest_marker_matching, find_markers_matching, read_marker_with_timestamp)
+    HEAD_MOVED_CLEARER, find_latest_marker_matching, find_markers_matching,
+    read_marker_with_timestamp)
 
 MAINTAINER_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 
@@ -240,9 +241,6 @@ def _most_recent_labeled_actor_association(label_name, labeled_events):
         return None
     matches.sort(key=lambda event: event.get("created_at") or "")
     return (matches[-1].get("actor") or {}).get("association")
-
-
-HEAD_MOVED_CLEARER = "head-moved"
 
 
 def hold_cleared_by(events, label_name=STALLED_LABEL):

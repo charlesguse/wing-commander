@@ -366,6 +366,25 @@ def hold_resolution_check():
     if not board_item_marker.carried_not_ready([comment(dict(base, nr_cleared_head_sha="b" * 40,
                                                               nr_cleared_by="alice"))], bot):
         problems.append("a clearing for head B covered the record made for head A")
+    # Round 4: a later readiness marker without a record (a converged review
+    # after the hold lifted) ends the scan, and a directed review at a head
+    # that moved off the record's records it cleared instead of carrying it.
+    def dated(marker, created_at):
+        return dict(comment(marker), created_at=created_at)
+    clean = {"step": "readiness", "round": 3, "pr": 7, "branch": "b", "base_sha": "s"}
+    resurrected = board_item_marker.carried_not_ready(
+        [dated(base, "2026-01-01T00:00:00Z"), dated(clean, "2026-01-02T00:00:00Z")], bot)
+    if resurrected:
+        problems.append("a clean readiness marker after the hold did not end the scan: {0!r}".format(resurrected))
+    stalled = {"step": "stalled", "round": 3, "pr": 7}
+    if not board_item_marker.carried_not_ready(
+            [dated(base, "2026-01-01T00:00:00Z"), dated(stalled, "2026-01-02T00:00:00Z")], bot):
+        problems.append("a stalled marker after the hold hid the unresolved durable record")
+    moved = board_item_marker.carried_not_ready([comment(base)], bot, live_head="B" * 40)
+    if moved != {"nr_cleared_head_sha": "a" * 40, "nr_cleared_by": board_item_marker.HEAD_MOVED_CLEARER}:
+        problems.append("a directed review at a moved head re-carried the lifted hold: {0!r}".format(moved))
+    if board_item_marker.carried_not_ready([comment(base)], bot, live_head="A" * 40) != carried:
+        problems.append("a directed review at the record's own head did not carry it unchanged")
     rendered = board_item_marker.write_marker("readiness", 2, 7, "b", "s", nr_count=2,
                                               nr_head_sha="a" * 40, nr_class="durable",
                                               nr_cleared_head_sha="a" * 40, nr_cleared_by="alice")

@@ -1673,12 +1673,28 @@ def readiness_stop_gate_findings(doc):
 _COMMENTS_FETCH = re.compile(r'gh api "repos/\$GITHUB_REPOSITORY/issues/\$\w+/comments"')
 
 
+# specs/144-exact-head-evidence C1 (round 4): readiness's reviewed-head read
+# is held to the same fail-loud rule -- '[]' in its place reads as "no review
+# covered this head" and silently sends a green PR back to review.
+_FAIL_LOUD_COMMENTS_FETCHES = MARKER_READERS + (("readiness", "decide"),)
+
+
 def fetch_handling_findings(doc):
     """Every comments fetch in a marker-reading step is the condition of an
     `if ! ...; then` whose body emits ::error:: and exits 1 -- no `||`
     swallow in the command, no `[]` written in its place (#557)."""
     findings = []
-    for job, step_id in MARKER_READERS:
+    decide_run = _step_run(doc, "readiness", "decide")
+    if not _COMMENTS_FETCH.search(decide_run):
+        findings.append("readiness/decide: no issue comments fetch found (the reviewed head is never read)")
+    # The directed converged review passes the head it covered, so a hold the
+    # head's move lifted is recorded cleared, never carried again (round 4).
+    review_run = "\n".join(
+        str(st.get("run", "")) for st in ((doc.get("jobs") or {}).get("review") or {}).get("steps") or []
+        if isinstance(st, dict))
+    if '--carry-nr-from "$RUNNER_TEMP/board-directed-issue-comments.json" --bot-login "$BOT_LOGIN" --live-head "$HEAD_SHA"' not in review_run:
+        findings.append("review: the directed hold carry does not pass --live-head \"$HEAD_SHA\" (round 4)")
+    for job, step_id in _FAIL_LOUD_COMMENTS_FETCHES:
         where = "{0}/{1}".format(job, step_id)
         run = _step_run(doc, job, step_id)
         for m in _COMMENTS_FETCH.finditer(run):
@@ -2629,6 +2645,12 @@ def _mutations(text):
             "        if: steps.report-unmet.outputs.spec-url != '' && steps.killswitch-recheck.outputs.paused == 'false'\n"):
         sub("readiness step without the stop gate: {0}".format(step_if.strip().splitlines()[-1][:60]),
             step_if, step_if.replace(" && steps.killswitch-recheck.outputs.paused == 'false'", ""))
+    sub("readiness reviewed-head fetch swallowed to '[]' (round 4)",
+        "' | jq -s '.' > \"$RUNNER_TEMP/board-readiness-comments.json\"; then\n",
+        "' | jq -s '.' > \"$RUNNER_TEMP/board-readiness-comments.json\" || echo '[]' > "
+        "\"$RUNNER_TEMP/board-readiness-comments.json\"; then\n")
+    sub("directed hold carry without --live-head (round 4)",
+        ' --bot-login "$BOT_LOGIN" --live-head "$HEAD_SHA")', ' --bot-login "$BOT_LOGIN")')
     sub("readiness report-unmet gated `paused != 'true'`",
         "        id: report-unmet\n        if: steps.decide.outputs.ready != 'true' && steps.killswitch-recheck.outputs.paused == 'false'\n",
         "        id: report-unmet\n        if: steps.decide.outputs.ready != 'true' && steps.killswitch-recheck.outputs.paused != 'true'\n")

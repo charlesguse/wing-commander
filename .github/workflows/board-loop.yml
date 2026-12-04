@@ -5571,8 +5571,10 @@ jobs:
             # preserves the fix->review budget across a later not-ready
             # detour instead of dropping to the default 0.
             # specs/144-exact-head-evidence FR-008/FR-009: a directed review
-            # carries an unresolved durable not-ready record unchanged; a
-            # resume that lifted a hold records its head and who cleared it.
+            # carries an unresolved durable not-ready record unchanged, or
+            # records it cleared when the head it reviewed has moved off the
+            # record's (--live-head); a resume that lifted a hold records its
+            # head and who cleared it.
             carry=()
             if [ -n "${DIRECTED_STAGE:-}" ]; then
               # A missing or empty comments file is re-fetched, and a failed
@@ -5583,7 +5585,7 @@ jobs:
                   --jq '.[] | {created_at, body, user}' | jq -s '.' > "$RUNNER_TEMP/board-directed-issue-comments.json" \
                   || { echo "::error::board-loop review (converged): the issue comments could not be read, so a durable not-ready hold cannot be carried (#1495)."; exit 1; }
               fi
-              carry=(--carry-nr-from "$RUNNER_TEMP/board-directed-issue-comments.json" --bot-login "$BOT_LOGIN")
+              carry=(--carry-nr-from "$RUNNER_TEMP/board-directed-issue-comments.json" --bot-login "$BOT_LOGIN" --live-head "$HEAD_SHA")
             elif [ -n "${NR_CLEARED_HEAD_SHA:-}" ] && [ -n "${NR_CLEARED_BY:-}" ]; then
               carry=(--nr-cleared-head-sha "$NR_CLEARED_HEAD_SHA" --nr-cleared-by "$NR_CLEARED_BY")
             fi
@@ -6360,9 +6362,14 @@ jobs:
           set -uo pipefail
           gh pr view "$PR_NUMBER" -R "$GITHUB_REPOSITORY" --json headRefOid,statusCheckRollup > "$RUNNER_TEMP/board-readiness-snapshot.json"
           # specs/144-exact-head-evidence C1: the head the last converged
-          # review covered, read once; an unreadable list reads as none.
+          # review covered, read once. A failed read stops the step: '[]' in
+          # its place would read as "no review covered this head" and
+          # silently send a green PR back to review (round 4).
           # The verdict comment is on the lifecycle issue, not the PR.
-          gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" --paginate --jq '.[] | {id, body, user: {login: .user.login, type: .user.type}, created_at}' | jq -s '.' > "$RUNNER_TEMP/board-readiness-comments.json" || echo '[]' > "$RUNNER_TEMP/board-readiness-comments.json"
+          if ! gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" --paginate --jq '.[] | {id, body, user: {login: .user.login, type: .user.type}, created_at}' | jq -s '.' > "$RUNNER_TEMP/board-readiness-comments.json"; then
+            echo "::error::board-loop readiness: the issue comments could not be read, so the reviewed head is unknown -- nothing is reported, and a later run retries."
+            exit 1
+          fi
 
           python3 -I - <<'PYEOF'
           import json
@@ -6376,12 +6383,9 @@ jobs:
           runner_temp = os.environ["RUNNER_TEMP"]
           with open(os.path.join(runner_temp, "board-readiness-snapshot.json"), encoding="utf-8") as fh:
               snapshot = json.load(fh)
-          try:
-              with open(os.path.join(runner_temp, "board-readiness-comments.json"), encoding="utf-8") as fh:
-                  pages = json.load(fh)
-              comments = [c for page in pages for c in (page if isinstance(page, list) else [page])]
-          except (OSError, ValueError, TypeError):
-              comments = []
+          with open(os.path.join(runner_temp, "board-readiness-comments.json"), encoding="utf-8") as fh:
+              pages = json.load(fh)
+          comments = [c for page in pages for c in (page if isinstance(page, list) else [page])]
           reviewed_head = last_converged_review_head(
               int(os.environ["PR_NUMBER"]), comments, os.environ["BOT_LOGIN"])
 
