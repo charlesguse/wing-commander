@@ -1,0 +1,117 @@
+# Tasks: Keep a Feature's Spec Off Main Until the Feature Merges
+
+**Input**: `/specs/137-spec-off-main/` (plan.md, spec.md, data-model.md, contracts/approval-point.md, research.md, quickstart.md)
+
+**Tests**: Constitution VIII requires a checked-in fixture per failure branch and a registered `verify-*.py` gate for each new check, so gate and fixture tasks are included. Run only the gates for the files you changed, by name: `python .github/scripts/run-local-gates.py <name>`.
+
+**Format**: `- [ ] ID [P?] [Story] description with path`. `[P]` means a different file and no dependency on an unfinished task.
+
+Workflow comments are byte-compared by gates, so treat comment edits as code edits. Shared logic has one home: the approval-point logic lives only in `wc_approval_point.py` behind the composite action. A workflow that needs it calls the action and keeps at most a one-line fallback.
+
+## Phase 1: Setup
+
+- [ ] T001 Create the composite action skeleton `.github/actions/wing-commander-approval-point/action.yml` with `record`, `verify` and `diff` modes that call `.github/scripts/wc_approval_point.py` (shell: bash)
+- [ ] T002 [P] Create the fixture directory `.github/scripts/fixtures/approval-point/` with a README line naming each failure branch from `contracts/approval-point.md`
+
+## Phase 2: Foundational (blocks all stories)
+
+- [ ] T003 Implement `.github/scripts/wc_approval_point.py` `record`, `verify` and `diff` per `contracts/approval-point.md`. Hash raw bytes of `spec.md` from `refs/pull/N/head`. Use exit codes 0/2/3 for `record` and 0/10/11/1 for `verify`/`diff`. Cite `data-model.md` `approval.spec_sha256`, `approval.pr`, `approval.merge_commit`, `approval.merged_by`, `approval.merged_at` and `Justification.covers_spec_sha256`, `Justification.text`, `Justification.stage`, `Justification.at`
+- [ ] T004 Add `layout` and `spec_branch` handling for `spec-meta.json` in the shared spec-meta helper used by the stages (find it with Grep for `spec-meta.json` under `.github/scripts/`). Cite `data-model.md` `layout` and `spec_branch`; an absent `layout` means `main`
+- [ ] T005 [P] Create the fixtures for each `verify` state (`unchanged`, `changed-open`, `changed-cleared`, `unreadable`, `disagrees`, rebased branch, bot merger, conflicting second write) under `.github/scripts/fixtures/approval-point/`
+- [ ] T006 Write `.github/scripts/verify-approval-point.py` that runs `wc_approval_point.py` against every fixture and fails loudly on any unexpected state or on a missing fixture; register it in the gate registry used by `.github/scripts/run-local-gates.py` (depends on T003, T005)
+
+**Checkpoint**: the approval-point tool and its gate pass.
+
+## Phase 3: User Story 1 - Approving a spec without touching main (P1) 🎯 MVP
+
+**Goal**: With the switch on, the draft spec PR is based on `spec/NNN-slug`, merging it starts plan, and `main` does not move.
+
+**Independent Test**: In a repository with `WING_COMMANDER_SPEC_LAYOUT=series`, file a lifecycle, merge the draft PR, and confirm the base was the feature branch, main's head is unchanged and plan found the spec.
+
+- [ ] T007 [US1] Add the optional input `spec-layout` (default `main`) to `.github/workflows/intake.yml`. Under `series`, create `spec/NNN-slug` from the default branch before opening the draft PR, use it as the PR base, write `layout` and `spec_branch` into `spec-meta.json`, reuse an existing branch only when it belongs to this lifecycle, and otherwise stop and post on the lifecycle issue (FR-001, FR-021)
+- [ ] T008 [US1] Pass `vars.WING_COMMANDER_SPEC_LAYOUT` (default `main`) to intake in `.github/workflows/wing-commander-1-intake.yml`; no stage workflow reads `vars.*` for it
+- [ ] T009 [US1] Make `.github/workflows/wing-commander-3-plan.yml` start plan when a draft PR merges with base `main` or a base starting `spec/`, and keep the bot-never-merges and maintainer-only rules (FR-002, FR-004)
+- [ ] T010 [US1] In `.github/workflows/plan.yml`, read the spec and `spec-meta.json` from the feature branch when the recorded `layout` is `series`, and post where it looked if it cannot find the spec (FR-003, FR-021)
+- [ ] T011 [US1] Add a `record` step to the plan path (`.github/workflows/plan.yml`) that calls the `wing-commander-approval-point` action once after the draft PR merges, and posts the result or the failure on the lifecycle issue (FR-005, FR-006)
+- [ ] T012 [P] [US1] Update the other workflows that test the draft base or head prefix to accept a `spec/`-prefixed base: `.github/workflows/clarify.yml`, `tasks.yml`, `spec-pr-review.yml`, `watchdog.yml`, `pr-conversation.yml`; find any others with Grep for `spec-draft`
+- [ ] T013 [US1] Write `.github/scripts/verify-series-layout-wiring.py` with fixtures: the wrapper `if:` accepts both bases, intake's PR base follows the recorded layout, and `layout` is written. Register it in the gate registry
+- [ ] T014 [US1] Update the existing `verify-*.py` gates that name the draft prefix (list them with Grep for `spec-draft` under `.github/scripts/`) so they accept the series base, without duplicating their logic
+
+## Phase 4: User Story 2 - One PR into main per feature (P1)
+
+**Goal**: The final PR carries spec, plan, tasks and code, and is the lifecycle's only PR with base `main`.
+
+**Independent Test**: Drive a series lifecycle to the final PR and confirm its diff adds the spec directory and the gate suite ran.
+
+- [ ] T015 [US2] In `.github/workflows/finalize.yml`, confirm the final PR's diff includes the feature's spec directory under `series` and that the gate suite triggers on its head; fix any filter that excludes it (FR-010)
+- [ ] T016 [US2] Add a check to `.github/scripts/verify-series-layout-wiring.py` that no stage PR other than the final PR is created with base `main` under `series`, excluding PR-conversation spin-off PRs (FR-010)
+
+## Phase 5: User Story 3 - The approved spec stays a fixed reference (P1)
+
+**Goal**: The final review reports whether the spec changed since approval, with the diff and any justification.
+
+**Independent Test**: Approve a spec, edit `spec.md` during implement, open the final PR, and confirm the edit is reported as an open finding.
+
+- [ ] T017 [US3] In `.github/workflows/finalize.yml`, add a final-review step that calls the action's `verify` and `diff` modes for `series` lifecycles, posts the verdict on the lifecycle issue, and raises `changed-open`, `unreadable` and `disagrees` as open in-scope findings (FR-007, FR-008, FR-009). Skip it for legacy lifecycles
+- [ ] T018 [US3] Define the `approval-justifications.json` entry format in the implement and converge stage instructions so the agent writes one bound to the current `spec.md` hash (`data-model.md` `Justification.covers_spec_sha256`, `Justification.stage`); edit the stage prompt files that govern those stages
+- [ ] T019 [US3] Extend the fixtures and `.github/scripts/verify-approval-point.py` so a second edit after a justification re-opens the finding (FR-008) and a stage-agent edit to `approval` yields `disagrees` (FR-009)
+
+## Phase 6: User Story 4 - Lifecycles in flight finish unchanged (P2)
+
+**Goal**: A lifecycle with no `layout` finishes under today's behaviour.
+
+**Independent Test**: With the switch on, drive a lifecycle whose spec is on `main` through to finalize.
+
+- [ ] T020 [US4] Add legacy fixtures to `.github/scripts/verify-series-layout-wiring.py` for a lifecycle with no `layout`, and for a draft PR open against `main` at switch time, asserting every stage takes the legacy path and the final review skips the approval check (FR-013)
+
+## Phase 7: User Story 5 - A repository chooses the behaviour (P2)
+
+**Goal**: Default behaviour is unchanged until opt-in, and a lifecycle keeps its recorded layout.
+
+**Independent Test**: Run intake with the variable unset, then set, and compare the PR base.
+
+- [ ] T021 [US5] Add checks to `.github/scripts/verify-series-layout-wiring.py` that no stage workflow other than the wrapper reads `WING_COMMANDER_SPEC_LAYOUT`, that the input default is `main`, and that stages read `layout` from `spec-meta.json` (FR-011, FR-012)
+- [ ] T022 [P] [US5] Document the variable, the two layouts and the recorded `layout` field in `docs/reference.md` and `docs/setup.md`
+
+## Phase 8: User Story 6 - Numbering, visibility, clean-up (P3)
+
+**Goal**: No number collisions, approved-but-unbuilt specs listed, branches cleaned up.
+
+**Independent Test**: Two approved specs on feature branches only; file a third and check its number, the listing and cleanup.
+
+- [ ] T023 [US6] Make the feature-number allocation in `.github/workflows/intake.yml` count `spec/NNN-*` branches as well as `specs/` directories on the default branch (FR-015)
+- [ ] T024 [P] [US6] Add an "Approved, unbuilt specs" section to `.github/workflows/board-status.yml` built from `spec/*` branches carrying `approval` with no merged final PR, with `branch`, `spec`, `approved_at`, `status`, `issue` (FR-016; `data-model.md` listing row)
+- [ ] T025 [US6] In `.github/workflows/cleanup.yml` and `wing-commander-7-cleanup.yml`, remove both `spec-draft/` and `spec/` branches when a draft PR closes unmerged under `series`, and keep and mark as abandoned the feature branch when the lifecycle issue closes with the final PR unmerged; report both on the lifecycle issue (FR-017, FR-018)
+- [ ] T026 [US6] Add fixtures and a gate check for the number scan, the listing and the two cleanup cases (extend `.github/scripts/verify-series-layout-wiring.py` or the existing cleanup gate; do not copy logic)
+
+## Phase 9: Daily end-to-end schedule (FR-020)
+
+- [ ] T027 Change the daily end-to-end run's schedule so layout alternates each verification that actually runs and runner mode every two, covering all four combinations in four runs, adding no runs per day. When the container leg is paused, keep the layout alternation on the default runner and report that the four-combination obligation was dropped. Edit the workflow found with Grep for the existing runner-mode alternation (spec 054)
+- [ ] T028 Add or extend the gate for that schedule with fixtures: four-run coverage, two-run layout coverage, paused-container report (FR-020)
+
+## Phase 10: Polish
+
+- [ ] T029 [P] Update `docs/reference.md` for the new input, variable, composite action, gates and the schedule change, as its own instructions require
+- [ ] T030 Walk through `quickstart.md` and reconcile any step that no longer matches what was built
+
+## Phase 11: Maintainer follow-up
+
+- [ ] T031 [maintainer] Open and merge the constitution amendment PR that rewrites the branch-conventions line to describe both layouts (FR-019); the switch stays off until it merges
+- [ ] T032 [maintainer] After T031 merges, set the repository variable `WING_COMMANDER_SPEC_LAYOUT` to `series` (FR-014)
+- [ ] T033 [maintainer] Post-merge proof: dispatch one series lifecycle and the daily end-to-end run, and record that the draft PR base was `spec/NNN-slug`, `main` did not move, and the final review reported the approval verdict
+
+## Dependencies & Execution Order
+
+- Phase 1 then Phase 2 block everything. T003 before T006; T005 before T006.
+- US1 (T007-T014) is the MVP; T011 needs T001 and T003. T010 needs T007.
+- US2 needs US1. US3 needs T003, T011 and T015. US4 and US5 need US1. US6 needs T007.
+- Phase 9 needs US1 (a series lifecycle must exist to exercise). Phase 10 comes last, before the maintainer phase.
+- Phase 11 runs in order T031, T032, T033, after all code merges.
+
+## Parallel Opportunities
+
+- T002 and T005 with T004; T012 beside T009-T011 (different files); T022, T024 and T029 each touch their own file.
+
+## Implementation Strategy
+
+MVP is Setup, Foundational and User Story 1, plus the approval point recording (T011). That gives a series draft PR that merges without moving `main`. Add US3 next so the reference is not lost, then US2, US4 and US5, then US6 and the schedule. The switch stays off here until the maintainer follow-up.
