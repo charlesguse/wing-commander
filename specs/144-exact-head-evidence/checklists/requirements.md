@@ -13,7 +13,7 @@
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain
+- [x] No [NEEDS CLARIFICATION] markers remain
 - [x] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
@@ -31,10 +31,10 @@
 
 ## Notes
 
-- Three [NEEDS CLARIFICATION] markers remain, matching the three questions
-  the request itself raised for clarify (#1459 skipped-aggregate handling,
-  #1471 budget past convergence, #1495 who may clear a durable hold). They
-  are posted to lifecycle issue #1503 for the clarify stage.
+- All three clarification questions (#1459 skipped-aggregate handling,
+  #1471 budget past convergence, #1495 who may clear a durable hold) were
+  answered on lifecycle issue #1503 and folded into the spec (see its
+  Clarifications section): Q1 B, Q2 A, Q3 C.
 - The spec names repository concepts (`lint` aggregate check, readiness
   marker, not-ready hold) because they are the domain vocabulary of the
   owner who reads it, not implementation choices.

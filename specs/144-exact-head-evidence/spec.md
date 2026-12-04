@@ -26,6 +26,31 @@ judged. Evidence for any other commit — an earlier head, a later head, or no
 identifiable commit — does not count, and its absence is reported, never
 silently treated as satisfied.
 
+## Clarifications
+
+### Session 2026-12-04
+
+- Q: For #1459, should the fix stop reading a skipped aggregate as green,
+  stop an off-default dispatch from creating a skipped aggregate at all, or
+  both? → A: Stop reading a SKIPPED `lint` aggregate as green only; the
+  gate-suite workflow is left unchanged (the live contract
+  `specs/129-parallel-pr-lint/contracts/lint-workflow-layout.md` item 9
+  skips the aggregate on purpose). SKIPPED entries for a head are passed
+  over: the newest non-SKIPPED aggregate entry for that head decides the
+  gate-suite condition, so an off-default dispatch after a real run does
+  not turn readiness falsely not-ready.
+- Q: For #1471, does a converged re-review past the budget stall the PR, or
+  does convergence end the round count? → A: The budget is a hard cap. Past
+  the budget the PR stalls and is handed off to a person, converged or not;
+  a person resumes it manually and the budget is not reset (precedent: spec
+  093 SC-009, the #717 answer, and the spec 123 Q2 decision on #890).
+- Q: For #1495, may a converged directed review ever clear a durable
+  not-ready hold, or may only a person clear it? → A: A directed review may
+  clear only self-clearing not-ready records. A durable hold lifts only when
+  the head moves or a person clears it; a directed review never changes
+  hold state (precedent: spec 093 FR-004(b) and its directed-proof
+  contract — a directed run leaves "no record, no count and no handover").
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - A push after the last converged review is never reported ready (Priority: P1)
@@ -76,8 +101,8 @@ and confirm neither reports the gate suite green.
 
 **Acceptance Scenarios**:
 
-1. **Given** a head whose newest gate-suite aggregate result is SKIPPED and
-   no successful aggregate result exists for that head, **When** readiness
+1. **Given** a head whose gate-suite aggregate results are all SKIPPED (or
+   that has none), **When** readiness
    is evaluated, **Then** the gate-suite condition is unmet and the verdict
    is not-ready.
 2. **Given** the same head, **When** the merge-evidence audit evaluates the
@@ -86,8 +111,17 @@ and confirm neither reports the gate suite green.
 3. **Given** a head with a SKIPPED aggregate from an off-default dispatch
    and a later successful aggregate from the PR's own run, **When**
    readiness is evaluated, **Then** the gate-suite condition is met.
-4. Behaviour for the off-default dispatch itself is
-   [NEEDS CLARIFICATION: For #1459, should the fix stop reading a skipped aggregate as green, stop an off-default dispatch from creating a skipped aggregate at all, or both?]
+4. **Given** a head with a successful aggregate from the PR's own run and a
+   later SKIPPED aggregate from an off-default dispatch, **When** readiness
+   is evaluated, **Then** the SKIPPED entry is passed over, the newest
+   non-SKIPPED entry (the success) decides, and the gate-suite condition is
+   met.
+5. **Given** a head whose newest non-SKIPPED aggregate result is a failure,
+   cancelled or pending, **When** readiness is evaluated, **Then** the
+   gate-suite condition is unmet, whatever SKIPPED entries follow it.
+6. **Given** an off-default dispatch of the gate-suite workflow, **When** it
+   runs, **Then** it behaves exactly as today (it may still leave a SKIPPED
+   aggregate); this feature does not change the gate-suite workflow.
 
 ---
 
@@ -113,8 +147,12 @@ exactly as specified below.
    proceeds as today.
 2. **Given** a PR that has used its full round budget, **When** another
    review is requested, **Then** the budget is checked whether or not the
-   previous round converged, and the outcome is
-   [NEEDS CLARIFICATION: For #1471, does a converged re-review past the budget stall the PR (budget is a hard cap), or does convergence end the round count (a converged head resets or closes the budget)?]
+   previous round converged, no further review round runs, and the PR
+   stalls and is handed off to a person — converged or not. The stall and
+   hand-off are recorded on the PR.
+4. **Given** a PR stalled at its round budget, **When** a person resumes it,
+   **Then** review continues the PR's existing round count; the budget is
+   not reset.
 3. **Given** any PR, **When** its review rounds are counted, **Then** the
    count is the same regardless of whether earlier rounds converged or left
    findings.
@@ -132,22 +170,31 @@ durable hold (#1495).
 gives no protection; but it applies only to PRs already under a hold.
 
 **Independent Test**: Put a PR under a durable not-ready hold, run a
-directed review that converges, and confirm the hold's state afterwards
-matches the rule chosen below and that any clearing is recorded against the
-exact head.
+directed review that converges, and confirm the hold is unchanged and no
+readiness marker was written; then move the head or have a person clear
+the hold, and confirm the clearing is recorded against the exact head.
 
 **Acceptance Scenarios**:
 
 1. **Given** a PR under a durable not-ready hold, **When** a directed review
-   converges, **Then** the hold is
-   [NEEDS CLARIFICATION: For #1495, may a converged directed review ever clear a durable not-ready hold (and if so for which head), or may only a person clear it?]
-2. **Given** a PR under a durable not-ready hold, **When** any path writes a
+   converges, **Then** the hold is unchanged, no readiness marker is
+   written, and the directed run leaves no record, no count and no
+   handover.
+2. **Given** a PR with only a self-clearing not-ready record, **When** a
+   directed review converges on the same head, **Then** the self-clearing
+   record may be cleared as today.
+3. **Given** a PR under a durable not-ready hold recorded for head A,
+   **When** the head moves to B, or a person clears the hold for A, **Then**
+   the hold no longer blocks readiness, and the clearing is recorded with
+   who or what cleared it and the exact head.
+4. **Given** a PR under a durable not-ready hold, **When** any path writes a
    readiness marker, **Then** that path either also records how the hold
    was resolved for that exact head, or it does not write the marker — a
    readiness marker never appears beside an unresolved durable hold.
-3. **Given** a hold that was cleared for head A, **When** the head moves to
-   B, **Then** the clearing does not carry over to B unless the chosen rule
-   above says otherwise and the record names B.
+5. **Given** a hold that a person cleared for head A, **When** the head
+   moves to B, **Then** that clearing is a record for A only; any not-ready
+   record later made for B is judged on its own and is not cleared by the
+   record for A.
 
 ---
 
@@ -161,9 +208,9 @@ exact head.
 - A head rewritten by force-push to a commit with the same tree as the
   reviewed one: a different commit is a different head; it does not match.
 - More than one gate-suite aggregate result exists for the head (re-runs,
-  dispatches): only the newest result for that head counts, and a SKIPPED
-  newest result is not green (subject to the #1459 answer for how an
-  earlier SUCCESS is weighed).
+  dispatches): SKIPPED results are passed over and the newest non-SKIPPED
+  result for that head decides; a head with only SKIPPED results has an
+  unmet gate-suite condition.
 - A merge made before this feature ships is audited: the audit applies the
   same exact-head rule and reports any condition it cannot tie to the
   merged head as unmet or unreadable, never as met.
@@ -182,24 +229,30 @@ exact head.
 - **FR-003**: The merge-evidence audit's review condition MUST be met only
   when the last converged review covered exactly the merged head.
 - **FR-004**: Neither readiness nor the merge-evidence audit MUST treat a
-  SKIPPED gate-suite aggregate result as a green gate suite; a head whose
-  only or newest aggregate result is SKIPPED has an unmet gate-suite
+  SKIPPED gate-suite aggregate result as a green gate suite. SKIPPED
+  entries for the judged head MUST be passed over, and the newest
+  non-SKIPPED aggregate entry for that head decides the gate-suite
+  condition; a head with no non-SKIPPED entry has an unmet gate-suite
   condition.
-- **FR-005**: The handling of off-default-branch dispatches that produce a
-  SKIPPED aggregate MUST follow the answer to the #1459 clarification
-  (User Story 2, scenario 4).
+- **FR-005**: This feature MUST NOT change the gate-suite workflow: an
+  off-default-branch dispatch may still produce a SKIPPED aggregate (the
+  live contract `specs/129-parallel-pr-lint/contracts/lint-workflow-layout.md`
+  item 9), and only the reading of that result changes (FR-004).
 - **FR-006**: The review job MUST check the round budget before every
   review round, whether or not the previous round converged.
-- **FR-007**: A review requested past the round budget MUST have the outcome
-  chosen in the #1471 clarification (User Story 3, scenario 2), and that
-  outcome MUST be recorded on the PR.
+- **FR-007**: The round budget MUST be a hard cap: a review requested past
+  it MUST NOT run, whether or not the previous round converged; the PR MUST
+  stall and be handed off to a person, and the stall MUST be recorded on the
+  PR. A manual resume continues the existing round count; the budget MUST
+  NOT be reset.
 - **FR-008**: No path MUST write a readiness marker for a PR that has an
   unresolved durable not-ready hold; a path that resolves the hold MUST
   record the resolution, who or what resolved it, and the exact head it
   applies to.
-- **FR-009**: Whether a converged directed review may resolve a durable
-  not-ready hold MUST follow the answer to the #1495 clarification (User
-  Story 4, scenario 1).
+- **FR-009**: A directed review MUST NOT resolve or otherwise change a
+  durable not-ready hold, converged or not; it may clear only self-clearing
+  not-ready records. A durable hold MUST lift only when the PR's head moves
+  past the head it was recorded for, or when a person clears it.
 - **FR-010**: Every condition the readiness verdict and the merge-evidence
   audit evaluate MUST be tied to the single head read for that evaluation;
   evidence recorded for any other commit MUST NOT satisfy a condition.
@@ -242,7 +295,7 @@ exact head.
   the readiness marker, the last converged review and the green gate-suite
   result all name the same commit as the merged head (100% of merges).
 - **SC-003**: No PR receives more review rounds than its budget allows
-  under the rule chosen for #1471, measured across all board-loop PRs for
+  (a hard cap, converged or not), measured across all board-loop PRs for
   30 days after release.
 - **SC-004**: Every readiness or audit result that is not met states which
   evidence was missing or for which head it was recorded, so a reader can
