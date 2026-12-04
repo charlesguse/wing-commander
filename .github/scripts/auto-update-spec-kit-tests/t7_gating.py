@@ -551,7 +551,10 @@ def main():
     stage_steps = load_step_ifs(STAGE, "e2e-stage")
     passed_only = {"Download the agent's output",
                    "Push agent-produced spec.md to the scratch repository (best-effort)"}
-    always_on = [n for n, _ in stage_steps if n not in passed_only]
+    # Spec 136, FR-007: a pass claim is validated whether or not this
+    # attempt uploaded anything, so a claim with no artifact is refused.
+    claim_only = "Validate the e2e agent's result"
+    always_on = [n for n, _ in stage_steps if n not in passed_only and n != claim_only]
     for need in ("Require the scaffold job", "Require the agent job",
                  "Push the scaffolded candidate to the scratch repository"):
         assert need in always_on, "e2e-stage lost its step %r" % need
@@ -561,14 +564,15 @@ def main():
     step_scenario("e2e-stage, agent passed: its output is pushed too", stage_steps,
                   {"needs.e2e-agent.outputs.passed": "true",
                    "needs.e2e-agent.outputs.output-uploaded": "true"},
-                  always_on + sorted(passed_only))
+                  always_on + sorted(passed_only) + [claim_only])
     # A re-run sees earlier attempts' artifacts under the same name: when
     # this attempt's bundle or upload failed, an earlier attempt's output
     # must not be pushed as this one's (code review pass 5 of #1433).
     step_scenario("e2e-stage, agent passed but this attempt uploaded no output: "
                   "nothing is downloaded or pushed", stage_steps,
                   {"needs.e2e-agent.outputs.passed": "true",
-                   "needs.e2e-agent.outputs.output-uploaded": "false"}, always_on)
+                   "needs.e2e-agent.outputs.output-uploaded": "false"},
+                  always_on + [claim_only])
     prep_first = load_step_ifs(STAGE, "prepare")[0]
     step_scenario("prepare's first step is 'Require the candidate job', ungated",
                   [prep_first], {}, ["Require the candidate job"])
@@ -662,7 +666,18 @@ def main():
         "needs.health-check.outputs.pinned-ok": "true",
         "needs.prepare.result": "success", "needs.verify.result": "success",
         "needs.verify.outputs.passed": "true",
+        "steps.verify-diagnostics.outputs.verified": "true",
     }, "verify passed")
+
+    # Spec 136, FR-003: a pass claim whose result envelope is refused takes
+    # the failure arm exactly like a failed verdict.
+    act_steps(act, {
+        "needs.health-check.outputs.pinned-ok": "true",
+        "needs.prepare.result": "success", "needs.verify.result": "success",
+        "needs.verify.outputs.passed": "true",
+        "steps.verify-diagnostics.outputs.verified": "false",
+        "steps.apply-failed-label.outcome": "success",
+    }, "verify failed")
 
     # 035-auto-update-pr-guard (US4, FR-015): the preflight step blocks —
     # "Open version-bump PR" must NOT run, and the decline steps must.
@@ -670,6 +685,7 @@ def main():
         "needs.health-check.outputs.pinned-ok": "true",
         "needs.prepare.result": "success", "needs.verify.result": "success",
         "needs.verify.outputs.passed": "true",
+        "steps.verify-diagnostics.outputs.verified": "true",
         "steps.preflight.outputs.blocked": "true",
     }, "verify passed, preflight blocked")
 

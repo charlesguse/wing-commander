@@ -42,9 +42,9 @@ combine() { # combine <release-type> <lw-passed> <lw-detail> <e2e-outcome> <e2e-
   export RELEASE_TYPE="$1" LW_PASSED="$2" LW_DETAIL="$3" E2E_OUTCOME="$4" E2E_PASSED="$5" E2E_DETAIL="$6"
   export STAGE_RESULT="${7:-success}" STAGE_PASSED="${8:-true}" STAGE_DETAIL="${9:-}" SCRATCH_REPO="${10:-}"
   export SCRATCH_BRANCH="${11:-auto-update-spec-kit/e2e-42}" LW_OUTCOME="${12:-success}"
-  export RUN_URL="https://github.com/charlesguse/wing-commander/actions/runs/424242"
+  export RUN_URL="https://github.com/charlesguse/wing-commander/actions/runs/424242" CANDIDATE=0.15.1
   run_step 'auto-update-spec-kit__verify__*combine*.sh' >/dev/null 2>&1
-  C_TIER="$(out tier)"; C_PASSED="$(out passed)"; C_DETAIL="$(diag verify-diagnostics.json)"; C_SUM="$(summary)"
+  C_TIER="$(out tier)"; C_PASSED="$(out passed)"; C_DETAIL="$(diag verify-handoff/verify-diagnostics.json)"; C_SUM="$(summary)"
 }
 
 # Scenario 8 (Edge Case, US4/T028): a patch jump never reaches e2e-stage at
