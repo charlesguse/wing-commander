@@ -45,5 +45,8 @@
   - Q2: the removal-before-re-checkout rule after a non-git placement applies to every copy, the workspace root included (FR-003, scenario 1.5, FR-004, FR-014, the `.` cleaning-checkout edge case).
   - Q3: an `env:` literal is not used, and the variable is treated as unresolved, when the `run:` script reassigns it or an earlier step in the job writes `$GITHUB_ENV` (FR-016, FR-014, FR-015, edge cases, assumptions).
   - The reply also folded the composite path mapping: a `./` composite path inside a trusted copy resolves against the checked-in tree relative to that copy's root (FR-010); the exact rule and SC-003's audit listing are plan-stage notes.
+- Two round-4 clarifications were resolved on 2026-12-04 (option 1 on each), posted on lifecycle issue #1316:
+  - Q1: a restore counts for a later `./` step only when that step's `if:` has no status check other than `success()` (no `cancelled()`, no negated or compared `success()`, and none of `always()`, `!cancelled()`, `failure()`), or it is gated on the restoring step's success (FR-003, scenario 1.5, FR-004, edge cases).
+  - Q2: only steps whose own `run:` text (or a walked composite step's) names `GITHUB_ENV` count as writing `$GITHUB_ENV`; writes from called scripts and remote actions are a known limit the contract names (FR-016, FR-014, edge cases, assumptions).
 - The feature is a gate over workflow files, so its subject matter (workflow steps, action names, git commands) is named in requirements as the domain, not as an implementation choice. How the gate is built is left to the plan.
 - Items marked incomplete require spec updates before `/speckit-clarify` or `/speckit-plan`.
