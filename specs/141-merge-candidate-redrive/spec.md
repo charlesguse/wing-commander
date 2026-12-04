@@ -40,7 +40,7 @@ A session or the owner merges a pull request that changes behaviour only Actions
 
 **Why this priority**: This is the gap the issue names. The proof list already shows which merges have nothing on record; a candidate run on each removes the slowest part of proving one, finding and starting the run.
 
-**Independent Test**: Merge a pull request that changes a path a dispatchable wrapper reaches; confirm exactly one run of that wrapper is dispatched on the merge commit, and that once it finishes the pull request carries one candidate record linking it, with the wording that it is a candidate and not a proof.
+**Independent Test**: Merge a pull request that changes a path a dispatchable wrapper reaches; confirm exactly one run of that wrapper is dispatched on the default branch and runs on a commit that contains the merge, and that once it finishes the pull request carries one candidate record linking it, with the wording that it is a candidate and not a proof.
 
 **Acceptance Scenarios**:
 
@@ -201,3 +201,5 @@ The owner can leave the step on: it stops when its kill switch is set, acts only
 - Changing spec 124's five states or its record rule, beyond setting the candidate marker apart (FR-009) and showing attempt status, including in the names-only form of its report contract (FR-011).
 - Dispatching `board-loop.yml` from this step (FR-005).
 - Proving direct pushes to the default branch.
+
+[NEEDS CLARIFICATION: Is a dispatched run that ends cancelled, timed_out, skipped or another conclusion besides success/failure a candidate (FR-007 'whatever its conclusion') or set apart (FR-011, as the board loop classes it 'unfinished')?]
