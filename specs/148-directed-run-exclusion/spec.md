@@ -286,8 +286,10 @@ on the exclusion rule for directed runs nor listed as exempt.
   does not change that path.
 - The prove step's own early stop on a closed proving issue stays in
   place; FR-005 covers the window where the issue becomes excluded after
-  that check but before or during the directed run.
+  that check but before the directed run starts (FR-004 decides on the issue's state at that moment, so a change after it is not seen).
 - The new outcome is added to the proof outcome taxonomy as a new row
   rather than folded into an existing one (for example `no-target`),
   because the maintainer's next action differs: `no-target` points at the
   mechanism's reach, this one points at the target issue's state.
+
+[NEEDS CLARIFICATION: When a directed run that the prove step dispatched fails because it could not read its target issue (FR-004), what proof outcome does the prove step record?]
