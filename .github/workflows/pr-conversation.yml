@@ -2616,6 +2616,7 @@ jobs:
           LEG_START: ${{ steps.route.outputs.leg-start }}
           DEFAULT_BRANCH: ${{ needs.classify-and-announce.outputs.default-branch }}
           BOT_LOGIN: ${{ steps.ctx.outputs.bot-slug }}[bot]
+          DRAFTED_CONTENT: ${{ steps.leg.outputs.drafted-content }}
         run: |
           f="$RUNNER_TEMP/claude-execution-output.json"
           agent_ok="$(jq -r '([.[] | select(.type=="result")] | last) as $r
@@ -2654,19 +2655,26 @@ jobs:
           if [ "$OUT_OF_PR" = "true" ] && [ "$mutated" = "true" ] && [ -z "$artifact_url" ]; then
             case "$EFFECTIVE_CATEGORY" in
               new-functionality)
-                [ "$EFFECTIVE_FOLD_TARGET" = "new-spec" ] && artifact_url=$(gh issue list -R "$GITHUB_REPOSITORY" \
-                  --label spec-request --state all --limit 20 --json url,createdAt,author \
-                  --jq "[.[] | select(.createdAt >= \"$LEG_START\") | select(.author.login == \"$BOT_LOGIN\")] | .[0].url // empty" 2>/dev/null) || artifact_url=""
+                # gh reports an App author as `app/<slug>`, not `<slug>[bot]`,
+                # so strip both forms before comparing; and match the drafted
+                # title so a same-window issue another filer opened is never
+                # linked as this leg's artifact. The title is passed with
+                # --arg, never interpolated into the jq program.
+                issue_title="$(printf '%s' "$DRAFTED_CONTENT" | jq -r '.["issue-title"] // empty' 2>/dev/null)" || issue_title=""
+                [ "$EFFECTIVE_FOLD_TARGET" = "new-spec" ] && [ -n "$issue_title" ] && artifact_url=$(gh issue list -R "$GITHUB_REPOSITORY" \
+                  --label spec-request --state all --limit 20 --json url,createdAt,author,title 2>/dev/null \
+                  | jq -r --arg start "$LEG_START" --arg bot "${BOT_LOGIN%\[bot\]}" --arg title "$issue_title" \
+                    '[.[] | select(.createdAt >= $start) | select((.author.login | ltrimstr("app/") | rtrimstr("[bot]")) == $bot) | select(.title == $title)] | .[0].url // empty' 2>/dev/null) || artifact_url=""
                 ;;
               small-unrelated-change)
                 artifact_url=$(gh pr list -R "$GITHUB_REPOSITORY" --base "$DEFAULT_BRANCH" \
                   --state all --limit 20 --json url,createdAt,author \
-                  --jq "[.[] | select(.createdAt >= \"$LEG_START\") | select(.author.login == \"$BOT_LOGIN\")] | .[0].url // empty" 2>/dev/null) || artifact_url=""
+                  --jq "[.[] | select(.createdAt >= \"$LEG_START\") | select((.author.login | ltrimstr(\"app/\") | rtrimstr(\"[bot]\")) == \"${BOT_LOGIN%\[bot\]}\")] | .[0].url // empty" 2>/dev/null) || artifact_url=""
                 ;;
               manual-step-permission)
                 artifact_url=$(gh pr list -R "$GITHUB_REPOSITORY" --label permission-request \
                   --state all --limit 20 --json url,createdAt,author \
-                  --jq "[.[] | select(.createdAt >= \"$LEG_START\") | select(.author.login == \"$BOT_LOGIN\")] | .[0].url // empty" 2>/dev/null) || artifact_url=""
+                  --jq "[.[] | select(.createdAt >= \"$LEG_START\") | select((.author.login | ltrimstr(\"app/\") | rtrimstr(\"[bot]\")) == \"${BOT_LOGIN%\[bot\]}\")] | .[0].url // empty" 2>/dev/null) || artifact_url=""
                 ;;
             esac
             if [ -n "$artifact_url" ]; then
