@@ -1,0 +1,14 @@
+# expect: pass
+# register: [{"job":"cand","class":"candidate"},{"job":"cred","class":"credentialed"}]
+jobs:
+  cand:
+    permissions:
+      contents: read
+    steps:
+      - run: echo hi
+  cred:
+    needs: [cand]
+    steps:
+      - run: echo ok
+        env:
+          CLAIM: ${{ needs.cand.outputs.passed }}

@@ -1,0 +1,9 @@
+[
+  {"workflow": "auto-update-spec-kit.yml", "job": "prepare-candidate", "class": "candidate"},
+  {"workflow": "auto-update-spec-kit.yml", "job": "verify", "class": "candidate"},
+  {"workflow": "auto-update-spec-kit.yml", "job": "e2e-scaffold", "class": "candidate"},
+  {"workflow": "auto-update-spec-kit.yml", "job": "e2e-agent", "class": "candidate"},
+  {"workflow": "auto-update-spec-kit.yml", "job": "prepare", "class": "credentialed"},
+  {"workflow": "auto-update-spec-kit.yml", "job": "e2e-stage", "class": "credentialed"},
+  {"workflow": "auto-update-spec-kit.yml", "job": "act", "class": "credentialed"}
+]

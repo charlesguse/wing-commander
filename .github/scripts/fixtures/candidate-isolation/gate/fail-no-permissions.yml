@@ -1,0 +1,6 @@
+# expect: fail no job-level permissions
+# register: [{"job":"cand","class":"candidate"}]
+jobs:
+  cand:
+    steps:
+      - run: echo

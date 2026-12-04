@@ -10,14 +10,14 @@
 
 ## Phase 1: Setup
 
-- [ ] T001 Read `.github/workflows/auto-update-spec-kit.yml`, `.github/scripts/verify-gate-suite-credential-free.py` and `specs/136-candidate-credential-isolation/contracts/candidate-result.md`; note where `prepare`, `e2e-stage`, `act` consume candidate outputs and artifacts (no file change; record findings in the PR description)
-- [ ] T002 [P] Create fixture directory `.github/scripts/fixtures/candidate-isolation/` with a README listing one fixture per failure branch
+- [X] T001 Read `.github/workflows/auto-update-spec-kit.yml`, `.github/scripts/verify-gate-suite-credential-free.py` and `specs/136-candidate-credential-isolation/contracts/candidate-result.md`; note where `prepare`, `e2e-stage`, `act` consume candidate outputs and artifacts (no file change; record findings in the PR description)
+- [X] T002 [P] Create fixture directory `.github/scripts/fixtures/candidate-isolation/` with a README listing one fixture per failure branch
 
 ## Phase 2: Foundational (blocks all stories)
 
-- [ ] T003 Implement `.github/scripts/validate_candidate_result.py`: the single home of FR-004 validation of the envelope; enforce `Candidate result envelope.schema`, `.kind`, `.run-id`, `.run-attempt`, `.version`, `.outcome`, `.payload`, `.diagnostics` per data-model.md, unknown-key refusal, size bounds (check size before parse), payload sha256/bytes match, claimed-outcome vs artifact agreement (claim read from env, checked against `{true,false,''}`), and emit `Validation outcome.accepted`, `.refusal-reason`, `.action` (data-model.md) as step outputs; a failure claim always yields `failure-arm`
-- [ ] T004 [P] Add fixtures in `.github/scripts/fixtures/candidate-isolation/` for every `refusal-reason` (missing, malformed, wrong-run, stale-attempt, oversized, hash-mismatch, claim-disagrees) plus accepted pass, carried-over attempt accepted, failure claim without artifact, and instruction-like `diagnostics` treated as data
-- [ ] T005 Add self-test `.github/scripts/test-validate-candidate-result.py` running T004 fixtures against T003 (depends on T003, T004); register it where other self-tests are run in `.github/scripts/run-local-gates.py`
+- [X] T003 Implement `.github/scripts/validate_candidate_result.py`: the single home of FR-004 validation of the envelope; enforce `Candidate result envelope.schema`, `.kind`, `.run-id`, `.run-attempt`, `.version`, `.outcome`, `.payload`, `.diagnostics` per data-model.md, unknown-key refusal, size bounds (check size before parse), payload sha256/bytes match, claimed-outcome vs artifact agreement (claim read from env, checked against `{true,false,''}`), and emit `Validation outcome.accepted`, `.refusal-reason`, `.action` (data-model.md) as step outputs; a failure claim always yields `failure-arm`
+- [X] T004 [P] Add fixtures in `.github/scripts/fixtures/candidate-isolation/` for every `refusal-reason` (missing, malformed, wrong-run, stale-attempt, oversized, hash-mismatch, claim-disagrees) plus accepted pass, carried-over attempt accepted, failure claim without artifact, and instruction-like `diagnostics` treated as data
+- [X] T005 Add self-test (built as `.github/scripts/verify-candidate-result-validator.py`, because gate wiring requires a verify-* name) running T004 fixtures against T003 (depends on T003, T004); registered as a Gate 195 step in `lint-workflows.yml`, which `run-local-gates.py` derives
 
 **Checkpoint**: validator exists and is fixtured.
 
@@ -27,8 +27,8 @@
 
 **Independent Test**: fixtures for valid pass, tampered, stale, oversized, disagreeing, and out-of-allowlist diff; valid pass yields the same PR/labels as today.
 
-- [ ] T006 [P] [US2] Implement `.github/scripts/check_version_bump_paths.py` (FR-005): allow `.specify/**` except `.specify/memory/**`, `.claude/skills/speckit-*/**`, and `.github/actions/wing-commander-preflight/action.yml` only for the `SPECKIT_SUPPORTED_VERSION` line; check both sides of renames; reject symlinks, mode changes outside `.specify/scripts`, `..` and absolute paths (per `Version-bump path allowlist` in data-model.md)
-- [ ] T007 [P] [US2] Add allowlist fixtures in `.github/scripts/fixtures/candidate-isolation/` (workflow edit, `.github/actions/` other file, preflight action other line, `.specify/memory/`, `.claude/` non-speckit, rename into forbidden path, symlink, allowed bump) and self-test `.github/scripts/test-check-version-bump-paths.py`; register it in `.github/scripts/run-local-gates.py`
+- [X] T006 [P] [US2] Implement `.github/scripts/check_version_bump_paths.py` (FR-005): allow `.specify/**` except `.specify/memory/**`, `.claude/skills/speckit-*/**`, and `.github/actions/wing-commander-preflight/action.yml` only for the `SPECKIT_SUPPORTED_VERSION` line; check both sides of renames; reject symlinks, mode changes outside `.specify/scripts`, `..` and absolute paths (per `Version-bump path allowlist` in data-model.md)
+- [X] T007 [P] [US2] Add allowlist fixtures in `.github/scripts/fixtures/candidate-isolation/` (workflow edit, `.github/actions/` other file, preflight action other line, `.specify/memory/`, `.claude/` non-speckit, rename into forbidden path, symlink, allowed bump) and self-test (built as `.github/scripts/verify-version-bump-paths.py`); registered as a Gate 195 step in `lint-workflows.yml`
 - [ ] T008 [US2] In `.github/workflows/auto-update-spec-kit.yml` job `prepare`, call `validate_candidate_result.py` (kind `prepare-diff`, `WANT_ATTEMPT` from producing job's `diagnostics-attempt` in `env:`) and `check_version_bump_paths.py` before the branch push; candidate outputs only in `if:`/`env:`, never in `run:` text (depends on T003, T006)
 - [ ] T009 [US2] In `auto-update-spec-kit.yml` job `act`, route every validator/allowlist refusal into the existing failure arm (`auto-update:failed` label, `failed=<version>` hold, FR-013), report the refusal reason visibly on the issue, and ensure a failure claim takes the arm with or without a valid artifact (depends on T008)
 - [ ] T010 [US2] In `auto-update-spec-kit.yml` make candidate jobs (`prepare-candidate`, `verify`, `e2e-agent`) upload `candidate-result.json` envelopes with run-id, run-attempt, outcome, version, payload hash and size (kinds `prepare-diff`, `verify`, `e2e-agent`) without adding credentials (depends on T003)
@@ -44,7 +44,7 @@
 **Independent Test**: `e2e-agent` job holds no credential; refused agent pass claim fails `verify`'s end-to-end tier.
 
 - [ ] T013 [US1] In `auto-update-spec-kit.yml` job `e2e-stage`, validate `e2e-agent`'s envelope (kind `e2e-agent`) as data before the scratch push; on refusal fail the job or set relayed `passed=false` so `verify`'s end-to-end tier fails and the candidate takes the failure arm (FR-007, FR-013) (depends on T003, T010)
-- [ ] T014 [US1] Confirm and, if missing, remove from `e2e-scaffold` and `e2e-agent` any repository or scratch-scoped credential route (context step, secrets, write permissions, `id-token: write`) in `auto-update-spec-kit.yml` (FR-001)
+- [X] T014 [US1] Confirm and, if missing, remove from `e2e-scaffold` and `e2e-agent` any repository or scratch-scoped credential route (context step, secrets, write permissions, `id-token: write`) in `auto-update-spec-kit.yml` (FR-001) — confirmed by Gate 195 passing on the current workflow
 - [ ] T015 [P] [US1] Add a fixture for the refused e2e pass claim (missing, invalid, disagreeing artifact) asserting end-to-end tier failure, in `.github/scripts/fixtures/candidate-isolation/`
 
 ## Phase 5: User Story 3 - A later edit cannot reintroduce the credential (P2)
@@ -53,10 +53,10 @@
 
 **Independent Test**: add a context step, secret, or write permission to a candidate job in a scratch copy; gate fails naming job and route.
 
-- [ ] T016 [P] [US3] Create `.github/scripts/candidate-job-classes.json` with `Job classification register` entries (`workflow`, `job`, `class`): candidate `prepare-candidate`, `verify`, `e2e-scaffold`, `e2e-agent`; credentialed `prepare`, `e2e-stage`, `act`
-- [ ] T017 [US3] Implement `.github/scripts/verify-candidate-credential-isolation.py` (FR-008, FR-010): scan every workflow that can run an unadopted release; fail on unclassified candidate-running jobs, any credential route in a candidate job (context step, `secrets.*`, App-token action, write permissions including `id-token: write`, credential inputs), and any credentialed job that runs candidate code, starts an agent session over candidate code/results, or interpolates a candidate job output into `run:` text (depends on T016)
-- [ ] T018 [P] [US3] Add one failing fixture per gate branch and one passing fixture in `.github/scripts/fixtures/candidate-isolation/`, plus the self-test for the gate; every route in SC-003 must fail
-- [ ] T019 [US3] Register the gate in the gate registry used by `.github/scripts/run-local-gates.py` so it runs locally and in `lint-workflows.yml`, and confirm it passes on current workflows (depends on T017, T018)
+- [X] T016 [P] [US3] Create `.github/scripts/candidate-job-classes.json` with `Job classification register` entries (`workflow`, `job`, `class`): candidate `prepare-candidate`, `verify`, `e2e-scaffold`, `e2e-agent`; credentialed `prepare`, `e2e-stage`, `act`
+- [X] T017 [US3] Implement `.github/scripts/verify-candidate-credential-isolation.py` (FR-008, FR-010): scan every workflow that can run an unadopted release; fail on unclassified candidate-running jobs, any credential route in a candidate job (context step, `secrets.*`, App-token action, write permissions including `id-token: write`, credential inputs), and any credentialed job that runs candidate code, starts an agent session over candidate code/results, or interpolates a candidate job output into `run:` text (depends on T016)
+- [X] T018 [P] [US3] Add one failing fixture per gate branch and one passing fixture in `.github/scripts/fixtures/candidate-isolation/gate/`; the gate runs them as its own self-test
+- [X] T019 [US3] Register the gate as Gate 195 in `lint-workflows.yml` (which `run-local-gates.py` derives) and confirm it passes on current workflows (depends on T017, T018)
 
 ## Phase 6: Polish & documentation
 
