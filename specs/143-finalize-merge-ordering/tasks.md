@@ -75,3 +75,45 @@ T009 contract amend    ||   T010 mutations
 ## Implementation Strategy
 
 MVP is User Story 1 (T001–T007): the harness waits on the current finalize run. US2 and US3 add the proof of unchanged finalize order and the regression mutations; Polish and the maintainer proof close it out.
+
+## Review Gate Round 1 Findings
+
+- [ ] Review finding: Finalize poll classifies a failed run as fail-wrong-output using stale labels before stage:stalled is applied
+
+  On a completed non-success finalize run, labels were read before the run list, so a stalled job that adds stage:stalled just after completion is missed and the verdict is fail-conclusion rather than fail-incomplete.
+
+  - .github/workflows/auto-release.yml
+
+  Detail: Re-read the issue labels once, or wait one more poll pass, before writing the verdict on fail-conclusion. research.md D5 accepts the skew, but SC-006 and the gate fixtures assume the label is already present.
+
+- [ ] Review finding: Decision-script crash or unparseable run list is treated as 'none visible' and never counted as a gate failure
+
+  A jq parse failure or decision-script crash gives finalize_row='||', which reads as an empty status and waits quietly. gate_failures is only raised when gh run list itself fails.
+
+  - .github/workflows/auto-release.yml
+
+  Detail: Count a decision-script crash toward gate_failures and treat an unparseable list as an error. The counter also never resets on a successful list.
+
+- [ ] Review finding: Finalize run lookup uses gh run list --limit 100 with no server-side filter
+
+  If more than 100 newer finalize runs exist in a shared fixture repo, this attempt's run falls outside the list and reads as none visible, ending in fail-timeout.
+
+  - .github/workflows/auto-release.yml
+
+  Detail: Filter server-side (--created or --event workflow_dispatch) or paginate with gh api.
+
+- [ ] Review finding: Finalize-run decision script does not validate numeric args; bad WAIT_SINCE/NOW/ALLOWANCE falls through to 'wait'
+
+  A non-numeric or empty value makes the arithmetic or [ -ge ] test error, and with no -e the script prints wait, so an unspent allowance is assumed and the timeout never fires.
+
+  - .github/actions/_shared/auto-release-e2e-finalize-run-decision.sh
+
+  Detail: Validate that the three numeric arguments are integers and exit non-zero otherwise, as the sibling decision scripts do for missing arguments.
+
+- [ ] Review finding: Gate script reads the merges file with an unclosed open().read()
+
+  The merge count leaves the file handle open, which can break rmtree cleanup on Windows. An early _Stop in suite() also leaves the remaining cases unrun in quiet mode.
+
+  - .github/scripts/verify-auto-release-merge-waits-for-finalize-run.py
+
+  Detail: Read the file in a with block.
