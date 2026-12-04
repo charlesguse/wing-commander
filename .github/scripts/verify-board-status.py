@@ -202,7 +202,7 @@ def render_half():
         {"id": "bl-0a1b2c3d", "text": "flaky gate", "detail": "PR #7"}])))
     check("the line the board loop holds is named by backlog issue and line id (specs/121 FR-018)",
           "The board loop is working line `bl-0a1b2c3d` on #889 (PR #7): flaky gate" in held, held)
-    outside =bs.render(dict(SNAP, maintenance=dict(SNAP["maintenance"], outside=[
+    outside = bs.render(dict(SNAP, maintenance=dict(SNAP["maintenance"], outside=[
         {"id": "bl-0b0b0b0b", "text": "session work", "detail": ""}])))
     check("a line claimed outside the loop is listed with the release command's id (specs/139 FR-003)",
           "Line `bl-0b0b0b0b` on #889 is claimed outside the board loop" in outside

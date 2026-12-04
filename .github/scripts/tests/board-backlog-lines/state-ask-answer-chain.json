@@ -14,7 +14,7 @@
     "- [ ] a\n- [ ] b [wc:bl-0a1b2c3d answered opt-a 4002]",
     "- [ ] a\n- [ ] b [wc:bl-0a1b2c3d held answered:opt-a 4002 board:stalled]",
     "- [ ] a\n- [ ] b [wc:bl-0a1b2c3d answered opt-a 4002]",
-    "- [ ] a\n- [ ] b [wc:bl-0a1b2c3d in-progress]",
+    "- [ ] a\n- [ ] b [wc:bl-0a1b2c3d in-progress answered:opt-a 4002]",
     null
   ]
 }

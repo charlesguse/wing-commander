@@ -73,8 +73,18 @@ def line_markers(comments, bot_login):
     out = {}
     for _comment, match in _app_matches(comments, bot_login, LINE_MARKER_RE):
         out[match.group(1)] = {"option": match.group(2), "answer": int(match.group(3)),
-                               "held": match.group(4) == "true", "text_key": match.group(5)}
+                               "held": match.group(4) == "true", "text_key": match.group(5),
+                               "created_at": _comment.get("created_at") or ""}
     return out
+
+
+def live_marker(comments, bot_login, line_id, question):
+    """The line's marker only when it was posted after `question`: a marker
+    left by an earlier question for the same id must not shadow a re-ask."""
+    marker = line_markers(comments, bot_login).get(line_id)
+    if marker and marker["created_at"] > (question.get("created_at") or ""):
+        return marker
+    return None
 
 
 def withdrawn_ids(comments, bot_login):
@@ -138,7 +148,10 @@ def options_text(options):
         summary = " ".join(str(option.get("summary") or "").split())
         implications = " ".join(str(option.get("implications") or "").split())
         text = summary + (" -- " + implications if implications else "")
-        text = text.replace("`", "'").replace("<!--", "").replace("-->", "")[:400]
+        text = text.replace("`", "'")
+        while "<!--" in text or "-->" in text:  # nesting cannot rebuild a delimiter
+            text = text.replace("<!--", "").replace("-->", "")
+        text = text[:400]
         lines.append("- `{0}`: {1}".format(option["key"], text))
     return "\n".join(lines)
 
@@ -168,9 +181,15 @@ def pending(comments, lines, bot_login):
                 line.get("detail") or "").startswith("answered:"):
             continue
         q = questions[line["id"]]
-        result = parse(comments, {"line_id": line["id"], "comment_id": q.get("id"),
-                                  "created_at": q.get("created_at"),
-                                  "options": option_keys(q.get("body"))}, bot_login)
+        question = {"line_id": line["id"], "comment_id": q.get("id"),
+                    "created_at": q.get("created_at"), "options": option_keys(q.get("body"))}
+        result = parse(comments, question, bot_login)
+        marker = live_marker(comments, bot_login, line["id"], question)
+        if (line.get("state") == "asked" and marker and line["id"] not in
+                withdrawn_ids(comments, bot_login)):
+            # The marker posted but the line edit failed: re-apply the binding.
+            result = {"kind": "answered", "option": marker["option"], "custom_text": None,
+                      "comment_id": marker["answer"]}
         if result["kind"] != "ignored":
             out.append({"line_id": line["id"], "text": line["text"], "state": line["state"],
                         "result": result, "question_id": q.get("id")})
@@ -183,7 +202,7 @@ def parse(comments, question, bot_login):
     line_id = question["line_id"]
     if line_id in withdrawn_ids(comments, bot_login):
         return ignored
-    bound = line_markers(comments, bot_login).get(line_id)
+    bound = live_marker(comments, bot_login, line_id, question)
     noted = {int(m.group(2)) for _c, m in _app_matches(comments, bot_login, NOT_TAKEN_RE)
              if m.group(1) == line_id}
     for comment in sorted(comments or [], key=lambda c: c.get("created_at") or ""):

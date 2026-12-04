@@ -128,9 +128,18 @@ def annotate(body, line_id, state, detail=""):
         return None
     if line["state"] not in ANNOTATE_FROM.get(state, (line["state"],)):
         return None
-    if state == "held" and line["state"] == "answered":
+    if state == "in-progress" and line["state"] == "answered" and not detail:
+        # Claiming an answered line keeps its option and answer id in the
+        # detail, so a later hold can restore `answered` on release.
+        detail = "answered:{0} {1}".format(*(line["detail"] or "").split(" ", 1))
+    elif state == "held" and line["state"] == "answered":
         # FR-005c: holding an answered line keeps its option and answer id.
         detail = "answered:{0} {1}".format(*(line["detail"] or "").split(" ", 1)) + (
+            " " + _sanitise(detail) if _sanitise(detail) else "")
+    elif (state == "held" and line["state"] == "in-progress"
+          and ANSWERED_DETAIL_RE.match(line["detail"] or "")):
+        carried = ANSWERED_DETAIL_RE.match(line["detail"])
+        detail = "answered:{0} {1}".format(carried.group(1), carried.group(2)) + (
             " " + _sanitise(detail) if _sanitise(detail) else "")
     token = "[wc:{0} {1}{2}]".format(line_id, state, " " + _sanitise(detail) if _sanitise(detail) else "")
     return _replace(body, line["index"], _rewrite(line, " ", token))
@@ -217,8 +226,8 @@ def clear_note(body, line_id, states=("held",)):
         return None
     rest = line["raw"][6:]
     match = ANNOTATION_RE.search(rest)
-    answered = ANSWERED_DETAIL_RE.match(line["detail"] or "")
-    if answered:
+    answered = ANSWERED_DETAIL_RE.match(line["detail"] or "") if line["state"] == "held" else None
+    if answered and match:
         # FR-005d: releasing a held answered line restores `answered`.
         token = "[wc:{0} answered {1} {2}]".format(line_id, answered.group(1), answered.group(2))
         return _replace(body, line["index"], _rewrite(line, " ", token))

@@ -3324,7 +3324,7 @@ jobs:
               paths = {normalize_repo_path(c.get("path")) for c in fc if isinstance(c, dict)}
               changed = sum(1 for c in fc if isinstance(c, dict)
                             for ln in str(c.get("diff") or "").splitlines()
-                            if ln[:1] in "+-" and not ln.startswith(("+++", "---")))
+                            if ln.startswith(("+", "-")) and not ln.startswith(("+++", "---")))
               return (len(paths) > max_files or changed > max_lines), len(paths), changed
 
           diff_paths = [normalize_repo_path(fc.get("path")) for fc in file_changes
@@ -3400,7 +3400,11 @@ jobs:
               saved = json.load(fh)
           proposal, keys = saved["proposal"], saved["decision"].get("options") or []
           survivors = [o for o in proposal.get("options") or [] if o.get("key") in keys]
-          one = lambda v: " ".join(str(v or "").split()).replace("<!--", "").replace("-->", "")[:400]
+          def one(v):
+              s = " ".join(str(v or "").split())
+              while "<!--" in s or "-->" in s:  # nesting cannot rebuild a delimiter
+                  s = s.replace("<!--", "").replace("-->", "")
+              return s[:400]
           parts = {"line": one(sys.argv[1]),
                    "issue": "{0}/{1}/issues/{2}".format(os.environ["GITHUB_SERVER_URL"],
                                                          os.environ["GITHUB_REPOSITORY"], os.environ["ISSUE_NUMBER"]),
@@ -4459,7 +4463,7 @@ jobs:
 
           files = len(diff_paths)
           lines = sum(1 for line in diff_text.splitlines()
-                      if line[:1] in "+-" and not line.startswith(("+++", "---")))
+                      if line.startswith(("+", "-")) and not line.startswith(("+++", "---")))
           board_max_files = int(os.environ["BOARD_MAX_FILES"])
           board_max_lines = int(os.environ["BOARD_MAX_LINES"])
 

@@ -829,7 +829,7 @@ def one_decision_failures():
     after_ok = route_final_diff(asked, None, 3, 40, lambda *_a: (False, 1, 2))
     ck("a final diff over the threshold is a spec verdict",
        after_over["backstop_verdict"] == "spec"
-       and after_over["reason"] == "over_threshold" or after_over["reason"] == "post_push_final_diff_breach",
+       and after_over["reason"] in ("over_threshold", "post_push_final_diff_breach"),
        repr(after_over))
     ck("a final diff within bounds stays a fix",
        after_ok["backstop_verdict"] == "fix", repr(after_ok))
