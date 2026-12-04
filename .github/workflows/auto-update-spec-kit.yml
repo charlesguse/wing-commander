@@ -1573,6 +1573,12 @@ jobs:
         GIT_CONFIG_VALUE_0: "*"
     permissions:
       contents: read
+    # Claims only (spec 136): `prepare` acts on the bundle only when its
+    # validator accepts the result envelope uploaded below and the claim
+    # here agrees with it.
+    outputs:
+      passed: ${{ steps.candidate.outputs.passed }}
+      diagnostics-attempt: ${{ github.run_attempt }}
     steps:
       # The job's own read-only token, for this one lookup, before any
       # candidate code runs. `prepare` resolves the branch again with its
@@ -1738,15 +1744,30 @@ jobs:
             commit --quiet --no-verify -m "candidate output for Spec Kit v$CANDIDATE"
 
           git bundle create --quiet "$RUNNER_TEMP/candidate.bundle" "$base..HEAD" HEAD
+          # The result envelope (specs/136-candidate-credential-isolation/
+          # contracts/candidate-result.md): the bundle's hash and size, this
+          # run and attempt, and the outcome. `prepare` validates it as data
+          # before it reads the bundle. This job has no pipeline checkout, so
+          # the envelope is written with jq.
+          bundle_sha="$(sha256sum "$RUNNER_TEMP/candidate.bundle" | cut -d' ' -f1)"
+          bundle_bytes="$(wc -c < "$RUNNER_TEMP/candidate.bundle" | tr -d ' ')"
+          jq -n --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg version "$CANDIDATE" --arg sha "$bundle_sha" --argjson bytes "$bundle_bytes" \
+            '{schema: 1, kind: "prepare-diff", "run-id": $run, "run-attempt": $attempt, version: $version, outcome: "pass", payload: {name: "candidate.bundle", sha256: $sha, bytes: $bytes}, diagnostics: ""}' \
+            > "$RUNNER_TEMP/candidate-result.json"
+          echo "passed=true" >> "$GITHUB_OUTPUT"
           echo "prepare-candidate: ran Spec Kit v$CANDIDATE's upgrade CLI on $base (bundled for prepare)." >> "$GITHUB_STEP_SUMMARY"
 
-      # The bundle is the only thing this job hands on. `overwrite: true` --
-      # see pr-conversation.yml: a "Re-run all jobs" keeps the run id.
+      # The bundle and its result envelope are all this job hands on.
+      # `overwrite: true` -- see pr-conversation.yml: a "Re-run all jobs"
+      # keeps the run id.
       - name: Upload the candidate's upgrade output
         uses: actions/upload-artifact@v7
         with:
           name: auto-update-spec-kit-prepare-candidate
-          path: ${{ runner.temp }}/candidate.bundle
+          path: |
+            ${{ runner.temp }}/candidate.bundle
+            ${{ runner.temp }}/candidate-result.json
           if-no-files-found: error
           overwrite: true
           retention-days: 1
@@ -1871,6 +1892,27 @@ jobs:
           name: auto-update-spec-kit-prepare-candidate
           path: ${{ runner.temp }}/prepare-candidate
 
+      # The candidate's result is data: validated, never executed, before
+      # anything reads the bundle (spec 136, FR-003/FR-004). The claim and
+      # attempt reach the validator through env:, never run: text. A
+      # refusal fails this job, which is `act`'s existing prepare-failure
+      # arm (auto-update:failed, failed=<version> hold); the reason is in
+      # this step's ::error:: line, which that arm points the maintainer at.
+      - name: Validate the candidate result
+        id: validate
+        shell: bash
+        env:
+          CANDIDATE_CLAIM: ${{ needs.prepare-candidate.outputs.passed }}
+          WANT_ATTEMPT: ${{ needs.prepare-candidate.outputs.diagnostics-attempt }}
+          WANT_VERSION: ${{ needs.evaluate-path.outputs.candidate-version }}
+        run: |
+          set -uo pipefail
+          if ! python3 -I .wing-commander-pipeline/.github/scripts/validate_candidate_result.py \
+            --kind prepare-diff --dir "$RUNNER_TEMP/prepare-candidate"; then
+            echo "::error::wing-commander auto-update-spec-kit prepare: the candidate's result was refused (see refusal-reason above); nothing was committed or pushed."
+            exit 1
+          fi
+
       # The version-bump commit, built from prepare-candidate's bundle as
       # data (.github/actions/_shared/candidate-output.sh): its HEAD's tree
       # becomes this commit's tree, on the candidate's base, which must be on
@@ -1904,6 +1946,12 @@ jobs:
           fi
           if ! git merge-base --is-ancestor "$parent" "refs/remotes/origin/$DB"; then
             echo "::error::wing-commander auto-update-spec-kit prepare: the candidate's output is not based on $DB; nothing was committed."
+            exit 1
+          fi
+          # Only paths a version bump may touch (spec 136, FR-005); a
+          # violation fails this job, `act`'s prepare-failure arm.
+          if ! python3 -I .wing-commander-pipeline/.github/scripts/check_version_bump_paths.py --base "$parent" --head "$head"; then
+            echo "::error::wing-commander auto-update-spec-kit prepare: the candidate's output changes paths outside the version-bump allowlist (listed above); nothing was committed."
             exit 1
           fi
           commit="$(wc_candidate_commit "$head" "$parent" "chore: bump Spec Kit to v$CANDIDATE")"
@@ -2414,6 +2462,8 @@ jobs:
         if: steps.readback.outputs.passed == 'true'
         continue-on-error: true
         shell: bash
+        env:
+          CANDIDATE: ${{ needs.prepare.outputs.candidate-version }}
         run: |
           set -euo pipefail
           # shellcheck source=/dev/null
@@ -2429,6 +2479,15 @@ jobs:
               commit --quiet --no-verify -m "chore: e2e-stage agent output"
           fi
           git bundle create --quiet "$RUNNER_TEMP/e2e-agent-output.bundle" HEAD
+          # The result envelope e2e-stage validates as data before it
+          # trusts the pass claim (spec 136, FR-007): same shape as
+          # prepare-candidate's, kind e2e-agent.
+          bundle_sha="$(sha256sum "$RUNNER_TEMP/e2e-agent-output.bundle" | cut -d' ' -f1)"
+          bundle_bytes="$(wc -c < "$RUNNER_TEMP/e2e-agent-output.bundle" | tr -d ' ')"
+          jq -n --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg version "$CANDIDATE" --arg sha "$bundle_sha" --argjson bytes "$bundle_bytes" \
+            '{schema: 1, kind: "e2e-agent", "run-id": $run, "run-attempt": $attempt, version: $version, outcome: "pass", payload: {name: "e2e-agent-output.bundle", sha256: $sha, bytes: $bytes}, diagnostics: ""}' \
+            > "$RUNNER_TEMP/candidate-result.json"
 
       - name: Upload the agent's output
         id: upload-agent-output
@@ -2437,7 +2496,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: auto-update-spec-kit-e2e-agent-output
-          path: ${{ runner.temp }}/e2e-agent-output.bundle
+          path: |
+            ${{ runner.temp }}/e2e-agent-output.bundle
+            ${{ runner.temp }}/candidate-result.json
           if-no-files-found: error
           overwrite: true
           retention-days: 1
@@ -2732,6 +2793,27 @@ jobs:
         with:
           name: auto-update-spec-kit-e2e-agent-output
           path: ${{ runner.temp }}/e2e-agent-output
+
+      # The agent's pass claim is acted on only when its result envelope
+      # validates as data (spec 136, FR-007). Not best-effort: a refusal
+      # fails this job, so verify's end-to-end tier fails and the candidate
+      # takes the failure arm (FR-013). It runs after the scaffold push, so
+      # the scaffold still reaches the scratch branch (FR-022). The claim and
+      # attempt reach the validator through env:, never run: text.
+      - name: Validate the e2e agent's result
+        if: needs.e2e-agent.outputs.passed == 'true'
+        shell: bash
+        env:
+          CANDIDATE_CLAIM: ${{ needs.e2e-agent.outputs.passed }}
+          WANT_ATTEMPT: ${{ needs.e2e-agent.outputs.diagnostics-attempt }}
+          WANT_VERSION: ${{ needs.prepare.outputs.candidate-version }}
+        run: |
+          set -uo pipefail
+          if ! python3 -I .wing-commander-pipeline/.github/scripts/validate_candidate_result.py \
+            --kind e2e-agent --dir "$RUNNER_TEMP/e2e-agent-output"; then
+            echo "::error::wing-commander auto-update-spec-kit e2e-stage: the e2e agent's pass claim was refused (see refusal-reason above); the end-to-end tier fails."
+            exit 1
+          fi
 
       # T012: best-effort — a push failure here must never flip `passed`,
       # since the gating assertion already happened in e2e-agent, against

@@ -29,8 +29,8 @@
 
 - [X] T006 [P] [US2] Implement `.github/scripts/check_version_bump_paths.py` (FR-005): allow `.specify/**` except `.specify/memory/**`, `.claude/skills/speckit-*/**`, and `.github/actions/wing-commander-preflight/action.yml` only for the `SPECKIT_SUPPORTED_VERSION` line; check both sides of renames; reject symlinks, mode changes outside `.specify/scripts`, `..` and absolute paths (per `Version-bump path allowlist` in data-model.md)
 - [X] T007 [P] [US2] Add allowlist fixtures in `.github/scripts/fixtures/candidate-isolation/` (workflow edit, `.github/actions/` other file, preflight action other line, `.specify/memory/`, `.claude/` non-speckit, rename into forbidden path, symlink, allowed bump) and self-test (built as `.github/scripts/verify-version-bump-paths.py`); registered as a Gate 195 step in `lint-workflows.yml`
-- [ ] T008 [US2] In `.github/workflows/auto-update-spec-kit.yml` job `prepare`, call `validate_candidate_result.py` (kind `prepare-diff`, `WANT_ATTEMPT` from producing job's `diagnostics-attempt` in `env:`) and `check_version_bump_paths.py` before the branch push; candidate outputs only in `if:`/`env:`, never in `run:` text (depends on T003, T006)
-- [ ] T009 [US2] In `auto-update-spec-kit.yml` job `act`, route every validator/allowlist refusal into the existing failure arm (`auto-update:failed` label, `failed=<version>` hold, FR-013), report the refusal reason visibly on the issue, and ensure a failure claim takes the arm with or without a valid artifact (depends on T008)
+- [X] T008 [US2] In `.github/workflows/auto-update-spec-kit.yml` job `prepare`, call `validate_candidate_result.py` (kind `prepare-diff`, `WANT_ATTEMPT` from producing job's `diagnostics-attempt` in `env:`) and `check_version_bump_paths.py` before the branch push; candidate outputs only in `if:`/`env:`, never in `run:` text (depends on T003, T006)
+- [X] T009 [US2] In `auto-update-spec-kit.yml` job `act`, route every validator/allowlist refusal into the existing failure arm (`auto-update:failed` label, `failed=<version>` hold, FR-013), report the refusal reason visibly on the issue, and ensure a failure claim takes the arm with or without a valid artifact (depends on T008)
 - [ ] T010 [US2] In `auto-update-spec-kit.yml` make candidate jobs (`prepare-candidate`, `verify`, `e2e-agent`) upload `candidate-result.json` envelopes with run-id, run-attempt, outcome, version, payload hash and size (kinds `prepare-diff`, `verify`, `e2e-agent`) without adding credentials (depends on T003)
 - [ ] T011 [US2] In `auto-update-spec-kit.yml` job `verify`/`act`, validate the `verify` envelope (kind `verify`) and act on a pass only when output and artifact agree (FR-003) (depends on T010)
 - [ ] T012 [US2] Add a workflow-shape fixture and check that no new unconditional job is added and new steps sit behind existing candidate `if:` guards (FR-009), in `.github/scripts/fixtures/candidate-isolation/` and the gate from T017
@@ -43,9 +43,9 @@
 
 **Independent Test**: `e2e-agent` job holds no credential; refused agent pass claim fails `verify`'s end-to-end tier.
 
-- [ ] T013 [US1] In `auto-update-spec-kit.yml` job `e2e-stage`, validate `e2e-agent`'s envelope (kind `e2e-agent`) as data before the scratch push; on refusal fail the job or set relayed `passed=false` so `verify`'s end-to-end tier fails and the candidate takes the failure arm (FR-007, FR-013) (depends on T003, T010)
+- [X] T013 [US1] In `auto-update-spec-kit.yml` job `e2e-stage`, validate `e2e-agent`'s envelope (kind `e2e-agent`) as data before the scratch push; on refusal fail the job or set relayed `passed=false` so `verify`'s end-to-end tier fails and the candidate takes the failure arm (FR-007, FR-013) (depends on T003, T010)
 - [X] T014 [US1] Confirm and, if missing, remove from `e2e-scaffold` and `e2e-agent` any repository or scratch-scoped credential route (context step, secrets, write permissions, `id-token: write`) in `auto-update-spec-kit.yml` (FR-001) — confirmed by Gate 195 passing on the current workflow
-- [ ] T015 [P] [US1] Add a fixture for the refused e2e pass claim (missing, invalid, disagreeing artifact) asserting end-to-end tier failure, in `.github/scripts/fixtures/candidate-isolation/`
+- [X] T015 [P] [US1] Add a fixture for the refused e2e pass claim (missing, invalid, disagreeing artifact) asserting end-to-end tier failure, in `.github/scripts/fixtures/candidate-isolation/`
 
 ## Phase 5: User Story 3 - A later edit cannot reintroduce the credential (P2)
 
@@ -60,9 +60,9 @@
 
 ## Phase 6: Polish & documentation
 
-- [ ] T020 [P] Update `docs/reference.md` to describe the candidate/credentialed split, validator, allowlist, and new gate (FR-012)
-- [ ] T021 [P] Amend `specs/027-auto-update-spec-kit/contracts/auto-update-spec-kit-workflow.md` for result validation, allowlist, output-and-artifact agreement and the failure arm for every refusal (FR-012)
-- [ ] T022 [P] Amend `specs/034-e2e-verification-tier/contracts/e2e-verification-tier.md` so `e2e-stage`'s refusal of `e2e-agent`'s pass claim fails the end-to-end tier (FR-007, FR-012)
+- [X] T020 [P] Update `docs/reference.md` to describe the candidate/credentialed split, validator, allowlist, and new gate (FR-012)
+- [X] T021 [P] Amend `specs/027-auto-update-spec-kit/contracts/auto-update-spec-kit-workflow.md` for result validation, allowlist, output-and-artifact agreement and the failure arm for every refusal (FR-012)
+- [X] T022 [P] Amend `specs/034-e2e-verification-tier/contracts/e2e-verification-tier.md` so `e2e-stage`'s refusal of `e2e-agent`'s pass claim fails the end-to-end tier (FR-007, FR-012)
 - [ ] T023 Run `review-step-gating` and `container-shell-safety` checks on the changed workflow `if:` and `run:` steps in `auto-update-spec-kit.yml`; walk `specs/136-candidate-credential-isolation/quickstart.md`
 
 ## Phase 7: Maintainer follow-up

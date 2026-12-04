@@ -24,6 +24,9 @@ CAND_STEP='auto-update-spec-kit__prepare-candidate__*write-version-bump-diff*.sh
 STEP='auto-update-spec-kit__prepare__*write-version-bump-diff*.sh'
 REQ_STEP='auto-update-spec-kit__prepare__*require-the-candidate-job*.sh'
 
+# The candidate step stamps its result envelope with the run and attempt.
+export GITHUB_RUN_ID=1001 GITHUB_RUN_ATTEMPT=1
+
 mkopts() { printf '{\n  "ai": "claude",\n  "here": true,\n  "script": "sh",\n  "speckit_version": "%s"\n}\n' "$1" > .specify/init-options.json; }
 
 build() { # build -> echoes work repo path; a consumer repo pinned at 0.12.4
@@ -151,6 +154,9 @@ prep_checkout() { # prep_checkout <candidate checkout> -> echoes its path
   git -C "$p" config user.email t@t; git -C "$p" config user.name t
   mkdir -p "$p/.wing-commander-pipeline/.github/actions"
   cp -r "$REPO/.github/actions/_shared" "$p/.wing-commander-pipeline/.github/actions/_shared"
+  # The version-bump path allowlist the step runs (spec 136, FR-005).
+  mkdir -p "$p/.wing-commander-pipeline/.github/scripts"
+  cp "$REPO/.github/scripts/check_version_bump_paths.py" "$p/.wing-commander-pipeline/.github/scripts/"
   printf '%s' "$p"
 }
 # What "Download the candidate's upgrade output" does: the bundle lands in a

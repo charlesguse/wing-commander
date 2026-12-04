@@ -139,6 +139,13 @@ e2e-stage:
     #    branch reflects the scaffold even when the agent never completes).
     # 6. Best-effort: if passed, commit e2e-agent's tree on top as data and
     #    push it (non-gating — failure here does not flip `passed`).
+    # 6a. When e2e-agent claims a pass, validate its result envelope
+    #    (kind e2e-agent) as data (validate_candidate_result.py, spec 136).
+    #    A refusal -- missing, malformed, wrong run, stale attempt,
+    #    oversized, hash mismatch, or an artifact that disagrees with the
+    #    claim -- FAILS e2e-stage, so verify's end-to-end tier fails and the
+    #    candidate takes the failure arm. This runs after step 5, so the
+    #    scaffold still reaches the scratch branch.
     # 7. Fail unless e2e-agent succeeded.
     # Steps 5 and 6 read only each bundle's HEAD tree (git plumbing,
     # _shared/candidate-output.sh), never check it out, run git with hooks,

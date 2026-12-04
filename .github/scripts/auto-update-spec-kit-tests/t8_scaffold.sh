@@ -161,6 +161,8 @@ agent_run() { # agent_run <write|nothing|commitfail> -> echoes the push step's e
       git -C e2e-scratch config gpg.program false
     fi
     GHA_SUBST=()
+    # The step stamps its result envelope with these (spec 136).
+    export CANDIDATE=0.16.4 GITHUB_RUN_ID=1001 GITHUB_RUN_ATTEMPT=1
     run_step "$AGENT_BUNDLE_STEP"
   ) > "$WORK/agent-$1.log" 2>&1 || { echo "agent-bundle-failed"; return; }
   (
