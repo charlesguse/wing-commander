@@ -98,9 +98,9 @@
 
 ## Phase 7: Polish & Cross-Cutting
 
-- [ ] T033 [P] Update `docs/reference.md`: "Merge classes" table, merge-evidence audit paragraph, posting job with kill switch `WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED` and schedule, "Known limits" (FR-021)
-- [ ] T034 [P] Confirm the single-home rule for any comment prose added to workflows (pointers, not copies; gate 47) and that the status-name constant is the only literal outside fixtures
-- [ ] T035 Walk `specs/147-merge-verdict-check/quickstart.md` against the implementation and fix mismatches in code or live docs
+- [X] T033 [P] Update `docs/reference.md`: "Merge classes" table, merge-evidence audit paragraph, posting job with kill switch `WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED` and schedule, "Known limits" (FR-021)
+- [X] T034 [P] Confirm the single-home rule for any comment prose added to workflows (pointers, not copies; gate 47) and that the status-name constant is the only literal outside fixtures
+- [X] T035 Walk `specs/147-merge-verdict-check/quickstart.md` against the implementation and fix mismatches in code or live docs
 
 ---
 

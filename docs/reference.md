@@ -269,6 +269,20 @@ another way.
 "A human" includes a Claude Code session acting on the owner's instruction
 under the owner's GitHub account; see the [README](../README.md#how-this-repository-is-operated).
 
+Every merge above is decided by one thing: the merge-evidence verdict,
+computed fresh for the exact head at the moment of the merge
+(`wc_merge_evidence.fresh_verdict()`; a session runs
+`python3 -I .github/scripts/wc_merge_evidence.py verdict --pr N --head SHA`,
+which exits 0 only on a pass). The board loop's and the lifecycle gate's
+mergers keep only their own switches (`WING_COMMANDER_BOARD_AUTO_MERGE`, the
+board loop's and the review gate's kill switches, and
+`WING_COMMANDER_LIFECYCLE_AUTO_MERGE`) and the handling of a refusal from
+GitHub; a verdict that cannot be read, is incomplete, or names a head that has
+moved is no verdict and no merge. The ledger below is never read to decide.
+The same verdict is posted as the `wing-commander/merge-evidence` commit status
+on a pull request's head by a separate App (see
+[Merge-evidence status](#merge-evidence-status)).
+
 What the [merge evidence audit](#housekeeping-and-observability) records
 about these merges, and changes none of them: for each pull request into
 `main`, a verdict on the exact head, and for each merge of the last 30 days
@@ -283,9 +297,34 @@ counted; the audit links a decision record on the merge entry. Every kind also n
 green checks with the gate suite among them, so a pull request with no checks
 reads unmet.
 
+Each audit entry also says whether the merge was enforced: whether a passing
+`wing-commander/merge-evidence` status from the posting App stood on the head
+at the merge (`status`), what state the repository's ruleset was in then
+(`ruleset`: `no ruleset`, `active`, `active (bypass list not empty)`,
+`inactive (break-glass)` or `not read`), and `enforced`, true only for a
+present status under an `active` ruleset. The section lists ruleset switch-offs
+and widened bypass lists. Reading rulesets needs the audit App
+(Administration: read); without it every entry says `not read`, never `active`.
+
 Also always the owner's: promoting a `spec-proposal` to `spec-request`,
 answering a clarification question no earlier decision settles, model tier
 and spend, credentials, App permissions and repository variables.
+
+### Merge-evidence status
+
+`wing-commander-merge-evidence-status.yml` posts the commit status
+`wing-commander/merge-evidence` (state `success`, or `failure` only as an
+overwrite of its own earlier `success` on the same head; never `pending` or
+`error`) on each open pull request into the default branch whose fresh verdict
+passes. It runs every ten minutes, on `pull_request_target` (opened,
+synchronized, reopened, ready) and after the PR-time lint workflow completes.
+Two jobs split the work: `verdicts` reads with `github.token` and writes a plan;
+`post` alone holds the posting App's credential, through the
+`merge-evidence-status` environment, and writes nothing but that status. It
+checks out the default branch only. Nothing requires the status until the owner
+applies `.github/rulesets/main-merge-evidence.json`
+([docs/setup.md](setup.md#6-optional-enforce-the-merge-evidence-verdict-spec-147));
+nothing in this repository applies it.
 
 ## Kill switches
 
@@ -316,6 +355,7 @@ unless the step reads it through `wc_board_status._switch_on`.
 | `WING_COMMANDER_PROOF_LIST_PAUSED` | the daily proof-list build; the section then shows "paused" |
 | `WING_COMMANDER_MERGE_REDRIVE_PAUSED` | the merge re-drive step (`wing-commander-merge-redrive.yml`): on a push to the default branch that merged a change only Actions runs, it dispatches one run through `GITHUB_TOKEN` (`actions: write`, `issues: write`, `pull-requests: write` on its one job, no agent, never `board-loop.yml`, never a paused or agent-bearing wrapper) and posts one candidate record or set-apart notice on the PR; a board-owned PR is the board loop's, not this step's. The proof list shows each entry's attempt status and Board status lists unconfirmed candidates. A candidate is never a proof |
 | `WING_COMMANDER_MERGE_EVIDENCE_PAUSED` | the merge evidence audit's hourly verdicts and daily audit; the section then shows "paused" |
+| `WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED` | posting the merge-evidence status (no status is posted or changed while set; mergers still read the verdict) |
 | `WING_COMMANDER_FEATURE_HEALTH_PAUSED` | the daily feature-health build; the section then shows "paused" |
 | `WING_COMMANDER_METRICS_PAUSED` | metrics records |
 | `WING_COMMANDER_DECIDED_ALERTS_PAUSED` | the decided-alert dismissal; the run summary then says "paused" |
@@ -329,6 +369,7 @@ All times UTC.
 
 | When | Workflow |
 |---|---|
+| every 10 minutes | merge-evidence status |
 | hourly at :07 | merge evidence verdicts |
 | hourly at :13 | board loop |
 | every 10 minutes from :07 (:07, :17, :27, :37, :47, :57) | lifecycle review gate |
@@ -417,9 +458,13 @@ tables above. No kill switch is set except spec PR review's.
   `WING_COMMANDER_BOARD_AUTO_MERGE`, `WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS`,
   `WING_COMMANDER_LIFECYCLE_AUTO_MERGE` and `WING_COMMANDER_BOARD_BACKLOG_LINES`.
 - Nothing enforces the three-lifecycle limit in implement.
-- The merge evidence audit records after the fact and blocks nothing: a
-  session's merge of its own fix PR is still checked by nothing before it
-  happens. It cannot tell a session's merge from the owner's (both merge under
+- The merge evidence audit records after the fact and blocks nothing; what
+  blocks is the verdict every merger reads, and, once the owner applies the
+  shipped ruleset, the posted status. After a ruleset is applied a merger can
+  still meet GitHub's refusal on a head whose status is not yet posted (up to
+  about ten minutes after its checks finish); it hands the PR to a maintainer.
+  A session's merge of its own fix PR is checked by the verdict its CLAUDE.md
+  rule has it compute, which nothing enforces for a session. The audit cannot tell a session's merge from the owner's (both merge under
   the owner's account), a pull request merged within an hour of opening has
   only a reconstructed verdict, and spec PRs read unmet while they have no
   checks. A maintainer PR (a session's fix PR) reads met only on the shared
@@ -443,9 +488,10 @@ tables above. No kill switch is set except spec PR review's.
   deleted after a squash-merge, whose head commits are not in the checkout.
   That is the count as defined (a run that cannot be placed on this
   repository's history), so it is kept, not trimmed.
-- Nothing outside a session checks that session's own merge of a fix PR.
-  `main` has no branch protection, and the separate session's validation
-  is a report on the pull request, posted under the owner's account.
+- Nothing outside a session checks that session's own merge of a fix PR until
+  the owner applies the shipped ruleset. `main` has no branch protection by
+  default, and the separate session's validation is a report on the pull
+  request, posted under the owner's account.
 
 ## Keeping this current
 
