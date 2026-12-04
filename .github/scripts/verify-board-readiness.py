@@ -51,6 +51,8 @@ EXPECTED_CASES = {
     # SKIPPED-aggregate reading of the shared gate-suite reader.
     "exact-head-moved", "exact-head-none", "exact-head-malformed",
     "exact-head-skipped-lint-only", "exact-head-skipped-beside-success",
+    "exact-head-success-then-skipped",
+    "exact-head-failure-then-later-success-durable",
     "stale-check-summary", "no-checks", "open-findings",
     "backstop-breach", "kill-switch-set", "all-clear",
     # specs/093-not-ready-board-release FR-005: the unmet condition's

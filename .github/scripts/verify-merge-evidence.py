@@ -463,6 +463,28 @@ def check_cancelled_superseded_reason():
     return problems
 
 
+def check_skipped_aggregate_unmet():
+    """specs/144-exact-head-evidence FR-004: an audited head whose only
+    `lint` entry is SKIPPED did not run the gate suite, so the checks
+    condition is unmet under both rules; a SKIPPED entry beside a real
+    success is passed over."""
+    def entry(run, conclusion, started):
+        return {"name": "lint", "workflowName": "lint · workflows", "status": "COMPLETED",
+                "detailsUrl": "https://github.com/o/r/actions/runs/{0}/job/1".format(run),
+                "conclusion": conclusion, "startedAt": started}
+    skipped = entry(1, "SKIPPED", "2026-11-25T02:00:00Z")
+    ok = entry(2, "SUCCESS", "2026-11-25T02:05:00Z")
+    problems = []
+    for rule in (me.RULE_ALL, me.RULE_NO_GATE):
+        only = me._checks_condition([skipped], rule)
+        if only.get("result") != "unmet":
+            problems.append("skipped-aggregate ({0}): only a SKIPPED lint read as {1!r}".format(rule, only))
+        beside = me._checks_condition([skipped, ok], rule)
+        if beside.get("result") != "met":
+            problems.append("skipped-aggregate ({0}): SKIPPED beside a success read as {1!r}".format(rule, beside))
+    return problems
+
+
 def check_review_round3_kind():
     """Finding 1 (round 3): the runtime half assigns each PR's kind once, with
     the run's prefixes and base branch, and evaluate() reuses it, so a
@@ -1541,6 +1563,7 @@ def main():
         + check_review_round1() + check_review_round2() + check_review_round3_rollup() \
         + check_review_round3_open() + check_review_round3_kind() + check_review_round3_linked_issue()
     problems += check_cancelled_superseded_reason()
+    problems += check_skipped_aggregate_unmet()
     problems += check_single_home(read(".github/scripts/wc_merge_evidence.py"))
     problems += check_review_round4() + check_pass_report_titles() + check_pass_report_titles_noticed() + check_sc003()
     problems += check_final_review_links()
