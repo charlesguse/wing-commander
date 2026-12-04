@@ -72,8 +72,8 @@
 
 **Independent Test**: With one `asked` line, render the report: the line shows with its `bl-` id and question link; once answered or withdrawn it is gone.
 
-- [ ] T020 [US2] Add a failing fixture to the Board status gate (the existing `verify-*` gate that covers `board-status.yml`'s waiting-on-owner section) covering an `asked` line listed with id and question link, and `answered` and withdrawn lines not listed (FR-008, SC-003).
-- [ ] T021 [US2] In `.github/workflows/board-status.yml` list every `asked` line in the waiting-on-owner items with its `bl-` id and a link to the question comment (research R8).
+- [X] T020 [US2] Add a failing fixture to the Board status gate (the existing `verify-*` gate that covers `board-status.yml`'s waiting-on-owner section) covering an `asked` line listed with id and question link, and `answered` and withdrawn lines not listed (FR-008, SC-003).
+- [X] T021 [US2] In `.github/workflows/board-status.yml` list every `asked` line in the waiting-on-owner items with its `bl-` id and a link to the question comment (research R8).
 
 **Checkpoint**: Stories 1 and 2 both work.
 

@@ -225,6 +225,15 @@ def classify(snap):
             if names:
                 family = "found-by:*" if names[0].startswith("found-by:") else names[0]
             signals.setdefault(family, []).append(issue["number"])
+    # specs/149 FR-008: a backlog line waiting on the owner's one-decision
+    # answer is listed with its id and a link to the question; once answered
+    # or withdrawn its token is no longer `asked`, so it drops off.
+    maintenance = snap.get("maintenance") or {}
+    for asked in maintenance.get("asked") or []:
+        owner.append(("backlog line `{0}` on #{1}: {2}".format(
+            asked["id"], maintenance.get("number"), _title(asked.get("text", ""))),
+            "answer its one-decision question ([question]({0}))".format(asked.get("question_url", "")),
+            _days(now, asked.get("asked_at")) if asked.get("asked_at") else "-"))
     return {"owner": owner, "pipeline": pipeline, "signals": signals}
 
 
@@ -655,6 +664,18 @@ def outside_lines(body, comments, bot_login=""):
             for line in bbl.claimed_outside_lines(body, comments, bot_login)]
 
 
+def asked_lines(body, repo, issue_number):
+    """The backlog lines annotated `asked` (specs/149): id, text and the
+    link to the question comment their token names."""
+    _scripts_on_path()
+    import board_backlog_lines as bbl
+    return [{"id": line["id"], "text": line["text"],
+             "question_url": "https://github.com/{0}/issues/{1}#issuecomment-{2}".format(
+                 repo, issue_number, (line["detail"] or "").strip())}
+            for line in bbl.parse_lines(body)
+            if not line["checked"] and line["state"] == "asked"]
+
+
 def snapshot(repo, switches, bot_login=None):
     if bot_login is None:
         bot_login = os.environ.get("BOT_LOGIN", "")
@@ -684,7 +705,8 @@ def snapshot(repo, switches, bot_login=None):
                            "open": sum(1 for l in body if l.lstrip().startswith("- [ ]")),
                            "done": sum(1 for l in body if l.lstrip().lower().startswith("- [x]")),
                            "current": current_lines(issue["body"], comments, bot_login),
-                           "outside": outside}
+                           "outside": outside,
+                           "asked": asked_lines(issue["body"], repo, issue["number"])}
         elif issue["title"].startswith("Roadmap") and roadmap is None:
             roadmap = issue["number"]
     for issue in issues:
