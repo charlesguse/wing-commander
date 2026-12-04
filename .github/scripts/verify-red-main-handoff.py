@@ -3,7 +3,7 @@
 (specs/140-red-main-board-handoff FR-015).
 
 Every directory under .github/scripts/tests/red-main-handoff/ holds one
-case.json {"fn": "outcome" | "body" | "weakening", "input": ..., "expected": ...}
+case.json {"fn": "outcome" | "body" | "weakening" | "triage", "input": ..., "expected": ...}
 that is run through red_main_handoff.py or board_gate_weakening.py. REQUIRED
 names every failure branch the contract lists, so deleting a fixture fails
 this gate rather than silently shrinking the coverage. A self-test then
@@ -22,6 +22,8 @@ REQUIRED = {
     "file-new", "update-open", "update-held-no-dispatch", "non-gate-step-named",
     "weakening-script", "weakening-fixture", "weakening-waiver", "weakening-step-delete",
     "weakening-if", "weakening-continue-on-error", "weakening-args",
+    "close-on-green", "no-close-when-one-red",
+    "merge-hold-on-weakening", "merge-no-hold-without-weakening",
 }
 
 
@@ -32,10 +34,25 @@ def _load_module(name, filename):
     return module
 
 
+def _triage():
+    return _load_module("board_triage", "board_triage.py")
+
+
 def run_case(handoff, weakening, case):
     fn, data, expected = case["fn"], case["input"], case["expected"]
     if fn == "outcome":
         got = handoff.outcome(data.get("run") or {}, data.get("rerun_started"), data.get("open_issue"))
+        return got == expected, got
+    if fn == "triage":
+        verdict = _triage().triage({"red_main": data}, None)
+        got = {"outcome": verdict["outcome"], "ground": verdict["ground"],
+               "run_url": (verdict.get("evidence") or {}).get("run_url")}
+        return got == expected, got
+    if fn == "merge-hold":
+        merge = _load_module("board_merge", "board_merge.py")
+        decision = merge._gate_weakening_hold(data["decision"], data["weakens_gate"])
+        got = {"may_merge": decision["may_merge"], "unmet_reason": decision["unmet_reason"],
+               "stall_hold": decision.get("stall_hold")}
         return got == expected, got
     if fn == "weakening":
         got = weakening.weakens(data)

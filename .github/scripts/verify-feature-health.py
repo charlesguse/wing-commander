@@ -680,7 +680,7 @@ def triage_close_grounds_reached(module):
     calling it with each evidence check stubbed to fire in turn (and none, to
     check the no-evidence path closes nothing). The module's own evidence
     checks are restored afterwards."""
-    saved = (module.check_rate_limit, module.check_action_bump)
+    saved = (module.check_rate_limit, module.check_action_bump, module.check_red_main_green)
     grounds = set()
     with tempfile.TemporaryDirectory() as tmp:
         transcript = os.path.join(tmp, "transcript.jsonl")
@@ -690,14 +690,17 @@ def triage_close_grounds_reached(module):
                  "cited_run_transcript_path": transcript, "cited_run_workflow_path": "x.yml",
                  "workflow_files": ["x.yml"], "agent_proposal": {}}
         try:
-            for rate, bump in ((None, None), ({"stub": 1}, None), (None, {"stub": 1})):
+            for rate, bump, red in ((None, None, None), ({"stub": 1}, None, None),
+                                    (None, {"stub": 1}, None), (None, None, {"stub": 1})):
                 module.check_rate_limit = lambda _path, r=rate: r
                 module.check_action_bump = lambda *_a, b=bump: b
+                module.check_red_main_green = lambda _red_main, g=red: g
                 got = module.triage(dict(issue), issue["cited_run_url"])
                 if got.get("outcome") == "closed":
                     grounds.add(got.get("ground"))
         finally:
-            module.check_rate_limit, module.check_action_bump = saved
+            (module.check_rate_limit, module.check_action_bump,
+             module.check_red_main_green) = saved
     return grounds
 
 
@@ -770,6 +773,7 @@ def check_shared_sources():
         problems.append("board_triage.triage() closes on grounds {0}, but TRIAGE_CLOSE_GROUNDS is {1}".format(
             sorted(closed), list(board_triage.TRIAGE_CLOSE_GROUNDS)))
     fake = types.SimpleNamespace(check_rate_limit=None, check_action_bump=None,
+                                 check_red_main_green=None,
                                  triage=lambda issue, run: {"outcome": "closed", "ground": "new_ground"})
     if triage_close_grounds_reached(fake) != {"new_ground"}:
         problems.append("self-check: a triage() that closes on a new ground is not noticed")

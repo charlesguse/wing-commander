@@ -405,6 +405,31 @@ def check_action_bump(run_commit_sha, workflow_files, cited_workflow_path):
     return None
 
 
+def check_red_main_green(red_main):
+    """The `red_main_green` close ground (specs/140 FR-011). `red_main` is
+    {"gates": [the item's gates: entries], "latest_run": {"url": str,
+    "conclusion": "success"|"failure"|..., "failed_gates": [gate entries the
+    run named red]}} for the latest completed default-branch suite run, or
+    None. Returns {"run_url", "gates"} when that run is green for every
+    listed gate (a success run, or a failure run none of whose failed gates
+    is listed); None when anything is unknown or any listed gate is still
+    red, so an unreadable run never closes the item."""
+    if not red_main:
+        return None
+    gates = red_main.get("gates") or []
+    latest = red_main.get("latest_run") or {}
+    url = latest.get("url")
+    conclusion = latest.get("conclusion")
+    if not gates or not url or conclusion not in ("success", "failure"):
+        return None
+    failed = set(latest.get("failed_gates") or [])
+    if conclusion == "failure" and not failed:
+        return None
+    if any(gate in failed for gate in gates):
+        return None
+    return {"run_url": url, "gates": list(gates)}
+
+
 def triage(issue, cited_run):
     """Read-only until this return value (FR-011). See data-model.md
     "Triage Verdict". `issue` carries at least {"cited_run_url": str|None,
@@ -425,6 +450,14 @@ def triage(issue, cited_run):
     run, so a handover reached only after the evidence checks never fired
     for them (#433 -> #577)."""
     proposal = issue.get("agent_proposal") or {}
+
+    # specs/140-red-main-board-handoff FR-011: a red-main item whose every
+    # gate has since passed on the default branch is closed on code alone,
+    # needing no cited run.
+    red_main_evidence = check_red_main_green(issue.get("red_main"))
+    if red_main_evidence is not None:
+        return {"outcome": "closed", "ground": "red_main_green",
+                "evidence": red_main_evidence, "agent_proposal": None}
 
     if cited_run is None:
         outcome = {"outcome": "proceed", "ground": None, "evidence": {},
@@ -467,7 +500,7 @@ def triage(issue, cited_run):
 #: The `ground` values triage() returns with outcome "closed". Read by
 #: wc_feature_health's triage_close signal; verify-feature-health.py checks
 #: each one still appears as a closed outcome in this file.
-TRIAGE_CLOSE_GROUNDS = ("rate_limit", "action_bump")
+TRIAGE_CLOSE_GROUNDS = ("rate_limit", "action_bump", "red_main_green")
 #: How board-loop.yml's triage step opens the comment it closes an issue with
 #: (followed by the ground and a comma). verify-feature-health.py checks the
 #: workflow still writes it.
