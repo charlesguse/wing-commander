@@ -241,6 +241,13 @@ def matcher_single_home_problems(sources):
                 problems.append("{0}: {1!r} (line {2}) is a second gate-suite matcher; "
                                 "call board_readiness.{3}".format(
                                     name, node.value, node.lineno, MATCHER_FUNC))
+            # specs/144 FR-004: how a SKIPPED entry reads has one home too.
+            if (name != MATCHER_HOME and isinstance(node, ast.Constant)
+                    and isinstance(node.value, str) and id(node) not in docstrings
+                    and node.value.strip().upper() == "SKIPPED"):
+                problems.append("{0}: {1!r} (line {2}) is a second SKIPPED reading; "
+                                "call board_readiness.{3}".format(
+                                    name, node.value, node.lineno, MATCHER_FUNC))
     return problems
 
 
