@@ -46,6 +46,15 @@ an issue the board is meant never to touch, including the one open
   table with its reason: an ordinary prove never consults the rule and
   admits its target by its own checks, so spec 096's recovery contract is
   unchanged). (Option B, answered on #1231.)
+- Q: When a maintainer hand-merges a stalled board item's PR and the
+  proving issue still carries `board:stalled`, should the directed proof
+  run stand down or go ahead? → A: It stands down. The prove step records
+  the not-proven-on-exclusion outcome naming `board:stalled` and leaves the
+  issue open; to prove the fix, the maintainer removes `board:stalled`
+  (before or after the hand merge) and re-dispatches the proof. Removing
+  the label stays the only way to clear a stall and re-admit the item
+  (spec 057's labels contract, spec 100's readmission invariants); the
+  prove step never clears it. (Option A, answered on #1231.)
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -153,6 +162,11 @@ on the exclusion rule for directed runs nor listed as exempt.
 - The directed issue is closed when the directed run starts: it is
   excluded ("closed"), so the run stands down; the prove step records this
   as not proven, never as success.
+- A maintainer hand-merges a stalled board item's PR and the proving
+  issue still carries `board:stalled`: the issue is excluded ("stalled"),
+  so the directed proof run stands down and the prove step records the
+  not-proven-on-exclusion outcome naming `board:stalled` (FR-005). The
+  maintainer removes `board:stalled` and re-dispatches the proof.
 - The issue's labels change between the dispatch and the directed run's
   start: the decision is made on the issue's live state when the directed
   run starts, not on the state the dispatcher saw.
@@ -205,7 +219,13 @@ on the exclusion rule for directed runs nor listed as exempt.
   as passed and MUST NOT close the proving issue on that run's success. It
   MUST record a named not-proven outcome distinct from every existing
   outcome, leave the issue open, and state the exclusion reason on the
-  issue (the attribution rule for directed runs still applies).
+  issue (the attribution rule for directed runs still applies). This
+  includes a proving issue that still carries `board:stalled` after a
+  maintainer hand-merged the stalled item's PR: the directed run stands
+  down, the outcome names `board:stalled` as the reason, and the comment
+  tells the maintainer to remove `board:stalled` and re-dispatch the proof.
+  The prove step MUST NOT remove `board:stalled` or any other excluding
+  label itself.
 - **FR-006**: The metrics record for a prove run whose directed run stood
   down on exclusion MUST carry a label naming that condition, distinct from
   the labels the existing proof outcomes use.
@@ -256,7 +276,11 @@ on the exclusion rule for directed runs nor listed as exempt.
   not changed by this feature; only where it is consulted.
 - The directed inputs stay internal-use; no override input is added for a
   person who wants to force a directed run at an excluded issue. A person
-  who needs that removes the excluding label first.
+  who needs that removes the excluding label first. The named case is a
+  hand-merged stalled board item: the maintainer removes `board:stalled`
+  (before or after the hand merge) and re-dispatches the proof; that
+  removal is already the sole re-admission path for a stalled item (spec
+  057, spec 100), so the proof gains no second way to clear it.
 - Line-born merges (Maintenance backlog line items) are already never
   re-driven by a directed run (spec 121) and stay that way; this feature
   does not change that path.
@@ -267,5 +291,3 @@ on the exclusion rule for directed runs nor listed as exempt.
   rather than folded into an existing one (for example `no-target`),
   because the maintainer's next action differs: `no-target` points at the
   mechanism's reach, this one points at the target issue's state.
-
-[NEEDS CLARIFICATION: When a maintainer hand-merges a stalled board item's PR and the proving issue still carries board:stalled, should the directed proof run stand down (recording the new not-proven outcome), or should the proof go ahead?]

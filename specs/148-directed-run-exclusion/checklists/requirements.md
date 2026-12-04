@@ -34,7 +34,13 @@
 - The one clarification (FR-003: which aimable stages honour the exclusion
   rule on a directed run) was answered on lifecycle issue #1231: triage,
   review and readiness honour it; prove, including the stranded-proof
-  recovery dispatch, is exempt. No markers remain.
+  recovery dispatch, is exempt.
+- The round-2 clarification (a hand-merged stalled item whose proving
+  issue still carries `board:stalled`) was answered on #1231 with option
+  A: the directed proof run stands down, the prove step records the
+  not-proven-on-exclusion outcome naming `board:stalled`, and the
+  maintainer removes the label and re-dispatches the proof. Folded into
+  FR-005, the Edge Cases and the Assumptions. No markers remain.
 - The spec names existing repository concepts (aimable stages, the
   exclusion rule, label names) because they are the domain vocabulary of
   this feature, not implementation choices.
