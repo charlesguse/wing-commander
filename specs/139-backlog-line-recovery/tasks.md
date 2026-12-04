@@ -166,3 +166,39 @@ MVP is User Story 1 (T001–T009): it stops the takeover that already cost a run
   - .github/scripts/board_backlog_lines.py
 
   Detail: The marker record cannot show whether a proof ran.
+
+## Review Gate Round 2 Findings
+
+- [ ] Review finding: release op clears a live loop claim when the loop bot login cannot be resolved
+
+  newest_marker returns None for an empty login, so release_allowed accepts any unchecked in-progress line and deletes the loop's claim.
+
+  - .github/scripts/board_backlog_edit.py
+
+  Detail: loop_bot_login returns empty when no loop marker is present; claimed_outside_lines stands down in that case but release does not.
+
+- [ ] Review finding: tick recovery treats stand_down as a successful tick and may drive a second proof run
+
+  board-loop tick step only checks the exit code; tick-fixed exits 0 on stand_down, so it logs ticked and dispatches the proof run anyway.
+
+  - .github/workflows/board-loop.yml
+
+  Detail: unclaim was fixed to require applied; the tick path was not.
+
+- [ ] Review finding: try/except around edit() reports a marker-read error for every op
+
+  Any fetch or write failure now prints 'cannot read the line's loop marker' even for ops that never read a marker, and hides the tracebacks.
+
+  - .github/scripts/board_backlog_edit.py
+
+- [ ] Review finding: _recover_lines notes every open-PR line each run and its PR-number test never matches
+
+  str(pr) in active compares a PR number to headBranch names, so it can never match. A review-fixup branch without the line id is not seen as active.
+
+  - .github/scripts/board_backlog_lines.py
+
+- [ ] Review finding: marker_class imports unused step constants and its docstring disagrees with the code
+
+  AWAITING_MERGE_STEP and HANDED_OVER_STEP are imported but unused; every step outside LET_GO_STEPS qualifies, so a new step qualifies silently.
+
+  - .github/scripts/board_backlog_lines.py
