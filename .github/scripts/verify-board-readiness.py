@@ -53,6 +53,11 @@ EXPECTED_CASES = {
     "exact-head-skipped-lint-only", "exact-head-skipped-beside-success",
     "exact-head-success-then-skipped",
     "exact-head-failure-then-later-success-durable",
+    # Round 5: a SKIPPED-only aggregate beside green shards stays green
+    # (the units decide); an off-default dispatch's all-SKIPPED run, whose
+    # only real result is `names & release tags`, never does.
+    "exact-head-skipped-lint-green-shards",
+    "exact-head-skipped-dispatch-run-durable",
     "stale-check-summary", "no-checks", "open-findings",
     "backstop-breach", "kill-switch-set", "all-clear",
     # specs/093-not-ready-board-release FR-005: the unmet condition's

@@ -1962,16 +1962,21 @@ jobs:
           # specs/144-exact-head-evidence FR-009: who lifted the hold -- a
           # person's removal of board:stalled (read from the issue event's
           # actor, never comment text; board_eligibility.hold_cleared_by()),
-          # else the moved head alone. An unreadable event list is the
-          # moved-head answer, never a person.
+          # else the moved head alone. A failed events read stops the step:
+          # '[]' in its place would record head-moved for a hold a person
+          # lifted (round 5), and a later run retries. An event list that
+          # was read but cannot be parsed is the moved-head answer.
           cleared_head="$(printf '%s' "$step_resolution_json" | jq -r '.nr_cleared_head_sha // empty')"
           cleared_by=""
           if [ -n "$cleared_head" ] && [ "$(printf '%s' "$step_resolution_json" | jq -r '.cleared_via_label')" != "true" ]; then
             cleared_by="head-moved"
           elif [ -n "$cleared_head" ]; then
-            gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/events" --paginate \
+            if ! gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/events" --paginate \
               --jq '.[] | {event, created_at, label: {name: .label.name}, actor: {login: .actor.login, type: .actor.type}}' \
-              | jq -s '.' > "$RUNNER_TEMP/board-issue-events.json" 2>/dev/null || echo '[]' > "$RUNNER_TEMP/board-issue-events.json"
+              | jq -s '.' > "$RUNNER_TEMP/board-issue-events.json"; then
+              echo "::error::board-loop: could not read the events of issue #$ISSUE_NUMBER -- who lifted its not-ready hold is unknown, so resume stops here rather than record it as head-moved; a later run retries."
+              exit 1
+            fi
             cleared_by="$(python3 -c 'import json, os, sys; sys.path.insert(0, ".github/scripts"); from board_eligibility import hold_cleared_by; print(hold_cleared_by(json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "board-issue-events.json"), encoding="utf-8"))))')" || cleared_by="head-moved"
           fi
 

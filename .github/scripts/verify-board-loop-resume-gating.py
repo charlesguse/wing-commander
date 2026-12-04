@@ -1670,7 +1670,11 @@ def readiness_stop_gate_findings(doc):
 # running the three shipped steps against a stub gh.
 # ---------------------------------------------------------------------------
 
-_COMMENTS_FETCH = re.compile(r'gh api "repos/\$GITHUB_REPOSITORY/issues/\$\w+/comments"')
+_COMMENTS_FETCH = re.compile(r'gh api "repos/\$GITHUB_REPOSITORY/issues/\$\w+/(?:comments|events)"')
+# specs/144-exact-head-evidence FR-009 (round 5): resume's issue-events read
+# (who lifted a not-ready hold) is held to the same rule -- '[]' in its
+# place records head-moved for a hold a person lifted.
+_EVENTS_FETCH = 'gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/events"'
 
 
 # specs/144-exact-head-evidence C1 (round 4): readiness's reviewed-head read
@@ -1687,6 +1691,8 @@ def fetch_handling_findings(doc):
     decide_run = _step_run(doc, "readiness", "decide")
     if not _COMMENTS_FETCH.search(decide_run):
         findings.append("readiness/decide: no issue comments fetch found (the reviewed head is never read)")
+    if _EVENTS_FETCH not in _step_run(doc, "select", "resume"):
+        findings.append("select/resume: no issue events fetch found (who lifted a hold is never read)")
     # The directed converged review passes the head it covered, so a hold the
     # head's move lifted is recorded cleared, never carried again (round 4).
     review_run = "\n".join(
@@ -2649,6 +2655,14 @@ def _mutations(text):
         "' | jq -s '.' > \"$RUNNER_TEMP/board-readiness-comments.json\"; then\n",
         "' | jq -s '.' > \"$RUNNER_TEMP/board-readiness-comments.json\" || echo '[]' > "
         "\"$RUNNER_TEMP/board-readiness-comments.json\"; then\n")
+    sub("resume hold-clearer events fetch swallowed to '[]' (round 5)",
+        "| jq -s '.' > \"$RUNNER_TEMP/board-issue-events.json\"; then\n",
+        "| jq -s '.' > \"$RUNNER_TEMP/board-issue-events.json\" || echo '[]' > "
+        "\"$RUNNER_TEMP/board-issue-events.json\"; then\n")
+    sub("resume hold-clearer events fetch not under `if !` (round 5)",
+        '            if ! gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/events"',
+        '            true; gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/events"',
+        after="      - name: Resume - read the board item marker")
     sub("directed hold carry without --live-head (round 4)",
         ' --bot-login "$BOT_LOGIN" --live-head "$HEAD_SHA")', ' --bot-login "$BOT_LOGIN")')
     sub("readiness report-unmet gated `paused != 'true'`",

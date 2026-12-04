@@ -186,7 +186,8 @@ def _gate_suite_green(rollup):
     result counts (latest_per_check)."""
     # specs/144-exact-head-evidence C2: a SKIPPED `lint` aggregate did not
     # run the suite, so it is passed over, never read as green. Green needs
-    # at least one remaining lint entry, every one SUCCESS or NEUTRAL.
+    # every remaining lint entry SUCCESS or NEUTRAL; with none remaining,
+    # the suite's own units decide (below).
     # SKIPPED entries are dropped BEFORE latest_per_check, so a newer
     # SKIPPED re-run never supersedes an earlier real result.
     # Only SKIPPED `lint` entries are dropped; every other unit stays in the
@@ -195,10 +196,46 @@ def _gate_suite_green(rollup):
     unskipped = [entry for entry in rollup
                  if not (_entry_state(entry) == "SKIPPED"
                          and (entry.get("name") or entry.get("context") or "") == "lint")]
-    lint = [entry for entry in latest_per_check(unskipped)
+    newest = latest_per_check(unskipped)
+    lint = [entry for entry in newest
             if (entry.get("name") or entry.get("context") or "") == "lint"
             and is_gate_suite_workflow(entry.get("workflowName"))]
-    return bool(lint) and all(_entry_state(e) in ("SUCCESS", "NEUTRAL") for e in lint)
+    if lint:
+        return all(_entry_state(e) in ("SUCCESS", "NEUTRAL") for e in lint)
+    if not any(_entry_state(e) == "SKIPPED"
+               and (e.get("name") or e.get("context") or "") == "lint"
+               and is_gate_suite_workflow(e.get("workflowName")) for e in rollup):
+        # No `lint` entry at all: never green (a missing or not-yet-queued
+        # aggregate is _gate_suite_pending's to tell apart).
+        return False
+    # Only SKIPPED `lint` entries were there: the units the aggregate `needs`
+    # (lint-shard-*, harness tests) decide, as their real results, never as
+    # a SKIPPED one (round 5: a SKIPPED-only aggregate beside green shards
+    # was green before C2 and must stay so). A SKIPPED unit ran nothing and
+    # is passed over; `names & release tags` is not a unit -- it runs on the
+    # off-default dispatch whose SKIPPED aggregate and units C2 ignores, so
+    # counting it would re-admit that run. At least one shard must have run.
+    # SKIPPED units are dropped before latest_per_check, as `lint` is above,
+    # so a newer SKIPPED attempt never supersedes a unit's real failure.
+    units = [entry for entry in latest_per_check(
+                 [e for e in unskipped
+                  if not (_entry_state(e) == "SKIPPED"
+                          and _is_suite_unit(e.get("name") or e.get("context") or ""))])
+             if is_gate_suite_workflow(entry.get("workflowName"))
+             and _is_suite_unit(entry.get("name") or entry.get("context") or "")]
+    return (any((e.get("name") or e.get("context") or "").startswith(SUITE_SHARD_PREFIX)
+                for e in units)
+            and all(_entry_state(e) in ("SUCCESS", "NEUTRAL") for e in units))
+
+
+# lint-workflows.yml's `lint` aggregate `needs`: its lint-shard-N jobs and
+# its harness tests job (job id harness-tests, check name "harness tests").
+SUITE_SHARD_PREFIX = "lint-shard-"
+SUITE_OTHER_UNITS = ("harness tests", "harness-tests")
+
+
+def _is_suite_unit(name):
+    return name.startswith(SUITE_SHARD_PREFIX) or name in SUITE_OTHER_UNITS
 
 
 # How long after its last unit concluded a missing `lint` aggregate still
