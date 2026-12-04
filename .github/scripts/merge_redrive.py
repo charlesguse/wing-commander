@@ -116,13 +116,15 @@ def is_agent_bearing(text):
     try:
         doc = yaml.safe_load(text or "") or {}
     except yaml.YAMLError:
-        return False
+        return True  # fail closed: an unreadable workflow is never dispatched
 
     def walk(node):
         if isinstance(node, dict):
             for key, value in node.items():
                 if key in PASSING_KEYS and isinstance(value, dict) \
                         and any(CREDENTIAL_KEY_RE.search(str(k)) for k in value):
+                    return True
+                if key == "secrets" and value == "inherit":
                     return True
                 if walk(value):
                     return True
@@ -250,7 +252,7 @@ def classify_outcome(conclusion, correlation, dispatch_rejected):
         return "not-started"
     if conclusion in ("success", "failure"):
         return conclusion
-    if conclusion == "timeout":
+    if conclusion in ("timeout", "timed_out", "", None):
         return "unfinished"
     return "displaced"
 
@@ -304,15 +306,21 @@ def finish(decision, run, merge_sha):
 
 # --------------------------------------------------------------------- CLI
 
-def pick_merged_pr(pr_list, sha):
+def pick_merged_pr(pr_list, sha, default_branch=None):
     """The merged PR for SHA, from `commits/SHA/pulls`: the one whose merge
     commit is SHA (squash, merge commit); else, for a rebase merge (whose
     merge_commit_sha is not the pushed commit), the only merged PR the
-    endpoint lists. Several merged PRs and none exact is ambiguous: None."""
+    endpoint lists that was merged into the default branch. The endpoint also
+    lists PRs that merely contain the commit, so a fallback PR whose base is
+    another branch is not a match. Several candidates and none exact is
+    ambiguous: None."""
     merged = [pr for pr in pr_list or () if pr.get("merged_at")]
     for pr in merged:
         if pr.get("merge_commit_sha") == sha:
             return pr
+    if default_branch:
+        merged = [pr for pr in merged
+                  if ((pr.get("base") or {}).get("ref") or default_branch) == default_branch]
     return merged[0] if len(merged) == 1 else None
 
 
@@ -337,7 +345,7 @@ def _cmd_decide(args):
     if args.facts:
         facts = _load(args.facts, {})
     else:
-        pr = pick_merged_pr(_load(args.pr_list, []), args.sha)
+        pr = pick_merged_pr(_load(args.pr_list, []), args.sha, args.default_branch)
         files = _load(args.files, [])
         changed = pull_changed_paths(files)
         facts = {"ref": args.ref, "default_branch": args.default_branch,
@@ -381,7 +389,7 @@ def _cmd_body(args):
 
 def _cmd_pr_number(args):
     """Prints the number of the merged PR whose merge commit is SHA, or nothing."""
-    pr = pick_merged_pr(_load(args.pr_list, []), args.sha)
+    pr = pick_merged_pr(_load(args.pr_list, []), args.sha, args.default_branch)
     if pr:
         print(pr["number"])
     return 0
@@ -413,6 +421,7 @@ def main(argv=None):
     n = sub.add_parser("pr-number")
     n.add_argument("--pr-list", required=True)
     n.add_argument("--sha", required=True)
+    n.add_argument("--default-branch")
     n.set_defaults(fn=_cmd_pr_number)
     b = sub.add_parser("body")
     b.add_argument("--pr", type=int, required=True)

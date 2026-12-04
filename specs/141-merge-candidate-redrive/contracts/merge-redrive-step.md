@@ -2,7 +2,7 @@
 
 **Trigger**: `push` to the default branch. Refused (no dispatch, no comment) for any other ref (FR-013) and when `WING_COMMANDER_MERGE_REDRIVE_PAUSED` is set (FR-014).
 
-**Permissions**: workflow default `contents: read`, `actions: read`, `pull-requests: read`. Only job `redrive` adds `actions: write` and `pull-requests: write`, with `GITHUB_TOKEN` (FR-016).
+**Permissions**: workflow default `contents: read`, `actions: read`, `pull-requests: read`. Only job `redrive` adds `actions: write`, `issues: write` and `pull-requests: write` (the comment endpoint is the issues API), with `GITHUB_TOKEN` (FR-016).
 
 **Order of decisions** (all in `merge_redrive.py`):
 

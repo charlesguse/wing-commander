@@ -507,6 +507,8 @@ def _section_block(pl, body, label, notices, tag):
 
 
 CANDIDATE_CONFIRM_HOURS = 24
+# Rows shown, so the appended list cannot push the section past its limit.
+CANDIDATE_LIST_CAP = 10
 
 
 def unconfirmed_candidates(section):
@@ -541,9 +543,11 @@ def candidate_list_text(section):
     if not rows:
         return ""
     lines = ["", "Candidate runs nobody has confirmed (oldest first):", ""]
-    for row in rows:
+    for row in rows[:CANDIDATE_LIST_CAP]:
         pr = "PR #{0}".format(row["pr"]) if row["pr"] is not None else "direct push"
         lines.append("- {0}, run {1}, {2} day(s) old".format(pr, row["run"] or "unknown", row["age_days"]))
+    if len(rows) > CANDIDATE_LIST_CAP:
+        lines.append("- and {0} more".format(len(rows) - CANDIDATE_LIST_CAP))
     return "\n".join(lines) + "\n"
 
 

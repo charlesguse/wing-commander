@@ -120,6 +120,13 @@ def check_outcome_rules():
         problems.append("is_agent_bearing misses a credential passed in `with:`")
     if mr.is_agent_bearing("jobs:\n  a:\n    steps:\n      - run: echo hi\n"):
         problems.append("is_agent_bearing flags a plain step")
+    if not mr.is_agent_bearing("jobs: [unclosed"):
+        problems.append("is_agent_bearing fails open on an unparsable workflow")
+    if not mr.is_agent_bearing("jobs:\n  a:\n    uses: ./.github/workflows/x.yml\n    secrets: inherit\n"):
+        problems.append("is_agent_bearing misses `secrets: inherit`")
+    for conclusion, want in (("timed_out", "unfinished"), ("", "unfinished")):
+        if mr.classify_outcome(conclusion, "found", "false") != want:
+            problems.append("classify_outcome reads conclusion {0!r} as something other than {1}".format(conclusion, want))
     return problems
 
 
@@ -176,6 +183,9 @@ def check_pick_merged_pr():
         problems.append("pick_merged_pr guesses between two merged PRs")
     if mr.pick_merged_pr([open_pr], "abc") is not None:
         problems.append("pick_merged_pr returns an unmerged PR")
+    side = dict(merged, base={"ref": "feature"})
+    if mr.pick_merged_pr([side], "pushed", "main") is not None:
+        problems.append("pick_merged_pr attributes a direct push to a PR merged into another branch")
     return problems
 
 

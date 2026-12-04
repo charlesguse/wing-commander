@@ -313,13 +313,17 @@ def attempt_with_time(entry, comments, repository=None):
                 detail = "https://github.com/{0}/actions/runs/{1}".format(repository, marker["run"])
             result = (status, detail)
         elif _prove_step(comment.get("body")):
-            url = _RUN_URL_RE.search(comment.get("body") or "")
-            if url:
+            text = comment.get("body") or ""
+            url = _RUN_URL_RE.search(text)
+            # A set-apart reason in the notice wins over a run link: an
+            # unfinished or displaced run's notice cites its run URL too.
+            reason = next((r for r in _PROVE_NOTICE_REASONS if r in text), None)
+            if reason:
+                result = ("set-apart", reason)
+            elif url:
                 result = ("candidate", url.group(0))
             else:
-                text = comment.get("body") or ""
-                reason = next((r for r in _PROVE_NOTICE_REASONS if r in text), "unfinished")
-                result = (attempt_status(reason), reason)
+                result = ("set-apart", "unfinished")
         else:
             continue
         newest, found = when, result + (comment["posted_at"],)
