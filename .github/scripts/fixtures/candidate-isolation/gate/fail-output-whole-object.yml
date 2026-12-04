@@ -1,0 +1,14 @@
+# expect: fail whole outputs object of candidate job cand
+# register: [{"job":"cand","class":"candidate","claim-outputs":["passed"]},{"job":"cred","class":"credentialed"}]
+jobs:
+  cand:
+    permissions:
+      contents: read
+    steps:
+      - run: echo
+  cred:
+    needs: [cand]
+    steps:
+      - run: echo "$D"
+        env:
+          D: ${{ toJSON(needs.cand.outputs) }}

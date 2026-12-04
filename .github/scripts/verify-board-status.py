@@ -179,6 +179,33 @@ def render_half():
         {"id": "bl-0a1b2c3d", "text": "flaky gate", "detail": "PR #7"}])))
     check("the line the board loop holds is named by backlog issue and line id (specs/121 FR-018)",
           "The board loop is working line `bl-0a1b2c3d` on #889 (PR #7): flaky gate" in held, held)
+    outside = bs.render(dict(SNAP, maintenance=dict(SNAP["maintenance"], outside=[
+        {"id": "bl-0b0b0b0b", "text": "session work", "detail": ""}])))
+    check("a line claimed outside the loop is listed with the release command's id (specs/139 FR-003)",
+          "Line `bl-0b0b0b0b` on #889 is claimed outside the board loop" in outside
+          and "claimed outside" not in body, outside)
+    unmarked = bs.outside_lines("- [ ] a line (bl-0c0c0c0c) -- in progress\n", [], "app[bot]")
+    check("no readable loop login: no line is reported claimed outside (specs/139 FR-003)",
+          unmarked == [], unmarked)
+    # The round-4 review of #1517: the loop is the configured BOT_LOGIN,
+    # never whichever single Bot posted a marker.
+    two = "- [ ] a [wc:bl-0a0a0a0a in-progress]\n- [ ] b [wc:bl-0b0b0b0b in-progress]\n"
+
+    def bot_marker(login, line):
+        return {"created_at": "2026-10-01T00:00:00Z", "user": {"type": "Bot", "login": login},
+                "body": "x\n\n<!-- wing-commander-board-item: " + json.dumps(
+                    {"step": "review", "round": 0, "pr": 7, "branch": None, "base_sha": None,
+                     "line": line}) + " -->"}
+    other_only = bs.outside_lines(two, [bot_marker("other[bot]", "bl-0a0a0a0a")], "app[bot]")
+    check("a second bot's markers never make it the loop: with none of the loop's, nothing is "
+          "reported claimed outside (round-4 review of #1517)", other_only == [], other_only)
+    both = bs.outside_lines(two, [bot_marker("app[bot]", "bl-0a0a0a0a"),
+                                  bot_marker("other[bot]", "bl-0b0b0b0b")], "app[bot]")
+    check("with the loop's login configured, a line only another bot's marker names is claimed outside "
+          "(round-4 review of #1517)", [l["id"] for l in both] == ["bl-0b0b0b0b"], both)
+    nologin = bs.outside_lines(two, [bot_marker("app[bot]", "bl-0a0a0a0a")], "")
+    check("no configured loop login: nothing is reported claimed outside, never a guess "
+          "(round-4 review of #1517)", nologin == [], nologin)
     check("the waiting-on-you count is in its heading", "### Waiting on you (10)" in body, body)
     check("PRs outside any lifecycle are named", "not part of a lifecycle: #909" in body, body)
     check("the roadmap is linked", "Roadmap issue, #890" in body, body)
@@ -276,7 +303,8 @@ def runtime_half():
     status_body = bs.MARKER + "\nold"
     page("repos/o/r/issues?state=open&per_page=100", [
         gh_issue(889, ["disposition:tracking"], "Maintenance backlog",
-                 "- [ ] a\n- [x] b\n  - [ ] c\n- [ ] d [wc:bl-0a1b2c3d in-progress PR #7]\n"),
+                 "- [ ] a\n- [x] b\n  - [ ] c\n- [ ] d [wc:bl-0a1b2c3d in-progress PR #7]\n"
+                 "- [ ] e [wc:bl-0b0b0b0b in-progress]\n"),
         gh_issue(890, ["disposition:tracking"], "Roadmap"),
         gh_issue(920, ["disposition:tracking"], "Board status", status_body, "Bot"),
     ], [
@@ -289,6 +317,13 @@ def runtime_half():
     def comment(user_type, association="NONE", login="x"):
         return {"user": {"type": user_type, "login": login}, "author_association": association}
 
+    # 889 (specs/139 FR-003): a loop marker names bl-0a1b2c3d; nothing names
+    # bl-0b0b0b0b, a session's claim.
+    page("repos/o/r/issues/889/comments?per_page=100", [
+        {"created_at": "2026-10-01T00:00:00Z", "user": {"type": "Bot", "login": "app[bot]"},
+         "body": "x\n\n<!-- wing-commander-board-item: " + json.dumps(
+             {"step": "review", "round": 0, "pr": 7, "branch": None, "base_sha": None,
+              "line": "bl-0a1b2c3d"}) + " -->"}])
     # 741: the bot asked last, then a passer-by commented -- still waiting.
     page("repos/o/r/issues/741/comments?per_page=100",
          [comment("User", "OWNER"), comment("Bot")], [comment("User", "NONE")])
@@ -321,7 +356,7 @@ def runtime_half():
     os.environ["PATH"] = tmp + os.pathsep + old_path
     try:
         try:
-            snap = bs.snapshot(repo, {})
+            snap = bs.snapshot(repo, {}, bot_login="app[bot]")
         except Exception as exc:  # a broken jq program or parse is a finding, not a crash
             check("snapshot() completes against the stubbed API", False, repr(exc))
             return
@@ -330,7 +365,10 @@ def runtime_half():
               and 741 in [i["number"] for i in snap["issues"]], snap)
         check("snapshot counts the maintenance checklist, nested lines included",
               {k: snap["maintenance"][k] for k in ("number", "open", "done")}
-              == {"number": 889, "open": 3, "done": 1}, snap["maintenance"])
+              == {"number": 889, "open": 4, "done": 1}, snap["maintenance"])
+        check("snapshot lists a claim no loop marker names as claimed outside the loop (specs/139 FR-003)",
+              snap["maintenance"].get("outside") == [
+                  {"id": "bl-0b0b0b0b", "text": "e", "detail": ""}], snap["maintenance"])
         check("snapshot names the line the board loop holds (specs/121 FR-018)",
               snap["maintenance"].get("current") == [
                   {"id": "bl-0a1b2c3d", "text": "d", "detail": "PR #7"}], snap["maintenance"])
@@ -403,6 +441,11 @@ def switches_half():
     passed = dict(re.findall(r"^\s+([A-Z_]+): \$\{\{ vars\.WING_COMMANDER_([A-Z_]+) \}\}\s*$", text, re.M))
     check("board-status.yml passes each switch in bs.SWITCH_ENV, from WING_COMMANDER_<its env name>",
           passed == {env: env for env in bs.SWITCH_ENV.values()}, (passed, bs.SWITCH_ENV))
+    # specs/139 FR-003 (the round-4 review of #1517): Board status reads the
+    # loop's login from the variable merge evidence reads, with its default.
+    check("board-status.yml passes the loop's login as BOT_LOGIN",
+          re.search(r"^\s+BOT_LOGIN: \$\{\{ vars\.WING_COMMANDER_BOT_LOGIN \|\| '[a-z0-9-]+\[bot\]' \}\}\s*$",
+                    text, re.M) is not None)
     got = bs.switches_from({"TASKS_REVIEW": " Required "}.get)
     check("switches_from fills every switch and normalises tasks_review",
           got == dict({k: "" for k in bs.SWITCH_ENV}, tasks_review="required"), got)

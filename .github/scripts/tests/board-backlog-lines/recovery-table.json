@@ -1,0 +1,17 @@
+{
+  "op": "recovery-table",
+  "rows": {
+    "in-progress/none":    {"open": "claimed-outside", "merged": "claimed-outside", "closed": "claimed-outside", "unreadable": "claimed-outside", "none": "claimed-outside"},
+    "in-progress/let-go":  {"open": "claimed-outside", "merged": "claimed-outside", "closed": "claimed-outside", "unreadable": "claimed-outside", "none": "claimed-outside"},
+    "in-progress/active":  {"open": "resume", "merged": "tick", "closed": "release", "unreadable": "resume", "none": "resume"},
+    "in-progress/awaiting": {"open": "wait", "merged": "tick", "closed": "release", "unreadable": "wait", "none": "wait"},
+    "in-progress/held":    {"open": "wait", "merged": "tick", "closed": "release", "unreadable": "wait", "none": "unrecorded-hold"},
+    "in-progress/merged":  {"open": "resume", "merged": "tick", "closed": "release", "unreadable": "resume", "none": "resume"},
+    "held/none":           {"open": "wait", "merged": "wait", "closed": "wait", "unreadable": "wait", "none": "wait"},
+    "held/let-go":         {"open": "wait", "merged": "wait", "closed": "wait", "unreadable": "wait", "none": "wait"},
+    "held/active":         {"open": "wait", "merged": "tick", "closed": "release", "unreadable": "wait", "none": "wait"},
+    "held/awaiting":       {"open": "wait", "merged": "tick", "closed": "release", "unreadable": "wait", "none": "wait"},
+    "held/held":           {"open": "wait", "merged": "tick", "closed": "release", "unreadable": "wait", "none": "unrecorded-hold"},
+    "held/merged":         {"open": "wait", "merged": "tick", "closed": "release", "unreadable": "wait", "none": "wait"}
+  }
+}

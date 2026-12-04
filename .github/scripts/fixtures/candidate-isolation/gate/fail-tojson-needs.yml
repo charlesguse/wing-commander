@@ -1,0 +1,12 @@
+# expect: fail toJSON(needs)
+# register: [{"job":"cand","class":"candidate"},{"job":"cred","class":"credentialed"}]
+jobs:
+  cand:
+    permissions:
+      contents: read
+    steps:
+      - run: echo
+  cred:
+    needs: [cand]
+    steps:
+      - run: echo '${{ toJSON(needs) }}'

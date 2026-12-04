@@ -2505,6 +2505,7 @@ jobs:
               "wc_push_from_shim",  # _shared/git-push-hardening.sh (spec 095)
               "wc_current_branch",  # _shared/git-push-hardening.sh (spec 095)
               "kv",                 # _shared/kv.sh (read-spec-meta.sh sources it)
+              "wc_fetch_release_source",    # _shared/candidate-output.sh (spec 136)
           }
           NOT_A_COMMAND = ALWAYS_AVAILABLE | SHARED_SHELL_FUNCTIONS | {
               "[", "[[", "]]", "]", "{", "}", "DOLLARSUBST", "GHEXPR"}
@@ -3840,6 +3841,14 @@ jobs:
         if: "!cancelled()"
         run: python3 .github/scripts/verify-auto-release-gate-waits-for-stage.py
 
+      # auto-release.yml's poll merges the final PR only after the issue's
+      # current finalize run completed successfully, so the merge cannot
+      # strand finalize's last write (specs/143-finalize-merge-ordering).
+      # Not numbered, as above.
+      - name: Auto-release poll merges the final PR only after the issue's finalize run succeeds
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-auto-release-merge-waits-for-finalize-run.py
+
       # auto-release.yml's verify-e2e calls the stages through a run-scoped
       # annotated tag on the verified head, the shape of an adopter's `@v2`
       # pin (#928): e2e-pin sweeps the previous run's and creates this run's,
@@ -3940,7 +3949,9 @@ jobs:
       # board review finding schema carries in_scope as a required field
       # distinct from spec 056's stage-finding.schema.json -- a malformed
       # entry (any one required field missing) must be rejected, named,
-      # never defaulted.
+      # never defaulted. It also holds every reviewer prompt that asks for
+      # a wing-commander-review-findings block to state the schema's title
+      # limit (#889).
       - name: Gate 85 — board review finding schema rejects every malformed required field
         if: "!cancelled()"
         run: python3 .github/scripts/verify-board-review-finding-schema.py --self-test
@@ -5352,6 +5363,20 @@ jobs:
       - name: Gate 182 self-test — every closing-keyword form on a tracking issue, a cross-repo or URL reference and a commit message each fail; addresses, a longer number and another repo pass
         if: "!cancelled()"
         run: python3 .github/scripts/verify-pr-closing-keywords.py --self-test
+      # Gate 195 — spec 136: a candidate job in the auto-updater holds no
+      # repository credential route, and a credentialed job neither runs an
+      # agent over candidate output nor interpolates it into run: text. The
+      # gate runs its own fixtures first. The two self-tests below cover the
+      # single-home result validator and the version-bump path allowlist.
+      - name: Gate 195 — candidate jobs hold no credential route, and credentialed jobs treat candidate output as data
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-candidate-credential-isolation.py
+      - name: Gate 195 self-test — result validator refusals (missing, malformed, wrong run, stale attempt, oversized, hash mismatch, disagreeing claim) each fail closed
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-candidate-result-validator.py
+      - name: Gate 195 self-test — version-bump path allowlist rejects workflow, memory, rename, symlink and traversal changes
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-version-bump-paths.py
 
       # Gate 175 — a workflow_dispatch input reaches a typed reusable-workflow
       # input only in an allowlisted form: fromJSON(inputs.X), fromJSON over a

@@ -1,0 +1,17 @@
+{
+  "body": "- [ ] first [wc:bl-0a1b2c3d in-progress]\n- [ ] second\n",
+  "request": {
+    "issue_selected": false
+  },
+  "pr_states": {"1500": "open"},
+  "markers": [
+    ["stood-down", "bl-0a1b2c3d", 1500]
+  ],
+  "expect": {
+    "action": "claim",
+    "claimed_outside": ["bl-0a1b2c3d"],
+    "recover": [],
+    "text": "second"
+  },
+  "op": "line-item"
+}

@@ -1,0 +1,10 @@
+# expect: fail credential outside the allowlist (github.token at env.GH_TOKEN
+# register: [{"job":"cand","class":"candidate"}]
+jobs:
+  cand:
+    permissions:
+      contents: read
+    steps:
+      - run: gh api user
+        env:
+          GH_TOKEN: ${{ github.token }}
