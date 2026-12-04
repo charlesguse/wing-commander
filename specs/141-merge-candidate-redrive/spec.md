@@ -18,6 +18,14 @@ Spec 124 made the proof list read-only on purpose: it starts no run (its FR-014)
 
 Decided by the owner (2026-12-02): the step records a candidate run and no more. Having an agent read the run and decide the proof is to be reconsidered after a few weeks of this approach, not built now. The owner also wants the proof list to show an entry whose proof attempt was made and set apart, so it does not read the same as one never tried.
 
+## Clarifications
+
+### Session 2026-12-04
+
+- Q: Is a dispatched run of a stage that has an agent allowed, given it spends usage, or only runs with no agent? → A: Only runs that have no agent. A wrapper whose run would invoke an agent counts as not dispatchable and the PR gets FR-005's notice. Allowing at most one agent-bearing run per merge is to be revisited once there is a record of how many merges get the not-dispatchable notice. (FR-006)
+- Q: After how long does an unconfirmed candidate show on the Board status report as waiting on a person? → A: After one day with no record comment. (FR-012)
+- Q: Which credential does the dispatch and the comment use, and to which job is it scoped? → A: `GITHUB_TOKEN` with `actions: write` and `pull-requests: write`, granted only to the single dispatch-and-record job. (FR-016)
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - A merge that needs a run gets one dispatched and a candidate recorded (Priority: P1)
@@ -39,7 +47,7 @@ A session or the owner merges a pull request that changes behaviour only Actions
 
 ### User Story 2 - Where nothing can be dispatched, the PR says so (Priority: P1)
 
-When a merge needs a run but no wrapper can dispatch one that reaches it — the change is reached only by an event, the only reaching wrapper cannot be dispatched unattended, or the reaching workflow is paused — the merged pull request says so once, with the reason, and the proof stays manual.
+When a merge needs a run but no wrapper can dispatch one that reaches it — the change is reached only by an event, the only reaching wrapper cannot be dispatched unattended or would run an agent, or the reaching workflow is paused — the merged pull request says so once, with the reason, and the proof stays manual.
 
 **Why this priority**: Without it, a merge where nothing was dispatched reads the same as one the step never looked at, which is the confusion the proof list exists to remove.
 
@@ -50,6 +58,7 @@ When a merge needs a run but no wrapper can dispatch one that reaches it — the
 1. **Given** a merge that needs a run and whose reaching workflows have no unattended dispatch path, **When** the step runs, **Then** nothing is dispatched and the pull request carries one notice saying no run could be dispatched, which reaching workflows exist, and that the proof stays manual.
 2. **Given** a merge whose only dispatchable reaching wrapper is paused by its kill switch, **When** the step runs, **Then** nothing is dispatched and the notice names the pause as the reason.
 3. **Given** a merge that needs a run and that no workflow reaches at all, **When** the step runs, **Then** nothing is dispatched and the notice says no workflow reaches the change.
+4. **Given** a merge whose only dispatchable reaching wrappers would invoke an agent, **When** the step runs, **Then** nothing is dispatched and the notice names "agent-bearing" as the reason (FR-006).
 
 ---
 
@@ -65,7 +74,7 @@ A reader of the proof list sees, among entries with nothing on record, which hav
 
 1. **Given** an entry whose pull request carries a candidate record, **When** the proof list is built, **Then** the entry is not in state 2 by that record alone, and the report shows it as having a candidate run, linking it.
 2. **Given** an entry whose pull request or board item carries a `prove`-step notice or a "could not dispatch" notice from this step, **When** the proof list is built, **Then** the report shows that an attempt was made and set apart, with its reason, distinct from an entry with no attempt.
-3. **Given** a candidate record older than the unconfirmed-candidate threshold and no record comment naming a run for that entry, **When** the Board status report is built, **Then** it lists that candidate among what waits on a person.
+3. **Given** a candidate record older than the unconfirmed-candidate threshold (one day, FR-012) and no record comment naming a run for that entry, **When** the Board status report is built, **Then** it lists that candidate among what waits on a person.
 
 ---
 
@@ -107,7 +116,7 @@ The owner can leave the step on: it stops when its kill switch is set, acts only
 - **A later merge lands before the dispatched run starts.** The record names the commit the run actually ran on; when that is not the merge commit, the record says so, and it is still only a candidate.
 - **The dispatched run never starts, is displaced, or cannot be correlated.** The pull request gets one notice with that reason (the reasons the board loop's `prove` step already distinguishes), and no candidate is recorded.
 - **The dispatched run is still unfinished when the step stops waiting.** The pull request gets one notice that the run is unfinished, linking it; no candidate is recorded by the step.
-- **The reaching wrapper runs an agent.** Whether it may be dispatched is FR-006's question; when it may not, the step treats it as not dispatchable and says so (Story 2).
+- **The reaching wrapper runs an agent.** It is not dispatched (FR-006); the step treats it as not dispatchable and says so, naming the reason (Story 2).
 - **The merged change is the step itself, or the proof list.** It is handled like any other merge by the rule as it stands in the merge's own tree.
 - **A direct push to the default branch with no pull request.** There is no pull request to record on; the step dispatches nothing and the proof list shows it as today.
 - **The merge is reverted before the run finishes.** The candidate is still recorded on the original pull request; it is a fact about a run, not a verdict.
@@ -124,7 +133,7 @@ The owner can leave the step on: it stops when its kill switch is set, acts only
 - **FR-003**: The system MUST NOT act on a merge the board loop's `prove` step drives, and the board loop's `prove` step MUST NOT act on a merge this step drives. Which mechanism drives a merge MUST be decided by one rule in one home that both consult.
 - **FR-004**: The system MUST NOT dispatch a second run, or post a second record or notice, for a merge it has already acted on, including when the same merge is seen again by a re-run or retried trigger.
 - **FR-005**: When no run can be dispatched — no workflow reaches the change, the change is reached only by an event, no reaching wrapper can be dispatched unattended, the reaching wrapper is paused, or FR-006 rules it out — the system MUST dispatch nothing and post one notice on the merged pull request that names the reason and the reaching workflows, and says the proof stays manual.
-- **FR-006**: A reaching wrapper whose run would invoke an agent MUST be dispatched only if [NEEDS CLARIFICATION: Is a dispatched run of a stage that has an agent allowed, given it spends usage, or only runs with no agent?]. When it is not allowed, it is treated as not dispatchable under FR-005.
+- **FR-006**: The system MUST dispatch only runs that invoke no agent. A reaching wrapper whose run would invoke an agent MUST NOT be dispatched; it is treated as not dispatchable under FR-005, and the notice names that reason ("agent-bearing"). (Owner decision, 2026-12-04; allowing at most one agent-bearing run per merge is to be revisited once there is a record of how many merges get the not-dispatchable notice.)
 
 #### Recording
 
@@ -136,14 +145,14 @@ The owner can leave the step on: it stops when its kill switch is set, acts only
 #### The proof list and Board status
 
 - **FR-011**: The proof list's report MUST show, for each entry in its states 4 and 5, whether a proof attempt is on record and what it was: a candidate run (linked), an attempt set apart with its reason (this step's notices of FR-005 and FR-008, and the board loop's `prove`-step notices), or no attempt. The report MUST give the count of entries in each of those three groups. The classification into spec 124's five states does not change.
-- **FR-012**: The Board status report MUST list, oldest first, every candidate run that no record comment (spec 124's rule) has followed and that is older than [NEEDS CLARIFICATION: After how long does an unconfirmed candidate show on the Board status report as waiting on a person — at once, after one day, after a week?], with the merged pull request, the run and the candidate's age.
+- **FR-012**: The Board status report MUST list, oldest first, every candidate run that no record comment (spec 124's rule) has followed and that is older than one day (the unconfirmed-candidate threshold; owner decision, 2026-12-04), with the merged pull request, the run and the candidate's age.
 
 #### Running and safety
 
 - **FR-013**: The system MUST act only on merges to the default branch and MUST refuse any run whose ref is not the default branch before it dispatches or posts anything.
 - **FR-014**: The system MUST carry a kill switch in the `WING_COMMANDER_*_PAUSED` family that stands it down with no dispatch and no comment. Creating the repository variable is the owner's.
 - **FR-015**: The system MUST use no agent of its own; every decision it makes is deterministic code (Principle IX).
-- **FR-016**: The dispatch and the comments MUST use [NEEDS CLARIFICATION: Which credential does the dispatch and the comment use — the pipeline's App token, `GITHUB_TOKEN` with `actions: write` and `pull-requests: write`, or another — and to which job is it scoped?], and that write permission MUST be granted only to the job that dispatches or posts; every other job of the step runs read-only.
+- **FR-016**: The dispatch and the comments MUST use `GITHUB_TOKEN` with `actions: write` and `pull-requests: write` (owner decision, 2026-12-04), and that write permission MUST be granted only to the single job that dispatches and records; every other job of the step runs read-only.
 - **FR-017**: The daily proof list build keeps spec 124's FR-014 and FR-015 unchanged: it starts no run and writes nothing but its report section. Dispatching and posting belong only to this step.
 - **FR-018**: `docs/reference.md` MUST list the new step with its trigger, kill switch, credential and what it posts, and its description of the board loop's prove step and of the proof list MUST be corrected where this feature changes them.
 
@@ -165,7 +174,7 @@ The owner can leave the step on: it stops when its kill switch is set, acts only
 - **SC-004**: Zero pipeline runs are started by a comment the step posts.
 - **SC-005**: A reader of the proof list can tell, for every entry in its states 4 and 5, whether it has a candidate, an attempt set apart, or no attempt, without opening a run or a pull request.
 - **SC-006**: The rules for needing a run, reaching workflows, picking a wrapper and choosing which mechanism drives a merge each exist in exactly one place, and a gate fails if a copy of any reappears (CLAUDE.md "Shared logic has exactly one home").
-- **SC-007**: A set kill switch, a non-default ref, a merge needing no run, a merge with nothing dispatchable, and a merge already acted on each end with no dispatch; each has a checked-in fixture.
+- **SC-007**: A set kill switch, a non-default ref, a merge needing no run, a merge with nothing dispatchable, a merge reached only by agent-bearing wrappers, and a merge already acted on each end with no dispatch; each has a checked-in fixture.
 
 ## Assumptions
 

@@ -13,7 +13,7 @@
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain
+- [x] No [NEEDS CLARIFICATION] markers remain
 - [x] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
@@ -31,6 +31,6 @@
 
 ## Notes
 
-- Three [NEEDS CLARIFICATION] markers remain (FR-006 agent-bearing dispatch, FR-012 unconfirmed-candidate threshold, FR-016 credential and job scope); they are posted to lifecycle issue #1444 for the clarify stage.
+- The three clarifications posted to lifecycle issue #1444 are resolved (owner's answers, 2026-12-04): FR-006 dispatches only runs with no agent; FR-012 lists an unconfirmed candidate after one day; FR-016 uses `GITHUB_TOKEN` with `actions: write` and `pull-requests: write` on the single dispatch-and-record job. See the spec's Clarifications section.
 - The issue's fifth clarify item (show set-apart attempts in the proof list) is resolved by FR-011 from the owner's stated wish (2026-12-02); its fourth (sharing one home with the board loop's prove step) is given a default in FR-003 and Assumptions.
 - Names of existing shared helpers (`board_prove.actions_only`, `reaching_workflows`, `redrive_target`, `is_safe_redrive_target`) are cited only to require reuse from their one home, as spec 124 does; this is accepted in this repository's specs.
