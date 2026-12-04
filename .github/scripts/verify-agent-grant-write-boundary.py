@@ -68,7 +68,9 @@ COMPOSE_STEP = "Compose tool args"
 
 # Global options (`--no-pager`, `-c k=v` is not matched) may sit before the
 # subcommand.
-GIT_RAW = re.compile(r"^Bash\(git\s+(?:--?[\w-]+\s+)*(log|diff|show)\b")
+# Each option starts with a word character after its dashes, so a run of
+# dashes splits only one way (CodeQL py/redos on the earlier `--?[\w-]+`).
+GIT_RAW = re.compile(r"^Bash\(git\s+(?:--?\w[\w-]*\s+)*(log|diff|show)\b")
 GIT_BROAD = re.compile(r"^Bash\(git(:\*| \*|\*)?\)$")
 WRAPPER = re.compile(
     r"^Bash\(python3 -I (\.wing-commander-pipeline/\.github/scripts|"
@@ -277,15 +279,34 @@ def run_fixtures():
     return failures
 
 
+def check_git_raw_regex():
+    """GIT_RAW finds log/diff/show behind global options and stays linear
+    on a long run of dashes (no catastrophic backtracking)."""
+    import time
+    failures = []
+    for entry, want in (("Bash(git log:*)", True),
+                        ("Bash(git --no-pager log:*)", True),
+                        ("Bash(git --no-pager -p diff:*)", True),
+                        ("Bash(git status:*)", False)):
+        if bool(GIT_RAW.match(entry)) != want:
+            failures.append(f"GIT_RAW on {entry!r}: expected {want}")
+    hostile = "Bash(git -" + "-- -" * 5000 + "!"
+    start = time.monotonic()
+    GIT_RAW.match(hostile)
+    if time.monotonic() - start > 1.0:
+        failures.append("GIT_RAW backtracks on a long run of dashes")
+    return failures
+
+
 def main():
     args = sys.argv[1:]
     if args and args[0] in ("--fixtures", "--self-test"):
-        failures = run_fixtures()
+        failures = run_fixtures() + check_git_raw_regex()
         what = "fixtures"
     else:
         failures = (run_workflows(sorted(glob.glob(
             os.path.join(WORKFLOWS, "*.yml")))) + check_root_denies(TOOL_ARGS)
-            + run_fixtures())
+            + run_fixtures() + check_git_raw_regex())
         what = "the shipped workflows and fixtures"
     for f in failures:
         print(f"::error::{f}")
