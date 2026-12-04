@@ -1,3 +1,11 @@
-{"issue": 1475, "spec_dir": "specs/139-backlog-line-recovery",
- "feature_num": "139", "stage": "implement", "iteration": 1,
- "spec_branch": "spec/139-backlog-line-recovery"}
+{
+  "issue": 1475,
+  "spec_dir": "specs/139-backlog-line-recovery",
+  "feature_num": "139",
+  "stage": "implement",
+  "iteration": 1,
+  "spec_branch": "spec/139-backlog-line-recovery",
+  "truncated_count": 0,
+  "truncated_tier": null,
+  "gate_suite_ready": true
+}
