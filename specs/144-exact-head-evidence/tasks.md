@@ -113,7 +113,7 @@ MVP is Phase 1–3 (US1, #1473): stops the loop reporting ready for an unreviewe
 
 ## Review Gate Round 1 Findings
 
-- [ ] Review finding: Readiness reads PR comments, but converged-review verdict is on the lifecycle issue
+- [X] Review finding: Readiness reads PR comments, but converged-review verdict is on the lifecycle issue
 
   board-loop.yml fetches issues/$PR_NUMBER/comments for last_converged_review_head, so the reviewed head is never found and every PR reads as head-moved.
 
@@ -121,7 +121,7 @@ MVP is Phase 1–3 (US1, #1473): stops the loop reporting ready for an unreviewe
 
   Detail: Verdict comment is posted via gh issue comment $ISSUE_NUMBER; reviewed_head always None.
 
-- [ ] Review finding: head-moved not-ready class goes through ordinary not-ready path, never routed back to review
+- [X] Review finding: head-moved not-ready class goes through ordinary not-ready path, never routed back to review
 
   The marker records the live head as nr_head_sha and nr_count reaches 3, applying board:stalled with no review re-run, contrary to the comment.
 
@@ -129,7 +129,7 @@ MVP is Phase 1–3 (US1, #1473): stops the loop reporting ready for an unreviewe
 
   Detail: not_report_head_moved is false on the next run because nr_head_sha equals the live head.
 
-- [ ] Review finding: hold_cleared_by attributes any stale unlabel event to a head-move clearing
+- [X] Review finding: hold_cleared_by attributes any stale unlabel event to a head-move clearing
 
   It returns the latest person unlabel of board:stalled regardless of timing, and the readiness-marker branch also calls it, so unrelated people are recorded as nr_cleared_by.
 
@@ -138,19 +138,19 @@ MVP is Phase 1–3 (US1, #1473): stops the loop reporting ready for an unreviewe
 
   Detail: Only consult events after the hold's own marker and only in the stalled/0.5a branch.
 
-- [ ] Review finding: Budget-stall resume step reads BOARD_LOOP_ROUND_BUDGET from env; unset reads as over budget
+- [X] Review finding: Budget-stall resume step reads BOARD_LOOP_ROUND_BUDGET from env; unset reads as over budget
 
   If the variable is missing from the step env, review_over_budget returns True and every loop-started review stalls.
 
   - .github/workflows/board-loop.yml
 
-- [ ] Review finding: Budget-stall marker is posted without --pr, so resume cannot find the PR
+- [X] Review finding: Budget-stall marker is posted without --pr, so resume cannot find the PR
 
   The stalled marker carries no PR, so after board:stalled is removed the fresh round budget is lost and the item may be re-triaged.
 
   - .github/workflows/board-loop.yml
 
-- [ ] Review finding: Merge-precondition test uses unparenthesized 'A and B or C and D' for the skipped-lint check
+- [X] Review finding: Merge-precondition test uses unparenthesized 'A and B or C and D' for the skipped-lint check
 
   The assertion can pass on an unrelated refusal reason, so it does not prove the skipped lint aggregate is the cause.
 

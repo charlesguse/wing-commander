@@ -824,8 +824,7 @@ def self_test():
         dict(_clear_snapshot(), statusCheckRollup=[lint_skipped]),
         _clear_gate(), False, [], "bot", constitution_text=X_NAMES_REGISTER)
     check("only-skipped-lint-refuses-the-merge",
-          got["may_merge"] is False and got["unmet_reason"] == "checks_green"
-          or got["may_merge"] is False and got["unmet_reason"] == "gate_suite_green",
+          got["may_merge"] is False and got["unmet_reason"] in ("checks_green", "gate_suite_green"),
           "got {0!r}".format(got))
     got = evaluate_from_snapshot(
         dict(_clear_snapshot(), statusCheckRollup=[lint_skipped, lint_ok]),

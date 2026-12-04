@@ -1476,6 +1476,7 @@ jobs:
         env:
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
           ISSUE_NUMBER: ${{ steps.item.outputs.issue-number }}
+          BOARD_LOOP_ROUND_BUDGET: ${{ env.BOARD_LOOP_ROUND_BUDGET }}
           BOT_LOGIN: ${{ steps.ctx.outputs.bot-slug }}[bot]
           # -- see board_item_marker.current_line_id()
           BOARD_LINE_ID: ${{ steps.item.outputs.line-id }}
@@ -1618,7 +1619,7 @@ jobs:
           sys.path.insert(0, ".github/scripts")
           from board_eligibility import (
               PRE_FIX_STEPS, FIX_OR_LATER_STEPS, AWAITING_MERGE_STEP, BREACH_STEP, HANDED_OVER_STEP,
-              is_not_ready_handover, not_ready_head_moved, readmission_round,
+              HEAD_MOVED_CLASS, is_not_ready_handover, not_ready_head_moved, readmission_round,
               review_over_budget)
           from board_item_marker import (
               STALLED_STEP, current_line_id, head_moved_since_last_review, is_line_branch, is_loop_branch)
@@ -1638,6 +1639,9 @@ jobs:
           # record this resume lifts (a moved head, or a person's removal of
           # board:stalled); the review's marker records it with who cleared.
           cleared_head = ""
+          # Only a stalled handover is lifted by a person's label removal;
+          # a readiness record lifted by a moved head names no person.
+          cleared_via_label = False
           base_sha = os.environ.get("MARKER_BASE_SHA") or ""
           # specs/093-not-ready-board-release research.md D5: passthrough,
           # reset wherever a branch below abandons the marker's attempt
@@ -1768,8 +1772,19 @@ jobs:
                   # (clause 2b's own rule), not one past the marker's round.
                   round_ = "0"
                   cleared_head = marker_full.get("nr_head_sha") or ""
+                  cleared_via_label = True
                   note = "recorded pr {0} was handed off not-ready at head_sha {1}; head has moved -- resuming at review, fresh round budget, round {2}".format(
                       pr_number, marker_full.get("nr_head_sha"), round_)
+          elif (marker_step == "readiness" and pr_from_marker and pr_state == "OPEN"
+                and marker_full.get("nr_class") == HEAD_MOVED_CLASS):
+              # specs/144-exact-head-evidence C1: readiness found no converged
+              # review covering the live head. The record's head IS the live
+              # head, so the moved-head clause below never fires; route it to
+              # review at the next round explicitly, never to a hold.
+              step = "review"
+              round_ = readmission_round(round_)
+              note = "recorded pr {0}: no converged review covered head_sha {1} -- resuming at review, round {2}".format(
+                  pr_number, marker_full.get("nr_head_sha"), round_)
           elif (marker_step == "readiness" and pr_from_marker and pr_state == "OPEN"
                 and not_ready_head_moved(marker_full, pr_head_sha)):
               # specs/093-not-ready-board-release FR-001/FR-007 (US3): a
@@ -1913,6 +1928,7 @@ jobs:
               "base_sha": base_sha,
               "nr_count": nr_count_,
               "nr_cleared_head_sha": cleared_head,
+              "cleared_via_label": cleared_via_label,
               # specs/144-exact-head-evidence C4: a loop-started review past
               # the round budget never runs; "Stall a review past its round
               # budget" below records the stall.
@@ -1950,7 +1966,9 @@ jobs:
           # moved-head answer, never a person.
           cleared_head="$(printf '%s' "$step_resolution_json" | jq -r '.nr_cleared_head_sha // empty')"
           cleared_by=""
-          if [ -n "$cleared_head" ]; then
+          if [ -n "$cleared_head" ] && [ "$(printf '%s' "$step_resolution_json" | jq -r '.cleared_via_label')" != "true" ]; then
+            cleared_by="head-moved"
+          elif [ -n "$cleared_head" ]; then
             gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/events" --paginate \
               --jq '.[] | {event, created_at, label: {name: .label.name}, actor: {login: .actor.login, type: .actor.type}}' \
               | jq -s '.' > "$RUNNER_TEMP/board-issue-events.json" 2>/dev/null || echo '[]' > "$RUNNER_TEMP/board-issue-events.json"
@@ -6323,6 +6341,7 @@ jobs:
         id: decide
         env:
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
+          ISSUE_NUMBER: ${{ needs.select.outputs.issue-number || inputs.directed-issue }}
           PR_NUMBER: ${{ steps.pr.outputs.pr-number }}
           BACKSTOP_HOLDS: ${{ steps.final-diff-backstop.outputs.holds }}
           BACKSTOP_HEAD_SHA: ${{ steps.final-diff-backstop.outputs.head-sha }}
@@ -6333,7 +6352,8 @@ jobs:
           gh pr view "$PR_NUMBER" -R "$GITHUB_REPOSITORY" --json headRefOid,statusCheckRollup > "$RUNNER_TEMP/board-readiness-snapshot.json"
           # specs/144-exact-head-evidence C1: the head the last converged
           # review covered, read once; an unreadable list reads as none.
-          gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" --paginate --jq '.[] | {id, body, user: {login: .user.login, type: .user.type}, created_at}' | jq -s '.' > "$RUNNER_TEMP/board-readiness-comments.json" || echo '[]' > "$RUNNER_TEMP/board-readiness-comments.json"
+          # The verdict comment is on the lifecycle issue, not the PR.
+          gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" --paginate --jq '.[] | {id, body, user: {login: .user.login, type: .user.type}, created_at}' | jq -s '.' > "$RUNNER_TEMP/board-readiness-comments.json" || echo '[]' > "$RUNNER_TEMP/board-readiness-comments.json"
 
           python3 -I - <<'PYEOF'
           import json
@@ -6608,6 +6628,9 @@ jobs:
             new_count=$(( ${NR_COUNT:-0} + 1 ))
             handover_due="$(NEW_COUNT="$new_count" python3 -I -c "import os, sys; sys.path.insert(0, os.path.join(os.environ['RUNNER_TEMP'], 'wc-pristine', 'scripts')); from board_eligibility import not_ready_handover_due; print('true' if not_ready_handover_due(int(os.environ['NEW_COUNT'])) else 'false')")" \
               || handover_due=""
+            # specs/144-exact-head-evidence C1: an unreviewed head goes back to
+            # review (bounded by the round budget), never to a stall handover.
+            [ "$unmet_class" = "head-moved" ] && handover_due="false"
             case "$handover_due" in
               true|false) ;;
               *) echo "::error::board-loop readiness (not ready): board_eligibility.not_ready_handover_due() gave no answer (got '$handover_due') -- no not-ready record is written, so a later run retries (specs/093-not-ready-board-release FR-004(a))."; exit 1 ;;

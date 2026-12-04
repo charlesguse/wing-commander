@@ -148,6 +148,9 @@ _SETTLED_PR_STATES = ("CLOSED", "MERGED", UNOWNED_MERGED_PR_STATE)
 # value, not a mechanism (FR-004(a)).
 NOT_READY_THRESHOLD = 3
 NOT_READY_CLASSES = frozenset({"self-clearing", "durable"})
+# specs/144-exact-head-evidence C1: readiness's unmet class when no converged
+# review covered the live head; the resume step routes it back to review.
+HEAD_MOVED_CLASS = "head-moved"
 
 
 def not_ready_record(marker):
