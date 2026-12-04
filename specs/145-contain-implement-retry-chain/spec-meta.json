@@ -1,3 +1,11 @@
-{"issue": 1504, "spec_dir": "specs/145-contain-implement-retry-chain",
- "feature_num": "145", "stage": "implement", "iteration": 1,
- "spec_branch": "spec/145-contain-implement-retry-chain"}
+{
+  "issue": 1504,
+  "spec_dir": "specs/145-contain-implement-retry-chain",
+  "feature_num": "145",
+  "stage": "implement",
+  "iteration": 1,
+  "spec_branch": "spec/145-contain-implement-retry-chain",
+  "truncated_count": 0,
+  "truncated_tier": null,
+  "gate_suite_ready": true
+}
