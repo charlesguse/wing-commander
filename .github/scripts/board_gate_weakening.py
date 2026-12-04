@@ -19,6 +19,7 @@ Output: {"weakens": bool, "reasons": [str]}.
 """
 import json
 import os
+import re
 import sys
 
 
@@ -66,8 +67,57 @@ def weakens(change):
     return {"weakens": bool(reasons), "reasons": reasons}
 
 
+_GATE_NAME_RE = re.compile(r"^\s*-?\s*name:\s*['\"]?Gate\s+(\d+)\b", re.IGNORECASE)
+_SCRIPT_RE = re.compile(r"\b(verify-[A-Za-z0-9_.-]+\.py)\b")
+
+
+def gate_script(suite_text, gate):
+    """The `verify-*.py` the suite's step named `Gate N` runs, or None.
+    `gate` is a managed-block entry (`gate:Gate N`); a `step:` entry has none."""
+    if not gate.startswith("gate:Gate "):
+        return None
+    number = gate[len("gate:Gate "):].strip()
+    lines = (suite_text or "").splitlines()
+    for i, line in enumerate(lines):
+        match = _GATE_NAME_RE.match(line)
+        if match and match.group(1) == number:
+            for later in lines[i + 1:i + 12]:
+                if _GATE_NAME_RE.match(later) or later.lstrip().startswith("- name:"):
+                    break
+                found = _SCRIPT_RE.search(later)
+                if found:
+                    return found.group(1)
+    return None
+
+
+def weakens_for_gates(payload):
+    """{gates: [managed-block entries], suite_workflow, suite_text, waiver_paths,
+    files: [{path,status,patch}]} -> weakens() over each gate, combined. A
+    gate whose script cannot be found, or a `step:` gate, is judged on the
+    suite workflow alone (any `if:` / `continue-on-error:` change still counts),
+    so an unrecognised gate is never silently waved through."""
+    reasons = []
+    for gate in payload.get("gates") or [None]:
+        script = gate_script(payload.get("suite_text"), gate) if gate else None
+        stem = script[len("verify-"):-len(".py")] if script else ""
+        result = weakens({
+            "gate_script": ".github/scripts/" + script if script else "",
+            "fixtures_dir": ".github/scripts/tests/{0}/".format(stem) if stem else "",
+            "waiver_paths": payload.get("waiver_paths") or [],
+            "suite_workflow": payload.get("suite_workflow") or "",
+            "files": payload.get("files") or [],
+        })
+        reasons += result["reasons"]
+    reasons = list(dict.fromkeys(reasons))
+    return {"weakens": bool(reasons), "reasons": reasons}
+
+
 def main():
-    print(json.dumps(weakens(json.load(sys.stdin))))
+    payload = json.load(sys.stdin)
+    if len(sys.argv) > 1 and sys.argv[1] == "gates":
+        print(json.dumps(weakens_for_gates(payload)))
+    else:
+        print(json.dumps(weakens(payload)))
 
 
 if __name__ == "__main__":

@@ -2561,6 +2561,34 @@ jobs:
           marker-branch: ${{ needs.select.outputs.branch }}
           marker-base-sha: ${{ needs.select.outputs.base-sha }}
 
+      # specs/140 FR-011: the red_main_green ground's evidence, read here so
+      # the decision below stays pure. Best-effort: any unreadable piece
+      # leaves the file empty and the ground cannot fire (an unreadable run
+      # never closes the item). red_main_handoff.py evidence decides; this
+      # step only makes the gh calls.
+      - name: Read the red-main close evidence
+        id: red-main-evidence
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
+          ISSUE_NUMBER: ${{ needs.select.outputs.issue-number || inputs.directed-issue }}
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/board-triage-red-main.json"
+          echo '{}' > "$out"
+          issue="$(gh issue view "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --json labels,body 2>/dev/null)" || exit 0
+          printf '%s' "$issue" | jq -e '[.labels[].name] | index("red-main")' > /dev/null || exit 0
+          run="$(gh run list -R "$GITHUB_REPOSITORY" --workflow lint-workflows.yml --branch main --status completed --limit 1 --json databaseId,url,conclusion --jq '.[0] // empty' 2>/dev/null)" || run=""
+          [ -n "$run" ] || exit 0
+          run_id="$(printf '%s' "$run" | jq -r '.databaseId')"
+          jobs='[]'
+          if [ "$(printf '%s' "$run" | jq -r '.conclusion')" = "failure" ]; then
+            jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs" --paginate --jq '.jobs[] | {name, conclusion, steps: [.steps[] | {name, conclusion}]}' 2>/dev/null | jq -s '.')" || exit 0
+          fi
+          jq -n --argjson issue "$issue" --argjson run "$run" --argjson jobs "$jobs" \
+            '{labels: [$issue.labels[].name], body: $issue.body, latest_run: {url: $run.url, conclusion: $run.conclusion}, jobs: $jobs}' \
+            | python3 .github/scripts/red_main_handoff.py evidence > "$out" || echo '{}' > "$out"
+
       - name: Decide the triage verdict
         id: decide
         env:
@@ -2594,6 +2622,11 @@ jobs:
               "workflow_files": workflow_files,
               "agent_proposal": proposal,
           }
+          try:
+              with open(os.path.join(runner_temp, "board-triage-red-main.json"), encoding="utf-8") as fh:
+                  issue["red_main"] = json.load(fh) or None
+          except (OSError, ValueError):
+              issue["red_main"] = None
           verdict = defer_on_rate_limit(triage(issue, run_url),
                                         os.environ.get("TRIAGE_AGENT_VERDICT", ""))
 
@@ -6967,6 +7000,45 @@ jobs:
             | jq -s '.' > "$RUNNER_TEMP/board-merge-issue-comments.json" \
             || { echo "::error::board-loop merge: could not fetch issue #$ISSUE_NUMBER's comments -- nothing is merged."; exit 1; }
 
+      # specs/140 FR-013: a `red-main` item's fix PR that weakens the failing
+      # gate is reviewed but never merged by the loop. The predicate is
+      # board_gate_weakening.py's; this step only makes the gh calls. It fails
+      # closed: a red-main PR whose files cannot be read counts as weakening,
+      # so a read fault holds the PR for a person instead of merging it.
+      - name: Check a red-main fix for a weakened gate
+        id: weakens
+        if: steps.candidate.outputs.pr != '' && steps.candidate.outputs.class == 'fix'
+        env:
+          GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
+          PR_NUMBER: ${{ steps.candidate.outputs.pr }}
+          ISSUE_NUMBER: ${{ steps.candidate.outputs.issue }}
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/board-merge-weakens.json"
+          echo '{"weakens": false, "reasons": []}' > "$out"
+          scripts="$RUNNER_TEMP/wc-pristine/scripts"
+          issue="$(gh issue view "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --json labels,body 2>/dev/null)" \
+            || { echo "::warning::board-loop merge: could not read issue #$ISSUE_NUMBER's labels -- not checked for a weakened gate."; exit 0; }
+          printf '%s' "$issue" | jq -e '[.labels[].name] | index("red-main")' > /dev/null || exit 0
+          fail_closed() {
+            echo "::warning::board-loop merge: $1 -- holding PR #$PR_NUMBER as if it weakened the gate."
+            echo '{"weakens": true, "reasons": ["unreadable"]}' > "$out"
+            exit 0
+          }
+          files="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --paginate \
+            --jq '.[] | {path: .filename, status: .status, patch: (.patch // "")}' | jq -s '.')" \
+            || fail_closed "could not read the PR's files"
+          suite_text="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/lint-workflows.yml?ref=main" -H 'Accept: application/vnd.github.raw' 2>/dev/null)" \
+            || fail_closed "could not read the suite workflow"
+          waivers="$(gh api "repos/$GITHUB_REPOSITORY/git/trees/main?recursive=1" --jq '[.tree[].path | select(startswith(".github/scripts/") and endswith("waivers.json"))]' 2>/dev/null)" \
+            || fail_closed "could not list the waiver registers"
+          printf '%s' "$issue" | jq --argjson files "$files" --arg suite "$suite_text" --argjson waivers "$waivers" \
+            '{gates: ([.body // "" | split("\n")[] | select(startswith("- gate:") or startswith("- step:")) | .[2:]]),
+              suite_workflow: ".github/workflows/lint-workflows.yml", suite_text: $suite,
+              waiver_paths: $waivers, files: $files}' \
+            | python3 -I "$scripts/board_gate_weakening.py" gates > "$out" \
+            || fail_closed "board_gate_weakening.py could not decide"
+
       # The decision's inputs other than the snapshot are written once, so
       # the merge step's one retry re-decides on a re-fetched snapshot with
       # exactly these.
@@ -6986,11 +7058,14 @@ jobs:
           BOT_LOGIN: ${{ steps.ctx.outputs.bot-slug }}[bot]
         run: |
           set -uo pipefail
+          weakens="$(jq -r '.weakens // false' "$RUNNER_TEMP/board-merge-weakens.json" 2>/dev/null)" || weakens=false
           jq -n --arg switch_on "$SWITCH_ON" --arg paused "$PAUSED" \
             --arg ready "$READY" --arg backstop "$BACKSTOP_HOLDS" --arg head "$READINESS_HEAD_SHA" --arg bot "$BOT_LOGIN" \
+            --arg weakens "$weakens" \
             '{class: "fix", switch_on: ($switch_on == "true"),
               paused: ($paused != "false"), review_converged: ($ready == "true"),
-              backstop_holds: ($backstop == "true"), readiness_head_sha: $head, bot_login: $bot}' \
+              backstop_holds: ($backstop == "true"), readiness_head_sha: $head, bot_login: $bot,
+              weakens_gate: ($weakens == "true")}' \
             > "$RUNNER_TEMP/board-merge-inputs.json" \
             || { echo "::error::board-loop merge: could not write the decision inputs -- nothing is merged."; exit 1; }
           python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_merge.py" decide \
@@ -7001,7 +7076,22 @@ jobs:
           {
             echo "may-merge=$(jq -r '.may_merge' "$RUNNER_TEMP/board-merge-decision.json")"
             echo "head-sha=$(jq -r '.head_sha' "$RUNNER_TEMP/board-merge-decision.json")"
+            echo "stall-hold=$(jq -r '.stall_hold // false' "$RUNNER_TEMP/board-merge-decision.json")"
           } >> "$GITHUB_OUTPUT"
+
+      # specs/140 FR-013: the existing board:stalled hold, applied when the
+      # decision held a merge only because the fix weakens its gate.
+      - name: Hold a red-main fix that weakens its gate
+        if: steps.decide.outputs.stall-hold == 'true' && steps.killswitch-recheck.outputs.paused == 'false'
+        env:
+          GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
+          ISSUE_NUMBER: ${{ steps.candidate.outputs.issue }}
+          PR_NUMBER: ${{ steps.candidate.outputs.pr }}
+        run: |
+          set -uo pipefail
+          gh issue edit "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --add-label "board:stalled" \
+            || { echo "::error::board-loop merge: could not apply board:stalled to issue #$ISSUE_NUMBER -- PR #$PR_NUMBER is not merged either way."; exit 1; }
+          echo "board-loop merge: PR #$PR_NUMBER weakens its red-main gate -- reviewed, not merged; issue #$ISSUE_NUMBER is held with board:stalled for a person." >> "$GITHUB_STEP_SUMMARY"
 
       # The App token, not GITHUB_TOKEN: the merge's pull_request: closed
       # event must reach prove-gate (a GITHUB_TOKEN merge starts no

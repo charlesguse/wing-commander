@@ -184,12 +184,29 @@ def build_body(payload):
     return {"title": title_for(state["gates"]), "body": render(state), "gates": state["gates"]}
 
 
+def close_evidence(payload):
+    """The `evidence` subcommand (FR-011): the `issue["red_main"]` board_triage's
+    `red_main_green` ground reads. {labels, body, latest_run: {url, conclusion},
+    jobs} -> {} for an issue not labelled `red-main`, else {gates, latest_run:
+    {url, conclusion, failed_gates}}. `jobs` are the latest run's jobs; an absent
+    run stays absent so an unreadable run never closes the item."""
+    if "red-main" not in (payload.get("labels") or []):
+        return {}
+    run = payload.get("latest_run") or {}
+    latest = {"url": run.get("url"), "conclusion": run.get("conclusion"), "failed_gates": []}
+    if run.get("conclusion") == "failure":
+        latest["failed_gates"] = gates_from_jobs(payload.get("jobs"))
+    return {"gates": parse(payload.get("body"))["gates"], "latest_run": latest}
+
+
 def main(argv):
-    if len(argv) != 2 or argv[1] not in ("decide", "outcome", "body"):
-        print("usage: red_main_handoff.py decide|outcome|body < input.json", file=sys.stderr)
+    if len(argv) != 2 or argv[1] not in ("decide", "outcome", "body", "evidence"):
+        print("usage: red_main_handoff.py decide|outcome|body|evidence < input.json", file=sys.stderr)
         return 2
     payload = json.load(sys.stdin)
-    if argv[1] == "decide":
+    if argv[1] == "evidence":
+        print(json.dumps(close_evidence(payload)))
+    elif argv[1] == "decide":
         print(decide(payload))
     elif argv[1] == "outcome":
         print(json.dumps(outcome(payload.get("run") or {}, payload.get("rerun_started"),
