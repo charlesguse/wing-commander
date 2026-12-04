@@ -41,7 +41,7 @@
 - [X] T013 [US1] Update the merge steps in `.github/workflows/board-loop.yml` and `.github/workflows/lifecycle-review-gate.yml` to pass the verdict/head into the merge record and report first unmet; keep refused-merge handoff to a maintainer (spec Edge Cases)
 - [X] T014 [US1] Register `verify-merge-verdict-single-home.py` in `.github/scripts/run-local-gates.py` and `.github/workflows/lint-workflows.yml`
 - [X] T015 [US1] Amend live contracts `specs/115-board-loop-self-merge/contracts/board-merge.md` and `specs/062-lifecycle-review-gate/contracts/readiness-and-merge.md` to say the merge decides solely from the verdict for the exact head, switches excepted (FR-022)
-- [ ] T016 [US1] Rewrite CLAUDE.md's fix-PR merge rule as a separate commit: compute `python3 -I .github/scripts/wc_merge_evidence.py verdict --pr N --head SHA` fresh, never read the ledger, the verdict wins (FR-007); flag the wording in the PR for owner approval (rules agents run under)
+- [X] T016 [US1] Rewrite CLAUDE.md's fix-PR merge rule as a separate commit: compute `python3 -I .github/scripts/wc_merge_evidence.py verdict --pr N --head SHA` fresh, never read the ledger, the verdict wins (FR-007); flag the wording in the PR for owner approval (rules agents run under)
 
 **Checkpoint**: US1 independently functional.
 

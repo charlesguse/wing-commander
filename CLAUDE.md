@@ -104,6 +104,13 @@ the owner's standing instruction (2026-11-13):
 > long as the fix session is ready to fix any issues the validator
 > session finds.
 
+Before you merge, compute the merge-evidence verdict fresh for the exact
+head: `python3 -I .github/scripts/wc_merge_evidence.py verdict --pr N --head SHA`.
+It exits 0 only on a passing verdict; any other exit (unmet, or no verdict
+because the read failed, was incomplete or the head moved) is no merge. Never
+read the ledger or the audit section to decide, and when a report and the
+verdict disagree the verdict wins (spec 147).
+
 This is the standing instruction the `review-until-clean` skill's
 "Merge" section asks for. A separate session is a brand-new top-level
 session, never a subagent or a fork of the one that made the fix. When
