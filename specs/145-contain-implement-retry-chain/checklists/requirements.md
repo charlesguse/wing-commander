@@ -52,6 +52,16 @@
   round's two other findings were folded into the edge cases: the retry-leg
   suite runs the head's own suite in a separate worktree (no pre-agent gate
   snapshot), and a no-commits cycle still gets a `pass` or `fail` verdict.
+- The round-3 review markers were resolved from the fourth reply on #1504
+  (2026-12-04): spec 133's post-agent suite gates the published head (retry
+  publish head when a retry ran), amending its contract and Gate 193 (FR-015);
+  the whole cycle-agent and retry-agent jobs hold no App token, private key
+  or `contents: write`, only the model's OIDC credential, with the `act`
+  agent's narrowed token as SC-001's named exception (owner's answer;
+  FR-006, User Story 2); the post-agent publish job pushes and opens `act`'s
+  PRs, and `act` loses `gh pr create` and label grants (FR-016, FR-017);
+  Gate 181 is extended to check agent credentials, with no new gate and no
+  amendment to spec 095's boundary (FR-014).
 - The subject of this feature is CI infrastructure, so workflow, job and
   credential names are the domain vocabulary, not implementation choices.
   Gate numbers, file names and job layout are left to the plan.

@@ -80,6 +80,27 @@ one feature:
   snapshot of the gates. When the cycle agent produces no commits, the suite
   gives a `pass` or `fail` verdict on the unchanged head; there is no "nothing
   to check" outcome, which spec 095's pass|fail verdict schema cannot hold.
+- Q: After the retry agent leaves the implement job, which head does spec
+  133's post-agent suite gate? → A: The head that is actually published: the
+  retry publish job's head when a retry ran, otherwise implement's own head.
+  This feature amends spec 133's post-agent-verdict contract and Gate 193 in
+  the same change.
+- Q: Must the whole job running an agent be free of write credentials, or
+  only the agent's step? → A: The whole job, for the implement cycle agent
+  and the retry agent: neither job holds an App token, an App private key or
+  `contents: write`. The model's OIDC credential stays, because `use-bedrock`
+  needs it, and is named as such. The pr-conversation `act` agent keeps its
+  narrowed token as a named exception in SC-001, checked by a gate. This
+  closes the `$GITHUB_ENV` and leftover-hook routes from an agent's step to
+  later steps in the same job. (Owner, 2026-12-04.)
+- Q: For act's small-unrelated-change and needs-permission routes, which job
+  opens the PR? → A: The post-agent publish job pushes the branch and opens
+  the PR from the title and body the agent drafted. The `act` agent keeps its
+  comment tools but loses `gh pr create` and every label grant.
+- Q: Does a new gate check which credential an agent step holds, or is spec
+  095's boundary amended? → A: Extend Gate 181
+  (`verify-agent-credential-scrub.py`), which already checks which token an
+  agent step holds. No new gate, and spec 095's boundary is not amended.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -131,28 +152,41 @@ agent-controlled execution holds a write grant; without closing it, removing
 the gate-suite waiver alone does not meet the goal.
 
 **Independent Test**: Inspect the shipped implement and pr-conversation
-workflows: the implement agent's step carries no write token in its
-environment or git configuration; the `act` agent's step carries at most a
-token with no contents write; and every git call after an agent step in a
-job that holds a credential is hardened. Drive one implement cycle and one `act` command and confirm the
-commits reached the branch.
+workflows: the jobs running the implement cycle agent and the retry agent
+hold no App token, App private key or `contents: write`, only the model's
+OIDC credential; the `act` agent's job carries at most its named, narrowed
+token with no contents write, no `gh pr create` and no label grant; and every
+git call after an agent step in a job that holds a credential is hardened.
+Drive one implement cycle and one `act` command and confirm the commits
+reached the branch and, on an `act` route that opens a PR, that the publish
+job opened it.
 
 **Acceptance Scenarios**:
 
 1. **Given** an implement cycle, **When** the agent runs, **Then** the
    push that publishes the agent's commits is performed by a separate
-   post-agent job, and the agent's own step holds no write token at all. The
-   board loop is the reference for the push layout only: in `board-loop.yml`
+   post-agent job, and the job running the agent (cycle agent or retry agent)
+   holds no App token, App private key or `contents: write` in any step; the
+   only credential it holds is the model's OIDC credential that `use-bedrock`
+   needs. The board loop is the reference for the push layout only: in `board-loop.yml`
    a separate fix job pushes the fix agent's commits, but that loop's fixer
    step still holds the App token, so it is not the reference for the agent
    step's credentials.
 2. **Given** a pr-conversation `act` command, **When** its agent runs, **Then**
-   its commits are published by a separate post-agent job, and the agent's
-   step holds at most a token narrowed to its comment and pull-request tools,
-   with no contents write, so it cannot push.
-3. **Given** the implement agent's environment, **When** the agent invokes the
-   gate suite itself, **Then** no write token is present in that environment.
-4. **Given** any git command the workflow runs after an agent step in a job
+   its commits are published by a separate post-agent job, and the agent
+   holds at most a token narrowed to its comment tools, with no contents
+   write, no `gh pr create` and no label grant, so it cannot push, open a PR
+   or label one. This narrowed token is the one named exception SC-001
+   allows, and a gate checks it.
+3. **Given** an `act` route that opens a PR (small unrelated change or needs
+   permission), **When** the agent has drafted the PR's title and body,
+   **Then** the post-agent publish job pushes the branch and opens the PR
+   from that draft.
+4. **Given** the implement agent's environment, **When** the agent invokes the
+   gate suite itself, or writes to `$GITHUB_ENV` or leaves a hook for a later
+   step, **Then** no write token is present in that environment or anywhere
+   else in its job.
+5. **Given** any git command the workflow runs after an agent step in a job
    that holds a credential (fetch, rev-parse, diff, log, status and similar,
    not only push), **When** it runs, **Then** it ignores repository-local
    hooks and configuration the agent could have written, and a gate fails if
@@ -309,10 +343,15 @@ still converges on tasks alone, per spec 133.
   MUST hold a credential that lets it push from within its own execution;
   their commits MUST be published by a separate post-agent job, per User
   Story 2, scenarios 1 and 2.
-- **FR-006**: The implement agent's step MUST hold no write token, so none is
-  present in the environment from which it can invoke the gate suite. The
-  `act` agent's step MAY hold only a token narrowed to its comment and
-  pull-request tools, with no contents write.
+- **FR-006**: The whole job running the implement cycle agent, and the whole
+  job running the retry agent, MUST hold no App token, App private key or
+  `contents: write` in any step, so no write token is present in the
+  environment from which the agent can invoke the gate suite, nor reachable
+  through `$GITHUB_ENV` or a hook the agent leaves for a later step in that
+  job. The model's OIDC credential, which `use-bedrock` needs, is the only
+  credential those jobs hold. The `act` agent MAY hold only a token narrowed
+  to its comment tools, with no contents write, no `gh pr create` and no
+  label grant; this is the named exception in SC-001.
 - **FR-007**: Every git command the workflow runs after an agent step, in a job
   that holds a credential, MUST be hardened against repository-local hooks and
   configuration (spec 095 FR-015 extended from pushes to all git calls), and a
@@ -342,7 +381,21 @@ still converges on tasks alone, per spec 133.
 - **FR-014**: Each requirement above MUST be held by a gate with a self-test
   that fails when the requirement is reverted, extending the existing
   credential-containment, snapshot-integrity and gate-suite-preflight gates
-  rather than adding parallel copies of their logic.
+  rather than adding parallel copies of their logic. FR-006, including the
+  `act` agent's named exception, is held by extending Gate 181
+  (`verify-agent-credential-scrub.py`); no new gate is added for it, and spec
+  095's boundary is not amended.
+- **FR-015**: Spec 133's post-agent suite MUST gate the head that is actually
+  published: the retry publish job's head when a retry ran, otherwise the
+  implement cycle's own head. This feature amends spec 133's
+  post-agent-verdict contract and Gate 193 in the same change.
+- **FR-016**: For the `act` routes that open a PR (small unrelated change and
+  needs permission), the post-agent publish job MUST push the branch and open
+  the PR from the title and body the agent drafted; the `act` agent MUST NOT
+  hold `gh pr create` or any label grant.
+- **FR-017**: Any deterministic step that acts on a PR the publish job opens
+  (such as spec 146's `permission-request` label on the needs-permission PR)
+  MUST run in or after that publish job, never in the agent's job.
 
 ### Key Entities
 
@@ -364,7 +417,10 @@ still converges on tasks alone, per spec 133.
 
 - **SC-001**: Zero steps across the implement and pr-conversation workflows
   run agent-written code in a job holding a write credential, as reported by
-  the credential-containment gate.
+  the credential-containment gate and Gate 181. The single named exception is
+  the pr-conversation `act` agent's narrowed token (comment tools only, no
+  contents write, no `gh pr create`, no label grant), which Gate 181 checks;
+  the model's OIDC credential is not a write credential for this count.
 - **SC-002**: `EXEMPT_GATE_SUITE_SITES` has zero entries on main after merge.
 - **SC-003**: One re-driven implement cycle that reaches the retry leg after
   merge completes with its retry-leg verdict produced by a credential-free job
@@ -394,8 +450,6 @@ still converges on tasks alone, per spec 133.
 - Additional jobs add some runner minutes per cycle; the per-job minute floor
   (spec 058) applies and is accepted.
 - Gate numbering, file names and job names are left to the plan stage.
-
-[NEEDS CLARIFICATION: After the retry agent leaves the implement job, which head does spec 133's post-agent suite gate, and does this feature amend spec 133's post-agent-verdict contract?]
-[NEEDS CLARIFICATION: Must the job (not only the step) running the implement cycle agent, retry agent and act agent be free of write credentials, as SC-001 and FR-002 say, or only the agent's step, as FR-006 says?]
-[NEEDS CLARIFICATION: For act's small-unrelated-change and needs-permission routes, which job opens the PR once the push moves to a post-agent publish job?]
-[NEEDS CLARIFICATION: Should this feature amend spec 095's new-gates contract so the credential-containment gate also asserts which credential an agent step holds (FR-006), or should FR-006 get its own gate?]
+- Spec 146's deterministic step that applies `permission-request` to the
+  needs-permission PR moves with the opening of that PR into the post-agent
+  publish job (FR-017); where exactly is left to the plan stage.
