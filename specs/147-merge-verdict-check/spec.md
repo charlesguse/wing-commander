@@ -81,7 +81,7 @@ When, and only when, the verdict for a pull request's exact head passes, one com
 1. **Given** a verdict that passes for head commit H, **When** the posting job runs, **Then** exactly one passing status with the feature's status name is posted on H by the posting identity.
 2. **Given** a verdict that fails, or is marked incomplete, for head H on which the posting job never posted a passing status, **When** the posting job runs, **Then** no status of the feature's name — passing, failing or pending — is posted on H (FR-012).
 3. **Given** head H carries the passing status the posting job posted, **When** a later verdict for H fails or is marked incomplete and the posting job runs, **Then** it overwrites that status on H with a failing status under the same name, and posts nothing else (FR-008).
-4. **Given** the verdict was computed for H and the pull request's head is now H′, **When** the posting job runs, **Then** it posts nothing passing on H′ and nothing on H for the purpose of the merge.
+4. **Given** the verdict was computed for H and the pull request's head is now H′, **When** the posting job runs, **Then** it posts no passing status on H′ until a verdict for H′ passes, and nothing on H (FR-010).
 5. **Given** the verdict record cannot be read (missing, malformed, from an unconfirmed run), **When** the posting job runs, **Then** it posts no passing status and says why in its run log.
 6. **Given** a pull request that changes the posting job's workflow file, **When** the posting job runs for that pull request, **Then** it runs the definition on `main`, not the one in the pull request.
 7. **Given** the posting job's kill switch is set, **When** it starts, **Then** it posts nothing and says why; mergers, which read only the verdict, merge as they would otherwise while no ruleset is applied. Once the ruleset is applied, GitHub refuses a merge whose head lacks the passing status, and the merger hands that refusal to a maintainer (Edge Cases).
@@ -180,7 +180,7 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 **Documentation**
 
 - **FR-021**: `docs/reference.md` MUST be updated: the "Merge classes" table and the paragraph about what the merge evidence audit records, the posting job with its kill switch and schedule, and "Known limits" (what enforcement still does not cover while no ruleset is applied).
-- **FR-022**: Spec 125's live contract, `specs/125-merge-evidence-audit/contracts/merge-evidence-report.md`, MUST be amended where it says no record is a check run or commit status and no merge job reads any record (section 2), and where it lists the workflow's permissions as read-only (section 4), so it states what this feature changes.
+- **FR-022**: Spec 125's live contract, `specs/125-merge-evidence-audit/contracts/merge-evidence-report.md`, MUST be amended where it says no record is a check run or commit status and no merge job reads any record (section 2), and where it lists the workflow's permissions as read-only (section 4), so it states what this feature changes. The live merge contracts whose condition evaluation FR-001, FR-002 and FR-005 move into the verdict, `specs/115-board-loop-self-merge/contracts/board-merge.md` (the `board_merge.py` interface and its condition name tuples) and `specs/062-lifecycle-review-gate/contracts/readiness-and-merge.md` (`lifecycle_merge_preconditions.py` and its ten conditions), MUST be amended the same way, so each says its merge decides solely from the verdict for the exact head.
 
 ### Key Entities
 
@@ -216,3 +216,5 @@ The daily audit's entry for each merge into `main` also says whether the merged 
 - **Spec PRs**: still read unmet while they carry no checks (spec 125 FR-006); once a ruleset is applied they merge by break-glass until that changes.
 - **Protected environment naming**: how the posting job names the protected environment that confines the separate App's credential (FR-015) is left to the plan.
 - **Posting job timing**: when the posting job runs (schedule, pull request or check events), so that a head's status follows its passing verdict soon enough once a ruleset is applied, is left to the plan.
+
+[NEEDS CLARIFICATION: How does a session get the verdict for its fix PR's exact head before merging: compute it fresh, or read the stored hourly ledger record?]
