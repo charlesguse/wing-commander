@@ -3830,6 +3830,14 @@ jobs:
         if: "!cancelled()"
         run: python3 .github/scripts/verify-merge-verdict-single-home.py
 
+      # The merge-evidence status (specs/147-merge-verdict-check): the posting
+      # credential lives in one job that meets no pull-request code, and its
+      # only write is a commit status. Not numbered: gate numbers are
+      # allocated by hand and collide (#773).
+      - name: Merge-evidence status posts only a commit status, from a job that runs no pull-request code
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-merge-evidence-status.py
+
       # The decided-alert dismissal path (specs/138-auto-dismiss-decided-alerts)
       # runs only on schedule and workflow_dispatch, in two main-only jobs:
       # preconditions, credential-free, runs the register's commands and

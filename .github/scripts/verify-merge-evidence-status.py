@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Gate -- the merge-evidence status workflow and poster stay inside the bounds
+spec 147 gives them (specs/147-merge-verdict-check, FR-008..FR-015, SC-003,
+contracts/merge-evidence-status.md).
+
+WHY THIS EXISTS
+---------------
+wing-commander-merge-evidence-status.yml mints a credential that can write a
+commit status the repository may later require before a merge. So the
+credential must never meet pull-request code or data it could be steered by:
+no job checks out a pull-request ref or names `pull_request.head`; every
+checkout is pinned to the default branch; the App's secrets appear only in the
+`post` job, which has no token permissions of its own and runs behind the
+`merge-evidence-status` environment; and no step merges, approves, labels,
+comments or pushes. The poster (wc_merge_evidence_post.py) is checked against
+its post/overwrite table and its plan validation, so a passing status can only
+follow a passing verdict, and never `pending` or `error`.
+
+Each violation has a failing fixture under
+fixtures/merge-evidence/status-workflow/, so a check cannot pass by checking
+nothing; good.yml must pass.
+
+    python3 .github/scripts/verify-merge-evidence-status.py
+"""
+import json
+import os
+import re
+import sys
+
+import yaml
+
+SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, SCRIPTS_DIR)
+import wc_merge_evidence as wme  # noqa: E402
+import wc_merge_evidence_post as post  # noqa: E402
+
+REPO_ROOT = os.path.dirname(os.path.dirname(SCRIPTS_DIR))
+WORKFLOW = os.path.join(REPO_ROOT, ".github", "workflows", "wing-commander-merge-evidence-status.yml")
+FIXTURES = os.path.join(SCRIPTS_DIR, "fixtures", "merge-evidence")
+STATUS_FIXTURES = os.path.join(FIXTURES, "status-workflow")
+POST_FIXTURES = os.path.join(FIXTURES, "post-plan")
+
+DEFAULT_BRANCH_REF = "${{ github.event.repository.default_branch }}"
+GUARD = "./.github/actions/wing-commander-watch-guard"
+SECRET_RE = re.compile(r"secrets\.WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP\w*")
+PR_HEAD_RE = re.compile(r"pull_request\.head|github\.head_ref|refs/pull/|pull_request_target\.head")
+WRITE_RE = re.compile(r"gh\s+pr\s+(merge|review|edit|comment|close|ready)|gh\s+issue\s+(comment|edit|close|create)|"
+                      r"gh\s+label|git\s+push|gh\s+workflow\s+run|gh\s+release|"
+                      r"claude-code-action|--auto\b|--admin\b")
+EXPECT = {"pr-checkout.yml": "pull-request ref", "pull-request-head.yml": "pull-request head",
+          "secret-outside-post.yml": "outside the post job", "merge-call.yml": "write call",
+          "no-default-branch-pin.yml": "default branch"}
+
+failures = 0
+
+
+def fail(message):
+    global failures
+    failures += 1
+    print("::error::verify-merge-evidence-status: {0}".format(message))
+
+
+def ok(message):
+    print("[ok] {0}".format(message))
+
+
+def _steps(job):
+    return [s for s in (job or {}).get("steps") or [] if isinstance(s, dict)]
+
+
+def workflow_problems(text):
+    """Every way `text` (a status workflow) breaks the bounds."""
+    problems = []
+    doc = yaml.safe_load(text)
+    jobs = (doc or {}).get("jobs") or {}
+    for name in ("verdicts", "post"):
+        if name not in jobs:
+            problems.append("the workflow has no `{0}` job".format(name))
+    if problems:
+        return problems
+    if PR_HEAD_RE.search(text):
+        problems.append("the workflow names a pull-request head (pull-request head reference)")
+    post_job = jobs["post"]
+    if post_job.get("environment") != wme.STATUS_ENVIRONMENT:
+        problems.append("`post` does not run in the {0} environment".format(wme.STATUS_ENVIRONMENT))
+    if post_job.get("permissions") != {}:
+        problems.append("`post` does not set `permissions: {}`")
+    if "verdicts" not in ([post_job.get("needs")] if isinstance(post_job.get("needs"), str)
+                          else post_job.get("needs") or []):
+        problems.append("`post` does not need `verdicts`")
+    for name, job in jobs.items():
+        steps = _steps(job)
+        if not any(s.get("uses") == GUARD for s in steps):
+            problems.append("job `{0}` does not run the watch guard".format(name))
+        for step in steps:
+            uses = str(step.get("uses") or "")
+            if uses.startswith("actions/checkout"):
+                ref = str((step.get("with") or {}).get("ref") or "")
+                if not ref:
+                    problems.append("job `{0}` checks out without pinning the default branch".format(name))
+                elif ref != DEFAULT_BRANCH_REF:
+                    problems.append("job `{0}` checks out {1!r}, a pull-request ref or other than the default "
+                                    "branch (pull-request ref)".format(name, ref))
+            blob = json.dumps(step)
+            if WRITE_RE.search(blob):
+                problems.append("job `{0}` has a write call beyond the status: {1} (write call)".format(
+                    name, WRITE_RE.search(blob).group(0)))
+            if name != "post" and SECRET_RE.search(blob):
+                problems.append("job `{0}` names the posting App's secret (outside the post job)".format(name))
+        if name != "post" and SECRET_RE.search(json.dumps({k: v for k, v in job.items() if k != "steps"})):
+            problems.append("job `{0}` names the posting App's secret (outside the post job)".format(name))
+    return problems
+
+
+def check_real_workflow():
+    with open(WORKFLOW, encoding="utf-8") as fh:
+        text = fh.read()
+    found = workflow_problems(text)
+    for line in found:
+        fail(line)
+    if not found:
+        ok("the status workflow holds the credential in `post` only and runs no pull-request code")
+    doc = yaml.safe_load(text)
+    # The App token is limited to commit statuses and the plan has a one-day life.
+    token = [s for s in _steps(doc["jobs"]["post"]) if str(s.get("uses") or "").startswith(
+        "actions/create-github-app-token")]
+    if not token or (token[0].get("with") or {}).get("permission-statuses") != "write" \
+            or any(k.startswith("permission-") and k != "permission-statuses" for k in (token[0].get("with") or {})):
+        fail("the posting App token is not limited to `permission-statuses: write`")
+    else:
+        ok("the posting App's token is limited to commit statuses")
+    if wme.STATUS_KILL_SWITCH not in text:
+        fail("the workflow does not read the kill switch {0}".format(wme.STATUS_KILL_SWITCH))
+
+
+def check_fixtures():
+    with open(os.path.join(STATUS_FIXTURES, "good.yml"), encoding="utf-8") as fh:
+        good = workflow_problems(fh.read())
+    if good:
+        fail("good.yml fixture must pass: {0}".format(good))
+    else:
+        ok("good.yml fixture passes")
+    for name, expect in sorted(EXPECT.items()):
+        with open(os.path.join(STATUS_FIXTURES, name), encoding="utf-8") as fh:
+            found = workflow_problems(fh.read())
+        if not any(expect in line for line in found):
+            fail("fixture {0}: wanted a problem naming {1!r}, got {2}".format(name, expect, found))
+        else:
+            ok("fixture {0}: caught".format(name))
+
+
+def check_poster():
+    with open(os.path.join(POST_FIXTURES, "table.json"), encoding="utf-8") as fh:
+        table = json.load(fh)
+    for case in table["cases"]:
+        calls = []
+        entry = {"pr": 7, "head": table["head"], "outcome": case["outcome"], "first_unmet": "round_clean"}
+        post.run_post([entry], table["slug"], lambda _pr: table["head"], lambda _sha, c=case: c["statuses"],
+                      lambda sha, state, text: calls.append(state), log=lambda *_a: None)
+        want = [case["post"]] if case["post"] else []
+        if calls != want:
+            fail("poster case {0}: posted {1}, expected {2}".format(case["name"], calls, want))
+    if post.STATES != ("success", "failure"):
+        fail("the poster may post a state other than success or failure: {0}".format(post.STATES))
+    with open(os.path.join(POST_FIXTURES, "validation.json"), encoding="utf-8") as fh:
+        validation = json.load(fh)
+    for case in validation["cases"]:
+        plan = json.loads(json.dumps(case["plan"]).replace('"H"', json.dumps(validation["head"])))
+        entries, problems = post.validate_plan(plan)
+        if (len(entries), len(problems)) != (case["kept"], case["skipped"]):
+            fail("plan case {0}: kept {1} skipped {2}, expected {3}/{4}".format(
+                case["name"], len(entries), len(problems), case["kept"], case["skipped"]))
+    if not failures:
+        ok("the poster follows its table and validates the plan")
+
+
+def main():
+    check_real_workflow()
+    check_fixtures()
+    check_poster()
+    if failures:
+        print("verify-merge-evidence-status: {0} problem(s)".format(failures))
+        sys.exit(1)
+    print("verify-merge-evidence-status: ok")
+
+
+if __name__ == "__main__":
+    main()

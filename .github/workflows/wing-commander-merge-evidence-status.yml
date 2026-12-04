@@ -1,0 +1,148 @@
+name: "wing-commander-merge-evidence-status"
+
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch' && 'merge-evidence-status dispatch'
+  || github.event_name == 'schedule' && 'merge-evidence-status schedule'
+  || 'merge-evidence-status event' }}
+
+# The merge-evidence status (specs/147-merge-verdict-check, contracts/
+# merge-evidence-status.md): a commit status `wing-commander/merge-evidence`
+# on each open pull request's head, posted by a dedicated GitHub App only when
+# the fresh merge-evidence verdict for that exact head passes. Two jobs keep
+# the credential away from pull-request data:
+#
+#   verdicts  read-only github.token; computes a verdict per open PR into the
+#             default branch and uploads `post-plan.json`. No credential that
+#             can write anything.
+#   post      the only job that names the posting App's secrets, through the
+#             `merge-evidence-status` environment (the owner confines it to
+#             the default branch in settings; docs/setup.md). Its token is
+#             limited to commit statuses. It reads the plan as DATA, re-reads
+#             each head, and posts per wc_merge_evidence_post.py. It runs no
+#             PR code and makes no other write.
+#
+# Neither job checks out a pull-request ref, runs an agent, or merges,
+# approves, labels, pushes or comments. Both check out the default branch only
+# and run the wing-commander-watch-guard composite first (it refuses a run off
+# the default branch and reads the kill switch
+# WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED). A missing or refused App
+# credential fails the `post` job visibly and posts nothing; no other token
+# stands in for it.
+#
+# Step gating: the pause output gates every later step under the default
+# success(); no always-style or cancellation-negating condition anywhere.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_run:
+    workflows: ["lint · workflows"]
+    types: [completed]
+  workflow_dispatch:
+
+env:
+  BOT_LOGIN: ${{ vars.WING_COMMANDER_BOT_LOGIN || 'wing-commander-bot[bot]' }}
+
+permissions:
+  contents: read
+  actions: read
+  issues: read
+  pull-requests: read
+  checks: read
+  statuses: read
+
+concurrency:
+  group: wing-commander-merge-evidence-status
+  cancel-in-progress: false
+
+jobs:
+  verdicts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      paused: ${{ steps.pause.outputs.paused }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Refuse a run off the default branch, then check the pause switch
+        id: pause
+        uses: ./.github/actions/wing-commander-watch-guard
+        with:
+          what: the merge evidence status runs
+          default-branch: ${{ github.event.repository.default_branch }}
+          switch-name: WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED
+          switch-value: ${{ vars.WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED }}
+
+      - name: Compute the post plan
+        if: steps.pause.outputs.paused != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WC_ACTIONS_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          FINAL_PREFIX: ${{ vars.WING_COMMANDER_SPEC_PREFIX }}
+          SPEC_PREFIX: ${{ vars.WING_COMMANDER_SPEC_DRAFT_PREFIX }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: python3 -I .github/scripts/wc_merge_evidence.py post-plan --default-branch "$DEFAULT_BRANCH" --out post-plan.json
+
+      - name: Upload the post plan
+        if: steps.pause.outputs.paused != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: merge-evidence-post-plan
+          path: post-plan.json
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  post:
+    needs: verdicts
+    if: needs.verdicts.outputs.paused != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: merge-evidence-status
+    permissions: {}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Refuse a run off the default branch, then check the pause switch
+        id: pause
+        uses: ./.github/actions/wing-commander-watch-guard
+        with:
+          what: the merge evidence status runs
+          default-branch: ${{ github.event.repository.default_branch }}
+          switch-name: WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED
+          switch-value: ${{ vars.WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED }}
+
+      - name: Download the post plan
+        if: steps.pause.outputs.paused != 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: merge-evidence-post-plan
+
+      - name: Mint the posting App's token, limited to commit statuses
+        id: app-token
+        if: steps.pause.outputs.paused != 'true'
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_PRIVATE_KEY }}
+          permission-statuses: write
+
+      - name: Post the statuses
+        if: steps.pause.outputs.paused != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        run: python3 -I .github/scripts/wc_merge_evidence_post.py --plan post-plan.json --app-slug "$APP_SLUG"

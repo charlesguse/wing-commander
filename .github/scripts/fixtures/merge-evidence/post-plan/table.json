@@ -1,0 +1,18 @@
+{
+  "slug": "wing-commander-status",
+  "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "cases": [
+    {"name": "none-pass", "statuses": [], "outcome": "pass", "post": "success"},
+    {"name": "none-not-pass", "statuses": [], "outcome": "unmet", "post": null},
+    {"name": "none-no-verdict", "statuses": [], "outcome": "no-verdict", "post": null},
+    {"name": "success-pass", "statuses": [{"context": "wing-commander/merge-evidence", "state": "success", "creator": {"login": "wing-commander-status[bot]"}}], "outcome": "pass", "post": null},
+    {"name": "success-not-pass", "statuses": [{"context": "wing-commander/merge-evidence", "state": "success", "creator": {"login": "wing-commander-status[bot]"}}], "outcome": "unmet", "post": "failure"},
+    {"name": "success-no-verdict", "statuses": [{"context": "wing-commander/merge-evidence", "state": "success", "creator": {"login": "wing-commander-status[bot]"}}], "outcome": "no-verdict", "post": "failure"},
+    {"name": "failure-pass", "statuses": [{"context": "wing-commander/merge-evidence", "state": "failure", "creator": {"login": "wing-commander-status[bot]"}}], "outcome": "pass", "post": "success"},
+    {"name": "failure-not-pass", "statuses": [{"context": "wing-commander/merge-evidence", "state": "failure", "creator": {"login": "wing-commander-status[bot]"}}], "outcome": "unmet", "post": null},
+    {"name": "foreign-success-pass", "statuses": [{"context": "wing-commander/merge-evidence", "state": "success", "creator": {"login": "someone"}}], "outcome": "pass", "post": "success"},
+    {"name": "foreign-success-not-pass", "statuses": [{"context": "wing-commander/merge-evidence", "state": "success", "creator": {"login": "someone"}}], "outcome": "unmet", "post": null},
+    {"name": "other-context-ignored", "statuses": [{"context": "ci/other", "state": "success", "creator": {"login": "wing-commander-status[bot]"}}], "outcome": "unmet", "post": null},
+    {"name": "newest-wins", "statuses": [{"context": "wing-commander/merge-evidence", "state": "failure", "creator": {"login": "wing-commander-status[bot]"}}, {"context": "wing-commander/merge-evidence", "state": "success", "creator": {"login": "wing-commander-status[bot]"}}], "outcome": "pass", "post": "success"}
+  ]
+}

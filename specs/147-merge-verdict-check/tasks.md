@@ -53,14 +53,14 @@
 
 **Independent Test**: fixtures for pass, fail, incomplete, stale-head, unreadable plan give a passing status only on pass.
 
-- [ ] T017 [P] [US2] Fixtures for the post/overwrite table (data-model.md `Merge-evidence status.state`, all seven rows incl. foreign creator) and post-plan validation cases under `.github/scripts/fixtures/merge-evidence/post-plan/`
-- [ ] T018 [P] [US2] Unit tests for the poster in `.github/scripts/tests/test_merge_evidence_post.py` (SC-003: passing only on the pass case; `description` per data-model.md `Merge-evidence status.description`; never `pending`/`error`; head-moved entries dropped)
-- [ ] T019 [US2] Add `post-plan` subcommand in `.github/scripts/wc_merge_evidence.py` producing `post-plan.json` per data-model.md `Post plan` for every open PR
-- [ ] T020 [US2] Create `.github/scripts/wc_merge_evidence_post.py`: validate the plan schema, re-read each head, find prior status from the posting identity (creator = App slug), apply the D6 rule, post only commit statuses, no other write (FR-008, FR-010, FR-011, FR-014)
-- [ ] T021 [US2] Create `.github/workflows/wing-commander-merge-evidence-status.yml`: jobs `verdicts` (read-only token, default-branch checkout, uploads artifact `merge-evidence-post-plan`, 1-day retention) and `post` (`needs: verdicts`, `environment: merge-evidence-status`, `permissions: {}`, `actions/create-github-app-token`, no PR checkout); triggers per research D5; `wing-commander-watch-guard` in both jobs; kill switch per FR-013; concurrency without cancel
-- [ ] T022 [P] [US2] Write gate `.github/scripts/verify-merge-evidence-status.py` with a failing fixture per violation (PR checkout, `pull_request.head` reference, App secret outside `post`, merge/approve/label/comment/push call, missing default-branch pin) under `.github/scripts/fixtures/merge-evidence/status-workflow/`
-- [ ] T023 [US2] Register the new gate in `.github/scripts/run-local-gates.py` and `.github/workflows/lint-workflows.yml`; add the new workflow to any workflow inventory gate that enumerates wrappers
-- [ ] T024 [US2] Amend `specs/125-merge-evidence-audit/contracts/merge-evidence-report.md` sections 2 and 4 (status now exists, mergers read the verdict, permissions) and write `specs/147-merge-verdict-check/contracts/` references as needed (FR-022)
+- [X] T017 [P] [US2] Fixtures for the post/overwrite table (data-model.md `Merge-evidence status.state`, all seven rows incl. foreign creator) and post-plan validation cases under `.github/scripts/fixtures/merge-evidence/post-plan/`
+- [X] T018 [P] [US2] Unit tests for the poster in `.github/scripts/tests/test_merge_evidence_post.py` (SC-003: passing only on the pass case; `description` per data-model.md `Merge-evidence status.description`; never `pending`/`error`; head-moved entries dropped)
+- [X] T019 [US2] Add `post-plan` subcommand in `.github/scripts/wc_merge_evidence.py` producing `post-plan.json` per data-model.md `Post plan` for every open PR
+- [X] T020 [US2] Create `.github/scripts/wc_merge_evidence_post.py`: validate the plan schema, re-read each head, find prior status from the posting identity (creator = App slug), apply the D6 rule, post only commit statuses, no other write (FR-008, FR-010, FR-011, FR-014)
+- [X] T021 [US2] Create `.github/workflows/wing-commander-merge-evidence-status.yml`: jobs `verdicts` (read-only token, default-branch checkout, uploads artifact `merge-evidence-post-plan`, 1-day retention) and `post` (`needs: verdicts`, `environment: merge-evidence-status`, `permissions: {}`, `actions/create-github-app-token`, no PR checkout); triggers per research D5; `wing-commander-watch-guard` in both jobs; kill switch per FR-013; concurrency without cancel
+- [X] T022 [P] [US2] Write gate `.github/scripts/verify-merge-evidence-status.py` with a failing fixture per violation (PR checkout, `pull_request.head` reference, App secret outside `post`, merge/approve/label/comment/push call, missing default-branch pin) under `.github/scripts/fixtures/merge-evidence/status-workflow/`
+- [X] T023 [US2] Register the new gate in `.github/scripts/run-local-gates.py` and `.github/workflows/lint-workflows.yml`; add the new workflow to any workflow inventory gate that enumerates wrappers
+- [X] T024 [US2] Amend `specs/125-merge-evidence-audit/contracts/merge-evidence-report.md` sections 2 and 4 (status now exists, mergers read the verdict, permissions) and write `specs/147-merge-verdict-check/contracts/` references as needed (FR-022)
 
 **Checkpoint**: US2 independently functional.
 

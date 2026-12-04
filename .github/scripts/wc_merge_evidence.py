@@ -1125,6 +1125,39 @@ def fresh_verdict(repo, pr, bot_login, default_branch="main", final_prefix="spec
     return {"verdict": verdict, "outcome": "pass", "read_at": read_at, "reason": ""}
 
 
+POST_PLAN_FILE = "post-plan.json"
+POST_PLAN_OUTCOMES = ("pass", "unmet", "no-verdict")
+
+
+def plan_entry(verdict):
+    """One post-plan entry (data-model.md "Post plan") from a validated
+    verdict: an incomplete verdict is `no-verdict`, never a pass."""
+    if not verdict["complete"]:
+        outcome = "no-verdict"
+    else:
+        outcome = "unmet" if verdict["first_unmet"] is not None else "pass"
+    return {"pr": verdict["pr"], "head": verdict["head"], "outcome": outcome,
+            "first_unmet": verdict["first_unmet"] if outcome == "unmet" else None}
+
+
+def build_post_plan(repo, bot_login, default_branch, out_path, final_prefix="spec/", spec_prefix="spec-draft/",
+                    actions_token=None, collect_prs=None, now=None):
+    """FR-008: a fresh verdict for every open PR into the default branch,
+    written as `post-plan.json` for the posting job. Reads only; the job
+    that posts re-reads each head and treats this file as data."""
+    check_rate_limit()
+    collect_prs = collect_prs or collect
+    entries = []
+    for snap in collect_prs(repo, bot_login, actions_token, default_branch, final_prefix, spec_prefix):
+        record = validate_record(evaluate(snap, bot_login, snap.get("read_at") or _now(), final_prefix,
+                                          spec_prefix, default_branch))
+        entries.append(plan_entry(record))
+    plan = {"schema": 1, "computed_at": now or _now(), "default_branch": default_branch, "entries": entries}
+    with open(out_path, "w", encoding="utf-8") as fh:
+        json.dump(plan, fh, sort_keys=True, indent=1)
+    return plan
+
+
 def _pr_state(repo, number):
     pull = json.loads(_gh_ok(["api", "repos/{0}/pulls/{1}".format(repo, number)]))
     if pull.get("merged_at"):
@@ -1395,14 +1428,15 @@ def _closed_pulls_since(repo, default_branch, start, read=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("collect", "verdicts", "audit"):
+    for name in ("collect", "verdicts", "audit", "post-plan"):
         p = sub.add_parser(name)
         p.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY"))
         p.add_argument("--bot-login", default=os.environ.get("BOT_LOGIN", ""))
         p.add_argument("--default-branch", default="main")
         p.add_argument("--final-prefix", default=os.environ.get("FINAL_PREFIX") or "spec/")
         p.add_argument("--spec-prefix", default=os.environ.get("SPEC_PREFIX") or "spec-draft/")
-        p.add_argument("--out", default={"verdicts": LEDGER_FILE, "audit": SECTION_FILE}.get(name, "-"))
+        p.add_argument("--out", default={"verdicts": LEDGER_FILE, "audit": SECTION_FILE,
+                                         "post-plan": POST_PLAN_FILE}.get(name, "-"))
     ver = sub.add_parser("verdict", help="print the fresh verdict for one PR (exit 0 pass, 1 unmet, 2 no verdict)")
     ver.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY"))
     ver.add_argument("--bot-login", default=os.environ.get("BOT_LOGIN", ""))
@@ -1439,6 +1473,9 @@ def main(argv=None):
     elif args.command == "collect":
         json.dump(collect(args.repo, args.bot_login, os.environ.get("WC_ACTIONS_TOKEN") or None,
                           args.default_branch, args.final_prefix, args.spec_prefix), sys.stdout)
+    elif args.command == "post-plan":
+        build_post_plan(args.repo, args.bot_login, args.default_branch, args.out, args.final_prefix,
+                        args.spec_prefix, os.environ.get("WC_ACTIONS_TOKEN") or None)
     elif args.command == "verdicts":
         run_verdicts(args.repo, args.bot_login, args.default_branch, args.out, args.final_prefix,
                      args.spec_prefix, os.environ.get("GITHUB_RUN_ID"))
