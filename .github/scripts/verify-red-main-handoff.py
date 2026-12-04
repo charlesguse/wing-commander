@@ -8,6 +8,9 @@ that is run through red_main_handoff.py or board_gate_weakening.py. REQUIRED
 names every failure branch the contract lists, so deleting a fixture fails
 this gate rather than silently shrinking the coverage. A self-test then
 mutates decide() and weakens() and requires the fixtures to notice.
+
+NOTE ON GATE NUMBERING: first registered as Gate 195; renumbered to 197
+because spec 136's gate took 195 on main first.
 """
 import importlib.util
 import json
