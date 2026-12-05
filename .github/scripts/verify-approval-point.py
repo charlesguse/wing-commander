@@ -13,10 +13,15 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import wc_approval_point  # noqa: E402  (the fixtures' branch prefixes come from the tool)
+
 TOOL = os.path.join(HERE, "wc_approval_point.py")
 CASES = os.path.join(HERE, "fixtures", "approval-point", "cases.json")
 MC = "a" * 40
-BASE_PR = {"number": 7, "merged": True, "head_ref": "spec-draft/137-x", "base_ref": "spec/137-x",
+BASE_PR = {"number": 7, "merged": True,
+           "head_ref": wc_approval_point.DRAFT_PREFIX + "137-x",
+           "base_ref": wc_approval_point.SPEC_PREFIX + "137-x",
            "merge_commit": MC, "merged_by": "maint", "merged_at": "2026-01-01T00:00:00Z",
            "merged_by_is_bot": False, "maintainer": True}
 
