@@ -2038,12 +2038,18 @@ fi
 # runs to skip a PR whose per-PR run is queued or running. The real gh
 # applies --jq itself, so this prints the display titles that survive it:
 # one per PR in STUB_ACTIVE, plus the selecting run's own plain title.
-# STUB_RUNS_FAIL=1 fails the read.
+# STUB_RUNS_FAIL=1 fails the read. Runs are listed one status at a time
+# (code review of #1551): STUB_ACTIVE's runs answer only under
+# STUB_ACTIVE_STATUS (default in_progress), and an unfiltered list is not
+# served, since the 100 newest runs can hide a long-queued round.
 case "$1 $2" in
-  "api repos/example/example/actions/workflows/lifecycle-review-gate.yml/runs?per_page=100")
+  "api repos/example/example/actions/workflows/lifecycle-review-gate.yml/runs?status="*"&per_page=100")
     [ -z "${{STUB_RUNS_FAIL:-}}" ] || {{ echo 'gh: Server Error (HTTP 502)' >&2; exit 1; }}
-    echo "lifecycle-review-gate"
-    for n in ${{STUB_ACTIVE:-}}; do echo "lifecycle-review-gate PR #$n"; done
+    st="${{2#*runs?status=}}"; st="${{st%%&*}}"
+    [ "$st" = "in_progress" ] && echo "lifecycle-review-gate"
+    if [ "$st" = "${{STUB_ACTIVE_STATUS:-in_progress}}" ]; then
+      for n in ${{STUB_ACTIVE:-}}; do echo "lifecycle-review-gate PR #$n"; done
+    fi
     exit 0 ;;
 esac
 # #826: the review_gate marker is read through REST. STUB_COMMENTS picks
@@ -2137,7 +2143,7 @@ def _stage_select_trusted_copy(repo):
 def run_lifecycle_select(select_script, tmproot, comments="ok", issue=SELECT_ISSUE,
                          pending="", view_fail="", summary=False, agg_pending="",
                          issue_state="open", only_pr="", batch="1", active="",
-                         runs_fail=""):
+                         runs_fail="", active_status=""):
     """Runs the shipped select step. only_pr empty is a selecting run (its
     choice is the `dispatch-prs` output, read with _picked()); set, a
     per-PR run (`pr-number` and the rest). batch is the workflow's
@@ -2157,6 +2163,7 @@ def run_lifecycle_select(select_script, tmproot, comments="ok", issue=SELECT_ISS
           "STUB_AGG_PENDING": agg_pending, "STUB_ISSUE_STATE": issue_state,
           "ONLY_PR": only_pr, "LIFECYCLE_REVIEW_BATCH_SIZE": batch,
           "ACTIONS_TOKEN": "x", "STUB_ACTIVE": active, "STUB_RUNS_FAIL": runs_fail,
+          "STUB_ACTIVE_STATUS": active_status,
           "PATH": bindir + os.pathsep + os.environ.get("PATH", "")}
     rc, out, outputs, step_summary = run_step(BASH, select_script, repo, env, runner_temp)
     if summary:
@@ -2459,6 +2466,12 @@ SELECT_BATCH_CASES = (
     ("an active per-PR run takes a place in the batch",
      {"batch": "1", "active": "3"}, "", "",
      "PR #4 skipped -- ready, but LIFECYCLE_REVIEW_BATCH_SIZE rounds are already in flight"),
+    # A round queued behind its concurrency group lists as `pending`, not
+    # in the newest 100 runs once selecting runs pile up: each status is
+    # read on its own (code review of #1551).
+    ("a round waiting on its concurrency group is active",
+     {"batch": "3", "active": "3", "active_status": "pending"}, "4", "",
+     "PR #3 skipped -- its per-PR run is already queued or running"),
 )
 
 
@@ -2483,6 +2496,13 @@ def check_lifecycle_select_batch(select_script, tmproot):
     if rc == 0 or "pr-number" in outputs:
         failures.append("lifecycle select batch: a non-numeric pr-number input was "
                         "not refused (rc={0})".format(rc))
+    # A refused input is echoed on one line, so a newline in it cannot
+    # start a workflow command of its own (code review of #1551).
+    rc, out, outputs = run_lifecycle_select(select_script, tmproot,
+                                            only_pr="3\n::warning::injected")
+    if rc == 0 or any(ln.startswith("::warning::injected") for ln in out.splitlines()):
+        failures.append("lifecycle select batch: a pr-number input with a newline was "
+                        "not refused on one line (rc={0})".format(rc))
     # A leading zero names no PR (#07 is never #7, nor its concurrency
     # group or run title), so it is refused rather than quietly matching
     # nothing.

@@ -422,7 +422,7 @@ class LifecycleSelect(LoopRepo):
                      # A selecting run's read of this workflow's queued and
                      # running per-PR runs: none, so no PR is skipped as
                      # already in a round.
-                     "  'api repos/o/r/actions/workflows/lifecycle-review-gate.yml/runs?per_page=100') ;;\n"
+                     "  'api repos/o/r/actions/workflows/lifecycle-review-gate.yml/runs?status='*) ;;\n"
                      # #889: select's readiness snapshot -- green and mergeable,
                      # so these cases turn on the re-arm rule alone.
                      "  'pr view') echo '{{\"mergeable\": \"MERGEABLE\", \"statusCheckRollup\": "

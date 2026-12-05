@@ -171,7 +171,7 @@ jobs:
           case "$ONLY_PR" in
             '') batch_size="$LIFECYCLE_REVIEW_BATCH_SIZE" ;;
             *[!0-9]*|0*)
-              echo "::error::lifecycle-review-gate select: pr-number input '$ONLY_PR' is not a PR number."
+              echo "::error::lifecycle-review-gate select: pr-number input '${ONLY_PR//[$'\r\n']/ }' is not a PR number."
               exit 1
               ;;
             *) batch_size=1 ;;
@@ -375,11 +375,20 @@ jobs:
           # read marks nothing active -- a
           # duplicate dispatch waits in that group and then finds the round
           # recorded, so it can cost a run but never a second review.
+          # Each not-completed status is listed on its own: an unfiltered
+          # list of the 100 newest runs loses a round queued for hours once
+          # the 10-minute selecting runs push it out (code review of #1551).
           active_prs=" "
           if [ -z "$ONLY_PR" ]; then
-            if active_titles="$(GH_TOKEN="$ACTIONS_TOKEN" gh api \
-              "repos/$GITHUB_REPOSITORY/actions/workflows/lifecycle-review-gate.yml/runs?per_page=100" \
-              --jq '.workflow_runs[] | select(.status != "completed") | .display_title')"; then
+            active_titles=""
+            runs_read=true
+            for run_status in requested queued pending waiting in_progress; do
+              titles="$(GH_TOKEN="$ACTIONS_TOKEN" gh api \
+                "repos/$GITHUB_REPOSITORY/actions/workflows/lifecycle-review-gate.yml/runs?status=$run_status&per_page=100" \
+                --jq '.workflow_runs[] | select(.status != "completed") | .display_title')" || { runs_read=false; break; }
+              active_titles="$active_titles$titles"$'\n'
+            done
+            if [ "$runs_read" = "true" ]; then
               while IFS= read -r title; do
                 case "$title" in
                   "lifecycle-review-gate PR #"*)
@@ -1279,12 +1288,13 @@ jobs:
       && needs.review.outputs.parse-failed == 'false'
     # Gate 80/specs/013: this job pushes the fold commit onto spec/<NNN-slug>
     # itself (the lifecycle PR's own branch), so it joins the per-spec group
-    # every spec-branch writer shares -- a job-level concurrency: overrides
-    # the workflow-level one above for this job only, ordering this push
-    # against a concurrent rebase.yml run on the same branch (rebase.yml's
-    # own `rebase` job uses the identical wing-commander-${spec_dir} group).
-    # The workflow-level group above still holds for every other job, so
-    # only one review round is ever in flight per PR.
+    # every spec-branch writer shares -- a job-level concurrency: adds to
+    # the workflow-level one above rather than replacing it, ordering this
+    # push against a concurrent rebase.yml run on the same branch
+    # (rebase.yml's own `rebase` job uses the identical
+    # wing-commander-${spec_dir} group). The workflow-level group above
+    # holds for the whole run, this job included, so only one review round
+    # is ever in flight per PR.
     concurrency:
       group: wing-commander-${{ needs.select.outputs.spec-dir }}
       cancel-in-progress: false

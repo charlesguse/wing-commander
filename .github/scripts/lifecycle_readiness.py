@@ -177,8 +177,11 @@ def select_batch(candidates, limit, now=None):
     could not be read, or that is not ready, is skipped and may become the
     fallback; one whose only unmet condition is the pending lint aggregate
     is skipped and never the fallback (code review of #1233). When nothing
-    is ready, the oldest fallback alone is selected, so `readiness` posts
-    its unmet condition (spec 062 US1 scenario 4, #889).
+    is ready and a slot is free, the oldest fallback alone is selected, so
+    `readiness` posts its unmet condition (spec 062 US1 scenario 4, #889);
+    with every slot taken by active runs nothing is, since a fallback PR
+    that turns green before its per-PR run re-selects it would start one
+    reviewer more than `limit` (code review of #1551).
 
     Returns {"selected": [numbers, oldest first], "fallback": bool,
     "passed_over": [{"number": int, "reason": str}]}."""
@@ -220,7 +223,7 @@ def select_batch(candidates, limit, now=None):
             selected.append(number)
         else:
             passed_over.append({"number": number, "reason": "over-batch"})
-    if not ready_seen and fallback is not None:
+    if not ready_seen and fallback is not None and slots > 0:
         return {"selected": [fallback], "fallback": True, "passed_over": passed_over}
     return {"selected": selected, "fallback": False, "passed_over": passed_over}
 

@@ -414,6 +414,13 @@ def self_test():
                         cand(13, 3, active=True), cand(14, 4), cand(15, 5, red)], 3)
     check("batch-full-of-active-runs-has-no-fallback-while-one-is-ready",
           got["selected"] == [] and got["fallback"] is False, repr(got))
+    # With every slot taken there is no fallback either: the fallback PR's
+    # own per-PR run re-selects it, and green by then it would be a fourth
+    # reviewer (code review of #1551).
+    got = select_batch([cand(11, 1, active=True), cand(12, 2, active=True),
+                        cand(13, 3, active=True), cand(14, 4, red)], 3)
+    check("batch-full-of-active-runs-has-no-fallback",
+          got["selected"] == [] and got["fallback"] is False, repr(got))
     got = select_batch([cand(11, 1, None), cand(12, 2, red), cand(13, 3)], 3)
     check("batch-unreadable-skipped-not-fallback-when-one-is-ready",
           got["selected"] == [13] and got["fallback"] is False, repr(got))
