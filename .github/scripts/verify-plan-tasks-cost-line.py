@@ -367,9 +367,8 @@ def mut_drop_pr_disjunct(loaded):
         step = loaded[path][report_name]
         run_if = str(step["if"])
         new_if = re.sub(
-            r"\(steps\.agent-auto\.outcome != 'skipped' \|\|\s*"
-            r"steps\.agent-pr\.outcome != 'skipped'\)",
-            "steps.agent-auto.outcome != 'skipped'", run_if)
+            r"\s*\|\|\s*\(steps\.agent-pr\.outcome != 'skipped'"
+            r"[^)]*\)", "", run_if)
         assert new_if != run_if, (path, "fixture assumption broken")
         step["if"] = new_if
 
