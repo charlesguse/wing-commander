@@ -74,7 +74,9 @@ COMPOSE_STEP = "Compose tool args"
 # subcommand.
 # Each option starts with a word character after its dashes, so a run of
 # dashes splits only one way (CodeQL py/redos on the earlier `--?[\w-]+`).
-GIT_RAW = re.compile(r"^Bash\(git\s+(?:--?\w[\w-]*\s+)*(log|diff|show)\b")
+GIT_RAW = re.compile(
+    r"^Bash\(git\s+(?:(?:-[Cc]|--git-dir|--work-tree|--namespace)"
+    r"(?:\s+[^\s-]\S*|=\S+)\s+|--?\w[\w-]*\s+)*(log|diff|show)\b")
 GIT_BROAD = re.compile(r"^Bash\(git(:\*| \*|\*)?\)$")
 WRAPPER = re.compile(
     r"^Bash\(python3 -I (\.wing-commander-pipeline/\.github/scripts|"
@@ -85,7 +87,8 @@ LABEL_WRITES = ("gh issue create", "gh issue edit", "gh label create",
                 "gh api")
 PR_LABEL_WRITES = ("gh pr edit",)
 PR_CREATE = "gh pr create"
-PR_CREATE_DENIES = ("Bash(gh pr create*--label*)", "Bash(gh pr create*-l *)")
+PR_CREATE_DENIES = ("Bash(gh pr create*--label*)", "Bash(gh pr create*-l *)",
+                    "Bash(gh pr create*-l?*)")
 PROTECTED_PATHS = (".claude/", ".git/", ".wing-commander-pipeline/")
 
 
@@ -120,7 +123,9 @@ def under(prefix, names):
     of one (`gh api graphql`, `gh issue edit 5`)."""
     if prefix is None:
         return False
-    return any(prefix == n or prefix.startswith(n + " ") for n in names)
+    return any(prefix == n or prefix.startswith(n + " ")
+               # A parent group grant (`gh issue`, `gh label`) holds the write.
+               or n.startswith(prefix + " ") for n in names)
 
 
 def grants(path):
@@ -315,6 +320,9 @@ def check_git_raw_regex():
     for entry, want in (("Bash(git log:*)", True),
                         ("Bash(git --no-pager log:*)", True),
                         ("Bash(git --no-pager -p diff:*)", True),
+                        ("Bash(git -C . diff:*)", True),
+                        ("Bash(git -c k=v log:*)", True),
+                        ("Bash(git --git-dir=.git show:*)", True),
                         ("Bash(git status:*)", False)):
         if bool(GIT_RAW.match(entry)) != want:
             failures.append(f"GIT_RAW on {entry!r}: expected {want}")

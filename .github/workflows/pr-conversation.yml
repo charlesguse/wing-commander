@@ -2340,7 +2340,7 @@ jobs:
           # writes belong to the "File the spin-off" step below, never to
           # this agent -- and a `gh pr create` that could carry a label is
           # denied in the spellings a prefix deny can name.
-          always-deny-tools: "Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(gh issue create:*),Bash(gh issue edit:*),Bash(gh label create:*),Bash(gh api:*),Bash(gh pr edit:*),Bash(gh pr create*--label*),Bash(gh pr create*-l *)"
+          always-deny-tools: "Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(gh issue create:*),Bash(gh issue edit:*),Bash(gh label create:*),Bash(gh api:*),Bash(gh pr edit:*),Bash(gh pr create*--label*),Bash(gh pr create*-l *),Bash(gh pr create*-l?*)"
           extra-allowed-tools: ${{ inputs.extra-allowed-tools }}
           extra-disallowed-tools: ${{ inputs.extra-disallowed-tools }}
           allowed-tools-override: ${{ inputs.allowed-tools-override }}
@@ -2742,20 +2742,23 @@ jobs:
       - name: Read the drafted issue (new-spec)
         id: spinoff-draft
         if: steps.act-result.outputs.mutated == 'true' && steps.leg.outputs.out-of-pr == 'true' && steps.route.outputs.effective-category == 'new-functionality' && steps.route.outputs.effective-fold-target == 'new-spec'
+        env:
+          # The classified draft from the leg output, never the staged file:
+          # the act agent holds Write and could rewrite that file.
+          DRAFTED_CONTENT: ${{ steps.leg.outputs.drafted-content }}
         run: |
-          f=/tmp/wing-commander/act-drafted-content.json
-          if [ ! -s "$f" ]; then
-            echo "::error::wing-commander pr-conversation stage: the new-spec leg's drafted content file $f is missing or empty, so no issue can be filed."
+          if [ -z "$DRAFTED_CONTENT" ]; then
+            echo "::error::wing-commander pr-conversation stage: the new-spec leg has no drafted content, so no issue can be filed."
             exit 1
           fi
           # A title is one line: a multi-line title is a malformed draft,
           # not something to truncate to its first line unseen.
-          title="$(jq -er '.["issue-title"] // empty' "$f")" || {
-            echo "::error::wing-commander pr-conversation stage: $f is not valid JSON or has no issue-title."
+          title="$(printf '%s' "$DRAFTED_CONTENT" | jq -er '.["issue-title"] // empty')" || {
+            echo "::error::wing-commander pr-conversation stage: the drafted content is not valid JSON or has no issue-title."
             exit 1
           }
-          body="$(jq -er '.["issue-body"] // empty' "$f")" || {
-            echo "::error::wing-commander pr-conversation stage: $f is not valid JSON or has no issue-body."
+          body="$(printf '%s' "$DRAFTED_CONTENT" | jq -er '.["issue-body"] // empty')" || {
+            echo "::error::wing-commander pr-conversation stage: the drafted content is not valid JSON or has no issue-body."
             exit 1
           }
           case "$title" in
@@ -2781,6 +2784,7 @@ jobs:
           label: spec-proposal
           title: ${{ steps.spinoff-draft.outputs.title }}
           body: ${{ steps.spinoff-draft.outputs.body }}
+          dedupe-key: ${{ github.run_id }}
           bot-login: ${{ steps.ctx.outputs.bot-slug }}[bot]
           leg-start: ${{ steps.route.outputs.leg-start }}
 

@@ -9,5 +9,5 @@ jobs:
         with:
           default-allowed-tools: "Read,Write,Bash(git status:*),Bash(gh pr create:*),Bash(gh issue comment:*)"
           default-disallowed-tools: "WebFetch"
-          always-deny-tools: "Bash(gh pr create*--label*),Bash(gh pr create*-l *),Bash(git log:*)"
+          always-deny-tools: "Bash(gh pr create*--label*),Bash(gh pr create*-l *),Bash(gh pr create*-l?*),Bash(git log:*)"
           step-label: "pr-conversation.act"

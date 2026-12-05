@@ -1881,6 +1881,15 @@ jobs:
       # steps.agent.outcome == 'success' check this replaced is not needed
       # either: the agent step carries continue-on-error, so its own failure
       # never clears success() here in the first place.
+      # Spec 146: a root spec the agent reported (specified=true) but whose
+      # issue never got its spec:/stage:spec labels (no branch found, so the
+      # labelling step was skipped) must not leave the run green.
+      - name: Fail when a specified root spec was not labelled
+        if: "!cancelled() && steps.lifecycle-gate.outputs.is-open == 'true' && steps.num.outputs.project == '' && steps.clarification.outputs.specified == 'true' && steps.label-root.outcome != 'success'"
+        run: |
+          echo "::error::wing-commander intake stage: failing the run — the agent reported a specified spec but the issue was not labelled with its spec: and stage:spec labels (no branch for this lifecycle's number was found, or the labelling step failed; see above)."
+          exit 1
+
       - name: Fail on invalid agent result
         id: invalid-result
         if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.agent-verdict.outputs.verdict == 'healthy' && steps.agent-result.outputs.valid != 'true'

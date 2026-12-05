@@ -42,6 +42,10 @@ inputs:
     description: URL of the PR to label (kind=pr-label)
     required: false
     default: ""
+  dedupe-key:
+    description: Stable id of this filing across job re-runs (the run id); hidden in the issue body so a re-run finds the first attempt's issue (kind=issue)
+    required: false
+    default: ""
   bot-login:
     description: Login the bot's issues and PRs are authored by
     required: true
@@ -69,9 +73,26 @@ runs:
         TARGET: ${{ inputs.target }}
         BOT_LOGIN: ${{ inputs.bot-login }}
         LEG_START: ${{ inputs.leg-start }}
+        DEDUPE_KEY: ${{ inputs.dedupe-key }}
       run: |
         set -uo pipefail
         out() { echo "url=$1" >> "$GITHUB_OUTPUT"; }
+        # Create the label only when absent: --force would overwrite an
+        # existing label's colour and description. A real lookup or create
+        # failure stops the step instead of being swallowed.
+        ensure_label() {
+          local found
+          if ! found="$(gh label list -R "$GITHUB_REPOSITORY" --search "$LABEL" --limit 100 --json name --jq '.[].name')"; then
+            echo "::error::wing-commander-act-file-issue: could not list labels to check for $LABEL."
+            exit 1
+          fi
+          if ! printf '%s\n' "$found" | grep -Fxq -- "$LABEL"; then
+            if ! gh label create "$LABEL" -R "$GITHUB_REPOSITORY" --color ededed --description "Applied by the pipeline" >/dev/null; then
+              echo "::error::wing-commander-act-file-issue: could not create label $LABEL."
+              exit 1
+            fi
+          fi
+        }
 
         if [ -z "$LABEL" ]; then
           echo "::error::wing-commander-act-file-issue: no label was given."
@@ -88,9 +109,18 @@ runs:
             # A failed lookup must not read as "nothing filed yet": a re-run
             # would then file a duplicate. Timestamps compare as epoch
             # seconds, not strings, and the search covers 200 issues.
+            # With a dedupe key the first attempt's issue is found by the
+            # hidden marker in its body, whatever leg-start a re-run
+            # recomputed; without one, by title since leg-start.
+            marker=""
+            if [ -n "$DEDUPE_KEY" ]; then
+              marker="<!-- wc-act-file-issue:$DEDUPE_KEY -->"
+              BODY="$BODY"$'\n\n'"$marker"
+              export MARKER="$marker"
+            fi
             if ! existing="$(gh issue list -R "$GITHUB_REPOSITORY" --state all --limit 200 \
-              --json url,title,createdAt,author \
-              --jq 'def ts: sub("\\.[0-9]+"; "") | fromdateiso8601; [.[] | select(.title == env.TITLE) | select(.createdAt | ts >= (env.LEG_START | ts)) | select(.author.login == env.BOT_LOGIN)] | .[0].url // empty')"; then
+              --json url,title,body,createdAt,author \
+              --jq 'def ts: sub("\\.[0-9]+"; "") | sub("(Z|[+-]00:00)$"; "Z") | fromdateiso8601; [.[] | select(.author.login == env.BOT_LOGIN) | select(if (env.MARKER // "") != "" then (.body | contains(env.MARKER)) else (.title == env.TITLE and (.createdAt | ts >= (env.LEG_START | ts))) end)] | .[0].url // empty')"; then
               echo "::error::wing-commander-act-file-issue: could not list issues to check for an earlier filing of this draft, so nothing was filed."
               exit 1
             fi
@@ -99,7 +129,7 @@ runs:
               out "$existing"
               exit 0
             fi
-            gh label create "$LABEL" --force >/dev/null 2>&1 || true
+            ensure_label
             if ! url="$(gh issue create -R "$GITHUB_REPOSITORY" --title "$TITLE" --body "$BODY" --label "$LABEL")"; then
               echo "::error::wing-commander-act-file-issue: gh issue create failed for the drafted issue."
               exit 1
@@ -114,12 +144,12 @@ runs:
             fi
             number="${BASH_REMATCH[1]}"
             if ! pr="$(gh pr view "$number" -R "$GITHUB_REPOSITORY" --json state,author,createdAt 2>/dev/null)" \
-              || [ "$(printf '%s' "$pr" | jq -r --arg b "$BOT_LOGIN" --arg s "$LEG_START" '.state == "OPEN" and .author.login == $b and .createdAt >= $s')" != "true" ]; then
+              || [ "$(printf '%s' "$pr" | jq -r --arg b "$BOT_LOGIN" --arg s "$LEG_START" 'def ts: sub("\\.[0-9]+"; "") | sub("(Z|[+-]00:00)$"; "Z") | fromdateiso8601; .state == "OPEN" and .author.login == $b and (.createdAt | ts) >= ($s | ts)')" != "true" ]; then
               echo "::warning::wing-commander-act-file-issue: PR #$number is not an open PR this bot opened since $LEG_START, so it was not labelled."
               out ""
               exit 0
             fi
-            gh label create "$LABEL" --force >/dev/null 2>&1 || true
+            ensure_label
             if ! gh pr edit "$number" -R "$GITHUB_REPOSITORY" --add-label "$LABEL" >/dev/null; then
               echo "::error::wing-commander-act-file-issue: could not put $LABEL on PR #$number."
               exit 1
