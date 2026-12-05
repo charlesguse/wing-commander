@@ -115,7 +115,7 @@ Decision references (D1–D10) are in research.md. Field names are in data-model
 - [x] T046 plan.yml (auto and pr re-checkouts, which have no `id:` today): same as T040.
 - [ ] T047 pr-conversation.yml (both jobs with a post-agent re-checkout): same as T040.
 - [ ] T048 rebase.yml: same as T040.
-- [ ] T049 tasks.yml (auto and pr): same as T040.
+- [x] T049 tasks.yml (auto and pr): same as T040.
 - [ ] T050 watchdog.yml (main and diagnose-shadow re-checkouts): same as T040. The shadow re-checkout is `continue-on-error: true`; under FR-020 its later steps fail the gate unless that is removed or they stop running pipeline code after it. Raise to the owner on #1316 before removing it.
 - [ ] T051 Steps that run before or without an agent and are restored by a sidecar guard with no `id:` (implement.yml `stalled`, pr-conversation.yml `fold-turn-dispatch` and the `act` ticket release, the spec-artifacts refusal reports in finalize.yml and implement.yml, intake.yml's reservation release): give the guard an `id:` and gate each on it, or route through a success-only step X (FR-003, FR-018).
 - [ ] T052 Git placements at `.` with no restoring step (rebase.yml `attempt` and `escalate`, auto-update-spec-kit.yml `rollback`, implement.yml `record-truncation-commit`): T036 (FR-003).
