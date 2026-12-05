@@ -63,6 +63,15 @@ def step_script_path(name, root=None):
     return os.path.join(root or _REPO_ROOT, STEP_SCRIPT_DIR, name)
 
 
+def step_script_relpath(run):
+    """The repo-relative path (forward slashes) of the step script a parsed
+    `run:` value calls, or None when it calls none."""
+    match = CALL_RE.match("run: " + str(run).rstrip("\n")) if isinstance(run, str) else None
+    if not match:
+        return None
+    return "{0}/{1}".format(STEP_SCRIPT_DIR.replace(os.sep, "/"), match.group("name"))
+
+
 def step_script_body(run, path=None):
     """The body of the step script a parsed `run:` value calls, read from
     the repository `path` (a workflow) lives in; None when run calls none."""
@@ -161,6 +170,10 @@ def _self_test():
         if inline_step_bodies(parsed, wf) != yaml.safe_load(inline):
             failures += 1
             print("::error::wc_workflow_step_scripts: inline_step_bodies() does not put the moved body back")
+        if step_script_relpath("bash -e .github/scripts/board-loop-steps/j-s.sh\n") != (
+                ".github/scripts/board-loop-steps/j-s.sh") or step_script_relpath("echo z\n") is not None:
+            failures += 1
+            print("::error::wc_workflow_step_scripts: step_script_relpath() does not name the called script")
         if step_script_body("echo z\n", wf) is not None:
             failures += 1
             print("::error::wc_workflow_step_scripts: step_script_body() read a body for an inline run")
