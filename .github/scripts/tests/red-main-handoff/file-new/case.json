@@ -1,0 +1,21 @@
+{
+  "fn": "body",
+  "input": {
+    "open_body": null,
+    "jobs": [
+      {"name": "lint", "conclusion": "failure", "steps": [
+        {"name": "Checkout", "conclusion": "success"},
+        {"name": "Gate 47 — verify comment pointers", "conclusion": "failure"}
+      ]}
+    ],
+    "run_url": "https://github.com/example/repo/actions/runs/101",
+    "head": "bbb",
+    "last_green_head": "aaa",
+    "commits": ["bbb", "ccc", "aaa", "zzz"]
+  },
+  "expected": {
+    "title": "Default branch is red: Gate 47",
+    "gates": ["gate:Gate 47"],
+    "body_contains": ["gates:\n- gate:Gate 47\n", "runs:\n- https://github.com/example/repo/actions/runs/101\n", "suspect: bbb\n", "since-last-green: bbb, ccc\n"]
+  }
+}

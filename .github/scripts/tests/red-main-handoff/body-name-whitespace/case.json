@@ -1,0 +1,31 @@
+{
+  "fn": "body",
+  "input": {
+    "open_body": "<!-- red-main-handoff:begin -->\ngates:\n- step:lint / Build\nruns:\n- u\nsuspect: a\nsince-last-green: no earlier green run found\n\nx\n<!-- red-main-handoff:end -->",
+    "jobs": [
+      {
+        "name": "lint",
+        "conclusion": "failure",
+        "steps": [
+          {
+            "name": "Build  ",
+            "conclusion": "failure"
+          }
+        ]
+      }
+    ],
+    "run_url": "https://github.com/example/repo/actions/runs/300",
+    "head": "bbb",
+    "last_green_head": null,
+    "commits": []
+  },
+  "expected": {
+    "title": "Default branch is red: lint / Build",
+    "gates": [
+      "step:lint / Build"
+    ],
+    "body_contains": [
+      "gates:\n- step:lint / Build\nruns:"
+    ]
+  }
+}

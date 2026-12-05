@@ -380,6 +380,27 @@ def classify_refusal(stderr):
     return "other"
 
 
+GATE_WEAKENING_HOLD = "gate_weakening_hold"
+
+
+def _gate_weakening_hold(decision, weakens_gate):
+    """specs/140 FR-013: a `red-main` item's fix PR that weakens the failing
+    gate (board_gate_weakening.weakens()["weakens"], passed in as
+    `weakens_gate`) is never merged by the loop, though every other condition
+    holds: the decision turns into a not-merged one carrying `stall_hold`, which
+    the caller turns into the existing `board:stalled` hold. Only a decision
+    that would otherwise merge is changed, so an earlier unmet condition keeps
+    its own reason."""
+    if not weakens_gate or not decision.get("may_merge"):
+        return decision
+    held = dict(decision)
+    held["may_merge"] = False
+    held["unmet_reason"] = GATE_WEAKENING_HOLD
+    held["conditions"] = dict(decision["conditions"], gate_not_weakened=False)
+    held["stall_hold"] = True
+    return held
+
+
 def decide(payload):
     """payload: {"class": "fix", "snapshot": fetch_snapshot() JSON,
     "switch_on", "paused", "review_converged", "backstop_holds",
@@ -400,8 +421,9 @@ def decide(payload):
     backstop = bool(payload.get("backstop_holds")) and payload.get("readiness_head_sha") == head
     review = bool(payload.get("review_converged")) and bool(head) and last_converged_review_head(
         snapshot.get("number"), payload.get("issue_comments"), bot_login) == head
-    return evaluate_fix(snapshot, review, backstop,
-                        bool(payload["paused"]), bool(payload["switch_on"]), bot_login)
+    decision = evaluate_fix(snapshot, review, backstop,
+                            bool(payload["paused"]), bool(payload["switch_on"]), bot_login)
+    return _gate_weakening_hold(decision, payload.get("weakens_gate"))
 
 
 def merged_by_us(pr, bot_login, head_sha):

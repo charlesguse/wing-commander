@@ -1,0 +1,5 @@
+{
+  "fn": "outcome",
+  "input": {"run": {"event": "push", "head_branch": "main", "run_attempt": 2, "conclusion": "timed_out"}, "open_issue": null},
+  "expected": {"summary": "filed", "rerun": false, "file": true, "update": false, "dispatch": true}
+}

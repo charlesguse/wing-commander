@@ -1,0 +1,154 @@
+# specs/140-red-main-board-handoff: every `gh` call red-main-handoff.yml makes,
+# and nothing else. Each decision -- what a finished suite run on the default
+# branch calls for, which gates it names, how the one `red-main` issue's block
+# is merged -- is red_main_handoff.py's (its single home, CLAUDE.md "Shared
+# logic has exactly one home"); this composite runs the commands those
+# answers call for. No agent step. The caller grants `actions: write` (re-run
+# and board-loop dispatch), `issues: write` and `contents: read`, and passes
+# GITHUB_TOKEN: nothing here needs the App token.
+#
+# Job and step names from the run are DATA: they are put in the issue body by
+# red_main_handoff.py and are never interpolated into a command.
+name: red-main-handoff
+description: >
+  Re-runs a failed default-branch gate-suite run's failed jobs once, and
+  on a confirmed second failure files or updates the one red-main issue and
+  dispatches the board loop.
+
+inputs:
+  token:
+    description: GITHUB_TOKEN with actions:write and issues:write
+    required: true
+  run-id:
+    description: The finished suite run's id
+    required: true
+  run-attempt:
+    description: The finished suite run's attempt number
+    required: true
+  conclusion:
+    description: The finished suite run's conclusion
+    required: true
+  event:
+    description: The event that started the finished suite run (a pull-request run is ignored)
+    required: true
+  head-branch:
+    description: The finished suite run's head branch
+    required: true
+  head-sha:
+    description: The finished suite run's head commit
+    required: true
+  run-url:
+    description: The finished suite run's html url
+    required: true
+  suite-workflow-file:
+    description: File name of the gate-suite workflow (for the last green run)
+    required: true
+
+outputs:
+  summary:
+    description: One of rerun, passed-on-rerun, filed, updated, updated-held, not-confirmed, ignored
+    value: ${{ steps.handoff.outputs.summary }}
+
+runs:
+  using: composite
+  steps:
+    - name: Decide, re-run once, or file/update the red-main item and dispatch the board loop
+      id: handoff
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        RUN_ID: ${{ inputs.run-id }}
+        RUN_ATTEMPT: ${{ inputs.run-attempt }}
+        CONCLUSION: ${{ inputs.conclusion }}
+        RUN_EVENT: ${{ inputs.event }}
+        HEAD_BRANCH: ${{ inputs.head-branch }}
+        HEAD_SHA: ${{ inputs.head-sha }}
+        RUN_URL: ${{ inputs.run-url }}
+        SUITE_WORKFLOW_FILE: ${{ inputs.suite-workflow-file }}
+      run: |
+        set -uo pipefail
+        script=".github/scripts/red_main_handoff.py"
+        # A non-numeric attempt is a malformed input, which is loud.
+        run_json=$(jq -n --arg e "$RUN_EVENT" --arg b "$HEAD_BRANCH" --argjson a "${RUN_ATTEMPT:-1}" --arg c "$CONCLUSION" \
+          '{event: $e, head_branch: $b, run_attempt: $a, conclusion: $c}') || exit 1
+        action=$(printf '%s' "$run_json" | python3 "$script" decide) || exit 1
+
+        rerun_started=false
+        rerun_failed=0
+        if [ "$action" = "rerun" ]; then
+          # The one re-run (FR-002): only attempt 1 ever reaches here.
+          # A request that races the completed event can fail briefly: retry,
+          # then fail the job, since no attempt-2 event will follow to confirm.
+          for attempt in 1 2 3; do
+            if gh run rerun "$RUN_ID" --failed -R "$GITHUB_REPOSITORY"; then
+              rerun_started=true
+              break
+            fi
+            sleep $((attempt * 5))
+          done
+          if [ "$rerun_started" != "true" ]; then
+            echo "::error::red-main-handoff: the re-run request for run $RUN_ID could not start after 3 tries; nothing is filed for an unconfirmed failure, so a person must look."
+            rerun_failed=1
+          fi
+        fi
+
+        open_issue=null
+        if [ "$action" = "confirmed-red" ]; then
+          gh label create "red-main" -R "$GITHUB_REPOSITORY" --color B60205 \
+            --description "The default branch's gate suite is red; the board loop works it first" --force || exit 1
+          open_list=$(gh issue list -R "$GITHUB_REPOSITORY" --label red-main --state open --limit 5 \
+            --json number,body,labels) || exit 1
+          # Oldest open item: the invariant is one, and an extra one is folded into it, not ignored.
+          open_issue=$(printf '%s' "$open_list" | jq -c 'sort_by(.number) | .[0] // null | if . == null then null else {number, body, labels: [.labels[].name]} end') || exit 1
+        fi
+
+        result=$(jq -n --argjson run "$run_json" --argjson started "$rerun_started" --argjson issue "$open_issue" \
+          '{run: $run, rerun_started: $started, open_issue: ($issue | if . == null then null else {number, labels} end)}' \
+          | python3 "$script" outcome) || exit 1
+        summary=$(printf '%s' "$result" | jq -r '.summary')
+        file=$(printf '%s' "$result" | jq -r '.file')
+        update=$(printf '%s' "$result" | jq -r '.update')
+        dispatch=$(printf '%s' "$result" | jq -r '.dispatch')
+
+        failed=0
+        if [ "$file" = "true" ] || [ "$update" = "true" ]; then
+          # wc-pagination-exempt: red_main_handoff.py jobs reads the concatenated pages itself (jobs_from_pages)
+          jobs_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" --paginate | python3 "$script" jobs) || exit 1
+          # The suite's previous green run, and main's recent history, for the suspects.
+          # latest-run keeps only a default-branch event's run: a fork's
+          # pull-request run from a branch named main is never the last green.
+          last_green=$(gh run list -R "$GITHUB_REPOSITORY" --workflow "$SUITE_WORKFLOW_FILE" --branch main --status success --limit 20 --json headSha,event,headBranch \
+            | python3 "$script" latest-run | jq -r '.headSha // empty') || last_green=""
+          commits=$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=main&per_page=100" --jq '[.[].sha]') || commits='[]'
+          payload=$(jq -n --argjson open "$open_issue" --argjson jobs "$jobs_json" --arg url "$RUN_URL" \
+            --arg head "$HEAD_SHA" --arg green "$last_green" --argjson commits "$commits" \
+            '{open_body: ($open | if . == null then null else .body end), jobs: $jobs, run_url: $url, head: $head,
+              last_green_head: (if $green == "" then null else $green end), commits: $commits}') || exit 1
+          built=$(printf '%s' "$payload" | python3 "$script" body) || exit 1
+          title=$(printf '%s' "$built" | jq -r '.title')
+          body_file="$RUNNER_TEMP/red-main-body.md"
+          printf '%s' "$built" | jq -r '.body' > "$body_file"
+          if [ "$file" = "true" ]; then
+            gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body-file "$body_file" --label red-main || failed=1
+          else
+            number=$(printf '%s' "$open_issue" | jq -r '.number')
+            gh issue edit "$number" -R "$GITHUB_REPOSITORY" --title "$title" --body-file "$body_file" || failed=1
+            # Any other open red-main item is a duplicate of this one: name it and close it.
+            for dup in $(printf '%s' "$open_list" | jq -r --argjson n "$number" '.[] | select(.number != $n) | .number'); do
+              gh issue comment "$dup" -R "$GITHUB_REPOSITORY" --body "Duplicate of #${number}, the one open red-main item; its block records this run too." || failed=1
+              gh issue close "$dup" -R "$GITHUB_REPOSITORY" --reason "not planned" || failed=1
+            done
+            if [ "$summary" = "updated-held" ]; then
+              gh issue comment "$number" -R "$GITHUB_REPOSITORY" \
+                --body "The default branch is red again (${RUN_URL}). This item is held (\`board:stalled\`), so the board loop was not dispatched; it stays held until a person releases it." || failed=1
+            fi
+          fi
+        fi
+        if [ "$dispatch" = "true" ] && [ "$failed" = "0" ]; then
+          gh workflow run board-loop.yml -R "$GITHUB_REPOSITORY" --ref main || failed=1
+        fi
+
+        echo "summary=$summary" >> "$GITHUB_OUTPUT"
+        echo "red-main-handoff: $summary (run $RUN_ID, attempt $RUN_ATTEMPT, conclusion $CONCLUSION, event $RUN_EVENT, branch $HEAD_BRANCH)." >> "$GITHUB_STEP_SUMMARY"
+        [ "$rerun_failed" = "0" ] || failed=1
+        exit "$failed"

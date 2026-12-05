@@ -5141,6 +5141,15 @@ jobs:
         if: "!cancelled()"
         run: python3 .github/scripts/verify-board-triage.py
 
+      # Gate 197 — specs/140-red-main-board-handoff (FR-015): every decision
+      # red-main-handoff.yml makes -- re-run once, confirmed red, file or
+      # update the one item, held item not dispatched -- and the gate-weakening
+      # predicate and merge hold each have a failure-branch fixture, and a
+      # mutation of the decision functions fails at least one of them.
+      - name: Gate 197 — red-main handoff decisions match their failure-branch fixtures
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-red-main-handoff.py
+
   lint-shard-8:
     if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest

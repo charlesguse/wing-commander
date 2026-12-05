@@ -191,6 +191,11 @@ IN_FLIGHT_CASES = {
     # A PR that 404s (no state from select's lookup) can never close or
     # move: not held, so resume triages it as before (code review of #1010).
     "not-ready-pr-gone-not-held",
+    # specs/140-red-main-board-handoff FR-010: an open red-main issue is
+    # selected before an older eligible backlog issue, but never ahead of
+    # the in-flight candidate.
+    "select-first",
+    "select-behind-in-flight",
 }
 
 # (name, replacement for board_item_marker.is_loop_marker_author)
