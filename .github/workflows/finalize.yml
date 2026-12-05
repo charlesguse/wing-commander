@@ -536,6 +536,7 @@ jobs:
           clean: false
 
       - name: Refuse a branch that tracks .wing-commander-pipeline/
+        id: pipeline-guard
         shell: bash
         if: steps.lifecycle-gate.outputs.is-open == 'true'
         env:
@@ -593,7 +594,7 @@ jobs:
 
       # Refusal note (research.md D1) — see "Report preflight refusal" above.
       - name: Report spec-artifacts refusal on lifecycle issue
-        if: always() && steps.meta.outputs.refused == 'true'
+        if: always() && steps.meta.outputs.refused == 'true' && steps.pipeline-guard.outcome == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-callout
         with:
           token: ${{ github.token }}
@@ -1348,7 +1349,7 @@ jobs:
             # An existing PR predating this feature's machine-owned region:
             # preserve its whole prior body above the new region rather than
             # discarding it.
-            cp "$prior_body_file" "$before_file"
+            cp "$prior_body_file" "$RUNNER_TEMP/finalize-before-region.md"
           fi
 
           # D9a: keyed by the branch tip SHA the entry describes — skip the
