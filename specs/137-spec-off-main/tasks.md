@@ -189,3 +189,78 @@ MVP is Setup, Foundational and User Story 1, plus the approval point recording (
   - .github/actions/wing-commander-spec-meta/action.yml
 
   Detail: Line ~99.
+
+## Review Gate Round 2 Findings
+
+- [ ] Review finding: Daily layout/runner rotation stalls once scheduled-run history hits GitHub retention
+
+  detect counts retained completed scheduled runs, which stays flat as old runs expire, so the same layout and mode repeat and the four-combination coverage never happens.
+
+  - .github/workflows/auto-release.yml
+
+  Detail: verified_index stays near the retention count (about 90) because one run is added and one expires each day.
+
+- [ ] Review finding: Approval verdict is posted with continue-on-error, so a failed post lets an unreviewed spec change merge
+
+  The finalize approval-verdict step is best-effort, and nothing consumes exit codes 10 or 11 as open in-scope findings.
+
+  - .github/workflows/finalize.yml
+
+  Detail: If the comment post fails, no open finding exists and the zero-open-findings condition passes.
+
+- [ ] Review finding: plan workflow_dispatch re-run has no pr-number, so no approval point is recorded
+
+  Record approval point is gated on inputs.pr-number != '', so the dispatch fallback records nothing and finalize later reports the approval as unreadable.
+
+  - .github/workflows/plan.yml
+
+  Detail: Resolve the merged draft PR by head ref spec-draft/<slug> when pr-number is empty.
+
+- [ ] Review finding: Maintainer check reads legacy permission field, so the maintain role is refused
+
+  wc_approval_point.py accepts only admin or maintain from the collaborator permission endpoint's legacy field, which reports the maintain role as write.
+
+  - .github/scripts/wc_approval_point.py
+
+  Detail: Read role_name instead, or accept write. The fixtures set maintainer directly, so the real API shape is never exercised.
+
+- [ ] Review finding: Unreadable or missing spec-meta layout falls through to legacy main and skips the approval check silently
+
+  On a failed spec-meta read, plan and finalize treat the lifecycle as legacy main, so no approval is recorded or verified and nothing is reported.
+
+  - .github/workflows/plan.yml
+  - .github/workflows/finalize.yml
+
+  Detail: finalize uses `jq ... || layout=`, which gives an empty layout and skips verify and diff.
+
+- [ ] Review finding: verify and diff do not require the merger to be a maintainer
+
+  compute fails only on merged_by_is_bot and field mismatches, and the maintainer value from load_pr is ignored, so only record enforces the maintainer requirement.
+
+  - .github/scripts/wc_approval_point.py
+
+  Detail: Add `not pr.get('maintainer')` to the merge-state disagreement check.
+
+- [ ] Review finding: Layout compared case-insensitively in prompts but case-sensitively in the stranded-publish bash
+
+  Actions expressions match 'Series' as series, while bash `[ "${LAYOUT:-main}" = "series" ]` does not, so the two paths can disagree.
+
+  - .github/workflows/intake.yml
+
+  Detail: Normalise to lowercase and validate main|series once.
+
+- [ ] Review finding: Fixed heredoc delimiter WC_APPROVAL_EOF in the composite output can be injected through spec content
+
+  The diff output contains spec.md text, so a line equal to WC_APPROVAL_EOF ends the result block early and the rest is read as extra output assignments.
+
+  - .github/actions/wing-commander-approval-point/action.yml
+
+  Detail: Use a random delimiter or write the result to a file.
+
+- [ ] Review finding: Board status keeps a resumed series branch marked abandoned and shows stage values under status
+
+  The abandoned flag is never cleared, and status falls back to meta.stage, so the row can show values outside active or abandoned.
+
+  - .github/scripts/wc_board_status.py
+
+  Detail: Clear .abandoned on resume, or derive status from the lifecycle issue state.
