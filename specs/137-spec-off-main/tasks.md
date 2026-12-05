@@ -264,3 +264,57 @@ MVP is Setup, Foundational and User Story 1, plus the approval point recording (
   - .github/scripts/wc_board_status.py
 
   Detail: Clear .abandoned on resume, or derive status from the lifecycle issue state.
+
+## Review Gate Round 3 Findings
+
+- [ ] Review finding: Daily layout/runner rotation index counts retained runs, stalls once run history expires
+
+  verified_index counts retained completed scheduled runs; once old runs expire the count plateaus so layout and mode stop alternating, with no error.
+
+  - .github/workflows/auto-release.yml
+
+  Detail: Under-count on unreadable jobs fallback also does not fail the step.
+
+- [ ] Review finding: Approval verdict posted by continue-on-error step; exit 10/11 never become open findings
+
+  If the verdict comment fails to post, a spec edited after approval can merge since no open finding exists.
+
+  - .github/workflows/finalize.yml
+
+  Detail: gh issue comment failure is swallowed; a triple-backtick line in the diff also breaks the fence.
+
+- [ ] Review finding: Empty layout on spec-meta read failure silently skips series approval checks
+
+  `|| layout=` yields an empty layout, so the verify, diff and report steps gated on layout == 'series' are skipped with no report.
+
+  - .github/workflows/finalize.yml
+
+- [ ] Review finding: Plan records approval only with a PR number, so workflow_dispatch re-runs record none
+
+  A dispatched plan re-run has no pr-number, skips the Record step, and finalize then returns unreadable, blocking the lifecycle.
+
+  - .github/workflows/plan.yml
+
+- [ ] Review finding: Hardcoded 'spec/' prefix ignores configurable WING_COMMANDER_SPEC_PREFIX under series
+
+  The plan wrapper if:, intake prompt, stranded-publish bash and the approval tool hardcode spec/, so a custom prefix stalls the lifecycle.
+
+  - .github/workflows/wing-commander-3-plan.yml
+
+- [ ] Review finding: Layout compared case-sensitively in bash but case-insensitively in expressions, unvalidated
+
+  A value like 'Series' mixes main and series behaviour, so the PR base can disagree with the recorded layout.
+
+  - .github/workflows/intake.yml
+
+- [ ] Review finding: Board status shows raw stage for non-abandoned rows and never clears abandoned on resume
+
+  The status field contradicts the contract's active|abandoned, and a resumed branch keeps its abandoned flag.
+
+  - .github/scripts/wc_board_status.py
+
+- [ ] Review finding: Cleanup deletes the series feature branch without checking it holds only the rejected draft
+
+  The delete step is gated only on the base-ref prefix, so closing a re-opened draft can delete an approved feature branch.
+
+  - .github/workflows/cleanup.yml
