@@ -397,7 +397,7 @@ jobs:
               fi
               ;;
             "${SPEC_DRAFT_PREFIX}"*)
-              if [ "$BASE_REF" = "$DB" ] && [ "$MERGED" != "true" ]; then
+              if { [ "$BASE_REF" = "$DB" ] || [ "$BASE_REF" = "${SPEC_PREFIX}${HEAD_REF#"$SPEC_DRAFT_PREFIX"}" ]; } && [ "$MERGED" != "true" ]; then
                 outcome=teardown-rejected
               fi
               ;;
@@ -1396,6 +1396,26 @@ jobs:
             sed 's/^/  /' "$RUNNER_TEMP/delete-err" >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      # Spec 137 FR-017: under the series layout the draft PR's base was the
+      # feature branch, which nothing else holds once the draft is rejected.
+      - name: Delete series feature branch and report
+        if: inputs.base-ref != '' && startsWith(inputs.base-ref, inputs.spec-prefix)
+        env:
+          GH_TOKEN: ${{ steps.ctx.outputs.token }}
+          SLUG: ${{ steps.spec.outputs.slug }}
+          SPEC_PREFIX: ${{ inputs.spec-prefix }}
+          BASE_REF: ${{ inputs.base-ref }}
+          ISSUE: ${{ steps.meta.outputs.issue }}
+        run: |
+          [ "$BASE_REF" = "${SPEC_PREFIX}$SLUG" ] || exit 0
+          if git push origin --delete "${SPEC_PREFIX}$SLUG" 2>"$RUNNER_TEMP/delete-err2"; then
+            msg="Deleted the series feature branch \`${SPEC_PREFIX}$SLUG\` along with the rejected draft branch."
+          else
+            msg="⚠️ Could not delete \`${SPEC_PREFIX}$SLUG\` (already absent or refused); delete it by hand if it remains."
+          fi
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$ISSUE" ]; then gh issue comment "$ISSUE" --body "$msg" || true; fi
+
   # Built work rejected (final PR closed unmerged) or a non-final
   # plan/tasks/impl PR closed unmerged — mark stalled, never destroy. No
   # agent step — no credential required.
@@ -1703,7 +1723,9 @@ jobs:
           ARM: ${{ steps.spec.outputs.arm }}
           BOT_SLUG: ${{ steps.ctx.outputs.bot-slug }}
         run: |
-          jq '.stage = "stalled"' "$SPEC_DIR/spec-meta.json" > "$RUNNER_TEMP/meta.json"
+          # Spec 137 FR-018: a series feature branch whose final PR closed
+          # unmerged is kept and marked abandoned (the board listing reads it).
+          jq --arg arm "$ARM" '.stage = "stalled" | if $arm == "final" and .layout == "series" then .abandoned = true else . end' "$SPEC_DIR/spec-meta.json" > "$RUNNER_TEMP/meta.json"
           mv "$RUNNER_TEMP/meta.json" "$SPEC_DIR/spec-meta.json"
           git config user.name  "${BOT_SLUG}[bot]"
           git config user.email "${BOT_SLUG}[bot]@users.noreply.github.com"

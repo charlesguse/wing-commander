@@ -24,7 +24,7 @@ With the switch on, drive a lifecycle whose spec is already on `main` and one wi
 
 ## 5. Numbering, listing, cleanup (US6)
 
-Two approved specs on feature branches: a third lifecycle gets a new number; both appear in the Board status "Approved, unbuilt specs" section after the daily refresh. Close a draft PR unmerged: both branches go. Close a lifecycle issue after approval: the branch stays and is listed as abandoned.
+Two approved specs on feature branches: a third lifecycle gets a new number; both appear in the Board status "Approved, unbuilt specs" section after the daily refresh. Close a draft PR unmerged: both branches go. Close the final PR unmerged: the branch stays, `spec-meta.json` gains `abandoned: true`, and it is listed as abandoned.
 
 ## 6. Daily run schedule (FR-020)
 

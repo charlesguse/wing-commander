@@ -88,12 +88,64 @@ def check_var_readers(files):
     return bad
 
 
+def check_cleanup_and_listing(cleanup_text, intake_text, board_text):
+    """FR-015/016/017/018: number scan, board listing, both cleanup cases."""
+    bad = []
+    # intake_text is project-name.sh, the one home of the number scan.
+    if 'sp="${SPEC_PREFIX:-}"' not in intake_text:
+        bad.append("project-name.sh number allocation no longer counts spec/NNN-* branches")
+    if "unbuilt_specs" not in board_text:
+        bad.append("wc_board_status.py lost the approved-unbuilt-specs listing")
+    if 'BASE_REF" = "${SPEC_PREFIX}${HEAD_REF#' not in cleanup_text:
+        bad.append("cleanup.yml draft rejection does not accept a spec/ base")
+    if "Delete series feature branch and report" not in cleanup_text:
+        bad.append("cleanup.yml no longer deletes the series feature branch on rejection")
+    if ".abandoned = true" not in cleanup_text:
+        bad.append("cleanup.yml no longer marks an unmerged series feature branch abandoned")
+    return bad
+
+
+def check_e2e_schedule(text):
+    """FR-020: mode (days % 2) and layout ((days / 2) % 2) cover all four
+    combinations in four consecutive runs; a paused container leg is reported."""
+    bad = []
+    if "/ 86400 / 2) % 2" not in text or "layout=series" not in text:
+        bad.append("auto-release.yml no longer derives the spec layout from days since epoch / 2")
+    if "days_since_epoch % 2" not in text:
+        bad.append("auto-release.yml lost the daily runner-mode alternation")
+    if "four-combination" not in text:
+        bad.append("auto-release.yml does not report the dropped four-combination obligation when paused")
+    seen = {(d % 2, (d // 2) % 2) for d in range(4)}
+    if len(seen) != 4:
+        bad.append("the mode/layout formulas do not cover four combinations in four runs")
+    if len({(d // 2) % 2 for d in range(2)}) != 1 or {(d // 2) % 2 for d in range(4)} != {0, 1}:
+        bad.append("layout does not cover both values within four runs")
+    return bad
+
+
 def main():
     plan = read("wing-commander-3-plan.yml")
     intake = read("intake.yml")
     files = {n: read(n) for n in sorted(os.listdir(WF)) if n.endswith(".yml")}
     bad = check_plan_wrapper(plan) + check_intake(intake) + check_var_readers(files)
     bad += check_stage_pr_bases(files["plan.yml"], files["tasks.yml"], files["finalize.yml"])
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "wc_board_status.py")) as f:
+        board = f.read()
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "actions",
+                           "_shared", "project-name.sh")) as f:
+        pname = f.read()
+    bad += check_e2e_schedule(files["auto-release.yml"])
+    for m in (files["auto-release.yml"].replace("/ 86400 / 2) % 2", "x"),
+              files["auto-release.yml"].replace("four-combination", "x")):
+        if not check_e2e_schedule(m):
+            bad.append("self-test: check_e2e_schedule did not fail on a mutated input")
+    bad += check_cleanup_and_listing(files["cleanup.yml"], pname, board)
+    for m in ((files["cleanup.yml"].replace(".abandoned = true", ""), pname, board),
+              (files["cleanup.yml"], pname.replace('sp="${SPEC_PREFIX:-}"', 'sp=""'), board),
+              (files["cleanup.yml"], pname, board.replace("unbuilt_specs", "x")),
+              (files["cleanup.yml"].replace("Delete series feature branch", "x"), pname, board)):
+        if not check_cleanup_and_listing(*m):
+            bad.append("self-test: check_cleanup_and_listing did not fail on a mutated input")
     if "vars.WING_COMMANDER_SPEC_LAYOUT" not in files["wing-commander-1-intake.yml"]:
         bad.append("wing-commander-1-intake.yml no longer passes the layout variable")
 

@@ -55,6 +55,7 @@ jobs:
       # date parity but the pause control (research.md D3) forced this run
       # to default-runner instead.
       paused: ${{ steps.mode.outputs.paused }}
+      layout: ${{ steps.mode.outputs.layout }}
       failure-issue: ${{ steps.verification.outputs.failure-issue }}
       failure-issue-modes: ${{ steps.verification.outputs.failure-issue-modes }}
       run-verification: ${{ steps.verification.outputs.run-verification }}
@@ -146,6 +147,17 @@ jobs:
           fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           echo "paused=$paused" >> "$GITHUB_OUTPUT"
+          # Spec 137 (FR-020): the spec layout the end-to-end run exercises
+          # turns over every second day, so mode (daily) and layout together
+          # cover all four combinations in four runs, with no extra runs. A
+          # paused container leg drops the four-combination obligation; the
+          # layout alternation continues on the default runner.
+          if [ $(( ($(date -u +%s) / 86400 / 2) % 2 )) -eq 0 ]; then layout=main; else layout=series; fi
+          echo "layout=$layout" >> "$GITHUB_OUTPUT"
+          echo "detect: this run exercises mode=$mode, spec layout=$layout." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$paused" = "true" ]; then
+            echo "detect: container leg paused -- the four-combination (mode x layout) coverage obligation is dropped; layout alternation continues on the default runner." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       # A pass may only clear a failure it actually disproves (#966): a
       # container-mode failure that a default-runner pass closed was never

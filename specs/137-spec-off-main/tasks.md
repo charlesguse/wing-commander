@@ -52,9 +52,9 @@ Workflow comments are byte-compared by gates, so treat comment edits as code edi
 
 **Independent Test**: Approve a spec, edit `spec.md` during implement, open the final PR, and confirm the edit is reported as an open finding.
 
-- [ ] T017 [US3] In `.github/workflows/finalize.yml`, add a final-review step that calls the action's `verify` and `diff` modes for `series` lifecycles, posts the verdict on the lifecycle issue, and raises `changed-open`, `unreadable` and `disagrees` as open in-scope findings (FR-007, FR-008, FR-009). Skip it for legacy lifecycles
-- [ ] T018 [US3] Define the `approval-justifications.json` entry format in the implement and converge stage instructions so the agent writes one bound to the current `spec.md` hash (`data-model.md` `Justification.covers_spec_sha256`, `Justification.stage`); edit the stage prompt files that govern those stages
-- [ ] T019 [US3] Extend the fixtures and `.github/scripts/verify-approval-point.py` so a second edit after a justification re-opens the finding (FR-008) and a stage-agent edit to `approval` yields `disagrees` (FR-009)
+- [x] T017 [US3] In `.github/workflows/finalize.yml`, add a final-review step that calls the action's `verify` and `diff` modes for `series` lifecycles, posts the verdict on the lifecycle issue, and raises `changed-open`, `unreadable` and `disagrees` as open in-scope findings (FR-007, FR-008, FR-009). Skip it for legacy lifecycles
+- [x] T018 [US3] Define the `approval-justifications.json` entry format in the implement and converge stage instructions so the agent writes one bound to the current `spec.md` hash (`data-model.md` `Justification.covers_spec_sha256`, `Justification.stage`); edit the stage prompt files that govern those stages
+- [x] T019 [US3] Extend the fixtures and `.github/scripts/verify-approval-point.py` so a second edit after a justification re-opens the finding (FR-008) and a stage-agent edit to `approval` yields `disagrees` (FR-009)
 
 ## Phase 6: User Story 4 - Lifecycles in flight finish unchanged (P2)
 
@@ -80,19 +80,19 @@ Workflow comments are byte-compared by gates, so treat comment edits as code edi
 **Independent Test**: Two approved specs on feature branches only; file a third and check its number, the listing and cleanup.
 
 - [x] T023 [US6] Make the feature-number allocation in `.github/workflows/intake.yml` count `spec/NNN-*` branches as well as `specs/` directories on the default branch (FR-015)
-- [ ] T024 [P] [US6] Add an "Approved, unbuilt specs" section to `.github/workflows/board-status.yml` built from `spec/*` branches carrying `approval` with no merged final PR, with `branch`, `spec`, `approved_at`, `status`, `issue` (FR-016; `data-model.md` listing row)
-- [ ] T025 [US6] In `.github/workflows/cleanup.yml` and `wing-commander-7-cleanup.yml`, remove both `spec-draft/` and `spec/` branches when a draft PR closes unmerged under `series`, and keep and mark as abandoned the feature branch when the lifecycle issue closes with the final PR unmerged; report both on the lifecycle issue (FR-017, FR-018)
-- [ ] T026 [US6] Add fixtures and a gate check for the number scan, the listing and the two cleanup cases (extend `.github/scripts/verify-series-layout-wiring.py` or the existing cleanup gate; do not copy logic)
+- [x] T024 [P] [US6] Add an "Approved, unbuilt specs" section to `.github/workflows/board-status.yml` built from `spec/*` branches carrying `approval` with no merged final PR, with `branch`, `spec`, `approved_at`, `status`, `issue` (FR-016; `data-model.md` listing row)
+- [x] T025 [US6] In `.github/workflows/cleanup.yml` and `wing-commander-7-cleanup.yml`, remove both `spec-draft/` and `spec/` branches when a draft PR closes unmerged under `series`, and keep and mark as abandoned the feature branch when the lifecycle issue closes with the final PR unmerged; report both on the lifecycle issue (FR-017, FR-018)
+- [x] T026 [US6] Add fixtures and a gate check for the number scan, the listing and the two cleanup cases (extend `.github/scripts/verify-series-layout-wiring.py` or the existing cleanup gate; do not copy logic)
 
 ## Phase 9: Daily end-to-end schedule (FR-020)
 
-- [ ] T027 Change the daily end-to-end run's schedule so layout alternates each verification that actually runs and runner mode every two, covering all four combinations in four runs, adding no runs per day. When the container leg is paused, keep the layout alternation on the default runner and report that the four-combination obligation was dropped. Edit the workflow found with Grep for the existing runner-mode alternation (spec 054)
-- [ ] T028 Add or extend the gate for that schedule with fixtures: four-run coverage, two-run layout coverage, paused-container report (FR-020)
+- [x] T027 Change the daily end-to-end run's schedule so layout alternates each verification that actually runs and runner mode every two, covering all four combinations in four runs, adding no runs per day. When the container leg is paused, keep the layout alternation on the default runner and report that the four-combination obligation was dropped. Edit the workflow found with Grep for the existing runner-mode alternation (spec 054)
+- [x] T028 Add or extend the gate for that schedule with fixtures: four-run coverage, two-run layout coverage, paused-container report (FR-020)
 
 ## Phase 10: Polish
 
-- [ ] T029 [P] Update `docs/reference.md` for the new input, variable, composite action, gates and the schedule change, as its own instructions require
-- [ ] T030 Walk through `quickstart.md` and reconcile any step that no longer matches what was built
+- [x] T029 [P] Update `docs/reference.md` for the new input, variable, composite action, gates and the schedule change, as its own instructions require
+- [x] T030 Walk through `quickstart.md` and reconcile any step that no longer matches what was built
 
 ## Phase 11: Maintainer follow-up
 
