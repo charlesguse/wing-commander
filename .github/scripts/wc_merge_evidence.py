@@ -60,9 +60,6 @@ SECTION_FILE = "merge-evidence-section.json"
 STATUS_CONTEXT = "wing-commander/merge-evidence"
 STATUS_ENVIRONMENT = "merge-evidence-status"
 STATUS_KILL_SWITCH = "WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED"
-# Statuses the "checks green" condition never counts: the review gate's own
-# (final PRs) and the one this verdict produces (FR-012, research D7).
-EXCLUDED_STATUS_CONTEXTS = (lifecycle_readiness.OWN_STATUS_CONTEXT, STATUS_CONTEXT)
 
 KINDS = ("bump", "board-fix", "final", "spec", "maintainer")
 RESULTS = ("met", "unmet", "not-read")
@@ -174,7 +171,9 @@ GATE_SUITE_MISSING_REASON = "the gate suite (lint) is not among the green checks
 def _checks_condition(rollup, rule):
     if rollup is None:
         return _cond("checks_green_with_gate_suite", "not-read", "the head's checks were not read")
-    # The status this verdict produces never feeds the next verdict (FR-012).
+    # The status this verdict produces never feeds the next verdict (FR-012,
+    # research D7); the review gate's own status is left out for final PRs
+    # only (RULE_NO_GATE below), and counts for every other kind.
     rollup = [e for e in rollup if e.get("context") != STATUS_CONTEXT]
     if rule == RULE_NO_GATE:
         green = lmp.checks_green_without_gate_status(rollup)
@@ -832,7 +831,8 @@ def prune(ledger, pr_states, now):
 
 
 # ---- audit ----
-RULESET_STATES = ("no ruleset", "active", "active (bypass list not empty)", "inactive (break-glass)", "not read")
+RULESET_STATES = ("no ruleset", "active", "active (bypass list not empty)", "active (integration_id not set)",
+                  "inactive (break-glass)", "not read")
 STATUS_STATES = ("present", "absent", "not read")
 
 
@@ -912,9 +912,14 @@ def ruleset_field(rulesets_at_merge):
 
 
 def ruleset_events(history, window):
-    """FR-020: the switch-offs and widened bypass lists in the window.
-    `history` is {ruleset name: [{updated_at, ruleset}, ...]} oldest first;
-    each change is compared with the version before it."""
+    """FR-020: the switch-offs, widened bypass lists and removed
+    requirements in the window. `history` is {ruleset name: [{updated_at,
+    ruleset}, ...]} oldest first; each change is compared with the version
+    before it. `requirement-removed` is a version after which the ruleset no
+    longer requires `STATUS_CONTEXT` on main (the rule or the context
+    dropped, or main left its ref_name), judged by ruleset_field. A ruleset
+    deleted outright leaves no history to read (contracts/
+    audit-enforcement.md)."""
     events = []
     for name, versions in sorted((history or {}).items()):
         for before, after in zip(versions, versions[1:]):
@@ -926,6 +931,8 @@ def ruleset_events(history, window):
                 events.append({"at": at, "ruleset": name, "change": "switched-off"})
             if len(now.get("bypass_actors") or []) > len(was.get("bypass_actors") or []):
                 events.append({"at": at, "ruleset": name, "change": "bypass-widened"})
+            if ruleset_field([was]) != "no ruleset" and ruleset_field([now]) == "no ruleset":
+                events.append({"at": at, "ruleset": name, "change": "requirement-removed"})
     return sorted(events, key=lambda e: (e["at"], e["ruleset"], e["change"]))
 
 
@@ -1262,7 +1269,12 @@ def _read_pr(repo, pr):
     return _gh_json(["api", "repos/{0}/pulls/{1}".format(repo, pr)], "gh api pulls")
 
 
-def fresh_verdict(repo, pr, bot_login, default_branch="main", final_prefix=None, spec_prefix=None,
+# fresh_verdict(backstop=RECORDED_BACKSTOP): read the board loop's own
+# measurement off the PR (recorded_backstop), as the verdict CLI does.
+RECORDED_BACKSTOP = "recorded"
+
+
+def fresh_verdict(repo, pr, bot_login, default_branch=None, final_prefix=None, spec_prefix=None,
                   actions_token=None, head=None, collect_pr=None, head_now=None, read_pr=None,
                   backstop=None):
     """FR-003: the one fresh verdict every merger and the poster read. Reads
@@ -1271,7 +1283,12 @@ def fresh_verdict(repo, pr, bot_login, default_branch="main", final_prefix=None,
     `no-verdict` (unreadable, incomplete, head moved, or `head` not the
     PR's head). Never reads the ledger. `collect_pr` and `head_now` are the
     reads, replaceable by a test. The prefixes default to the configured
-    FINAL_PREFIX / SPEC_PREFIX, as the CLI and the poster honour them."""
+    FINAL_PREFIX / SPEC_PREFIX, as the CLI and the poster honour them; the
+    default branch, unless given, is the repository's own as the PR's base
+    repository names it, so every merger reads the same branch the status
+    plan does. `backstop` is a {holds, head} measurement, RECORDED_BACKSTOP
+    for the one the board loop's readiness report recorded on the PR, or
+    None (a board-fix verdict then reads it as not measured)."""
     collect_pr = collect_pr or _collect_pr
     head_now = head_now or _head_now
     read_pr = read_pr or _read_pr
@@ -1286,7 +1303,11 @@ def fresh_verdict(repo, pr, bot_login, default_branch="main", final_prefix=None,
         item = read_pr(repo, pr)
         if item is None:
             return no_verdict("the pull request could not be read")
+        default_branch = (default_branch or ((item.get("base") or {}).get("repo") or {}).get("default_branch")
+                          or os.environ.get("DEFAULT_BRANCH") or "main")
         snap = collect_pr(repo, item, bot_login, actions_token, default_branch, final_prefix, spec_prefix)
+        if backstop == RECORDED_BACKSTOP:
+            backstop = recorded_backstop(snap.get("comments"), bot_login)
         if backstop:
             # The caller's measurement (the board loop's readiness job) and
             # the head it was taken at; absent, a board-fix verdict reads
@@ -1707,7 +1728,8 @@ def main(argv=None):
     ver = sub.add_parser("verdict", help="print the fresh verdict for one PR (exit 0 pass, 1 unmet, 2 no verdict)")
     ver.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY"))
     ver.add_argument("--bot-login", default=os.environ.get("BOT_LOGIN", ""))
-    ver.add_argument("--default-branch", default="main")
+    # Unset: the repository's own default branch, read off the PR.
+    ver.add_argument("--default-branch", default=None)
     ver.add_argument("--final-prefix", default=os.environ.get("FINAL_PREFIX") or "spec/")
     ver.add_argument("--spec-prefix", default=os.environ.get("SPEC_PREFIX") or "spec-draft/")
     ver.add_argument("--pr", type=int, required=True)
@@ -1724,8 +1746,12 @@ def main(argv=None):
     if not args.repo:
         parser.error("--repo or GITHUB_REPOSITORY is required")
     if args.command == "verdict":
+        # A board-fix PR's backstop is the readiness job's measurement as
+        # its report recorded it, the one the ledger keeps (#1528); none
+        # recorded, or one taken at another head, is no pass.
         result = fresh_verdict(args.repo, args.pr, args.bot_login, args.default_branch, args.final_prefix,
-                               args.spec_prefix, os.environ.get("WC_ACTIONS_TOKEN") or None, args.head)
+                               args.spec_prefix, os.environ.get("WC_ACTIONS_TOKEN") or None, args.head,
+                               backstop=RECORDED_BACKSTOP)
         print(json.dumps(result, sort_keys=True))
         print("merge verdict for #{0}: {1}{2}".format(args.pr, result["outcome"],
                                                       " ({0})".format(result["reason"]) if result["reason"] else ""))

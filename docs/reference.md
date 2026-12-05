@@ -301,9 +301,10 @@ Each audit entry also says whether the merge was enforced: whether a passing
 `wing-commander/merge-evidence` status from the posting App stood on the head
 at the merge (`status`), what state the repository's ruleset was in then
 (`ruleset`: `no ruleset`, `active`, `active (bypass list not empty)`,
-`inactive (break-glass)` or `not read`), and `enforced`, true only for a
-present status under an `active` ruleset. The section lists ruleset switch-offs
-and widened bypass lists. Reading rulesets needs the audit App
+`active (integration_id not set)`, `inactive (break-glass)` or `not read`), and
+`enforced`, true only for a present status under an `active` ruleset. The
+section lists ruleset switch-offs, widened bypass lists, and edits after which
+a ruleset no longer requires the status on `main`. Reading rulesets needs the audit App
 (Administration: read); without it every entry says `not read`, never `active`.
 
 Also always the owner's: promoting a `spec-proposal` to `spec-request`,
@@ -314,9 +315,9 @@ and spend, credentials, App permissions and repository variables.
 
 `wing-commander-merge-evidence-status.yml` posts the commit status
 `wing-commander/merge-evidence` (state `success`, or `failure` only as an
-overwrite of its own earlier `success` on the same head; never `pending` or
-`error`) on each open pull request into the default branch whose fresh verdict
-passes. It runs every ten minutes, on `pull_request_target` (opened,
+overwrite of its own earlier `success` on the same head when the verdict no
+longer passes or cannot be read; never `pending` or `error`) on each open pull
+request into the default branch whose fresh verdict passes. It runs every ten minutes, on `pull_request_target` (opened,
 synchronized, reopened, ready) and after the PR-time lint workflow completes.
 Two jobs split the work: `verdicts` reads with `github.token` and writes a plan;
 `post` alone holds the posting App's credential, through the

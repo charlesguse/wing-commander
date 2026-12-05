@@ -295,7 +295,8 @@ head has no passing status.
    `main` only, requires a pull request and the status, and has no bypass.
 4. **Break-glass**: to merge a pull request the verdict will not pass, set the
    ruleset's enforcement to *Disabled*, merge, and set it back to *Active*. The
-   daily merge-evidence audit lists the switch-off and any widened bypass list.
+   daily merge-evidence audit lists the switch-off, any widened bypass list, and
+   any edit that stops the ruleset requiring the status on `main`.
 5. **Remove the ruleset** (Settings → Rules → Rulesets → Delete) to stop
    enforcing. The status keeps being posted; the mergers keep deciding from the
    verdict.

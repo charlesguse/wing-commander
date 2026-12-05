@@ -16,8 +16,10 @@ run-name: >-
 #             can write anything.
 #   post      the only job that names the posting App's secrets, through the
 #             `merge-evidence-status` environment (the owner confines it to
-#             the default branch in settings; docs/setup.md). Its token is
-#             limited to commit statuses. It reads the plan as DATA, re-reads
+#             the default branch in settings; docs/setup.md). Its own
+#             github.token reads contents only (the default-branch checkout
+#             needs it on a private repository); the App token is limited
+#             to commit statuses. It reads the plan as DATA, re-reads
 #             each head, and posts per wc_merge_evidence_post.py. It runs no
 #             PR code and makes no other write.
 #
@@ -106,7 +108,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: merge-evidence-status
-    permissions: {}
+    permissions:
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@v7

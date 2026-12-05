@@ -10,7 +10,7 @@ commit status the repository may later require before a merge. So the
 credential must never meet pull-request code or data it could be steered by:
 no job checks out a pull-request ref or names `pull_request.head`; every
 checkout is pinned to the default branch; the App's secrets appear only in the
-`post` job, which has no token permissions of its own and runs behind the
+`post` job, whose own token reads contents only and which runs behind the
 `merge-evidence-status` environment; and no step merges, approves, labels,
 comments or pushes. The poster (wc_merge_evidence_post.py) is checked against
 its post/overwrite table and its plan validation, so a passing status can only
@@ -47,7 +47,10 @@ PR_HEAD_RE = re.compile(r"pull_request\.head|github\.head_ref|refs/pull/|pull_re
 WRITE_RE = re.compile(r"gh\s+pr\s+(merge|review|edit|comment|close|ready)|gh\s+issue\s+(comment|edit|close|create)|"
                       r"gh\s+label|git\s+push|gh\s+workflow\s+run|gh\s+release|"
                       r"claude-code-action|--auto\b|--admin\b")
-EXPECT = {"pr-checkout.yml": "pull-request ref", "pull-request-head.yml": "pull-request head",
+# The default-branch checkout needs contents: read on a private repository;
+# nothing else, since the App token makes the post's one write.
+POST_PERMISSIONS = {"contents": "read"}
+EXPECT = {"post-broad-permissions.yml": "permissions", "pr-checkout.yml": "pull-request ref", "pull-request-head.yml": "pull-request head",
           "secret-outside-post.yml": "outside the post job", "merge-call.yml": "write call",
           "no-default-branch-pin.yml": "default branch"}
 
@@ -83,8 +86,8 @@ def workflow_problems(text):
     post_job = jobs["post"]
     if post_job.get("environment") != wme.STATUS_ENVIRONMENT:
         problems.append("`post` does not run in the {0} environment".format(wme.STATUS_ENVIRONMENT))
-    if post_job.get("permissions") != {}:
-        problems.append("`post` does not set `permissions: {}`")
+    if post_job.get("permissions") != POST_PERMISSIONS:
+        problems.append("`post` permissions are not exactly {0} (permissions)".format(POST_PERMISSIONS))
     if "verdicts" not in ([post_job.get("needs")] if isinstance(post_job.get("needs"), str)
                           else post_job.get("needs") or []):
         problems.append("`post` does not need `verdicts`")

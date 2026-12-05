@@ -6,6 +6,7 @@
     "bypass": {"enforcement": "active", "bypass_actors": [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}], "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}}, "rules": [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "wing-commander/merge-evidence", "integration_id": 7}]}}]},
     "disabled": {"enforcement": "disabled", "bypass_actors": [], "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}}, "rules": [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "wing-commander/merge-evidence", "integration_id": 7}]}}]},
     "other-branch": {"enforcement": "active", "bypass_actors": [], "conditions": {"ref_name": {"include": ["refs/heads/release"], "exclude": []}}, "rules": [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "wing-commander/merge-evidence", "integration_id": 7}]}}]},
+    "no-app": {"enforcement": "active", "bypass_actors": [], "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}}, "rules": [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "wing-commander/merge-evidence", "integration_id": 0}]}}]},
     "other-context": {"enforcement": "active", "bypass_actors": [], "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}}, "rules": [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "lint", "integration_id": 7}]}}]}
   },
   "status": [
@@ -25,7 +26,8 @@
     {"name": "not-read", "rulesets": null, "expect": "not read"},
     {"name": "other-branch-only", "rulesets": ["other-branch"], "expect": "no ruleset"},
     {"name": "other-context-only", "rulesets": ["other-context"], "expect": "no ruleset"},
-    {"name": "active-beside-inactive", "rulesets": ["disabled", "active"], "expect": "active"}
+    {"name": "active-beside-inactive", "rulesets": ["disabled", "active"], "expect": "active"},
+    {"name": "integration-id-not-set", "rulesets": ["no-app"], "expect": "active (integration_id not set)"}
   ],
   "enforced": [
     {"name": "both", "status": "present", "ruleset": "active", "expect": true},
@@ -44,6 +46,14 @@
         {"updated_at": "2026-11-10T01:00:00Z", "ruleset": "active"},
         {"updated_at": "2026-11-20T00:00:00Z", "ruleset": "bypass"}
       ],
+      "narrowed rule": [
+        {"updated_at": "2026-10-01T00:00:00Z", "ruleset": "active"},
+        {"updated_at": "2026-11-15T00:00:00Z", "ruleset": "other-branch"}
+      ],
+      "context dropped": [
+        {"updated_at": "2026-10-01T00:00:00Z", "ruleset": "no-app"},
+        {"updated_at": "2026-11-16T00:00:00Z", "ruleset": "other-context"}
+      ],
       "old rule": [
         {"updated_at": "2026-08-01T00:00:00Z", "ruleset": "active"},
         {"updated_at": "2026-08-02T00:00:00Z", "ruleset": "disabled"}
@@ -51,6 +61,8 @@
     },
     "expect": [
       {"at": "2026-11-10T00:00:00Z", "ruleset": "main rule", "change": "switched-off"},
+      {"at": "2026-11-15T00:00:00Z", "ruleset": "narrowed rule", "change": "requirement-removed"},
+      {"at": "2026-11-16T00:00:00Z", "ruleset": "context dropped", "change": "requirement-removed"},
       {"at": "2026-11-20T00:00:00Z", "ruleset": "main rule", "change": "bypass-widened"}
     ]
   }

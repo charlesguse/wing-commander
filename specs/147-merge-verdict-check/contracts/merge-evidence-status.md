@@ -9,7 +9,7 @@ Layer: consuming instrument.
 - Triggers: `schedule */10`, `pull_request_target` (opened, synchronize, reopened, ready_for_review), `workflow_run` of the PR-time lint workflow, `workflow_dispatch`.
 - Both jobs check out the default branch only and run `wing-commander-watch-guard` (refuses off the default branch; kill switch `WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED`).
 - Job `verdicts`: read-only `github.token`; writes artifact `merge-evidence-post-plan`.
-- Job `post`: `environment: merge-evidence-status`; only job naming the posting App id/key; posts via the App token; its only write is the commit status API call.
+- Job `post`: `environment: merge-evidence-status`; its own `github.token` is `contents: read` only (the default-branch checkout); only job naming the posting App id/key; posts via the App token; its only write is the commit status API call.
 - Neither job checks out a PR ref, runs an agent, or merges / approves / labels / pushes / comments.
 
 ## Refusals

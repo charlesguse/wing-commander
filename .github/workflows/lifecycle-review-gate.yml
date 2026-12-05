@@ -2044,7 +2044,6 @@ jobs:
           PR_NUMBER: ${{ needs.select.outputs.pr-number }}
           BOT_SLUG: ${{ steps.ctx.outputs.bot-slug }}
           KILL_SWITCH_PAUSED: ${{ vars.WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED == 'true' }}
-          REVIEW_GATE_JSON: ${{ steps.review-gate.outputs.json }}
         run: |
           set -euo pipefail
           python3 -I - <<'PYEOF'

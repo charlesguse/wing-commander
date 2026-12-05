@@ -20,6 +20,10 @@ that is still current. Its one write is a commit status named
 | failure   | pass     | post success |
 | failure   | not pass | nothing |
 
+"Not pass" is `unmet` and `no-verdict` alike (FR-010: no verdict leaves no
+passing status). A success is revoked even when the read failed for a
+transient reason; the next run that reads a pass posts success again.
+
 A status of the name from any other identity is ignored (research D6).
 
     python3 -I wc_merge_evidence_post.py --plan post-plan.json --repo O/R --app-slug SLUG
@@ -68,10 +72,8 @@ def action_for(prior, outcome):
     """The state to post, or None: the table in the module docstring."""
     if outcome == "pass":
         return None if prior == "success" else "success"
-    if outcome == "no-verdict":
-        # A transient read failure must not revoke a success already posted;
-        # no verdict never posts a pass, and the next run decides.
-        return None
+    # unmet and no-verdict alike: a success already posted is revoked, so a
+    # verdict that stays unreadable never leaves a passing status (FR-010).
     return "failure" if prior == "success" else None
 
 

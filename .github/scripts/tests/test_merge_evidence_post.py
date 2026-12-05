@@ -40,6 +40,12 @@ class Table(unittest.TestCase):
                 statuses = [dict(prior, context=wme.STATUS_CONTEXT, creator={"login": "app[bot]"})] if prior else []
                 self.assertNotEqual(post.action_for(post.prior_state(statuses, "app"), outcome), "success")
 
+    def test_no_verdict_revokes_a_posted_success(self):
+        # Round-3 review: a verdict that stays unreadable never leaves a
+        # passing status on the head (FR-010).
+        statuses = [{"context": wme.STATUS_CONTEXT, "state": "success", "creator": {"login": "app[bot]"}}]
+        self.assertEqual(post.action_for(post.prior_state(statuses, "app"), "no-verdict"), "failure")
+
     def test_states_are_success_or_failure_only(self):
         self.assertEqual(post.STATES, ("success", "failure"))
 

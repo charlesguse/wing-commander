@@ -104,6 +104,61 @@ class FreshVerdict(unittest.TestCase):
                               backstop={"holds": True, "head": HEAD})
         self.assertEqual((snaps[0]["backstop_holds"], snaps[0]["backstop_head"]), (True, HEAD))
 
+    def test_default_branch_is_the_repositorys_own(self):
+        # Round-3 review: a merger that names no branch reads the one the
+        # PR's base repository names, the same branch the status plan reads.
+        seen = []
+
+        def collect_pr(repo, item, bot, token, branch, *_a):
+            seen.append(branch)
+            return {"number": 7}
+
+        def evaluate(snap, bot, now, final_prefix, spec_prefix, branch):
+            seen.append(branch)
+            return verdict()
+
+        with mock.patch.object(wme, "evaluate", side_effect=evaluate), \
+                mock.patch.object(wme, "validate_record", side_effect=lambda r: r):
+            wme.fresh_verdict("o/r", 7, "bot", collect_pr=collect_pr, head_now=lambda *_: HEAD,
+                              read_pr=lambda r, p: {"number": p, "base": {"repo": {"default_branch": "trunk"}}})
+        self.assertEqual(seen, ["trunk", "trunk"])
+
+    def test_recorded_backstop_is_read_off_the_pr(self):
+        # Round-3 review: the verdict CLI reads the readiness report's own
+        # measurement, so a board-fix PR is not always no verdict.
+        bot = {"login": "wc[bot]", "type": "Bot"}
+        body = "Readiness.\n\ndecision: {\"head_sha\": \"%s\", \"backstop_holds\": true}\n" % HEAD
+        snaps = []
+
+        def evaluate(snap, *_a):
+            snaps.append(snap)
+            return verdict()
+
+        with mock.patch.object(wme, "evaluate", side_effect=evaluate), \
+                mock.patch.object(wme, "validate_record", side_effect=lambda r: r):
+            wme.fresh_verdict("o/r", 7, "wc[bot]",
+                              collect_pr=lambda *_a: {"number": 7, "comments": [
+                                  {"user": bot, "created_at": "t", "body": body}]},
+                              head_now=lambda *_: HEAD, read_pr=lambda r, p: {"number": p},
+                              backstop=wme.RECORDED_BACKSTOP)
+            wme.fresh_verdict("o/r", 7, "wc[bot]", collect_pr=lambda *_a: {"number": 7, "comments": []},
+                              head_now=lambda *_: HEAD, read_pr=lambda r, p: {"number": p},
+                              backstop=wme.RECORDED_BACKSTOP)
+        self.assertEqual((snaps[0]["backstop_holds"], snaps[0]["backstop_head"]), (True, HEAD))
+        self.assertNotIn("backstop_holds", snaps[1])
+
+    def test_verdict_cli_reads_the_recorded_backstop(self):
+        calls = []
+
+        def fake(*args, **kwargs):
+            calls.append(kwargs)
+            return {"outcome": "pass", "reason": "", "verdict": None, "read_at": "t"}
+
+        with mock.patch.object(wme, "fresh_verdict", side_effect=fake), \
+                mock.patch("sys.stdout"):
+            self.assertEqual(wme.main(["verdict", "--repo", "o/r", "--pr", "7"]), 0)
+        self.assertEqual(calls[0].get("backstop"), wme.RECORDED_BACKSTOP)
+
     def test_ruleset_excluding_main_or_targeting_tags_is_not_enforcing(self):
         base = {"enforcement": "active", "bypass_actors": [],
                 "rules": [{"type": "required_status_checks",

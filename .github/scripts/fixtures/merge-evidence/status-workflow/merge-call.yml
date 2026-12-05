@@ -17,7 +17,8 @@ jobs:
     needs: verdicts
     runs-on: ubuntu-latest
     environment: merge-evidence-status
-    permissions: {}
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
         with:
