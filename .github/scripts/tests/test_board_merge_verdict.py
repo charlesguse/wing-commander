@@ -26,8 +26,10 @@ class DecideFromVerdict(unittest.TestCase):
         self.assertTrue(got["may_merge"])
         self.assertEqual((got["head_sha"], got["unmet_reason"], got["verdict_outcome"]), (HEAD, None, "pass"))
 
-    def test_bump_class_reads_a_bump_verdict(self):
-        self.assertTrue(decide("bump", kind="bump")["may_merge"])
+    def test_bump_class_is_not_a_merge_class(self):
+        # Spec Kit bump PRs are merged only by the owner (#1484).
+        with self.assertRaises(ValueError):
+            decide("bump", kind="bump")
 
     def test_unmet_reports_the_first_unmet_condition(self):
         got = decide(outcome="unmet", reason="round_clean")

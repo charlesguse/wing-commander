@@ -13,8 +13,10 @@ HEAD = "a" * 40
 MOVED = "b" * 40
 
 
-def verdict(head=HEAD, complete=True, first_unmet=None, not_read=None):
+def verdict(head=HEAD, complete=True, first_unmet=None, not_read=None, first_result="unmet"):
+    conditions = [{"name": first_unmet, "result": first_result}] if first_unmet else []
     return {"pr": 7, "head": head, "complete": complete, "first_unmet": first_unmet,
+            "conditions": conditions,
             "not_read": [] if complete else (not_read or ["something"])}
 
 
@@ -38,6 +40,11 @@ class FreshVerdict(unittest.TestCase):
     def test_unmet_names_first_unmet(self):
         result = run(verdict(first_unmet="round_clean"))
         self.assertEqual((result["outcome"], result["reason"]), ("unmet", "round_clean"))
+
+    def test_first_unmet_not_read_is_no_verdict(self):
+        # mergeable UNKNOWN right after a push: wait and retry, not a refusal.
+        result = run(verdict(first_unmet="mergeable", first_result="not-read"))
+        self.assertEqual((result["outcome"], result["reason"]), ("no-verdict", "not read: mergeable"))
 
     def test_incomplete_is_no_verdict(self):
         self.assertEqual(run(verdict(complete=False))["outcome"], "no-verdict")
