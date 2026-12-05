@@ -728,19 +728,19 @@ runs:
           echo "::warning::wing-commander-stage-findings: filing failed for stage $STAGE — treating as dropped-api-failure; see the step summary for the finding text."
           jq --arg title "$TITLE" --arg what "$WHAT" \
             '.dropped_api_failure += 1 | .notes += ["dropped (API failure) while filing " + $title + ": " + $what]' \
-            "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"
+            "$STATE_FILE" > "$tmp" && mv "$tmp" "$RUNNER_TEMP/wc-stage-findings/state.json"
         else
           issue_url="https://github.com/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER"
           case "$ACTION_TAKEN" in
             created|created-linked-closed)
               phrase="$CREATED_PHRASE"
               post_outstanding=true
-              jq '.filed += 1' "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"
+              jq '.filed += 1' "$STATE_FILE" > "$tmp" && mv "$tmp" "$RUNNER_TEMP/wc-stage-findings/state.json"
               ;;
             commented)
               phrase="$COMMENTED_PHRASE"
               post_outstanding=true
-              jq '.appended += 1' "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"
+              jq '.appended += 1' "$STATE_FILE" > "$tmp" && mv "$tmp" "$RUNNER_TEMP/wc-stage-findings/state.json"
               ;;
             comment-failed)
               # The issue exists and is open -- it carries this finding's
@@ -755,18 +755,18 @@ runs:
               echo "::warning::wing-commander-stage-findings: the recap comment on issue #$ISSUE_NUMBER failed for stage $STAGE — counted as dropped-api-failure; the issue itself is open, see the step summary for the finding text."
               jq --arg n "$ISSUE_NUMBER" --arg title "$TITLE" --arg what "$WHAT" \
                 '.dropped_api_failure += 1 | .notes += ["dropped (API failure) while recording " + $title + " on existing issue #" + $n + ": " + $what]' \
-                "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"
+                "$STATE_FILE" > "$tmp" && mv "$tmp" "$RUNNER_TEMP/wc-stage-findings/state.json"
               ;;
             *)
               echo "::warning::wing-commander-stage-findings: unexpected action-taken '$ACTION_TAKEN' filing for stage $STAGE — treating as dropped-api-failure; see the step summary for the finding text."
               jq --arg at "$ACTION_TAKEN" --arg title "$TITLE" --arg what "$WHAT" \
                 '.dropped_api_failure += 1 | .notes += ["dropped (API failure) while filing " + $title + " (action-taken=" + $at + "): " + $what]' \
-                "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"
+                "$STATE_FILE" > "$tmp" && mv "$tmp" "$RUNNER_TEMP/wc-stage-findings/state.json"
               ;;
           esac
           if [ "$post_outstanding" = "true" ] && [ -z "$LIFECYCLE_ISSUE_NUMBER" ]; then
             post_outstanding=false
-            jq '.outstanding_skipped += 1' "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"
+            jq '.outstanding_skipped += 1' "$STATE_FILE" > "$tmp" && mv "$tmp" "$RUNNER_TEMP/wc-stage-findings/state.json"
           fi
         fi
         echo "post-outstanding=$post_outstanding" >> "$GITHUB_OUTPUT"
@@ -838,37 +838,37 @@ runs:
           echo "::warning::wing-commander-stage-findings: filing failed for stage $STAGE — treating as dropped-api-failure; see the step summary for the finding text."
           jq --arg title "$TITLE" --arg what "$WHAT" \
             '.dropped_api_failure += 1 | .notes += ["dropped (API failure) while filing " + $title + ": " + $what]' \
-            "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"
+            "$STATE_FILE" > "$tmp" && mv "$tmp" "$RUNNER_TEMP/wc-stage-findings/state.json"
         else
           issue_url="https://github.com/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER"
           case "$ACTION_TAKEN" in
             created|created-linked-closed)
               phrase="$CREATED_PHRASE"
               post_outstanding=true
-              jq '.filed += 1' "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"
+              jq '.filed += 1' "$STATE_FILE" > "$tmp" && mv "$tmp" "$RUNNER_TEMP/wc-stage-findings/state.json"
               ;;
             commented)
               phrase="$COMMENTED_PHRASE"
               post_outstanding=true
-              jq '.appended += 1' "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"
+              jq '.appended += 1' "$STATE_FILE" > "$tmp" && mv "$tmp" "$RUNNER_TEMP/wc-stage-findings/state.json"
               ;;
             comment-failed)
               # comment-failed -- see Record finding 0 outcome.
               echo "::warning::wing-commander-stage-findings: the recap comment on issue #$ISSUE_NUMBER failed for stage $STAGE — counted as dropped-api-failure; the issue itself is open, see the step summary for the finding text."
               jq --arg n "$ISSUE_NUMBER" --arg title "$TITLE" --arg what "$WHAT" \
                 '.dropped_api_failure += 1 | .notes += ["dropped (API failure) while recording " + $title + " on existing issue #" + $n + ": " + $what]' \
-                "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"
+                "$STATE_FILE" > "$tmp" && mv "$tmp" "$RUNNER_TEMP/wc-stage-findings/state.json"
               ;;
             *)
               echo "::warning::wing-commander-stage-findings: unexpected action-taken '$ACTION_TAKEN' filing for stage $STAGE — treating as dropped-api-failure; see the step summary for the finding text."
               jq --arg at "$ACTION_TAKEN" --arg title "$TITLE" --arg what "$WHAT" \
                 '.dropped_api_failure += 1 | .notes += ["dropped (API failure) while filing " + $title + " (action-taken=" + $at + "): " + $what]' \
-                "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"
+                "$STATE_FILE" > "$tmp" && mv "$tmp" "$RUNNER_TEMP/wc-stage-findings/state.json"
               ;;
           esac
           if [ "$post_outstanding" = "true" ] && [ -z "$LIFECYCLE_ISSUE_NUMBER" ]; then
             post_outstanding=false
-            jq '.outstanding_skipped += 1' "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"
+            jq '.outstanding_skipped += 1' "$STATE_FILE" > "$tmp" && mv "$tmp" "$RUNNER_TEMP/wc-stage-findings/state.json"
           fi
         fi
         echo "post-outstanding=$post_outstanding" >> "$GITHUB_OUTPUT"
@@ -940,37 +940,37 @@ runs:
           echo "::warning::wing-commander-stage-findings: filing failed for stage $STAGE — treating as dropped-api-failure; see the step summary for the finding text."
           jq --arg title "$TITLE" --arg what "$WHAT" \
             '.dropped_api_failure += 1 | .notes += ["dropped (API failure) while filing " + $title + ": " + $what]' \
-            "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"
+            "$STATE_FILE" > "$tmp" && mv "$tmp" "$RUNNER_TEMP/wc-stage-findings/state.json"
         else
           issue_url="https://github.com/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER"
           case "$ACTION_TAKEN" in
             created|created-linked-closed)
               phrase="$CREATED_PHRASE"
               post_outstanding=true
-              jq '.filed += 1' "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"
+              jq '.filed += 1' "$STATE_FILE" > "$tmp" && mv "$tmp" "$RUNNER_TEMP/wc-stage-findings/state.json"
               ;;
             commented)
               phrase="$COMMENTED_PHRASE"
               post_outstanding=true
-              jq '.appended += 1' "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"
+              jq '.appended += 1' "$STATE_FILE" > "$tmp" && mv "$tmp" "$RUNNER_TEMP/wc-stage-findings/state.json"
               ;;
             comment-failed)
               # comment-failed -- see Record finding 0 outcome.
               echo "::warning::wing-commander-stage-findings: the recap comment on issue #$ISSUE_NUMBER failed for stage $STAGE — counted as dropped-api-failure; the issue itself is open, see the step summary for the finding text."
               jq --arg n "$ISSUE_NUMBER" --arg title "$TITLE" --arg what "$WHAT" \
                 '.dropped_api_failure += 1 | .notes += ["dropped (API failure) while recording " + $title + " on existing issue #" + $n + ": " + $what]' \
-                "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"
+                "$STATE_FILE" > "$tmp" && mv "$tmp" "$RUNNER_TEMP/wc-stage-findings/state.json"
               ;;
             *)
               echo "::warning::wing-commander-stage-findings: unexpected action-taken '$ACTION_TAKEN' filing for stage $STAGE — treating as dropped-api-failure; see the step summary for the finding text."
               jq --arg at "$ACTION_TAKEN" --arg title "$TITLE" --arg what "$WHAT" \
                 '.dropped_api_failure += 1 | .notes += ["dropped (API failure) while filing " + $title + " (action-taken=" + $at + "): " + $what]' \
-                "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"
+                "$STATE_FILE" > "$tmp" && mv "$tmp" "$RUNNER_TEMP/wc-stage-findings/state.json"
               ;;
           esac
           if [ "$post_outstanding" = "true" ] && [ -z "$LIFECYCLE_ISSUE_NUMBER" ]; then
             post_outstanding=false
-            jq '.outstanding_skipped += 1' "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"
+            jq '.outstanding_skipped += 1' "$STATE_FILE" > "$tmp" && mv "$tmp" "$RUNNER_TEMP/wc-stage-findings/state.json"
           fi
         fi
         echo "post-outstanding=$post_outstanding" >> "$GITHUB_OUTPUT"
@@ -1014,7 +1014,7 @@ runs:
           echo "::warning::wing-commander-stage-findings: $1 -- $count in-flight finding(s) not posted to lifecycle issue #$ISSUE_NUMBER; see the step summary for the finding text."
           tmp="$(mktemp "${RUNNER_TEMP:-/tmp}/wc-sf-inflight.XXXXXX")"
           jq --argjson n "$count" '.routed_to_lifecycle -= $n | .dropped_api_failure += $n | .notes += ["the in-flight findings above could not be posted to the lifecycle issue"]' \
-            "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"
+            "$STATE_FILE" > "$tmp" && mv "$tmp" "$RUNNER_TEMP/wc-stage-findings/state.json"
           exit 0
         }
         # The bodies go through a file: one --arg is capped at 128 KiB, and
@@ -1037,7 +1037,7 @@ runs:
         already=$(( count - $(jq 'length' <<<"$fresh") ))
         if [ "$already" -gt 0 ]; then
           tmp="$(mktemp "${RUNNER_TEMP:-/tmp}/wc-sf-inflight.XXXXXX")"
-          jq --argjson n "$already" '.routed_to_lifecycle -= $n | .appended += $n' "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE"
+          jq --argjson n "$already" '.routed_to_lifecycle -= $n | .appended += $n' "$STATE_FILE" > "$tmp" && mv "$tmp" "$RUNNER_TEMP/wc-stage-findings/state.json"
         fi
         count="$(jq 'length' <<<"$fresh")"
         [ "$count" -gt 0 ] || exit 0
