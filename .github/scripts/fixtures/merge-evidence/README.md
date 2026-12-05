@@ -12,6 +12,11 @@ confirms its record (completed, `updated_at`, at 2026-11-10T09:50:00Z), or
 to null for a run that does not exist. A run id the
 map leaves out was not read.
 
+An `audit-*` case's `ledger` records may carry `backstop` (`holds`, `head`),
+the board loop's measurement as the ledger recorded it; the replay reads it
+back (#1528). Its `expect` may name `result_of` (condition -> result) and
+`absent` (conditions the replay leaves out).
+
 `sc003/` holds the SC-003 replay (tasks.md T029), never written by the
 implement stage:
 

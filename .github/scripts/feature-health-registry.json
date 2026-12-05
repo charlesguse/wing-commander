@@ -127,6 +127,14 @@
     "signal": {"kind": "issue_section", "label": "merge evidence section", "title": "Board status", "marker": "wc-merge-evidence:begin"}
   },
   {
+    "name": "merge-evidence status",
+    "reference_names": ["wing-commander-merge-evidence-status.yml"],
+    "workflows": [{"file": "wing-commander-merge-evidence-status.yml", "cadence": "schedule"}],
+    "kill_switch": "WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED",
+    "requires_var": null,
+    "signal": null
+  },
+  {
     "name": "feature health",
     "reference_names": ["wing-commander-feature-health.yml"],
     "workflows": [{"file": "wing-commander-feature-health.yml", "cadence": "schedule"}],

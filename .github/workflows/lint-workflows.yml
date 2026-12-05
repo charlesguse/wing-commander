@@ -3822,6 +3822,30 @@ jobs:
         if: "!cancelled()"
         run: python3 .github/scripts/verify-merge-evidence.py
 
+      # Every merger decides from the one fresh merge-evidence verdict
+      # (specs/147-merge-verdict-check): board_merge.py and
+      # lifecycle_merge_preconditions.py keep only their switches. Not
+      # numbered: gate numbers are allocated by hand and collide (#773).
+      - name: Mergers decide solely from the fresh merge-evidence verdict
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-merge-verdict-single-home.py
+
+      # The merge-evidence status (specs/147-merge-verdict-check): the posting
+      # credential lives in one job that meets no pull-request code, and its
+      # only write is a commit status. Not numbered: gate numbers are
+      # allocated by hand and collide (#773).
+      - name: Merge-evidence status posts only a commit status, from a job that runs no pull-request code
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-merge-evidence-status.py
+
+      # The shipped ruleset only describes enforcement (specs/147-merge-verdict-check):
+      # main only, the status required, no bypass, and nothing under .github/
+      # applies it. Not numbered: gate numbers are allocated by hand and
+      # collide (#773).
+      - name: Shipped merge-evidence ruleset matches its contract and nothing applies it
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-merge-evidence-ruleset.py
+
       # The decided-alert dismissal path (specs/138-auto-dismiss-decided-alerts)
       # runs only on schedule and workflow_dispatch, in two main-only jobs:
       # preconditions, credential-free, runs the register's commands and

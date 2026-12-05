@@ -472,8 +472,31 @@ def parse_app_permissions(path="docs/setup.md"):
 # that is not a literal read/write cannot be checked and fails too.
 MINT_PERMISSION_PREFIX = "permission-"
 
+# A second App (spec 147): the merge-evidence status poster's own App, whose
+# only grant is `statuses: write` (docs/setup.md "Merge-evidence status App").
+# A mint whose private key is that App's secret is checked against THAT grant,
+# never the pipeline App's, and must name every scope it uses.
+# The audit App (spec 147 FR-023) is a third: `administration: read`, held by
+# the merge-evidence audit job alone (docs/setup.md, step 6).
+SECOND_APPS = (
+    (re.compile(r"secrets\.WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_PRIVATE_KEY"), {"statuses": "write"},
+     "merge-evidence status App"),
+    (re.compile(r"secrets\.WING_COMMANDER_MERGE_EVIDENCE_AUDIT_APP_PRIVATE_KEY"), {"administration": "read"},
+     "merge-evidence audit App"),
+)
+
 
 def check_mint_permissions(where, with_, app_perms, failures):
+    for key_re, grant, label in SECOND_APPS:
+        if not key_re.search(str((with_ or {}).get("private-key") or "")):
+            continue
+        asked = {str(k)[len(MINT_PERMISSION_PREFIX):]: str(v).strip().lower()
+                 for k, v in (with_ or {}).items() if str(k).startswith(MINT_PERMISSION_PREFIX)}
+        if asked != grant:
+            failures.append(
+                f"{where}: the {label}'s mint asks for {sorted(asked.items())}; its one "
+                f"grant is {sorted(grant.items())}, and the mint must name exactly that.")
+        return
     for key, val in sorted((with_ or {}).items()):
         if not str(key).startswith(MINT_PERMISSION_PREFIX):
             continue

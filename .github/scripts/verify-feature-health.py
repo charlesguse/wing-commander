@@ -392,7 +392,37 @@ def check_workflow():
     problems = check_workflow_env(text, registry)
     if not check_workflow_env(re.sub(r"^\s*METRICS_BRANCH:.*$", "", text, flags=re.M), registry):
         problems.append("self-check: a workflow env missing a registry switch is not noticed")
+    problems += check_guard_switches(registry, _workflow_text)
+    unregistered = copy.deepcopy(registry)
+    for e in unregistered:
+        if e["name"] == "merge-evidence status":
+            e["kill_switch"] = None
+    if not check_guard_switches(unregistered, _workflow_text):
+        problems.append("self-check: a watch-guard switch the registry leaves out is not noticed (#1533)")
     return problems + check_workflow_text(text, artifact) + check_workflow_fixtures(text, artifact)
+
+
+def _workflow_text(name):
+    path = os.path.join(REPO, ".github", "workflows", name)
+    if not os.path.exists(path):
+        return ""
+    with open(path, encoding="utf-8") as fp:
+        return fp.read()
+
+
+def check_guard_switches(registry, read_text):
+    """#1533: a kill switch a registered workflow honours through its guard
+    (`switch-name: WING_COMMANDER_*_PAUSED`) must be the entry's kill_switch,
+    or setting it reads as unpaused or stale instead of paused."""
+    problems = []
+    for e in registry:
+        for ref in e.get("workflows") or []:
+            for name in sorted(set(re.findall(r"^\s*switch-name:\s*(WING_COMMANDER_\w+_PAUSED)\s*$",
+                                              read_text(ref["file"]), re.M))):
+                if name != e.get("kill_switch"):
+                    problems.append("{0}: {1} honours {2} but the registry's kill_switch is {3}".format(
+                        e["name"], ref["file"], name, e.get("kill_switch")))
+    return problems
 
 
 def check_workflow_env(text, registry):

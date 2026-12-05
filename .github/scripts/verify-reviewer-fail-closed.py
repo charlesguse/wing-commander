@@ -99,7 +99,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from lifecycle_merge_preconditions import CONDITIONS as LIFECYCLE_MERGE_CONDITIONS  # noqa: E402
+from lifecycle_merge_preconditions import MERGER_CONDITIONS as LIFECYCLE_MERGE_CONDITIONS  # noqa: E402
 from wc_shell_harness import (  # noqa: E402
     ensure_jq, find_step, resolve_bash, run_step, use_utf8_stdout)
 
@@ -1775,13 +1775,35 @@ def _lifecycle_announce_env(body_file, **overrides):
           "HEAD_SHA": LIFECYCLE_HEAD_SHA, "MAY_MERGE": "", "UNMET_REASON": "",
           "PENDING": "", "MERGED": "", "FAILURE_KIND": "", "FAILURE_DETAIL": "",
           "REVIEW_GATE_OUTCOME": "success",
-          # The preconditions step's `conditions` output (CONDITIONS joined),
+          # The preconditions step's `conditions` output (MERGER_CONDITIONS
+          # joined, check_lifecycle_preconditions_wiring),
           # which the real job always passes, empty when that step never ran.
           "CONDITIONS": ", ".join(LIFECYCLE_MERGE_CONDITIONS),
           "GH_TOKEN": "x", "GITHUB_REPOSITORY": "example/example",
           "STUB_BODY_FILE": body_file}
     env.update(overrides)
     return env
+
+
+LIFECYCLE_PRECONDITIONS_STEP = "Evaluate the merge preconditions against the current head SHA"
+
+
+def check_lifecycle_preconditions_wiring():
+    """Spec 147 round-3 review: the preconditions step publishes the
+    MERGER_CONDITIONS names (the announcement harness above feeds the same
+    tuple), and it no longer sets REVIEW_GATE_JSON -- evaluate() reads the
+    verdict, marker included, fresh, so that env would be dead."""
+    step = find_step(LIFECYCLE_WORKFLOW, LIFECYCLE_PRECONDITIONS_STEP)
+    failures = []
+    if "import MERGER_CONDITIONS as CONDITIONS" not in str(step.get("run") or ""):
+        failures.append("lifecycle preconditions: the step no longer publishes MERGER_CONDITIONS, "
+                        "the tuple this harness's announcement env uses")
+    if "REVIEW_GATE_JSON" in (step.get("env") or {}):
+        failures.append("lifecycle preconditions: the step sets REVIEW_GATE_JSON, which "
+                        "evaluate() never reads")
+    if not failures:
+        print("[ok] lifecycle preconditions: publishes MERGER_CONDITIONS, sets no dead review_gate env")
+    return failures
 
 
 def run_lifecycle_announce(script, tmproot, **overrides):
@@ -1818,8 +1840,9 @@ def run_lifecycle_announce(script, tmproot, **overrides):
 # branch works in isolation.
 LIFECYCLE_ANNOUNCE_SCENARIOS = [
     ("merged", dict(MERGED="true", MAY_MERGE="true"),
-     ["**merged**", "review round 3", "decided_alert_register_untouched",
-      "principle_x_names_register"]),
+     # The conditions line lists MERGER_CONDITIONS (spec 147: the kill
+     # switch and the merge verdict, which carries every other condition).
+     ["**merged**", "review round 3", "kill_switch_clear, merge_verdict"]),
     ("workflow-scope refusal",
      dict(MERGED="false", MAY_MERGE="true", FAILURE_KIND="workflow-scope",
           FAILURE_DETAIL=WORKFLOW_SCOPE_STDERR),
@@ -1830,7 +1853,7 @@ LIFECYCLE_ANNOUNCE_SCENARIOS = [
      ["the merge call itself failed", GENERIC_MERGE_STDERR]),
     ("unmet condition",
      dict(MERGED="", MAY_MERGE="false", UNMET_REASON="checks_green"),
-     ["checks_green", "does not hold", "decided_alert_register_untouched"]),
+     ["checks_green", "does not hold", "kill_switch_clear, merge_verdict"]),
     # Spec 138: the register refusal is named on the issue like any other.
     ("register touched",
      dict(MERGED="", MAY_MERGE="false", UNMET_REASON="decided_alert_register_untouched"),
@@ -2929,6 +2952,7 @@ def main():
         failures += check_lifecycle_budget_exhaustion_mutation(lifecycle_partition_script, tmproot)
         failures += check_lifecycle_merge_classification(lifecycle_merge_script, tmproot)
         failures += check_lifecycle_merge_classification_mutation(lifecycle_merge_script, tmproot)
+        failures += check_lifecycle_preconditions_wiring()
         failures += check_lifecycle_announce(lifecycle_announce_script, tmproot)
         failures += check_lifecycle_announce_mutation(lifecycle_announce_script, tmproot)
         failures += check_lifecycle_announce_marker_mutation(lifecycle_announce_script, tmproot)

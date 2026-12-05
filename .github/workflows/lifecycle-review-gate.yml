@@ -2201,7 +2201,6 @@ jobs:
           PR_NUMBER: ${{ needs.select.outputs.pr-number }}
           BOT_SLUG: ${{ steps.ctx.outputs.bot-slug }}
           KILL_SWITCH_PAUSED: ${{ vars.WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED == 'true' }}
-          REVIEW_GATE_JSON: ${{ steps.review-gate.outputs.json }}
         run: |
           set -euo pipefail
           python3 -I - <<'PYEOF'
@@ -2210,12 +2209,14 @@ jobs:
           import sys
 
           sys.path.insert(0, ".wc-pristine-repo/.github/scripts")
-          from lifecycle_merge_preconditions import CONDITIONS, evaluate
+          from lifecycle_merge_preconditions import MERGER_CONDITIONS as CONDITIONS, evaluate
 
-          review_gate = json.loads(os.environ["REVIEW_GATE_JSON"] or "{}") or None
-
+          # Spec 147 FR-002: the verdict is read fresh inside evaluate() (it
+          # reads the review_gate marker itself); only the kill switch is
+          # decided here, and `unmet-reason` is the verdict's first unmet
+          # condition (or `no_verdict`) -- see wc_merge_evidence.fresh_verdict.
           decision = evaluate(
-              os.environ["PR_NUMBER"], review_gate,
+              os.environ["PR_NUMBER"],
               os.environ.get("KILL_SWITCH_PAUSED") == "true",
               os.environ["BOT_SLUG"], repo=os.environ["GITHUB_REPOSITORY"])
 

@@ -4,6 +4,7 @@
       "file": ".github/workflows/red-main-handoff.yml",
       "audit": "dangerous-triggers",
       "location": "workflow",
+      "trigger": "workflow_run",
       "reason": "workflow_run on the gate suite's runs of main (specs/140-red-main-board-handoff); owner decision 2026-12-04. A fork branch named main still reaches it, so red_main_handoff.decide() acts only on push, schedule or workflow_dispatch runs and ignores the rest. It checks out the default branch without credentials and runs no code from the triggering run; the workflow-level token is permissions: {}.",
       "control": "trusted-events-only",
       "issue": "#889",
@@ -13,6 +14,7 @@
       "file": ".github/workflows/wing-commander-2-clarify.yml",
       "audit": "dangerous-triggers",
       "location": "workflow",
+      "trigger": "issue_comment",
       "reason": "issue_comment drives clarify answers. The job runs only on a non-PR issue labelled spec: and stage:spec or stage:clarify, for a non-bot commenter who is OWNER, MEMBER or COLLABORATOR or the issue's author; the workflow-level token is permissions: {}.",
       "control": "author-association",
       "issue": "#889",
@@ -22,6 +24,7 @@
       "file": ".github/workflows/wing-commander-8-watchdog.yml",
       "audit": "dangerous-triggers",
       "location": "workflow",
+      "trigger": "workflow_run",
       "reason": "workflow_run on the stage wrappers. It inspects runs of this repository's own workflows and checks out no code from the triggering run; the workflow-level token is permissions: {} and the WING_COMMANDER_WATCHDOG_PAUSED kill switch gates every job.",
       "control": "permissions-empty",
       "issue": "#889",
@@ -31,6 +34,7 @@
       "file": ".github/workflows/wing-commander-8b-watchdog-self.yml",
       "audit": "dangerous-triggers",
       "location": "workflow",
+      "trigger": "workflow_run",
       "reason": "workflow_run on the watchdog itself, to verify its run. It reads run metadata only and checks out no code from the triggering run; the workflow-level token is permissions: {} and the WING_COMMANDER_WATCHDOG_PAUSED kill switch gates the job.",
       "control": "permissions-empty",
       "issue": "#889",
@@ -40,6 +44,7 @@
       "file": ".github/workflows/wing-commander-9-pr-conversation.yml",
       "audit": "dangerous-triggers",
       "location": "workflow",
+      "trigger": "issue_comment",
       "reason": "issue_comment and pull_request_review events drive PR conversation. Bot authors are skipped in the wrapper, and the stage acts only when the commenter's author_association passes its FR-019 check; the workflow-level token is permissions: {}.",
       "control": "author-association",
       "issue": "#889",
@@ -49,6 +54,7 @@
       "file": ".github/workflows/wing-commander-9b-fold-cycle-guard.yml",
       "audit": "dangerous-triggers",
       "location": "workflow",
+      "trigger": "workflow_run",
       "reason": "workflow_run on the implement wrapper. The job runs only when that run was cancelled, re-dispatches it at most once and checks out no code from the triggering run; the workflow-level token is permissions: {}.",
       "control": "permissions-empty",
       "issue": "#889",
@@ -58,6 +64,7 @@
       "file": ".github/workflows/wing-commander-auto-update-spec-kit.yml",
       "audit": "dangerous-triggers",
       "location": "workflow",
+      "trigger": "issue_comment",
       "reason": "issue_comment resumes a Spec Kit update question. A comment is acted on only on a non-PR issue carrying the auto-update:tracking label or marker, from a non-bot commenter the stage verifies as OWNER, MEMBER, COLLABORATOR or the issue's author; the workflow-level token is permissions: {} and WING_COMMANDER_AUTO_UPDATE_SPEC_KIT_PAUSED stops it.",
       "control": "author-association",
       "issue": "#889",
@@ -67,10 +74,37 @@
       "file": ".github/workflows/wing-commander-metrics-persist.yml",
       "audit": "dangerous-triggers",
       "location": "workflow",
+      "trigger": "workflow_run",
       "reason": "workflow_run on the stage wrappers, to record each run's metrics. It reads run metadata and artifacts as data and checks out no code from the triggering run; the workflow-level token is permissions: {} and WING_COMMANDER_METRICS_PAUSED stops it.",
       "control": "permissions-empty",
       "issue": "#889",
       "decided_by": "#1188"
+    },
+    {
+      "file": ".github/workflows/wing-commander-merge-evidence-status.yml",
+      "audit": "dangerous-triggers",
+      "location": "workflow",
+      "trigger": "pull_request_target",
+      "reason": "pull_request_target recomputes the merge-evidence status when a pull request's head changes. It checks out only the default branch (persist-credentials: false) and runs no pull-request code; the read-only verdicts job holds no write credential, and the post job (permissions: {}) reaches the posting App's statuses-only token through the merge-evidence-status environment confined to the default branch, reads the plan as data and makes no write but commit statuses; the watch-guard composite refuses a run off the default branch and WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED stops it.",
+      "control": "default-branch-checkout",
+      "issue": "#889",
+      "decided_by": [
+        "#1188",
+        "#1527"
+      ]
+    },
+    {
+      "file": ".github/workflows/wing-commander-merge-evidence-status.yml",
+      "audit": "dangerous-triggers",
+      "location": "workflow",
+      "trigger": "workflow_run",
+      "reason": "workflow_run on lint · workflows recomputes the status once a head's lint run completes; it reads that run's metadata only. It checks out only the default branch (persist-credentials: false) and runs no pull-request code; the read-only verdicts job holds no write credential, and the post job (permissions: {}) reaches the posting App's statuses-only token through the merge-evidence-status environment confined to the default branch, reads the plan as data and makes no write but commit statuses; the watch-guard composite refuses a run off the default branch and WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED stops it.",
+      "control": "default-branch-checkout",
+      "issue": "#889",
+      "decided_by": [
+        "#1188",
+        "#1527"
+      ]
     },
     {
       "file": ".github/actions/_shared/scoped-app-token/action.yml",

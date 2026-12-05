@@ -112,9 +112,19 @@ whole-list rule and Principle X only through
 `.github/scripts/wc_decided_alert_register.py`, the rule's one home, which
 the board loop's merge (`board_merge.py`) shares.
 
-`may_merge` is the conjunction of all ten. `unmet_reason` is the first
-failing condition's own name (data-model.md §5) — FR-027 requires stating
-*which* condition failed, not merely that one did.
+**Amended by spec 147 (FR-002, FR-006).** `evaluate()` no longer carries
+these ten conditions. It reads the fresh merge-evidence verdict for the
+exact head (`wc_merge_evidence.fresh_verdict()`, the one home of every
+merge condition, kind `final`; conditions 1–10 above are what that verdict
+requires) and decides solely from it, the kill switch
+(`WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED`) and the auto-merge
+variable (`WING_COMMANDER_LIFECYCLE_AUTO_MERGE`) excepted. Its conditions
+are `kill_switch_clear` and `merge_verdict` (`MERGER_CONDITIONS`).
+`may_merge` is true only when both hold; `unmet_reason` is the verdict's
+first unmet condition, `no_verdict` when it could not be read, was
+incomplete or the head moved, or `wrong_kind` for a verdict of another kind;
+`pending` stays true only when the gate suite's own report is all that is
+missing. FR-027 still requires stating *which* condition failed.
 
 ## On `may_merge: true`
 

@@ -1,0 +1,2 @@
+{"base": "final", "patch": {"constitution_text": "### X. Verified\nNothing about the register here.\n", "gate_marker": {"round": 2, "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "outcome": "clean", "findings_open": 0}},
+ "expect": {"kind": "final", "first_unmet": "principle_x_names_register", "complete": true, "rule_applied": "without-gate-status"}}

@@ -33,9 +33,14 @@ THE RULE
    cannot turn the gate into a pass.
 3. `zizmor --offline --format json --config .github/zizmor.yml <paths>`
    must print parsable JSON.
-4. Each finding maps to (file, audit, location); a finding with no record
-   fails, naming `file:line audit`. A record matching no finding is stale
-   and fails; two records with one key fail.
+4. Each finding maps to (file, audit, location), plus the trigger for a
+   workflow-level `dangerous-triggers` finding, whose location is the same
+   for every trigger in one file (owner decision 2026-12-04, "key waivers
+   by trigger"). Such a record must carry `trigger`, one of
+   DANGEROUS_TRIGGERS, naming a trigger the workflow's `on:` has; no other
+   record may carry one. A finding with no record fails, naming
+   `file:line audit`. A record matching no finding is stale and fails;
+   two records with one key fail.
 5. `.github/zizmor.yml` must carry a non-empty `reason` for the disabled
    `self-repository` audit, and its `unpinned-uses` policy is the single
    home of the trusted-publisher list: a second copy of that list under
@@ -71,6 +76,12 @@ APPROVED_PUBLISHERS = frozenset(("actions", "github", "anthropics"))
 IGNORE_COMMENT_RE = re.compile(r"#\s*zizmor\s*:\s*ignore", re.IGNORECASE)
 LOCATION_RE = re.compile(r"^(workflow|step:.+|job:[^/]+(/step:.+)?)$")
 REQUIRED_FIELDS = ("file", "audit", "location", "reason", "control", "issue")
+# The triggers zizmor's dangerous-triggers audit reports (1.33.1). A record
+# naming any other trigger fails, so a typo cannot become a stale-looking
+# but silently tolerated entry.
+DANGEROUS_TRIGGERS = frozenset(("pull_request_target", "workflow_run",
+                                "issue_comment"))
+UNKNOWN_TRIGGER = "<unknown>"
 # The analyser is required only where the caller opts in (rule 1).
 OPT_IN = "WING_COMMANDER_REQUIRE_ZIZMOR"
 LINT_WORKFLOW = ".github/workflows/lint-workflows.yml"
@@ -230,8 +241,60 @@ def _finding_line(finding):
     return 0
 
 
+def _triggers_of(doc):
+    """-> the trigger names of a workflow's `on:` (PyYAML reads the bare key
+    `on` as True), in document order; [] when it has none."""
+    on = None
+    if isinstance(doc, dict):
+        on = doc.get("on", doc.get(True))
+    if isinstance(on, str):
+        return [on]
+    if isinstance(on, list):
+        return [str(t) for t in on]
+    if isinstance(on, dict):
+        return [str(t) for t in on]
+    return []
+
+
+def trigger_of(finding, doc):
+    """The trigger a workflow-level dangerous-triggers finding names, read
+    from its Primary location: `on.<trigger>` (mapping form), `on[<i>]`
+    (list form) or `on` itself (a single-trigger string). UNKNOWN_TRIGGER
+    when none of those resolves, so no record can match it."""
+    for loc in _primary_first(finding)[:1]:
+        route = (((loc.get("symbolic") or {}).get("route") or {})
+                 .get("route")) or []
+        if not route or not isinstance(route[0], dict) or route[0].get("Key") != "on":
+            break
+        triggers = _triggers_of(doc)
+        if len(route) >= 2 and isinstance(route[1], dict):
+            if isinstance(route[1].get("Key"), str):
+                return route[1]["Key"]
+            idx = route[1].get("Index")
+            if isinstance(idx, int) and 0 <= idx < len(triggers):
+                return triggers[idx]
+        elif len(route) == 1 and len(triggers) == 1:
+            return triggers[0]
+    return UNKNOWN_TRIGGER
+
+
+def _keyed_by_trigger(audit, location):
+    return audit == "dangerous-triggers" and location == "workflow"
+
+
+def _where(location, trigger):
+    return location if trigger is None else "{0}, trigger {1}".format(location, trigger)
+
+
+def _key_text(k):
+    text = "{0} {1} {2}".format(*k[:3])
+    return text if k[3] is None else "{0} trigger `{1}`".format(text, k[3])
+
+
 def map_findings(root, payload):
-    """-> [(file, audit, location, line)]. Ignored findings are skipped."""
+    """-> [(file, audit, location, line, trigger)]; trigger is None except
+    on a workflow-level dangerous-triggers finding. Ignored findings are
+    skipped."""
     out, docs = [], {}
     for f in payload:
         if not isinstance(f, dict) or f.get("ignored"):
@@ -244,8 +307,9 @@ def map_findings(root, payload):
                 docs[rel] = yaml.safe_load(_read(root, rel))
             except (OSError, yaml.YAMLError):
                 docs[rel] = None
-        out.append((rel, str(f.get("ident", "")), location_of(f, docs[rel]),
-                    _finding_line(f)))
+        audit, loc = str(f.get("ident", "")), location_of(f, docs[rel])
+        trig = trigger_of(f, docs[rel]) if _keyed_by_trigger(audit, loc) else None
+        out.append((rel, audit, loc, _finding_line(f), trig))
     return out
 
 
@@ -280,6 +344,27 @@ def load_register(root):
             failures.append("{0}: location `{1}` must be `workflow`, "
                             "`job:<id>` or `job:<id>/step:<id-or-name>`."
                             .format(where, loc))
+        if _keyed_by_trigger(e.get("audit"), loc):
+            trig = e.get("trigger")
+            if "trigger" not in e:
+                failures.append("{0}: missing `trigger` (a workflow-level "
+                                "dangerous-triggers record names its trigger)."
+                                .format(where))
+            elif not (isinstance(trig, str) and trig in DANGEROUS_TRIGGERS):
+                failures.append("{0}: trigger `{1}` is not one dangerous-triggers "
+                                "reports ({2}).".format(
+                                    where, trig, ", ".join(sorted(DANGEROUS_TRIGGERS))))
+            elif isinstance(e.get("file"), str):
+                try:
+                    doc = yaml.safe_load(_read(root, e["file"]))
+                except (OSError, yaml.YAMLError):
+                    doc = None
+                if trig not in _triggers_of(doc):
+                    failures.append("{0}: stale record: `{1}` has no `{2}` "
+                                    "trigger.".format(where, e["file"], trig))
+        elif "trigger" in e:
+            failures.append("{0}: `trigger` belongs only on a workflow-level "
+                            "dangerous-triggers record.".format(where))
         iss = e.get("issue")
         if iss is None:
             if not (e.get("permanent") is True
@@ -500,9 +585,9 @@ def evaluate(root, runner=run_zizmor, environ=None, notes=None):
     # Duplicate records need no analyser, so a skipped scan still finds them.
     keys = {}
     for e in entries:
-        k = (e.get("file"), e.get("audit"), e.get("location"))
+        k = (e.get("file"), e.get("audit"), e.get("location"), e.get("trigger"))
         if k in keys:
-            failures.append("duplicate record for {0} {1} {2}.".format(*k))
+            failures.append("duplicate record for {0}.".format(_key_text(k)))
         keys[k] = e
     if files and pin is not None:
         ver, out = runner(root, files)
@@ -533,23 +618,23 @@ def evaluate(root, runner=run_zizmor, environ=None, notes=None):
                 findings = map_findings(root, payload)
                 seen = set()
                 counts = {}
-                for f, audit, loc, line in findings:
-                    k = (f, audit, loc)
+                for f, audit, loc, line, trig in findings:
+                    k = (f, audit, loc, trig)
                     counts[k] = counts.get(k, 0) + 1
                     if k in keys and counts[k] > 1:
                         failures.append("{0}:{1} {2} ({3}): a second finding "
                                         "under one waiver record; each "
                                         "finding needs its own record."
-                                        .format(f, line, audit, loc))
+                                        .format(f, line, audit, _where(loc, trig)))
                     elif k in keys:
                         seen.add(k)
                     else:
                         failures.append("{0}:{1} {2} ({3}): unwaived finding."
-                                        .format(f, line, audit, loc))
+                                        .format(f, line, audit, _where(loc, trig)))
                 for k in keys:
                     if k not in seen:
-                        failures.append("stale record: {0} {1} {2} matches no "
-                                        "current finding.".format(*k))
+                        failures.append("stale record: {0} matches no "
+                                        "current finding.".format(_key_text(k)))
     return failures
 
 
@@ -738,6 +823,25 @@ def _entry(**kw):
     return e
 
 
+TWO_TRIGGER_WF = WF.replace(
+    "on: push\n", "on:\n  pull_request_target:\n  workflow_run:\n"
+    "    workflows: [w]\n")
+
+
+def _dt_entry(trigger):
+    return _entry(audit="dangerous-triggers", location="workflow",
+                  trigger=trigger)
+
+
+def _dt_finding(route, row=1):
+    return _finding(".github/workflows/a.yml", "dangerous-triggers", route, row)
+
+
+TWO_TRIGGER_FINDINGS = [
+    _dt_finding([{"Key": "on"}, {"Key": "pull_request_target"}], row=1),
+    _dt_finding([{"Key": "on"}, {"Key": "workflow_run"}], row=2)]
+
+
 def _real_analyser_policy_case():
     """FR-006/FR-009: with the shipped .github/zizmor.yml, the real analyser
     fails a tag-pinned action outside the trusted set and accepts a tag on a
@@ -924,14 +1028,76 @@ def self_test():
         ("scan timeout fails", {},
          _runner(scan_failed=True), "failed during the scan"),
         ("two findings under one record",
-         {REGISTER_PATH: json.dumps({"waivers": [_entry(
-             audit="dangerous-triggers", location="workflow")]})},
+         {".github/workflows/a.yml": TWO_TRIGGER_WF,
+          REGISTER_PATH: json.dumps({"waivers": [_dt_entry("workflow_run")]})},
          _runner(payload=[
-             _finding(".github/workflows/a.yml", "dangerous-triggers",
-                      [{"Key": "on"}]),
-             _finding(".github/workflows/a.yml", "dangerous-triggers",
-                      [{"Key": "on"}], row=4)]),
+             _dt_finding([{"Key": "on"}, {"Key": "workflow_run"}]),
+             _dt_finding([{"Key": "on"}, {"Key": "workflow_run"}], row=4)]),
          "a second finding under one waiver record"),
+        # Key waivers by trigger (owner decision 2026-12-04): a workflow-level
+        # dangerous-triggers finding has the same location for every trigger.
+        ("two dangerous triggers, one record each, pass",
+         {".github/workflows/a.yml": TWO_TRIGGER_WF,
+          REGISTER_PATH: json.dumps({"waivers": [
+              _dt_entry("pull_request_target"), _dt_entry("workflow_run")]})},
+         _runner(payload=TWO_TRIGGER_FINDINGS), None),
+        ("list-form triggers resolve by index",
+         {".github/workflows/a.yml": WF.replace(
+             "on: push\n", "on: [push, workflow_run, pull_request_target]\n"),
+          REGISTER_PATH: json.dumps({"waivers": [
+              _dt_entry("pull_request_target"), _dt_entry("workflow_run")]})},
+         _runner(payload=[_dt_finding([{"Key": "on"}, {"Index": 1}]),
+                          _dt_finding([{"Key": "on"}, {"Index": 2}])]), None),
+        ("one-trigger string form resolves",
+         {".github/workflows/a.yml": WF.replace("on: push\n",
+                                                "on: pull_request_target\n"),
+          REGISTER_PATH: json.dumps({"waivers": [
+              _dt_entry("pull_request_target")]})},
+         _runner(payload=[_dt_finding([{"Key": "on"}])]), None),
+        ("the other trigger stays unwaived",
+         {".github/workflows/a.yml": TWO_TRIGGER_WF,
+          REGISTER_PATH: json.dumps({"waivers": [
+              _dt_entry("pull_request_target")]})},
+         _runner(payload=TWO_TRIGGER_FINDINGS),
+         "(workflow, trigger workflow_run): unwaived finding"),
+        ("duplicate trigger record",
+         {".github/workflows/a.yml": TWO_TRIGGER_WF,
+          REGISTER_PATH: json.dumps({"waivers": [
+              _dt_entry("pull_request_target"), _dt_entry("workflow_run"),
+              _dt_entry("workflow_run")]})},
+         _runner(payload=TWO_TRIGGER_FINDINGS), "duplicate record for "
+         ".github/workflows/a.yml dangerous-triggers workflow trigger `workflow_run`"),
+        ("record naming a trigger the workflow lacks",
+         {".github/workflows/a.yml": TWO_TRIGGER_WF,
+          REGISTER_PATH: json.dumps({"waivers": [
+              _dt_entry("pull_request_target"), _dt_entry("workflow_run"),
+              _dt_entry("issue_comment")]})},
+         _runner(payload=TWO_TRIGGER_FINDINGS), "has no `issue_comment` trigger"),
+        ("trigger the workflow lacks fails with the scan skipped",
+         {".github/workflows/a.yml": TWO_TRIGGER_WF,
+          REGISTER_PATH: json.dumps({"waivers": [_dt_entry("issue_comment")]})},
+         _runner(version=None), "has no `issue_comment` trigger"),
+        ("unknown trigger",
+         {".github/workflows/a.yml": TWO_TRIGGER_WF,
+          REGISTER_PATH: json.dumps({"waivers": [
+              _dt_entry("pull_request_target"), _dt_entry("workflow_run"),
+              _dt_entry("push")]})},
+         _runner(payload=TWO_TRIGGER_FINDINGS), "trigger `push` is not one"),
+        ("workflow-level dangerous-triggers record without trigger",
+         {".github/workflows/a.yml": TWO_TRIGGER_WF,
+          REGISTER_PATH: json.dumps({"waivers": [_entry(
+              audit="dangerous-triggers", location="workflow")]})},
+         _runner(payload=TWO_TRIGGER_FINDINGS), "missing `trigger`"),
+        ("trigger on another record",
+         {REGISTER_PATH: json.dumps({"waivers": [_entry(trigger="workflow_run")]})},
+         _runner(payload=inj), "`trigger` belongs only on"),
+        ("unresolvable trigger is unwaived",
+         {".github/workflows/a.yml": TWO_TRIGGER_WF,
+          REGISTER_PATH: json.dumps({"waivers": [
+              _dt_entry("pull_request_target"), _dt_entry("workflow_run")]})},
+         _runner(payload=TWO_TRIGGER_FINDINGS + [
+             _dt_finding([{"Key": "on"}, {"Index": 9}])]),
+         "(workflow, trigger <unknown>): unwaived finding"),
         ("inline zizmor ignore",
          {".github/workflows/a.yml": WF.replace(
              "echo hi", "echo hi  # zizmor: ignore[template-injection]")},

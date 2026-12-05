@@ -146,6 +146,10 @@ create them now so the stubs' documentation stays true):
 | `WING_COMMANDER_AUTO_RELEASE_PAUSED` | unset (not paused) | `true` = kill switch for the scheduled auto-release check. Read job-level in `auto-release.yml` itself (it has no wrapper) so no job starts at all — nothing detected, no end-to-end run against the test repository, nothing released, nothing reported. **Resume condition** (specs/055-unattended-e2e-gates FR-028/FR-029): this switch is cleared only in the same pull request that records an unattended run's `stage:done` evidence on tracker issue #385 — never as a runtime action the pipeline takes on itself, and never before that evidence exists. A validation dispatch clears it **temporarily** (specs/055 quickstart, step 4): set it again as soon as that run ends unless the run reached `stage:done`, or the daily schedule runs unattended in the meantime. A run that passes cuts a real release. **To set or clear it** without a variables-capable token, dispatch `auto-release-switch.yml` with `paused: true` or `paused: false` (it needs `WC_AUTO_RELEASE_SWITCH_TOKEN`, §2): it reads the variable back and reports what it now is. Anyone who can dispatch it may pause; only the repository owner may resume. **Met on 2026-10-02**: auto-release run 37020884707 reached `stage:done` unattended and cut v2.7.4 (evidence on #385), so the switch is cleared as of that date (FR-028). If a run fails, pause it again with the switch; that pause is lifted under the same rule, once a later unattended run reaches `stage:done` and its evidence is on that failure's own tracker issue. The "Board status" issue reports this switch on its daily last-release line |
 | `WING_COMMANDER_BOARD_STATUS_PAUSED` | unset (not paused) | `true` stops `board-status.yml`, the daily job that rewrites the one open `disposition:tracking` issue titled "Board status": what waits on the owner, what the pipeline is working on, the maintenance backlog's size, other open issues, main's CI and the last release, and two switch lines: the last-release line says whether `WING_COMMANDER_AUTO_RELEASE_PAUSED` is set, and the board-loop switches line reports `WING_COMMANDER_BOARD_LOOP_PAUSED`, `WING_COMMANDER_BOARD_AUTO_MERGE`, `WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS`, `WING_COMMANDER_LIFECYCLE_AUTO_MERGE` and `WING_COMMANDER_BOARD_BACKLOG_LINES` as the owner set them. It uses no agent and no App token: `GITHUB_TOKEN` edits the issue, so the edit starts no workflow. Read job-level, so nothing runs while paused. The issue is created on the first run, and its body is rewritten each run, so hand edits are lost. It also stops the proof list section's rewrite |
 | `WING_COMMANDER_MERGE_EVIDENCE_PAUSED` | unset (not paused) | `true` makes `wing-commander-merge-evidence.yml`, the read-only hourly verdict and daily audit of merge evidence, stand down at its second step: no read, no ledger, no section. The "Board status" issue then shows the section as paused. Create it only to exercise the switch, and clear it afterwards |
+| `WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED` | unset (not paused) | `true` stops `wing-commander-merge-evidence-status.yml` from posting or changing the `wing-commander/merge-evidence` status: both its jobs stand down at the watch-guard step. The mergers still decide from the verdict, and the daily feature-health build reports the pause. Takes effect on the next run, not one already in flight |
+| `WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_CLIENT_ID` | unset | Client id of the App that posts the `wing-commander/merge-evidence` status (Commit statuses: Read and write, nothing else). Read only by the `post` job of `wing-commander-merge-evidence-status.yml`; store it in the `merge-evidence-status` environment, not at repository level. Unset, that job fails visibly and posts nothing; no other token stands in — see [section 6](#6-optional-enforce-the-merge-evidence-verdict-spec-147), step 1 |
+| `WING_COMMANDER_MERGE_EVIDENCE_AUDIT_APP_CLIENT_ID` | unset | Client id of the optional audit App (Administration: Read-only). Read by the `audit` job of `wing-commander-merge-evidence.yml`; unset, the token step is skipped and the audit reads every ruleset as `not read`, never `active` — see [section 6](#6-optional-enforce-the-merge-evidence-verdict-spec-147), step 6 |
+| `WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_SLUG` | unset | Slug of the posting App, so the daily merge-evidence audit counts only that App's `wing-commander/merge-evidence` status. Unset, every status of that name reads as a foreign one and the entry says `absent` — see [section 6](#6-optional-enforce-the-merge-evidence-verdict-spec-147), step 7 |
 | `WING_COMMANDER_BOT_LOGIN` | unset (`wing-commander-bot[bot]`) | The pipeline App's login as it appears on its comments, `<slug>[bot]`. `wing-commander-merge-evidence.yml` uses it to tell the App's records from a maintainer's, and `board-status.yml` to tell the board loop's backlog lines from ones claimed outside it; unset, it falls back to `wing-commander-bot[bot]`, this repository's App. Set it only for an App with another slug |
 | `WING_COMMANDER_FEATURE_HEALTH_PAUSED` | unset (not paused) | `true` makes `wing-commander-feature-health.yml`, the daily read-only build of each feature's health state, stand down at its second step: no build, no artifact. The "Board status" issue then shows the section as paused. Create it only if you want the switch, and clear it afterwards |
 | `WING_COMMANDER_PROOF_LIST_PAUSED` | unset (not paused) | `true` makes `wing-commander-proof-list.yml`, the daily read-only build of the proof list (merges to the default branch with a run that could show them working and nothing on record), stand down at its second step: no build, no artifact. The "Board status" issue then shows the section as paused. Create it only to exercise the switch, and clear it afterwards |
@@ -265,6 +269,51 @@ gh label create board:owned                 --color 0E8A16 --description "Board 
    from anyone else is not acted on.
 5. Review the spec PR; merge to accept (later stages take over from there) or
    close to reject.
+
+## 6. Optional: enforce the merge-evidence verdict (spec 147)
+
+Nothing here is required, and nothing in this repository applies it for you:
+each step is a repository setting that is yours alone. Without it the
+`wing-commander/merge-evidence` status is still posted and the mergers still
+decide from the same verdict; the steps only make GitHub refuse a merge whose
+head has no passing status.
+
+1. **Create the posting App** (separate from the wing-commander-bot App).
+   Permission: **Commit statuses: Read and write**, and nothing else. Install it
+   on this repository only. Store its client id as the repository variable
+   `WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_CLIENT_ID` and its private key as
+   the secret `WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_PRIVATE_KEY`, both in
+   the environment below, not at repository level.
+2. **Create the environment `merge-evidence-status`** (Settings → Environments)
+   and restrict its deployment branches to the default branch. Put the App's
+   key in that environment's secrets. Only the `post` job of
+   `wing-commander-merge-evidence-status.yml` names it.
+3. **Apply the ruleset** when you choose to: Settings → Rules → Rulesets → New
+   → *Import a ruleset*, with `.github/rulesets/main-merge-evidence.json`. Before
+   saving, replace the placeholder `integration_id` (`0`) with the posting
+   App's id, so only that App's status satisfies the rule. The ruleset targets
+   `main` only, requires a pull request and the status, and has no bypass.
+4. **Break-glass**: to merge a pull request the verdict will not pass, set the
+   ruleset's enforcement to *Disabled*, merge, and set it back to *Active*. The
+   daily merge-evidence audit lists the switch-off, any widened bypass list, and
+   any edit that stops the ruleset requiring the status on `main`.
+5. **Remove the ruleset** (Settings → Rules → Rulesets → Delete) to stop
+   enforcing. The status keeps being posted; the mergers keep deciding from the
+   verdict.
+6. **Create the audit App** if you want the daily audit to report whether a
+   ruleset was enforcing: **Administration: Read-only** and nothing else,
+   installed on this repository only. Its key is held by the `audit` job alone;
+   without it the audit's `ruleset` field reads `not read`, never `active`.
+   Store its client id as the repository variable
+   `WING_COMMANDER_MERGE_EVIDENCE_AUDIT_APP_CLIENT_ID` and its key as the
+   repository secret `WING_COMMANDER_MERGE_EVIDENCE_AUDIT_APP_PRIVATE_KEY`.
+7. **Name the posting identity for the audit**: set the repository variable
+   `WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_SLUG` to the posting App's slug,
+   so the audit counts only that App's status; unset, every status of the name
+   reads as a foreign one and the entry says `absent`.
+
+The kill switch for the posting workflow is the repository variable
+`WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED`.
 
 ## Notes
 

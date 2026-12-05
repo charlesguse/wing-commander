@@ -228,7 +228,7 @@ A comment on a lifecycle *issue* is not handled here: it starts clarify.
 | `dismiss-decided-alerts.yml` | this repository | daily, 05:23 UTC; dispatch (no other trigger) | dismisses open code-scanning alerts of the rule classes the owner decided, listed in `.github/decided-alert-classes.json` (ships as `[]`; every entry is owner-merged). Two jobs, both checking out `main` (owner decision, 2026-12-03). `preconditions` holds `contents: read` and no credential (no token, secret, id-token or `environment:`; Gate 152 holds it): it runs every valid entry's precondition (argv, no shell, 600 s each, all of them within 15 minutes, so its summary is written before the job's 20-minute timeout) and uploads a verdicts file, one `pass`/`fail`/`unevaluable` record per entry tied to the register's sha256 and to the commit it checked out. `dismiss` alone holds `security-events: write`, beside `contents: read` and nothing else; it runs no register command, downloads the verdicts file and reads it as data, and dismisses an open alert, with its entry's reason and note, only when the entry is valid in its own read of the register, the register hash and the commit match its own and the verdict is `pass`. Its GitHub calls share 10 minutes, under its 15-minute timeout. A failed or unevaluable precondition (whether or not its rule has an open alert), a missing verdict, a missing, malformed or mismatching verdicts file (including one from another commit of `main`: `main` moved between the jobs, or moved before a "Re-run failed jobs" handed `dismiss` an earlier attempt's verdicts; dispatch again), a malformed entry, a refused dismissal or a failed listing leaves the alerts open and turns the run red; a `preconditions` job that fails skips `dismiss`, so nothing is dismissed without verdicts. Alerts of unregistered rules, alerts not open and alerts that look reopened by a maintainer are never written. The repository uses the default code-scanning setup, which has no workflow file to follow, so a session or the owner dispatches it when a pull request's `Code scanning results` check is red; the daily run catches the rest. After dismissing, the summary reports the state of each affected pull request's `Code scanning results` check (the `CodeQL` check run); it re-runs nothing (a dismissal has been seen to turn that check green by itself). A dispatch from a branch other than the default branch is refused in each job with a one-line error before its script step and dismisses nothing (the shared `wing-commander-watch-guard` refusal, as the watchers use). No agent, no App token. The logic is in `.github/scripts/decided_alert_preconditions.py` and `.github/scripts/dismiss_decided_alerts.py`, held by `verify-dismiss-decided-alerts.py`, which also fails on any other trigger, job or permission. `WING_COMMANDER_DECIDED_ALERTS_PAUSED` makes both scripts do nothing (each job still runs and its summary says paused), so nothing is dismissed |
 | fold-cycle-guard | published stage, wrapper | after an implement run | re-dispatches, once, an implement run that was cancelled while still queued |
 | `lint-workflows.yml` | this repository | every pull request that touches workflows, actions, scripts, docs, a root Markdown file or another document a gate reads (its `pull_request: paths:` list names each one); pushes to `main` that touch the same paths (its `push: paths:` list, which `verify-gate-wiring.py` holds equal to the pull-request list); daily; dispatch (the suite on `main` only) | the gate suite, split into eight `lint-shard-N` jobs plus `harness-tests`, each gate its own step, and a `lint` aggregate job (the check name every verdict reader matches, in a workflow named exactly `lint · workflows`) that runs `always()`, times out after 5 minutes, and fails unless every unit is `success`; the target is a verdict within 10 minutes. On push, schedule and a dispatch on `main` the units and aggregate run too, report-only: a red run on `main` says which merge broke the branch and nothing blocks, refuses or files anything on it. A dispatch on any other ref skips them, since its checks would land on that ref's head, which a pull request's readiness reads as its own. `names-and-tags` (Gates 1, 26 and 124) runs on every event but a pull request. Readers of a pull request's `lint` check read its head's rollup, which a run on `main` joins only when that branch holds nothing but `main`'s commits (a merge makes a new commit, and a sync, by rebase or `--no-ff` merge, leaves the branch's own commits on top), where both check the same tree. `verify-lint-aggregate.py` and `verify-lint-shard-layout.py` hold that layout. `python .github/scripts/run-local-gates.py` runs the same set locally. A newer push to a pull request cancels the run still going for its older head; push, schedule and dispatch runs are never cancelled |
-| workflow-security gates in `lint-workflows.yml` | this repository | with the gate suite | four gates ([spec](../specs/132-workflow-trigger-security/spec.md)). `verify-zizmor.py` (Gate 179) runs the analyser pinned in `.github/scripts/zizmor-pin.txt` (version and release checksum) offline over every workflow and composite action (an analyser that is not installed fails only where `WING_COMMANDER_REQUIRE_ZIZMOR=true`, which lint's Gate 179 step sets; a local run without it skips the scan with a note), with `.github/zizmor.yml` (the `self-repository` audit is off with a recorded reason; its `unpinned-uses` policy is the one home of the trusted-publisher list: `actions/*`, `github/*` and `anthropics/*` by ref, everything else by SHA); a finding passes only with a record in `.github/scripts/zizmor-findings-waivers.json` (control and tracker named), and a record matching no finding fails as stale. `.github/actions/_shared/install-zizmor.sh` is the one home of the install (checksum verified before extraction, version checked, `$GITHUB_PATH` last; Gate 194, `verify-install-zizmor.py`). lint's Gate 179 step runs it with the pull request's pin (Gate 178 allows lint no `uses: ./`); `wing-commander-install-zizmor` runs it with the pin beside the composite, for the credential-free gate-suite jobs: board-loop's `gate-suite-fix` and `gate-suite-review-fixup` and implement's `gate-suite-implement-cycle` and `gate-suite-implement-post`, so those suites scan too. There the install is `continue-on-error` without the opt-in, so a failed install skips the scan with the note, and a head that pins another zizmor version than the one installed runs its suite without it on PATH and skips too. implement's retry-leg suite, inside the token-holding implement job, installs none and skips. `verify-untrusted-checkout-local-uses.py` (Gate 178, the one home of that rule; Gates 104 and 125 keep only their own trusted-copy step checks) judges step-level `uses:` references only, not any other action or workflow reference, and fails a job whose `./` action or workflow reference resolves inside a checkout or extracted artifact of untrusted code; `.github/scripts/repo-only-reusable-workflows.json` lists the reusable workflows only this repository calls; a `workflow_call` workflow missing from it is treated as a published stage, not as repo-only. `verify-adopter-event-policy.py` (Gate 177) checks that every event a `wing-commander-*.yml` wrapper listens to appears in the `wc-event-policy` sample in [adoption.md](adoption.md). No change here creates or edits an Actions event policy |
+| workflow-security gates in `lint-workflows.yml` | this repository | with the gate suite | four gates ([spec](../specs/132-workflow-trigger-security/spec.md)). `verify-zizmor.py` (Gate 179) runs the analyser pinned in `.github/scripts/zizmor-pin.txt` (version and release checksum) offline over every workflow and composite action (an analyser that is not installed fails only where `WING_COMMANDER_REQUIRE_ZIZMOR=true`, which lint's Gate 179 step sets; a local run without it skips the scan with a note), with `.github/zizmor.yml` (the `self-repository` audit is off with a recorded reason; its `unpinned-uses` policy is the one home of the trusted-publisher list: `actions/*`, `github/*` and `anthropics/*` by ref, everything else by SHA); a finding passes only with a record in `.github/scripts/zizmor-findings-waivers.json` (control and tracker named), one record per (file, audit, location), and per trigger for a workflow-level `dangerous-triggers` finding (its `trigger` field, which must name a trigger the workflow has), and a record matching no finding fails as stale. `.github/actions/_shared/install-zizmor.sh` is the one home of the install (checksum verified before extraction, version checked, `$GITHUB_PATH` last; Gate 194, `verify-install-zizmor.py`). lint's Gate 179 step runs it with the pull request's pin (Gate 178 allows lint no `uses: ./`); `wing-commander-install-zizmor` runs it with the pin beside the composite, for the credential-free gate-suite jobs: board-loop's `gate-suite-fix` and `gate-suite-review-fixup` and implement's `gate-suite-implement-cycle` and `gate-suite-implement-post`, so those suites scan too. There the install is `continue-on-error` without the opt-in, so a failed install skips the scan with the note, and a head that pins another zizmor version than the one installed runs its suite without it on PATH and skips too. implement's retry-leg suite, inside the token-holding implement job, installs none and skips. `verify-untrusted-checkout-local-uses.py` (Gate 178, the one home of that rule; Gates 104 and 125 keep only their own trusted-copy step checks) judges step-level `uses:` references only, not any other action or workflow reference, and fails a job whose `./` action or workflow reference resolves inside a checkout or extracted artifact of untrusted code; `.github/scripts/repo-only-reusable-workflows.json` lists the reusable workflows only this repository calls; a `workflow_call` workflow missing from it is treated as a published stage, not as repo-only. `verify-adopter-event-policy.py` (Gate 177) checks that every event a `wing-commander-*.yml` wrapper listens to appears in the `wc-event-policy` sample in [adoption.md](adoption.md). No change here creates or edits an Actions event policy |
 | agent grant write boundary (`verify-agent-grant-write-boundary.py`, Gate 200) | this repository | with the gate suite | [spec](../specs/146-agent-grant-write-boundary/spec.md). Resolves each agent step's effective grant (the `wing-commander-tool-args` defaults minus its own `always-deny-tools`, which it proves the action renders whatever override is set; `Bash(*)` counts as bare `Bash`) and fails a raw `git log`/`git diff`/`git show` (each takes `--output=<path>`; the one trusted form is the `git_read.py` wrapper from a read-only pipeline copy), an act-route issue or label write, any agent grant that can put `spec-request` on an issue, a `wing-commander-act-file-issue` step that passes `label: spec-request` (the new-spec issue is a `spec-proposal`), and a root lifecycle whose compose step drops a protected path. `wing-commander-tool-args` takes `always-deny-tools` (denies for every layout, appended after any override) and always renders the `.claude/`, `.git/` and `.wing-commander-pipeline/` Edit/Write denies, once each, whatever `no-write-paths` holds. Write-capable stages read git through the `git_read.py` wrapper in the read-only pipeline checkout (`.wing-commander-pipeline/`, or the board loop's `wc-pristine` snapshot). pr-conversation's act agent holds no issue-create, label or `gh pr edit` tool: the `wing-commander-act-file-issue` composite creates and labels the new-spec issue and labels the needs-permission PR after the agent (only a PR from the branch the stage named for the leg, so a reworded title still matches and no other bot PR is labelled), and intake's root lifecycles get their `spec:` and `stage:spec` labels from a deterministic step. Accepted residual gap: a broad adopter grant (bare `Bash`, `Bash(git:*)`, `Bash(gh:*)`) added through `extra-allowed-tools` is not stopped by prefix denies |
 | token-permission gate in `lint-workflows.yml` (Gate 12) | this repository | with the gate suite | `verify-gate-12-token-permissions.py` checks every `gh`/API call in a workflow or composite against the token it runs under: `github.token` against the job's `permissions:`, an App token against the grant in [setup.md](setup.md) (Contents, Issues and Pull requests write), or, when that token's `actions/create-github-app-token` mint names `permission-*` inputs, against those inputs alone. Under such a narrowed token a `POST .../issues/N/comments` needs issues and pull-requests write, since N may be either; a call site that only posts on one kind is recorded in `.github/scripts/gate-12-comment-target-waivers.json` (target `issue` or `pull-request`, an open tracker cited) and needs that kind's scope alone, and an entry matching no such call fails as stale. `verify-gate-12.py` is its self-test, including mutations that switch each of these rules off |
 | `.github/dependabot.yml` (Dependabot, `github-actions` only) | this repository | weekly, Monday 04:23 UTC; a release is proposed once it is 7 days old; one grouped pull request, at most 2 open | keeps the SHA-pinned third-party actions current ([spec 132](../specs/132-workflow-trigger-security/spec.md) FR-009b): each pin's SHA and its `# vX.Y.Z` comment change together, across `.github/workflows/` and every composite under `.github/actions/` (`_shared/` included). It also proposes tag bumps for the trusted publishers. **Human step before merge:** Dependabot cannot write Gate 170's registers, so the bump pull request fails Gate 170 until you run `python3 .github/scripts/wc_action_pins.py --write` on its branch and push the result (it adds the new refs' rows to `action-runtime-pins.json`, drops the replaced ones, and moves or drops their `action-runtime-waivers.json` waivers), or edit the rows by hand. A human merges every bump pull request; nothing merges them automatically. `wc_action_pins.py --bump [--write]` does a bump by hand |
@@ -270,6 +270,20 @@ another way.
 "A human" includes a Claude Code session acting on the owner's instruction
 under the owner's GitHub account; see the [README](../README.md#how-this-repository-is-operated).
 
+Every merge above is decided by one thing: the merge-evidence verdict,
+computed fresh for the exact head at the moment of the merge
+(`wc_merge_evidence.fresh_verdict()`; a session runs
+`python3 -I .github/scripts/wc_merge_evidence.py verdict --pr N --head SHA`,
+which exits 0 only on a pass). The board loop's and the lifecycle gate's
+mergers keep only their own switches (`WING_COMMANDER_BOARD_AUTO_MERGE`, the
+board loop's and the review gate's kill switches, and
+`WING_COMMANDER_LIFECYCLE_AUTO_MERGE`) and the handling of a refusal from
+GitHub; a verdict that cannot be read, is incomplete, or names a head that has
+moved is no verdict and no merge. The ledger below is never read to decide.
+The same verdict is posted as the `wing-commander/merge-evidence` commit status
+on a pull request's head by a separate App (see
+[Merge-evidence status](#merge-evidence-status)).
+
 What the [merge evidence audit](#housekeeping-and-observability) records
 about these merges, and changes none of them: for each pull request into
 `main`, a verdict on the exact head, and for each merge of the last 30 days
@@ -284,9 +298,35 @@ counted; the audit links a decision record on the merge entry. Every kind also n
 green checks with the gate suite among them, so a pull request with no checks
 reads unmet.
 
+Each audit entry also says whether the merge was enforced: whether a passing
+`wing-commander/merge-evidence` status from the posting App stood on the head
+at the merge (`status`), what state the repository's ruleset was in then
+(`ruleset`: `no ruleset`, `active`, `active (bypass list not empty)`,
+`active (integration_id not set)`, `inactive (break-glass)` or `not read`), and
+`enforced`, true only for a present status under an `active` ruleset. The
+section lists ruleset switch-offs, widened bypass lists, and edits after which
+a ruleset no longer requires the status on `main`. Reading rulesets needs the audit App
+(Administration: read); without it every entry says `not read`, never `active`.
+
 Also always the owner's: promoting a `spec-proposal` to `spec-request`,
 answering a clarification question no earlier decision settles, model tier
 and spend, credentials, App permissions and repository variables.
+
+### Merge-evidence status
+
+`wing-commander-merge-evidence-status.yml` posts the commit status
+`wing-commander/merge-evidence` (state `success`, or `failure` only as an
+overwrite of its own earlier `success` on the same head when the verdict no
+longer passes or cannot be read; never `pending` or `error`) on each open pull
+request into the default branch whose fresh verdict passes. It runs every ten minutes, on `pull_request_target` (opened,
+synchronized, reopened, ready) and after the PR-time lint workflow completes.
+Two jobs split the work: `verdicts` reads with `github.token` and writes a plan;
+`post` alone holds the posting App's credential, through the
+`merge-evidence-status` environment, and writes nothing but that status. It
+checks out the default branch only. Nothing requires the status until the owner
+applies `.github/rulesets/main-merge-evidence.json`
+([docs/setup.md](setup.md#6-optional-enforce-the-merge-evidence-verdict-spec-147));
+nothing in this repository applies it.
 
 ## Kill switches
 
@@ -317,6 +357,7 @@ unless the step reads it through `wc_board_status._switch_on`.
 | `WING_COMMANDER_PROOF_LIST_PAUSED` | the daily proof-list build; the section then shows "paused" |
 | `WING_COMMANDER_MERGE_REDRIVE_PAUSED` | the merge re-drive step (`wing-commander-merge-redrive.yml`): on a push to the default branch that merged a change only Actions runs, it dispatches one run through `GITHUB_TOKEN` (`actions: write`, `issues: write`, `pull-requests: write` on its one job, no agent, never `board-loop.yml`, never a paused or agent-bearing wrapper) and posts one candidate record or set-apart notice on the PR; a board-owned PR is the board loop's, not this step's. The proof list shows each entry's attempt status and Board status lists unconfirmed candidates. A candidate is never a proof |
 | `WING_COMMANDER_MERGE_EVIDENCE_PAUSED` | the merge evidence audit's hourly verdicts and daily audit; the section then shows "paused" |
+| `WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED` | posting the merge-evidence status (no status is posted or changed while set; mergers still read the verdict) |
 | `WING_COMMANDER_FEATURE_HEALTH_PAUSED` | the daily feature-health build; the section then shows "paused" |
 | `WING_COMMANDER_METRICS_PAUSED` | metrics records |
 | `WING_COMMANDER_DECIDED_ALERTS_PAUSED` | the decided-alert dismissal; the run summary then says "paused" |
@@ -330,6 +371,7 @@ All times UTC.
 
 | When | Workflow |
 |---|---|
+| every 10 minutes | merge-evidence status |
 | hourly at :07 | merge evidence verdicts |
 | hourly at :13 | board loop |
 | every 10 minutes from :07 (:07, :17, :27, :37, :47, :57) | lifecycle review gate |
@@ -418,9 +460,13 @@ tables above. No kill switch is set except spec PR review's.
   `WING_COMMANDER_BOARD_AUTO_MERGE`, `WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS`,
   `WING_COMMANDER_LIFECYCLE_AUTO_MERGE` and `WING_COMMANDER_BOARD_BACKLOG_LINES`.
 - Nothing enforces the three-lifecycle limit in implement.
-- The merge evidence audit records after the fact and blocks nothing: a
-  session's merge of its own fix PR is still checked by nothing before it
-  happens. It cannot tell a session's merge from the owner's (both merge under
+- The merge evidence audit records after the fact and blocks nothing; what
+  blocks is the verdict every merger reads, and, once the owner applies the
+  shipped ruleset, the posted status. After a ruleset is applied a merger can
+  still meet GitHub's refusal on a head whose status is not yet posted (up to
+  about ten minutes after its checks finish); it hands the PR to a maintainer.
+  A session's merge of its own fix PR is checked by the verdict its CLAUDE.md
+  rule has it compute, which nothing enforces for a session. The audit cannot tell a session's merge from the owner's (both merge under
   the owner's account), a pull request merged within an hour of opening has
   only a reconstructed verdict, and spec PRs read unmet while they have no
   checks. A maintainer PR (a session's fix PR) reads met only on the shared
@@ -444,9 +490,10 @@ tables above. No kill switch is set except spec PR review's.
   deleted after a squash-merge, whose head commits are not in the checkout.
   That is the count as defined (a run that cannot be placed on this
   repository's history), so it is kept, not trimmed.
-- Nothing outside a session checks that session's own merge of a fix PR.
-  `main` has no branch protection, and the separate session's validation
-  is a report on the pull request, posted under the owner's account.
+- Nothing outside a session checks that session's own merge of a fix PR until
+  the owner applies the shipped ruleset. `main` has no branch protection by
+  default, and the separate session's validation is a report on the pull
+  request, posted under the owner's account.
 
 ## Keeping this current
 

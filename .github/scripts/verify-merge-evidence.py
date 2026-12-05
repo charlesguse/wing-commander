@@ -162,8 +162,15 @@ def _without_maintainer_comments(snap, bot_login):
 
 
 def case_dirs(prefix):
-    return sorted(d for d in os.listdir(FIXTURES) if d.startswith(prefix)
-                  and os.path.isdir(os.path.join(FIXTURES, d)))
+    found = [d for d in os.listdir(FIXTURES) if d.startswith(prefix)
+             and os.path.isdir(os.path.join(FIXTURES, d))]
+    if prefix == "verdict-":
+        # tasks.md T003: one case per moved merger-only condition.
+        nested = os.path.join(FIXTURES, "moved-conditions")
+        if os.path.isdir(nested):
+            found += ["moved-conditions/" + d for d in os.listdir(nested)
+                      if os.path.isdir(os.path.join(nested, d))]
+    return sorted(found)
 
 
 def check_verdicts(base_doc, evaluate=None):
@@ -223,7 +230,8 @@ def check_audits(base_doc):
         ledger = me.empty_ledger()
         for rec in case.get("ledger") or []:
             me.replace_record(ledger, rec)
-        cut = me.cut_snapshot(snap, merge["merged_at"])
+        # The replay reads the backstop result the ledger recorded (#1528).
+        cut = me.with_ledger_backstop(me.cut_snapshot(snap, merge["merged_at"]), ledger, merge["merged_at"])
         verdict = me.evaluate(cut, base_doc["bot_login"], NOW)
         try:
             me.validate_record(verdict)
@@ -238,6 +246,13 @@ def check_audits(base_doc):
             first = {c["name"]: c for c in verdict["conditions"]}.get(verdict["first_unmet"] or "", {})
             if exp["reason_contains"] not in first.get("reason", ""):
                 problems.append("{0}: reason {1!r} lacks {2!r}".format(name, first.get("reason"), exp["reason_contains"]))
+        by_name = {c["name"]: c for c in verdict["conditions"]}
+        for cname, result in (exp.get("result_of") or {}).items():
+            if by_name.get(cname, {}).get("result") != result:
+                problems.append("{0}: condition {1} is not {2}".format(name, cname, result))
+        for cname in exp.get("absent") or []:
+            if cname in by_name:
+                problems.append("{0}: condition {1} is evaluated, expected it left out".format(name, cname))
         if "prior_result" in exp and (entry["prior_record_result"] or {}).get("result") != exp["prior_result"]:
             problems.append("{0}: prior record result {1}".format(name, entry["prior_record_result"]))
         if "left_out" in exp and cut["left_out"] != exp["left_out"]:
@@ -258,6 +273,48 @@ def check_audits(base_doc):
                 problems.append("{0}: window {1} / {2} entries".format(name, window["start"], section["counts"]))
             if "- #" not in section["names_only"] or section["full"].count("\n- #") != exp["section_entries"]:
                 problems.append("{0}: a rendered form drops an entry".format(name))
+    return problems
+
+
+def check_enforcement():
+    """Spec 147 FR-018 to FR-020 (tasks.md T029): the status's presence, the
+    five ruleset states, `enforced`, and the ruleset events, each by fixture."""
+    problems = []
+    doc = load("enforcement", "cases.json")
+    templates, merged_at, slug = doc["templates"], doc["merged_at"], doc["slug"]
+    for case in doc["status"]:
+        got = me.status_field(case["statuses"], slug, merged_at)
+        if got["state"] != case["expect"] or len(got["found"]) != case["found"]:
+            problems.append("enforcement status {0}: got {1}, expected {2} with {3} found".format(
+                case["name"], got, case["expect"], case["found"]))
+    for case in doc["ruleset"]:
+        rulesets = None if case["rulesets"] is None else [templates[n] for n in case["rulesets"]]
+        got = me.ruleset_field(rulesets)
+        if got != case["expect"] or got not in me.RULESET_STATES:
+            problems.append("enforcement ruleset {0}: got {1!r}, expected {2!r}".format(case["name"], got, case["expect"]))
+    for case in doc["enforced"]:
+        entry = me.build_audit_entry(
+            {"pr": 1, "merged_commit": "c" * 40, "last_head": "a" * 40, "merged_at": merged_at, "merged_by": "x"},
+            {"kind": "board-fix", "first_unmet": None}, me.empty_ledger(), {})
+        entry.update(status={"state": case["status"], "found": []}, ruleset=case["ruleset"])
+        entry["enforced"] = entry["status"]["state"] == "present" and entry["ruleset"] == "active"
+        if entry["enforced"] != case["expect"]:
+            problems.append("enforcement {0}: enforced is {1}".format(case["name"], entry["enforced"]))
+    # With nothing read, an entry never claims enforcement (FR-019).
+    bare = me.build_audit_entry(
+        {"pr": 1, "merged_commit": "c" * 40, "last_head": "a" * 40, "merged_at": merged_at, "merged_by": "x"},
+        {"kind": "board-fix", "first_unmet": None}, me.empty_ledger())
+    if bare["enforced"] or bare["ruleset"] != "not read" or bare["status"]["state"] != "not read":
+        problems.append("enforcement: an entry with nothing read claims {0}".format(
+            (bare["enforced"], bare["ruleset"], bare["status"]["state"])))
+    if me.rulesets_at(None, merged_at) is not None or me.read_ruleset_versions("o/r", None) is not None:
+        problems.append("enforcement: a missing token or unread rulesets did not stay `not read`")
+    events = doc["events"]
+    history = {name: [{"updated_at": v["updated_at"], "ruleset": templates[v["ruleset"]]} for v in versions]
+               for name, versions in events["history"].items()}
+    got = me.ruleset_events(history, events["window"])
+    if got != events["expect"]:
+        problems.append("enforcement events: got {0}, expected {1}".format(got, events["expect"]))
     return problems
 
 
@@ -905,13 +962,16 @@ def check_guard_negatives(text, action):
 
 
 def check_no_reader(files=None):
-    """FR-019: no merge job or rule mentions the artifacts or the module."""
+    """Spec 125 FR-019 as spec 147 FR-003 amends it: a merge path reads the
+    verdict fresh (wc_merge_evidence.fresh_verdict) but never the ledger or
+    the audit's section, which only record what happened."""
     problems = []
-    needles = (me.LEDGER_ARTIFACT, me.SECTION_ARTIFACT, "wc_merge_evidence", "merge-evidence")
+    needles = (me.LEDGER_ARTIFACT, me.SECTION_ARTIFACT, me.LEDGER_FILE, me.SECTION_FILE)
     for rel, text in (files or {r: read(r) for r in NO_READER_FILES}).items():
         for needle in needles:
             if needle in text:
-                problems.append("{0} references {1}: a merge path must read none of this feature".format(rel, needle))
+                problems.append("{0} references {1}: a merge path never reads the ledger or the audit "
+                                "section".format(rel, needle))
     return problems
 
 
@@ -1548,6 +1608,15 @@ def check_runtime_shared_review_artifact_read(base_doc):
     return problems
 
 
+def check_ledger_backstop_noticed(base_doc):
+    """Shown to fail (#1528): a replay that drops the ledger read leaves a
+    recorded backstop breach unnoticed, and the audit fixtures say so."""
+    with _Patched(with_ledger_backstop=lambda cut, ledger, merged_at: cut):
+        if not check_audits(base_doc):
+            return ["self-check: an audit replay that drops the ledger's backstop result was not noticed"]
+    return []
+
+
 def check_runtime_shared_review_reads_noticed(base_doc):
     """Shown to fail: when neither snapshot path reaches the read (the kind
     never comes out maintainer), the runtime check says so."""
@@ -1559,7 +1628,8 @@ def check_runtime_shared_review_reads_noticed(base_doc):
 
 def main():
     base_doc = load("_base.json")
-    problems = check_verdicts(base_doc) + check_audits(base_doc) + check_ledger() + check_download_errors() \
+    problems = check_verdicts(base_doc) + check_audits(base_doc) + check_enforcement() + check_ledger() \
+        + check_download_errors() \
         + check_review_round1() + check_review_round2() + check_review_round3_rollup() \
         + check_review_round3_open() + check_review_round3_kind() + check_review_round3_linked_issue()
     problems += check_cancelled_superseded_reason()
@@ -1573,6 +1643,7 @@ def main():
     problems += check_round5_truncated_comments()
     problems += check_round5_base_branch(base_doc)
     problems += check_record_type(base_doc) + check_shared_review_noticed(base_doc)
+    problems += check_ledger_backstop_noticed(base_doc)
     problems += check_runtime_shared_review_reads(base_doc) + check_runtime_shared_review_reads_noticed(base_doc)
     problems += check_runtime_shared_review_artifact_read(base_doc)
     if not check_sc003(directory=os.path.join(FIXTURES, "_none_")):
