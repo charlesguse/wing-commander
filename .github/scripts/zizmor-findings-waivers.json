@@ -4,6 +4,7 @@
       "file": ".github/workflows/red-main-handoff.yml",
       "audit": "dangerous-triggers",
       "location": "workflow",
+      "trigger": "workflow_run",
       "reason": "workflow_run on the gate suite's runs of main (specs/140-red-main-board-handoff); owner decision 2026-12-04. A fork branch named main still reaches it, so red_main_handoff.decide() acts only on push, schedule or workflow_dispatch runs and ignores the rest. It checks out the default branch without credentials and runs no code from the triggering run; the workflow-level token is permissions: {}.",
       "control": "trusted-events-only",
       "issue": "#889",
