@@ -51,12 +51,14 @@ def weakens(change):
     reasons = []
     for entry in change.get("files") or []:
         path = entry.get("path") or ""
-        if script and path == script:
-            reasons.append("script:" + path)
-        elif fixtures_dir and path.startswith(fixtures_dir):
-            reasons.append("fixture:" + path)
-        elif path in waivers:
-            reasons.append("waiver:" + path)
+        # A rename reports only the new path; the old one counts too.
+        old = entry.get("previous_path") or ""
+        if script and script in (path, old):
+            reasons.append("script:" + (old if old == script else path))
+        elif fixtures_dir and (path.startswith(fixtures_dir) or old.startswith(fixtures_dir)):
+            reasons.append("fixture:" + (path if path.startswith(fixtures_dir) else old))
+        elif path in waivers or old in waivers:
+            reasons.append("waiver:" + (path if path in waivers else old))
         elif suite and path == suite:
             if entry.get("patch") is None:
                 # GitHub omits the patch of a large file; an unseen change to the
@@ -164,10 +166,10 @@ def weakens_for_gates(payload):
         if not script:
             # Unrecognised gate: any edit to a verifier or its fixtures counts.
             for entry in payload.get("files") or []:
-                path = entry.get("path") or ""
-                if path.startswith(".github/scripts/verify-") or path.startswith(
-                        ".github/scripts/tests/"):
-                    reasons.append("unrecognised-gate:" + path)
+                for path in (entry.get("path") or "", entry.get("previous_path") or ""):
+                    if path.startswith(".github/scripts/verify-") or path.startswith(
+                            ".github/scripts/tests/"):
+                        reasons.append("unrecognised-gate:" + path)
     reasons = list(dict.fromkeys(reasons))
     return {"weakens": bool(reasons), "reasons": reasons}
 

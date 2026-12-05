@@ -51,6 +51,8 @@ import sys
 
 import yaml
 
+from red_main_handoff import NO_FAILED_JOB
+
 # The files check_action_bump() may read pins from, as `git ls-files`
 # pathspecs: workflows (either extension, #521) and local composite action
 # manifests (#521). The one home for this list -- board-loop.yml's decide
@@ -423,7 +425,7 @@ def check_red_main_green(red_main):
     if not gates or not url or conclusion not in ("success", "failure"):
         return None
     failed = set(latest.get("failed_gates") or [])
-    if conclusion == "failure" and not failed:
+    if conclusion == "failure" and (not failed or failed == {NO_FAILED_JOB}):
         return None
     if any(gate in failed for gate in gates):
         return None

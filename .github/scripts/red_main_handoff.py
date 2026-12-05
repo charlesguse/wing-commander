@@ -288,7 +288,7 @@ def jobs_from_pages(text):
 
 
 def main(argv):
-    commands = ("decide", "outcome", "body", "evidence", "latest-run", "jobs")
+    commands = ("decide", "outcome", "body", "evidence", "latest-run", "jobs", "gates")
     if len(argv) != 2 or argv[1] not in commands:
         print("usage: red_main_handoff.py {0} < input.json".format("|".join(commands)),
               file=sys.stderr)
@@ -305,6 +305,9 @@ def main(argv):
         run = latest_run(payload)
         if run is not None:
             print(json.dumps(run))
+    elif argv[1] == "gates":
+        # {body} (an issue, as `gh issue view --json body`) -> its gates: entries.
+        print(json.dumps(parse(payload.get("body"))["gates"]))
     elif argv[1] == "evidence":
         print(json.dumps(close_evidence(payload)))
     elif argv[1] == "decide":

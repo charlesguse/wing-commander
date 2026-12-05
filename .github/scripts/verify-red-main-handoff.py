@@ -20,9 +20,6 @@ default-branch event allow-list lives only in red_main_handoff.py
 (`latest-run`) and the flattening of a run's paginated job listing there too
 (`jobs`); SINGLE_HOME_FILES fails an inline copy of either in the composite
 or board-loop.yml.
-
-NOTE ON GATE NUMBERING: first registered as Gate 195; renumbered to 197
-because spec 136's gate took 195 on main first.
 """
 import importlib.util
 import json

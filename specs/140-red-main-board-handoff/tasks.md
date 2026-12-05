@@ -236,7 +236,7 @@ MVP = Phases 1-3 (US1) plus US2 (needed so flaky failures don't spend agent runs
 
 ## Review Gate Round 4 Findings
 
-- [ ] Review finding: red_main_green closes a red-main item when the failing run's jobs are unreadable (placeholder gate counts as green)
+- [x] Review finding: red_main_green closes a red-main item when the failing run's jobs are unreadable (placeholder gate counts as green)
 
   gates_from_jobs returns the non-empty placeholder 'step:(unknown) / (no failed job found)' for an empty jobs list, so the failure-and-no-failed-gates guard never fires and the item is closed while main is red.
 
@@ -244,7 +244,7 @@ MVP = Phases 1-3 (US1) plus US2 (needed so flaky failures don't spend agent runs
 
   Detail: Latest suite run is failure but the jobs API returns no jobs or a job fails at Set up job; failed_gates is the placeholder, not in the item's gates, so check_red_main_green returns evidence. Fix: treat a failure run whose only failed gate is the placeholder as unreadable and return None.
 
-- [ ] Review finding: Weakened-gate check ignores previous_filename, so renaming a gate script or fixtures away is not detected
+- [x] Review finding: Weakened-gate check ignores previous_filename, so renaming a gate script or fixtures away is not detected
 
   The step reads the PR files API and uses only .filename; a renamed file appears under its new path only, so the script, fixture and waiver path matches miss it.
 
@@ -252,7 +252,7 @@ MVP = Phases 1-3 (US1) plus US2 (needed so flaky failures don't spend agent runs
 
   Detail: Renaming .github/scripts/tests/x/case-1/expected.json or verify-x.py makes weakens() return false and the PR auto-merges. Fix: also emit previous_filename and match it in weakens().
 
-- [ ] Review finding: Gate-weakening check fails open when issue labels cannot be read after three tries
+- [x] Review finding: Gate-weakening check fails open when issue labels cannot be read after three tries
 
   The step warns and exits 0, leaving weakens:false, so a red-main fix PR that weakens its gate is merged with no hold.
 
@@ -260,7 +260,7 @@ MVP = Phases 1-3 (US1) plus US2 (needed so flaky failures don't spend agent runs
 
   Detail: gh issue view returns 5xx or a rate limit three times in a row; board-merge-weakens.json stays weakens:false. Fix: hold the merge for this pass (without board:stalled) and re-check next pass, or fail closed.
 
-- [ ] Review finding: Event list, suite file name and gates parsing duplicated in board-loop.yml instead of red_main_handoff.py
+- [x] Review finding: Event list, suite file name and gates parsing duplicated in board-loop.yml instead of red_main_handoff.py
 
   push|schedule|workflow_dispatch, lint-workflows.yml and a jq startswith('- gate:') parse are re-derived in the workflow, though red_main_handoff.py owns them (DEFAULT_BRANCH_EVENTS, parse).
 
@@ -269,7 +269,7 @@ MVP = Phases 1-3 (US1) plus US2 (needed so flaky failures don't spend agent runs
 
   Detail: Violates CLAUDE.md 'Shared logic has exactly one home'. Fix: have the evidence subcommand filter events and expose the gates parse as a subcommand.
 
-- [ ] Review finding: _changed_lines drops removed lines starting with '--' or '---' as if they were diff headers
+- [x] Review finding: _changed_lines drops removed lines starting with '--' or '---' as if they were diff headers
 
   GitHub's per-file patch has no ---/+++ headers, so a removed line whose content begins with '--' (a '--strict' flag line) is skipped and cannot trigger args, step-delete or neutered.
 
@@ -277,7 +277,7 @@ MVP = Phases 1-3 (US1) plus US2 (needed so flaky failures don't spend agent runs
 
   Detail: Removing '-  --strict' from a suite workflow yields patch line '---  --strict', which is ignored, so no args: reason is raised. Fix: remove the header skip.
 
-- [ ] Review finding: Stale gate-renumbering history note in verify-red-main-handoff.py docstring
+- [x] Review finding: Stale gate-renumbering history note in verify-red-main-handoff.py docstring
 
   Docstring says the gate was first registered as Gate 195 and renumbered to 197; the note is not load-bearing and will mislead readers.
 

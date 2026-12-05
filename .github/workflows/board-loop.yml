@@ -7037,8 +7037,10 @@ jobs:
             sleep $((try * 3))
           done
           if [ -z "$issue" ]; then
-            echo "::warning::board-loop merge: could not read issue #$ISSUE_NUMBER's labels after 3 tries -- the gate-weakening check is skipped for PR #$PR_NUMBER."
-            exit 0
+            # Fail the step (no later step runs) so nothing merges this pass;
+            # the next pass re-checks. No board:stalled is applied.
+            echo "::error::board-loop merge: could not read issue #$ISSUE_NUMBER's labels after 3 tries -- PR #$PR_NUMBER is not merged this pass."
+            exit 1
           fi
           printf '%s' "$issue" | jq -e '[.labels[].name] | index("red-main")' > /dev/null || exit 0
           # Pin the check to the head it reads; the merge refuses a different head.
@@ -7046,7 +7048,7 @@ jobs:
             || fail_closed "could not read the PR's head"
           echo "$head_sha" > "$RUNNER_TEMP/board-merge-weakens-head.txt"
           if ! files="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --paginate \
-            --jq '.[] | {path: .filename, status: .status, patch: .patch}' | jq -s '.')"; then
+            --jq '.[] | {path: .filename, previous_path: .previous_filename, status: .status, patch: .patch}' | jq -s '.')"; then
             fail_closed "could not read the PR's files"
           fi
           if ! suite_text="$(gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/lint-workflows.yml?ref=main" -H 'Accept: application/vnd.github.raw' 2>/dev/null)"; then
@@ -7055,10 +7057,13 @@ jobs:
           if ! waivers="$(gh api "repos/$GITHUB_REPOSITORY/git/trees/main?recursive=1" --jq '[.tree[].path | select(startswith(".github/scripts/") and endswith("waivers.json"))]' 2>/dev/null)"; then
             fail_closed "could not list the waiver registers"
           fi
+          # The item's gates: red_main_handoff.py owns the managed-block parse.
+          gates="$(printf '%s' "$issue" | python3 -I "$RUNNER_TEMP/wc-pristine/scripts/red_main_handoff.py" gates)" \
+            || fail_closed "could not parse the item's gates"
           # scripts_dir: main's verifiers, read for the fixture directories each names.
-          printf '%s' "$issue" | jq --argjson files "$files" --arg suite "$suite_text" --argjson waivers "$waivers" \
+          printf '%s' "$issue" | jq --argjson gates "$gates" --argjson files "$files" --arg suite "$suite_text" --argjson waivers "$waivers" \
             --arg scripts "$RUNNER_TEMP/wc-pristine/scripts" \
-            '{gates: ([.body // "" | split("\n")[] | select(startswith("- gate:") or startswith("- step:")) | .[2:]]),
+            '{gates: $gates,
               suite_workflow: ".github/workflows/lint-workflows.yml", suite_text: $suite,
               waiver_paths: $waivers, scripts_dir: $scripts, files: $files}' \
             | python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_gate_weakening.py" gates > "$out" \
