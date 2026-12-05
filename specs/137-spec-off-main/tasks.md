@@ -43,8 +43,8 @@ Workflow comments are byte-compared by gates, so treat comment edits as code edi
 
 **Independent Test**: Drive a series lifecycle to the final PR and confirm its diff adds the spec directory and the gate suite ran.
 
-- [ ] T015 [US2] In `.github/workflows/finalize.yml`, confirm the final PR's diff includes the feature's spec directory under `series` and that the gate suite triggers on its head; fix any filter that excludes it (FR-010)
-- [ ] T016 [US2] Add a check to `.github/scripts/verify-series-layout-wiring.py` that no stage PR other than the final PR is created with base `main` under `series`, excluding PR-conversation spin-off PRs (FR-010)
+- [x] T015 [US2] In `.github/workflows/finalize.yml`, confirm the final PR's diff includes the feature's spec directory under `series` and that the gate suite triggers on its head; fix any filter that excludes it (FR-010)
+- [x] T016 [US2] Add a check to `.github/scripts/verify-series-layout-wiring.py` that no stage PR other than the final PR is created with base `main` under `series`, excluding PR-conversation spin-off PRs (FR-010)
 
 ## Phase 5: User Story 3 - The approved spec stays a fixed reference (P1)
 
@@ -62,7 +62,7 @@ Workflow comments are byte-compared by gates, so treat comment edits as code edi
 
 **Independent Test**: With the switch on, drive a lifecycle whose spec is on `main` through to finalize.
 
-- [ ] T020 [US4] Add legacy fixtures to `.github/scripts/verify-series-layout-wiring.py` for a lifecycle with no `layout`, and for a draft PR open against `main` at switch time, asserting every stage takes the legacy path and the final review skips the approval check (FR-013)
+- [x] T020 [US4] Add legacy fixtures to `.github/scripts/verify-series-layout-wiring.py` for a lifecycle with no `layout`, and for a draft PR open against `main` at switch time, asserting every stage takes the legacy path and the final review skips the approval check (FR-013)
 
 ## Phase 7: User Story 5 - A repository chooses the behaviour (P2)
 
@@ -70,7 +70,7 @@ Workflow comments are byte-compared by gates, so treat comment edits as code edi
 
 **Independent Test**: Run intake with the variable unset, then set, and compare the PR base.
 
-- [ ] T021 [US5] Add checks to `.github/scripts/verify-series-layout-wiring.py` that no stage workflow other than the wrapper reads `WING_COMMANDER_SPEC_LAYOUT`, that the input default is `main`, and that stages read `layout` from `spec-meta.json` (FR-011, FR-012)
+- [x] T021 [US5] Add checks to `.github/scripts/verify-series-layout-wiring.py` that no stage workflow other than the wrapper reads `WING_COMMANDER_SPEC_LAYOUT`, that the input default is `main`, and that stages read `layout` from `spec-meta.json` (FR-011, FR-012)
 - [x] T022 [P] [US5] Document the variable, the two layouts and the recorded `layout` field in `docs/reference.md` and `docs/setup.md`
 
 ## Phase 8: User Story 6 - Numbering, visibility, clean-up (P3)

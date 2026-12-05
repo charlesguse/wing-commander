@@ -51,6 +51,33 @@ def check_intake(text):
     return bad
 
 
+def check_stage_pr_bases(plan_text, tasks_text, finalize_text):
+    """FR-010: only the final PR has base main; plan/tasks PRs base on the feature branch."""
+    bad = []
+    for name, text in (("plan.yml", plan_text), ("tasks.yml", tasks_text)):
+        bases = re.findall(r"gh pr create --base (.*?) \\?\n", text)
+        if not bases:
+            bad.append(f"{name}: no `gh pr create --base` found")
+        for b in bases:
+            if "inputs.spec-prefix" not in b:
+                bad.append(f"{name}: stage PR base {b} is not the feature branch")
+    if 'gh pr create --base "$DB" --head "${SPEC_PREFIX}$SLUG"' not in finalize_text:
+        bad.append("finalize.yml: final PR is no longer feature branch -> default branch")
+    return bad
+
+
+def check_legacy_path(plan_text):
+    """FR-011/FR-013: plan reads layout from spec-meta; a missing layout is main."""
+    bad = []
+    if "id: layout" not in plan_text or "layout=series" not in plan_text:
+        bad.append("plan.yml does not read the recorded layout from spec-meta.json")
+    if 'echo "layout=main" >> "$GITHUB_OUTPUT"' not in plan_text:
+        bad.append("plan.yml no longer defaults a lifecycle with no layout to main")
+    if "steps.meta.outputs.layout == 'series'" not in plan_text:
+        bad.append("plan.yml approval-point record is not gated on layout == series")
+    return bad
+
+
 def check_var_readers(files):
     bad = []
     for name, text in files.items():
@@ -66,6 +93,7 @@ def main():
     intake = read("intake.yml")
     files = {n: read(n) for n in sorted(os.listdir(WF)) if n.endswith(".yml")}
     bad = check_plan_wrapper(plan) + check_intake(intake) + check_var_readers(files)
+    bad += check_stage_pr_bases(files["plan.yml"], files["tasks.yml"], files["finalize.yml"])
     if "vars.WING_COMMANDER_SPEC_LAYOUT" not in files["wing-commander-1-intake.yml"]:
         bad.append("wing-commander-1-intake.yml no longer passes the layout variable")
 
@@ -77,6 +105,17 @@ def main():
         (check_intake, intake.replace('"layout": "series"', '"layout": "x"')),
         (check_var_readers, {**files, "plan.yml": "x: ${{ vars.WING_COMMANDER_SPEC_LAYOUT }}"}),
     ]
+    bad += check_legacy_path(files["plan.yml"])
+    for pm in (files["plan.yml"].replace('echo "layout=main"', 'echo "x"'),
+               files["plan.yml"].replace("steps.meta.outputs.layout == 'series'", "true")):
+        if not check_legacy_path(pm):
+            bad.append("self-test: check_legacy_path did not fail on a mutated input")
+    for mutated in (
+        (files["plan.yml"].replace("gh pr create --base ${{ inputs.spec-prefix }}", "gh pr create --base main "), files["tasks.yml"], files["finalize.yml"]),
+        (files["plan.yml"], files["tasks.yml"], files["finalize.yml"].replace('--base "$DB"', '--base x')),
+    ):
+        if not check_stage_pr_bases(*mutated):
+            bad.append("self-test: check_stage_pr_bases did not fail on a mutated input")
     for fn, mutated in mutants:
         if not fn(mutated):
             bad.append(f"self-test: {fn.__name__} did not fail on a mutated input")
