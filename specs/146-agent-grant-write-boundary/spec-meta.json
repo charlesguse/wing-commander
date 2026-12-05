@@ -2,7 +2,7 @@
   "issue": 1505,
   "spec_dir": "specs/146-agent-grant-write-boundary",
   "feature_num": "146",
-  "stage": "implement",
+  "stage": "review",
   "iteration": 8,
   "spec_branch": "spec/146-agent-grant-write-boundary",
   "truncated_count": 0,
