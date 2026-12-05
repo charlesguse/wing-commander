@@ -819,10 +819,12 @@ jobs:
       # Spec 114 (MF-46): replace the agent-writable pipeline checkout before
       # any step runs pipeline code -- see clarify.yml.
       - name: Remove the agent-writable pipeline checkout (post-agent)
+        id: pipeline-rm
         if: always() && steps.summarize.outcome != 'skipped'
         run: rm -rf -- .wing-commander-pipeline
 
       - name: Re-checkout pipeline repository (post-agent)
+        id: pipeline-recheckout
         if: always() && steps.summarize.outcome != 'skipped'
         uses: actions/checkout@v7
         with:
@@ -840,7 +842,7 @@ jobs:
       # agent verdict").
       - name: Check agent changes stay inside the project folder
         id: containment
-        if: "!cancelled() && steps.summarize.outcome != 'skipped' && steps.project.outputs.project != ''"
+        if: "!cancelled() && steps.summarize.outcome != 'skipped' && steps.project.outputs.project != '' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'"
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-containment
         with:
@@ -852,7 +854,7 @@ jobs:
       # below -- see specs/037-agent-turn-budget-guard/data-model.md.
       - name: Compute agent run verdict
         id: summarize-verdict
-        if: always() && steps.summarize.outcome != 'skipped'
+        if: always() && steps.summarize.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-verdict
         with:
           intended-turns: ${{ inputs.max-turns }}
@@ -897,7 +899,7 @@ jobs:
       # Surface this run's own metrics in the run summary (see intake stage).
       - name: Agent run metrics summary
         id: metrics-summary
-        if: always() && steps.summarize.outcome != 'skipped'
+        if: always() && steps.summarize.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'
         # Belt-and-braces for the action's own "never fail the job" contract.
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-metrics-summary
