@@ -2,7 +2,7 @@
   "issue": 1504,
   "spec_dir": "specs/145-contain-implement-retry-chain",
   "feature_num": "145",
-  "stage": "implement",
+  "stage": "stalled",
   "iteration": 7,
   "spec_branch": "spec/145-contain-implement-retry-chain",
   "truncated_count": 0,
