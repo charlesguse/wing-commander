@@ -2,7 +2,7 @@
   "issue": 1249,
   "spec_dir": "specs/149-one-decision-backlog-route",
   "feature_num": "149",
-  "stage": "review",
+  "stage": "implement",
   "iteration": 5,
   "spec_branch": "spec/149-one-decision-backlog-route",
   "truncated_count": 0,

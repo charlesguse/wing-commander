@@ -186,3 +186,72 @@ MVP is User Story 1 (the whole feature per the spec); US2 follows as a small inc
   The diff changes 'outside = bs.render(' to 'outside =bs.render(' on a line the PR has no reason to touch.
 
   - .github/scripts/verify-board-status.py
+
+## Review Gate Round 2 Findings
+
+- [ ] Review finding: Claiming an answered backlog line writes an empty detail that verify() rejects, then drops the answered carry on retry
+
+  The progress claim with empty detail yields `answered:<opt> <id>`, but verify() compares against the sanitised empty string, so the edit fails or retries and the retry rewrites the token without the carry.
+
+  - .github/scripts/board_backlog_edit.py
+  - .github/scripts/board_backlog_lines.py
+
+  Detail: Add a progress case in verify() that accepts an ANSWERED_DETAIL_RE detail, and keep the carry in annotate() for an in-progress to in-progress rewrite.
+
+- [ ] Review finding: held=true line marker is never posted, so the answered-line restore path is dead
+
+  The only render_line_marker caller passes held=False, so answer_records never sees held=true and treats a hand-deleted held answered token as withdrawn.
+
+  - .github/scripts/board_decision_answer.py
+  - .github/workflows/board-loop.yml
+
+  Detail: Tests pass only because fixtures hand-write a held=true marker that production never produces.
+
+- [ ] Review finding: Custom answer re-runs route-propose, which can return fix-one-decision again and re-ask, dropping the answer binding
+
+  normalize_category accepts fix-one-decision for a backlog line, so a second question is posted and ask-claimed rewrites the in-progress token to asked, losing the answered carry.
+
+  - .github/workflows/board-loop.yml
+  - .github/scripts/board_route_backstop.py
+
+  Detail: Treat fix-one-decision as invalid when a bound answer exists, or skip ask for a line with a bound answer.
+
+- [ ] Review finding: vet_options accepts keys 'custom'/'option' that collide with the reserved CUSTOM sentinel
+
+  An option keyed `custom` is stored as option=custom, so bound_answer and route() take the custom branch and look for a Custom: line that is not there.
+
+  - .github/scripts/board_route_backstop.py
+
+  Detail: Reject the keys custom and option in vet_options with reason malformed.
+
+- [ ] Review finding: answer_records withdraws every question whose id left the backlog body, including pruned or released lines
+
+  Ticked then pruned or released lines have a question comment with no id in the body, so a 'decision withdrawn' comment is posted for each, and released answered lines are withdrawn instead of reselected.
+
+  - .github/scripts/board_backlog_lines.py
+
+  Detail: Withdraw only when an unannotated line with the question's text key exists.
+
+- [ ] Review finding: annotate() loses the answered carry on an in-progress write with a non-empty detail
+
+  The carry applies only to an empty detail, so a later progress note replaces `answered:opt id` and a later hold and release reverts the line to un-annotated.
+
+  - .github/scripts/board_backlog_lines.py
+
+  Detail: Keep the carry as a prefix on every in-progress and held rewrite when the current detail matches ANSWERED_DETAIL_RE.
+
+- [ ] Review finding: asked_lines() never sets asked_at, so the board status age column is always '-'
+
+  classify() reads asked.get('asked_at'), but asked_lines() does not populate it from the question comment's created_at.
+
+  - .github/scripts/wc_board_status.py
+
+  Detail: Look up the question comment's created_at and put it in the asked entry.
+
+- [ ] Review finding: Answer loop posts a duplicate marker comment on each retry of a failed answer edit
+
+  A retry that finds the marker already posted still posts another 'answer taken' comment plus marker.
+
+  - .github/workflows/board-loop.yml
+
+  Detail: Skip posting when live_marker is already present and run only the answer edit.
