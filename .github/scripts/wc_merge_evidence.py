@@ -432,6 +432,58 @@ def _backstop_condition(snap):
     return _cond("size_path_backstop", "met")
 
 
+READINESS_DECISION_PREFIX = "decision: "
+
+
+def recorded_backstop(comments, bot_login):
+    """The board loop's backstop measurement as its readiness report on the
+    pull request recorded it (#1528): the newest App comment carrying a
+    `decision: {...}` line whose JSON names `head_sha` and `backstop_holds`,
+    as {"holds", "head"}; None when there is none. It reads the readiness
+    job's own measurement and never measures the diff."""
+    found = None
+    for comment in sorted((c for c in comments or [] if board_merge.is_app_user(c.get("user"), bot_login)),
+                          key=lambda c: c.get("created_at") or ""):
+        for line in (comment.get("body") or "").splitlines():
+            if not line.startswith(READINESS_DECISION_PREFIX):
+                continue
+            try:
+                decision = json.loads(line[len(READINESS_DECISION_PREFIX):])
+            except ValueError:
+                continue
+            if (isinstance(decision, dict) and isinstance(decision.get("head_sha"), str) and decision["head_sha"]
+                    and isinstance(decision.get("backstop_holds"), bool)):
+                found = {"holds": decision["backstop_holds"], "head": decision["head_sha"]}
+    return found
+
+
+def ledger_backstop(ledger, pr, head, merged_at):
+    """The backstop result the ledger recorded for `pr` at `head` by the
+    merge (#1528): the `backstop` of the newest record for (pr, head)
+    computed at or before `merged_at`, or None when there is no such record
+    or it carries none."""
+    prior = [r for r in (ledger or {}).get("records", {}).values()
+             if r.get("pr") == pr and r.get("head") == head and (r.get("computed_at") or "9") <= merged_at]
+    if not prior:
+        return None
+    backstop = max(prior, key=lambda r: r["computed_at"]).get("backstop")
+    if (isinstance(backstop, dict) and isinstance(backstop.get("holds"), bool)
+            and isinstance(backstop.get("head"), str) and backstop["head"]):
+        return backstop
+    return None
+
+
+def with_ledger_backstop(cut, ledger, merged_at):
+    """A merged PR's replay snapshot (cut_snapshot) with the backstop result
+    the ledger recorded at merge time (owner decision on #1528), so
+    evaluate() judges `size_path_backstop` from it; with no ledger record
+    the snapshot is returned unchanged and the condition stays unchecked."""
+    recorded = ledger_backstop(ledger, cut.get("number"), cut.get("headRefOid"), merged_at)
+    if recorded is not None:
+        cut["backstop_holds"], cut["backstop_head"] = recorded["holds"], recorded["head"]
+    return cut
+
+
 def _mergeable_condition(snap):
     """Moved from lifecycle_merge_preconditions (FR-004, D3a): GitHub's own
     `mergeable` at the exact head."""
@@ -503,9 +555,10 @@ def evaluate(snap, bot_login, now, final_prefix="spec/", spec_prefix="spec-draft
         conditions.append(_cond("review_round_record", "unmet", NO_ROUND_RECORD_REASON))
     if kind in APP_EVIDENCE_KINDS:
         conditions.append(_register_condition(snap))
-    if kind == "board-fix" and not snap.get("as_of"):
-        # A merged PR's audit replay (as_of set) has no backstop measurement
-        # to read; the merge itself was gated on it, so it is not re-asked.
+    if kind == "board-fix" and (not snap.get("as_of") or "backstop_holds" in snap):
+        # A merged PR's audit replay (as_of set) reads the backstop result
+        # the ledger recorded at merge time (with_ledger_backstop, #1528);
+        # with no ledger record it carries none and is not re-asked.
         conditions.append(_backstop_condition(snap))
     elif kind == "final" and not snap.get("as_of"):
         # Same exemption: a merged final PR's replay has neither field.
@@ -709,6 +762,10 @@ def cut_snapshot(snap, merged_at):
     # lets _review_round_conditions leave out a run that completed after it.
     cut["as_of"] = merged_at
     cut["left_out"] = left_out
+    # A merged snapshot carries no backstop measurement of its own: only the
+    # ledger's recorded result may supply one (with_ledger_backstop, #1528).
+    cut.pop("backstop_holds", None)
+    cut.pop("backstop_head", None)
     return cut
 
 
@@ -1333,8 +1390,14 @@ def run_verdicts(repo, bot_login, default_branch, out_path, final_prefix, spec_p
         # evidence read after its merge.
         # A record that breaks the VerdictRecord shape fails the run before
         # it reaches the ledger (RecordError).
-        replace_record(ledger, validate_record(evaluate(snap, bot_login, snap.get("read_at") or _now(), final_prefix,
-                                                        spec_prefix, default_branch)))
+        record = validate_record(evaluate(snap, bot_login, snap.get("read_at") or _now(), final_prefix,
+                                          spec_prefix, default_branch))
+        if record["kind"] == "board-fix":
+            # The board loop's own measurement, as its readiness report on
+            # the PR recorded it; the audit replay reads it back (#1528).
+            # The record's conditions keep the deferred backstop above.
+            record["backstop"] = recorded_backstop(snap.get("comments"), bot_login)
+        replace_record(ledger, record)
     states = {}
     for pr in sorted({r["pr"] for r in ledger["records"].values()} - open_prs):
         try:
@@ -1535,8 +1598,9 @@ def run_audit(repo, bot_login, default_branch, out_path, final_prefix, spec_pref
             continue
         info = _merge_info(pull)
         merged.append(info)
-        snap = cut_snapshot(_merged_snapshot(repo, pull, bot_login, token, final_prefix, spec_prefix, default_branch),
-                            pull["merged_at"])
+        snap = with_ledger_backstop(
+            cut_snapshot(_merged_snapshot(repo, pull, bot_login, token, final_prefix, spec_prefix, default_branch),
+                         pull["merged_at"]), ledger, pull["merged_at"])
         verdict = validate_record(evaluate(snap, bot_login, now, final_prefix, spec_prefix, default_branch))
         entries.append(build_audit_entry(info, verdict, ledger, {
             "statuses": _head_statuses(repo, info["last_head"]), "slug": slug,

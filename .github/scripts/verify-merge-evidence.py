@@ -230,7 +230,8 @@ def check_audits(base_doc):
         ledger = me.empty_ledger()
         for rec in case.get("ledger") or []:
             me.replace_record(ledger, rec)
-        cut = me.cut_snapshot(snap, merge["merged_at"])
+        # The replay reads the backstop result the ledger recorded (#1528).
+        cut = me.with_ledger_backstop(me.cut_snapshot(snap, merge["merged_at"]), ledger, merge["merged_at"])
         verdict = me.evaluate(cut, base_doc["bot_login"], NOW)
         try:
             me.validate_record(verdict)
@@ -245,6 +246,13 @@ def check_audits(base_doc):
             first = {c["name"]: c for c in verdict["conditions"]}.get(verdict["first_unmet"] or "", {})
             if exp["reason_contains"] not in first.get("reason", ""):
                 problems.append("{0}: reason {1!r} lacks {2!r}".format(name, first.get("reason"), exp["reason_contains"]))
+        by_name = {c["name"]: c for c in verdict["conditions"]}
+        for cname, result in (exp.get("result_of") or {}).items():
+            if by_name.get(cname, {}).get("result") != result:
+                problems.append("{0}: condition {1} is not {2}".format(name, cname, result))
+        for cname in exp.get("absent") or []:
+            if cname in by_name:
+                problems.append("{0}: condition {1} is evaluated, expected it left out".format(name, cname))
         if "prior_result" in exp and (entry["prior_record_result"] or {}).get("result") != exp["prior_result"]:
             problems.append("{0}: prior record result {1}".format(name, entry["prior_record_result"]))
         if "left_out" in exp and cut["left_out"] != exp["left_out"]:
@@ -1600,6 +1608,15 @@ def check_runtime_shared_review_artifact_read(base_doc):
     return problems
 
 
+def check_ledger_backstop_noticed(base_doc):
+    """Shown to fail (#1528): a replay that drops the ledger read leaves a
+    recorded backstop breach unnoticed, and the audit fixtures say so."""
+    with _Patched(with_ledger_backstop=lambda cut, ledger, merged_at: cut):
+        if not check_audits(base_doc):
+            return ["self-check: an audit replay that drops the ledger's backstop result was not noticed"]
+    return []
+
+
 def check_runtime_shared_review_reads_noticed(base_doc):
     """Shown to fail: when neither snapshot path reaches the read (the kind
     never comes out maintainer), the runtime check says so."""
@@ -1626,6 +1643,7 @@ def main():
     problems += check_round5_truncated_comments()
     problems += check_round5_base_branch(base_doc)
     problems += check_record_type(base_doc) + check_shared_review_noticed(base_doc)
+    problems += check_ledger_backstop_noticed(base_doc)
     problems += check_runtime_shared_review_reads(base_doc) + check_runtime_shared_review_reads_noticed(base_doc)
     problems += check_runtime_shared_review_artifact_read(base_doc)
     if not check_sc003(directory=os.path.join(FIXTURES, "_none_")):
