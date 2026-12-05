@@ -224,6 +224,10 @@ def check_round2_rules():
         problems.append("pause_vars reads a kill switch named only in a comment")
     if mr.pause_vars("jobs:\n  a:\n    if: vars.WING_COMMANDER_X_PAUSED != 'true'\n") != ["WING_COMMANDER_X_PAUSED"]:
         problems.append("pause_vars misses a kill switch read in an if:")
+    for spelling in ("vars['WING_COMMANDER_X_PAUSED']", 'vars["WING_COMMANDER_X_PAUSED"]'):
+        if mr.pause_vars("jobs:\n  a:\n    if: ${{{{ {0} != 'true' }}}}\n".format(spelling)) \
+                != ["WING_COMMANDER_X_PAUSED"]:
+            problems.append("pause_vars misses a kill switch read as {0} (round-3 review)".format(spelling))
     if "cancelled or skipped before" in mr.REASON_TEXT["displaced"]:
         problems.append("the displaced notice claims every other conclusion was cancelled or skipped")
     import tempfile
@@ -244,13 +248,38 @@ def check_round2_rules():
     return problems
 
 
-def check_workflow(text):
-    """[problem] for the workflow's shape (FR-013..FR-016, FR-015)."""
+def _steps(doc, job):
+    return ((doc.get("jobs") or {}).get(job) or {}).get("steps") or []
+
+
+def check_workflow(text, default_branch=None):
+    """[problem] for the workflow's shape (FR-013..FR-016, FR-015).
+    `default_branch` is the repository's (lint passes it as DEFAULT_BRANCH;
+    "main" when unset): the push filter must name it, or a renamed default
+    branch leaves the step never firing while the guard looks right."""
     problems = []
     doc = yaml.safe_load(text)
     on = doc.get("on", doc.get(True)) or {}
     if set(on) != {"push"}:
         problems.append("the workflow must trigger on push alone, got {0}".format(sorted(on)))
+    default_branch = default_branch or os.environ.get("DEFAULT_BRANCH") or "main"
+    branches = (on.get("push") or {}).get("branches") if isinstance(on.get("push"), dict) else None
+    if branches != [default_branch]:
+        problems.append("the push trigger's branches are {0}, not the default branch [{1!r}]".format(
+            branches, default_branch))
+    # Round-3 review: commits/SHA/pulls can lag the push; an empty answer
+    # read once would silently stop the merge as a direct push.
+    decide = next((st.get("run") or "" for st in _steps(doc, "decide") if st.get("id") == "decide"), "")
+    if not re.search(r"^\s*for wait in [^\n]*\n\s*gh api \"repos/\$REPO/commits/\$SHA/pulls\"", decide, re.M) \
+            or "sleep" not in decide:
+        problems.append("the decide step reads commits/SHA/pulls once, with no retry on an empty list")
+    # Round-3 review: a failed Record step must not leave the claim unedited.
+    steps = _steps(doc, "redrive")
+    if not any(st.get("id") == "record" for st in steps) or not any(
+            "steps.record.outcome == 'failure'" in str(st.get("if", ""))
+            and "failure()" in str(st.get("if", "")) and "PATCH" in (st.get("run") or "")
+            for st in steps):
+        problems.append("no step retries the claim edit when the Record step fails")
     top = doc.get("permissions") or {}
     if any(v == "write" for v in top.values()):
         problems.append("the workflow-level permissions grant write")
@@ -295,28 +324,32 @@ def check_single_home(workflow_text, scripts):
     return problems
 
 
-def check_driver_rule(board_loop_text):
-    """FR-003: board_prove.merge_driver() and board-loop.yml's
-    BOARD_PR_OWNED_JQ (the filter prove-gate enters prove by) are one rule: a
-    merge the filter owns is the board loop's, every other is this step's. A
-    change to either that the other does not follow fails here."""
-    from board_prove import BOARD_OWNED_LABEL, DRIVER_BOARD_LOOP, DRIVER_MERGE_REDRIVE, merge_driver
+def check_driver_rule(board_loop_text, board_prove_text):
+    """FR-003: the ownership rule has one home, board-loop.yml's
+    BOARD_PR_OWNED_JQ (the filter prove-gate enters prove by), and
+    board_prove.merge_driver() runs that program rather than a copy: a merge
+    the filter owns is the board loop's, every other is this step's. A copy
+    of the rule in board_prove.py (the label literal, or a merge_driver that
+    does not read BOARD_PR_OWNED_JQ) fails here, as does a program that no
+    longer gives the expected owner on the cases below (round-3 review)."""
+    from board_prove import DRIVER_BOARD_LOOP, DRIVER_MERGE_REDRIVE, merge_driver
     problems = []
-    match = re.search(r"^\s*BOARD_PR_OWNED_JQ:\s*'([^']*)'", board_loop_text, re.M)
-    if not match:
-        return ["board-loop.yml no longer defines BOARD_PR_OWNED_JQ; merge_driver() has nothing to agree with"]
-    jq = match.group(1)
-    if BOARD_OWNED_LABEL not in jq or ".head.repo.full_name" not in jq or "$repo" not in jq:
-        problems.append("BOARD_PR_OWNED_JQ reads something other than the {0} label and the head repository".format(
-            BOARD_OWNED_LABEL))
-    owned = {"labels": [{"name": BOARD_OWNED_LABEL}], "head": {"repo": {"full_name": "o/r"}}}
+    prog = ((yaml.safe_load(board_loop_text) or {}).get("env") or {}).get("BOARD_PR_OWNED_JQ")
+    if not prog:
+        return ["board-loop.yml no longer defines BOARD_PR_OWNED_JQ; merge_driver() has nothing to run"]
+    if "board:owned" in board_prove_text:
+        problems.append("board_prove.py names the board:owned label: a copy of BOARD_PR_OWNED_JQ's rule")
+    body = re.search(r"^def merge_driver\b.*?(?=^\S)", board_prove_text, re.M | re.S)
+    if not body or "board_pr_owned_jq()" not in body.group(0):
+        problems.append("board_prove.merge_driver() does not run board-loop.yml's BOARD_PR_OWNED_JQ")
+    owned = {"labels": [{"name": "board:owned"}], "head": {"repo": {"full_name": "o/r"}}}
     cases = [(owned, "o/r", DRIVER_BOARD_LOOP),
              (owned, "o/other", DRIVER_MERGE_REDRIVE),
              (dict(owned, labels=[]), "o/r", DRIVER_MERGE_REDRIVE),
              ({}, "o/r", DRIVER_MERGE_REDRIVE)]
     for pr, repo, want in cases:
-        if merge_driver(pr, repo) != want:
-            problems.append("merge_driver({0}, {1!r}) is not {2}".format(pr, repo, want))
+        if merge_driver(pr, repo, owned_jq=prog) != want:
+            problems.append("merge_driver({0}, {1!r}) under BOARD_PR_OWNED_JQ is not {2}".format(pr, repo, want))
     return problems
 
 
@@ -344,7 +377,9 @@ def main():
     problems += check_single_home(workflow_text, scripts)
     with open(os.path.join(REPO, ".github", "workflows", "board-loop.yml"), encoding="utf-8") as fh:
         board_loop_text = fh.read()
-    problems += check_driver_rule(board_loop_text)
+    with open(os.path.join(HERE, "board_prove.py"), encoding="utf-8") as fh:
+        board_prove_text = fh.read()
+    problems += check_driver_rule(board_loop_text, board_prove_text)
 
     # Each check fails on a mutated copy of its subject.
     mutants = []
@@ -356,10 +391,20 @@ def main():
     mutants.append(("a lost actions: write", check_workflow(loud)))
     agent = workflow_text + "\n      # anthropic_api_key\n"
     mutants.append(("an agent credential", check_workflow(agent)))
+    mutants.append(("a push filter that is not the default branch", check_workflow(workflow_text, "trunk")))
+    mutants.append(("a single commits/SHA/pulls read",
+                    check_workflow(workflow_text.replace("for wait in 10 20 0; do\n            gh api \"repos/$REPO/commits",
+                                                         "do_once\n            gh api \"repos/$REPO/commits", 1))))
+    mutants.append(("no retry of a failed Record edit",
+                    check_workflow(workflow_text.replace("steps.record.outcome == 'failure'", "false", 1))))
     copy_ = workflow_text + "\ndef redrive_target(x):\n    pass\n"
     mutants.append(("a copied rule", check_single_home(copy_, scripts)))
     mutants.append(("a board-loop filter that stopped reading the label",
-                    check_driver_rule(board_loop_text.replace("board:owned", "board:other"))))
+                    check_driver_rule(board_loop_text.replace("board:owned", "board:other"), board_prove_text)))
+    mutants.append(("a copy of the ownership rule in board_prove.py",
+                    check_driver_rule(board_loop_text, board_prove_text.replace(
+                        "prog = owned_jq or board_pr_owned_jq()",
+                        'prog = owned_jq or \'.labels | map(.name) | index("board:owned") != null\''))))
     for label, found in mutants:
         if not found:
             problems.append("the gate did not fail on {0}".format(label))

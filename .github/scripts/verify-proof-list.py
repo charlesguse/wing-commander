@@ -1948,11 +1948,29 @@ def check_attempt_status(fx):
         got = pl.attempt(entry, comments, repo)
         if got != (status, detail):
             problems.append("attempt {0}: {1}, expected {2}".format(label, got, (status, detail)))
-    # A candidate marker never counts as a record, even from a person's account.
-    human = dict(candidate, account="owner", account_type="User",
-                 body=candidate["body"] + "\nProven by https://github.com/own/repo/actions/runs/500 for #10")
-    if pl.comment_steps_1_to_4(entry, human, set(), repo):
+    # The step's own marker never counts as a record (FR-009), whatever the
+    # account type reads as; only the step's own account posts that marker.
+    proof_text = "\nProven by https://github.com/own/repo/actions/runs/500 for #10"
+    own = dict(candidate, account_type="User", body=candidate["body"] + proof_text)
+    if pl.comment_steps_1_to_4(entry, own, set(), repo):
         problems.append("a comment carrying the merge re-drive marker counted as a record (FR-009)")
+    # Round-3 review: a person's reply quoting the marker is read like any
+    # other comment, and a pasted marker is no attempt.
+    human = dict(own, account="owner")
+    if not pl.comment_steps_1_to_4(entry, human, set(), repo):
+        problems.append("a person's reply quoting the merge re-drive marker is never a record")
+    if pl.attempt(entry, [dict(candidate, account="owner", account_type="User")], repo) != ("none", None):
+        problems.append("a merge re-drive marker pasted by a person reads as an attempt")
+    # Round-3 review: a candidate's "run" is its run link, never a reason word.
+    nameless = comment(mr.build_marker("candidate", "success", None) + "\nRe-drive candidate")
+    for comments, want in (([candidate], "https://github.com/{0}/actions/runs/42".format(repo)),
+                           ([nameless], None)):
+        doc = pl.assemble_report([entry], {".github/workflows/wrap.yml": [dict(fx["base_run"])]},
+                                 {entry["sha"]: comments}, {}, repo, "2026-11-19T00:00:00Z", "h" * 40,
+                                 10 ** 6, lambda text: len(text))
+        got = [c["run"] for c in doc["candidates"]]
+        if got != [want]:
+            problems.append("candidate rows carry run {0}, expected [{1!r}]".format(got, want))
     # Report forms: counts line in both, per-entry status in both, one word in names-only.
     runs = {".github/workflows/wrap.yml": [dict(fx["base_run"])]}
     built = "2026-11-19T00:00:00Z"

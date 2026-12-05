@@ -758,26 +758,37 @@ OUTCOME_REASONS = (
 # (merge_redrive.py) gives for a run it chose not to dispatch.
 MERGE_REDRIVE_REASONS = ("paused", "agent-bearing", "not-dispatchable-unattended")
 
-BOARD_OWNED_LABEL = "board:owned"
 DRIVER_BOARD_LOOP = "board-loop"
 DRIVER_MERGE_REDRIVE = "merge-redrive"
+# The ownership rule's one home is board-loop.yml's top-level env:
+# BOARD_PR_OWNED_JQ (the filter prove-gate enters prove by); merge_driver()
+# runs that program, never a re-typed copy (round-3 review of #1526).
+BOARD_LOOP_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    WORKFLOWS_DIR, "board-loop.yml")
 
 
-def merge_driver(pr, repo):
-    """The one rule for who re-drives a merge (specs/141 FR-003), read by
-    both the board loop's prove step and merge_redrive.py so no merge is
-    driven twice. `pr` is a REST pulls payload (`labels`, `head.repo.
-    full_name`); the test is the same one board-loop.yml's
-    BOARD_PR_OWNED_JQ applies: labelled `board:owned` with its head in this
-    repository means the board loop's prove step drives it; every other
-    merge is the merge re-drive step's."""
-    pr = pr or {}
-    labelled = any((label or {}).get("name") == BOARD_OWNED_LABEL
-                   for label in pr.get("labels") or ())
-    head_repo = ((pr.get("head") or {}).get("repo") or {}).get("full_name") or ""
-    if labelled and head_repo == repo:
-        return DRIVER_BOARD_LOOP
-    return DRIVER_MERGE_REDRIVE
+def board_pr_owned_jq(path=None):
+    """board-loop.yml's BOARD_PR_OWNED_JQ program; loud when it is gone."""
+    with open(path or BOARD_LOOP_PATH, encoding="utf-8") as fh:
+        prog = ((yaml.safe_load(fh) or {}).get("env") or {}).get("BOARD_PR_OWNED_JQ")
+    if not prog:
+        raise RuntimeError("board-loop.yml's top-level env: has no BOARD_PR_OWNED_JQ")
+    return prog
+
+
+def merge_driver(pr, repo, owned_jq=None):
+    """Who re-drives a merge (specs/141 FR-003), read by both the board
+    loop's prove step (through BOARD_PR_OWNED_JQ) and merge_redrive.py so no
+    merge is driven twice. `pr` is a REST pulls payload (`labels`,
+    `head.repo.full_name`). A merge BOARD_PR_OWNED_JQ owns is the board
+    loop's; every other merge is the merge re-drive step's. `owned_jq`
+    replaces the program (the gate's mutations); a jq failure is loud."""
+    import subprocess
+    prog = owned_jq or board_pr_owned_jq()
+    out = subprocess.run(["jq", "-r", "--arg", "repo", repo or "", prog],
+                         input=json.dumps(pr or {}), capture_output=True, text=True, check=True)
+    return DRIVER_BOARD_LOOP if out.stdout.strip() == "true" else DRIVER_MERGE_REDRIVE
 
 
 def outcome_reason(group_busy, redrive_workflow, directed_stage_value,

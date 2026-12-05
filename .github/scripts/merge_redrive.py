@@ -48,7 +48,9 @@ MARKER_KINDS = ("candidate", "set-apart")
 REASON_TOKEN_RE = re.compile(r"[\w-]+")
 BOT_LOGIN = "github-actions[bot]"
 BOARD_LOOP_WORKFLOW = ".github/workflows/board-loop.yml"
-PAUSE_VAR_RE = re.compile(r"vars\.(WING_COMMANDER_[A-Z0-9_]+_PAUSED)")
+# Both spellings of a variable read: vars.NAME and vars['NAME'] / vars["NAME"].
+PAUSE_VAR_RE = re.compile(
+    r"""vars(?:\.|\[\s*['"])(WING_COMMANDER_[A-Z0-9_]+_PAUSED)\b""")
 # A credential handed to anything: a `with:`/`secrets:`/`env:` key naming a
 # model credential (the agent action's own input names), never a secret name
 # alone (research D4).

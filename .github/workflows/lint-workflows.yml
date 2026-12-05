@@ -3810,6 +3810,9 @@ jobs:
       # (#773).
       - name: Merge re-drive decides every merge by code and never claims a proof
         if: "!cancelled()"
+        env:
+          # The push filter must name it (unset on a schedule: "main").
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: python3 .github/scripts/verify-merge-redrive.py
 
       # The merge evidence audit (specs/125-merge-evidence-audit) records one

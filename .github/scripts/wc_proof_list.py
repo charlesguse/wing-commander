@@ -21,7 +21,7 @@ from board_prove import actions_only, reaching_workflows  # noqa: E402,F401
 from board_triage import any_run_url_pattern  # noqa: E402
 import wc_board_status  # noqa: E402
 # The merge re-drive step's marker and its one attempt-status rule (specs/141).
-from merge_redrive import attempt_status, parse_marker  # noqa: E402
+from merge_redrive import BOT_LOGIN as MERGE_REDRIVE_LOGIN, attempt_status, parse_marker  # noqa: E402
 
 STATES = (1, 2, 3, 4, 5)
 WINDOW_DAYS = 30
@@ -129,8 +129,9 @@ def comment_steps_1_to_4(entry, comment, shared, repository):
     if parse_time(comment["posted_at"]) <= parse_time(entry["merged_at"]):
         return False
     # specs/141 FR-009: the merge re-drive step's candidate record or notice
-    # is never a record, whoever the account is.
-    if parse_marker(comment.get("body")):
+    # is never a record. Only that step's own account posts it; a person's
+    # reply quoting the marker is read like any other comment.
+    if _redrive_marker(comment):
         return False
     marker = comment.get("marker_step", "none")
     if marker != "none":
@@ -274,6 +275,14 @@ _PROVE_NOTICE_REASONS = ("group-busy", "not-started", "unfinished", "displaced",
                          "no-target", "nothing-reaches")
 
 
+def _redrive_marker(comment):
+    """The merge re-drive marker of `comment`, when the step's own account
+    (github-actions[bot]) posted it; None for anyone else's paste."""
+    if comment.get("account") != MERGE_REDRIVE_LOGIN:
+        return None
+    return parse_marker(comment.get("body"))
+
+
 def _prove_step(body):
     """True when the board item marker in `body` names the prove step."""
     from board_item_marker import MARKER_OPEN_RE, last_marker_match
@@ -305,7 +314,7 @@ def attempt_with_time(entry, comments, repository=None):
         when = parse_time(comment["posted_at"])
         if when <= parse_time(entry["merged_at"]) or (newest and when <= newest):
             continue
-        marker = parse_marker(comment.get("body"))
+        marker = _redrive_marker(comment)
         if marker:
             status = attempt_status(marker["reason"])
             detail = marker["reason"]
@@ -435,7 +444,10 @@ def assemble_report(entries, runs, comments_by_sha, named_runs, repository, buil
     attempts = {sha: triple[:2] for sha, triple in timed.items()}
     # State 4 or 5 means nothing is on record, so every candidate here is one
     # nobody has confirmed; Board status lists the old ones (FR-012).
-    candidates = [{"sha": e["sha"], "pr": e.get("pr"), "run": timed[e["sha"]][1],
+    # "run" is the candidate's run link; a detail that is not one (a reason
+    # word, when the marker named no run) is no run at all.
+    candidates = [{"sha": e["sha"], "pr": e.get("pr"),
+                   "run": timed[e["sha"]][1] if _RUN_URL_RE.fullmatch(timed[e["sha"]][1] or "") else None,
                    "posted_at": utc_text(timed[e["sha"]][2])}
                   for e in in_win if timed.get(e["sha"], ("none",))[0] == "candidate"]
     args = (in_win, states, runs, cts, aged_out, apart, built_at, start, end)

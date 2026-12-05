@@ -16,6 +16,10 @@ name: "wing-commander-merge-redrive"
 # run by emitting action=stop (the redrive job's `if:` reads it); a refused
 # ref fails the guard step and every later step with it. A claim comment left
 # unedited by a killed run reads as an unfinished attempt.
+#
+# The push filter names main, the default branch: verify-merge-redrive.py
+# fails when it differs from the repository's default branch, so a renamed
+# default branch cannot leave this step silently never firing.
 on:
   push:
     branches:
@@ -71,7 +75,14 @@ jobs:
           REPO_VARS: ${{ toJSON(vars) }}
         run: |
           set -euo pipefail
-          gh api "repos/$REPO/commits/$SHA/pulls" > "$RUNNER_TEMP/pr-list.json"
+          # commits/SHA/pulls can lag the push: an empty list is asked again
+          # (three tries, 10 s then 20 s apart) before it reads as a direct
+          # push, which posts nothing.
+          for wait in 10 20 0; do
+            gh api "repos/$REPO/commits/$SHA/pulls" > "$RUNNER_TEMP/pr-list.json"
+            if [ "$(jq 'length' "$RUNNER_TEMP/pr-list.json")" != "0" ]; then break; fi
+            sleep "$wait"
+          done
           pr="$(python3 .github/scripts/merge_redrive.py pr-number --pr-list "$RUNNER_TEMP/pr-list.json" --sha "$SHA" --default-branch "$DEFAULT_BRANCH")"
           echo '[]' > "$RUNNER_TEMP/files.json"
           echo '[]' > "$RUNNER_TEMP/comments.json"
@@ -150,6 +161,7 @@ jobs:
           wait-attempts: "180"
 
       - name: Record the candidate or the set-apart outcome
+        id: record
         if: needs.decide.outputs.action == 'dispatch'
         shell: bash
         env:
@@ -174,8 +186,33 @@ jobs:
           python3 .github/scripts/merge_redrive.py body --pr "$PR" --workflow "$WORKFLOW" \
             --reaching "$REACHING" --conclusion "$CONCLUSION" --correlation "$CORRELATION" \
             --dispatch-rejected "$REJECTED" --run-id "$RUN_ID" --run-url "$RUN_URL" \
-            --run-sha "$run_sha" --merge-sha "$MERGE_SHA" --out "$RUNNER_TEMP/body.md"
-          gh api -X PATCH "repos/$REPO/issues/comments/$COMMENT_ID" -F "body=@$RUNNER_TEMP/body.md" > /dev/null
+            --run-sha "$run_sha" --merge-sha "$MERGE_SHA" --out "$RUNNER_TEMP/record-body.md"
+          gh api -X PATCH "repos/$REPO/issues/comments/$COMMENT_ID" -F "body=@$RUNNER_TEMP/record-body.md" > /dev/null
+
+      # A failed edit would leave the claim reading as unfinished, and the
+      # already-acted check stops every later run on it: retry the edit.
+      - name: Retry the record edit when the Record step failed
+        if: failure() && steps.claim.outputs.comment-id != '' && steps.record.outcome == 'failure'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ needs.decide.outputs.pr }}
+          COMMENT_ID: ${{ steps.claim.outputs.comment-id }}
+        run: |
+          set -euo pipefail
+          if [ ! -s "$RUNNER_TEMP/record-body.md" ]; then
+            echo "::error::merge re-drive: the record for PR #$PR was never rendered; its claim still reads as unfinished."
+            exit 1
+          fi
+          for wait in 10 20 0; do
+            if gh api -X PATCH "repos/$REPO/issues/comments/$COMMENT_ID" -F "body=@$RUNNER_TEMP/record-body.md" > /dev/null; then
+              exit 0
+            fi
+            sleep "$wait"
+          done
+          echo "::error::merge re-drive: could not edit the claim on PR #$PR into the record; it still reads as unfinished."
+          exit 1
 
       - name: Mark the claim not started when the dispatch step failed
         if: failure() && steps.claim.outputs.comment-id != '' && steps.dispatch.outcome == 'failure' && (steps.dispatch.outputs.dispatch-rejected == 'true' || steps.dispatch.outputs.correlated-run-id == '')
