@@ -150,3 +150,7 @@ After T026: T029 (contract) and T030 (docs/reference.md and docstring) in parall
 
 - Constrained-field citations: Tree, Taint and Walker fields in `data-model.md` are cited by T003, T008, T010–T012.
 - Standing guidance (not tasks): keep the self-test and real-tree mutations passing after each change; the full gate suite runs after the agent step.
+
+## Phase 8: Convergence
+
+- [ ] T055 Clear the remaining gate failures in watchdog.yml's `diagnose` job (`tool-args-diagnose`, `diagnose-ceiling`, `diagnose-verdict`, `metrics-summary` and the five `diagnose-shadow-*` steps), reported as "placed by step `fetch`": the `mv`/`rm`/redirect targets built from `$OUT_DIR` in `.github/actions/wing-commander-fetch-job-logs/action.yml` are unresolved, so the gate applies them at `.`. Make the composite's targets readable to FR-016/FR-019 (or restructure so it places nothing the gate cannot resolve) without a waiver, then re-run the gate and tick T050, T036, T039, T054 and T028 as they are met per FR-013, SC-002 (partial)
