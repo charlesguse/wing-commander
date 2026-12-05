@@ -1501,7 +1501,7 @@ jobs:
         env:
           SPEC_DIR: ${{ steps.spec.outputs.spec-dir }}
         run: |
-          layout="$(jq -r '.layout // "main"' "$SPEC_DIR/spec-meta.json" 2>/dev/null)" || layout=main
+          layout="$(jq -r '.layout // ""' "$SPEC_DIR/spec-meta.json" 2>/dev/null)" || layout=
           echo "layout=$layout" >> "$GITHUB_OUTPUT"
 
       - name: Verify approval point (series)

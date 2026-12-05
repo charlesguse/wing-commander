@@ -43,6 +43,8 @@ jobs:
       # Reads (never writes) the open auto-release:failed issue's recorded
       # mode -- see "Decide whether this run verifies" below.
       issues: read
+      # Reads the scheduled-run history for the verification index.
+      actions: read
     runs-on: ubuntu-latest
     outputs:
       head-sha: ${{ steps.resolve.outputs.head-sha }}
@@ -120,18 +122,28 @@ jobs:
         id: mode
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           CONTAINER_PAUSED: ${{ vars.WING_COMMANDER_AUTO_RELEASE_E2E_CONTAINER_PAUSED == 'true' }}
         run: |
           set -uo pipefail
-          # Days since the Unix epoch, NOT day-of-year parity (SC-009): the
-          # day-of-year resets to 1 every January 1st, and in a non-leap
-          # year day 365 (Dec 31) and day 1 (Jan 1) are both odd, so parity
-          # of day-of-year repeats the same mode across every year boundary
-          # instead of alternating -- a monotonic count has no such seam,
-          # since consecutive calendar days always increment it by exactly
-          # one regardless of which year they fall in.
-          days_since_epoch="$(( $(date -u +%s) / 86400 ))"
-          if [ $(( days_since_epoch % 2 )) -eq 0 ]; then
+          # Spec 137 (FR-020, research.md D12): a count of the scheduled
+          # verifications that actually ran -- completed scheduled runs whose
+          # verify-e2e job was not skipped -- NOT calendar days, so a quiet
+          # or skipped day never shifts the pattern (and no year seam
+          # exists, SC-009). layout = index % 2, runner = (index / 2) % 2:
+          # four combinations in four runs, each layout in any two
+          # consecutive runs. An unreadable history counts as zero and says
+          # so; it never fails detect.
+          verified_index=0
+          if ids="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/workflows/auto-release.yml/runs?event=schedule&status=completed&per_page=100" --jq '.workflow_runs[].id' 2>/dev/null)"; then
+            for rid in $ids; do
+              ran="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/jobs" --jq '[.jobs[] | select(.name == "verify-e2e" and (.conclusion == "success" or .conclusion == "failure"))] | length' 2>/dev/null)" || ran=0
+              [ "$ran" -gt 0 ] 2>/dev/null && verified_index=$(( verified_index + 1 ))
+            done
+          else
+            echo "detect: the scheduled-run history was unreadable; counting zero verifications." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ $(( (verified_index / 2) % 2 )) -eq 0 ]; then
             mode=default-runner
           else
             mode=container
@@ -147,12 +159,11 @@ jobs:
           fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           echo "paused=$paused" >> "$GITHUB_OUTPUT"
-          # Spec 137 (FR-020): the spec layout the end-to-end run exercises
-          # turns over every second day, so mode (daily) and layout together
+          # Layout turns over every verification, so mode and layout together
           # cover all four combinations in four runs, with no extra runs. A
           # paused container leg drops the four-combination obligation; the
           # layout alternation continues on the default runner.
-          if [ $(( ($(date -u +%s) / 86400 / 2) % 2 )) -eq 0 ]; then layout=main; else layout=series; fi
+          if [ $(( verified_index % 2 )) -eq 0 ]; then layout=main; else layout=series; fi
           echo "layout=$layout" >> "$GITHUB_OUTPUT"
           echo "detect: this run exercises mode=$mode, spec layout=$layout." >> "$GITHUB_STEP_SUMMARY"
           if [ "$paused" = "true" ]; then

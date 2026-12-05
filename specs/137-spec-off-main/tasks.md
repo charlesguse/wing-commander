@@ -106,7 +106,7 @@ Workflow comments are byte-compared by gates, so treat comment edits as code edi
 
 ## Phase 13: Convergence
 
-- [ ] T035 In `.github/workflows/auto-release.yml`'s detect step, derive layout and runner mode from the index of completed scheduled verifications that actually ran (`layout = index % 2`, `mode = (index // 2) % 2`, research.md schedule decision) instead of days since the epoch, where today layout turns over every two days and mode daily, so the same layout can run two consecutive verifications; update `check_e2e_schedule` in `.github/scripts/verify-series-layout-wiring.py` and the runner-mode gate (`verify-auto-release-mode.py`) to match, with fixtures for two-run layout coverage, four-run combination coverage and skipped days per FR-020 (contradicts)
+- [x] T035 In `.github/workflows/auto-release.yml`'s detect step, derive layout and runner mode from the index of completed scheduled verifications that actually ran (`layout = index % 2`, `mode = (index // 2) % 2`, research.md schedule decision) instead of days since the epoch, where today layout turns over every two days and mode daily, so the same layout can run two consecutive verifications; update `check_e2e_schedule` in `.github/scripts/verify-series-layout-wiring.py` and the runner-mode gate (`verify-auto-release-mode.py`) to match, with fixtures for two-run layout coverage, four-run combination coverage and skipped days per FR-020 (contradicts)
 
 ## Dependencies & Execution Order
 

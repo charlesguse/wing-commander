@@ -106,13 +106,16 @@ def check_cleanup_and_listing(cleanup_text, intake_text, board_text):
 
 
 def check_e2e_schedule(text):
-    """FR-020: mode (days % 2) and layout ((days / 2) % 2) cover all four
-    combinations in four consecutive runs; a paused container leg is reported."""
+    """FR-020: layout (index % 2) and runner mode ((index / 2) % 2), over the
+    count of verifications that ran, cover all four combinations in four
+    runs; a paused container leg is reported."""
     bad = []
-    if "/ 86400 / 2) % 2" not in text or "layout=series" not in text:
-        bad.append("auto-release.yml no longer derives the spec layout from days since epoch / 2")
-    if "days_since_epoch % 2" not in text:
-        bad.append("auto-release.yml lost the daily runner-mode alternation")
+    if "verified_index % 2" not in text or "layout=series" not in text:
+        bad.append("auto-release.yml no longer derives the spec layout from the verification index")
+    if "(verified_index / 2) % 2" not in text:
+        bad.append("auto-release.yml lost the verification-index runner-mode alternation")
+    if "days_since_epoch" in text or "/ 86400 / 2" in text:
+        bad.append("auto-release.yml derives the schedule from calendar days again")
     if "four-combination" not in text:
         bad.append("auto-release.yml does not report the dropped four-combination obligation when paused")
     # The derived layout must reach the test repository's lifecycle and
@@ -123,11 +126,11 @@ def check_e2e_schedule(text):
         bad.append("auto-release.yml scaffold does not set the intake wrapper's spec layout to this turn's layout")
     if "WC_E2E_LAYOUT: ${{ needs.detect.outputs.layout }}" not in text:
         bad.append("auto-release.yml verify-e2e does not pass the layout to the verdict helper")
-    seen = {(d % 2, (d // 2) % 2) for d in range(4)}
+    seen = {(i % 2, (i // 2) % 2) for i in range(4)}
     if len(seen) != 4:
         bad.append("the mode/layout formulas do not cover four combinations in four runs")
-    if len({(d // 2) % 2 for d in range(2)}) != 1 or {(d // 2) % 2 for d in range(4)} != {0, 1}:
-        bad.append("layout does not cover both values within four runs")
+    if any(len({i % 2, (i + 1) % 2}) != 2 for i in range(4)):
+        bad.append("layout does not cover both values in two consecutive runs")
     return bad
 
 
@@ -148,7 +151,7 @@ def main():
         verdict_sh = f.read()
     if 'layout="${WC_E2E_LAYOUT:-}"' not in verdict_sh or "{layout:$layout}" not in verdict_sh:
         bad.append("auto-release-verdict.sh no longer records WC_E2E_LAYOUT as the verdict's layout")
-    for m in (files["auto-release.yml"].replace("/ 86400 / 2) % 2", "x"),
+    for m in (files["auto-release.yml"].replace("verified_index % 2", "x"),
               files["auto-release.yml"].replace("four-combination", "x"),
               files["auto-release.yml"].replace("s/vars\\.WING_COMMANDER_SPEC_LAYOUT", "s/x"),
               files["auto-release.yml"].replace("WC_E2E_LAYOUT: ", "X: ")):
