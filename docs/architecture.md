@@ -424,8 +424,8 @@ change to the tiering above.
   [stage-interfaces.md](../specs/010-reusable-pipeline/contracts/stage-interfaces.md#per-stage-default-tool-lists).
 - Only trusted refs are checked out (main, repo-local `spec*/` branches) — never
   fork PR heads.
-- Humans merge every spec and plan PR into main, every constitution
-  amendment, and — while `WING_COMMANDER_LIFECYCLE_AUTO_MERGE` is off, its
+- Humans merge every spec and plan PR, whatever its base branch, every
+  constitution amendment, and — while `WING_COMMANDER_LIFECYCLE_AUTO_MERGE` is off, its
   default — every final PR; the bot cannot approve those, and never merges a
   spec PR, a plan PR or an amendment. Constitution X names three classes
   the bot may merge; it performs two. The board loop merges its own fix PR
