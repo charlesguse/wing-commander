@@ -33,9 +33,9 @@ Workflow comments are byte-compared by gates, so treat comment edits as code edi
 - [x] T009 [US1] Make `.github/workflows/wing-commander-3-plan.yml` start plan when a draft PR merges with base `main` or a base starting `spec/`, and keep the bot-never-merges and maintainer-only rules (FR-002, FR-004)
 - [x] T010 [US1] In `.github/workflows/plan.yml`, read the spec and `spec-meta.json` from the feature branch when the recorded `layout` is `series`, and post where it looked if it cannot find the spec (FR-003, FR-021)
 - [x] T011 [US1] Add a `record` step to the plan path (`.github/workflows/plan.yml`) that calls the `wing-commander-approval-point` action once after the draft PR merges, and posts the result or the failure on the lifecycle issue (FR-005, FR-006)
-- [ ] T012 [P] [US1] Update the other workflows that test the draft base or head prefix to accept a `spec/`-prefixed base: `.github/workflows/clarify.yml`, `tasks.yml`, `spec-pr-review.yml`, `watchdog.yml`, `pr-conversation.yml`; find any others with Grep for `spec-draft`
-- [ ] T013 [US1] Write `.github/scripts/verify-series-layout-wiring.py` with fixtures: the wrapper `if:` accepts both bases, intake's PR base follows the recorded layout, and `layout` is written. Register it in the gate registry
-- [ ] T014 [US1] Update the existing `verify-*.py` gates that name the draft prefix (list them with Grep for `spec-draft` under `.github/scripts/`) so they accept the series base, without duplicating their logic
+- [x] T012 [P] [US1] Update the other workflows that test the draft base or head prefix to accept a `spec/`-prefixed base: `.github/workflows/clarify.yml`, `tasks.yml`, `spec-pr-review.yml`, `watchdog.yml`, `pr-conversation.yml`; find any others with Grep for `spec-draft`
+- [x] T013 [US1] Write `.github/scripts/verify-series-layout-wiring.py` with fixtures: the wrapper `if:` accepts both bases, intake's PR base follows the recorded layout, and `layout` is written. Register it in the gate registry
+- [x] T014 [US1] Update the existing `verify-*.py` gates that name the draft prefix (list them with Grep for `spec-draft` under `.github/scripts/`) so they accept the series base, without duplicating their logic
 
 ## Phase 4: User Story 2 - One PR into main per feature (P1)
 
