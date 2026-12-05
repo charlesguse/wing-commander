@@ -71,7 +71,7 @@ Workflow comments are byte-compared by gates, so treat comment edits as code edi
 **Independent Test**: Run intake with the variable unset, then set, and compare the PR base.
 
 - [ ] T021 [US5] Add checks to `.github/scripts/verify-series-layout-wiring.py` that no stage workflow other than the wrapper reads `WING_COMMANDER_SPEC_LAYOUT`, that the input default is `main`, and that stages read `layout` from `spec-meta.json` (FR-011, FR-012)
-- [ ] T022 [P] [US5] Document the variable, the two layouts and the recorded `layout` field in `docs/reference.md` and `docs/setup.md`
+- [x] T022 [P] [US5] Document the variable, the two layouts and the recorded `layout` field in `docs/reference.md` and `docs/setup.md`
 
 ## Phase 8: User Story 6 - Numbering, visibility, clean-up (P3)
 

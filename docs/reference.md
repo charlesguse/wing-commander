@@ -59,6 +59,7 @@ Limits and rules:
 |---|---|---|
 | Entry | only a maintainer's `spec-request` label starts intake | none (constitution V) |
 | Plan review | `pr`: a plan PR waits for a human merge. `auto` commits the plan and goes on to tasks | `WING_COMMANDER_PLAN_REVIEW` |
+| Spec layout | `main`: the draft spec PR merges into the default branch. `series`: it merges into `spec/NNN-slug` and `main` moves only with the final PR. Recorded as `layout` in `spec-meta.json` | `WING_COMMANDER_SPEC_LAYOUT` |
 | Tasks review | `auto`: `tasks.md` is committed. `pr` opens a tasks PR | `WING_COMMANDER_TASKS_REVIEW` |
 | Implement cycles per lifecycle | 5, then a `stage:stalled` hand-off that names how to resume | `WING_COMMANDER_MAX_ITERATIONS` |
 | A failed implement pass | retried once, one tier up (`claude-opus-5-5`); a second failure stalls the lifecycle. A pass whose agent never started (the action failed in its own setup) is not retried and stalls at once | `WING_COMMANDER_IMPLEMENT_ESCALATION_MODEL` |
