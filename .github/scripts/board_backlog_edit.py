@@ -145,7 +145,8 @@ def _operations(op, line_id, detail, url="", marker=None):
         line = state_of(body)
         if line is None or line["state"] != state or line["checked"] != checked:
             return False
-        if op == "hold" and (line["detail"] or "").startswith("answered:"):
+        if op in ("progress", "hold") and bbl.ANSWERED_DETAIL_RE.match(line["detail"] or ""):
+            # The answered carry is a prefix; the caller's note follows it.
             return (line["detail"] or "").endswith(bbl._sanitise(detail))
         if op == "ask":
             return (line["detail"] or "") == bbl._sanitise(url)

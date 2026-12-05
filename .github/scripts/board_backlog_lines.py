@@ -128,19 +128,25 @@ def annotate(body, line_id, state, detail=""):
         return None
     if line["state"] not in ANNOTATE_FROM.get(state, (line["state"],)):
         return None
-    if state == "in-progress" and line["state"] == "answered" and not detail:
-        # Claiming an answered line keeps its option and answer id in the
-        # detail, so a later hold can restore `answered` on release.
-        detail = "answered:{0} {1}".format(*(line["detail"] or "").split(" ", 1))
-    elif state == "held" and line["state"] == "answered":
-        # FR-005c: holding an answered line keeps its option and answer id.
-        detail = "answered:{0} {1}".format(*(line["detail"] or "").split(" ", 1)) + (
-            " " + _sanitise(detail) if _sanitise(detail) else "")
-    elif (state == "held" and line["state"] == "in-progress"
-          and ANSWERED_DETAIL_RE.match(line["detail"] or "")):
-        carried = ANSWERED_DETAIL_RE.match(line["detail"])
-        detail = "answered:{0} {1}".format(carried.group(1), carried.group(2)) + (
-            " " + _sanitise(detail) if _sanitise(detail) else "")
+    if state == "asked" and ANSWERED_DETAIL_RE.match(line["detail"] or ""):
+        return None  # a bound answer is never replaced by a new question
+    if state in ("in-progress", "held"):
+        # FR-005c: an answered line's option and answer id ride as a prefix of
+        # every in-progress and held rewrite, so a later release restores
+        # `answered`.
+        carry = None
+        if line["state"] == "answered":
+            option, _sep, answer = (line["detail"] or "").partition(" ")
+            carry = "answered:{0} {1}".format(option, answer)
+        elif line["state"] in ("in-progress", "held"):
+            found = ANSWERED_DETAIL_RE.match(line["detail"] or "")
+            if found:
+                carry = "answered:{0} {1}".format(found.group(1), found.group(2))
+        if carry:
+            note = _sanitise(detail)
+            if note.startswith(carry):
+                note = note[len(carry):].strip()
+            detail = carry + (" " + note if note else "")
     token = "[wc:{0} {1}{2}]".format(line_id, state, " " + _sanitise(detail) if _sanitise(detail) else "")
     return _replace(body, line["index"], _rewrite(line, " ", token))
 
@@ -916,9 +922,16 @@ def answer_records(request, body, by_id):
                                    "answer": marker["answer"], "text": line["text"]})
         else:
             out["withdrawn"].append(line_id)
-    for line_id in sorted(bda.question_ids(comments, bot)):
-        if line_id not in by_id and line_id not in done and line_id not in markers \
-                and line_id not in out["withdrawn"]:
+    unannotated = [" ".join(line["text"].split())[:400] for line in parse_lines(body)
+                   if not line["checked"] and line["id"] is None]
+    for line_id, question in sorted(bda.question_ids(comments, bot).items()):
+        if line_id in by_id or line_id in done or line_id in markers \
+                or line_id in out["withdrawn"]:
+            continue
+        # Only a question whose line is still on the backlog, token gone, is
+        # withdrawn; a pruned, ticked or released line has nothing to withdraw.
+        asked_body = " ".join(str(question.get("body") or "").split())
+        if any(text and text in asked_body for text in unannotated):
             out["withdrawn"].append(line_id)
     return out
 

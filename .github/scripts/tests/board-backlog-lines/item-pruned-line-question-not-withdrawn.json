@@ -1,0 +1,8 @@
+{
+  "op": "line-item",
+  "body": "- [ ] another line\n",
+  "extra_comments": [
+    {"body": "<!-- wing-commander-decision-question id=bl-0a1b2c3f -->\nThe line: a line that was pruned"}
+  ],
+  "expect": {"withdrawn": []}
+}

@@ -434,6 +434,7 @@ def vet_options(options, board_max_files, board_max_lines, measure_backstop, opt
     for option in options if isinstance(options, list) else []:
         key = option.get("key") if isinstance(option, dict) else None
         if (not isinstance(key, str) or not re.fullmatch(r"[a-z0-9-]{1,40}", key)
+                or key in ("custom", "option")  # reserved: the Custom sentinel and the reply prefix
                 or not isinstance(option.get("summary"), str) or not option["summary"].strip()
                 or not isinstance(option.get("draft_diff"), list) or not option["draft_diff"]):
             dropped.append({"key": key if isinstance(key, str) else None, "reason": "malformed"})

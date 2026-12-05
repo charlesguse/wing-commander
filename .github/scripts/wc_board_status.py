@@ -664,12 +664,14 @@ def outside_lines(body, comments, bot_login=""):
             for line in bbl.claimed_outside_lines(body, comments, bot_login)]
 
 
-def asked_lines(body, repo, issue_number):
+def asked_lines(body, repo, issue_number, comments=None):
     """The backlog lines annotated `asked` (specs/149): id, text and the
     link to the question comment their token names."""
     _scripts_on_path()
     import board_backlog_lines as bbl
+    created = {str(c.get("id")): c.get("created_at") for c in comments or [] if c.get("id")}
     return [{"id": line["id"], "text": line["text"],
+             "asked_at": created.get((line["detail"] or "").strip()),
              "question_url": "https://github.com/{0}/issues/{1}#issuecomment-{2}".format(
                  repo, issue_number, (line["detail"] or "").strip())}
             for line in bbl.parse_lines(body)
@@ -697,7 +699,7 @@ def snapshot(repo, switches, bot_login=None):
             try:
                 comments = _gh_lines(
                     "repos/{0}/issues/{1}/comments?per_page=100".format(repo, issue["number"]),
-                    '.[] | {created_at, body: (.body // ""), user: {login: .user.login, type: .user.type}}')
+                    '.[] | {id, created_at, body: (.body // ""), user: {login: .user.login, type: .user.type}}')
                 outside = outside_lines(issue["body"], comments, bot_login)
             except (subprocess.CalledProcessError, ValueError):
                 comments, outside = None, []
@@ -706,7 +708,7 @@ def snapshot(repo, switches, bot_login=None):
                            "done": sum(1 for l in body if l.lstrip().lower().startswith("- [x]")),
                            "current": current_lines(issue["body"], comments, bot_login),
                            "outside": outside,
-                           "asked": asked_lines(issue["body"], repo, issue["number"])}
+                           "asked": asked_lines(issue["body"], repo, issue["number"], comments)}
         elif issue["title"].startswith("Roadmap") and roadmap is None:
             roadmap = issue["number"]
     for issue in issues:

@@ -998,9 +998,13 @@ jobs:
                   text="$(jq -r '.text' <<<"$action")"
                   marker="$(python3 -c 'import sys; sys.path.insert(0, ".github/scripts"); import board_decision_answer as b; print(b.render_line_marker(sys.argv[1], sys.argv[2], int(sys.argv[3]), False, sys.argv[4]))' "$aid" "$option" "$reply" "$text")" \
                     || { echo "::warning::board-loop: the line marker for $aid could not be rendered -- it stays asked."; continue; }
-                  gh issue comment "$backlog_now" -R "$GITHUB_REPOSITORY" \
-                    --body "$(printf 'Board loop: maintainer answer taken for backlog line `%s` (option `%s`).\n\n%s' "$aid" "$option" "$marker")" \
-                    || { echo "::warning::board-loop: the line marker for $aid could not be posted -- it stays asked."; continue; }
+                  # A retry after a failed line edit finds its marker posted
+                  # already: only the edit runs again, never a second marker.
+                  if ! jq -e --arg m "$marker" 'any(.[]; (.user.type == "Bot") and ((.body // "") | contains($m)))' "$RUNNER_TEMP/board-backlog-comments-full.json" >/dev/null; then
+                    gh issue comment "$backlog_now" -R "$GITHUB_REPOSITORY" \
+                      --body "$(printf 'Board loop: maintainer answer taken for backlog line `%s` (option `%s`).\n\n%s' "$aid" "$option" "$marker")" \
+                      || { echo "::warning::board-loop: the line marker for $aid could not be posted -- it stays asked."; continue; }
+                  fi
                   if [ "$(python3 .github/scripts/board_backlog_edit.py --issue "$backlog_now" --op answer --line-id "$aid" --detail "$option $reply")" = "applied" ]; then
                     answers_applied=true
                     echo "board-loop: backlog line $aid answered with option $option (specs/149 FR-005)." >> "$GITHUB_STEP_SUMMARY"
@@ -3356,7 +3360,9 @@ jobs:
               agent_rate_limited=os.environ.get("ROUTE_AGENT_VERDICT") == "rate-limited",
               contract_unknown_paths=contract_unknown,
               grounds=proposal.get("spec-grounds"),
-              backlog_line=bool(os.environ.get("BOARD_LINE_ID")),
+              # A custom answer is already bound: asking again would drop it,
+              # so `fix-one-decision` is not a usable category then.
+              backlog_line=bool(os.environ.get("BOARD_LINE_ID")) and not bound_option,
               options=proposal.get("options"),
               option_widened=lambda draft: drafted_contract_widened(draft, read_text))
 
