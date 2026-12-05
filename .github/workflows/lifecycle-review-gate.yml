@@ -1,9 +1,11 @@
 # Scheduled lifecycle review gate: an independent code review of the
 # lifecycle's merge-worthy PRs (contracts/lifecycle-review-gate-workflow.md,
-# specs/062-lifecycle-review-gate). Selects at most one ready lifecycle PR
-# per run, reviews it, folds in-scope findings back through the pipeline's
-# existing fold mechanism, and — only when explicitly switched on —
-# squash-merges a clean, ready PR.
+# specs/062-lifecycle-review-gate). A scheduled (or input-less hand) run
+# selects up to LIFECYCLE_REVIEW_BATCH_SIZE ready lifecycle PRs and
+# dispatches one run of this same workflow per PR (`fan-out`; owner
+# decision, 2026-12-04). Each per-PR run reviews its PR, folds in-scope
+# findings back through the pipeline's existing fold mechanism, and — only
+# when explicitly switched on — squash-merges a clean, ready PR.
 #
 # on: schedule + workflow_dispatch only — no workflow_call (research.md D1,
 # matching board-loop.yml/auto-release.yml's own layer). This file is not a
@@ -17,16 +19,29 @@ on:
   schedule:
     - cron: "7,17,27,37,47,57 * * * *"   # one-line, PR-reviewed knob (research.md D12's sibling decision) -- not repository-variable-configurable
   workflow_dispatch:
+    inputs:
+      pr-number:
+        # Set by `fan-out` (one run per selected PR), or by hand to review
+        # one PR. Empty: this run only selects and fans out. A PR named
+        # here still passes every one of select's filters, or nothing runs.
+        description: "Review only this lifecycle PR (empty: select up to the batch size and dispatch one run per PR)"
+        required: false
+        default: ""
+        type: string
 
-run-name: lifecycle-review-gate
+# A per-PR run carries its PR in its title: a selecting run's `select`
+# reads it back to skip a PR whose run is already queued or running.
+run-name: "${{ inputs.pr-number && format('lifecycle-review-gate PR #{0}', inputs.pr-number) || 'lifecycle-review-gate' }}"
 
 permissions: {}
 
 concurrency:
-  # One review round in flight repository-wide, matching board-loop.yml's
-  # own one-item-at-a-time discipline (spec.md Edge Cases: "concurrent
-  # specs do not contend for the usage window").
-  group: wing-commander-lifecycle-review-gate
+  # One round in flight per PR, never two on the same PR; rounds on
+  # different PRs run side by side, at most LIFECYCLE_REVIEW_BATCH_SIZE per
+  # fan-out (owner decision, 2026-12-04: review 2 or 3 PRs per run, at a
+  # higher hourly cost). Selecting runs (no pr-number) keep the single
+  # repository-wide group they always had, so two never fan out at once.
+  group: ${{ inputs.pr-number && format('wing-commander-lifecycle-review-gate-pr-{0}', inputs.pr-number) || 'wing-commander-lifecycle-review-gate' }}
   cancel-in-progress: false
 
 env:
@@ -35,6 +50,11 @@ env:
   # stands down and hands it to a human (contracts/lifecycle-review-gate-workflow.md
   # "Round budget").
   LIFECYCLE_REVIEW_ROUND_BUDGET: 5
+  # Owner decision, 2026-12-04: how many ready PRs one selecting run
+  # dispatches per-PR runs for. A PR-reviewed constant like the budget
+  # above, never a vars. override; lifecycle_readiness.MAX_BATCH_SIZE (3)
+  # caps it, and select fails rather than exceed the cap.
+  LIFECYCLE_REVIEW_BATCH_SIZE: 3
 
 jobs:
   # contracts/lifecycle-review-gate-workflow.md job 1: when the kill switch
@@ -73,7 +93,14 @@ jobs:
       # T074: reads each candidate's lifecycle issue comments for its
       # review_gate marker (wc_lifecycle_review_marker.py).
       issues: read
+      # Lists this workflow's own queued and running per-PR runs under
+      # github.token (the App installation carries no Actions permission),
+      # so a PR already in a round is not dispatched again.
+      actions: read
     outputs:
+      # A selecting run's choice: the PRs `fan-out` dispatches a run for,
+      # space-separated, oldest first. Empty in a per-PR run.
+      dispatch-prs: ${{ steps.select.outputs.dispatch-prs }}
       pr-number: ${{ steps.select.outputs.pr-number }}
       issue: ${{ steps.select.outputs.issue }}
       spec-dir: ${{ steps.select.outputs.spec-dir }}
@@ -131,8 +158,19 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.ctx.outputs.token }}
           BOT_LOGIN: ${{ steps.ctx.outputs.bot-slug }}[bot]
+          ACTIONS_TOKEN: ${{ github.token }}
+          ONLY_PR: ${{ inputs.pr-number }}
         run: |
           set -uo pipefail
+
+          case "$ONLY_PR" in
+            '') batch_size="$LIFECYCLE_REVIEW_BATCH_SIZE" ;;
+            *[!0-9]*)
+              echo "::error::lifecycle-review-gate select: pr-number input '$ONLY_PR' is not a PR number."
+              exit 1
+              ;;
+            *) batch_size=1 ;;
+          esac
 
           best_number=""
           best_issue=""
@@ -165,6 +203,9 @@ jobs:
             # trusted for anything.
             [ "$is_cross_repo" = "false" ] || continue
             [ "$base_ref" = "main" ] || continue
+            # A per-PR run looks only at its own PR; every filter below
+            # still applies to it.
+            [ -z "$ONLY_PR" ] || [ "$number" = "$ONLY_PR" ] || continue
 
             case "$head_ref" in
               spec/*) slug="${head_ref#spec/}" ;;
@@ -303,68 +344,147 @@ jobs:
             candidates+=("$created"$'\t'"$number"$'\t'"$meta_issue"$'\t'"specs/$slug"$'\t'"$head_sha"$'\t'"$recorded_head_sha")
           done
 
-          # #889: oldest first, the first candidate whose checks and
-          # mergeability are ready wins. Picking the oldest before asking
+          # #889: oldest first, the candidates whose checks and mergeability
+          # are ready win -- up to batch_size of them (owner decision,
+          # 2026-12-04), each PR once. Picking the oldest before asking
           # stood every run down on an older PR with checks still running
-          # while a younger, green one was never reviewed. The conditions
-          # are lifecycle_readiness.py's own (select_prefilter() and its
-          # SELECT_CONDITIONS say which, and why), never re-typed here; the
-          # `readiness` job re-evaluates all five on a fresh snapshot and
-          # stays the last word. A failed snapshot read skips the candidate
-          # rather than stop select: unlike the marker read above, skipping
-          # can only delay a review, never repeat one. When no candidate is
-          # ready, the oldest is selected anyway, as before #889, so
-          # `readiness` still posts its unmet condition on the lifecycle
-          # issue (spec 062 US1 scenario 4) -- except a candidate whose only
-          # unmet condition is the lint aggregate not having reported yet
-          # (select_prefilter's `pending`): that clears on its own, so it is
-          # left for a later run rather than stood down (code review of #1233).
-          mapfile -t ordered < <(printf '%s\n' "${candidates[@]}" | sort)
-          fallback=""
-          for cand in "${ordered[@]}"; do
-            [ -z "$cand" ] && continue
-            IFS=$'\t' read -r _created number meta_issue spec_dir head_sha recorded_head_sha <<< "$cand"
-            if ! prefilter="$(gh pr view "$number" --json headRefOid,statusCheckRollup,mergeable,mergeStateStatus \
-              | python3 .wc-pristine-repo/.github/scripts/lifecycle_readiness.py --select)"; then
-              echo "::warning::lifecycle-review-gate select: could not read PR #$number's checks and mergeability -- PR #$number is skipped this run."
-              echo "lifecycle-review-gate: PR #$number skipped -- its checks and mergeability could not be read." >> "$GITHUB_STEP_SUMMARY"
-              [ -z "$fallback" ] && fallback="$cand"
-              continue
+          # while a younger, green one was never reviewed. The whole choice
+          # is lifecycle_readiness.py's select_batch() (select_prefilter()
+          # and its SELECT_CONDITIONS say which conditions, and why), never
+          # re-typed here; each per-PR run's `readiness` job re-evaluates
+          # all five on a fresh snapshot and stays the last word. A failed
+          # snapshot read skips the candidate rather than stop select:
+          # unlike the marker read above, skipping can only delay a review,
+          # never repeat one. When no candidate is ready, the oldest is
+          # selected anyway, as before #889, so `readiness` still posts its
+          # unmet condition on the lifecycle issue (spec 062 US1 scenario
+          # 4) -- except a candidate whose only unmet condition is the lint
+          # aggregate not having reported yet: that clears on its own, so it
+          # is left for a later run rather than stood down (code review of
+          # #1233). A selecting run also skips a PR whose per-PR run is
+          # already queued or running: that run records the round, and a
+          # second dispatch would only queue behind it in the PR's
+          # concurrency group. A failed runs read marks nothing active -- a
+          # duplicate dispatch waits in that group and then finds the round
+          # recorded, so it can cost a run but never a second review.
+          active_prs=" "
+          if [ -z "$ONLY_PR" ]; then
+            if active_titles="$(GH_TOKEN="$ACTIONS_TOKEN" gh api \
+              "repos/$GITHUB_REPOSITORY/actions/workflows/lifecycle-review-gate.yml/runs?per_page=100" \
+              --jq '.workflow_runs[] | select(.status != "completed") | .display_title')"; then
+              while IFS= read -r title; do
+                case "$title" in
+                  "lifecycle-review-gate PR #"*)
+                    n="${title#lifecycle-review-gate PR #}"
+                    case "$n" in ''|*[!0-9]*) ;; *) active_prs="$active_prs$n " ;; esac
+                    ;;
+                esac
+              done <<< "$active_titles"
+            else
+              echo "::warning::lifecycle-review-gate select: could not list this workflow's queued and running runs -- no PR is treated as already in a round."
             fi
-            if [ "$(printf '%s' "$prefilter" | jq -r '.ready')" != "true" ]; then
-              if [ "$(printf '%s' "$prefilter" | jq -r '.pending')" = "true" ]; then
-                echo "lifecycle-review-gate: PR #$number skipped -- the lint aggregate has not reported yet (self-clearing; a later run re-evaluates it)." >> "$GITHUB_STEP_SUMMARY"
-                continue
-              fi
-              echo "lifecycle-review-gate: PR #$number skipped -- not ready yet ($(printf '%s' "$prefilter" | jq -r '.unmet_reason // "unknown"') unmet)." >> "$GITHUB_STEP_SUMMARY"
-              [ -z "$fallback" ] && fallback="$cand"
-              continue
-            fi
-            best_number="$number"
-            best_issue="$meta_issue"
-            best_spec_dir="$spec_dir"
-            best_head_sha="$head_sha"
-            best_review_gate_head_sha="$recorded_head_sha"
-            break
-          done
-          if [ -z "$best_number" ] && [ -n "$fallback" ]; then
-            IFS=$'\t' read -r _created best_number best_issue best_spec_dir best_head_sha best_review_gate_head_sha <<< "$fallback"
-            echo "lifecycle-review-gate: no candidate is ready -- PR #$best_number, the oldest not pending, goes to readiness to post its unmet condition." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-          if [ -z "$best_number" ]; then
+          cand_file="$RUNNER_TEMP/lifecycle-select-candidates.jsonl"
+          : > "$cand_file"
+          for cand in "${candidates[@]}"; do
+            [ -z "$cand" ] && continue
+            IFS=$'\t' read -r created number _rest <<< "$cand"
+            active=false
+            case "$active_prs" in *" $number "*) active=true ;; esac
+            snapshot=null
+            if [ "$active" = "false" ]; then
+              if ! snapshot="$(gh pr view "$number" --json headRefOid,statusCheckRollup,mergeable,mergeStateStatus)" \
+                || ! printf '%s' "$snapshot" | jq -e 'type == "object"' >/dev/null 2>&1; then
+                echo "::warning::lifecycle-review-gate select: could not read PR #$number's checks and mergeability -- PR #$number is skipped this run."
+                snapshot=null
+              fi
+            fi
+            jq -cn --argjson number "$number" --arg created "$created" \
+              --argjson active "$active" --argjson snapshot "$snapshot" \
+              '{number: $number, created: $created, active: $active, snapshot: $snapshot}' >> "$cand_file"
+          done
+          if ! choice="$(jq -s --argjson limit "$batch_size" '{candidates: ., limit: $limit}' "$cand_file" \
+            | python3 .wc-pristine-repo/.github/scripts/lifecycle_readiness.py --select-batch)"; then
+            echo "::error::lifecycle-review-gate select: could not choose among the candidates (lifecycle_readiness.py --select-batch failed)."
+            exit 1
+          fi
+          while IFS=$'\t' read -r number reason; do
+            [ -z "$number" ] && continue
+            case "$reason" in
+              active) echo "lifecycle-review-gate: PR #$number skipped -- its per-PR run is already queued or running." ;;
+              unreadable) echo "lifecycle-review-gate: PR #$number skipped -- its checks and mergeability could not be read." ;;
+              pending) echo "lifecycle-review-gate: PR #$number skipped -- the lint aggregate has not reported yet (self-clearing; a later run re-evaluates it)." ;;
+              *) echo "lifecycle-review-gate: PR #$number skipped -- not ready yet (${reason#unmet:} unmet)." ;;
+            esac
+          done < <(printf '%s' "$choice" | jq -r '.skipped[] | "\(.number)\t\(.reason)"') >> "$GITHUB_STEP_SUMMARY"
+          mapfile -t chosen < <(printf '%s' "$choice" | jq -r '.selected[]')
+          if [ "${#chosen[@]}" -gt 0 ] && [ "$(printf '%s' "$choice" | jq -r '.fallback')" = "true" ]; then
+            echo "lifecycle-review-gate: no candidate is ready -- PR #${chosen[0]}, the oldest not pending, goes to readiness to post its unmet condition." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          dispatch_prs=""
+          if [ "${#chosen[@]}" -eq 0 ]; then
             echo "lifecycle-review-gate: nothing to do -- no lifecycle PR is ready for a new review round." >> "$GITHUB_STEP_SUMMARY"
+          elif [ -z "$ONLY_PR" ]; then
+            dispatch_prs="${chosen[*]}"
+            echo "lifecycle-review-gate: selected PR(s) ${dispatch_prs} -- fan-out dispatches one run each." >> "$GITHUB_STEP_SUMMARY"
           else
+            for cand in "${candidates[@]}"; do
+              IFS=$'\t' read -r _created number meta_issue spec_dir head_sha recorded_head_sha <<< "$cand"
+              [ "$number" = "${chosen[0]}" ] || continue
+              best_number="$number"
+              best_issue="$meta_issue"
+              best_spec_dir="$spec_dir"
+              best_head_sha="$head_sha"
+              best_review_gate_head_sha="$recorded_head_sha"
+              break
+            done
             echo "lifecycle-review-gate: selected PR #$best_number ($best_spec_dir) at $best_head_sha." >> "$GITHUB_STEP_SUMMARY"
           fi
 
           {
+            echo "dispatch-prs=$dispatch_prs"
             echo "pr-number=$best_number"
             echo "issue=$best_issue"
             echo "spec-dir=$best_spec_dir"
             echo "head-sha=$best_head_sha"
             echo "review-gate-head-sha=$best_review_gate_head_sha"
           } >> "$GITHUB_OUTPUT"
+
+  # Owner decision, 2026-12-04 (review 2 or 3 PRs per run): a selecting
+  # run dispatches one run of this workflow per selected PR, each in its
+  # own per-PR concurrency group, rather than a matrix inside this run --
+  # every per-PR job below uploads fixed-name artifacts
+  # (`lifecycle-review-findings`, `metrics-record`) and chains its outputs
+  # through `needs:`, which matrix legs of one run would collide on and
+  # collapse. github.token, as wing-commander-fold-dispatch dispatches:
+  # the App installation carries no Actions permission. One failed
+  # dispatch does not stop the others; the job fails after trying all.
+  fan-out:
+    needs: select
+    if: vars.WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED != 'true' && needs.select.outputs.dispatch-prs != ''
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch one review run per selected PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISPATCH_PRS: ${{ needs.select.outputs.dispatch-prs }}
+        run: |
+          set -uo pipefail
+          failed=0
+          for pr in $DISPATCH_PRS; do
+            case "$pr" in ''|*[!0-9]*) echo "::error::fan-out: '$pr' is not a PR number."; failed=1; continue ;; esac
+            if gh workflow run lifecycle-review-gate.yml -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f pr-number="$pr"; then
+              echo "lifecycle-review-gate: dispatched a review run for PR #$pr." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::error::fan-out: could not dispatch a review run for PR #$pr -- a later selecting run picks it again."
+              failed=1
+            fi
+          done
+          exit "$failed"
 
   # contracts/lifecycle-review-gate-workflow.md job 3: calls
   # lifecycle_readiness.py against select's head-sha. ready: false posts
@@ -1155,7 +1275,7 @@ jobs:
     # against a concurrent rebase.yml run on the same branch (rebase.yml's
     # own `rebase` job uses the identical wing-commander-${spec_dir} group).
     # The workflow-level group above still holds for every other job, so
-    # only one review round is ever in flight repository-wide.
+    # only one review round is ever in flight per PR.
     concurrency:
       group: wing-commander-${{ needs.select.outputs.spec-dir }}
       cancel-in-progress: false

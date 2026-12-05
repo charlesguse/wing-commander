@@ -150,6 +150,73 @@ def select_prefilter(snapshot, now=None):
             "pending": _pending(decision, SELECT_CONDITIONS)}
 
 
+# Owner decision, 2026-12-04: the gate reviews up to this many ready PRs
+# per scheduled run, each in its own per-PR run (lifecycle-review-gate.yml's
+# `fan-out` job). The workflow's LIFECYCLE_REVIEW_BATCH_SIZE picks the
+# count; this is the cap it may not exceed, since every extra PR is one
+# more concurrent reviewer agent in the shared usage window.
+MAX_BATCH_SIZE = 3
+
+
+def select_batch(candidates, limit, now=None):
+    """select's whole choice, given every candidate that passed its marker,
+    buildable-task and re-arm filters. candidates: [{"number": int,
+    "created": ISO 8601, "snapshot": the `gh pr view --json
+    headRefOid,statusCheckRollup,mergeable,mergeStateStatus` shape, or None
+    when it could not be read, "active": true when a per-PR run of this
+    gate is already queued or running for it}]. limit: 1..MAX_BATCH_SIZE.
+
+    Oldest first (created, then number), each PR at most once: the first
+    `limit` candidates select_prefilter() accepts are selected. An active
+    candidate is skipped (its run will record the round; picking it again
+    would only queue a duplicate behind it). A candidate whose snapshot
+    could not be read, or that is not ready, is skipped and may become the
+    fallback; one whose only unmet condition is the pending lint aggregate
+    is skipped and never the fallback (code review of #1233). When nothing
+    is ready, the oldest fallback alone is selected, so `readiness` posts
+    its unmet condition (spec 062 US1 scenario 4, #889).
+
+    Returns {"selected": [numbers, oldest first], "fallback": bool,
+    "skipped": [{"number": int, "reason": str}]}."""
+    if isinstance(limit, bool) or not isinstance(limit, int) \
+            or not 1 <= limit <= MAX_BATCH_SIZE:
+        raise ValueError("batch size must be an integer from 1 to {0}, got {1!r}".format(
+            MAX_BATCH_SIZE, limit))
+    seen = set()
+    ordered = []
+    for cand in sorted(candidates, key=lambda c: (c.get("created") or "", int(c["number"]))):
+        number = int(cand["number"])
+        if number in seen:
+            continue
+        seen.add(number)
+        ordered.append(dict(cand, number=number))
+
+    selected, skipped, fallback = [], [], None
+    for cand in ordered:
+        number = cand["number"]
+        if cand.get("active"):
+            skipped.append({"number": number, "reason": "active"})
+            continue
+        if cand.get("snapshot") is None:
+            skipped.append({"number": number, "reason": "unreadable"})
+            fallback = number if fallback is None else fallback
+            continue
+        prefilter = select_prefilter(cand["snapshot"], now)
+        if not prefilter["ready"]:
+            if prefilter["pending"]:
+                skipped.append({"number": number, "reason": "pending"})
+                continue
+            skipped.append({"number": number,
+                            "reason": "unmet:" + (prefilter["unmet_reason"] or "unknown")})
+            fallback = number if fallback is None else fallback
+            continue
+        if len(selected) < limit:
+            selected.append(number)
+    if not selected and fallback is not None:
+        return {"selected": [fallback], "fallback": True, "skipped": skipped}
+    return {"selected": selected, "fallback": False, "skipped": skipped}
+
+
 def evaluate(pr_number, review_gate, kill_switch_paused):
     """Runtime entry point: `gh pr view <pr_number> --json
     headRefOid,statusCheckRollup,mergeable,mergeStateStatus`, fresh at this
@@ -165,15 +232,25 @@ def evaluate(pr_number, review_gate, kill_switch_paused):
 def main():
     """With --select, reads a bare `gh pr view --json
     headRefOid,statusCheckRollup,mergeable,mergeStateStatus` snapshot from
-    stdin and prints select_prefilter() as JSON. Otherwise reads
+    stdin and prints select_prefilter() as JSON. With --select-batch, reads
+    {"candidates": [...], "limit": int, "now": ISO 8601 (optional)} and
+    prints select_batch() as JSON. Otherwise reads
     {"snapshot": {...}, "review_gate": {...}|null, "kill_switch_paused":
     bool, "now": ISO 8601 (optional)} from stdin, prints the
     ReadinessDecision as JSON."""
     if sys.argv[1:] == ["--select"]:
         print(json.dumps(select_prefilter(json.load(sys.stdin))))
         return
+    if sys.argv[1:] == ["--select-batch"]:
+        payload = json.load(sys.stdin)
+        try:
+            print(json.dumps(select_batch(payload["candidates"], payload["limit"],
+                                          payload.get("now"))))
+        except ValueError as exc:
+            sys.exit("lifecycle_readiness.py --select-batch: {0}".format(exc))
+        return
     if sys.argv[1:]:
-        sys.exit("usage: lifecycle_readiness.py [--select] < payload.json")
+        sys.exit("usage: lifecycle_readiness.py [--select | --select-batch] < payload.json")
     payload = json.load(sys.stdin)
     decision = evaluate_from_snapshot(
         payload["snapshot"], payload.get("review_gate"),

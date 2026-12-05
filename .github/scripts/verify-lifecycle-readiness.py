@@ -31,7 +31,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lifecycle_readiness import (  # noqa: E402
-    OWN_STATUS_CONTEXT, SELECT_CONDITIONS, evaluate_from_snapshot, select_prefilter)
+    MAX_BATCH_SIZE, OWN_STATUS_CONTEXT, SELECT_CONDITIONS, evaluate_from_snapshot,
+    select_batch, select_prefilter)
 from wc_lifecycle_review_marker import self_test as _marker_self_test  # noqa: E402
 
 FIXTURES_DIR = os.path.join(
@@ -62,7 +63,8 @@ def context_pin_problems(workflow_text):
 _STAND_DOWN_IF = "steps.decide.outputs.ready == 'false'"
 _PENDING_GUARD = "steps.decide.outputs.pending != 'true'"
 _PENDING_READS = (
-    ("select's prefilter reads `.pending`", "jq -r '.pending')\""),
+    ("select hands its choice to select_batch(), which reads `pending`",
+     "lifecycle_readiness.py --select-batch"),
     ("readiness exposes `pending`", 'echo "pending=$pending" >> "$GITHUB_OUTPUT"'),
     ("the merge announcement reads the preconditions' `pending`",
      "PENDING: ${{ steps.preconditions.outputs.pending }}"),
@@ -81,6 +83,54 @@ def pending_wiring_problems(workflow_text):
         problems.append("no step is gated on `{0}`".format(_STAND_DOWN_IF))
     problems += ["lifecycle-review-gate.yml: {0} is missing".format(what)
                  for what, text in _PENDING_READS if text not in workflow_text]
+    return problems
+
+
+# Owner decision, 2026-12-04 (review 2 or 3 PRs per run): one selecting
+# run fans out one per-PR run per selected PR. Each fact below is what
+# keeps two runs off the same PR, or keeps the batch inside its cap.
+BATCH_SIZE_RE = re.compile(r"^\s+LIFECYCLE_REVIEW_BATCH_SIZE:\s*(\S+)\s*$", re.MULTILINE)
+CONCURRENCY_GROUP_RE = re.compile(r"^concurrency:\n(?:\s*#.*\n)*\s+group:\s*(.+)$", re.MULTILINE)
+RUN_NAME_RE = re.compile(r"^run-name:\s*(.+)$", re.MULTILINE)
+PER_PR_TITLE = "lifecycle-review-gate PR #"
+_BATCH_WIRING = (
+    ("select parses per-PR run titles with the prefix run-name writes",
+     '"{0}"*)'.format(PER_PR_TITLE)),
+    ("select lists this workflow's own runs to find active per-PR runs",
+     "actions/workflows/lifecycle-review-gate.yml/runs"),
+    ("fan-out dispatches this workflow with the pr-number input",
+     "gh workflow run lifecycle-review-gate.yml"),
+    ("a per-PR run's select looks only at its own PR",
+     '[ -z "$ONLY_PR" ] || [ "$number" = "$ONLY_PR" ] || continue'),
+)
+
+
+def batch_wiring_problems(workflow_text):
+    """The fan-out's guarantees, read off the workflow: the batch size is an
+    integer within MAX_BATCH_SIZE, the workflow-level concurrency group is
+    keyed by the pr-number input (one round per PR, never a shared group
+    that serialises every PR, nor none at all), run-name writes the title
+    select parses back, and the select/fan-out wiring is present."""
+    problems = []
+    sizes = BATCH_SIZE_RE.findall(workflow_text)
+    if len(sizes) != 1:
+        problems.append("expected one LIFECYCLE_REVIEW_BATCH_SIZE, found {0}".format(len(sizes)))
+    elif not sizes[0].isdigit() or not 1 <= int(sizes[0]) <= MAX_BATCH_SIZE:
+        problems.append("LIFECYCLE_REVIEW_BATCH_SIZE is {0!r}, outside 1..{1} "
+                        "(lifecycle_readiness.MAX_BATCH_SIZE)".format(sizes[0], MAX_BATCH_SIZE))
+    group = CONCURRENCY_GROUP_RE.search(workflow_text)
+    if not group or "inputs.pr-number" not in group.group(1) \
+            or "wing-commander-lifecycle-review-gate-pr-{0}" not in group.group(1):
+        problems.append("the workflow-level concurrency group is not keyed by "
+                        "inputs.pr-number: two runs could review one PR at once, "
+                        "or every PR would wait on one group")
+    run_name = RUN_NAME_RE.search(workflow_text)
+    if not run_name or "'{0}{{0}}'".format(PER_PR_TITLE) not in run_name.group(1) \
+            or "inputs.pr-number" not in run_name.group(1):
+        problems.append("run-name does not write {0!r} + the pr-number input, the "
+                        "title select reads back to skip a PR already in a round".format(PER_PR_TITLE))
+    problems += ["lifecycle-review-gate.yml: {0} is missing".format(what)
+                 for what, text in _BATCH_WIRING if text not in workflow_text]
     return problems
 
 
@@ -233,6 +283,9 @@ def run():
     for problem in pending_wiring_problems(workflow_text):
         failures += 1
         print("::error::verify-lifecycle-readiness: {0}".format(problem))
+    for problem in batch_wiring_problems(workflow_text):
+        failures += 1
+        print("::error::verify-lifecycle-readiness: {0}".format(problem))
     problems = context_pin_problems(workflow_text)
     for problem in problems:
         failures += 1
@@ -318,6 +371,72 @@ def self_test():
     for what, text in _PENDING_READS:
         check("pending-wiring-caught: " + what,
               len(pending_wiring_problems(wf.replace(text, ""))) >= 1)
+
+    # Owner decision, 2026-12-04: select_batch() picks up to `limit` ready
+    # PRs, oldest first, each once, skipping red, pending and active ones.
+    ready = {"headRefOid": "h", "statusCheckRollup": [
+        {"name": "lint", "workflowName": "lint · workflows", "conclusion": "SUCCESS"}],
+        "mergeable": "MERGEABLE"}
+    red = {"headRefOid": "h", "statusCheckRollup": [
+        {"name": "lint", "workflowName": "lint · workflows", "conclusion": "FAILURE"}],
+        "mergeable": "MERGEABLE"}
+    conflicting = dict(ready, mergeable="CONFLICTING")
+
+    def cand(number, day, snapshot=ready, active=False):
+        return {"number": number, "created": "2026-12-{0:02d}T00:00:00Z".format(day),
+                "snapshot": snapshot, "active": active}
+
+    five = [cand(15, 5), cand(11, 1), cand(14, 4), cand(12, 2), cand(13, 3)]
+    got = select_batch(five, 3)
+    check("batch-takes-up-to-limit-oldest-first", got["selected"] == [11, 12, 13]
+          and got["fallback"] is False, repr(got))
+    check("batch-of-one-is-the-old-single-pick", select_batch(five, 1)["selected"] == [11])
+    got = select_batch([cand(11, 1), cand(12, 2, red), cand(13, 3, conflicting),
+                        cand(14, 4), cand(15, 5)], 3)
+    check("batch-skips-red-and-unmergeable", got["selected"] == [11, 14, 15], repr(got))
+    check("batch-names-each-skip", got["skipped"] == [
+        {"number": 12, "reason": "unmet:checks_green"},
+        {"number": 13, "reason": "unmet:mergeable"}], repr(got["skipped"]))
+    got = select_batch([cand(11, 1), cand(11, 1), cand(12, 2), cand(12, 2)], 3)
+    check("batch-selects-each-pr-once", got["selected"] == [11, 12], repr(got))
+    got = select_batch([cand(11, 1, active=True), cand(12, 2), cand(13, 3)], 3)
+    check("batch-skips-pr-with-an-active-run", got["selected"] == [12, 13]
+          and {"number": 11, "reason": "active"} in got["skipped"], repr(got))
+    got = select_batch([cand(11, 1, None), cand(12, 2, red), cand(13, 3)], 3)
+    check("batch-unreadable-skipped-not-fallback-when-one-is-ready",
+          got["selected"] == [13] and got["fallback"] is False, repr(got))
+    got = select_batch([cand(12, 2, red), cand(11, 1, conflicting), cand(13, 3, active=True)], 3)
+    check("batch-falls-back-to-oldest-not-ready-alone",
+          got["selected"] == [11] and got["fallback"] is True, repr(got))
+    pending_snapshot = _load(os.path.join(FIXTURES_DIR, "aggregate-pending", "case.json"))
+    got = select_batch([cand(11, 1, pending_snapshot["snapshot"])], 3,
+                       pending_snapshot.get("now"))
+    check("batch-pending-is-never-the-fallback",
+          got["selected"] == [] and got["skipped"] == [{"number": 11, "reason": "pending"}],
+          repr(got))
+    check("batch-empty-selects-nothing", select_batch([], 3)["selected"] == [])
+    for bad in (0, MAX_BATCH_SIZE + 1, "3", True, None):
+        try:
+            select_batch(five, bad)
+            check("batch-size-{0!r}-refused".format(bad), False)
+        except ValueError:
+            check("batch-size-{0!r}-refused".format(bad), True)
+
+    # The fan-out wiring: the real workflow is clean, and each way back to
+    # a shared group, an uncapped batch or a lost title parse is caught.
+    check("batch-wiring-clean", batch_wiring_problems(wf) == [],
+          repr(batch_wiring_problems(wf)))
+    group_line = CONCURRENCY_GROUP_RE.search(wf).group(0)
+    for name, mutated in (
+            ("shared-group", wf.replace(group_line, group_line.split("group:")[0]
+                                        + "group: wing-commander-lifecycle-review-gate")),
+            ("batch-over-cap", BATCH_SIZE_RE.sub("  LIFECYCLE_REVIEW_BATCH_SIZE: {0}".format(
+                MAX_BATCH_SIZE + 1), wf)),
+            ("plain-run-name", RUN_NAME_RE.sub("run-name: lifecycle-review-gate", wf)),
+            ("no-own-pr-filter", wf.replace(_BATCH_WIRING[3][1], "true")),
+            ("no-dispatch", wf.replace(_BATCH_WIRING[2][1], "true"))):
+        check("batch-wiring-caught: " + name, len(batch_wiring_problems(mutated)) >= 1,
+              repr(batch_wiring_problems(mutated)))
 
     # The single-home check: the real module is clean, and the copy this
     # module carried before #889 is caught.

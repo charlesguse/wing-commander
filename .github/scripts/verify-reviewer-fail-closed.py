@@ -2034,6 +2034,18 @@ if [ "$1 $2" = "pr view" ]; then
   printf '{{"headRefOid": "valid%04d", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "statusCheckRollup": [{{"name": "lint", "workflowName": "lint · workflows", %s}}]}}\n' "$3" "$state"
   exit 0
 fi
+# Owner decision, 2026-12-04: a selecting run lists this workflow's own
+# runs to skip a PR whose per-PR run is queued or running. The real gh
+# applies --jq itself, so this prints the display titles that survive it:
+# one per PR in STUB_ACTIVE, plus the selecting run's own plain title.
+# STUB_RUNS_FAIL=1 fails the read.
+case "$1 $2" in
+  "api repos/example/example/actions/workflows/lifecycle-review-gate.yml/runs?per_page=100")
+    [ -z "${{STUB_RUNS_FAIL:-}}" ] || {{ echo 'gh: Server Error (HTTP 502)' >&2; exit 1; }}
+    echo "lifecycle-review-gate"
+    for n in ${{STUB_ACTIVE:-}}; do echo "lifecycle-review-gate PR #$n"; done
+    exit 0 ;;
+esac
 # #826: the review_gate marker is read through REST. STUB_COMMENTS picks
 # the answer: ok (an empty comment list under `--paginate --jq '.[]'`
 # prints nothing), gone (the issue was deleted: HTTP 404 on stderr) or down
@@ -2124,7 +2136,13 @@ def _stage_select_trusted_copy(repo):
 
 def run_lifecycle_select(select_script, tmproot, comments="ok", issue=SELECT_ISSUE,
                          pending="", view_fail="", summary=False, agg_pending="",
-                         issue_state="open"):
+                         issue_state="open", only_pr="", batch="1", active="",
+                         runs_fail=""):
+    """Runs the shipped select step. only_pr empty is a selecting run (its
+    choice is the `dispatch-prs` output, read with _picked()); set, a
+    per-PR run (`pr-number` and the rest). batch is the workflow's
+    LIFECYCLE_REVIEW_BATCH_SIZE: 1 keeps the single-pick cases below
+    exactly the choice they pinned before the fan-out."""
     repo = _make_select_repo(tmproot, issue=issue)
     _stage_select_trusted_copy(repo)
     bindir = os.path.join(tmproot, "select-bin")
@@ -2137,11 +2155,19 @@ def run_lifecycle_select(select_script, tmproot, comments="ok", issue=SELECT_ISS
           "GITHUB_REPOSITORY": "example/example", "STUB_COMMENTS": comments,
           "STUB_PENDING": pending, "STUB_VIEW_FAIL": view_fail,
           "STUB_AGG_PENDING": agg_pending, "STUB_ISSUE_STATE": issue_state,
+          "ONLY_PR": only_pr, "LIFECYCLE_REVIEW_BATCH_SIZE": batch,
+          "ACTIONS_TOKEN": "x", "STUB_ACTIVE": active, "STUB_RUNS_FAIL": runs_fail,
           "PATH": bindir + os.pathsep + os.environ.get("PATH", "")}
     rc, out, outputs, step_summary = run_step(BASH, select_script, repo, env, runner_temp)
     if summary:
         return rc, out, outputs, step_summary
     return rc, out, outputs
+
+
+def _picked(outputs):
+    """A selecting run's choice: the PRs it hands to fan-out, or None when
+    the step wrote no outputs (it failed)."""
+    return outputs.get("dispatch-prs")
 
 
 # #826: select's review_gate marker read. A candidate with no lifecycle
@@ -2163,14 +2189,14 @@ def select_read_failures(select_script, tmproot, cases=SELECT_READ_CASES):
         rc, out, outputs = run_lifecycle_select(select_script, tmproot,
                                                 comments=comments, issue=issue)
         if ok:
-            good = rc == 0 and outputs.get("pr-number") == ""
+            good = rc == 0 and _picked(outputs) == "" and outputs.get("pr-number") == ""
         else:
-            good = rc != 0 and "pr-number" not in outputs
+            good = rc != 0 and "pr-number" not in outputs and "dispatch-prs" not in outputs
         if text is not None and text not in out:
             good = False
         if not good:
-            failures.append("lifecycle select #826 `{0}`: rc={1} pr-number={2!r}: "
-                            "{3}".format(title, rc, outputs.get("pr-number"),
+            failures.append("lifecycle select #826 `{0}`: rc={1} dispatch-prs={2!r}: "
+                            "{3}".format(title, rc, _picked(outputs),
                                          out.strip()[-400:]))
     return failures
 
@@ -2225,7 +2251,7 @@ SELECT_READY_CASES = (
      "PR #3, the oldest not pending, goes to readiness to post its unmet condition"),
     ("a failed snapshot read skips that candidate only", "", "3", "4",
      "PR #3 skipped -- its checks and mergeability could not be read"),
-    ("the oldest ready candidate still wins", "", "", "3", "selected PR #3"),
+    ("the oldest ready candidate still wins", "", "", "3", "selected PR(s) 3"),
     # Code review of #1233: a candidate whose lint aggregate has not
     # reported yet is pending -- skipped, never sent to readiness to be
     # stood down -- so the oldest NOT pending is the fallback, and with
@@ -2243,14 +2269,26 @@ def select_ready_failures(select_script, tmproot, cases=SELECT_READY_CASES):
         rc, out, outputs, summary = run_lifecycle_select(
             select_script, tmproot, pending=pending, view_fail=view_fail, summary=True,
             agg_pending=agg[0] if agg else "")
-        if rc != 0 or outputs.get("pr-number") != want or text not in summary:
-            failures.append("lifecycle select #889 `{0}`: rc={1} pr-number={2!r} "
+        if rc != 0 or _picked(outputs) != want or text not in summary:
+            failures.append("lifecycle select #889 `{0}`: rc={1} dispatch-prs={2!r} "
                             "(want {3!r}); summary: {4}".format(
-                                title, rc, outputs.get("pr-number"), want,
+                                title, rc, _picked(outputs), want,
                                 summary.strip()[-400:] or out.strip()[-400:]))
-        elif want and outputs.get("head-sha") != "valid000" + want:
-            failures.append("lifecycle select #889 `{0}`: head-sha={1!r}".format(
-                title, outputs.get("head-sha")))
+            continue
+        if not want:
+            continue
+        # The per-PR run fan-out dispatches for that choice selects the
+        # same PR, at its own head, for readiness.
+        rc, out, outputs = run_lifecycle_select(
+            select_script, tmproot, pending=pending, view_fail="",
+            agg_pending=agg[0] if agg else "", only_pr=want)
+        if rc != 0 or outputs.get("pr-number") != want \
+                or outputs.get("head-sha") != "valid000" + want \
+                or outputs.get("dispatch-prs") != "":
+            failures.append("lifecycle select #889 `{0}` per-PR run: rc={1} pr-number={2!r} "
+                            "head-sha={3!r} dispatch-prs={4!r}".format(
+                                title, rc, outputs.get("pr-number"),
+                                outputs.get("head-sha"), outputs.get("dispatch-prs")))
     return failures
 
 
@@ -2262,15 +2300,18 @@ def check_lifecycle_select_readiness(select_script, tmproot):
     return failures
 
 
+# The choice itself (readiness skip, oldest first, fallback, pending) is
+# lifecycle_readiness.select_batch(), mutation-tested by Gate 107
+# (verify-lifecycle-readiness.py --self-test). These mutate the step's own
+# hand-off to and from it.
 SELECT_READY_MUTATIONS = (
     # (title, old, new, the case that must then fail)
-    ("readiness skip removed", "jq -r '.ready')\" != \"true\"",
-     "jq -r '.ready')\" = \"never\"", SELECT_READY_CASES[0]),
-    ("oldest-first order reversed", "| sort)", "| sort -r)", SELECT_READY_CASES[3]),
-    ("none-ready fallback removed", "if [ -z \"$best_number\" ] && [ -n \"$fallback\" ]; then",
-     "if false; then", SELECT_READY_CASES[1]),
-    ("pending skip removed", "jq -r '.pending')\" = \"true\"",
-     "jq -r '.pending')\" = \"never\"", SELECT_READY_CASES[4]),
+    ("the snapshot is never read (every candidate unreadable)",
+     'snapshot="$(gh pr view "$number"', 'snapshot="$(false "$number"', SELECT_READY_CASES[0]),
+    ("the fallback is dropped", "jq -r '.selected[]'",
+     "jq -r 'if .fallback then empty else .selected[] end'", SELECT_READY_CASES[1]),
+    ("a skip is not reported", "jq -r '.skipped[] | ",
+     "jq -r '.skipped[] | select(false) | ", SELECT_READY_CASES[4]),
 )
 
 
@@ -2301,7 +2342,7 @@ SELECT_CLOSED_CASES = (
      "PR #3 skipped -- its lifecycle issue #77 is closed"),
     ("an unreadable issue state does not skip the candidate", "down", "3",
      "could not read lifecycle issue #77's state; not skipped"),
-    ("an open lifecycle issue is selected", "open", "3", "selected PR #3"),
+    ("an open lifecycle issue is selected", "open", "3", "selected PR(s) 3"),
 )
 
 
@@ -2310,10 +2351,10 @@ def select_closed_failures(select_script, tmproot, cases=SELECT_CLOSED_CASES):
     for title, state, want, text in cases:
         rc, out, outputs, summary = run_lifecycle_select(
             select_script, tmproot, summary=True, issue_state=state)
-        if rc != 0 or outputs.get("pr-number") != want or text not in summary:
-            failures.append("lifecycle select closed-issue `{0}`: rc={1} pr-number={2!r} "
+        if rc != 0 or _picked(outputs) != want or text not in summary:
+            failures.append("lifecycle select closed-issue `{0}`: rc={1} dispatch-prs={2!r} "
                             "(want {3!r}); summary: {4}".format(
-                                title, rc, outputs.get("pr-number"), want,
+                                title, rc, _picked(outputs), want,
                                 summary.strip()[-400:] or out.strip()[-400:]))
     return failures
 
@@ -2352,17 +2393,23 @@ def check_lifecycle_select_closed_issue_mutations(select_script, tmproot):
 
 
 def check_lifecycle_select_excludes_forks(select_script, tmproot):
-    rc, out, outputs = run_lifecycle_select(select_script, tmproot)
+    rc, out, outputs = run_lifecycle_select(select_script, tmproot, batch="3")
     if rc != 0:
         return ["lifecycle select: step exited {0}: {1}".format(rc, out)]
     failures = []
-    if outputs.get("pr-number") != "3":
-        failures.append("lifecycle select: pr-number={0!r}, expected '3' (the "
+    if _picked(outputs) != "3 4":
+        failures.append("lifecycle select: dispatch-prs={0!r}, expected '3 4' (the "
                         "cross-repo PR #1 and the non-default-base PR #2 must "
-                        "both be skipped)".format(outputs.get("pr-number")))
-    if outputs.get("head-sha") != "valid0003":
-        failures.append("lifecycle select: head-sha={0!r}, expected "
-                        "'valid0003'".format(outputs.get("head-sha")))
+                        "both be skipped)".format(_picked(outputs)))
+    rc, out, outputs = run_lifecycle_select(select_script, tmproot, only_pr="3")
+    if rc != 0 or outputs.get("head-sha") != "valid0003":
+        failures.append("lifecycle select: per-PR run for #3: rc={0} head-sha={1!r}, "
+                        "expected 'valid0003'".format(rc, outputs.get("head-sha")))
+    # A per-PR run named for a fork PR is held to the same guard.
+    rc, out, outputs = run_lifecycle_select(select_script, tmproot, only_pr="1")
+    if rc != 0 or outputs.get("pr-number") != "":
+        failures.append("lifecycle select: a per-PR run for the cross-repo PR #1 "
+                        "selected {0!r} (rc={1})".format(outputs.get("pr-number"), rc))
     if not failures:
         print("[ok] #T077 lifecycle select: cross-repo PR #1 and non-default-base "
               "PR #2 both skipped; same-repo/default-base PR #3 selected")
@@ -2378,11 +2425,95 @@ def check_lifecycle_select_excludes_forks_mutation(select_script, tmproot):
                 "step; update this harness.".format(marker)]
     mutated = select_script.replace(marker, "", 1)
     rc, out, outputs = run_lifecycle_select(mutated, tmproot)
-    if rc == 0 and outputs.get("pr-number") == "3":
+    if rc == 0 and _picked(outputs) == "3":
         return ["mutation 'lifecycle select cross-repo guard removed' was NOT caught"]
     print("note: mutation 'lifecycle select cross-repo guard removed' confirmed "
-          "caught (rc={0}, pr-number={1!r}).".format(rc, outputs.get("pr-number")))
+          "caught (rc={0}, dispatch-prs={1!r}).".format(rc, _picked(outputs)))
     return []
+
+
+# Owner decision, 2026-12-04 (review 2 or 3 PRs per run): a selecting run
+# hands up to LIFECYCLE_REVIEW_BATCH_SIZE PRs to fan-out, oldest first,
+# skipping red ones and ones whose per-PR run is already queued or running;
+# a per-PR run looks at its own PR only. PRs #1 and #2 are always excluded
+# (fork, non-default base), so #3 and #4 are the candidates.
+SELECT_BATCH_CASES = (
+    # (title, run kwargs, expected dispatch-prs, expected pr-number, text in summary+log)
+    ("a batch of 3 hands every ready candidate to fan-out, oldest first",
+     {"batch": "3"}, "3 4", "", "selected PR(s) 3 4"),
+    ("a red candidate is left out of the batch",
+     {"batch": "3", "pending": "3"}, "4", "", "PR #3 skipped -- not ready yet"),
+    ("a candidate whose per-PR run is active is left out",
+     {"batch": "3", "active": "3"}, "4", "",
+     "PR #3 skipped -- its per-PR run is already queued or running"),
+    ("a failed runs read marks nothing active",
+     {"batch": "3", "active": "3", "runs_fail": "1"}, "3 4", "",
+     "no PR is treated as already in a round"),
+    ("a per-PR run selects only its own PR",
+     {"batch": "3", "only_pr": "4"}, "", "4", "selected PR #4"),
+    ("a per-PR run ignores active runs (its own is one)",
+     {"batch": "3", "only_pr": "3", "active": "3"}, "", "3", "selected PR #3"),
+)
+
+
+def select_batch_failures(select_script, tmproot, cases=SELECT_BATCH_CASES):
+    failures = []
+    for title, kwargs, want_dispatch, want_pr, text in cases:
+        rc, out, outputs, summary = run_lifecycle_select(
+            select_script, tmproot, summary=True, **kwargs)
+        if rc != 0 or _picked(outputs) != want_dispatch \
+                or outputs.get("pr-number") != want_pr or text not in summary + out:
+            failures.append("lifecycle select batch `{0}`: rc={1} dispatch-prs={2!r} "
+                            "pr-number={3!r} (want {4!r}/{5!r}); summary: {6}".format(
+                                title, rc, _picked(outputs), outputs.get("pr-number"),
+                                want_dispatch, want_pr,
+                                summary.strip()[-400:] or out.strip()[-400:]))
+    return failures
+
+
+def check_lifecycle_select_batch(select_script, tmproot):
+    failures = select_batch_failures(select_script, tmproot)
+    rc, out, outputs = run_lifecycle_select(select_script, tmproot, only_pr="3; true")
+    if rc == 0 or "pr-number" in outputs:
+        failures.append("lifecycle select batch: a non-numeric pr-number input was "
+                        "not refused (rc={0})".format(rc))
+    rc, out, outputs = run_lifecycle_select(select_script, tmproot, batch="4")
+    if rc == 0 or "dispatch-prs" in outputs:
+        failures.append("lifecycle select batch: a batch size over "
+                        "lifecycle_readiness.MAX_BATCH_SIZE was not refused (rc={0})".format(rc))
+    if not failures:
+        print("[ok] lifecycle select batch: up to the batch size, oldest first, red and "
+              "active PRs skipped; a per-PR run sees only its own PR")
+    return failures
+
+
+SELECT_BATCH_MUTATIONS = (
+    # (title, old, new, the case that must then fail)
+    ("the batch size is pinned to 1", "'') batch_size=\"$LIFECYCLE_REVIEW_BATCH_SIZE\" ;;",
+     "'') batch_size=1 ;;", SELECT_BATCH_CASES[0]),
+    ("the active-run skip removed", 'case "$active_prs" in *" $number "*) active=true ;; esac',
+     "true", SELECT_BATCH_CASES[2]),
+    ("the per-PR filter removed",
+     '[ -z "$ONLY_PR" ] || [ "$number" = "$ONLY_PR" ] || continue\n', "",
+     SELECT_BATCH_CASES[4]),
+    ("a per-PR run checks active runs too", '\nif [ -z "$ONLY_PR" ]; then\n',
+     '\nif true; then\n', SELECT_BATCH_CASES[5]),
+)
+
+
+def check_lifecycle_select_batch_mutations(select_script, tmproot):
+    failures = []
+    for title, old, new, case in SELECT_BATCH_MUTATIONS:
+        if select_script.count(old) != 1:
+            failures.append("lifecycle select batch mutation {0!r}: expected one "
+                            "{1!r} in the select step; update this harness.".format(title, old))
+            continue
+        if not select_batch_failures(select_script.replace(old, new, 1), tmproot,
+                                     cases=(case,)):
+            failures.append("mutation 'lifecycle select batch: {0}' was NOT caught".format(title))
+        else:
+            print("note: mutation 'lifecycle select batch: {0}' confirmed caught.".format(title))
+    return failures
 
 
 # --- T079: `report`'s "Compose and post the round's outcome" step ---------
@@ -2685,6 +2816,8 @@ def main():
         failures += check_lifecycle_select_readiness_mutations(lifecycle_select_script, tmproot)
         failures += check_lifecycle_select_closed_issue(lifecycle_select_script, tmproot)
         failures += check_lifecycle_select_closed_issue_mutations(lifecycle_select_script, tmproot)
+        failures += check_lifecycle_select_batch(lifecycle_select_script, tmproot)
+        failures += check_lifecycle_select_batch_mutations(lifecycle_select_script, tmproot)
         failures += check_lifecycle_disposition_failed_reports_error(
             lifecycle_outcome_script, tmproot, lifecycle_status_script)
         failures += check_lifecycle_disposition_failed_status_mutation(
