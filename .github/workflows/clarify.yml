@@ -1369,7 +1369,7 @@ jobs:
       # that should have failed is never rescued by one. Same tolerance,
       # and the same reason for it, as "Report over-budget agent run" below.
       - name: Report run cost
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && always() && !cancelled() && steps.agent.outcome != 'skipped'
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && always() && !cancelled() && steps.agent.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-cost-report
         with:
@@ -1431,7 +1431,7 @@ jobs:
       # credential when `ok=false`, ahead of the generic agent-ran branch.
       - name: Determine post-agent credential status
         id: credential-status
-        if: "!cancelled() && steps.agent.outcome != 'skipped'"
+        if: "!cancelled() && steps.agent.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'"
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-post-agent-credential-status
         with:
           mint-outcome: ${{ steps.reestablish.outcome }}
@@ -1452,7 +1452,7 @@ jobs:
       # of PR #407, FR-011, SC-003).
       - name: Determine failed post-agent step
         id: failed-step
-        if: "!cancelled() && steps.agent.outcome != 'skipped'"
+        if: "!cancelled() && steps.agent.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'"
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-failed-post-agent-step
         with:
           candidates-json: >-
