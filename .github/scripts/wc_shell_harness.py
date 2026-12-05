@@ -359,12 +359,26 @@ def _shell_program(template):
     return prog[:-4] if prog.endswith(".exe") else prog
 
 
+def _step_scripts_module():
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import wc_workflow_step_scripts
+    return wc_workflow_step_scripts
+
+
+def _load_workflow(path):
+    """The parsed workflow with every step body that moved into a step
+    script back in place (wc_workflow_step_scripts.py), so a harness
+    still finds and runs the body the step runs."""
+    return _step_scripts_module().load_workflow(path)
+
+
 def _iter_steps(path):
     """Yield (step, job, workflow) for every step in workflow OR composite
     action `path`; job/workflow are None for a composite's steps, which is
     exactly the context production_shell() needs to tell the two apart."""
-    import yaml
-    doc = yaml.safe_load(open(path, encoding="utf-8")) or {}
+    doc = _load_workflow(path)
     for job in (doc.get("jobs") or {}).values():
         for step in (job or {}).get("steps") or []:
             yield step or {}, job or {}, doc
@@ -428,7 +442,10 @@ def shipped_step_shells():
     # O_NONBLOCK and the S_ISREG check: a FIFO planted at the name would
     # otherwise block the open forever.
     key = hashlib.sha256()
-    for path in [os.path.abspath(__file__)] + paths:
+    # The step scripts are read into the parse too, so they key it.
+    step_scripts = sorted(glob.glob(os.path.join(
+        root, ".github", "scripts", "board-loop-steps", "*.sh")))
+    for path in [os.path.abspath(__file__)] + paths + step_scripts:
         key.update(path.encode("utf-8") + b"\0")
         with open(path, "rb") as fh:
             key.update(fh.read() + b"\0")
@@ -749,7 +766,7 @@ def extract_quoted_var(path, varname):
     caller can feed jq the text watchdog.yml actually ships.
     """
     import re
-    text = open(path, encoding="utf-8").read()
+    text = _step_scripts_module().read_workflow_text(path)
     m = re.search(re.escape(varname) + r"='\n(.*?)\n[ \t]*'\n", text, re.S)
     if not m:
         sys.exit(f"::error file={path}::could not find a bash single-quoted "
@@ -899,8 +916,7 @@ def find_job(path, job_id):
     `needs:` handling, and `wf.get("jobs")` is already a dict keyed the same
     way.
     """
-    import yaml
-    wf = yaml.safe_load(open(path, encoding="utf-8")) or {}
+    wf = _load_workflow(path)
     job = (wf.get("jobs") or {}).get(job_id)
     if job is None:
         sys.exit(f"::error file={path}::no job keyed {job_id!r}. If it was "

@@ -1057,6 +1057,12 @@ def _compose(path):
     folded into the mapping holding it the way yaml.safe_load folds it, so
     a step that inherits its `run:` is read like any other."""
     import yaml
+    import os
+    import sys
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    from wc_workflow_step_scripts import step_script_body
     with open(path, encoding="utf-8") as fh:
         root = yaml.compose(fh)
     loader, seen, todo = yaml.SafeLoader(""), set(), [root]
@@ -1068,6 +1074,13 @@ def _compose(path):
             seen.add(id(node))
             if isinstance(node, yaml.MappingNode):
                 loader.flatten_mapping(node)
+                # A `run:` that calls a step script is read as the body it
+                # runs (wc_workflow_step_scripts.py); its line stays the call's.
+                for k, v in node.value:
+                    if getattr(k, "value", None) == "run" and isinstance(v, yaml.ScalarNode):
+                        body = step_script_body(v.value, path)
+                        if body is not None:
+                            v.value, v.style = body, "|"
                 todo.extend(v for kv in node.value for v in kv)
             elif isinstance(node, yaml.SequenceNode):
                 todo.extend(node.value)

@@ -55,6 +55,9 @@ import wc_shell_harness as harness  # noqa: E402
 
 GATE = os.path.join(HERE, "verify-gate-12-token-permissions.py")
 LOCATOR = os.path.join(HERE, "wc_gh_callsites.py")
+# The locator and the gate read moved step bodies through this module, so
+# a mutant's directory carries it too.
+STEP_SCRIPTS = os.path.join(HERE, "wc_workflow_step_scripts.py")
 CORPUS = os.path.join(HERE, "gate-12-corpus.json")
 FUZZ_DIR = os.path.join(HERE, "gate-12-fuzz")
 
@@ -1529,6 +1532,7 @@ def mutation(scenarios, root):
         return True, 0               # the mutation target moved: fail loudly
     mdir = tempfile.mkdtemp(prefix="mutant_", dir=root)
     shutil.copy(GATE, mdir)
+    shutil.copy(STEP_SCRIPTS, mdir)
     with open(os.path.join(mdir, "wc_gh_callsites.py"), "w", encoding="utf-8") as fh:
         fh.write(src.replace(needle, needle.replace('"call"', '"mention"')))
     sample = [s for s in scenarios if s[2] and s[3]][:MUTATION_SAMPLE]
@@ -1566,6 +1570,7 @@ def gate_mutations(root, mutations=GATE_MUTATIONS):
             continue
         mdir = tempfile.mkdtemp(prefix="gate_mutant_", dir=root)
         shutil.copy(LOCATOR, mdir)
+        shutil.copy(STEP_SCRIPTS, mdir)
         mgate = os.path.join(mdir, os.path.basename(GATE))
         with open(mgate, "w", encoding="utf-8") as fh:
             fh.write(mutant)

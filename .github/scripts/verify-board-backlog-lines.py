@@ -16,6 +16,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import board_backlog_lines as bbl  # noqa: E402
+from wc_workflow_step_scripts import read_workflow_text  # noqa: E402
 
 FIXTURES = os.path.join(HERE, "tests", "board-backlog-lines", "*.json")
 LINE_ENV = "BOARD_LINE_ID"  # board_item_marker.LINE_ENV
@@ -833,8 +834,7 @@ def close_guard_errors():
 def prove_gate_step(path=BOARD_LOOP):
     """(prove-gate's gate step run text, the workflow's top-level env)."""
     import yaml
-    with open(path, encoding="utf-8") as fh:
-        doc = yaml.safe_load(fh)
+    doc = yaml.safe_load(read_workflow_text(path))
     job = (doc.get("jobs") or {}).get("prove-gate", {})
     step = next((st for st in job.get("steps") or [] if st.get("id") == "gate"), {})
     return step.get("run") or "", doc.get("env") or {}
@@ -845,8 +845,7 @@ def prove_gate_shell(path=BOARD_LOOP):
     step, from the one home of the shell mapping (wc_shell_harness)."""
     import yaml
     from wc_shell_harness import production_shell
-    with open(path, encoding="utf-8") as fh:
-        doc = yaml.safe_load(fh)
+    doc = yaml.safe_load(read_workflow_text(path))
     job = (doc.get("jobs") or {}).get("prove-gate", {})
     step = next((st for st in job.get("steps") or [] if st.get("id") == "gate"), {})
     return production_shell(step, job, doc)
@@ -923,8 +922,7 @@ def prove_gate_dispatch_errors(run_text=None):
 def board_loop_wiring(path=BOARD_LOOP):
     """specs/121 T034 and FR-020's gating, over board-loop.yml itself."""
     import yaml
-    with open(path, encoding="utf-8") as fh:
-        doc = yaml.safe_load(fh)
+    doc = yaml.safe_load(read_workflow_text(path))
     jobs = doc.get("jobs") or {}
     errors = []
     for name in LINE_JOBS:
@@ -1321,8 +1319,7 @@ def closing_pattern_single_home(paths=None, sources=None, exempt=None):
 def recovery_case_block(path=BOARD_LOOP):
     """The select job's recovery `case "$ract" in ... esac` block, as bash."""
     import yaml
-    with open(path, encoding="utf-8") as fh:
-        doc = yaml.safe_load(fh)
+    doc = yaml.safe_load(read_workflow_text(path))
     for step in (doc.get("jobs") or {}).get("select", {}).get("steps") or []:
         match = re.search(r'(?ms)^([ \t]*)case "\$ract" in\n.*?^\1esac\n', step.get("run") or "")
         if match:
@@ -1503,8 +1500,7 @@ def self_test():
         return 1
     # #557: each way back to reading a failed line step as "no line
     # claimed" must fail the wiring check.
-    with open(BOARD_LOOP, encoding="utf-8") as fh:
-        workflow = fh.read()
+    workflow = read_workflow_text(BOARD_LOOP)
     item_run_guard = 'if [ "$LINE_OUTCOME" != "success" ]; then'
     old_item = "${{ steps.line.outputs.issue-number || steps.select.outputs.issue-number }}"
     mutations = {
