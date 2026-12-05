@@ -478,7 +478,7 @@ def _pl_block(status, built, last_good, summary, content, tag="wc-proof-list"):
             "<!-- {5}:end -->\n").format(status, built, last_good, summary, content.rstrip("\n"), tag)
 
 
-def _section_block(pl, body, label, notices, tag):
+def _section_block(pl, body, label, notices, tag, keys=("full", "names_only")):
     """The section for snapshot entry `pl`, placed after `body`: the full form
     if the whole body fits MAX_BODY_UNITS, else names-only, else the failed
     notice, else nothing (logged; as feature_health_block). Entries are never
@@ -491,7 +491,7 @@ def _section_block(pl, body, label, notices, tag):
         section = pl.get("section") or {}
         built = section.get("built_at", "none")
         summary = "{0}: built {1} (window 30 days)".format(label, built[:10])
-        for key in ("full", "names_only"):
+        for key in keys:
             block = _pl_block("built", built, last_good, summary, section.get(key, ""), tag)
             if section_fits(body, block):
                 return block
@@ -506,8 +506,64 @@ def _section_block(pl, body, label, notices, tag):
                         "{0} {1}.".format(notice, when[0].upper() + when[1:]), tag), label.lower())
 
 
+CANDIDATE_CONFIRM_HOURS = 24
+# Rows shown, so the appended list cannot push the section past its limit.
+CANDIDATE_LIST_CAP = 10
+
+
+def unconfirmed_candidates(section):
+    """specs/141 FR-012: the merge re-drive candidates, oldest first, that the
+    section's build (the section's own `built_at`, so the same build always
+    gives the same list) found older than a day with nothing on record.
+    Every candidate in the section is in state 4 or 5, which means nothing is
+    on record. Each is {"pr", "run", "age_days"}."""
+    import datetime
+
+    def parse(value):
+        return datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+
+    try:
+        built = parse(section.get("built_at") or "")
+    except ValueError:
+        return []
+    rows = []
+    for item in section.get("candidates") or ():
+        try:
+            age = built - parse(item.get("posted_at") or "")
+        except ValueError:
+            continue
+        if age >= datetime.timedelta(hours=CANDIDATE_CONFIRM_HOURS):
+            rows.append((parse(item["posted_at"]), item.get("pr"), item.get("run"), age.days))
+    return [{"pr": pr, "run": run, "age_days": days} for _when, pr, run, days in sorted(rows, key=lambda r: r[0])]
+
+
+def candidate_list_text(section):
+    """The "Candidate runs nobody has confirmed" list, or "" when none."""
+    rows = unconfirmed_candidates(section)
+    if not rows:
+        return ""
+    lines = ["", "Candidate runs nobody has confirmed (oldest first):", ""]
+    for row in rows[:CANDIDATE_LIST_CAP]:
+        pr = "PR #{0}".format(row["pr"]) if row["pr"] is not None else "direct push"
+        lines.append("- {0}, run {1}, {2} day(s) old".format(pr, row["run"] or "unknown", row["age_days"]))
+    if len(rows) > CANDIDATE_LIST_CAP:
+        lines.append("- and {0} more".format(len(rows) - CANDIDATE_LIST_CAP))
+    return "\n".join(lines) + "\n"
+
+
 def proof_list_block(pl, body):
-    return _section_block(pl, body, "Proof list", PROOF_LIST_NOTICES, "wc-proof-list")
+    section = pl.get("section") if pl.get("status") == "built" else None
+    extra = candidate_list_text(section) if section else ""
+    keys = ("full", "names_only")
+    if extra:
+        # The list is tried last-resort-first: each form with the list, then
+        # without it, so a section too large with the list still shows.
+        section = dict(section,
+                       full_list=(section.get("full") or "").rstrip("\n") + "\n" + extra,
+                       names_only_list=(section.get("names_only") or "").rstrip("\n") + "\n" + extra)
+        pl = dict(pl, section=section)
+        keys = ("full_list", "full", "names_only_list", "names_only")
+    return _section_block(pl, body, "Proof list", PROOF_LIST_NOTICES, "wc-proof-list", keys)
 
 
 # --------------------------------------------------------------------------

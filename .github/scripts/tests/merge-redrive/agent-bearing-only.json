@@ -1,0 +1,13 @@
+{
+  "description": "The only reaching wrapper starts an agent: notice with reason agent-bearing (US2 scenario 4).",
+  "facts": {
+    "ref": "refs/heads/main", "default_branch": "main", "switch_paused": false, "repo": "o/r",
+    "pr": {"number": 13, "merged": true, "labels": [], "head": {"repo": {"full_name": "o/r"}}},
+    "changed_paths": [".github/actions/x/action.yml"], "comments": [],
+    "dispatchable": [".github/workflows/agent.yml"],
+    "paused": [], "agent_bearing": [".github/workflows/agent.yml"],
+    "reaching": [".github/workflows/agent.yml"],
+    "uses_graph": {".github/workflows/agent.yml": [".github/actions/x/action.yml"]}
+  },
+  "expect": {"action": "notice", "reason": "agent-bearing"}
+}

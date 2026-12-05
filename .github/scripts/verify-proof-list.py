@@ -1920,6 +1920,94 @@ def check_sc001_fixtures(fx):
 from board_prove import fixtures_name_no_live_table  # noqa: E402,F401  (single home)
 
 
+def check_attempt_status(fx):
+    """specs/141 US3: every state-4/5 entry shows its attempt status; the merge
+    re-drive step's marker is never a record (FR-009) and success/failure are
+    candidates, everything else set apart (SC-003, SC-005)."""
+    import merge_redrive as mr
+    problems = []
+    repo = fx["repository"]
+    entry = make_entry(fx["base_entry"])
+
+    def comment(body, **extra):
+        out = dict(fx["base_comment"], body=body, account="github-actions[bot]",
+                   account_type="Bot", posted_at="2026-11-03T00:00:00Z")
+        out.update(extra)
+        return out
+
+    candidate = comment(mr.build_marker("candidate", "success", 42) + "\nRe-drive candidate")
+    apart = comment(mr.build_marker("set-apart", "paused", None) + "\nset apart")
+    cases = [
+        ("candidate", [candidate], "candidate", "https://github.com/{0}/actions/runs/42".format(repo)),
+        ("set apart", [apart], "set-apart", "paused"),
+        ("none", [], "none", None),
+        ("an earlier comment loses to a later one", [candidate, dict(apart, posted_at="2026-11-04T00:00:00Z")],
+         "set-apart", "paused"),
+    ]
+    for label, comments, status, detail in cases:
+        got = pl.attempt(entry, comments, repo)
+        if got != (status, detail):
+            problems.append("attempt {0}: {1}, expected {2}".format(label, got, (status, detail)))
+    # The step's own marker never counts as a record (FR-009), whatever the
+    # account type reads as; only the step's own account posts that marker.
+    proof_text = "\nProven by https://github.com/own/repo/actions/runs/500 for #10"
+    own = dict(candidate, account_type="User", body=candidate["body"] + proof_text)
+    if pl.comment_steps_1_to_4(entry, own, set(), repo):
+        problems.append("a comment carrying the merge re-drive marker counted as a record (FR-009)")
+    # Round-3 review: a person's reply quoting the marker is read like any
+    # other comment, and a pasted marker is no attempt.
+    human = dict(own, account="owner")
+    if not pl.comment_steps_1_to_4(entry, human, set(), repo):
+        problems.append("a person's reply quoting the merge re-drive marker is never a record")
+    if pl.attempt(entry, [dict(candidate, account="owner", account_type="User")], repo) != ("none", None):
+        problems.append("a merge re-drive marker pasted by a person reads as an attempt")
+    # Round-3 review: a candidate's "run" is its run link, never a reason word.
+    nameless = comment(mr.build_marker("candidate", "success", None) + "\nRe-drive candidate")
+    for comments, want in (([candidate], "https://github.com/{0}/actions/runs/42".format(repo)),
+                           ([nameless], None)):
+        doc = pl.assemble_report([entry], {".github/workflows/wrap.yml": [dict(fx["base_run"])]},
+                                 {entry["sha"]: comments}, {}, repo, "2026-11-19T00:00:00Z", "h" * 40,
+                                 10 ** 6, lambda text: len(text))
+        got = [c["run"] for c in doc["candidates"]]
+        if got != [want]:
+            problems.append("candidate rows carry run {0}, expected [{1!r}]".format(got, want))
+    # Report forms: counts line in both, per-entry status in both, one word in names-only.
+    runs = {".github/workflows/wrap.yml": [dict(fx["base_run"])]}
+    built = "2026-11-19T00:00:00Z"
+    doc = pl.assemble_report([entry], runs, {entry["sha"]: [candidate]}, {}, repo, built, "h" * 40, 10 ** 6,
+                             lambda text: len(text))
+    for form in ("full", "names_only"):
+        text = doc[form]
+        if "attempt candidate 1 · attempt set apart 0 · attempt none 0" not in text:
+            problems.append("{0} form lacks the attempt counts line".format(form))
+        if "attempt: candidate" not in text:
+            problems.append("{0} form lacks the entry's attempt status".format(form))
+    if "actions/runs/42" not in doc["full"] or "actions/runs/42" in doc["names_only"]:
+        problems.append("the run link belongs in the full form only")
+    if any(word in doc["full"].lower() for word in (" proven", "not proven")):
+        problems.append("the report calls a candidate proven (SC-003)")
+    # A board loop prove-step notice naming a run is a candidate too (US3
+    # scenario 4); one naming none is set apart.
+    from board_item_marker import render_marker
+    prove = render_marker("wing-commander-board-item", {"step": "prove"})
+    notice = comment("Proof run: https://github.com/own/repo/actions/runs/700\n" + prove, marker_step="other")
+    got = pl.attempt(entry, [notice], repo)
+    if got != ("candidate", "https://github.com/own/repo/actions/runs/700"):
+        problems.append("a board loop prove-step notice naming a run read as {0}".format(got))
+    # Board status lists candidates older than a day, oldest first (FR-012).
+    import wc_board_status as bs
+    section = {"built_at": "2026-11-10T00:00:00Z", "candidates": [
+        {"pr": 2, "run": "b", "posted_at": "2026-11-08T00:00:00Z"},
+        {"pr": 1, "run": "a", "posted_at": "2026-11-05T00:00:00Z"},
+        {"pr": 3, "run": "c", "posted_at": "2026-11-09T12:00:00Z"}]}
+    if [r["pr"] for r in bs.unconfirmed_candidates(section)] != [1, 2]:
+        problems.append("Board status candidate list: {0}".format(bs.unconfirmed_candidates(section)))
+    unfinished = comment("The run did not finish: unfinished.\n" + prove, marker_step="other")
+    if pl.attempt(entry, [unfinished], repo) != ("set-apart", "unfinished"):
+        problems.append("a board loop prove-step notice naming no run is not set apart")
+    return problems
+
+
 def main():
     fx = load("states.json")
     real, note = check_sc001(os.path.join(FIXTURES, "sc001"), EXEMPT_SC001_PENDING)
@@ -1930,7 +2018,7 @@ def main():
                 + check_entries() + check_closed_by_commit(fx) + check_loud_reads() + check_read_cost(fx) + check_classifier_corrections(fx) + check_utc() + check_trees() + check_budget() + check_tree_snapshot() + check_tree_cost() + check_run_list_cost() + check_deleted_workflow_runs() + check_progress() + check_forbidden_homes() + check_workflow()
                 + check_rebase_merge() + check_run_ancestry_skip() + check_capture_clip() + check_git_failed_reads()
                 + check_reusable_only_filter() + check_window_edges(fx) + check_report_edges(fx)
-                + check_closed_by_commit_edges()
+                + check_closed_by_commit_edges() + check_attempt_status(fx)
                 + real + check_sc001_fixtures(fx) + fixtures_name_no_live_table(check_sc001_fixtures))
     # Self-check: a classifier that ignores the merge time must be caught.
     original = pl.comment_steps_1_to_4

@@ -125,6 +125,10 @@ SUBCOMMAND_PERMS = {
     # /repos/{o}/{r}/actions/runs/{id} plus its jobs until the run
     # completes - reads only, so the same actions:read as view.
     ("run", "watch"):      frozenset({("actions", "read")}),
+    # red-main-handoff re-runs a failed suite run's failed jobs once:
+    # POST /repos/{o}/{r}/actions/runs/{id}/rerun-failed-jobs, which needs
+    # actions:write (the workflow grants it).
+    ("run", "rerun"):      frozenset({("actions", "write")}),
     ("workflow", "run"):   frozenset({("actions", "write")}),
     ("workflow", "view"):  frozenset({("actions", "read")}),
     ("workflow", "list"):  frozenset({("actions", "read")}),

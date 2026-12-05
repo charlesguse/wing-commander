@@ -1,0 +1,12 @@
+{
+  "description": "A run on a ref other than the default branch does nothing (US5 scenario 2, FR-013).",
+  "facts": {
+    "ref": "refs/heads/feature", "default_branch": "main", "switch_paused": false, "repo": "o/r",
+    "pr": {"number": 18, "merged": true, "labels": [], "head": {"repo": {"full_name": "o/r"}}},
+    "changed_paths": [".github/actions/x/action.yml"], "comments": [],
+    "dispatchable": [".github/workflows/wrap.yml"], "paused": [], "agent_bearing": [],
+    "reaching": [".github/workflows/wrap.yml"],
+    "uses_graph": {".github/workflows/wrap.yml": [".github/actions/x/action.yml"]}
+  },
+  "expect": {"action": "stop", "reason": "non-default-ref"}
+}

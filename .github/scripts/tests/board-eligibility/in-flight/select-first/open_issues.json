@@ -1,0 +1,18 @@
+[
+  {
+    "number": 5101,
+    "author": {"login": "wing-commander-bot[bot]"},
+    "authorAssociation": "NONE",
+    "labels": [{"name": "pipeline-defect"}],
+    "state": "OPEN",
+    "createdAt": "2026-01-01T00:00:00Z"
+  },
+  {
+    "number": 5102,
+    "author": {"login": "wing-commander-bot[bot]"},
+    "authorAssociation": "NONE",
+    "labels": [{"name": "red-main"}],
+    "state": "OPEN",
+    "createdAt": "2026-01-02T00:00:00Z"
+  }
+]

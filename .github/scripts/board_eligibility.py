@@ -48,7 +48,12 @@ MAINTAINER_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 # FR-006's fixed label list: the pipeline's own filing labels, admitted
 # regardless of the actor who applied them -- a bot-applied label is only
 # ever eligible on THIS ground, never on "a maintainer applied it" (FR-008).
-PIPELINE_LABEL_EXACT = {"pipeline-defect", "auto-release:failed"}
+PIPELINE_LABEL_EXACT = {"pipeline-defect", "auto-release:failed", "red-main"}
+# specs/140-red-main-board-handoff: the one issue red-main-handoff.yml files
+# when the default branch's gate suite is confirmed red. Pipeline-applied
+# (above), never a backlog line; select() ranks it right after the in-flight
+# candidate (red_main_candidate()).
+RED_MAIN_LABEL = "red-main"
 PIPELINE_LABEL_PREFIXES = ("auto-update:", "found-by:")
 
 STALLED_LABEL = "board:stalled"
@@ -701,8 +706,38 @@ def select(open_issues, labeled_events_by_issue, comments_by_issue, pr_state_by_
     if in_flight is not None:
         return in_flight
 
+    # specs/140 FR-010: a fresh red default branch is worked before the
+    # oldest-first scan, behind only the in-flight candidate above.
+    red_main = red_main_candidate(
+        open_issues, labeled_events_by_issue, comments_by_issue, pr_state_by_number, bot_login,
+        spec_request_state_by_number, pr_head_sha_by_number, passed_over)
+    if red_main is not None:
+        return red_main
+    return _oldest_first(
+        open_issues, labeled_events_by_issue, comments_by_issue, pr_state_by_number, bot_login,
+        spec_request_state_by_number, pr_head_sha_by_number, passed_over, red_main_only=False)
+
+
+def red_main_candidate(open_issues, labeled_events_by_issue, comments_by_issue, pr_state_by_number,
+                       bot_login, spec_request_state_by_number=None, pr_head_sha_by_number=None,
+                       passed_over=None):
+    """specs/140 FR-009/FR-010: the oldest open, eligible, unheld issue
+    carrying RED_MAIN_LABEL, or None."""
+    return _oldest_first(
+        open_issues, labeled_events_by_issue, comments_by_issue, pr_state_by_number, bot_login,
+        spec_request_state_by_number, pr_head_sha_by_number, passed_over, red_main_only=True)
+
+
+def _oldest_first(open_issues, labeled_events_by_issue, comments_by_issue, pr_state_by_number,
+                  bot_login, spec_request_state_by_number, pr_head_sha_by_number, passed_over,
+                  red_main_only):
+    """The oldest-first scan; with red_main_only it considers only issues
+    carrying RED_MAIN_LABEL (red_main_candidate), through the same
+    exclusion and hold checks, so a `board:stalled` red-main item is held."""
     candidates = sorted(open_issues, key=lambda issue: issue.get("createdAt") or "")
     for issue in candidates:
+        if red_main_only and RED_MAIN_LABEL not in _label_names(issue):
+            continue
         number = issue.get("number")
         comments = comments_by_issue.get(number) or []
         pair = read_marker_with_timestamp(comments, bot_login)

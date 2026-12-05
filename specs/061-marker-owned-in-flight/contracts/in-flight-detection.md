@@ -110,7 +110,12 @@ above.
 behavior verbatim (Out of Scope: "the exclusion rule... is reused
 unchanged"). The oldest-first ordering and its `classify_issue`/
 `is_excluded` eligibility test are themselves unmodified; the only additions
-layered in front of them are the `prove`-marker and `awaiting-merge`-marker skips above, so "which issues
+layered in front of them are the `prove`-marker and `awaiting-merge`-marker skips above, and the one
+ranking addition of specs/140-red-main-board-handoff (FR-010): after the
+in-flight candidate and before the oldest-first scan, `select()` returns the
+oldest open, eligible, unheld issue carrying the pipeline-applied `red-main`
+label (`red_main_candidate()`), through the same exclusion and hold checks as
+the scan, so a `board:stalled` red-main item is never selected. So "which issues
 can `select()` ever return" stays governed by the one function FR-011's
 single-home rule designates for that decision.
 
