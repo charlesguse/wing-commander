@@ -107,7 +107,8 @@ class FreshVerdict(unittest.TestCase):
     def test_ruleset_excluding_main_or_targeting_tags_is_not_enforcing(self):
         base = {"enforcement": "active", "bypass_actors": [],
                 "rules": [{"type": "required_status_checks",
-                           "parameters": {"required_status_checks": [{"context": wme.STATUS_CONTEXT}]}}]}
+                           "parameters": {"required_status_checks": [{"context": wme.STATUS_CONTEXT,
+                                                                    "integration_id": 15368}]}}]}
         ok = dict(base, conditions={"ref_name": {"include": ["~DEFAULT_BRANCH"]}})
         self.assertEqual(wme.ruleset_field([ok]), "active")
         excl = dict(base, conditions={"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": ["refs/heads/main"]}})
