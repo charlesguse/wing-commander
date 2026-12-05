@@ -224,7 +224,9 @@ def evaluate(pr_number, kill_switch_paused, bot_login, repo=None, fresh_verdict=
     import wc_merge_evidence
     repo = repo or os.environ["GITHUB_REPOSITORY"]
     read = fresh_verdict or wc_merge_evidence.fresh_verdict
-    return decide_from_verdict(read(repo, int(pr_number), bot_login), kill_switch_paused)
+    return decide_from_verdict(
+        read(repo, int(pr_number), bot_login, actions_token=os.environ.get("WC_ACTIONS_TOKEN") or None),
+        kill_switch_paused)
 
 
 def main():

@@ -117,7 +117,7 @@ def _evaluate_with(outcome="pass", reason="", kind="final", paused=False):
     fresh = {"outcome": outcome, "reason": reason, "read_at": "2026-12-04T00:00:00Z",
              "verdict": None if outcome == "no-verdict" else {"head": "aaaa111", "kind": kind, "conditions": []}}
     return lifecycle_merge_preconditions.evaluate(
-        "7", paused, "bot", repo="example/example", fresh_verdict=lambda *_args: fresh)
+        "7", paused, "bot", repo="example/example", fresh_verdict=lambda *_args, **_kw: fresh)
 
 
 def _fetch_files_with_heads(heads, changed_files=1, names=("a.py",)):

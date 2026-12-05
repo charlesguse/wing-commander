@@ -19,7 +19,7 @@ def fresh(outcome="pass", kind="final", reason="", conditions=()):
 
 def evaluate(paused=False, **kwargs):
     result = fresh(**kwargs)
-    return lmp.evaluate(7, paused, "bot", repo="o/r", fresh_verdict=lambda *_a: result)
+    return lmp.evaluate(7, paused, "bot", repo="o/r", fresh_verdict=lambda *_a, **_k: result)
 
 
 class EvaluateFromVerdict(unittest.TestCase):

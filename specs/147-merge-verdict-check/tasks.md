@@ -187,7 +187,7 @@ MVP = Phases 1–3 (US1): one verdict, read by every merger, with its single-hom
 
 ## Review Gate Round 2 Findings
 
-- [ ] Review finding: Board-fix PRs never get a passing verdict from the status poster or ledger (backstop not read)
+- [X] Review finding: Board-fix PRs never get a passing verdict from the status poster or ledger (backstop not read)
 
   _backstop_condition reads not-read unless fresh_verdict sets backstop_holds; build_post_plan/collect/run_verdicts never do, so board-fix PRs yield no-verdict and never get the status.
 
@@ -195,7 +195,7 @@ MVP = Phases 1–3 (US1): one verdict, read by every merger, with its single-hom
 
   Detail: Ruleset then blocks gh pr merge for board-fix PRs; ledger records them INCOMPLETE.
 
-- [ ] Review finding: Ruleset ships integration_id 0, accepting the merge-evidence status from any source
+- [X] Review finding: Ruleset ships integration_id 0, accepting the merge-evidence status from any source
 
   ruleset_problems accepts 0 and ruleset_field does not check integration_id, so an unedited ruleset lets any token with statuses:write forge the check while the audit reports active.
 
@@ -210,13 +210,13 @@ MVP = Phases 1–3 (US1): one verdict, read by every merger, with its single-hom
 
   Detail: Plan and post are separate jobs with no re-evaluation before the write.
 
-- [ ] Review finding: lifecycle_merge_preconditions.evaluate omits actions_token in fresh_verdict
+- [X] Review finding: lifecycle_merge_preconditions.evaluate omits actions_token in fresh_verdict
 
   Unlike board_merge._decide and the verdict CLI, it does not pass WC_ACTIONS_TOKEN, so Actions-API reads use only the ambient credential.
 
   - .github/scripts/lifecycle_merge_preconditions.py
 
-- [ ] Review finding: ruleset_field recognises only refs/heads/main and ~DEFAULT_BRANCH includes
+- [X] Review finding: ruleset_field recognises only refs/heads/main and ~DEFAULT_BRANCH includes
 
   A ruleset including ~ALL or a glob matching main is treated as no ruleset, and glob excludes of main are missed.
 

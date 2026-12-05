@@ -806,6 +806,15 @@ def status_field(statuses, slug, merged_at):
     return {"state": "present" if newest and newest.get("state") == "success" else "absent", "found": found}
 
 
+def _ref_pattern_matches_main(pattern):
+    """Does a ruleset ref_name include/exclude entry cover `main`? The two
+    spellings of main, `~ALL`, and an fnmatch glob over the full ref."""
+    import fnmatch
+    if not isinstance(pattern, str):
+        return False
+    return pattern in ("~ALL", "~DEFAULT_BRANCH") or fnmatch.fnmatchcase("refs/heads/main", pattern)
+
+
 def ruleset_field(rulesets_at_merge):
     """The ruleset state at the merge, from the rulesets as they stood then
     (each a ruleset document with `enforcement`, `bypass_actors`, `rules` and
@@ -820,19 +829,26 @@ def ruleset_field(rulesets_at_merge):
             continue  # a tag or push ruleset does not guard main
         ref_name = ((doc.get("conditions") or {}).get("ref_name")) or {}
         include = ref_name.get("include") or []
-        if any(e in ("refs/heads/main", "~DEFAULT_BRANCH") for e in ref_name.get("exclude") or []):
+        if any(_ref_pattern_matches_main(e) for e in ref_name.get("exclude") or []):
             continue  # main is excluded
-        contexts = [c.get("context") for r in doc.get("rules") or [] if r.get("type") == "required_status_checks"
-                    for c in ((r.get("parameters") or {}).get("required_status_checks")) or []]
-        if STATUS_CONTEXT not in contexts or not any(i in ("refs/heads/main", "~DEFAULT_BRANCH") for i in include):
+        checks = [c for r in doc.get("rules") or [] if r.get("type") == "required_status_checks"
+                  for c in ((r.get("parameters") or {}).get("required_status_checks")) or []
+                  if c.get("context") == STATUS_CONTEXT]
+        if not checks or not any(_ref_pattern_matches_main(i) for i in include):
             continue
         if doc.get("enforcement") != "active":
             states.append("inactive (break-glass)")
         elif doc.get("bypass_actors"):
             states.append("active (bypass list not empty)")
+        elif not any(isinstance(c.get("integration_id"), int) and not isinstance(c.get("integration_id"), bool)
+                     and c["integration_id"] > 0 for c in checks):
+            # No posting App pinned: any token with statuses:write could
+            # satisfy the check, so this is not enforcement.
+            states.append("active (integration_id not set)")
         else:
             states.append("active")
-    for state in ("active", "active (bypass list not empty)", "inactive (break-glass)"):
+    for state in ("active", "active (bypass list not empty)", "active (integration_id not set)",
+                  "inactive (break-glass)"):
         if state in states:
             return state
     return "no ruleset"
@@ -1259,6 +1275,17 @@ def plan_entry(verdict):
             "first_unmet": verdict["first_unmet"] if outcome == "unmet" else None}
 
 
+def _defer_backstop(snap):
+    """The status plan and the ledger have no diff measurement (only the board
+    loop's readiness job measures the size-and-path backstop), so a board-fix
+    PR would never leave `not-read`. They treat it as held at this head; the
+    board-fix merger re-evaluates with its own measurement
+    (`fresh_verdict(backstop=...)`) and refuses when it does not hold."""
+    snap.setdefault("backstop_holds", True)
+    snap.setdefault("backstop_head", snap.get("headRefOid"))
+    return snap
+
+
 def build_post_plan(repo, bot_login, default_branch, out_path, final_prefix="spec/", spec_prefix="spec-draft/",
                     actions_token=None, collect_prs=None, now=None):
     """FR-008: a fresh verdict for every open PR into the default branch,
@@ -1268,7 +1295,8 @@ def build_post_plan(repo, bot_login, default_branch, out_path, final_prefix="spe
     collect_prs = collect_prs or collect
     entries = []
     for snap in collect_prs(repo, bot_login, actions_token, default_branch, final_prefix, spec_prefix):
-        record = validate_record(evaluate(snap, bot_login, snap.get("read_at") or _now(), final_prefix,
+        _defer_backstop(snap)
+        record =validate_record(evaluate(snap, bot_login, snap.get("read_at") or _now(), final_prefix,
                                           spec_prefix, default_branch))
         entries.append(plan_entry(record))
     plan = {"schema": 1, "computed_at": now or _now(), "default_branch": default_branch, "entries": entries}
@@ -1299,6 +1327,7 @@ def run_verdicts(repo, bot_login, default_branch, out_path, final_prefix, spec_p
     for snap in collect(repo, bot_login, os.environ.get("WC_ACTIONS_TOKEN") or None, default_branch,
                         final_prefix, spec_prefix):
         open_prs.add(snap["number"])
+        _defer_backstop(snap)
         # Each record carries the time its own snapshot was read, never the
         # run's start, so a PR merged mid-run is never "recorded" from
         # evidence read after its merge.
