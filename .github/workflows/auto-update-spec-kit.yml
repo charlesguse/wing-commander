@@ -1227,7 +1227,7 @@ jobs:
       # step reads as a defect (PR #221 review).
       - name: Compute agent run verdict
         id: decide-verdict
-        if: always() && steps.decide.outcome != 'skipped'
+        if: always() && steps.decide.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-verdict
         with:
           intended-turns: 30
@@ -2286,7 +2286,7 @@ jobs:
 
       # !cancelled(), not always() -- see clarify.yml.
       - name: Record agent-ran signal
-        if: "!cancelled() && steps.decide.outcome != 'skipped'"
+        if: "!cancelled() && steps.decide.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'"
         id: agent-ran
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-ran-signal
         with:
@@ -2294,7 +2294,7 @@ jobs:
 
       - name: Compute agent run verdict
         id: decide-verdict
-        if: always() && steps.decide.outcome != 'skipped'
+        if: always() && steps.decide.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-verdict
         with:
           intended-turns: ${{ inputs.e2e-stage-max-turns }}
@@ -4282,7 +4282,7 @@ jobs:
 
       - name: Compute agent run verdict
         id: interpret-verdict
-        if: always() && steps.interpret.outcome != 'skipped'
+        if: always() && steps.interpret.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-verdict
         with:
           intended-turns: 8

@@ -106,7 +106,7 @@ Decision references (D1–D10) are in research.md. Field names are in data-model
 
 - [x] T038 Add FR-020 to `.github/scripts/verify-untrusted-checkout-local-uses.py`: a trusted cleaning checkout of an already-trusted copy becomes its restoring step (with a recognised removal before it, when one ran since the previous restore), `restored_pos` moves to it, a removal is covered when the `./` step or the re-checkout's own `if:` requires its success, and a `continue-on-error: true` re-checkout or removal leaves the copy untrusted. Fix FR-018's step-id pattern to accept `-` (today `steps\.(\w+)\.` misses `steps.agent-auto.outcome`). Add the self-test cases FR-020 names first; each must fail on the current gate or with its rule disabled (FR-015, SC-004).
 - [ ] T039 Re-run `--audit` after T038 and list, per workflow, the post-agent `./` steps with a status check that are not gated on their re-checkout; that list is the scope of T040–T050.
-- [ ] T040 auto-update-spec-kit.yml: give each post-agent removal and re-checkout an `id:` and add the FR-020 gate to each flagged post-agent step.
+- [x] T040 auto-update-spec-kit.yml: give each post-agent removal and re-checkout an `id:` and add the FR-020 gate to each flagged post-agent step.
 - [ ] T041 cleanup.yml: same as T040.
 - [ ] T042 clarify.yml: same as T040.
 - [ ] T043 finalize.yml: same as T040.
