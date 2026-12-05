@@ -278,6 +278,11 @@ AGENT_VERDICT_OUTPUT = ("agent-verdict", "${{ steps.fix-verdict.outputs.verdict 
 AGENT_VERDICT_ENV = ("AGENT_VERDICT", "${{ needs.fix-agent.outputs.agent-verdict }}")
 UNHEALTHY_CHECK = 'if [ "${AGENT_VERDICT:-}" != "healthy" ]; then'
 STALL_CALL = 'board_item_marker.py" --step stalled'
+# A fixer that ran unhealthy and committed nothing is labelled as that,
+# not as a broken check (code review of #1552, pass 3).
+NO_CHANGE_UNHEALTHY_OUTPUT = 'echo "unhealthy=true" >> "$GITHUB_OUTPUT"'
+NO_CHANGE_UNHEALTHY_LABEL = ("steps.no-change-hold.outputs.unhealthy == 'true' && "
+                             "'fix: no change (fixer unhealthy)'")
 # A failed no-change check must not read as a gate-suite pass either.
 NO_CHANGE_FAILED_LABEL = "steps.no-change-hold.outcome == 'failure' && 'fix: no-change check failed'"
 # Only a real change (git diff exit 1) is held=false; any other non-zero
@@ -358,7 +363,8 @@ def blocked_work_problems(workflow_text):
     at = stripped.index(UNHEALTHY_CHECK) if UNHEALTHY_CHECK in stripped else -1
     stall_at = next((i for i, ln in enumerate(stripped) if STALL_CALL in ln), -1)
     if (at < 0 or stall_at < 0 or at > stall_at
-            or not any(ln == "exit 1" for ln in stripped[at + 1:at + 4])):
+            or not any(ln == "exit 1" for ln in stripped[at + 1:at + 4])
+            or NO_CHANGE_UNHEALTHY_OUTPUT not in stripped[at + 1:at + 4]):
         problems.append("board-loop.yml fix job: no-change-hold does not fail on an unhealthy "
                         "fixer ({0!r} -> exit 1) before it stalls the item: a 429 or a turn "
                         "ceiling would be held as a choice to commit nothing (#1489)".format(
@@ -371,6 +377,13 @@ def blocked_work_problems(workflow_text):
         problems.append("board-loop.yml fix job: the run-outcome record does not label a "
                         "no-change hold ({0!r}), so a stall reads as 'fix: gate-suite pass' "
                         "(#1489)".format(NO_CHANGE_RUN_LABEL))
+    if NO_CHANGE_UNHEALTHY_LABEL not in label or (
+            NO_CHANGE_FAILED_LABEL in label
+            and label.index(NO_CHANGE_UNHEALTHY_LABEL) > label.index(NO_CHANGE_FAILED_LABEL)):
+        problems.append("board-loop.yml fix job: the run-outcome record does not label an "
+                        "unhealthy fixer's unchanged branch ({0!r}) ahead of a failed check, so "
+                        "a 429 or turn ceiling reads as 'fix: no-change check failed' "
+                        "(#1489)".format(NO_CHANGE_UNHEALTHY_LABEL))
     if NO_CHANGE_FAILED_LABEL not in label:
         problems.append("board-loop.yml fix job: the run-outcome record does not label a failed "
                         "no-change check ({0!r}), so it reads as 'fix: gate-suite pass' "
@@ -1442,6 +1455,10 @@ def run():
                  "      agent-verdict: ${{ steps.fix-verdict.outputs.verdict }}\n", ""),
                 ("no-change hold stalls an unhealthy fixer",
                  UNHEALTHY_CHECK, 'if false; then'),
+                ("an unhealthy fixer is labelled a failed check",
+                 "                " + NO_CHANGE_UNHEALTHY_LABEL + " ||\n", ""),
+                ("an unhealthy fixer sets no output",
+                 "            " + NO_CHANGE_UNHEALTHY_OUTPUT + "\n", ""),
                 ("a failed no-change check is labelled a gate-suite pass",
                  "                " + NO_CHANGE_FAILED_LABEL + " ||\n", ""),
                 ("no-change hold pushes an unchanged branch",

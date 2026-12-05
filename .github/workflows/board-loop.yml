@@ -4138,6 +4138,7 @@ jobs:
             exit 1
           fi
           if [ "${AGENT_VERDICT:-}" != "healthy" ]; then
+            echo "unhealthy=true" >> "$GITHUB_OUTPUT"
             echo "::error::board-loop fix: the fixer made no change and its run was not healthy (verdict=${AGENT_VERDICT:-none}) -- nothing is pushed, and the item is not stalled."
             exit 1
           fi
@@ -4572,6 +4573,7 @@ jobs:
           run-label: >-
             ${{ steps.killswitch-recheck.outputs.stop-cause != '' && format('fix: {0}', steps.killswitch-recheck.outputs.stop-cause-run-label) ||
                 steps.no-change-hold.outputs.held == 'true' && 'fix: no change (held)' ||
+                steps.no-change-hold.outputs.unhealthy == 'true' && 'fix: no change (fixer unhealthy)' ||
                 steps.no-change-hold.outcome == 'failure' && 'fix: no-change check failed' ||
                 format('fix: gate-suite {0}', steps.gate-suite.outputs.outcome) }}
           record-path: ${{ runner.temp }}/wing-commander-metrics-record-fix-outcome.json
