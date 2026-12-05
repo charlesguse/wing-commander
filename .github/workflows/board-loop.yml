@@ -2920,7 +2920,11 @@ jobs:
             (${{ steps.route-stages.outputs.stages }}), or that needs
             clarify-stage questions answered before anyone could build it.
             Work that is blocked on something not yet on main is not
-            spec-shaped either: say so in "reasoning" and propose "fix".
+            spec-shaped either: say so in "reasoning", naming what it
+            waits on, and propose "fix". The fixer never rebuilds work
+            that is not yet on main; when nothing can be built without
+            it, the fixer commits nothing and the loop holds the item for
+            a person instead of opening a pull request.
             A "spec" must name its ground in "spec-grounds"; a spec that
             names none is refused by the gate and routed as a fix.
 
@@ -3659,8 +3663,9 @@ jobs:
             #${{ needs.select.outputs.issue-number }} in
             ${{ github.repository }}, on branch
             ${{ steps.base.outputs.branch }}, cut from main at
-            ${{ steps.base.outputs.base-sha }}. Route already decided this
-            issue is fix-shaped and small.
+            ${{ steps.base.outputs.base-sha }}. Route proposed this issue
+            as a fix; that includes work blocked on something not yet on
+            main.
 
             Read the issue at ${{ steps.issue-context-fixer.outputs.context-file }}
             (its own title, body, and every comment that passed this
@@ -3672,6 +3677,12 @@ jobs:
             ${{ needs.select.outputs.line-id != '' && format('This item is not an issue: it is one line of the Maintenance backlog issue #{0} (line id {1}), and the file above holds that line alone. No commit message may carry a closing keyword (close, fix or resolve, in any form, followed by an issue reference such as #N, owner/repo#N, GH-N or an issue URL) for any issue, the line''s own references included: merging this fix must close no issue, and a push carrying one is refused.', needs.select.outputs.issue-number, needs.select.outputs.line-id) || '' }}
 
             Make the smallest correct change that fixes the issue.
+            Never rebuild or duplicate work that is not yet on main (an
+            open pull request, another item's change): build only what
+            current main can carry. When nothing can be built without that
+            work, commit nothing and name what the fix waits on in the
+            explanation block's "issue" part; the loop then holds the item
+            for a person instead of opening a pull request.
             Commit your work with `git commit` as you go (never `git
             push` -- you do not have that tool, and a deterministic step
             after you runs the full local gate suite and pushes only if it
@@ -4090,10 +4101,51 @@ jobs:
           set -uo pipefail
           echo "board-loop: $STOP_CAUSE_PHRASE found immediately before fix's durable action -- standing down without acting." >> "$GITHUB_STEP_SUMMARY"
 
+      # #1489: route proposes "fix" for work blocked on something not yet
+      # on main, and the fixer is told to commit nothing rather than
+      # rebuild it. A branch whose tree equals its base is held here like
+      # a red gate suite (board:stalled and a stalled marker; a line is
+      # held), never pushed into a PR-less failure or a duplicate of the
+      # blocker's work. held=false only on a real change; an unreadable
+      # diff fails the step, which leaves held unset and the push skipped.
+      - name: Hold a fix the fixer made no change for (fix)
+        id: no-change-hold
+        if: steps.gate-suite.outputs.outcome == 'pass' && steps.killswitch-recheck.outputs.paused != 'true'
+        env:
+          GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
+          ISSUE_NUMBER: ${{ needs.select.outputs.issue-number }}
+          BRANCH: ${{ steps.base.outputs.branch }}
+          BASE_SHA: ${{ steps.base.outputs.base-sha }}
+          EXPLAIN_JSON: ${{ needs.fix-agent.outputs.explain-parts }}
+        run: |
+          set -uo pipefail
+          rc=0
+          git diff --quiet "$BASE_SHA" HEAD -- || rc=$?
+          if [ "$rc" -eq 1 ]; then
+            echo "held=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          elif [ "$rc" -ne 0 ]; then
+            echo "::error::board-loop fix: the fixer's branch could not be compared with its base $BASE_SHA (git diff exit $rc) -- nothing is pushed."
+            exit 1
+          fi
+          # #604: board:stalled before the stalled marker -- see board_item_marker.py.
+          marker="$(python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_item_marker.py" --step stalled --branch "$BRANCH" --base-sha "$BASE_SHA" --issue "$ISSUE_NUMBER" --add-label "board:stalled")" \
+            || { echo "::error::board-loop fix (no change): board:stalled could not be added to issue #$ISSUE_NUMBER -- no stalled marker is posted (#604)."; exit 1; }
+          # The fixer's own "issue" part says what the fix waits on; it is
+          # agent text, so it is posted inside a fence (fenced_section()).
+          waits="$(jq -r '.issue // empty | if type == "string" then . else tostring end' <<<"${EXPLAIN_JSON:-}" 2>/dev/null)" || waits=""
+          [ -n "$waits" ] || waits="(the fixer gave no reason)"
+          reason="$(WAITS="$waits" python3 -I -c "import os, sys; sys.path.insert(0, os.path.join(os.environ['RUNNER_TEMP'], 'wc-pristine', 'scripts')); from board_spec_request_body import fenced_section; print(fenced_section('The fixer\'s reason (agent output, shown as text):', os.environ['WAITS'], 4000))")" \
+            || reason="(the fixer's reason could not be rendered)"
+          gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --body "$(printf 'The fixer made no change on its branch -- the fix waits on work not yet on main, or nothing could be built. Nothing was pushed, no PR was opened:\n\n%s\n\n%s' "$reason" "$marker")" \
+            || { echo "::error::board-loop fix (no change): board:stalled was applied to issue #$ISSUE_NUMBER but the stalled-marker comment could not be posted."; exit 1; }
+          python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_item_marker.py" --record-stall-summary --issue "$ISSUE_NUMBER" --from-step "fix (no change)"
+          echo "held=true" >> "$GITHUB_OUTPUT"
+
       # FR-026/research.md D9: push only on green, then cross-link.
       - name: Hold a workflow-file fix for a maintainer (fix)
         id: push-hold
-        if: steps.gate-suite.outputs.outcome == 'pass' && steps.killswitch-recheck.outputs.paused != 'true'
+        if: steps.no-change-hold.outputs.held == 'false'
         env:
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
           ISSUE_NUMBER: ${{ needs.select.outputs.issue-number }}

@@ -2600,9 +2600,10 @@ def _mutations(text):
     # their one home, which verify-board-route-backstop.py gates.
     # specs/093-not-ready-board-release adds a fifth: readiness's
     # not-ready handover. specs/144-exact-head-evidence adds a sixth:
-    # select's round-budget stall.
-    if len(render_at) != 6:
-        raise AssertionError("self-test: expected 6 literal stalled renders, found {0}".format(len(render_at)))
+    # select's round-budget stall. #1489 adds a seventh: fix's hold of a
+    # branch the fixer left unchanged (no-change-hold).
+    if len(render_at) != 7:
+        raise AssertionError("self-test: expected 7 literal stalled renders, found {0}".format(len(render_at)))
     for n, at in enumerate(render_at):
         flags_at = text.index(stall_flags, at)
         muts.append(("stalled render #{0}: no --issue/--add-label".format(n + 1),

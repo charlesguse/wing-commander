@@ -35,6 +35,14 @@ the fixtures, grounds_line()'s sanitising, and the route job's wiring: the
 decide step passes the proposal's `spec-grounds` to route(), and the
 prompt lists the stages from PIPELINE_STAGES itself.
 
+#1489: route proposes "fix" for work blocked on something not yet on
+main, while the fixer prompt said route had decided the issue was
+fixable now and gave it no way out, so a fixer whose blocker was an open
+PR rebuilt it and opened a duplicate with every gate green. This gate
+pins the two prompts' agreement (blocked_work_problems()): the fixer
+never rebuilds the blocker and commits nothing instead, and the fix job
+holds an unchanged branch under board:stalled before any push.
+
 Fixtures (FR-064 bullet 3), each a checked-in case.json under
 .github/scripts/tests/board-route-backstop/<case>/. Fails loudly, not
 vacuously, if any fixture file is missing.
@@ -243,6 +251,73 @@ def route_grounds_wiring_problems(workflow_text, workflows_dir=WORKFLOWS_DIR):
         if not os.path.isfile(os.path.join(workflows_dir, stage + ".yml")):
             problems.append("PIPELINE_STAGES names {0!r}, but .github/workflows/{0}.yml does not "
                             "exist".format(stage))
+    return problems
+
+
+# #1489: route proposes "fix" for work blocked on something not yet on
+# main, so the fixer must be told it may get such work and must never
+# rebuild the blocker (which, with the blocker an open PR, opened a silent
+# duplicate of that PR's work); its way out -- committing nothing -- must
+# be held by the fix job, never pushed. The route prompt must say the same.
+ROUTE_BLOCKED_RULE = ('The fixer never rebuilds work that is not yet on main; when nothing '
+                      'can be built without it, the fixer commits nothing and the loop holds '
+                      'the item for a person')
+FIXER_BLOCKED_ASK = ('Never rebuild or duplicate work that is not yet on main', 'commit nothing')
+FIXER_FORBIDDEN = ("Route already decided this issue is fix-shaped and small",)
+NO_CHANGE_DIFF = 'git diff --quiet "$BASE_SHA" HEAD --'
+NO_CHANGE_GATE = "steps.no-change-hold.outputs.held == 'false'"
+
+
+def blocked_work_problems(workflow_text):
+    """#1489: the route-propose prompt (blocked work is a "fix") and the
+    fixer prompt agree -- the fixer is told it may get blocked work, never
+    rebuilds it and commits nothing instead -- and the fix job holds a
+    branch with no change (stalled, never pushed) before any push step.
+    Fails closed when a step is not found."""
+    try:
+        doc = yaml.safe_load(workflow_text)
+        route_steps = {st.get("id"): st for st in doc["jobs"]["route"]["steps"]
+                       if isinstance(st, dict) and st.get("id")}
+        agent_steps = {st.get("id"): st for st in doc["jobs"]["fix-agent"]["steps"]
+                       if isinstance(st, dict) and st.get("id")}
+        fix_steps = {st.get("id"): st for st in doc["jobs"]["fix"]["steps"]
+                     if isinstance(st, dict) and st.get("id")}
+    except (yaml.YAMLError, KeyError, TypeError, AttributeError) as exc:
+        return ["board-loop.yml: cannot read the route, fix-agent or fix job's steps "
+                "({0})".format(exc)]
+    problems = []
+
+    def flat_prompt(steps, step_id):
+        return " ".join(((((steps.get(step_id) or {}).get("with") or {}).get("prompt"))
+                         or "").split())
+
+    route_prompt = flat_prompt(route_steps, "propose")
+    fixer_prompt = flat_prompt(agent_steps, "fixer")
+    if ROUTE_BLOCKED_RULE not in route_prompt:
+        problems.append("board-loop.yml route-propose prompt does not say what the fixer does "
+                        "with blocked work ({0!r}) (#1489)".format(ROUTE_BLOCKED_RULE))
+    for phrase in FIXER_BLOCKED_ASK:
+        if phrase not in fixer_prompt:
+            problems.append("board-loop.yml fixer prompt does not say {0!r}: route proposes "
+                            "\"fix\" for blocked work, and a fixer with no way out rebuilds "
+                            "the blocker (#1489)".format(phrase))
+    for phrase in FIXER_FORBIDDEN:
+        if phrase in fixer_prompt:
+            problems.append("board-loop.yml fixer prompt still says {0!r}, which the route "
+                            "prompt's blocked-work rule contradicts (#1489)".format(phrase))
+    hold = fix_steps.get("no-change-hold") or {}
+    hold_code = [ln for ln in str(hold.get("run", "")).splitlines()
+                 if not ln.lstrip().startswith("#")]
+    if (not any(NO_CHANGE_DIFF in ln for ln in hold_code)
+            or not any("--step stalled" in ln and '--add-label "board:stalled"' in ln
+                       for ln in hold_code)
+            or not any('echo "held=true"' in ln for ln in hold_code)):
+        problems.append("board-loop.yml fix job: no no-change-hold step that compares the "
+                        "branch with its base ({0}) and stalls an unchanged one (#1489)".format(
+                            NO_CHANGE_DIFF))
+    if NO_CHANGE_GATE not in str((fix_steps.get("push-hold") or {}).get("if", "")):
+        problems.append("board-loop.yml fix job: push-hold (and so the push) does not wait on "
+                        "{0} (#1489)".format(NO_CHANGE_GATE))
     return problems
 
 
@@ -861,7 +936,8 @@ def run():
         failures += 1
         print("::error::verify-board-route-backstop: grounds_line() did not truncate long "
               "grounds (got {0} chars).".format(len(long_grounds)))
-    for problem in route_grounds_wiring_problems(open(BOARD_LOOP, encoding="utf-8").read()):
+    for problem in (route_grounds_wiring_problems(open(BOARD_LOOP, encoding="utf-8").read())
+                    + blocked_work_problems(open(BOARD_LOOP, encoding="utf-8").read())):
         failures += 1
         print("::error::verify-board-route-backstop: {0}".format(problem))
 
@@ -1276,6 +1352,38 @@ def run():
                 print("::error::verify-board-route-backstop: mutation {0!r} "
                       "no longer applies -- update it.".format(label))
             elif not route_grounds_wiring_problems(workflow_text.replace(old, new)):
+                failures += 1
+                print("::error::verify-board-route-backstop: mutation {0!r} "
+                      "was NOT caught.".format(label))
+            else:
+                print("[ok] mutation caught ({0})".format(label))
+
+        # #1489: the blocked-work agreement check must be able to fail; the
+        # first mutation is the pre-#1489 fixer prompt.
+        for label, old, new in (
+                ("fixer prompt back to 'Route already decided'",
+                 "Route proposed this issue\n            as a fix; that includes work blocked on something not yet on\n            main.",
+                 "Route already decided this\n            issue is fix-shaped and small."),
+                ("fixer prompt loses its way out",
+                 "When nothing can be built without that\n            work, commit nothing",
+                 "When nothing can be built without that\n            work, build it anyway"),
+                ("fixer told it may rebuild the blocker",
+                 "Never rebuild or duplicate work", "Rebuild or duplicate work"),
+                ("route prompt drops the fixer's rule",
+                 "The fixer never rebuilds work\n            that is not yet on main;",
+                 "The fixer rebuilds work\n            that is not yet on main;"),
+                ("no-change hold never compares", NO_CHANGE_DIFF, "false"),
+                ("no-change hold never stalls",
+                 '--from-step "fix (no change)"\n          echo "held=true"',
+                 '--from-step "fix (no change)"\n          echo "held=false"'),
+                ("push no longer waits on the no-change hold",
+                 "        if: " + NO_CHANGE_GATE + "\n",
+                 "        if: steps.gate-suite.outputs.outcome == 'pass'\n")):
+            if workflow_text.count(old) != 1:
+                failures += 1
+                print("::error::verify-board-route-backstop: mutation {0!r} "
+                      "no longer applies -- update it.".format(label))
+            elif not blocked_work_problems(workflow_text.replace(old, new)):
                 failures += 1
                 print("::error::verify-board-route-backstop: mutation {0!r} "
                       "was NOT caught.".format(label))
