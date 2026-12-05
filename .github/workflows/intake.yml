@@ -1310,7 +1310,7 @@ jobs:
       # built from the slug the branch name gave, never from agent prose.
       - name: Label the new spec (root lifecycle)
         id: label-root
-        if: "!cancelled() && steps.lifecycle-gate.outputs.is-open == 'true' && steps.num.outputs.project == '' && steps.created-ref.outputs.slug != ''"
+        if: "!cancelled() && steps.lifecycle-gate.outputs.is-open == 'true' && steps.num.outputs.project == '' && steps.created-ref.outputs.slug != '' && steps.agent-result.outputs.valid == 'true'"
         env:
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
           ISSUE: ${{ inputs.issue-number }}
@@ -1321,6 +1321,13 @@ jobs:
           PROJECT: ${{ steps.num.outputs.project }}
         run: |
           set -euo pipefail
+          # An agent that reported specified != true did not finish a spec;
+          # a stale or partial branch must not move the lifecycle to stage:spec.
+          raw="$(jq -r '[.[] | select(.type=="result")] | last | .result // empty' "$RUNNER_TEMP/claude-execution-output.json" 2>/dev/null || true)"
+          if [ "$(printf '%s' "$raw" | jq -r '.specified == true' 2>/dev/null || echo false)" != "true" ]; then
+            echo "Agent reported specified != true; the issue was not labelled." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           if ! [[ "$SLUG" =~ ^[0-9]{3}-[a-z0-9][a-z0-9-]*$ ]]; then
             echo "::error::wing-commander intake stage: '$SLUG' is not an NNN-slug spec name, so the issue was not labelled."
             exit 1

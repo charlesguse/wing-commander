@@ -2646,6 +2646,7 @@ jobs:
           LEG_START: ${{ steps.route.outputs.leg-start }}
           DEFAULT_BRANCH: ${{ needs.classify-and-announce.outputs.default-branch }}
           BOT_LOGIN: ${{ steps.ctx.outputs.bot-slug }}[bot]
+          DRAFTED_CONTENT: ${{ steps.leg.outputs.drafted-content }}
         run: |
           f="$RUNNER_TEMP/claude-execution-output.json"
           agent_ok="$(jq -r '([.[] | select(.type=="result")] | last) as $r
@@ -2699,7 +2700,7 @@ jobs:
                 # by the drafted `pr-title`, so an unrelated bot PR opened
                 # in the same window is never picked up and then labelled
                 # `permission-request`. No drafted title means no recovery.
-                perm_title="$(jq -r '.["pr-title"] // empty' /tmp/wing-commander/act-drafted-content.json 2>/dev/null | head -n 1)" || perm_title=""
+                perm_title="$(printf '%s' "$DRAFTED_CONTENT" | jq -r '.["pr-title"] // empty' 2>/dev/null | head -n 1)" || perm_title=""
                 if [ -n "$perm_title" ]; then
                   export PERM_TITLE="$perm_title"
                   artifact_url=$(gh pr list -R "$GITHUB_REPOSITORY" --base "$DEFAULT_BRANCH" \
@@ -2950,7 +2951,7 @@ jobs:
         env:
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
           PR_NUMBER: ${{ inputs.pr-number }}
-          ARTIFACT_URL: ${{ steps.act-result.outputs.artifact-url || steps.spinoff-issue.outputs.url }}
+          ARTIFACT_URL: ${{ steps.spinoff-issue.outputs.url || steps.act-result.outputs.artifact-url }}
           COST_LINE: ${{ steps.cost-line-act.outputs.line }}
         run: |
           set -euo pipefail
@@ -3017,7 +3018,7 @@ jobs:
           token: ${{ env.WC_BOT_TOKEN }}
           issue-number: ${{ needs.classify-and-announce.outputs.issue-number }}
           phrase: ${{ steps.phrase.outputs.phrase }}
-          artifact-url: ${{ steps.act-result.outputs.artifact-url || steps.spinoff-issue.outputs.url }}
+          artifact-url: ${{ steps.spinoff-issue.outputs.url || steps.act-result.outputs.artifact-url }}
           context: (from PR #${{ inputs.pr-number }})
 
       # Maintenance backlog line bl-cd9207b6: the spec-proposal goes on the

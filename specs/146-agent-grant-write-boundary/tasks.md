@@ -254,7 +254,7 @@ Repository root paths: `.github/actions/`, `.github/workflows/`, `.github/script
 
 ## Review Gate Round 3 Findings
 
-- [ ] Review finding: rebase.yml prompts still tell agent to run denied `git diff --name-only --diff-filter=U`
+- [x] Review finding: rebase.yml prompts still tell agent to run denied `git diff --name-only --diff-filter=U`
 
   Grants swapped to git_read.py and raw git diff denied, but the rebase/merge prompts (lines 972, 986) still instruct raw git diff, so the agent cannot list conflicted files.
 
@@ -262,7 +262,7 @@ Repository root paths: `.github/actions/`, `.github/workflows/`, `.github/script
 
   Detail: always-deny-tools denies Bash(git diff:*) at lines 918/934 while prompt lines 972 and 986 still instruct it.
 
-- [ ] Review finding: new-spec reply/outstanding steps prefer agent-reported artifact-url over the deterministically filed URL
+- [x] Review finding: new-spec reply/outstanding steps prefer agent-reported artifact-url over the deterministically filed URL
 
   `steps.act-result.outputs.artifact-url || steps.spinoff-issue.outputs.url` lets an agent-supplied URL override the trusted filed issue URL, so consumers can disagree with the Roadmap step.
 
@@ -270,13 +270,13 @@ Repository root paths: `.github/actions/`, `.github/workflows/`, `.github/script
 
   Detail: Lines 2953 and 3020; Roadmap step uses spinoff-issue.url only.
 
-- [ ] Review finding: act-file-issue dedupe marker uses run_id only, so a second filing in the same run is treated as already filed
+- [x] Review finding: act-file-issue dedupe marker uses run_id only, so a second filing in the same run is treated as already filed
 
   The existing-issue lookup matches only the body marker keyed on run_id, ignoring the title, so distinct issues filed in one run collapse into the first.
 
   - .github/actions/wing-commander-act-file-issue/action.yml
 
-- [ ] Review finding: needs-permission recovery reads expected PR title from agent-writable act-drafted-content.json
+- [x] Review finding: needs-permission recovery reads expected PR title from agent-writable act-drafted-content.json
 
   The agent holds Write and can rewrite the file, so recovery can match and label an unrelated bot PR permission-request.
 
@@ -284,19 +284,19 @@ Repository root paths: `.github/actions/`, `.github/workflows/`, `.github/script
 
   Detail: The new-spec step already reads the trusted steps.leg.outputs.drafted-content instead.
 
-- [ ] Review finding: gh pr create label deny globs match title/body text and miss other spellings
+- [x] Review finding: gh pr create label deny globs match title/body text and miss other spellings
 
   Patterns `gh pr create*-l *` and `*-l?*` match any command containing those characters, including in quoted titles, and cannot enumerate every label flag spelling.
 
   - .github/workflows/pr-conversation.yml
 
-- [ ] Review finding: Gate 200 ignores allowed-tools-override and ${{ extra-allowed-tools entries
+- [x] Review finding: Gate 200 ignores allowed-tools-override and ${{ extra-allowed-tools entries
 
   A caller can pass a raw git log or label-write grant through those inputs and the gate sees no violation.
 
   - .github/scripts/verify-agent-grant-write-boundary.py
 
-- [ ] Review finding: intake root-lifecycle labelling runs even when the agent failed or reported specified != true
+- [x] Review finding: intake root-lifecycle labelling runs even when the agent failed or reported specified != true
 
   The labelling step only requires a found branch and not-cancelled, so a partial agent run still moves the lifecycle to stage:spec.
 

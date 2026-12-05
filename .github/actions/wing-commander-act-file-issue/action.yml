@@ -120,7 +120,7 @@ runs:
             fi
             if ! existing="$(gh issue list -R "$GITHUB_REPOSITORY" --state all --limit 200 \
               --json url,title,body,createdAt,author \
-              --jq 'def ts: sub("\\.[0-9]+"; "") | sub("(Z|[+-]00:00)$"; "Z") | fromdateiso8601; [.[] | select(.author.login == env.BOT_LOGIN) | select(if (env.MARKER // "") != "" then (.body | contains(env.MARKER)) else (.title == env.TITLE and (.createdAt | ts >= (env.LEG_START | ts))) end)] | .[0].url // empty')"; then
+              --jq 'def ts: sub("\\.[0-9]+"; "") | sub("(Z|[+-]00:00)$"; "Z") | fromdateiso8601; [.[] | select(.author.login == env.BOT_LOGIN) | select(if (env.MARKER // "") != "" then ((.body | contains(env.MARKER)) and .title == env.TITLE) else (.title == env.TITLE and (.createdAt | ts >= (env.LEG_START | ts))) end)] | .[0].url // empty')"; then
               echo "::error::wing-commander-act-file-issue: could not list issues to check for an earlier filing of this draft, so nothing was filed."
               exit 1
             fi

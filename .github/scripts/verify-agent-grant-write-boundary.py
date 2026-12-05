@@ -142,10 +142,17 @@ def grants(path):
                 denied = (split(w.get("default-disallowed-tools"))
                           + split(w.get("always-deny-tools"))
                           + split(w.get("extra-disallowed-tools")))
-                # An adopter-supplied extra grant is a workflow expression
-                # the gate cannot read; a literal one is checked like any.
+                # A whole-input expression (`${{ inputs.x }}`) is an
+                # adopter-supplied grant the gate cannot read; any entry that
+                # names a tool (`Bash(...)`, even with an expression inside
+                # it) or is written literally is checked like any other. The
+                # override input replaces the defaults at run time, so its
+                # literal entries are checked too.
+                def readable(e):
+                    return "${{" not in e or e.startswith("Bash")
                 extra = [e for e in split(w.get("extra-allowed-tools"))
-                         if "${{" not in e]
+                         + split(w.get("allowed-tools-override"))
+                         if readable(e)]
                 allowed = [e for e in split(w.get("default-allowed-tools"))
                            + extra if e not in denied]
                 yield wf, job_id, name, allowed, denied, str(
