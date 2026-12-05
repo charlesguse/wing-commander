@@ -110,10 +110,10 @@ Decision references (D1–D10) are in research.md. Field names are in data-model
 - [x] T041 cleanup.yml: same as T040.
 - [x] T042 clarify.yml: same as T040.
 - [x] T043 finalize.yml: same as T040.
-- [ ] T044 implement.yml (cycle, retry, progress re-checkouts): same as T040.
+- [x] T044 implement.yml (cycle, retry, progress re-checkouts): same as T040.
 - [x] T045 intake.yml: same as T040.
 - [x] T046 plan.yml (auto and pr re-checkouts, which have no `id:` today): same as T040.
-- [ ] T047 pr-conversation.yml (both jobs with a post-agent re-checkout): same as T040.
+- [x] T047 pr-conversation.yml (both jobs with a post-agent re-checkout): same as T040.
 - [x] T048 rebase.yml: same as T040.
 - [x] T049 tasks.yml (auto and pr): same as T040.
 - [ ] T050 watchdog.yml (main and diagnose-shadow re-checkouts): same as T040. The shadow re-checkout is `continue-on-error: true`; under FR-020 its later steps fail the gate unless that is removed or they stop running pipeline code after it. Raise to the owner on #1316 before removing it.

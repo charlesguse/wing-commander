@@ -1517,7 +1517,7 @@ jobs:
       # still perform a network mint and a remote rewrite in the cancel
       # window -- see clarify.yml.
       - name: Record agent-ran signal (cycle)
-        if: "!cancelled() && steps.cycle.outcome != 'skipped'"
+        if: "!cancelled() && steps.cycle.outcome != 'skipped' && steps.pipeline-rm-cycle.outcome == 'success' && steps.pipeline-recheckout-cycle.outcome == 'success'"
         id: agent-ran-cycle
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-ran-signal
         with:
@@ -1525,7 +1525,7 @@ jobs:
 
       - name: Re-establish Wing Commander context (post-agent, cycle)
         id: reestablish-cycle
-        if: "!cancelled() && steps.cycle.outcome != 'skipped'"
+        if: "!cancelled() && steps.cycle.outcome != 'skipped' && steps.pipeline-rm-cycle.outcome == 'success' && steps.pipeline-recheckout-cycle.outcome == 'success'"
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-context
         with:
@@ -1534,7 +1534,7 @@ jobs:
 
       - name: Refresh authenticated spec-branch remote (post-agent, cycle)
         id: refresh-remote-cycle
-        if: "!cancelled() && steps.cycle.outcome != 'skipped'"
+        if: "!cancelled() && steps.cycle.outcome != 'skipped' && steps.pipeline-rm-cycle.outcome == 'success' && steps.pipeline-recheckout-cycle.outcome == 'success'"
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-refresh-remote
         with:
@@ -1543,7 +1543,7 @@ jobs:
       # Containment (spec 114, FR-021) -- see clarify.yml.
       - name: Check agent changes stay inside the project folder (cycle)
         id: containment-cycle
-        if: "!cancelled() && steps.cycle.outcome != 'skipped' && steps.project.outputs.project != ''"
+        if: "!cancelled() && steps.cycle.outcome != 'skipped' && steps.pipeline-rm-cycle.outcome == 'success' && steps.pipeline-recheckout-cycle.outcome == 'success' && steps.project.outputs.project != ''"
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-containment
         with:
           project: ${{ steps.project.outputs.project }}
@@ -1556,7 +1556,7 @@ jobs:
       # along -- see clarify.yml.
       - name: Publish stranded commits (post-agent, cycle)
         id: publish-stranded-cycle
-        if: "!cancelled() && steps.cycle.outcome != 'skipped' && steps.containment-cycle.outcome != 'failure'"
+        if: "!cancelled() && steps.cycle.outcome != 'skipped' && steps.pipeline-rm-cycle.outcome == 'success' && steps.pipeline-recheckout-cycle.outcome == 'success' && steps.containment-cycle.outcome != 'failure'"
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-publish-stranded-commits
         with:
@@ -1577,7 +1577,7 @@ jobs:
       # never attempted.
       - name: Compute agent run verdict (cycle)
         id: cycle-verdict
-        if: always() && steps.cycle.outcome != 'skipped'
+        if: always() && steps.cycle.outcome != 'skipped' && steps.pipeline-rm-cycle.outcome == 'success' && steps.pipeline-recheckout-cycle.outcome == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-verdict
         with:
           intended-turns: ${{ inputs.max-turns }}
@@ -1628,7 +1628,7 @@ jobs:
       # progress-comment blocks in this same job's summary.
       - name: Agent run metrics summary (cycle)
         id: metrics-summary-cycle
-        if: always() && steps.cycle.outcome != 'skipped'
+        if: always() && steps.cycle.outcome != 'skipped' && steps.pipeline-rm-cycle.outcome == 'success' && steps.pipeline-recheckout-cycle.outcome == 'success'
         # Belt-and-braces for the action's own "never fail the job" contract.
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-metrics-summary
@@ -2591,7 +2591,7 @@ jobs:
       # still perform a network mint and a remote rewrite in the cancel
       # window -- see clarify.yml.
       - name: Record agent-ran signal (retry)
-        if: "!cancelled() && steps.retry.outcome != 'skipped'"
+        if: "!cancelled() && steps.retry.outcome != 'skipped' && steps.pipeline-rm-retry.outcome == 'success' && steps.pipeline-recheckout-retry.outcome == 'success'"
         id: agent-ran-retry
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-ran-signal
         with:
@@ -2599,7 +2599,7 @@ jobs:
 
       - name: Re-establish Wing Commander context (post-agent, retry)
         id: reestablish-retry
-        if: "!cancelled() && steps.retry.outcome != 'skipped'"
+        if: "!cancelled() && steps.retry.outcome != 'skipped' && steps.pipeline-rm-retry.outcome == 'success' && steps.pipeline-recheckout-retry.outcome == 'success'"
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-context
         with:
@@ -2608,7 +2608,7 @@ jobs:
 
       - name: Refresh authenticated spec-branch remote (post-agent, retry)
         id: refresh-remote-retry
-        if: "!cancelled() && steps.retry.outcome != 'skipped'"
+        if: "!cancelled() && steps.retry.outcome != 'skipped' && steps.pipeline-rm-retry.outcome == 'success' && steps.pipeline-recheckout-retry.outcome == 'success'"
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-refresh-remote
         with:
@@ -2617,7 +2617,7 @@ jobs:
       # Containment (spec 114, FR-021) -- see clarify.yml.
       - name: Check agent changes stay inside the project folder (retry)
         id: containment-retry
-        if: "!cancelled() && steps.retry.outcome != 'skipped' && steps.project.outputs.project != ''"
+        if: "!cancelled() && steps.retry.outcome != 'skipped' && steps.pipeline-rm-retry.outcome == 'success' && steps.pipeline-recheckout-retry.outcome == 'success' && steps.project.outputs.project != ''"
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-containment
         with:
           project: ${{ steps.project.outputs.project }}
@@ -2630,7 +2630,7 @@ jobs:
       # along -- see clarify.yml.
       - name: Publish stranded commits (post-agent, retry)
         id: publish-stranded-retry
-        if: "!cancelled() && steps.retry.outcome != 'skipped' && steps.containment-retry.outcome != 'failure'"
+        if: "!cancelled() && steps.retry.outcome != 'skipped' && steps.pipeline-rm-retry.outcome == 'success' && steps.pipeline-recheckout-retry.outcome == 'success' && steps.containment-retry.outcome != 'failure'"
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-publish-stranded-commits
         with:
@@ -2650,7 +2650,7 @@ jobs:
       # "Consolidate final outcome" below (#575).
       - name: Compute agent run verdict (retry)
         id: retry-verdict
-        if: always() && steps.retry.outcome != 'skipped'
+        if: always() && steps.retry.outcome != 'skipped' && steps.pipeline-rm-retry.outcome == 'success' && steps.pipeline-recheckout-retry.outcome == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-verdict
         with:
           intended-turns: ${{ inputs.max-turns }}
@@ -2687,7 +2687,7 @@ jobs:
       # haiku progress-comment step overwrites the shared transcript path.
       - name: Agent run metrics summary (retry)
         id: metrics-summary-retry
-        if: always() && steps.retry.outcome != 'skipped'
+        if: always() && steps.retry.outcome != 'skipped' && steps.pipeline-rm-retry.outcome == 'success' && steps.pipeline-recheckout-retry.outcome == 'success'
         # Belt-and-braces for the action's own "never fail the job" contract.
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-metrics-summary
@@ -3508,7 +3508,7 @@ jobs:
       # still perform a network mint and a remote rewrite in the cancel
       # window -- see clarify.yml.
       - name: Record agent-ran signal (progress)
-        if: "!cancelled() && steps.progress.outcome != 'skipped'"
+        if: "!cancelled() && steps.progress.outcome != 'skipped' && steps.pipeline-rm-progress.outcome == 'success' && steps.pipeline-recheckout-progress.outcome == 'success'"
         id: agent-ran-progress
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-ran-signal
         with:
@@ -3516,7 +3516,7 @@ jobs:
 
       - name: Re-establish Wing Commander context (post-agent, progress)
         id: reestablish-progress
-        if: "!cancelled() && steps.progress.outcome != 'skipped'"
+        if: "!cancelled() && steps.progress.outcome != 'skipped' && steps.pipeline-rm-progress.outcome == 'success' && steps.pipeline-recheckout-progress.outcome == 'success'"
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-context
         with:
@@ -3525,7 +3525,7 @@ jobs:
 
       - name: Refresh authenticated spec-branch remote (post-agent, progress)
         id: refresh-remote-progress
-        if: "!cancelled() && steps.progress.outcome != 'skipped'"
+        if: "!cancelled() && steps.progress.outcome != 'skipped' && steps.pipeline-rm-progress.outcome == 'success' && steps.pipeline-recheckout-progress.outcome == 'success'"
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-refresh-remote
         with:
@@ -3534,7 +3534,7 @@ jobs:
       # Containment (spec 114, FR-021) -- see clarify.yml.
       - name: Check agent changes stay inside the project folder (progress)
         id: containment-progress
-        if: "!cancelled() && steps.progress.outcome != 'skipped' && steps.project.outputs.project != ''"
+        if: "!cancelled() && steps.progress.outcome != 'skipped' && steps.pipeline-rm-progress.outcome == 'success' && steps.pipeline-recheckout-progress.outcome == 'success' && steps.project.outputs.project != ''"
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-containment
         with:
           project: ${{ steps.project.outputs.project }}
@@ -3604,7 +3604,7 @@ jobs:
       # never ran.
       - name: Compute agent run verdict (progress comment)
         id: progress-verdict
-        if: always() && steps.progress.outcome != 'skipped'
+        if: always() && steps.progress.outcome != 'skipped' && steps.pipeline-rm-progress.outcome == 'success' && steps.pipeline-recheckout-progress.outcome == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-verdict
         with:
           intended-turns: 15
@@ -3647,7 +3647,7 @@ jobs:
       # summary block.
       - name: Agent run metrics summary (progress comment)
         id: metrics-summary-progress
-        if: always() && steps.progress.outcome != 'skipped'
+        if: always() && steps.progress.outcome != 'skipped' && steps.pipeline-rm-progress.outcome == 'success' && steps.pipeline-recheckout-progress.outcome == 'success'
         # Belt-and-braces for the action's own "never fail the job" contract.
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-metrics-summary
