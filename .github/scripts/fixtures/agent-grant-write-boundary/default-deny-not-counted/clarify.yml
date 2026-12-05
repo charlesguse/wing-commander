@@ -1,0 +1,13 @@
+name: fixture
+on: workflow_call
+jobs:
+  other:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compose tool args (default-denied raw grant)
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
+        with:
+          default-allowed-tools: "Read,Bash(git log:*)"
+          default-disallowed-tools: "Bash(git log:*)"
+          disallowed-tools-override: ${{ inputs.disallowed-tools-override }}
+          step-label: "other"

@@ -1,0 +1,12 @@
+name: fixture
+on: workflow_call
+jobs:
+  implement:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compose tool args (implement.cycle)
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
+        with:
+          default-allowed-tools: "Read,Write,Bash(git status:*),Bash(git log:*)"
+          default-disallowed-tools: "WebFetch"
+          step-label: "implement.cycle"

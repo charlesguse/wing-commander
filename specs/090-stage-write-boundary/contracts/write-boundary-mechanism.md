@@ -66,10 +66,14 @@ through from `implement.yml`'s own input of the same name, unsplit.
 `compose` step, immediately after the `shell_commands` render (action.yml
 lines ~186-360), using the same classify/render shape:
 
-- `no-write-paths` empty → `"This run's agent may write any path in the
-  checkout."`
-- `no-write-paths` non-empty → `"This run's agent may not write: <comma-
-  joined, deduped, trimmed list>."`
+- Amended by specs/146-agent-grant-write-boundary (FR-007): the compose
+  step always adds `.claude/`, `.git/` and `.wing-commander-pipeline/` to
+  the list, deduped on the normalized form, so a statement never says "may
+  write any path in the checkout" and an empty or overridden
+  `no-write-paths` still names all three.
+- `no-write-paths` any value → `"This run's agent may not write: <comma-
+  joined, deduped, trimmed list>."` (the caller's entries first, then the
+  protected paths it did not already name).
 
 No existing input, output, or the `shell-commands` render's own text
 changes.

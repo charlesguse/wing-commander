@@ -2123,6 +2123,7 @@ jobs:
           SPEC_PREFIX: ${{ inputs.spec-prefix }}
           SLUG: ${{ needs.classify-and-announce.outputs.slug }}
           DEFAULT_BRANCH: ${{ needs.classify-and-announce.outputs.default-branch }}
+          LEG_ID: ${{ matrix.id }}
         run: |
           set -euo pipefail
           effective_category="$CATEGORY"
@@ -2204,6 +2205,11 @@ jobs:
             # possible artifact creation — the lower bound for the
             # deterministic artifact lookup in "Fail on agent API error".
             echo "leg-start=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            # Spec 146: the one branch a needs-permission leg's agent opens
+            # its PR from. The stage names it, so the PR is found and
+            # labelled by its head ref -- which the agent cannot reword and
+            # no other bot PR can share -- never by its title.
+            echo "permission-branch=wc-permission-request/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$LEG_ID"
           } >> "$GITHUB_OUTPUT"
 
       # Subfolder project (spec 114, FR-007, FR-022): the P of a
@@ -2334,8 +2340,13 @@ jobs:
         if: steps.relay-gate.outputs.proceed == 'true' && steps.route.outputs.agent-needed == 'true' && steps.route.outputs.fold-route != 'true'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
         with:
-          default-allowed-tools: "Read,Write,Edit,Glob,Grep,Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(git log:*),Bash(git diff:*),Bash(git checkout:*),Bash(git switch:*),Bash(git branch:*),Bash(cat:*),Bash(gh issue view:*),Bash(gh issue comment:*),Bash(gh issue create:*),Bash(gh issue edit:*),Bash(gh pr view:*),Bash(gh pr comment:*),Bash(gh pr create:*),Bash(gh pr edit:*),Bash(gh api:*),Bash(gh label create:*),Bash(gh search issues:*),Bash(gh search prs:*)"
+          default-allowed-tools: "Read,Write,Edit,Glob,Grep,Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*),Bash(git checkout:*),Bash(git switch:*),Bash(git branch:*),Bash(cat:*),Bash(gh issue view:*),Bash(gh issue comment:*),Bash(gh pr view:*),Bash(gh pr comment:*),Bash(gh pr create:*),Bash(gh search issues:*),Bash(gh search prs:*)"
           default-disallowed-tools: "WebSearch,WebFetch,ScheduleWakeup,Monitor,SendMessage"
+          # Spec 146 (FR-004/FR-006, research D4/D5): the issue and label
+          # writes belong to the "File the spin-off" step below, never to
+          # this agent -- and a `gh pr create` that could carry a label is
+          # denied in the spellings a prefix deny can name.
+          always-deny-tools: "Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(gh issue create:*),Bash(gh issue edit:*),Bash(gh label create:*),Bash(gh api:*),Bash(gh pr edit:*),Bash(gh pr create*--label*),Bash(gh pr create*-l *),Bash(gh pr create*-l?*)"
           extra-allowed-tools: ${{ inputs.extra-allowed-tools }}
           extra-disallowed-tools: ${{ inputs.extra-disallowed-tools }}
           allowed-tools-override: ${{ inputs.allowed-tools-override }}
@@ -2372,9 +2383,8 @@ jobs:
       # rule the board loop has kept since #901. The label is created here,
       # from its one home, so the act agent never creates one itself.
       # continue-on-error as at board-loop.yml's own call sites: a failed
-      # create is a warning, the agent's `--label spec-proposal` create then
-      # fails, and its prompt says to stop there and report `mutated: false`
-      # rather than file the issue unlabelled.
+      # create is a warning, and the deterministic filing step below (spec
+      # 146) fails rather than file the issue unlabelled.
       - name: Ensure the spec-proposal label exists
         if: >-
           steps.relay-gate.outputs.proceed == 'true' && steps.route.outputs.agent-needed == 'true' &&
@@ -2464,15 +2474,12 @@ jobs:
               (`dispatch-once`) dispatches implement exactly once, after
               every item in this review has folded.
 
-            - new-functionality with fold-target new-spec: run
-              `gh issue create --label spec-proposal` using the drafted
-              `issue-title`/`issue-body`. The label already exists; do not
-              create or edit any label. If that command fails, stop and
-              report `mutated: false`; never file the issue without the
-              label. Never apply `spec-request` to this
-              or any issue: only the repository owner applies it, and it
-              starts the spec lifecycle. The owner promotes the proposal
-              or closes it. Report the new issue's URL as `artifact-url`.
+            - new-functionality with fold-target new-spec: create no
+              issue and apply no label -- you hold no tool for either. A
+              later, deterministic step files the issue from the drafted
+              `issue-title`/`issue-body` and labels it. Return
+              `mutated: true` and leave `artifact-url` null. If the drafted
+              title or body is empty, return `mutated: false` and say why.
 
             - small-unrelated-change: apply the drafted `file-changes`
               diffs (edit the files directly to match each diff) on a new
@@ -2494,10 +2501,16 @@ jobs:
             - manual-step-permission, drafted-content has
               `needs-permission`: open a one-off PR to the default branch
               proposing only what git can express (documentation/config
-              describing the needed capability and why), using the drafted
-              `pr-title`/`pr-body`, then `gh label create --force` (if
-              needed) and apply the `permission-request` label. Report the
-              new PR's URL as `artifact-url`.
+              describing the needed capability and why), committed on a
+              new branch named exactly
+              `${{ steps.route.outputs.permission-branch }}` (no other
+              name: the PR is found by it), using the drafted
+              `pr-title`/`pr-body` and NO label (`gh pr create` with a
+              label flag is denied; a later, deterministic step puts the
+              `permission-request` label on the PR). Report the new PR's
+              URL as `artifact-url`. A step that needs a command you do
+              not hold (an issue or label write, `gh api`, `gh pr edit`)
+              is not performed: report `mutated: false` with the reason.
 
             When a route above has you commit (small-unrelated-change,
             manual-step-permission's needs-permission PR, or a performed
@@ -2642,6 +2655,7 @@ jobs:
           LEG_START: ${{ steps.route.outputs.leg-start }}
           DEFAULT_BRANCH: ${{ needs.classify-and-announce.outputs.default-branch }}
           BOT_LOGIN: ${{ steps.ctx.outputs.bot-slug }}[bot]
+          PERMISSION_BRANCH: ${{ steps.route.outputs.permission-branch }}
         run: |
           f="$RUNNER_TEMP/claude-execution-output.json"
           agent_ok="$(jq -r '([.[] | select(.type=="result")] | last) as $r
@@ -2677,27 +2691,32 @@ jobs:
           # URL from GitHub rather than from the agent; if that also finds
           # nothing, fail the leg loudly so the gap is visible instead of
           # silent.
-          if [ "$OUT_OF_PR" = "true" ] && [ "$mutated" = "true" ] && [ -z "$artifact_url" ]; then
+          # Spec 146: a new-spec leg's agent files nothing, so there is no
+          # URL to recover here; the "File the spin-off" step below creates
+          # the issue and its `url` output is what the steps after it read.
+          if [ "$OUT_OF_PR" = "true" ] && [ "$mutated" = "true" ] && [ -z "$artifact_url" ] \
+            && ! { [ "$EFFECTIVE_CATEGORY" = "new-functionality" ] && [ "$EFFECTIVE_FOLD_TARGET" = "new-spec" ]; }; then
             case "$EFFECTIVE_CATEGORY" in
-              new-functionality)
-                # The board loop files spec-proposal issues as the same App,
-                # so one filed during this leg is indistinguishable from the
-                # agent's: take a URL only when exactly one issue matches, and
-                # otherwise fall through to the loud failure below rather
-                # than record the wrong issue (shared review of #1481, F1-1).
-                [ "$EFFECTIVE_FOLD_TARGET" = "new-spec" ] && artifact_url=$(gh issue list -R "$GITHUB_REPOSITORY" \
-                  --label spec-proposal --state all --limit 20 --json url,createdAt,author \
-                  --jq "[.[] | select(.createdAt >= \"$LEG_START\") | select(.author.login == \"$BOT_LOGIN\")] | if length == 1 then .[0].url else empty end" 2>/dev/null) || artifact_url=""
-                ;;
               small-unrelated-change)
                 artifact_url=$(gh pr list -R "$GITHUB_REPOSITORY" --base "$DEFAULT_BRANCH" \
                   --state all --limit 20 --json url,createdAt,author \
                   --jq "[.[] | select(.createdAt >= \"$LEG_START\") | select(.author.login == \"$BOT_LOGIN\")] | .[0].url // empty" 2>/dev/null) || artifact_url=""
                 ;;
               manual-step-permission)
-                artifact_url=$(gh pr list -R "$GITHUB_REPOSITORY" --label permission-request \
-                  --state all --limit 20 --json url,createdAt,author \
-                  --jq "[.[] | select(.createdAt >= \"$LEG_START\") | select(.author.login == \"$BOT_LOGIN\")] | .[0].url // empty" 2>/dev/null) || artifact_url=""
+                # The agent opened this PR with no label (the label is the
+                # "File the spin-off" step's), so it is found by author and
+                # time, like the small-unrelated-change PR above, and by its
+                # head ref: the branch the route step named for this leg
+                # (`permission-branch`). Not by title, which the agent may
+                # reword; and no unrelated bot PR of the same window has
+                # this head, so none is picked up and labelled
+                # `permission-request`. No branch name means no recovery.
+                if [ -n "$PERMISSION_BRANCH" ]; then
+                  artifact_url=$(gh pr list -R "$GITHUB_REPOSITORY" --base "$DEFAULT_BRANCH" \
+                    --head "$PERMISSION_BRANCH" \
+                    --state open --limit 50 --json url,createdAt,author,headRefName \
+                    --jq "[.[] | select(.createdAt >= \"$LEG_START\") | select(.author.login == \"$BOT_LOGIN\") | select(.headRefName == env.PERMISSION_BRANCH)] | .[0].url // empty" 2>/dev/null) || artifact_url=""
+                fi
                 ;;
             esac
             if [ -n "$artifact_url" ]; then
@@ -2723,6 +2742,88 @@ jobs:
             echo "mutated=$mutated"
             echo "artifact-url=$artifact_url"
           } >> "$GITHUB_OUTPUT"
+
+      # Spec 146 (FR-004/FR-006): the deterministic filing step. The act
+      # agent holds no issue-create, label or `gh pr edit` tool, so the new
+      # spec's issue is created and labelled here from the drafted
+      # title/body, and the needs-permission PR the agent opened is labelled
+      # here -- through the composite, the one home of both writes. The
+      # label is an input (research D1): spec-proposal, never spec-request
+      # (bl-cd9207b6 above); Gate 200's check 5 refuses spec-request here.
+      - name: Read the drafted issue (new-spec)
+        id: spinoff-draft
+        # Keyed on the effective route alone, not also on out-of-pr: a
+        # new-spec leg the agent reported done is always filed here, so no
+        # leg can pass with its issue never filed and nothing failing.
+        if: steps.act-result.outputs.mutated == 'true' && steps.route.outputs.effective-category == 'new-functionality' && steps.route.outputs.effective-fold-target == 'new-spec'
+        env:
+          # The classified draft from the leg output, never the staged file:
+          # the act agent holds Write and could rewrite that file.
+          DRAFTED_CONTENT: ${{ steps.leg.outputs.drafted-content }}
+        run: |
+          if [ -z "$DRAFTED_CONTENT" ]; then
+            echo "::error::wing-commander pr-conversation stage: the new-spec leg has no drafted content, so no issue can be filed."
+            exit 1
+          fi
+          # A title is one line: a multi-line title is a malformed draft,
+          # not something to truncate to its first line unseen.
+          title="$(printf '%s' "$DRAFTED_CONTENT" | jq -er '.["issue-title"] // empty')" || {
+            echo "::error::wing-commander pr-conversation stage: the drafted content is not valid JSON or has no issue-title."
+            exit 1
+          }
+          body="$(printf '%s' "$DRAFTED_CONTENT" | jq -er '.["issue-body"] // empty')" || {
+            echo "::error::wing-commander pr-conversation stage: the drafted content is not valid JSON or has no issue-body."
+            exit 1
+          }
+          case "$title" in
+            *$'\n'*) echo "::error::wing-commander pr-conversation stage: the drafted issue-title spans several lines."; exit 1 ;;
+          esac
+          # A random delimiter: the body is drafted text and must not be
+          # able to close the multi-line output and write others.
+          delim="WC_BODY_$(openssl rand -hex 12)"
+          {
+            echo "title=$title"
+            echo "body<<$delim"
+            printf '%s\n' "$body"
+            echo "$delim"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: File the spin-off (new-spec issue)
+        id: spinoff-issue
+        if: steps.spinoff-draft.outcome == 'success'
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-act-file-issue
+        with:
+          token: ${{ env.WC_BOT_TOKEN }}
+          kind: issue
+          label: spec-proposal
+          title: ${{ steps.spinoff-draft.outputs.title }}
+          body: ${{ steps.spinoff-draft.outputs.body }}
+          # Per leg, not per run: two legs of one run may draft the same
+          # title, and each must file its own issue.
+          dedupe-key: ${{ github.run_id }}-${{ matrix.id }}
+          bot-login: ${{ steps.ctx.outputs.bot-slug }}[bot]
+          leg-start: ${{ steps.route.outputs.leg-start }}
+
+      - name: File the spin-off (permission-request label)
+        id: spinoff-label
+        if: steps.act-result.outputs.mutated == 'true' && steps.leg.outputs.out-of-pr == 'true' && steps.route.outputs.effective-category == 'manual-step-permission' && steps.act-result.outputs.artifact-url != ''
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-act-file-issue
+        with:
+          token: ${{ env.WC_BOT_TOKEN }}
+          kind: pr-label
+          label: permission-request
+          target: ${{ steps.act-result.outputs.artifact-url }}
+          head-ref: ${{ steps.route.outputs.permission-branch }}
+          bot-login: ${{ steps.ctx.outputs.bot-slug }}[bot]
+          leg-start: ${{ steps.route.outputs.leg-start }}
+
+      # A spin-off the agent reported done but nothing filed or labelled
+      # must not pass silently (FR-008/SC-002, the T081 rule above).
+      - name: Fail when the spin-off was not filed
+        if: (steps.spinoff-draft.outcome == 'success' && steps.spinoff-issue.outputs.url == '') || (steps.spinoff-label.outcome == 'success' && steps.spinoff-label.outputs.url == '')
+        run: |
+          echo "::error::wing-commander pr-conversation stage: this leg's spin-off was reported done but the filing step created or labelled nothing (an empty drafted title or body, or a PR this bot did not open). Check the drafted content and this run's log."
+          exit 1
 
       # specs/062-lifecycle-review-gate T033: the fold-route agent only
       # drafted the section (act-result's `mutated` means "wrote a section
@@ -2866,7 +2967,7 @@ jobs:
         env:
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
           PR_NUMBER: ${{ inputs.pr-number }}
-          ARTIFACT_URL: ${{ steps.act-result.outputs.artifact-url }}
+          ARTIFACT_URL: ${{ steps.spinoff-issue.outputs.url || steps.act-result.outputs.artifact-url }}
           COST_LINE: ${{ steps.cost-line-act.outputs.line }}
         run: |
           set -euo pipefail
@@ -2905,7 +3006,7 @@ jobs:
       - name: Determine outstanding item phrase
         id: phrase
         shell: bash
-        if: steps.act-result.outputs.artifact-url != ''
+        if: steps.act-result.outputs.artifact-url != '' || steps.spinoff-issue.outputs.url != ''
         env:
           EFFECTIVE_CATEGORY: ${{ steps.route.outputs.effective-category }}
           EFFECTIVE_FOLD_TARGET: ${{ steps.route.outputs.effective-fold-target }}
@@ -2933,7 +3034,7 @@ jobs:
           token: ${{ env.WC_BOT_TOKEN }}
           issue-number: ${{ needs.classify-and-announce.outputs.issue-number }}
           phrase: ${{ steps.phrase.outputs.phrase }}
-          artifact-url: ${{ steps.act-result.outputs.artifact-url }}
+          artifact-url: ${{ steps.spinoff-issue.outputs.url || steps.act-result.outputs.artifact-url }}
           context: (from PR #${{ inputs.pr-number }})
 
       # Maintenance backlog line bl-cd9207b6: the spec-proposal goes on the
@@ -2945,11 +3046,11 @@ jobs:
         if: >-
           steps.route.outputs.effective-category == 'new-functionality' &&
           steps.route.outputs.effective-fold-target == 'new-spec' &&
-          steps.act-result.outputs.artifact-url != ''
+          steps.spinoff-issue.outputs.url != ''
         env:
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
           BOT_LOGIN: ${{ steps.ctx.outputs.bot-slug }}[bot]
-          ARTIFACT_URL: ${{ steps.act-result.outputs.artifact-url }}
+          ARTIFACT_URL: ${{ steps.spinoff-issue.outputs.url }}
           PR_NUMBER: ${{ inputs.pr-number }}
         run: |
           prefix="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/issues/"

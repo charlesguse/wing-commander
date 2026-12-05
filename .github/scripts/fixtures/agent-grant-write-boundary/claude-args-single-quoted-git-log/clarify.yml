@@ -1,0 +1,11 @@
+name: fixture
+on: workflow_call
+jobs:
+  clarify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Agent
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_args: |
+            --allowedTools 'Read,Edit,Bash(git log:*)' --disallowedTools "WebFetch"

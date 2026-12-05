@@ -90,6 +90,10 @@ BASE_ENV = {
     "EXTRA_DISALLOWED": "",
     "ALLOWED_OVERRIDE": "__unset__",
     "DISALLOWED_OVERRIDE": "__unset__",
+    # Spec 146: the compose step always normalizes the three protected
+    # write paths, so it needs the composite's own directory (real Actions
+    # sets this for every step inside a composite).
+    "GITHUB_ACTION_PATH": os.path.abspath(os.path.dirname(ACTION)),
 }
 
 BASH = None  # resolved once in main()

@@ -1,3 +1,12 @@
-{"issue": 1505, "spec_dir": "specs/146-agent-grant-write-boundary",
- "feature_num": "146", "stage": "spec", "iteration": 0,
- "spec_branch": null}
+{
+  "issue": 1505,
+  "spec_dir": "specs/146-agent-grant-write-boundary",
+  "feature_num": "146",
+  "stage": "review",
+  "iteration": 8,
+  "spec_branch": "spec/146-agent-grant-write-boundary",
+  "truncated_count": 0,
+  "truncated_tier": null,
+  "gate_suite_ready": true,
+  "pending_re_review_from": []
+}

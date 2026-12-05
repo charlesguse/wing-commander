@@ -3662,8 +3662,9 @@ jobs:
         id: tool-args-fix
         uses: ./.wc-pristine-repo/.github/actions/wing-commander-tool-args
         with:
-          default-allowed-tools: "Read,Write,Edit,Glob,Grep,Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(git log:*),Bash(git diff:*),Bash(git show:*)"
+          default-allowed-tools: "Read,Write,Edit,Glob,Grep,Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(python3 -I ${{ runner.temp }}/wc-pristine/scripts/git_read.py:*)"
           default-disallowed-tools: "WebSearch,WebFetch,Bash(git push:*),Edit(.git/**),Write(.git/**)"
+          always-deny-tools: "Bash(git log:*),Bash(git diff:*),Bash(git show:*)"
           step-label: "board-loop.fixer"
 
       - name: Compose commit-message guidance (board-loop.fixer)
@@ -5691,8 +5692,9 @@ jobs:
         if: steps.round.outputs.outcome == 'continue' && steps.killswitch-recheck.outputs.paused != 'true'
         uses: ./.wc-pristine-repo/.github/actions/wing-commander-tool-args
         with:
-          default-allowed-tools: "Read,Write,Edit,Glob,Grep,Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(git log:*),Bash(git diff:*),Bash(git show:*)"
+          default-allowed-tools: "Read,Write,Edit,Glob,Grep,Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(python3 -I ${{ runner.temp }}/wc-pristine/scripts/git_read.py:*)"
           default-disallowed-tools: "WebSearch,WebFetch,Bash(git push:*),Edit(.git/**),Write(.git/**)"
+          always-deny-tools: "Bash(git log:*),Bash(git diff:*),Bash(git show:*)"
           step-label: "board-loop.review-fixup"
 
       - name: Compose commit-message guidance (board-loop.review-fixup)
