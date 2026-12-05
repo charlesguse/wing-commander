@@ -80,7 +80,7 @@ RULES = ("taint", "restore-git", "restore-removal", "restore-guard",
          "cd-tracking", "case-insensitive", "workspace-spellings",
          "env-literals", "temp-outside", "composite-walk",
          "register-validate", "run-forms", "write-protect", "gated-via-step",
-         "temp-file-copy")
+         "temp-file-copy", "recheckout-restore")
 DISABLED = set()
 
 
@@ -546,7 +546,7 @@ def parse_run(script, wd, resolve, checkout_roots):
 
 class Tree:
     __slots__ = ("path", "trusted", "taints", "restored_by", "checkout",
-                 "restored_pos")
+                 "restored_pos", "restored_seq")
 
     def __init__(self, path, trusted, taints=None, checkout=False):
         self.path = path
@@ -554,6 +554,7 @@ class Tree:
         self.taints = taints or []
         self.restored_by = []
         self.restored_pos = None
+        self.restored_seq = 0
         self.checkout = checkout
 
 
@@ -759,7 +760,11 @@ class Walker:
             self.trees.append(Tree(path, True, None, True))
             return
         tree.checkout = True
-        if tree.trusted or not clean:
+        if tree.trusted:
+            if clean and _on("recheckout-restore"):
+                self._recheckout(tree, ctx)
+            return
+        if not clean:
             return
         taints = tree.taints
         if not self._qualifies(ctx, taints):
@@ -782,6 +787,27 @@ class Walker:
             ctx = dict(ctx, pos=max(ctx["pos"], rem["pos"]))
         tree.trusted, tree.taints, tree.restored_by = True, [], used
         tree.restored_pos = ctx["pos"]
+        tree.restored_seq = self._next()
+
+    def _recheckout(self, tree, ctx):
+        """FR-020: a cleaning checkout of an already-trusted copy is its
+        restoring step; a `continue-on-error` re-checkout or removal leaves
+        the copy untrusted."""
+        rem = next((r for r in self.removals if r["seq"] > tree.restored_seq
+                    and self._encloses(r["path"], tree.path)), None)
+        if ctx["coe"] or (rem is not None and rem["coe"]):
+            tree.trusted, tree.restored_by = False, []
+            tree.taints = [{"kind": "git", "at_root": tree.path == ".",
+                            "if": ctx["if"], "seq": self._next(),
+                            "step": ctx["label"]}]
+            return
+        used = [ctx["sid"]]
+        if rem is not None and not (rem["sid"] and re.search(
+                r"steps\.{0}\.(?:outcome|conclusion)\s*==\s*'success'".format(
+                    re.escape(rem["sid"])), ctx["if"] or "")):
+            used.append(rem["sid"])
+        tree.restored_by, tree.restored_pos = used, ctx["pos"]
+        tree.restored_seq = self._next()
 
     def remove(self, path, ctx):
         self.removals.append({"path": path, "seq": self._next(),
@@ -799,6 +825,7 @@ class Walker:
             tree.trusted, tree.taints, tree.restored_by = \
                 True, [], [ctx["sid"]]
             tree.restored_pos = ctx["pos"]
+            tree.restored_seq = self._next()
 
     # ---- steps
     def steps(self, steps, outer=None):
@@ -924,7 +951,7 @@ class Walker:
                 or "||" in e:
             return False
         for m in re.finditer(
-                r"steps\.(\w+)\.(?:outcome|conclusion)\s*"
+                r"steps\.([\w-]+)\.(?:outcome|conclusion)\s*"
                 r"(?:!=\s*'skipped'|==\s*'success')", e):
             st = self.steplog.get(m.group(1))
             if st and st["pos"] > tree.restored_pos and \
@@ -1689,6 +1716,44 @@ def _cases():
          _job(CO, SIDE, _run("git checkout x"), SIDE, XSTEP, _dl("."),
               dict(SREF, **{"if": "!cancelled() && steps.x.outcome != "
                                   "'skipped'"})), "a.yml", True),
+        # --- FR-020: the post-agent re-checkout is the restore point
+        ("post-agent step gated only through the agent step fails",
+         _job(CO, SIDE, dict(XSTEP, id="agent"), dict(SIDE, id="rc"),
+              dict(SREF, **{"if": "!cancelled() && steps.agent.outcome == "
+                                  "'success'"})), "a.yml", True),
+        ("post-agent step gated on the re-checkout passes",
+         _job(CO, SIDE, dict(XSTEP, id="agent"), dict(SIDE, id="rc"),
+              dict(SREF, **{"if": "!cancelled() && steps.rc.outcome == "
+                                  "'success'"})), "a.yml", False),
+        ("hyphenated re-checkout id is matched",
+         _job(CO, SIDE, dict(XSTEP, id="agent-auto"), dict(SIDE, id="re-co"),
+              dict(SREF, **{"if": "!cancelled() && steps.re-co.outcome == "
+                                  "'success'"})), "a.yml", False),
+        ("post-agent step gated through an X after the re-checkout passes",
+         _job(CO, SIDE, dict(XSTEP, id="agent"), dict(SIDE, id="rc"),
+              dict(XSTEP, id="x-y"),
+              dict(SREF, **{"if": "!cancelled() && steps.x-y.outcome != "
+                                  "'skipped'"})), "a.yml", False),
+        ("ungated removal before the re-checkout fails",
+         _job(CO, SIDE, dict(XSTEP, id="agent"),
+              _run("rm -rf " + SIDECAR, id="rm"), dict(SIDE, id="rc"),
+              dict(SREF, **{"if": "!cancelled() && steps.rc.outcome == "
+                                  "'success'"})), "a.yml", True),
+        ("removal and re-checkout both named passes",
+         _job(CO, SIDE, dict(XSTEP, id="agent"),
+              _run("rm -rf " + SIDECAR, id="rm"), dict(SIDE, id="rc"),
+              dict(SREF, **{"if": "!cancelled() && steps.rc.outcome == "
+                                  "'success' && steps.rm.outcome == "
+                                  "'success'"})), "a.yml", False),
+        ("re-checkout requiring the removal's success passes",
+         _job(CO, SIDE, dict(XSTEP, id="agent"),
+              _run("rm -rf " + SIDECAR, id="rm"),
+              dict(SIDE, id="rc", **{"if": "steps.rm.outcome == 'success'"}),
+              dict(SREF, **{"if": "!cancelled() && steps.rc.outcome == "
+                                  "'success'"})), "a.yml", False),
+        ("a continue-on-error re-checkout fails",
+         _job(CO, SIDE, dict(SIDE, id="rc", **{"continue-on-error": True}),
+              SREF), "a.yml", True),
         # --- FR-019: one fixed-name file from a temp root
         ("cp of one temp file to an unresolved target passes",
          _job(CO, _run('cp "$RUNNER_TEMP/out.json" "$target"'), LOCAL),
