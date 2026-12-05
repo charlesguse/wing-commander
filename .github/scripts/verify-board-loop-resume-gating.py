@@ -627,6 +627,20 @@ def _eval(node, ctx):
         return all(_truthy(_eval(p, ctx)) for p in node[1])
     if kind == "or":
         return any(_truthy(_eval(p, ctx)) for p in node[1])
+    if kind == "call" and node[1] == "fromJSON" and len(node[2]) == 1:
+        # specs/148-directed-run-exclusion: resolve-model's admission guard
+        # reads `contains(fromJSON('[...]'), inputs.directed-stage)`. Only a
+        # literal JSON argument is modelled, so a computed one still raises.
+        if node[2][0][0] != "lit" or not isinstance(node[2][0][1], str):
+            raise ValueError("simulator does not model {0}".format(render(node)))
+        return json.loads(node[2][0][1])
+    if kind == "call" and node[1] == "contains" and len(node[2]) == 2:
+        # GitHub's contains(): an array argument tests membership, a string
+        # argument a substring; both compare case-insensitively.
+        hay, needle = _eval(node[2][0], ctx), str(_eval(node[2][1], ctx)).lower()
+        if isinstance(hay, list):
+            return any(str(v).lower() == needle for v in hay)
+        return needle in str(hay).lower()
     if kind == "call":
         anc = [ctx.results[a] for a in ctx.ancestors[ctx.job]]
         if node[1] == "success":
@@ -2403,6 +2417,14 @@ def _mutations(text):
     sub("readiness select guard reverted to the pre-#490-fix bare form",
         "(needs.select.result == 'success' || inputs.directed-stage == 'readiness')",
         "needs.select.result == 'success'", after="\n  readiness:\n")
+    # specs/148-directed-run-exclusion: resolve-model's admission guard
+    # names the directed stages it gates in a contains(fromJSON(...)) list;
+    # a stage dropped from that list lets resolve-model run for an excluded
+    # target. Caught by simulation alone (the "stands triage down" scenario).
+    sub("resolve-model admission guard drops triage from its directed-stage list",
+        "contains(fromJSON('[\"triage\",\"review\",\"readiness\"]'), inputs.directed-stage)",
+        "contains(fromJSON('[\"review\",\"readiness\"]'), inputs.directed-stage)",
+        after="\n  resolve-model:\n")
     sub("fix route branch without route.result guard",
         "(needs.route.result == 'success' && needs.route.outputs.decision == 'fix')",
         "needs.route.outputs.decision == 'fix'")
@@ -2750,7 +2772,8 @@ def run_selftest(text):
         # through the static rules: main's pre-#525 conditions and a
         # missing breach exclusion each change which jobs run.
         if ("pre-#525" in label or "breach exclusion" in label or "awaiting-merge marker" in label
-                or "step=breach resume branch" in label or "resumes on a breach marker" in label):
+                or "step=breach resume branch" in label or "resumes on a breach marker" in label
+                or "admission guard drops" in label):
             sim = simulation_findings(yaml.safe_load(mutated))
             if not sim:
                 failures.append("mutation `{0}`: the simulation alone did NOT detect it".format(label))

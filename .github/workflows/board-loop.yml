@@ -2280,12 +2280,13 @@ jobs:
             # fail the job, which prove records as a non-recoverable `excluded`.
             comments_json=
             for attempt in 1 2 3; do
-              if comments_json="$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" --paginate \
+              if ! comments_json="$(gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" --paginate \
                 --jq '.[] | {created_at, body, user: {login: .user.login, type: .user.type}}' 2>/dev/null | jq -s '.'; exit "${PIPESTATUS[0]}")"; then
-                break
+                comments_json=
+                sleep $((attempt * 5))
+                continue
               fi
-              comments_json=
-              sleep $((attempt * 5))
+              break
             done
           fi
           if [ -z "$comments_json" ]; then
