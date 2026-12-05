@@ -184,3 +184,46 @@ MVP = Phases 1–3 (US1): one verdict, read by every merger, with its single-hom
 
   - .github/workflows/wing-commander-merge-evidence-status.yml
   - .github/scripts/wc_merge_evidence_post.py
+
+## Review Gate Round 2 Findings
+
+- [ ] Review finding: Board-fix PRs never get a passing verdict from the status poster or ledger (backstop not read)
+
+  _backstop_condition reads not-read unless fresh_verdict sets backstop_holds; build_post_plan/collect/run_verdicts never do, so board-fix PRs yield no-verdict and never get the status.
+
+  - .github/scripts/wc_merge_evidence.py
+
+  Detail: Ruleset then blocks gh pr merge for board-fix PRs; ledger records them INCOMPLETE.
+
+- [ ] Review finding: Ruleset ships integration_id 0, accepting the merge-evidence status from any source
+
+  ruleset_problems accepts 0 and ruleset_field does not check integration_id, so an unedited ruleset lets any token with statuses:write forge the check while the audit reports active.
+
+  - .github/rulesets/main-merge-evidence.json
+  - .github/scripts/wc_merge_evidence.py
+
+- [ ] Review finding: Stale success status persists when later plans are no-verdict
+
+  action_for posts nothing on no-verdict, so after a conflict or persistent read failure an earlier success remains on the head and the ruleset keeps allowing merge.
+
+  - .github/scripts/wc_merge_evidence_post.py
+
+  Detail: Plan and post are separate jobs with no re-evaluation before the write.
+
+- [ ] Review finding: lifecycle_merge_preconditions.evaluate omits actions_token in fresh_verdict
+
+  Unlike board_merge._decide and the verdict CLI, it does not pass WC_ACTIONS_TOKEN, so Actions-API reads use only the ambient credential.
+
+  - .github/scripts/lifecycle_merge_preconditions.py
+
+- [ ] Review finding: ruleset_field recognises only refs/heads/main and ~DEFAULT_BRANCH includes
+
+  A ruleset including ~ALL or a glob matching main is treated as no ruleset, and glob excludes of main are missed.
+
+  - .github/scripts/wc_merge_evidence.py
+
+- [ ] Review finding: Status workflow recomputes verdicts for every open PR on every event
+
+  Each pull_request_target, lint workflow_run and 10-minute cron run sweeps all open PRs with many REST calls on the shared github.token, risking rate-limit exhaustion.
+
+  - .github/workflows/wing-commander-merge-evidence-status.yml
