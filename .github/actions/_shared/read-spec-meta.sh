@@ -40,6 +40,8 @@
 #   meta_issue=<digits or empty>
 #   meta_stage=<word or empty>
 #   meta_iteration=<digits or empty>
+#   meta_layout=main|series      the recorded layout; absent means main (spec 137)
+#   meta_spec_branch=<branch or empty>
 # Never exits non-zero. Callers `eval` the output, which is safe because every
 # value is empty or matches the character class named for it — anything else
 # found in the file is dropped, never passed through (constitution V).
@@ -99,6 +101,8 @@ meta_spec_dir=""
 meta_issue=""
 meta_stage=""
 meta_iteration=""
+meta_layout=""
+meta_spec_branch=""
 
 # field JSON FILTER  -> the jq -r result, or empty on any error.
 field() { printf '%s' "$1" | jq -r "$2" 2>/dev/null || true; }
@@ -122,8 +126,13 @@ if [ -n "$SLUG" ] && [ -n "$SPEC_DIR" ]; then
     meta_issue="$(only "$(field "$meta" '.issue // empty')" '^[0-9]+$')"
     meta_stage="$(only "$(field "$meta" '.stage // empty')" '^[A-Za-z0-9_-]+$')"
     meta_iteration="$(only "$(field "$meta" '.iteration // empty')" '^[0-9]+$')"
+    # Spec 137: an absent or unrecognised layout means `main` (the legacy
+    # layout), so a lifecycle in flight before the switch finishes unchanged.
+    meta_layout="$(only "$(field "$meta" '.layout // empty')" '^(main|series)$')"
+    meta_spec_branch="$(only "$(field "$meta" '.spec_branch // empty')" '^[A-Za-z0-9._/-]+$')"
   fi
 fi
+[ -n "$meta_layout" ] || meta_layout="main"
 
 printf 'meta_fetch_ok=%s\n' "$meta_fetch_ok"
 printf 'meta_found=%s\n' "$meta_found"
@@ -132,3 +141,5 @@ printf 'meta_spec_dir=%s\n' "$meta_spec_dir"
 printf 'meta_issue=%s\n' "$meta_issue"
 printf 'meta_stage=%s\n' "$meta_stage"
 printf 'meta_iteration=%s\n' "$meta_iteration"
+printf 'meta_layout=%s\n' "$meta_layout"
+printf 'meta_spec_branch=%s\n' "$meta_spec_branch"

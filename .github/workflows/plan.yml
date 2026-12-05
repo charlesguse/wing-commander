@@ -608,6 +608,18 @@ jobs:
       # The spec artifacts must exist on the default branch; report and stop
       # rather than planning the wrong thing (FR-009: the message names the
       # step that provides them).
+      # Spec 137 (series layout): the spec lives on the feature branch, not
+      # on the default branch, so the record is read off that branch through
+      # the one home for the read (Gate 61). A lifecycle with no recorded
+      # layout reads as `main` and is verified on the default branch below.
+      - name: Read spec-meta.json from the feature branch (layout)
+        id: layout
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-spec-meta
+        with:
+          spec-prefix: ${{ inputs.spec-prefix }}
+          slug: ${{ needs.resolve-spec.outputs.slug }}
+          spec-dir: ${{ needs.resolve-spec.outputs.spec-dir }}
+
       - name: Verify spec artifacts and resolve lifecycle issue
         id: meta
         env:
@@ -615,7 +627,27 @@ jobs:
           SPEC_DIR: ${{ needs.resolve-spec.outputs.spec-dir }}
           PR_NUMBER: ${{ inputs.pr-number }}
           DB: ${{ steps.defbranch.outputs.name }}
+          SLUG: ${{ needs.resolve-spec.outputs.slug }}
+          SPEC_PREFIX: ${{ inputs.spec-prefix }}
+          LAYOUT: ${{ steps.layout.outputs.layout }}
+          LAYOUT_IDENTITY_OK: ${{ steps.layout.outputs.identity-ok }}
+          LAYOUT_ISSUE: ${{ steps.layout.outputs.issue }}
         run: |
+          if [ "$LAYOUT" = "series" ] && [ "$LAYOUT_IDENTITY_OK" = "true" ]; then
+            if ! git cat-file -e "refs/remotes/origin/$SPEC_PREFIX$SLUG:$SPEC_DIR/spec.md" 2>/dev/null; then
+              msg="wing-commander plan stage: cannot find $SPEC_DIR/spec.md. This lifecycle records layout=series, so I looked on $SPEC_PREFIX$SLUG (not $DB) and it is not there."
+              echo "::error::$msg"
+              echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+              if [ -n "$PR_NUMBER" ]; then
+                gh pr comment "$PR_NUMBER" --body "⚠️ $msg Planning did not start."
+              fi
+              exit 1
+            fi
+            echo "issue=$LAYOUT_ISSUE" >> "$GITHUB_OUTPUT"
+            echo "layout=series" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "layout=main" >> "$GITHUB_OUTPUT"
           if [ ! -f "$SPEC_DIR/spec.md" ] || [ ! -f "$SPEC_DIR/spec-meta.json" ]; then
             msg="wing-commander plan stage: cannot match this trigger to a specification — expected $SPEC_DIR/spec.md and $SPEC_DIR/spec-meta.json on $DB. They are produced by the intake stage (intake.yml), or committed by hand for a hand-submitted spec."
             echo "::error::$msg"
@@ -657,6 +689,33 @@ jobs:
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
+
+      # Spec 137 (FR-005/FR-006): record the approved spec.md hash once, when
+      # the series draft PR has merged. The logic has one home, the composite.
+      - name: Record approval point (series)
+        id: approval
+        if: steps.dupe.outputs.skip != 'true' && steps.meta.outputs.layout == 'series' && inputs.pr-number != ''
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-approval-point
+        with:
+          mode: record
+          spec-dir: ${{ needs.resolve-spec.outputs.spec-dir }}
+          pr: ${{ inputs.pr-number }}
+
+      - name: Report approval point on lifecycle issue
+        if: steps.approval.outcome != 'skipped' && steps.meta.outputs.issue != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
+          ISSUE: ${{ steps.meta.outputs.issue }}
+          CODE: ${{ steps.approval.outputs.exit-code }}
+          RESULT: ${{ steps.approval.outputs.result }}
+        run: |
+          if [ "$CODE" = "0" ]; then
+            body="Approval point recorded for the series layout: $RESULT"
+          else
+            body="⚠️ Approval point was NOT recorded (exit $CODE): $RESULT. The final review will report this as unreadable."
+          fi
+          gh issue comment "$ISSUE" --body "$body"
 
       # Hand-submitted specs (spec-meta.json has "issue": null) get their
       # lifecycle issue created before any reporting.
