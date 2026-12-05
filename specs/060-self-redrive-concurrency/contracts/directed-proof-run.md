@@ -61,8 +61,10 @@ A `directed-admission` job (`board-loop.yml`) runs for a directed `triage`,
 `board_eligibility.directed_admission()` only. Admitted: output
 `admitted=true`. Excluded: `admitted=false`, the step summary names the
 reason, artifact `directed-stand-down` (`{"reason": ...}`) is uploaded, the
-run concludes success and touches nothing on the issue. Unreadable,
-non-numeric or a PR: the job fails and nothing downstream runs. There is no
+run concludes success and touches nothing on the issue. Unreadable
+(after retried reads), non-numeric or a PR: the job uploads
+`directed-stand-down` with reason `unreadable`, fails, and nothing
+downstream runs. There is no
 override input. The prove step records such a run as `excluded`
 (proof-outcome-taxonomy.md).
 

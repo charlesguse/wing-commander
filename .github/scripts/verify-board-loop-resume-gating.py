@@ -634,13 +634,14 @@ def _eval(node, ctx):
         if node[2][0][0] != "lit" or not isinstance(node[2][0][1], str):
             raise ValueError("simulator does not model {0}".format(render(node)))
         return json.loads(node[2][0][1])
-    if kind == "call" and node[1] == "contains" and len(node[2]) == 2:
-        # GitHub's contains(): an array argument tests membership, a string
-        # argument a substring; both compare case-insensitively.
+    if (kind == "call" and node[1] == "contains" and len(node[2]) == 2
+            and node[2][0][0] == "call" and node[2][0][1] == "fromJSON"):
+        # GitHub's contains() over a fromJSON array tests membership,
+        # case-insensitively. Only that shape is modelled (round-3 review of
+        # #1530): a contains() over any other value -- a string, a possibly
+        # missing output -- still raises below, never a silent substring test.
         hay, needle = _eval(node[2][0], ctx), str(_eval(node[2][1], ctx)).lower()
-        if isinstance(hay, list):
-            return any(str(v).lower() == needle for v in hay)
-        return needle in str(hay).lower()
+        return any(str(v).lower() == needle for v in hay)
     if kind == "call":
         anc = [ctx.results[a] for a in ctx.ancestors[ctx.job]]
         if node[1] == "success":
@@ -2779,6 +2780,21 @@ def run_selftest(text):
                 failures.append("mutation `{0}`: the simulation alone did NOT detect it".format(label))
             else:
                 print("    simulated: {0}".format(sim[0]))
+    # Round-3 review of #1530: the simulator models contains() only over a
+    # fromJSON array; any other haystack must raise, not substring-match.
+    ctx = _Ctx({}, {}, {"j": []}, "j", {"__inputs": {"directed-stage": "review"}})
+    for expr, want in (
+            ("contains(fromJSON('[\"triage\",\"review\"]'), inputs.directed-stage)", True),
+            ("contains(fromJSON('[\"triage\"]'), inputs.directed-stage)", False)):
+        got = _eval(parse_expr(expr), ctx)
+        if got is not want:
+            failures.append("simulator: `{0}` evaluated {1}, expected {2}".format(expr, got, want))
+    try:
+        got = _eval(parse_expr("contains(inputs.directed-stage, 'rev')"), ctx)
+        failures.append("simulator: contains() over a non-fromJSON haystack evaluated "
+                        "{0} instead of raising".format(got))
+    except ValueError:
+        print("  detected: contains() over a non-fromJSON haystack is not modelled")
     # board_eligibility.py mutation (#532): the unmutated workflow run
     # against a copy of .github/scripts whose FIX_OR_LATER_STEPS has lost
     # AWAITING_MERGE_STEP must fail the select lookup check.

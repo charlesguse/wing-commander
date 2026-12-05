@@ -21,15 +21,17 @@ and `proof-outcome-taxonomy.md`; folded into them during implementation.
 - Excluded: output `admitted=false`, step summary names the reason,
   uploads artifact `directed-stand-down`; concludes success; no comment,
   label or close on the issue.
-- Unreadable / non-numeric / a PR: job fails; nothing downstream runs.
+- Unreadable (after retried reads) / non-numeric / a PR: uploads
+  `directed-stand-down` with reason `unreadable`, then fails; nothing
+  downstream runs.
 - No override input exists.
 
 ## Proof outcome (`excluded`)
 
 | Case | Prove step records | Issue |
 |---|---|---|
-| redrive `success` and artifact present | `excluded`, reason from artifact | open |
-| redrive `failure` and `directed-admission` failed | `excluded`, reason `unreadable` | open |
+| redrive `success` or `failure` and artifact present | `excluded`, reason from artifact (`unreadable` included) | open |
+| redrive `failure`, no artifact (any other failure) | plain `failure`, recoverable | open |
 | `board:stalled` reason | comment tells the maintainer to remove `board:stalled` and re-dispatch; prove never removes it | open |
 
 Comment states, without the Actions tab, that the proof did not run and

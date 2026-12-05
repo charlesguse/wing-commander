@@ -203,12 +203,20 @@ OUTCOME_REASON_CASES = [
     # never applies, so a directed_stage_value of None does not misfire.
     ("external target success", (False, "release.yml", None, "success", None), "success"),
     # specs/148 SC-003/SC-004: a stood-down directed run is never a proof.
+    # The directed-stand-down artifact alone decides `excluded`, whatever
+    # the run concluded (round-3 review of #1530): a later unrelated job
+    # failure keeps the reason, and a directed-admission that failed with
+    # no record (checkout, token) stays a plain, recoverable `failure`.
     ("excluded: success + stand-down artifact",
-     (False, "board-loop.yml", "triage", "success", None, "auto-release:failed", False), "excluded"),
-    ("excluded: failure + failed admission",
-     (False, "board-loop.yml", "triage", "failure", None, None, True), "excluded"),
+     (False, "board-loop.yml", "triage", "success", None, "auto-release:failed"), "excluded"),
+    ("excluded: failure + stand-down artifact",
+     (False, "board-loop.yml", "triage", "failure", None, "board:stalled"), "excluded"),
+    ("excluded: failure + unreadable record",
+     (False, "board-loop.yml", "triage", "failure", None, "unreadable"), "excluded"),
+    ("failure with no stand-down record stays failure",
+     (False, "board-loop.yml", "triage", "failure", None, None), "failure"),
     ("acted success unchanged",
-     (False, "board-loop.yml", "triage", "success", None, None, False), "success"),
+     (False, "board-loop.yml", "triage", "success", None, None), "success"),
 ]
 
 # specs/148 FR-005/FR-006: what the prove step records for `excluded`.

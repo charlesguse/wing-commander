@@ -794,9 +794,9 @@ def merge_driver(pr, repo, owned_jq=None):
 def directed_run_effect(stand_down_reason):
     """specs/148-directed-run-exclusion FR-005/FR-006: what the prove step
     records when the directed run it dispatched stood down on an excluded
-    target (`stand_down_reason`: the exclusion reason from the
-    directed-stand-down artifact, or "unreadable" when directed-admission
-    failed). The issue stays open, nothing is proven, the outcome is not
+    target (`stand_down_reason`: the reason from the directed-stand-down
+    artifact -- the exclusion reason, or "unreadable" when
+    directed-admission could not read the issue). The issue stays open, nothing is proven, the outcome is not
     recoverable, and prove never removes board:stalled itself."""
     reason = stand_down_reason or "unreadable"
     if reason == "board:stalled":
@@ -821,7 +821,7 @@ def directed_run_effect(stand_down_reason):
 
 def outcome_reason(group_busy, redrive_workflow, directed_stage_value,
                     conclusion, disambiguated_reason,
-                    stand_down_reason=None, admission_failed=False):
+                    stand_down_reason=None):
     """contracts/proof-outcome-taxonomy.md's nine-reason table (research.md
     D6), computed in one place rather than a workflow `run:` block's own
     shell `if`/`elif` chain (Principle IX) -- the judgment gates whether an
@@ -847,12 +847,13 @@ def outcome_reason(group_busy, redrive_workflow, directed_stage_value,
         return "nothing-reaches"
     if redrive_workflow == "board-loop.yml" and not directed_stage_value:
         return "no-target"
-    # specs/148 FR-005: a directed run that stood down on an excluded
-    # target (success + stand-down artifact) or whose admission could not
-    # read the issue (failure + failed directed-admission) never proved
-    # anything -- it must not read as success or as a plain failure.
-    if (conclusion == "success" and stand_down_reason) or (
-            conclusion == "failure" and admission_failed):
+    # specs/148 FR-005: a directed run whose directed-admission stood down
+    # (a directed-stand-down artifact: an excluded target, or `unreadable`)
+    # never proved anything -- whatever the run concluded, it must not read
+    # as success or as a plain failure. Only that artifact says so: a
+    # directed-admission that failed for any other cause (checkout, token)
+    # wrote none and stays a plain, recoverable `failure`.
+    if conclusion in ("success", "failure") and stand_down_reason:
         return "excluded"
     if conclusion in ("success", "failure"):
         return conclusion
