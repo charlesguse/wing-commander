@@ -263,7 +263,12 @@ ROUTE_BLOCKED_RULE = ('The fixer never rebuilds work that is not yet on main; wh
                       'can be built without it, the fixer commits nothing and the loop holds '
                       'the item for a person')
 FIXER_BLOCKED_ASK = ('Never rebuild or duplicate work that is not yet on main',
-                     'When nothing can be built without that work, commit nothing')
+                     'When nothing can be built without that work, commit nothing',
+                     # The fixer is told to commit as it goes, and the hold
+                     # compares trees, so a fixer that committed before it
+                     # found the blocker must undo it (code review of #1552).
+                     'If you already committed changes before you found that, undo them '
+                     'with Edit or Write and commit the undo')
 FIXER_FORBIDDEN = ("Route already decided this issue is fix-shaped and small",)
 NO_CHANGE_DIFF = 'git diff --quiet "$BASE_SHA" HEAD --'
 NO_CHANGE_GATE = "steps.no-change-hold.outputs.held == 'false'"
@@ -1440,6 +1445,10 @@ def run():
                 ("fixer prompt loses its way out",
                  "When nothing can be built without that\n            work, commit nothing",
                  "When nothing can be built without that\n            work, build it anyway"),
+                ("fixer never told to undo work committed before the blocker",
+                 " If you\n            already committed changes before you found that, undo them\n"
+                 "            with Edit or Write and commit the undo: the loop holds the\n"
+                 "            item only when the branch's files match its base again.", ""),
                 ("fixer told it may rebuild the blocker",
                  "Never rebuild or duplicate work", "Rebuild or duplicate work"),
                 ("route prompt drops the fixer's rule",

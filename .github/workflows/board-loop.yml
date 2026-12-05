@@ -3725,7 +3725,10 @@ jobs:
             current main can carry. When nothing can be built without that
             work, commit nothing and name what the fix waits on in the
             explanation block's "issue" part; the loop then holds the item
-            for a person instead of opening a pull request.
+            for a person instead of opening a pull request. If you
+            already committed changes before you found that, undo them
+            with Edit or Write and commit the undo: the loop holds the
+            item only when the branch's files match its base again.
             When main already fixes the issue, commit nothing and say so in
             the "issue" part; the item is held the same way.
             Commit your work with `git commit` as you go (never `git
