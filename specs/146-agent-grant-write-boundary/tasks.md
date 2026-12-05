@@ -193,3 +193,61 @@ Repository root paths: `.github/actions/`, `.github/workflows/`, `.github/script
   A missing or malformed act-drafted-content.json gives empty title and body, and the composite only warns; a multi-line title is silently truncated
 
   - .github/workflows/pr-conversation.yml
+
+## Review Gate Round 2 Findings
+
+- [ ] Review finding: Act-file-issue duplicate check does not survive a job re-run (leg-start recomputed)
+
+  Lookup counts only issues created at or after leg-start, which pr-conversation recomputes on each execution, so a re-run files a second identical issue.
+
+  - .github/actions/wing-commander-act-file-issue/action.yml
+
+  Detail: Anchor dedupe on a hidden body marker (PR number + item id) or the first attempt's leg-start.
+
+- [ ] Review finding: Gate 200 misses git log/diff/show grants with -C/-c options before the subcommand
+
+  GIT_RAW skips only single-word options, so `Bash(git -C . diff:*)` or `git -c k=v log` passes the gate and permits --output writes under .git/.
+
+  - .github/scripts/verify-agent-grant-write-boundary.py
+
+  Detail: Accept -C/-c/--git-dir/--work-tree with arguments before the subcommand; add failing fixtures.
+
+- [ ] Review finding: Gate 200 label-write checks miss broader wildcard grants like Bash(gh issue:*)
+
+  under() only matches exact or narrower command prefixes, so parent-group grants (gh issue, gh label, gh pr) that include label writes pass the gate.
+
+  - .github/scripts/verify-agent-grant-write-boundary.py
+
+  Detail: Also flag any proper parent prefix of a label-write command; add a fixture.
+
+- [ ] Review finding: gh label create --force without color/description can reset canonical label styling
+
+  The create step overwrites an existing label's colour and description and swallows real creation errors.
+
+  - .github/actions/wing-commander-act-file-issue/action.yml
+
+- [ ] Review finding: pr-label branch compares createdAt to leg-start as raw strings, unlike the issue branch
+
+  String comparison breaks if leg-start has fractional seconds or an offset; the issue branch converts to epoch.
+
+  - .github/actions/wing-commander-act-file-issue/action.yml
+
+- [ ] Review finding: Filing step trusts agent-writable act-drafted-content.json as issue title/body source
+
+  The act agent has Write and can rewrite the drafted file before the deterministic filing step reads it.
+
+  - .github/workflows/pr-conversation.yml
+
+- [ ] Review finding: gh pr create label denies are prefix globs and miss -lLABEL glued form
+
+  Deny patterns do not cover every spelling, so the agent could open a PR already labelled.
+
+  - .github/workflows/pr-conversation.yml
+
+- [ ] Review finding: Intake root-lifecycle labelling silently skipped when created-ref slug is empty
+
+  If the agent created the spec but branch lookup found nothing, the issue gets no spec:/stage:spec labels and the run stays green.
+
+  - .github/workflows/intake.yml
+
+  Detail: Add a loud failure when specified is true and the label step did not run.
