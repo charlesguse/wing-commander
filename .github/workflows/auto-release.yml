@@ -135,14 +135,14 @@ jobs:
           # consecutive runs. An unreadable history counts as zero and says
           # so; it never fails detect.
           verified_index=0
-          if ids="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/workflows/auto-release.yml/runs?event=schedule&status=completed&per_page=100" --jq '.workflow_runs[].id' 2>/dev/null)"; then
-            for rid in $ids; do
-              ran="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/jobs" --jq '[.jobs[] | select(.name == "verify-e2e" and (.conclusion == "success" or .conclusion == "failure"))] | length' 2>/dev/null)" || ran=0
-              [ "$ran" -gt 0 ] 2>/dev/null && verified_index=$(( verified_index + 1 ))
-            done
-          else
+          if ! ids="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/workflows/auto-release.yml/runs?event=schedule&status=completed&per_page=100" --jq '.workflow_runs[].id' 2>/dev/null)"; then
+            ids=""
             echo "detect: the scheduled-run history was unreadable; counting zero verifications." >> "$GITHUB_STEP_SUMMARY"
           fi
+          for rid in $ids; do
+            ran="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/jobs" --jq '[.jobs[] | select(.name == "verify-e2e" and (.conclusion == "success" or .conclusion == "failure"))] | length' 2>/dev/null)" || ran=0
+            [ "$ran" -gt 0 ] 2>/dev/null && verified_index=$(( verified_index + 1 ))
+          done
           if [ $(( (verified_index / 2) % 2 )) -eq 0 ]; then
             mode=default-runner
           else
