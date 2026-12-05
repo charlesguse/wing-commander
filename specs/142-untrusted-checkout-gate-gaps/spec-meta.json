@@ -2,7 +2,7 @@
   "issue": 1316,
   "spec_dir": "specs/142-untrusted-checkout-gate-gaps",
   "feature_num": "142",
-  "stage": "implement",
+  "stage": "stalled",
   "iteration": 20,
   "spec_branch": "spec/142-untrusted-checkout-gate-gaps",
   "truncated_count": 0,
