@@ -373,14 +373,17 @@ jobs:
           # second dispatch would only queue behind it in the PR's
           # concurrency group -- and counts it against the batch size, so
           # the size bounds the rounds in flight, not only the ones this run
-          # adds (a round outlasts the schedule's interval). A failed runs
-          # read marks nothing active -- a
-          # duplicate dispatch waits in that group and then finds the round
-          # recorded, so it can cost a run but never a second review.
+          # adds (a round outlasts the schedule's interval). Every per-PR
+          # run in flight counts, not only a candidate's: a round whose
+          # fold commit or marker has already filtered its PR out is still
+          # running (code review of #1551). A failed runs read dispatches
+          # nothing this run: an unknown count could start a reviewer past
+          # the batch size, and waiting only delays a review.
           # Each not-completed status is listed on its own: an unfiltered
           # list of the 100 newest runs loses a round queued for hours once
           # the 10-minute selecting runs push it out (code review of #1551).
           active_prs=" "
+          in_flight=0
           if [ -z "$ONLY_PR" ]; then
             active_titles=""
             runs_read=true
@@ -395,12 +398,19 @@ jobs:
                 case "$title" in
                   "lifecycle-review-gate PR #"*)
                     n="${title#lifecycle-review-gate PR #}"
-                    case "$n" in ''|*[!0-9]*) ;; *) active_prs="$active_prs$n " ;; esac
+                    case "$n" in
+                      ''|*[!0-9]*) ;;
+                      *) case "$active_prs" in
+                           *" $n "*) ;;
+                           *) active_prs="$active_prs$n "; in_flight=$((in_flight + 1)) ;;
+                         esac ;;
+                    esac
                     ;;
                 esac
               done <<< "$active_titles"
             else
-              echo "::warning::lifecycle-review-gate select: could not list this workflow's queued and running runs -- no PR is treated as already in a round."
+              in_flight="$batch_size"
+              echo "::warning::lifecycle-review-gate select: could not list this workflow's queued and running runs -- nothing is dispatched this run (a later run re-reads them)."
             fi
           fi
 
@@ -423,7 +433,8 @@ jobs:
               --argjson active "$active" --argjson snapshot "$snapshot" \
               '{number: $number, created: $created, active: $active, snapshot: $snapshot}' >> "$cand_file"
           done
-          if ! choice="$(jq -s --argjson limit "$batch_size" '{candidates: ., limit: $limit}' "$cand_file" \
+          if ! choice="$(jq -s --argjson limit "$batch_size" --argjson in_flight "$in_flight" \
+            '{candidates: ., limit: $limit, in_flight: $in_flight}' "$cand_file" \
             | python3 .wc-pristine-repo/.github/scripts/lifecycle_readiness.py --select-batch)"; then
             echo "::error::lifecycle-review-gate select: could not choose among the candidates (lifecycle_readiness.py --select-batch failed)."
             exit 1

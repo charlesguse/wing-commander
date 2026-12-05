@@ -158,13 +158,19 @@ def select_prefilter(snapshot, now=None):
 MAX_BATCH_SIZE = 3
 
 
-def select_batch(candidates, limit, now=None):
+def select_batch(candidates, limit, now=None, in_flight=0):
     """select's whole choice, given every candidate that passed its marker,
     buildable-task and re-arm filters. candidates: [{"number": int,
     "created": ISO 8601, "snapshot": the `gh pr view --json
     headRefOid,statusCheckRollup,mergeable,mergeStateStatus` shape, or None
     when it could not be read, "active": true when a per-PR run of this
     gate is already queued or running for it}]. limit: 1..MAX_BATCH_SIZE.
+    in_flight: how many per-PR runs of this gate are queued or running,
+    for any PR -- a PR whose round is in flight can still be filtered out
+    before it becomes a candidate (its fold commit adds unchecked tasks,
+    or its marker already names its head), and its run still takes a
+    place (code review of #1551); select passes `limit` itself when it
+    could not list the runs, so nothing is dispatched blind.
 
     Oldest first (created, then number), each PR at most once: the first
     candidates select_prefilter() accepts are selected, up to `limit` less
@@ -198,7 +204,9 @@ def select_batch(candidates, limit, now=None):
         seen.add(number)
         ordered.append(dict(cand, number=number))
 
-    slots = limit - sum(1 for cand in ordered if cand.get("active"))
+    if isinstance(in_flight, bool) or not isinstance(in_flight, int) or in_flight < 0:
+        raise ValueError("in_flight must be a non-negative integer, got {0!r}".format(in_flight))
+    slots = limit - max(in_flight, sum(1 for cand in ordered if cand.get("active")))
     selected, passed_over, fallback, ready_seen = [], [], None, False
     for cand in ordered:
         number = cand["number"]
@@ -244,7 +252,8 @@ def main():
     """With --select, reads a bare `gh pr view --json
     headRefOid,statusCheckRollup,mergeable,mergeStateStatus` snapshot from
     stdin and prints select_prefilter() as JSON. With --select-batch, reads
-    {"candidates": [...], "limit": int, "now": ISO 8601 (optional)} and
+    {"candidates": [...], "limit": int, "now": ISO 8601 (optional),
+    "in_flight": int (optional, default 0)} and
     prints select_batch() as JSON. Otherwise reads
     {"snapshot": {...}, "review_gate": {...}|null, "kill_switch_paused":
     bool, "now": ISO 8601 (optional)} from stdin, prints the
@@ -256,7 +265,8 @@ def main():
         payload = json.load(sys.stdin)
         try:
             print(json.dumps(select_batch(payload["candidates"], payload["limit"],
-                                          payload.get("now"))))
+                                          payload.get("now"),
+                                          payload.get("in_flight", 0))))
         except ValueError as exc:
             sys.exit("lifecycle_readiness.py --select-batch: {0}".format(exc))
         return

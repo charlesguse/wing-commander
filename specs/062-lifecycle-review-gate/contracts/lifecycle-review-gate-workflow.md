@@ -9,7 +9,11 @@ schedule, or an input-less hand run) only selects, then dispatches one
 run of this same workflow per selected PR (job `fan-out`), so that at
 most `LIFECYCLE_REVIEW_BATCH_SIZE` (3, capped by
 `lifecycle_readiness.MAX_BATCH_SIZE`) per-PR runs are queued or running
-at once: one already in flight takes a place in the batch. Selecting runs share one
+at once: one already in flight takes a place in the batch, whether or not
+its PR is still a candidate, and a selecting run that cannot list the runs
+dispatches nothing. A hand run with `pr-number` is not held to the batch
+size: it reviews that PR at once, and later selecting runs count it.
+Selecting runs share one
 concurrency group (`wing-commander-lifecycle-review-gate`); each per-PR
 run joins `wing-commander-lifecycle-review-gate-pr-<N>`, so two runs never
 review one PR at once while different PRs are reviewed side by side.

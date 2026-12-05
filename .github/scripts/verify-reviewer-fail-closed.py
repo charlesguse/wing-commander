@@ -2453,9 +2453,12 @@ SELECT_BATCH_CASES = (
     ("a candidate whose per-PR run is active is left out",
      {"batch": "3", "active": "3"}, "4", "",
      "PR #3 skipped -- its per-PR run is already queued or running"),
-    ("a failed runs read marks nothing active",
-     {"batch": "3", "active": "3", "runs_fail": "1"}, "3 4", "",
-     "no PR is treated as already in a round"),
+    # An unknown count of rounds in flight could start a reviewer past the
+    # batch size, so a failed runs read dispatches nothing (code review of
+    # #1551); waiting only delays a review.
+    ("a failed runs read dispatches nothing",
+     {"batch": "3", "active": "3", "runs_fail": "1"}, "", "",
+     "nothing is dispatched this run"),
     ("a per-PR run selects only its own PR",
      {"batch": "3", "only_pr": "4"}, "", "4", "selected PR #4"),
     ("a per-PR run ignores active runs (its own is one)",
@@ -2472,6 +2475,12 @@ SELECT_BATCH_CASES = (
     ("a round waiting on its concurrency group is active",
      {"batch": "3", "active": "3", "active_status": "pending"}, "4", "",
      "PR #3 skipped -- its per-PR run is already queued or running"),
+    # A round in flight for a PR that is no longer a candidate (#9 here:
+    # its fold commit or marker filtered it out) still takes a place
+    # (code review of #1551).
+    ("a round in flight for a non-candidate takes a place in the batch",
+     {"batch": "2", "active": "9"}, "3", "",
+     "PR #4 skipped -- ready, but LIFECYCLE_REVIEW_BATCH_SIZE rounds are already in flight"),
 )
 
 

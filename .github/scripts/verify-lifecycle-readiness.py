@@ -421,6 +421,24 @@ def self_test():
                         cand(13, 3, active=True), cand(14, 4, red)], 3)
     check("batch-full-of-active-runs-has-no-fallback",
           got["selected"] == [] and got["fallback"] is False, repr(got))
+    # A per-PR run whose PR is no longer a candidate (its fold commit added
+    # unchecked tasks, or its marker names its head) still takes a place:
+    # `in_flight` counts every run, not only the candidates' (code review
+    # of #1551).
+    got = select_batch([cand(11, 1, active=True), cand(13, 3), cand(14, 4)], 3,
+                       in_flight=2)
+    check("batch-counts-in-flight-runs-that-are-not-candidates",
+          got["selected"] == [13]
+          and {"number": 14, "reason": "over-batch"} in got["passed_over"], repr(got))
+    got = select_batch([cand(14, 4, red)], 3, in_flight=3)
+    check("batch-in-flight-full-has-no-fallback",
+          got["selected"] == [] and got["fallback"] is False, repr(got))
+    for bad in (-1, "2", True, None):
+        try:
+            select_batch(five, 3, in_flight=bad)
+            check("batch-in-flight-{0!r}-refused".format(bad), False)
+        except ValueError:
+            check("batch-in-flight-{0!r}-refused".format(bad), True)
     got = select_batch([cand(11, 1, None), cand(12, 2, red), cand(13, 3)], 3)
     check("batch-unreadable-skipped-not-fallback-when-one-is-ready",
           got["selected"] == [13] and got["fallback"] is False, repr(got))
