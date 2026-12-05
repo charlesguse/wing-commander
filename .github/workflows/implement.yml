@@ -1344,6 +1344,14 @@ jobs:
             them, leave them unchecked, and never stop a cycle or a phase
             because one is unchecked. Work the rest of the list.
 
+            If a task makes you edit the feature's spec.md and its
+            spec-meta.json has "layout": "series", also append one entry to
+            specs/NNN-slug/approval-justifications.json (a JSON array) of
+            the form {"covers_spec_sha256": "<sha256 of the spec.md you
+            leave>", "text": "<why>", "stage": "implement" or "converge",
+            "at": "<UTC timestamp>"}. A later edit to spec.md needs a new
+            entry. Never edit the "approval" object in spec-meta.json.
+
             If you must stop with implementation tasks still unchecked
             because of a concrete blocker you cannot work around (a missing
             tool, a missing permission, a contradiction in the spec, or an
@@ -2415,6 +2423,14 @@ jobs:
             Tasks marked `[maintainer]` are for the repository owner: skip
             them, leave them unchecked, and never stop a cycle or a phase
             because one is unchecked. Work the rest of the list.
+
+            If a task makes you edit the feature's spec.md and its
+            spec-meta.json has "layout": "series", also append one entry to
+            specs/NNN-slug/approval-justifications.json (a JSON array) of
+            the form {"covers_spec_sha256": "<sha256 of the spec.md you
+            leave>", "text": "<why>", "stage": "implement" or "converge",
+            "at": "<UTC timestamp>"}. A later edit to spec.md needs a new
+            entry. Never edit the "approval" object in spec-meta.json.
 
             If you must stop with implementation tasks still unchecked
             because of a concrete blocker you cannot work around (a missing

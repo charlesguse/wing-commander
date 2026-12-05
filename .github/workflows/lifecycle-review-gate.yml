@@ -1029,6 +1029,38 @@ jobs:
           echo "::error::lifecycle-review-gate reviewer: agent step rejected -- verdict=$VERDICT: $REASON"
           exit 1
 
+      # Spec 137 (FR-008, FR-009): the approval-point check runs on every
+      # round's head, not only when finalize opened the PR. The decision has
+      # one home, wc_approval_point.py review-finding, run from the trusted
+      # snapshot against this head's spec directory: zero findings for a
+      # lifecycle that is not series (by its spec-meta.json AND by GitHub's
+      # record of a draft PR merged into the feature branch), or for a clear
+      # verdict; otherwise one in-scope finding, which the extract step below
+      # adds to the round, so the round cannot come back clean while the
+      # spec change is open or the approval point unreadable. A failed run of
+      # the tool leaves no file, and the extract step then treats the round
+      # as not completed, never as clean. A trusted copy that predates the
+      # tool has nothing to check.
+      - name: Check the approval point (series layout)
+        env:
+          GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          SPEC_DIR: ${{ needs.select.outputs.spec-dir }}
+          ROUND: ${{ steps.gather.outputs.round }}
+        run: |
+          set -uo pipefail
+          tool="$RUNNER_TEMP/wc-pristine/scripts/wc_approval_point.py"
+          out="$RUNNER_TEMP/approval-point-findings.json"
+          if [ ! -f "$tool" ]; then
+            echo '[]' > "$out"
+            exit 0
+          fi
+          if ! python3 -I "$tool" review-finding --spec-dir "$SPEC_DIR" --round "$ROUND" > "$out"; then
+            rm -f "$out"
+            echo "::warning::lifecycle-review-gate review: the approval-point check could not run; the round will be treated as not completed."
+          fi
+          exit 0
+
       # T021: reuse wc_fence_extract.extract_fenced_json +
       # verify-board-review-finding-schema.py's admit_finding() (both
       # loaded from the pristine snapshot, unmodified). A missing
@@ -1092,6 +1124,20 @@ jobs:
                   parse_failed = True
           else:
               print("::warning::lifecycle-review-gate reviewer: claude-execution-output.json does not exist -- the round will be treated as not completed, not as zero findings")
+              parse_failed = True
+
+          # Spec 137: the approval-point finding (see the step above) joins
+          # the reviewer's findings; a missing or unreadable result fails
+          # closed, like a missing findings block.
+          try:
+              with open(os.path.join(os.environ["RUNNER_TEMP"], "approval-point-findings.json"),
+                        encoding="utf-8") as fh:
+                  approval_findings = json.load(fh)
+              if not isinstance(approval_findings, list):
+                  raise ValueError("not a list")
+              raw = list(raw) + approval_findings
+          except (OSError, ValueError) as exc:
+              print("::warning::lifecycle-review-gate reviewer: the approval-point check left no readable result ({0}) -- the round will be treated as not completed, not as zero findings".format(exc))
               parse_failed = True
 
           kept = []

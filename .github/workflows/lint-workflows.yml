@@ -3374,6 +3374,15 @@ jobs:
         if: "!cancelled()"
         run: python3 .github/scripts/verify-spec-meta-single-home.py --self-test
 
+      # Approval point (specs/137-spec-off-main, contracts/approval-point.md):
+      # wc_approval_point.py record/verify/diff against checked-in fixtures.
+      - name: Approval point tool behaves per its contract
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-approval-point.py
+      - name: Series spec layout is wired consistently
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-series-layout-wiring.py
+
       # Gate 62 — specs/054-e2e-container-coverage (research.md D6, FR-019):
       # Gate 186's drift check is purely textual (it compares the embedded
       # REQUIRED_TOOLS= literal against required-tools.txt) and cannot fail

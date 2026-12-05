@@ -20,6 +20,7 @@ opened by a bot, creating it on the first run.
     python3 wc_board_status.py publish        # the workflow's only call
     python3 wc_board_status.py render FILE    # print the body for a snapshot
 """
+import base64
 import datetime
 import json
 import os
@@ -353,7 +354,74 @@ def render(snap):
         body = append_section(body, merge_evidence_block(snap["merge_evidence"], body))
     if snap.get("feature_health"):
         body = append_section(body, feature_health_block(snap["feature_health"], body))
+    if snap.get("unbuilt_specs"):
+        body = append_section(body, unbuilt_specs_block(snap["unbuilt_specs"]))
     return body
+
+
+def unbuilt_specs_block(rows):
+    """Spec 137 FR-016: approved specs that live only on a `spec/*` branch,
+    with no merged final PR. Each row: branch, spec, approved_at, status
+    (`active` or `abandoned`), issue."""
+    out = ["### Approved, unbuilt specs ({0})".format(len(rows)), ""]
+    out.append("| Branch | Spec | Approved | Status | Issue |")
+    out.append("|---|---|---|---|---|")
+    for r in rows:
+        out.append("| `{0}` | {1} | {2} | {3} | {4} |".format(
+            r["branch"], r["spec"], r.get("approved_at") or "unknown", r["status"],
+            "#{0}".format(r["issue"]) if r.get("issue") else "none"))
+    return "\n".join(out) + "\n"
+
+
+def unbuilt_specs_snapshot(repo, gh_json=None):
+    """Rows for `unbuilt_specs_block`, or None when the branches cannot be
+    read (the section is then left out, never guessed)."""
+    gh_json = gh_json or _gh_json
+    try:
+        # matching-refs lists only refs under spec/, paged until a short page,
+        # so a repository with many other branches never hides a spec branch.
+        branches = []
+        for page in range(1, 51):
+            batch = gh_json("repos/{0}/git/matching-refs/heads/spec/?per_page=100&page={1}".format(
+                repo, page)) or []
+            branches += [{"name": r.get("ref", "")[len("refs/heads/"):]} for r in batch]
+            if len(batch) < 100:
+                break
+        rows = []
+        for b in branches:
+            name = b.get("name", "")
+            if not name.startswith("spec/"):
+                continue
+            slug = name[len("spec/"):]
+            spec = "specs/" + slug
+            meta_obj = gh_json("repos/{0}/contents/{1}/spec-meta.json?ref={2}".format(
+                repo, spec, name), absent_on_404=True)
+            if not meta_obj:
+                continue
+            meta = json.loads(base64.b64decode(meta_obj["content"]))
+            ap = meta.get("approval")
+            if not isinstance(ap, dict):
+                continue
+            merged = gh_json("repos/{0}/pulls?head={1}:{2}&state=all&per_page=20".format(
+                repo, repo.split("/")[0], name)) or []
+            if any(p.get("merged_at") for p in merged):
+                continue
+            # FR-018: abandoned means the lifecycle issue is closed while the
+            # final PR has not merged (checked above), read from the issue
+            # itself, so a reopened lifecycle reads active again; never the
+            # branch's own stage or abandoned flag.
+            issue = meta.get("issue")
+            status = "active"
+            if isinstance(issue, int) and not isinstance(issue, bool):
+                state = (gh_json("repos/{0}/issues/{1}".format(repo, issue)) or {}).get("state")
+                if state not in ("open", "closed"):
+                    raise ValueError("issue #{0} state unreadable".format(issue))
+                status = "abandoned" if state == "closed" else "active"
+            rows.append({"branch": name, "spec": spec, "approved_at": ap.get("merged_at"),
+                         "status": status, "issue": issue})
+        return rows
+    except (subprocess.CalledProcessError, ValueError, KeyError, TypeError):
+        return None
 
 
 def append_section(body, block):
@@ -747,7 +815,8 @@ def snapshot(repo, switches, bot_login=None):
             "roadmap_number": roadmap, "release": release, "main_ci": main_ci,
             "switches": switches, "proof_list": proof_list_snapshot(repo, switches),
             "merge_evidence": merge_evidence_snapshot(repo, switches),
-            "feature_health": feature_health_snapshot(repo, switches)}
+            "feature_health": feature_health_snapshot(repo, switches),
+            "unbuilt_specs": unbuilt_specs_snapshot(repo)}
 
 
 def _gh_obj(path):

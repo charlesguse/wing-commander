@@ -29,6 +29,7 @@ jobs:
       issue-number: ${{ github.event.issue.number }}
       model: ${{ vars.WING_COMMANDER_SPEC_MODEL || 'claude-opus-5-5' }}
       spec-draft-prefix: ${{ vars.WING_COMMANDER_SPEC_DRAFT_PREFIX || 'spec-draft/' }}
+      spec-layout: ${{ vars.WING_COMMANDER_SPEC_LAYOUT || 'main' }}
       spec-prefix: ${{ vars.WING_COMMANDER_SPEC_PREFIX || 'spec/' }}
       plan-prefix: ${{ vars.WING_COMMANDER_PLAN_PREFIX || 'plan/' }}
       tasks-prefix: ${{ vars.WING_COMMANDER_TASKS_PREFIX || 'tasks/' }}

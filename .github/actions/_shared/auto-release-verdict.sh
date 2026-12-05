@@ -59,6 +59,12 @@ observed="${5:-}"
 evidence_url="${6:-}"
 mode="${7:-}"
 container_image_configured="${8:-}"
+# Spec 137 (FR-020): the spec layout this end-to-end turn exercised,
+# recorded beside `mode`. Read from the environment rather than a ninth
+# positional argument so the dozens of call sites stay untouched:
+# verify-e2e sets WC_E2E_LAYOUT once at job level from detect's `layout`
+# output. Unset or empty, the output is byte-identical to before.
+layout="${WC_E2E_LAYOUT:-}"
 
 # MODE `pre-stage:<turn>` marks a failure from before the stages ran that
 # fails the same way on either turn (bl-5d622748): the field becomes the
@@ -75,7 +81,7 @@ esac
 
 jq -n --arg outcome "$outcome" --arg head "$head" --arg failing_check "$failing_check" \
       --arg expected "$expected" --arg observed "$observed" --arg url "$evidence_url" \
-      --arg mode "$mode" --arg cic "$container_image_configured" \
+      --arg mode "$mode" --arg cic "$container_image_configured" --arg layout "$layout" \
   '{outcome:$outcome, verified_head:$head,
     failing_check: (if $failing_check == "" then null else $failing_check end),
     expected: (if $expected == "" then null else $expected end),
@@ -84,4 +90,5 @@ jq -n --arg outcome "$outcome" --arg head "$head" --arg failing_check "$failing_
    + (if $mode == "" then {} else {mode:$mode} end)
    + (if $mode == "container"
       then {container_image_configured: ($cic == "true")}
-      else {} end)'
+      else {} end)
+   + (if $layout == "" then {} else {layout:$layout} end)'

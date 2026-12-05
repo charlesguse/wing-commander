@@ -42,7 +42,6 @@ below also run against mutated copies of that script.
 Usage: python3 .github/scripts/verify-auto-release-mode.py
 Requires: bash, jq. See wc_shell_harness.py for running this on Windows.
 """
-import datetime
 import json
 import os
 import sys
@@ -60,65 +59,50 @@ VERIFY_STEP = ("Decide whether this run verifies (unreleased head, or an "
 
 BASH = None
 
-# Answers both the shipped `date -u +%s` call and the pre-fix `date -u +%j`
-# call a mutation puts back, so one stub serves both the real script and its
-# mutated form.
-STUB_DATE = r'''#!/usr/bin/env bash
-if [ "$1 $2" = "-u +%s" ]; then
-  printf '%s\n' "${FAKE_EPOCH_SECONDS:?FAKE_EPOCH_SECONDS not set}"
-  exit 0
-fi
-if [ "$1 $2" = "-u +%j" ]; then
-  printf '%s\n' "${FAKE_DOY:?FAKE_DOY not set}"
-  exit 0
-fi
-echo "unexpected date invocation: $*" >&2
+# The mode step reads the scheduled-run history (spec 137 FR-020): the
+# completed scheduled run ids, newest first, then each run's jobs until the
+# first whose verify-e2e ran, whose "Verification index N" step name it reads
+# back. `date` is a fixed stub so the calendar can never influence the result.
+# GH_STUB_RUN_IDS lists the retained ids newest first; GH_STUB_RAN lists
+# `id:index` for each run whose verify-e2e ran (`id:` for one that predates
+# the marker).
+STUB_GH_RUNS = r'''#!/usr/bin/env bash
+case "$*" in
+  "api --paginate repos/"*"/actions/runs/"*"/jobs"*)
+    id="${3##*/runs/}"; id="${id%%/*}"
+    for r in $GH_STUB_RAN; do
+      if [ "${r%%:*}" = "$id" ]; then
+        echo ran
+        [ -z "${r#*:}" ] || echo "index ${r#*:}"
+        exit 0
+      fi
+    done
+    exit 0
+    ;;
+  "api --paginate repos/"*"/runs?"*)
+    if [ -n "${GH_STUB_FAIL_RUNS:-}" ]; then echo "boom" >&2; exit 1; fi
+    for i in $GH_STUB_RUN_IDS; do echo "$i"; done
+    exit 0
+    ;;
+esac
+echo "unexpected gh invocation: $*" >&2
 exit 1
 '''
 
-
-def _epoch(year, month, day):
-    return int(datetime.datetime(year, month, day, 12, 0, 0,
-                                  tzinfo=datetime.timezone.utc).timestamp())
-
-
-def _doy(year, month, day):
-    return f"{datetime.date(year, month, day).timetuple().tm_yday:03d}"
+STUB_DATE = r'''#!/usr/bin/env bash
+printf '%s\n' 1781438400
+'''
 
 
-# Two ordinary, non-boundary consecutive days -- picked far from any year
-# seam so a correct implementation of EITHER scheme (day-of-year or
-# monotonic count) agrees on "these two must differ".
-ORDINARY_A = dict(epoch=_epoch(2026, 6, 14), doy=_doy(2026, 6, 14))
-ORDINARY_B = dict(epoch=_epoch(2026, 6, 15), doy=_doy(2026, 6, 15))
-
-# The regression this gate exists to catch: December 31st of a non-leap year
-# (day-of-year 365, odd) followed by January 1st the next year (day-of-year
-# 001, also odd) -- day-of-year parity reads both as the same mode; the
-# monotonic day count, being one apart, never does.
-BOUNDARY_A = dict(epoch=_epoch(2025, 12, 31), doy=_doy(2025, 12, 31))
-BOUNDARY_B = dict(epoch=_epoch(2026, 1, 1), doy=_doy(2026, 1, 1))
-
-assert BOUNDARY_A["doy"] == "365" and BOUNDARY_B["doy"] == "001", (
-    "fixture dates drifted off the intended day-of-year values -- update "
-    "them alongside this assertion")
-
-# Fixed days, independent of the calendar, used to test the pause control in
-# isolation: a day whose derived mode is default-runner (even count) and one
-# whose derived mode is container (odd count), both far from any seam.
-DAY_COUNT_DEFAULT_RUNNER = 20000   # even
-DAY_COUNT_CONTAINER = 20001        # odd
-
-
-def _epoch_for_day_count(n):
-    return n * 86400 + 43200   # noon UTC that day
-
-
-def run_mode_step(script, epoch_seconds, doy, container_paused, tmproot):
+def run_mode_step(script, history, container_paused, tmproot):
     workdir = tempfile.mkdtemp(dir=tmproot)
     runner_temp = tempfile.mkdtemp(dir=tmproot)
     bindir = tempfile.mkdtemp(dir=tmproot)
 
+    gh_path = os.path.join(bindir, "gh")
+    with open(gh_path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(STUB_GH_RUNS)
+    os.chmod(gh_path, 0o755)
     date_path = os.path.join(bindir, "date")
     with open(date_path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(STUB_DATE)
@@ -126,8 +110,12 @@ def run_mode_step(script, epoch_seconds, doy, container_paused, tmproot):
 
     env = {
         "CONTAINER_PAUSED": container_paused,
-        "FAKE_EPOCH_SECONDS": str(epoch_seconds),
-        "FAKE_DOY": doy,
+        "GITHUB_REPOSITORY": "example/repo",
+        # history is oldest first; the API lists newest first.
+        "GH_STUB_RUN_IDS": "" if history is None else " ".join(str(h[0]) for h in reversed(history)),
+        "GH_STUB_RAN": "" if history is None else " ".join(
+            "{0}:{1}".format(h[0], "" if h[2] is None else h[2]) for h in history if h[1]),
+        "GH_STUB_FAIL_RUNS": "1" if history is None else "",
         "PATH": bindir + os.pathsep + os.environ["PATH"],
     }
     rc, out, outputs, _summary = run_step(BASH, script, workdir, env,
@@ -137,69 +125,110 @@ def run_mode_step(script, epoch_seconds, doy, container_paused, tmproot):
         shutil.rmtree(d, ignore_errors=True)
     if rc != 0:
         sys.exit(f"::error::the mode step exited {rc}:\n{out}")
-    return outputs.get("mode"), outputs.get("paused")
+    return outputs.get("mode"), outputs.get("paused"), outputs.get("layout"), outputs.get("index")
 
 
-SCENARIOS = [
-    dict(
-        name="two ordinary consecutive days flip mode",
-        a=ORDINARY_A, b=ORDINARY_B, must_differ=True,
-    ),
-    dict(
-        name="year boundary (SC-009): Dec 31 of a non-leap year and the "
-             "following Jan 1st still flip mode, not repeat it",
-        a=BOUNDARY_A, b=BOUNDARY_B, must_differ=True,
-    ),
-]
+# Spec 137 FR-020 / research.md D12: the schedule is a function of this
+# run's index among the scheduled verifications that actually ran, carried
+# forward from the previous verification's own recorded index. A run is
+# (id, ran, index): ran=False models a quiet day whose verification was
+# skipped; index is the index that run recorded (None: no marker).
+def _runs(*indexes):
+    return [(i + 1, True, x) for i, x in enumerate(indexes)]
+
+
+def _expected(index):
+    return ("default-runner" if (index // 2) % 2 == 0 else "container",
+            "main" if index % 2 == 0 else "series")
 
 
 def suite(script, tmproot):
     failures = []
-    for sc in SCENARIOS:
-        mode_a, _ = run_mode_step(script, sc["a"]["epoch"], sc["a"]["doy"],
-                                  "false", tmproot)
-        mode_b, _ = run_mode_step(script, sc["b"]["epoch"], sc["b"]["doy"],
-                                  "false", tmproot)
-        tag = f"[{sc['name']}]"
-        if mode_a not in ("container", "default-runner"):
-            failures.append(f"{tag} day A produced an unrecognised mode {mode_a!r}")
-        if mode_b not in ("container", "default-runner"):
-            failures.append(f"{tag} day B produced an unrecognised mode {mode_b!r}")
-        if sc["must_differ"] and mode_a == mode_b:
-            failures.append(f"{tag} both days derived mode={mode_a!r} -- the "
-                            f"alternation repeated instead of flipping")
+    # Four consecutive verifications cover all four combinations; skipped
+    # days in between never shift the pattern.
+    for skipped_between in (False, True):
+        seen = set()
+        history = []
+        for index in range(4):
+            mode, _p, layout, got = run_mode_step(script, history, "false", tmproot)
+            want = _expected(index)
+            tag = f"[index {index}, skipped days between: {skipped_between}]"
+            if (mode, layout) != want or got != str(index):
+                failures.append(f"{tag} got mode={mode!r} layout={layout!r} index={got!r}, "
+                                f"expected {want} at index {index}")
+            seen.add((mode, layout))
+            history.append((len(history) + 1, True, got))
+            if skipped_between:
+                history.append((len(history) + 1, False, None))
+        if len(seen) != 4:
+            failures.append(f"four runs covered {len(seen)} combination(s), not 4: {seen}")
+
+    # Round-4 review of #1557: the retained history is a window, not the
+    # whole record. Once older runs expire the rotation must keep turning:
+    # with only the last two runs retained (the previous verification at
+    # index 41, then a quiet day), this run is index 42, whatever the
+    # number of retained runs.
+    for retained in ([(900, True, "41"), (901, False, None)],
+                     [(899, True, "40"), (900, True, "41")]):
+        mode, _p, layout, got = run_mode_step(script, retained, "false", tmproot)
+        if got != "42" or (mode, layout) != _expected(42):
+            failures.append(f"[retention window {retained}] got index={got!r} "
+                            f"mode={mode!r} layout={layout!r}, expected index 42 {_expected(42)}")
+
+    # Two consecutive runs always cover both layouts.
+    l0 = run_mode_step(script, [], "false", tmproot)[2]
+    l1 = run_mode_step(script, _runs("0"), "false", tmproot)[2]
+    if l0 == l1:
+        failures.append("two consecutive verifications ran the same layout")
+
+    # A previous verification that predates the marker starts at zero.
+    got = run_mode_step(script, _runs(None), "false", tmproot)[3]
+    if got != "0":
+        failures.append(f"[previous verification without a marker] got index {got!r}, expected 0")
 
     # Pause control: forces default-runner + paused=true on an otherwise-
-    # container day, never overrides an already-default-runner day.
-    mode, paused = run_mode_step(
-        script, _epoch_for_day_count(DAY_COUNT_CONTAINER), "999", "true", tmproot)
-    if mode != "default-runner" or paused != "true":
+    # container turn (index 2), keeps the layout alternating, never marks a
+    # default-runner turn paused.
+    mode, paused, layout, _i = run_mode_step(script, _runs("0", "1"), "true", tmproot)
+    if (mode, paused, layout) != ("default-runner", "true", "main"):
         failures.append(
-            "[pause control on a container-turn day] expected "
-            f"mode=default-runner paused=true, got mode={mode!r} paused={paused!r}")
-
-    mode, paused = run_mode_step(
-        script, _epoch_for_day_count(DAY_COUNT_DEFAULT_RUNNER), "999", "true", tmproot)
-    if mode != "default-runner" or paused != "false":
+            "[pause control on a container turn] expected default-runner/"
+            f"paused=true/main, got {mode!r}/{paused!r}/{layout!r}")
+    mode, paused, layout, _i = run_mode_step(script, _runs("0"), "true", tmproot)
+    if (mode, paused, layout) != ("default-runner", "false", "series"):
         failures.append(
-            "[pause control on an already-default-runner day] expected "
-            f"mode=default-runner paused=false (never marked paused when "
-            f"that leg was never due), got mode={mode!r} paused={paused!r}")
+            "[pause control on a default-runner turn] expected default-runner/"
+            f"paused=false/series, got {mode!r}/{paused!r}/{layout!r}")
 
+    # An unreadable history counts zero and never fails the step.
+    mode, _p, layout, _i = run_mode_step(script, None, "false", tmproot)
+    if (mode, layout) != ("default-runner", "main"):
+        failures.append(f"[unreadable history] got {mode!r}/{layout!r}")
     return failures
 
 
-def mut_day_of_year_parity(script):
-    """Put the pre-fix day-of-year parity check back."""
-    old = ('days_since_epoch="$(( $(date -u +%s) / 86400 ))"\n'
-          'if [ $(( days_since_epoch % 2 )) -eq 0 ]; then')
-    new = ('doy="$(date -u +%j)"\n'
-          'if [ $(( 10#$doy % 2 )) -eq 0 ]; then')
+def mut_retained_count(script):
+    """Round-4 review of #1557: count the retained verifications instead of
+    carrying the previous one's index forward."""
+    old = "verified_index=$(( prev + 1 ))"
+    if script.count(old) != 1 or script.count("\n  break\n") != 1:
+        sys.exit("::error::verify-auto-release-mode: could not locate the "
+                 "carried-forward index to mutate -- update this harness "
+                 "alongside the step.")
+    return script.replace(old, "verified_index=$(( verified_index + 1 ))", 1).replace(
+        "\n  break\n", "\n", 1)
+
+
+def mut_calendar_days(script):
+    """Put calendar-day parity back instead of the verification count."""
+    old = "verified_index=0\n"
+    new = "verified_index=$(( $(date -u +%s) / 86400 ))\n"
     if script.count(old) != 1:
         sys.exit("::error::verify-auto-release-mode: could not locate the "
-                 "monotonic day-count derivation to mutate -- the step text "
-                 "may have changed shape; update this harness alongside it.")
-    return script.replace(old, new, 1)
+                 "verification index to mutate -- update this harness "
+                 "alongside the step.")
+    return script.replace(old, new, 1).replace(
+        "verified_index=$(( verified_index + 1 ))", ":", 1)
 
 
 # --------------------------------------------------------------------------
@@ -553,17 +582,26 @@ def main():
         for f in failures:
             print(f"::error::{f}")
 
-        mutated = mut_day_of_year_parity(script)
+        mutated = mut_calendar_days(script)
         mutations_run += 1
         broke = suite(mutated, tmproot)
         if broke:
-            print(f"Mutation OK -- day-of-year parity reinstated: "
+            print(f"Mutation OK -- calendar-day derivation reinstated: "
                   f"{len(broke)} assertion(s) fail.")
         else:
-            print("::error::MUTATION SURVIVED -- reinstating day-of-year "
-                  "parity broke nothing in this suite, so the suite is not "
-                  "testing the year-boundary regression.")
-            failures.append("mutation survived: day-of-year parity")
+            print("::error::MUTATION SURVIVED -- calendar days instead of "
+                  "the verification count broke nothing in this suite.")
+            failures.append("mutation survived: calendar-day derivation")
+
+        mutated = mut_retained_count(script)
+        mutations_run += 1
+        if suite(mutated, tmproot):
+            print("Mutation OK -- counting the retained history instead of "
+                  "carrying the previous index forward fails the suite.")
+        else:
+            print("::error::MUTATION SURVIVED -- a count of the retained "
+                  "history broke nothing in this suite.")
+            failures.append("mutation survived: retained-history count")
 
         verify_script = str(find_step(WORKFLOW, VERIFY_STEP)["run"])
         if "${{" in verify_script:
@@ -623,8 +661,9 @@ def main():
         import shutil
         shutil.rmtree(tmproot, ignore_errors=True)
 
-    print(f"auto-release mode derivation: {len(SCENARIOS)} scenario(s) plus "
-          f"the pause-control checks, {len(VERIFY_SCENARIOS)} verification-"
+    print(f"auto-release mode derivation: the four-run and skipped-day "
+          f"schedule checks plus the pause-control checks, "
+          f"{len(VERIFY_SCENARIOS)} verification-"
           f"decision scenario(s), {mutations_run} mutation(s) run; "
           f"{len(failures)} failure(s).")
     sys.exit(1 if failures else 0)
