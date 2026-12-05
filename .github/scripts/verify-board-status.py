@@ -25,6 +25,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wc_board_status as bs  # noqa: E402
 import board_eligibility as be  # noqa: E402
+from wc_workflow_step_scripts import STEP_SCRIPT_DIR, read_workflow_text  # noqa: E402
 
 failures = []
 
@@ -1122,9 +1123,15 @@ SITE_SHAPES = {
 }
 
 
+def _copy_workflows(root, tmp):
+    """A copy of root's workflows, with the step scripts they call."""
+    shutil.copytree(os.path.join(root, ".github", "workflows"), os.path.join(tmp, ".github", "workflows"))
+    shutil.copytree(os.path.join(root, STEP_SCRIPT_DIR), os.path.join(tmp, STEP_SCRIPT_DIR))
+
+
 def _file_lines(root, path):
-    with open(os.path.join(root, path), encoding="utf-8") as fh:
-        return [line.strip() for line in fh.read().splitlines()]
+    # A workflow is read with its moved step bodies back in place.
+    return [line.strip() for line in read_workflow_text(os.path.join(root, path)).splitlines()]
 
 
 def reader_sites_problems(root, sites, exceptions):
@@ -1301,8 +1308,7 @@ def real_readers(root):
 
 def _job_steps(root, path, job):
     import yaml
-    with open(os.path.join(root, path), encoding="utf-8") as fh_:
-        return yaml.safe_load(fh_)["jobs"][job]["steps"]
+    return yaml.safe_load(read_workflow_text(os.path.join(root, path)))["jobs"][job]["steps"]
 
 
 def _workflow_step(root, path, job, step_id):
@@ -1549,7 +1555,7 @@ def reader_half():
     # to a shell test. Written to a copy of the workflows, so the check
     # runs on the real tree plus that one file.
     with tempfile.TemporaryDirectory() as tmp:
-        shutil.copytree(os.path.join(root, ".github", "workflows"), os.path.join(tmp, ".github", "workflows"))
+        _copy_workflows(root, tmp)
         with open(os.path.join(tmp, ".github", "workflows", "new-reader.yml"), "w", encoding="utf-8") as fh:
             fh.write("jobs:\n  a:\n    steps:\n      - env:\n"
                      "          PAUSED: ${{ vars.WING_COMMANDER_BOARD_LOOP_PAUSED }}\n"
@@ -1580,13 +1586,13 @@ def reader_half():
     for wf, lines in sorted(seeded.items()):
         for extra in lines:
             with tempfile.TemporaryDirectory() as tmp:
-                shutil.copytree(os.path.join(root, ".github", "workflows"), os.path.join(tmp, ".github", "workflows"))
+                _copy_workflows(root, tmp)
                 with open(os.path.join(tmp, ".github", "workflows", wf), "a", encoding="utf-8") as fh:
                     fh.write("\n          {0}\n".format(extra))
                 check("{0} gaining `{1}` fails the relay check".format(wf, extra),
                       relay_problems(tmp, switch_vars, PENDING_SHELL_READERS, ONE_RULE_RELAYS))
     with tempfile.TemporaryDirectory() as tmp:
-        shutil.copytree(os.path.join(root, ".github", "workflows"), os.path.join(tmp, ".github", "workflows"))
+        _copy_workflows(root, tmp)
         with open(os.path.join(tmp, ".github", "workflows", "new-reader.yml"), "a", encoding="utf-8") as fh:
             fh.write("\n    if: vars['WING_COMMANDER_PROOF_LIST_PAUSED'] != 'true'\n")
         problems = relay_problems(tmp, switch_vars, PENDING_SHELL_READERS, ONE_RULE_RELAYS)

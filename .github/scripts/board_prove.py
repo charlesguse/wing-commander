@@ -26,6 +26,11 @@ from collections import namedtuple
 # module's module-level imports (_script_import_graph()), and board-loop's
 # prove job must reach this module.
 from wc_repo_files import repo_files
+# Top level for the same reason: a workflow's step bodies that moved into
+# step scripts (board-loop.yml's select job) are scanned back in place, so
+# the helpers they call still reach the workflow, and the step script
+# itself is an edge of the workflow (and job) that runs it.
+from wc_workflow_step_scripts import STEP_SCRIPT_DIR, read_workflow_text, step_script_calls
 
 # One definition of a waiver row, shared by verify-board-prove.py and
 # verify-proof-list.py (tables are passed to checks as parameters, Gate 124).
@@ -372,8 +377,7 @@ def scan_dispatchable_and_uses_graph(workflows_dir):
         if not name.endswith((".yml", ".yaml")):
             continue
         path = "{0}/{1}".format(workflows_dir, name)
-        with open(path, encoding="utf-8") as fh:
-            text = fh.read()
+        text = read_workflow_text(path)
         doc = _yaml_doc(text)
         if doc is None:
             continue
@@ -403,10 +407,18 @@ def scan_dispatchable_and_uses_graph(workflows_dir):
                 with open(action_path, encoding="utf-8") as fh:
                     script_imports |= _resolve_script_imports(fh.read())
         referenced |= _close_script_imports(script_imports, script_graph)
+        with open(path, encoding="utf-8") as fh:
+            referenced |= _step_script_paths(fh.read())
 
         uses_graph[path] = sorted(referenced)
 
     return sorted(dispatchable), uses_graph
+
+
+def _step_script_paths(text):
+    """The repo-relative step scripts (wc_workflow_step_scripts.py) TEXT calls."""
+    return {"{0}/{1}".format(STEP_SCRIPT_DIR.replace(os.sep, "/"), name)
+            for _line, name in step_script_calls(text)}
 
 
 def _composite_files(directory):
@@ -444,10 +456,11 @@ def scan_job_uses_graph(workflow_path):
     than either function carrying its own copy of that resolution.
 
     Returns {job_name: sorted(referenced_paths)}."""
-    with open(workflow_path, encoding="utf-8") as fh:
-        text = fh.read()
+    text = read_workflow_text(workflow_path)
     doc = yaml.safe_load(text) or {}
     jobs = doc.get("jobs") or {}
+    with open(workflow_path, encoding="utf-8") as fh:
+        raw_jobs = (yaml.safe_load(fh) or {}).get("jobs") or {}
     # Module-level imports only -- see _script_import_graph().
     script_graph = _script_import_graph(nested=False)
 
@@ -475,6 +488,10 @@ def scan_job_uses_graph(workflow_path):
                 with open(action_path, encoding="utf-8") as fh:
                     script_imports |= _resolve_script_imports(fh.read())
         referenced |= _close_script_imports(script_imports, script_graph)
+
+        referenced |= _step_script_paths("\n".join(
+            "run: {0}".format(step.get("run") or "") for step in ((raw_jobs.get(job_name) or {}).get("steps") or [])
+            if isinstance(step, dict)))
 
         key = "prove" if job_name in ("prove-gate", "prove") else job_name
         graph.setdefault(key, set()).update(referenced)

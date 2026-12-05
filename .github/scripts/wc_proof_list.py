@@ -1016,6 +1016,7 @@ def collect(repository, built_at, window=window_for):
 # fixtures) were ~15 MB of a 27 MB archive, extracted and deleted once per
 # merge in the window. An exclude that matches nothing is no error.
 TREE_PATHSPECS = (".github", ":(exclude,glob).github/scripts/*/**")
+STEP_SCRIPT_PATHSPEC = ".github/scripts/board-loop-steps"
 
 
 def tree_reaching(sha, changed_paths):
@@ -1036,6 +1037,16 @@ def tree_reaching(sha, changed_paths):
     with tempfile.TemporaryDirectory() as tmp:
         with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
             tar.extractall(tmp, filter="data")
+        # Step scripts (wc_workflow_step_scripts.py) are a subdirectory the
+        # pathspec above leaves out, but the scan reads each back into the
+        # step that runs it, so they come too when the tree has them.
+        if git("ls-tree", "--name-only", sha, "--", STEP_SCRIPT_PATHSPEC).strip():
+            steps = _subprocess(["git", "archive", sha, "--", STEP_SCRIPT_PATHSPEC], capture_output=True)
+            if steps.returncode != 0:
+                raise ReadError("git archive {0} {1} failed: {2}".format(
+                    sha[:10], STEP_SCRIPT_PATHSPEC, steps.stderr.decode(errors="replace")))
+            with tarfile.open(fileobj=io.BytesIO(steps.stdout)) as tar:
+                tar.extractall(tmp, filter="data")
         previous = os.getcwd()
         os.chdir(tmp)
         try:

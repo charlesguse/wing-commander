@@ -957,7 +957,10 @@ def _tree_snapshot(root, dest):
     A file that vanishes while it is copied is left out of the copy."""
     import shutil
     from wc_repo_files import repo_files
-    for rel in sorted(set(repo_files(root, untracked=True, pathspecs=pl.TREE_PATHSPECS))):
+    # The step scripts come too, as tree_reaching() extracts them.
+    rels = set(repo_files(root, untracked=True, pathspecs=pl.TREE_PATHSPECS))
+    rels |= set(repo_files(root, untracked=True, pathspecs=(pl.STEP_SCRIPT_PATHSPEC,)))
+    for rel in sorted(rels):
         target = os.path.join(dest, rel)
         os.makedirs(os.path.dirname(target), exist_ok=True)
         try:
