@@ -7,10 +7,11 @@ header), not to `constitution.md` -- see CLAUDE.md.
 
 <!--
 Sync Impact Report — 2026-12-05
-Version change: 3.1.0 → 3.2.0 (MINOR: the branch conventions gain a second place a draft spec PR may merge. Under the `series` layout the draft spec PR merges into the feature's own `spec/[<P>/]<NNN-slug>` instead of main, so a feature's spec reaches main once, with its final PR. Adding a permitted shape to an existing convention materially expands the guidance, so this is MINOR, not PATCH. Nothing is removed or redefined: the `main` layout stays the default, and approval is unchanged, so it is not MAJOR.)
-Modified principles: none
+Version change: 3.1.0 → 3.2.0 (MINOR: the branch conventions gain a second place a draft spec PR may merge. Under the `series` layout the draft spec PR merges into the feature's own `spec/[<P>/]<NNN-slug>` instead of main, so a feature's spec reaches main once, with its final PR. Adding a permitted shape to an existing convention materially expands the guidance, so this is MINOR, not PATCH. Nothing is removed, and the one principle edit (V) only drops a wrong base branch from who merges what: the `main` layout stays the default, and approval is unchanged, so it is not MAJOR.)
+Modified principles:
+  V. Security: "Humans merge every spec and plan PR into `main`" now reads "Humans merge every spec and plan PR, whatever its base branch", because under the `series` layout a draft spec PR merges into the feature's branch (and a plan PR already merged into it). Who merges is unchanged.
 Modified sections:
-  Development Workflow, branch conventions: "`spec-draft/[<P>/]<NNN-slug>` (draft spec PRs to main)" now describes both layouts: to main under the default `main` layout; under the `series` layout, into the feature's own `spec/[<P>/]<NNN-slug>`; a maintainer's merge of the draft spec PR approves the spec under either layout; the layout comes from `WING_COMMANDER_SPEC_LAYOUT` and is recorded per lifecycle. The rest of the bullet is unchanged.
+  Operational Constraints, branch conventions: "`spec-draft/[<P>/]<NNN-slug>` (draft spec PRs to main)" now describes both layouts: to main under the default `main` layout; under the `series` layout, into the feature's own `spec/[<P>/]<NNN-slug>`; a maintainer's merge of the draft spec PR approves the spec under either layout; the layout comes from `WING_COMMANDER_SPEC_LAYOUT` and is recorded per lifecycle. The rest of the bullet is unchanged.
 Added sections: none
 Removed sections: none
 Templates requiring updates:
@@ -18,6 +19,8 @@ Templates requiring updates:
   ✅ .specify/templates/spec-template.md — no change needed (no principle references)
   ✅ .specify/templates/tasks-template.md — no change needed (no principle references)
   ✅ docs/setup.md — no change needed: its `WING_COMMANDER_SPEC_LAYOUT` row already describes both layouts and says to leave the variable unset until this amendment merges
+  ✅ docs/architecture.md — Principle V's "into main" restatement updated to match
+  ✅ README.md — no change needed: its Principle V summary names no base branch
   ✅ .specify/extensions.yml — absent, so no before/after_constitution hooks apply
 Motivation: spec 137 (`specs/137-spec-off-main`, lifecycle #1141, final PR #1557 merged 2026-12-05) adds the series layout. Its FR-019 requires the constitution's branch conventions, which said "draft spec PRs to main", to describe both behaviours before the new behaviour ships; its maintainer task T031 is this amendment, merged by the owner.
 Follow-up TODOs: T032, the owner sets `WING_COMMANDER_SPEC_LAYOUT=series` after this merges; then T033.
