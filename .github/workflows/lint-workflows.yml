@@ -4406,6 +4406,18 @@ jobs:
         if: "!cancelled()"
         run: python3 .github/scripts/verify-directed-proof-no-item-conflict.py
 
+      # Gate 201 — specs/148-directed-run-exclusion (FR-008, SC-001..SC-005):
+      # a directed triage/review/readiness run applies the board exclusion
+      # through board_eligibility.directed_admission() alone, every aimable
+      # stage takes a side in DIRECTED_EXCLUSION, and a stand-down is never
+      # recorded as proof.
+      - name: Gate 201 — a directed board-loop run honours board exclusion, every aimable stage takes a side
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-directed-run-exclusion.py
+      - name: Gate 201 self-test — an inlined rule, an ungated checked stage, an override input, a missing job, a missing or extra table row, an exempt stage with no reason and a checked stage with no gate each fail
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-directed-run-exclusion.py --self-test
+
       # Gate 120 — #569: the dedup key's rule (data-model.md's Fingerprint
       # fenced block) and its shipped implementation
       # (wing-commander-stage-findings's "Extract, validate, cap, and

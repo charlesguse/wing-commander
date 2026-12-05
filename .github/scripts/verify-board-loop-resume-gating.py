@@ -178,7 +178,7 @@ RESUME_JOBS = ("fix-agent", "fix", "review", "readiness")
 # is found by its own killswitch-recheck, which records the stand-down; a
 # job-level pause check would skip it silently (code review of #990).
 PAUSE_BY_STEP = ("fix",)
-SIM_JOBS = ("select", "resolve-model", "triage", "route", "fix-agent", "gate-suite-fix", "fix",
+SIM_JOBS = ("directed-admission", "select", "resolve-model", "triage", "route", "fix-agent", "gate-suite-fix", "fix",
             "review", "readiness")
 PAUSE_VAR = "vars.WING_COMMANDER_BOARD_LOOP_PAUSED"
 
@@ -627,6 +627,21 @@ def _eval(node, ctx):
         return all(_truthy(_eval(p, ctx)) for p in node[1])
     if kind == "or":
         return any(_truthy(_eval(p, ctx)) for p in node[1])
+    if kind == "call" and node[1] == "fromJSON" and len(node[2]) == 1:
+        # specs/148-directed-run-exclusion: resolve-model's admission guard
+        # reads `contains(fromJSON('[...]'), inputs.directed-stage)`. Only a
+        # literal JSON argument is modelled, so a computed one still raises.
+        if node[2][0][0] != "lit" or not isinstance(node[2][0][1], str):
+            raise ValueError("simulator does not model {0}".format(render(node)))
+        return json.loads(node[2][0][1])
+    if (kind == "call" and node[1] == "contains" and len(node[2]) == 2
+            and node[2][0][0] == "call" and node[2][0][1] == "fromJSON"):
+        # GitHub's contains() over a fromJSON array tests membership,
+        # case-insensitively. Only that shape is modelled (round-3 review of
+        # #1530): a contains() over any other value -- a string, a possibly
+        # missing output -- still raises below, never a silent substring test.
+        hay, needle = _eval(node[2][0], ctx), str(_eval(node[2][1], ctx)).lower()
+        return any(str(v).lower() == needle for v in hay)
     if kind == "call":
         anc = [ctx.results[a] for a in ctx.ancestors[ctx.job]]
         if node[1] == "success":
@@ -688,7 +703,7 @@ SCENARIOS = [
      {"outputs": {"select": _item("triage"), "triage": {"outcome": "proceed"},
                   "route": {"decision": "fix"}, "fix": {"pr-number": "42", "breach": "false"},
                   "review": {"pr-number": "42", "outcome": "converged"}}},
-     SIM_JOBS),
+     tuple(j for j in SIM_JOBS if j != "directed-admission")),
     ("fresh: route=fix, review continues (not converged)",
      {"outputs": {"select": _item("triage"), "triage": {"outcome": "proceed"},
                   "route": {"decision": "fix"}, "fix": {"pr-number": "42", "breach": "false"},
@@ -827,12 +842,46 @@ SCENARIOS = [
     # review/readiness dispatch conclude 'success' -- and outcome_reason
     # record 'proven' -- while cascade-skipping the job it was dispatched
     # to run.
+    # specs/148-directed-run-exclusion: directed-admission runs first on a
+    # directed triage/review/readiness dispatch and gates the stage on its
+    # `admitted` output; an excluded or unreadable target stands the stage
+    # down, and resolve-model (which needs admission) does not run either:
+    # a stood-down run does no work (plan research D1).
     ("directed dispatch: review reaches the job",
-     {"vars": {"__inputs": {"directed-stage": "review", "directed-issue": "396"}}},
-     ("resolve-model", "review")),
+     {"vars": {"__event": "workflow_dispatch",
+               "__inputs": {"directed-stage": "review", "directed-issue": "396"}},
+      "outputs": {"directed-admission": {"admitted": "true"}}},
+     ("directed-admission", "resolve-model", "review")),
     ("directed dispatch: readiness reaches the job",
-     {"vars": {"__inputs": {"directed-stage": "readiness", "directed-issue": "396"}}},
-     ("resolve-model", "readiness")),
+     {"vars": {"__event": "workflow_dispatch",
+               "__inputs": {"directed-stage": "readiness", "directed-issue": "396"}},
+      "outputs": {"directed-admission": {"admitted": "true"}}},
+     ("directed-admission", "resolve-model", "readiness")),
+    ("directed dispatch: triage reaches the job",
+     {"vars": {"__event": "workflow_dispatch",
+               "__inputs": {"directed-stage": "triage", "directed-issue": "396"}},
+      "outputs": {"directed-admission": {"admitted": "true"}}},
+     ("directed-admission", "resolve-model", "triage")),
+    ("directed dispatch: an excluded target stands triage down",
+     {"vars": {"__event": "workflow_dispatch",
+               "__inputs": {"directed-stage": "triage", "directed-issue": "396"}},
+      "outputs": {"directed-admission": {"admitted": "false"}}},
+     ("directed-admission",)),
+    ("directed dispatch: an excluded target stands review down",
+     {"vars": {"__event": "workflow_dispatch",
+               "__inputs": {"directed-stage": "review", "directed-issue": "396"}},
+      "outputs": {"directed-admission": {"admitted": "false"}}},
+     ("directed-admission",)),
+    ("directed dispatch: an excluded target stands readiness down",
+     {"vars": {"__event": "workflow_dispatch",
+               "__inputs": {"directed-stage": "readiness", "directed-issue": "396"}},
+      "outputs": {"directed-admission": {"admitted": "false"}}},
+     ("directed-admission",)),
+    ("directed dispatch: an unreadable target fails admission and nothing runs after it",
+     {"vars": {"__event": "workflow_dispatch",
+               "__inputs": {"directed-stage": "triage", "directed-issue": "abc"}},
+      "fail": ("directed-admission",)},
+     ("directed-admission",)),
 ]
 
 
@@ -2369,6 +2418,14 @@ def _mutations(text):
     sub("readiness select guard reverted to the pre-#490-fix bare form",
         "(needs.select.result == 'success' || inputs.directed-stage == 'readiness')",
         "needs.select.result == 'success'", after="\n  readiness:\n")
+    # specs/148-directed-run-exclusion: resolve-model's admission guard
+    # names the directed stages it gates in a contains(fromJSON(...)) list;
+    # a stage dropped from that list lets resolve-model run for an excluded
+    # target. Caught by simulation alone (the "stands triage down" scenario).
+    sub("resolve-model admission guard drops triage from its directed-stage list",
+        "contains(fromJSON('[\"triage\",\"review\",\"readiness\"]'), inputs.directed-stage)",
+        "contains(fromJSON('[\"review\",\"readiness\"]'), inputs.directed-stage)",
+        after="\n  resolve-model:\n")
     sub("fix route branch without route.result guard",
         "(needs.route.result == 'success' && needs.route.outputs.decision == 'fix')",
         "needs.route.outputs.decision == 'fix'")
@@ -2716,12 +2773,28 @@ def run_selftest(text):
         # through the static rules: main's pre-#525 conditions and a
         # missing breach exclusion each change which jobs run.
         if ("pre-#525" in label or "breach exclusion" in label or "awaiting-merge marker" in label
-                or "step=breach resume branch" in label or "resumes on a breach marker" in label):
+                or "step=breach resume branch" in label or "resumes on a breach marker" in label
+                or "admission guard drops" in label):
             sim = simulation_findings(yaml.safe_load(mutated))
             if not sim:
                 failures.append("mutation `{0}`: the simulation alone did NOT detect it".format(label))
             else:
                 print("    simulated: {0}".format(sim[0]))
+    # Round-3 review of #1530: the simulator models contains() only over a
+    # fromJSON array; any other haystack must raise, not substring-match.
+    ctx = _Ctx({}, {}, {"j": []}, "j", {"__inputs": {"directed-stage": "review"}})
+    for expr, want in (
+            ("contains(fromJSON('[\"triage\",\"review\"]'), inputs.directed-stage)", True),
+            ("contains(fromJSON('[\"triage\"]'), inputs.directed-stage)", False)):
+        got = _eval(parse_expr(expr), ctx)
+        if got is not want:
+            failures.append("simulator: `{0}` evaluated {1}, expected {2}".format(expr, got, want))
+    try:
+        got = _eval(parse_expr("contains(inputs.directed-stage, 'rev')"), ctx)
+        failures.append("simulator: contains() over a non-fromJSON haystack evaluated "
+                        "{0} instead of raising".format(got))
+    except ValueError:
+        print("  detected: contains() over a non-fromJSON haystack is not modelled")
     # board_eligibility.py mutation (#532): the unmutated workflow run
     # against a copy of .github/scripts whose FIX_OR_LATER_STEPS has lost
     # AWAITING_MERGE_STEP must fail the select lookup check.

@@ -2193,9 +2193,10 @@ jobs:
   # instead, per research.md D18's issue-for-triage/route,
   # PR-for-fix/review split.
   resolve-model:
-    needs: select
+    needs: [select, directed-admission]
     if: >-
       !cancelled() && needs.select.result != 'failure' &&
+      (!contains(fromJSON('["triage","review","readiness"]'), inputs.directed-stage) || (needs.directed-admission.result == 'success' && needs.directed-admission.outputs.admitted == 'true')) &&
       (needs.select.outputs.issue-number != '' || inputs.directed-issue != '')
     runs-on: ubuntu-latest
     permissions:
@@ -2217,6 +2218,136 @@ jobs:
           fi
           echo "tier=$tier" >> "$GITHUB_OUTPUT"
           echo "Board loop model for this run: $tier" >> "$GITHUB_STEP_SUMMARY"
+
+  # specs/148-directed-run-exclusion (contracts/directed-exclusion.md): a
+  # directed triage/review/readiness run honours the same board exclusion an
+  # ordinary run does. The rule lives only in
+  # board_eligibility.directed_admission(); this job calls it and never
+  # re-derives a label. Excluded: the run stands down without touching the
+  # issue and uploads `directed-stand-down` so the prove step records
+  # `excluded`, never a proof. Unreadable: this job uploads the same record
+  # with reason `unreadable`, then fails, and nothing downstream runs. There
+  # is no override input. `prove` is exempt (its own
+  # checks admit its target) -- see board_eligibility.DIRECTED_EXCLUSION.
+  directed-admission:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.directed-stage == 'triage' || inputs.directed-stage == 'review' ||
+      inputs.directed-stage == 'readiness')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      admitted: ${{ steps.admit.outputs.admitted }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # see this file's header for why every job does this
+      - name: Checkout board-loop's own trusted copy (composites)
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: .wc-pristine-repo
+          persist-credentials: false
+      - name: Write-protect board-loop's own trusted copy (composites)
+        run: chmod -R a-w .wc-pristine-repo
+
+      - name: Wing Commander context
+        id: ctx
+        uses: ./.wc-pristine-repo/.github/actions/wing-commander-context
+        with:
+          app-id: ${{ secrets.WING_COMMANDER_APP_ID }}
+          private-key: ${{ secrets.WING_COMMANDER_APP_PRIVATE_KEY }}
+
+      - name: Decide whether the directed target is admitted
+        id: admit
+        env:
+          GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
+          ISSUE_NUMBER: ${{ inputs.directed-issue }}
+          DIRECTED_STAGE: ${{ inputs.directed-stage }}
+          BOT_LOGIN: ${{ steps.ctx.outputs.bot-slug }}[bot]
+        run: |
+          set -uo pipefail
+          # The unreadable path is the only failure that writes a stand-down
+          # record (reason `unreadable`); any other failure of this job
+          # (checkout, token, upload) leaves none, so prove records a plain
+          # `failure` that recovery retries, never `excluded`.
+          stand_down_unreadable() {
+            echo "::error::board-loop directed-admission: $1 -- the directed run stops here (specs/148 FR-004)."
+            jq -n '{reason: "unreadable"}' > "$RUNNER_TEMP/directed-stand-down.json"
+            exit 1
+          }
+          # Retry each read: a transient API failure would otherwise read as
+          # an unreadable target, which prove records as a non-recoverable
+          # `excluded`.
+          read_with_retry() {
+            local attempt out
+            for attempt in 1 2 3; do
+              if out="$("$@")"; then
+                printf '%s' "$out"
+                return 0
+              fi
+              [ "$attempt" -lt 3 ] && sleep $((attempt * 5))
+            done
+            return 1
+          }
+          read_issue() {
+            gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER" \
+              --jq '{number, state: (.state | ascii_upcase), labels: [.labels[] | {name}], pull_request: .pull_request}' 2>/dev/null
+          }
+          read_comments() {
+            gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" --paginate \
+              --jq '.[] | {created_at, body, user: {login: .user.login, type: .user.type}}' 2>/dev/null | jq -s '.'
+            return "${PIPESTATUS[0]}"
+          }
+          issue_json=null
+          comments_json='[]'
+          if [[ "$ISSUE_NUMBER" =~ ^[0-9]+$ ]]; then
+            issue_json="$(read_with_retry read_issue)" \
+              || stand_down_unreadable "issue '$ISSUE_NUMBER' could not be read"
+            comments_json="$(read_with_retry read_comments)" \
+              || stand_down_unreadable "the comments of issue '$ISSUE_NUMBER' could not be read"
+          fi
+          [ -n "$issue_json" ] || issue_json=null
+          [ -n "$comments_json" ] || comments_json='[]'
+          # A pull request reports a non-null pull_request; the rule's own
+          # unreadable branch keys on the key being present, so drop it
+          # when null.
+          issue_json="$(printf '%s' "$issue_json" | jq -c 'if type == "object" and .pull_request == null then del(.pull_request) else . end' 2>/dev/null)" || issue_json=null
+          result="$(jq -n --argjson issue "$issue_json" --argjson comments "$comments_json" --arg bot "$BOT_LOGIN" \
+            '{issue: $issue, comments: $comments, bot_login: $bot}' \
+            | python3 .wc-pristine-repo/.github/scripts/board_eligibility.py directed-admission)"
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            stand_down_unreadable "issue '$ISSUE_NUMBER' could not be read as a board issue"
+          fi
+          admitted="$(printf '%s' "$result" | jq -r '.admitted')"
+          reason="$(printf '%s' "$result" | jq -r '.reason // empty')"
+          echo "admitted=$admitted" >> "$GITHUB_OUTPUT"
+          if [ "$admitted" = "true" ]; then
+            echo "board-loop: directed $DIRECTED_STAGE run admitted for issue #$ISSUE_NUMBER." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "board-loop: directed $DIRECTED_STAGE run stood down -- issue #$ISSUE_NUMBER is excluded from the board ($reason). Nothing was changed." >> "$GITHUB_STEP_SUMMARY"
+            jq -n --arg reason "$reason" '{reason: $reason}' > "$RUNNER_TEMP/directed-stand-down.json"
+          fi
+
+      # An excluded target (admitted=false) or the admit step's own
+      # unreadable path (which wrote the record, then failed) uploads it;
+      # !cancelled() so the failed admit step still reaches this upload.
+      - name: Upload the stand-down record
+        if: >-
+          !cancelled()
+          && (steps.admit.outputs.admitted == 'false' || steps.admit.outcome == 'failure')
+        uses: actions/upload-artifact@v7
+        with:
+          name: directed-stand-down
+          path: ${{ runner.temp }}/directed-stand-down.json
+          if-no-files-found: error
+          retention-days: 7
 
 # =============================================================================
 # Per-agent-step pattern (specs/057-autonomous-board-loop T012, research.md
@@ -2268,10 +2399,11 @@ jobs:
   # closes only on one of board_triage.py's two code-derived grounds -- never
   # on the triage-propose agent's own say-so (Principle IX, FR-011/FR-012).
   triage:
-    needs: [select, resolve-model]
+    needs: [select, resolve-model, directed-admission]
     if: >-
       !cancelled() && needs.select.result != 'failure' &&
       needs.resolve-model.result != 'failure' &&
+      (!contains(fromJSON('["triage","review","readiness"]'), inputs.directed-stage) || (needs.directed-admission.result == 'success' && needs.directed-admission.outputs.admitted == 'true')) &&
       ((needs.select.outputs.issue-number != '' && needs.select.outputs.step
       == 'triage') || inputs.directed-stage == 'triage') &&
       vars.WING_COMMANDER_BOARD_LOOP_PAUSED != 'true'
@@ -4889,7 +5021,7 @@ jobs:
   # mechanism, research.md D18's 5-round budget), out-of-scope findings
   # become their own cross-linked issues, never held against the PR.
   review:
-    needs: [select, resolve-model, fix]
+    needs: [select, resolve-model, fix, directed-admission]
     # Resume gating (#525) -- see fix's job-level `if:`. The breach test
     # (#526): a fix whose final diff breached the backstop has already
     # stalled the item under a spec-request, yet stays green with
@@ -4898,6 +5030,7 @@ jobs:
       !cancelled()
       && (needs.select.result == 'success' || inputs.directed-stage == 'review')
       && needs.resolve-model.result == 'success'
+      && (!contains(fromJSON('["triage","review","readiness"]'), inputs.directed-stage) || (needs.directed-admission.result == 'success' && needs.directed-admission.outputs.admitted == 'true'))
       && (
         (needs.fix.result == 'success' && needs.fix.outputs.pr-number != '' && needs.fix.outputs.breach != 'true')
         || (needs.select.outputs.step == 'review' && needs.select.outputs.pr != '' && needs.select.outputs.budget-spent != 'true')
@@ -6440,7 +6573,7 @@ jobs:
   # or names the unmet condition, and NEVER merges, approves, or enables
   # auto-merge (FR-068) anywhere in this job's own API calls.
   readiness:
-    needs: [select, review]
+    needs: [select, review, directed-admission]
     # Resume gating (#525) -- see fix's job-level `if:`. The step=breach
     # branch (#530) is the retry of a post-push breach's spec-request the
     # fix job could not file: readiness forces the backstop to breach and
@@ -6448,6 +6581,7 @@ jobs:
     if: >-
       !cancelled()
       && (needs.select.result == 'success' || inputs.directed-stage == 'readiness')
+      && (!contains(fromJSON('["triage","review","readiness"]'), inputs.directed-stage) || (needs.directed-admission.result == 'success' && needs.directed-admission.outputs.admitted == 'true'))
       && (
         (needs.review.result == 'success' && needs.review.outputs.outcome == 'converged')
         || (needs.select.outputs.step == 'readiness' && needs.select.outputs.pr != '')
@@ -8247,6 +8381,40 @@ jobs:
           phrase: "Re-driven to prove the fix"
           artifact-url: ${{ steps.redrive.outputs.run-url }}
 
+      # specs/148-directed-run-exclusion FR-005: a directed run that stood
+      # down on an excluded or unreadable target never acted; this step
+      # reads that from the run itself (its `directed-stand-down` artifact,
+      # which only directed-admission's own stand-down paths write) so
+      # board_prove.outcome_reason() records `excluded`, never a proof. A
+      # failed read fails the step -- the issue then stays open and nothing
+      # is recorded as proven.
+      - name: Read whether the directed run stood down on an excluded target
+        id: stand-down
+        if: >-
+          steps.decide.outputs.directed-stage != ''
+          && steps.redrive.outputs.run-url != ''
+          && (steps.redrive.outputs.conclusion == 'success' || steps.redrive.outputs.conclusion == 'failure')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ steps.redrive.outputs.run-url }}
+        run: |
+          set -uo pipefail
+          run_id="${RUN_URL##*/}"
+          if ! count="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts" \
+            --jq '[.artifacts[] | select(.name == "directed-stand-down")] | length')"; then
+            echo "::error::board-loop prove: could not list the artifacts of run $run_id (specs/148)."
+            exit 1
+          fi
+          reason=""
+          if [ "$count" -gt 0 ]; then
+            gh run download "$run_id" -R "$GITHUB_REPOSITORY" -n directed-stand-down -D "$RUNNER_TEMP/directed-stand-down" \
+              || { echo "::error::board-loop prove: could not download the stand-down record of run $run_id (specs/148)."; exit 1; }
+            reason="$(jq -r '.reason // empty' "$RUNNER_TEMP/directed-stand-down/directed-stand-down.json")" \
+              || { echo "::error::board-loop prove: the stand-down record of run $run_id is unreadable (specs/148)."; exit 1; }
+            [ -n "$reason" ] || reason=not-recorded
+          fi
+          echo "reason=$reason" >> "$GITHUB_OUTPUT"
+
       # research.md D6/contracts/proof-outcome-taxonomy.md: the composite
       # itself distinguishes only success/failure/timeout/uncorrelated (an
       # empty run-url, for either a genuine 0-match eviction or an
@@ -8317,6 +8485,7 @@ jobs:
           DIRECTED_STAGE: ${{ steps.decide.outputs.directed-stage }}
           BUSY: ${{ steps.busy-check.outputs.busy }}
           DISAMBIGUATED_REASON: ${{ steps.disambiguate.outputs.reason }}
+          STAND_DOWN_REASON: ${{ steps.stand-down.outputs.reason }}
           RECOVERY: ${{ inputs.directed-recovery }}
           # FR-011, contracts/directed-proof-run.md "Attribution": one
           # canonical attribution string (CLAUDE.md single-home), gated on
@@ -8341,7 +8510,8 @@ jobs:
               os.environ.get('REDRIVE_WORKFLOW') or None,
               os.environ.get('DIRECTED_STAGE') or None,
               os.environ.get('CONCLUSION') or None,
-              os.environ.get('DISAMBIGUATED_REASON') or None))
+              os.environ.get('DISAMBIGUATED_REASON') or None,
+              os.environ.get('STAND_DOWN_REASON') or None))
           ")"
           attr_prefix=""
           [ -n "$DIRECTED_ATTRIBUTION" ] && attr_prefix="$(printf '%s\n\n' "$DIRECTED_ATTRIBUTION")"
@@ -8410,6 +8580,18 @@ jobs:
               gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" \
                 --body "$attr_prefix$(printf 'PR #%s merged, but the proof run dispatched to prove it was evicted before it could ever be correlated. This issue stays open.\n\n%s' "$PR_NUMBER" "$marker")$recovery_suffix"
               ;;
+            excluded)
+              # specs/148 FR-006: the wording is board_prove.directed_run_effect()'s
+              # alone; the issue stays open and prove never removes board:stalled.
+              excluded_comment="$(STAND_DOWN_REASON="${STAND_DOWN_REASON:-unreadable}" python3 -c "
+          import os, sys
+          sys.path.insert(0, '.github/scripts')
+          from board_prove import directed_run_effect
+          print(directed_run_effect(os.environ['STAND_DOWN_REASON'])['comment'])
+          ")" || { echo "::error::board-loop prove (excluded): the comment could not be rendered -- nothing is posted on issue #$ISSUE_NUMBER (specs/148)."; exit 1; }
+              gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" \
+                --body "$attr_prefix$(printf 'PR #%s merged. %s\n\n%s' "$PR_NUMBER" "$excluded_comment" "$marker")$recovery_suffix"
+              ;;
             uncorrelated|*)
               gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" \
                 --body "$attr_prefix$(printf 'PR #%s merged, but the proof run could not be correlated (%s). This issue stays open.\n\n%s' "$PR_NUMBER" "$REDRIVE_REASON" "$marker")$recovery_suffix"
@@ -8430,6 +8612,7 @@ jobs:
           DIRECTED_STAGE: ${{ steps.decide.outputs.directed-stage }}
           CONCLUSION: ${{ steps.redrive.outputs.conclusion }}
           DISAMBIGUATED_REASON: ${{ steps.disambiguate.outputs.reason }}
+          STAND_DOWN_REASON: ${{ steps.stand-down.outputs.reason }}
           STOP_CAUSE_RUN_LABEL: ${{ steps.killswitch-recheck.outputs.stop-cause-run-label }}
           RECOVERY: ${{ inputs.directed-recovery }}
           RECHECK_PAUSED: ${{ steps.killswitch-recheck.outputs.paused }}
@@ -8472,9 +8655,13 @@ jobs:
               os.environ.get('REDRIVE_WORKFLOW') or None,
               os.environ.get('DIRECTED_STAGE') or None,
               os.environ.get('CONCLUSION') or None,
-              os.environ.get('DISAMBIGUATED_REASON') or None))
+              os.environ.get('DISAMBIGUATED_REASON') or None,
+              os.environ.get('STAND_DOWN_REASON') or None))
           ")"
-            if [ "$RECOVERY" = "true" ]; then
+            if [ "$reason" = "excluded" ]; then
+              # specs/148 FR-006: board_prove.directed_run_effect()'s label
+              label="proof: not proven, target excluded"
+            elif [ "$RECOVERY" = "true" ]; then
               label="proof (recovered): $reason"
             else
               label="proof: $reason"

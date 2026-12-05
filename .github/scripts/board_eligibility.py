@@ -443,6 +443,45 @@ def is_excluded(issue, spec_request_state_by_number=None, duplicate_marker=None)
     return True, exclusion_labels[0]
 
 
+# specs/148-directed-run-exclusion FR-001/FR-003: which directed stages
+# consult directed_admission(). Keys must equal board_prove.aimable_jobs
+# (verify-directed-run-exclusion.py). "checked" stages stand down on an
+# excluded issue; "exempt" stages carry the reason they never consult it.
+DIRECTED_EXCLUSION = {
+    "triage": {"mode": "checked"},
+    "review": {"mode": "checked"},
+    "readiness": {"mode": "checked"},
+    "prove": {
+        "mode": "exempt",
+        "reason": ("an ordinary prove never consults the exclusion rule and admits its "
+                   "target by its own checks (merged board:owned PR, loop marker, "
+                   "closed-issue stop check); spec 096 recovery unchanged"),
+    },
+}
+
+
+def directed_admission(issue, comments=None, bot_login="", spec_request_state_by_number=None):
+    """specs/148-directed-run-exclusion FR-001/FR-004: the one rule a
+    directed triage/review/readiness run applies to its target issue.
+    Returns {"admitted": bool, "reason": str|None, "unreadable": bool}.
+
+    Delegates to is_excluded() after _find_duplicate_marker(); never
+    re-derives labels. An issue that is missing, has a non-numeric
+    number, or is a pull request is "unreadable" (reason "unreadable")."""
+    unreadable = {"admitted": False, "reason": "unreadable", "unreadable": True}
+    if not isinstance(issue, dict) or "pull_request" in issue:
+        return unreadable
+    try:
+        int(issue.get("number"))
+    except (TypeError, ValueError):
+        return unreadable
+    if not isinstance(issue.get("labels"), list) or not issue.get("state"):
+        return unreadable
+    marker = _find_duplicate_marker(issue, comments or [], bot_login)
+    excluded, reason = is_excluded(issue, spec_request_state_by_number, marker)
+    return {"admitted": not excluded, "reason": reason, "unreadable": False}
+
+
 # FR-011/CLAUDE.md single-home rule: "is this issue an in-flight board item
 # of mine?" is decided here, and only here -- in_flight_candidate() and the
 # select() that consults it first. Never re-derive this inline in a
@@ -821,5 +860,50 @@ def main():
         print(selected)
 
 
+def directed_admission_main():
+    """CLI for board-loop.yml's directed-admission job: reads `{"issue":
+    {...}, "comments": [...], "bot_login": "...",
+    "spec_request_state_by_number": {...}}` from stdin and prints the
+    directed_admission() result as JSON. Exits 2 when unreadable."""
+    try:
+        payload = json.load(sys.stdin)
+    except ValueError:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    states = {}
+    for number, state in (payload.get("spec_request_state_by_number") or {}).items():
+        try:
+            states[int(number)] = state
+        except (TypeError, ValueError):
+            continue
+    issue = payload.get("issue")
+    comments = payload.get("comments")
+    bot_login = (payload.get("bot_login") or "").strip()
+    if not states and isinstance(issue, dict):
+        # The duplicate re-admission carve-out needs the live state of the
+        # spec-request its newest duplicate marker names.
+        marker = _find_duplicate_marker(issue, comments or [], bot_login)
+        try:
+            spec_request = int((marker or {}).get("spec_request"))
+        except (TypeError, ValueError):
+            spec_request = None
+        if spec_request is not None:
+            import subprocess
+            done = subprocess.run(
+                ["gh", "issue", "view", str(spec_request), "-R",
+                 os.environ.get("GITHUB_REPOSITORY", ""), "--json", "state", "--jq", ".state"],
+                capture_output=True, text=True, check=False)
+            if done.returncode == 0 and done.stdout.strip():
+                states[spec_request] = done.stdout.strip().upper()
+    result = directed_admission(issue, comments, bot_login, states)
+    print(json.dumps(result))
+    if result["unreadable"]:
+        sys.exit(2)
+
+
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["directed-admission"]:
+        directed_admission_main()
+    else:
+        main()
