@@ -127,3 +127,60 @@
 ## Implementation Strategy
 
 MVP = Phases 1–3 (US1): one verdict, read by every merger, with its single-home gate. Then US2 (the status), which together with US1 is the P1 scope; then US3 and US4 (P2). Nothing applies a ruleset; the maintainer phase holds the settings.
+
+## Review Gate Round 1 Findings
+
+- [ ] Review finding: Board-fix merge verdict can never pass: backstop_holds/backstop_head never set outside test fixtures
+
+  _backstop_condition reads snapshot keys that no collector sets, so board-fix verdicts are always no-verdict and every board fix PR is refused.
+
+  - .github/scripts/wc_merge_evidence.py
+  - .github/scripts/board_merge.py
+
+  Detail: Fixtures hand-add backstop_holds, hiding the gap.
+
+- [ ] Review finding: Audit replay of merged final PRs gets not-read mergeable/constitution_text conditions
+
+  _mergeable_condition and _principle_x_condition apply to as_of snapshots that never set those fields, so merged final PRs replay as incomplete/unmet.
+
+  - .github/scripts/wc_merge_evidence.py
+
+  Detail: Exempt as_of snapshots as done for the backstop, or read the base constitution in _merged_snapshot.
+
+- [ ] Review finding: Mergers call fresh_verdict with default prefixes/branch, ignoring configured values
+
+  board_merge.decide and lifecycle_merge_preconditions.evaluate omit final_prefix, spec_prefix and default_branch that the CLI and poster honour.
+
+  - .github/scripts/board_merge.py
+  - .github/scripts/wc_merge_evidence.py
+
+- [ ] Review finding: Poster overwrites a prior success status with failure on transient no-verdict
+
+  action_for treats no-verdict (read failure, rate limit) like unmet and posts failure over an existing success.
+
+  - .github/scripts/wc_merge_evidence_post.py
+
+- [ ] Review finding: mergeable UNKNOWN is treated as unmet instead of not-read/pending
+
+  Right after a push GitHub reports UNKNOWN; the verdict becomes a hard unmet refusal rather than waiting.
+
+  - .github/scripts/wc_merge_evidence.py
+
+- [ ] Review finding: ruleset_field ignores ref_name.exclude and non-branch ruleset targets
+
+  A ruleset excluding main or targeting tags is counted as guarding main, so the audit reports enforced yes.
+
+  - .github/scripts/wc_merge_evidence.py
+
+- [ ] Review finding: _collect_pr keeps a vestigial `if True:` and fresh_verdict has a test-only identity branch
+
+  Leftover wrapper and `collect_pr is _collect_pr` branch are misleading; inject the PR read as a parameter instead.
+
+  - .github/scripts/wc_merge_evidence.py
+
+- [ ] Review finding: Status workflow token lacks pull-requests read, so private repos never get a status posted
+
+  The post job mints a token with only statuses:write, then reads PR heads via pulls API, which only works on public repos.
+
+  - .github/workflows/wing-commander-merge-evidence-status.yml
+  - .github/scripts/wc_merge_evidence_post.py
