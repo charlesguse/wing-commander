@@ -9,8 +9,11 @@
 # bot already created with the same title since `leg-start` is reused, so a
 # re-run does not file a second.
 # kind=pr-label: puts `label` on the PR at `target`, which must be an open PR
-# of this repository authored by `bot-login` since `leg-start` -- the
-# agent-reported URL is checked, never trusted.
+# of this repository authored by `bot-login` since `leg-start` whose head is
+# `head-ref`, the branch the calling stage named for this leg -- the
+# agent-reported URL is checked, never trusted. The head ref, not the PR
+# title: the agent may reword a title, and another bot PR of the same window
+# cannot have a head ref this leg's stage chose.
 #
 # `gh` calls stay inline: Gate 12 resolves a call's token from this step's
 # own env.
@@ -42,8 +45,12 @@ inputs:
     description: URL of the PR to label (kind=pr-label)
     required: false
     default: ""
+  head-ref:
+    description: Branch the calling stage told the agent to open its PR from; the PR at `target` must have this head (kind=pr-label)
+    required: false
+    default: ""
   dedupe-key:
-    description: Stable id of this filing across job re-runs (the run id); hidden in the issue body so a re-run finds the first attempt's issue (kind=issue)
+    description: Stable id of this filing across job re-runs and unique among the run's legs (the run id and the leg id); hidden in the issue body so a re-run finds the first attempt's issue (kind=issue)
     required: false
     default: ""
   bot-login:
@@ -71,6 +78,7 @@ runs:
         TITLE: ${{ inputs.title }}
         BODY: ${{ inputs.body }}
         TARGET: ${{ inputs.target }}
+        HEAD_REF: ${{ inputs.head-ref }}
         BOT_LOGIN: ${{ inputs.bot-login }}
         LEG_START: ${{ inputs.leg-start }}
         DEDUPE_KEY: ${{ inputs.dedupe-key }}
@@ -143,9 +151,14 @@ runs:
               exit 0
             fi
             number="${BASH_REMATCH[1]}"
-            if ! pr="$(gh pr view "$number" -R "$GITHUB_REPOSITORY" --json state,author,createdAt 2>/dev/null)" \
-              || [ "$(printf '%s' "$pr" | jq -r --arg b "$BOT_LOGIN" --arg s "$LEG_START" 'def ts: sub("\\.[0-9]+"; "") | sub("(Z|[+-]00:00)$"; "Z") | fromdateiso8601; .state == "OPEN" and .author.login == $b and (.createdAt | ts) >= ($s | ts)')" != "true" ]; then
-              echo "::warning::wing-commander-act-file-issue: PR #$number is not an open PR this bot opened since $LEG_START, so it was not labelled."
+            if [ -z "$HEAD_REF" ]; then
+              echo "::warning::wing-commander-act-file-issue: no head-ref was given, so PR #$number cannot be matched to this leg and was not labelled."
+              out ""
+              exit 0
+            fi
+            if ! pr="$(gh pr view "$number" -R "$GITHUB_REPOSITORY" --json state,author,createdAt,headRefName 2>/dev/null)" \
+              || [ "$(printf '%s' "$pr" | jq -r --arg b "$BOT_LOGIN" --arg s "$LEG_START" --arg h "$HEAD_REF" 'def ts: sub("\\.[0-9]+"; "") | sub("(Z|[+-]00:00)$"; "Z") | fromdateiso8601; .state == "OPEN" and .author.login == $b and .headRefName == $h and (.createdAt | ts) >= ($s | ts)')" != "true" ]; then
+              echo "::warning::wing-commander-act-file-issue: PR #$number is not an open PR this bot opened from $HEAD_REF since $LEG_START, so it was not labelled."
               out ""
               exit 0
             fi

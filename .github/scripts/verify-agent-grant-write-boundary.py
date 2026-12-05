@@ -31,7 +31,19 @@ step's own denies (`default-disallowed-tools`, `always-deny-tools`, or
 5. Filing label (FR-005, bl-cd9207b6): no step that calls the
    `wing-commander-act-file-issue` composite passes `label: spec-request`.
    The deterministic new-spec filing step files a `spec-proposal`; only the
-   owner applies spec-request, which starts intake.
+   owner applies spec-request, which starts intake. A `kind: pr-label` call
+   passes a `head-ref` (the branch the stage named, so the labelled PR is
+   the drafted one, matched on something the agent can neither reword nor
+   point elsewhere), and a `kind: issue` call in a matrix job passes a
+   `dedupe-key` naming `matrix.` (so two legs of one run with the same
+   drafted title each file their own issue). The composite's pr-label path
+   is also run against a stub `gh` (--self-test): a PR whose head is not
+   `head-ref` is never labelled.
+6. Always-deny renders (FR-004/006): rendering `wing-commander-tool-args`
+   with an `always-deny-tools` list, a `disallowed-tools-override` and the
+   same entries passed back as `extra-allowed-tools` still yields every
+   always-deny entry in disallowed-tools. This is what lets checks 1-3
+   subtract those entries (and only those) from a step's grant.
 
 Agent steps holding a raw git log/diff/show grant when this gate was written
 (T002; each is closed by the same change): board-loop.yml (two write steps),
@@ -62,12 +74,16 @@ import yaml
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
-from wc_shell_harness import resolve_bash, run_step, step_shell  # noqa: E402
+from wc_shell_harness import (  # noqa: E402
+    ensure_jq, resolve_bash, run_step, step_shell)
 
 WORKFLOWS = os.path.join(ROOT, ".github", "workflows")
 TOOL_ARGS = os.path.join(ROOT, ".github", "actions", "wing-commander-tool-args",
                          "action.yml")
 FIXTURES = os.path.join(HERE, "fixtures", "agent-grant-write-boundary")
+FILE_ISSUE_ACTION = os.path.join(ROOT, ".github", "actions",
+                                 "wing-commander-act-file-issue", "action.yml")
+FILE_ISSUE_STEP = "File the spin-off"
 COMPOSE_STEP = "Compose tool args"
 
 # Global options (`--no-pager`, `-c k=v` is not matched) may sit before the
@@ -108,6 +124,13 @@ def bash_prefix(entry):
     return cmd.rstrip("*").strip()
 
 
+def broad(entry):
+    """True for a grant that reaches every shell command: bare `Bash`, or a
+    `Bash(...)` whose prefix is empty once its wildcard is stripped
+    (`Bash(*)`, `Bash(:*)`, `Bash( *)`)."""
+    return entry == "Bash" or bash_prefix(entry) in ("", ":")
+
+
 def flag_value(args, flag):
     """The value of a CLI flag in a claude_args string, whether it is
     double-quoted, single-quoted or a bare word; "" when absent."""
@@ -139,9 +162,13 @@ def grants(path):
             name = step.get("name") or step.get("id") or f"#{i}"
             w = step.get("with") or {}
             if str(step.get("uses", "")).endswith("wing-commander-tool-args"):
-                denied = (split(w.get("default-disallowed-tools"))
-                          + split(w.get("always-deny-tools"))
-                          + split(w.get("extra-disallowed-tools")))
+                # Only `always-deny-tools` removes a grant: check 6 proves the
+                # action renders it into disallowed-tools whatever override
+                # or extra-allowed input the caller passes. A
+                # `default-disallowed-tools` entry is replaced wholesale by
+                # `disallowed-tools-override` and dropped when the same entry
+                # is extra-allowed, so it is no deny the gate may count.
+                denied = split(w.get("always-deny-tools"))
                 # A whole-input expression (`${{ inputs.x }}`) is an
                 # adopter-supplied grant the gate cannot read; any entry that
                 # names a tool (`Bash(...)`, even with an expression inside
@@ -177,7 +204,7 @@ def check_git(g):
                        f"git forms instead.")
     for e in allowed:
         where = f"{wf} job {job!r} step {step!r}: grant {e!r}"
-        if e == "Bash" or GIT_BROAD.match(e) or GIT_RAW.match(e):
+        if broad(e) or GIT_BROAD.match(e) or GIT_RAW.match(e):
             out.append(f"(1 git) {where} -- git log/diff/show take "
                        f"--output=<path>; use the pristine git_read.py "
                        f"wrapper grant instead.")
@@ -196,7 +223,7 @@ def check_act(g):
     for e in allowed:
         p = bash_prefix(e)
         where = f"{wf} job {job!r} step {step!r}: grant {e!r}"
-        if e == "Bash" or p == "gh":
+        if broad(e) or p == "gh":
             out.append(f"(2 act) {where} -- bare gh/Bash reaches every "
                        f"issue and label write.")
         elif under(p, LABEL_WRITES + PR_LABEL_WRITES):
@@ -213,7 +240,7 @@ def check_spec_request(g):
     out = []
     for e in allowed:
         p = bash_prefix(e)
-        if e == "Bash" or p == "gh" or under(p, LABEL_WRITES):
+        if broad(e) or p == "gh" or under(p, LABEL_WRITES):
             out.append(f"(3 spec-request) {wf} job {job!r} step {step!r}: "
                        f"grant {e!r} can put spec-request on an issue; only "
                        f"a deterministic step and the owner apply it.")
@@ -229,17 +256,57 @@ def check_filing_labels(path):
     wf = os.path.basename(path)
     out = []
     for job_id, job in (doc.get("jobs") or {}).items():
+        matrix = bool(((job or {}).get("strategy") or {}).get("matrix"))
         for i, step in enumerate((job or {}).get("steps") or []):
             step = step or {}
             if not str(step.get("uses", "")).endswith(FILE_ISSUE):
                 continue
-            label = str((step.get("with") or {}).get("label", "")).strip()
+            w = step.get("with") or {}
+            label = str(w.get("label", "")).strip()
+            kind = str(w.get("kind", "")).strip()
+            name = step.get("name") or step.get("id") or f"#{i}"
+            where = f"(5 filing label) {wf} job {job_id!r} step {name!r}"
             if label == "spec-request":
-                name = step.get("name") or step.get("id") or f"#{i}"
-                out.append(f"(5 filing label) {wf} job {job_id!r} step "
-                           f"{name!r}: files with label spec-request; a "
+                out.append(f"{where}: files with label spec-request; a "
                            f"new-spec spin-off is a spec-proposal -- only "
                            f"the owner applies spec-request.")
+            head = str(w.get("head-ref", "")).strip()
+            if kind == "pr-label" and not head:
+                out.append(f"{where}: labels a PR with no head-ref, so any "
+                           f"bot PR of the window the agent names is "
+                           f"labelled, not the one it drafted.")
+            elif kind == "pr-label":
+                out += check_target_recovery(job, w, head, where)
+            if (kind == "issue" and matrix
+                    and "matrix." not in str(w.get("dedupe-key", ""))):
+                out.append(f"{where}: a matrix job's dedupe-key does not "
+                           f"name its leg (matrix.*), so two legs of one "
+                           f"run drafting the same title file one issue.")
+    return out
+
+
+def check_target_recovery(job, w, head, where):
+    """The step whose output is a pr-label call's `target`, when it recovers
+    the URL from GitHub (`gh pr list`), finds it by the same head ref the
+    call checks (`--head "$VAR"`, VAR bound to `head`) and never by title,
+    which the agent may reword."""
+    m = re.search(r"steps\.([\w-]+)\.outputs\.", str(w.get("target", "")))
+    src = next((st for st in (job or {}).get("steps") or []
+                if m and (st or {}).get("id") == m.group(1)), None)
+    run = str((src or {}).get("run") or "")
+    if "gh pr list" not in run:
+        return []
+    names = [k for k, v in ((src or {}).get("env") or {}).items()
+             if str(v).strip() == head]
+    out = []
+    if not any(re.search(r'--head\s+"?\$\{?' + re.escape(n) + r'\b', run)
+               for n in names):
+        out.append(f"{where}: its target's recovery step {src.get('id')!r} "
+                   f"lists PRs without `--head` on the head-ref {head!r}, so "
+                   f"it can recover a PR the label step then refuses.")
+    if re.search(r"\.title\s*==", run):
+        out.append(f"{where}: its target's recovery step {src.get('id')!r} "
+                   f"matches a PR by title, which the agent may reword.")
     return out
 
 
@@ -294,10 +361,124 @@ def check_root_denies(action_path):
     return out
 
 
+ALWAYS_DENY_SAMPLE = ("Bash(gh issue create:*)", "Bash(gh api:*)",
+                      "Bash(gh pr create*--label*)")
+
+
+def check_always_deny(action_path):
+    """Check 6: every always-deny entry survives an override and an
+    extra-allowed copy of itself."""
+    doc = yaml.safe_load(open(action_path, encoding="utf-8"))
+    script = ""
+    for step in (doc.get("runs") or {}).get("steps") or []:
+        if (step or {}).get("name") == COMPOSE_STEP:
+            script = step.get("run") or ""
+    if not script:
+        return [f"(6 always-deny) {action_path}: no step named "
+                f"{COMPOSE_STEP!r}."]
+    bash = resolve_bash()
+    sample = ",".join(ALWAYS_DENY_SAMPLE)
+    out = []
+    for override in ("__unset__", "WebFetch"):
+        tmp = tempfile.mkdtemp(prefix="wc-agent-grant-")
+        try:
+            env = {"STEP_LABEL": "gate-agent-grant",
+                   "DEFAULT_ALLOWED": "Read", "DEFAULT_DISALLOWED": "WebFetch",
+                   "EXTRA_ALLOWED": sample, "EXTRA_DISALLOWED": "",
+                   "ALLOWED_OVERRIDE": "__unset__",
+                   "DISALLOWED_OVERRIDE": override, "NO_WRITE_PATHS": "",
+                   "PROJECT": "", "PROJECT_DENY": "", "ALWAYS_DENY": sample,
+                   "GITHUB_ACTION_PATH": os.path.dirname(
+                       os.path.abspath(action_path))}
+            rc, text, outputs, _ = run_step(
+                bash, script, tmp, env, tmp,
+                shell=step_shell(action_path, COMPOSE_STEP))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        if rc != 0:
+            out.append(f"(6 always-deny) compose step exited {rc} with "
+                       f"disallowed-tools-override={override!r}: "
+                       f"{text.strip()[:200]}")
+            continue
+        denied = outputs.get("disallowed-tools", "").split(",")
+        for want in ALWAYS_DENY_SAMPLE:
+            if want not in denied:
+                out.append(f"(6 always-deny) with disallowed-tools-override="
+                           f"{override!r} and the entry extra-allowed, "
+                           f"{want} is missing from disallowed-tools.")
+    return out
+
+
+STUB_GH = r"""#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$STUB_LOG"
+case "$1 $2" in
+  "pr view") printf '%s' "$STUB_PR" ;;
+  "label list") printf '%s\n' "$STUB_LABEL" ;;
+esac
+exit 0
+"""
+
+
+def run_pr_label(action_path, head, pr_head):
+    """Run the composite's filing step (kind=pr-label) against a stub `gh`
+    that serves an open bot PR with head `pr_head`; return (rc, url,
+    whether `gh pr edit` ran, output)."""
+    doc = yaml.safe_load(open(action_path, encoding="utf-8"))
+    script = next(((st or {}).get("run") or "" for st in
+                   (doc.get("runs") or {}).get("steps") or []
+                   if (st or {}).get("name") == FILE_ISSUE_STEP), "")
+    tmp = tempfile.mkdtemp(prefix="wc-act-file-issue-")
+    try:
+        bindir = os.path.join(tmp, "bin")
+        os.makedirs(bindir)
+        gh = os.path.join(bindir, "gh")
+        with open(gh, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(STUB_GH)
+        os.chmod(gh, 0o755)
+        log = os.path.join(tmp, "gh.log")
+        open(log, "w").close()
+        env = {"GH_TOKEN": "dummy", "GITHUB_REPOSITORY": "o/r",
+               "KIND": "pr-label", "LABEL": "permission-request",
+               "TITLE": "", "BODY": "", "DEDUPE_KEY": "",
+               "TARGET": "https://github.com/o/r/pull/7", "HEAD_REF": head,
+               "BOT_LOGIN": "bot[bot]", "LEG_START": "2026-01-01T00:00:00Z",
+               "STUB_LOG": log, "STUB_LABEL": "permission-request",
+               "STUB_PR": ('{"state":"OPEN","author":{"login":"bot[bot]"},'
+                           '"createdAt":"2026-01-02T00:00:00Z",'
+                           '"headRefName":"%s"}' % pr_head),
+               "PATH": bindir + os.pathsep + os.environ["PATH"]}
+        rc, text, outputs, _ = run_step(
+            resolve_bash(), script, tmp, env, tmp, path_prepend=bindir,
+            shell=step_shell(action_path, FILE_ISSUE_STEP))
+        edited = any(line.startswith("pr edit")
+                     for line in open(log, encoding="utf-8"))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return rc, outputs.get("url", ""), edited, text
+
+
+def check_file_issue_pr_label(action_path=FILE_ISSUE_ACTION):
+    """Check 5's behaviour half: the pr-label path labels only the PR whose
+    head is the head-ref the stage named."""
+    ensure_jq()
+    out = []
+    branch = "wc-permission-request/1-1-leg-0"
+    for head, pr_head, want in ((branch, branch, True),
+                                (branch, "some-other-bot-branch", False),
+                                ("", branch, False)):
+        rc, url, edited, text = run_pr_label(action_path, head, pr_head)
+        if rc != 0 or edited != want or bool(url) != want:
+            out.append(f"(5 filing label) act-file-issue pr-label with "
+                       f"head-ref={head!r} on a PR whose head is "
+                       f"{pr_head!r}: rc={rc} labelled={edited} url={url!r},"
+                       f" expected labelled={want}. {text.strip()[:200]}")
+    return out
+
+
 def run_fixture(path):
     action = os.path.join(path, "action.yml")
     if os.path.exists(action):
-        return check_root_denies(action)
+        return check_root_denies(action) + check_always_deny(action)
     return run_workflows(sorted(glob.glob(os.path.join(path, "*.yml"))))
 
 
@@ -344,11 +525,13 @@ def check_git_raw_regex():
 def main():
     args = sys.argv[1:]
     if args and args[0] in ("--fixtures", "--self-test"):
-        failures = run_fixtures() + check_git_raw_regex()
+        failures = (run_fixtures() + check_git_raw_regex()
+                    + check_file_issue_pr_label())
         what = "fixtures"
     else:
         failures = (run_workflows(sorted(glob.glob(
             os.path.join(WORKFLOWS, "*.yml")))) + check_root_denies(TOOL_ARGS)
+            + check_always_deny(TOOL_ARGS) + check_file_issue_pr_label()
             + run_fixtures() + check_git_raw_regex())
         what = "the shipped workflows and fixtures"
     for f in failures:

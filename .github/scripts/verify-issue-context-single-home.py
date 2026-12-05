@@ -1806,6 +1806,20 @@ def check_pr_conversation_spin_off(path=PR_CONVERSATION):
                 and str(w.get("kind") or "").strip() == "issue"):
             if str(w.get("label") or "").strip() == "spec-proposal":
                 filing_at = i
+                # The draft step feeding this one runs on the effective
+                # new-spec route alone: an extra `out-of-pr` guard skips it
+                # for a leg the agent reported done, so no issue is filed
+                # and the "not filed" fail step (keyed on that draft step's
+                # success) never fires (review round 4 of #1529).
+                src = re.search(r"steps\.([\w-]+)\.outputs\.title", str(w.get("title") or ""))
+                draft = next((st for st in steps if src and st.get("id") == src.group(1)), None)
+                if draft is None:
+                    problems.append(f"{path}: step {step.get('name')!r} takes its title from no "
+                                    f"step of job {PRC_ACT_JOB!r} (check 8).")
+                elif "out-of-pr" in str(draft.get("if") or ""):
+                    problems.append(f"{path}: step {draft.get('name')!r} reads the new-spec draft "
+                                    f"only when out-of-pr is true, so a new-spec leg the agent "
+                                    f"reported done can pass with no issue filed (check 8).")
             else:
                 problems.append(f"{path}: step {step.get('name')!r} files the new-spec issue "
                                 f"with label {w.get('label')!r}, not `spec-proposal` (check 8).")
@@ -1865,6 +1879,12 @@ def _self_test_pr_conversation_spin_off(tmpdir):
     caught("no label step before the agent",
            "          labels: spec-proposal\n", "")
     caught("no Roadmap listing", "board_roadmap.py --proposal", "board_backlog_edit.py --proposal")
+    caught("the new-spec draft step is also gated on out-of-pr",
+           "        if: steps.act-result.outputs.mutated == 'true' && steps.route.outputs.effective-category"
+           " == 'new-functionality' && steps.route.outputs.effective-fold-target == 'new-spec'\n",
+           "        if: steps.act-result.outputs.mutated == 'true' && steps.leg.outputs.out-of-pr == 'true'"
+           " && steps.route.outputs.effective-category == 'new-functionality' &&"
+           " steps.route.outputs.effective-fold-target == 'new-spec'\n")
     if check_pr_conversation_spin_off(PR_CONVERSATION):
         failures.append("check 8 flags the real pr-conversation.yml")
     return failures

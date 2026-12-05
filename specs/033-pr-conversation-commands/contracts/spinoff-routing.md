@@ -16,7 +16,8 @@ with no `artifact-url` does **not** pass silently:
 
 1. the URL is derived from GitHub instead (`gh pr list --base <default>`,
    filtered to items created after the leg started and authored by the
-   pipeline's own App), and the run carries a `::warning::` recording the
+   pipeline's own App; a permission-request PR also by `--head` the leg's
+   `permission-branch`, never by title), and the run carries a `::warning::` recording the
    recovery; failing which
 2. the leg replies on the PR saying the artifact could not be identified
    and needs a human link, then fails with `::error::`.
@@ -157,9 +158,13 @@ Three sub-outcomes, chosen by `drafted-content`'s shape
   A failed/errored search is treated as "no match" — a duplicate PR a human
   can close beats silently dropping a genuine request. Otherwise (`uncertain`/`none`, conservative
   bias — research.md D11): open a one-off permission-request PR to the
-  default branch, labeled `permission-request` by the deterministic
+  default branch from the branch the route step names for the leg
+  (`permission-branch`), labeled `permission-request` by the deterministic
   post-agent step `wing-commander-act-file-issue` (which creates the label
-  with `--force` on first use; the agent opens the PR with no label).
+  with `--force` on first use; the agent opens the PR with no label). The
+  step labels only an open PR the App opened during the leg whose head is
+  that branch, so a reworded title still matches and an agent-reported URL
+  naming any other PR labels nothing and fails the leg.
   `SpinOffArtifact` (`kind: permission-request-pr`) —
   outstanding task item required. The PR itself proposes only what git can
   express (a documentation/config diff describing the needed capability

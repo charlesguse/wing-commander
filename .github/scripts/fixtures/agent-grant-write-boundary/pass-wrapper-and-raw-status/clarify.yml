@@ -18,5 +18,5 @@ jobs:
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
         with:
           default-allowed-tools: "Read,Bash(git log:*)"
-          default-disallowed-tools: "Bash(git log:*)"
+          always-deny-tools: "Bash(git log:*)"
           step-label: "other"

@@ -2123,6 +2123,7 @@ jobs:
           SPEC_PREFIX: ${{ inputs.spec-prefix }}
           SLUG: ${{ needs.classify-and-announce.outputs.slug }}
           DEFAULT_BRANCH: ${{ needs.classify-and-announce.outputs.default-branch }}
+          LEG_ID: ${{ matrix.id }}
         run: |
           set -euo pipefail
           effective_category="$CATEGORY"
@@ -2204,6 +2205,11 @@ jobs:
             # possible artifact creation — the lower bound for the
             # deterministic artifact lookup in "Fail on agent API error".
             echo "leg-start=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            # Spec 146: the one branch a needs-permission leg's agent opens
+            # its PR from. The stage names it, so the PR is found and
+            # labelled by its head ref -- which the agent cannot reword and
+            # no other bot PR can share -- never by its title.
+            echo "permission-branch=wc-permission-request/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$LEG_ID"
           } >> "$GITHUB_OUTPUT"
 
       # Subfolder project (spec 114, FR-007, FR-022): the P of a
@@ -2495,7 +2501,10 @@ jobs:
             - manual-step-permission, drafted-content has
               `needs-permission`: open a one-off PR to the default branch
               proposing only what git can express (documentation/config
-              describing the needed capability and why), using the drafted
+              describing the needed capability and why), committed on a
+              new branch named exactly
+              `${{ steps.route.outputs.permission-branch }}` (no other
+              name: the PR is found by it), using the drafted
               `pr-title`/`pr-body` and NO label (`gh pr create` with a
               label flag is denied; a later, deterministic step puts the
               `permission-request` label on the PR). Report the new PR's
@@ -2646,7 +2655,7 @@ jobs:
           LEG_START: ${{ steps.route.outputs.leg-start }}
           DEFAULT_BRANCH: ${{ needs.classify-and-announce.outputs.default-branch }}
           BOT_LOGIN: ${{ steps.ctx.outputs.bot-slug }}[bot]
-          DRAFTED_CONTENT: ${{ steps.leg.outputs.drafted-content }}
+          PERMISSION_BRANCH: ${{ steps.route.outputs.permission-branch }}
         run: |
           f="$RUNNER_TEMP/claude-execution-output.json"
           agent_ok="$(jq -r '([.[] | select(.type=="result")] | last) as $r
@@ -2696,16 +2705,17 @@ jobs:
               manual-step-permission)
                 # The agent opened this PR with no label (the label is the
                 # "File the spin-off" step's), so it is found by author and
-                # time, like the small-unrelated-change PR above, and also
-                # by the drafted `pr-title`, so an unrelated bot PR opened
-                # in the same window is never picked up and then labelled
-                # `permission-request`. No drafted title means no recovery.
-                perm_title="$(printf '%s' "$DRAFTED_CONTENT" | jq -r '.["pr-title"] // empty' 2>/dev/null | head -n 1)" || perm_title=""
-                if [ -n "$perm_title" ]; then
-                  export PERM_TITLE="$perm_title"
+                # time, like the small-unrelated-change PR above, and by its
+                # head ref: the branch the route step named for this leg
+                # (`permission-branch`). Not by title, which the agent may
+                # reword; and no unrelated bot PR of the same window has
+                # this head, so none is picked up and labelled
+                # `permission-request`. No branch name means no recovery.
+                if [ -n "$PERMISSION_BRANCH" ]; then
                   artifact_url=$(gh pr list -R "$GITHUB_REPOSITORY" --base "$DEFAULT_BRANCH" \
-                    --state open --limit 50 --json url,createdAt,author,title \
-                    --jq "[.[] | select(.createdAt >= \"$LEG_START\") | select(.author.login == \"$BOT_LOGIN\") | select(.title == env.PERM_TITLE)] | .[0].url // empty" 2>/dev/null) || artifact_url=""
+                    --head "$PERMISSION_BRANCH" \
+                    --state open --limit 50 --json url,createdAt,author,headRefName \
+                    --jq "[.[] | select(.createdAt >= \"$LEG_START\") | select(.author.login == \"$BOT_LOGIN\") | select(.headRefName == env.PERMISSION_BRANCH)] | .[0].url // empty" 2>/dev/null) || artifact_url=""
                 fi
                 ;;
             esac
@@ -2742,7 +2752,10 @@ jobs:
       # (bl-cd9207b6 above); Gate 200's check 5 refuses spec-request here.
       - name: Read the drafted issue (new-spec)
         id: spinoff-draft
-        if: steps.act-result.outputs.mutated == 'true' && steps.leg.outputs.out-of-pr == 'true' && steps.route.outputs.effective-category == 'new-functionality' && steps.route.outputs.effective-fold-target == 'new-spec'
+        # Keyed on the effective route alone, not also on out-of-pr: a
+        # new-spec leg the agent reported done is always filed here, so no
+        # leg can pass with its issue never filed and nothing failing.
+        if: steps.act-result.outputs.mutated == 'true' && steps.route.outputs.effective-category == 'new-functionality' && steps.route.outputs.effective-fold-target == 'new-spec'
         env:
           # The classified draft from the leg output, never the staged file:
           # the act agent holds Write and could rewrite that file.
@@ -2785,7 +2798,9 @@ jobs:
           label: spec-proposal
           title: ${{ steps.spinoff-draft.outputs.title }}
           body: ${{ steps.spinoff-draft.outputs.body }}
-          dedupe-key: ${{ github.run_id }}
+          # Per leg, not per run: two legs of one run may draft the same
+          # title, and each must file its own issue.
+          dedupe-key: ${{ github.run_id }}-${{ matrix.id }}
           bot-login: ${{ steps.ctx.outputs.bot-slug }}[bot]
           leg-start: ${{ steps.route.outputs.leg-start }}
 
@@ -2798,6 +2813,7 @@ jobs:
           kind: pr-label
           label: permission-request
           target: ${{ steps.act-result.outputs.artifact-url }}
+          head-ref: ${{ steps.route.outputs.permission-branch }}
           bot-login: ${{ steps.ctx.outputs.bot-slug }}[bot]
           leg-start: ${{ steps.route.outputs.leg-start }}
 
