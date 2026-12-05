@@ -37,7 +37,7 @@ import board_merge  # noqa: E402
 import board_readiness  # noqa: E402
 import wc_board_status  # noqa: E402
 import lifecycle_merge_preconditions as lmp  # noqa: E402
-from wc_decided_alert_register import file_entry  # noqa: E402
+from wc_decided_alert_register import file_entry, touches_register  # noqa: E402
 import lifecycle_readiness  # noqa: E402
 import wc_lifecycle_review_marker  # noqa: E402
 import wc_shared_review  # noqa: E402
@@ -411,10 +411,10 @@ REGISTER_CONDITION = "decided_alert_register_untouched"
 def _register_condition(snap):
     """Moved from the mergers (FR-004, research D3a): a pull request that
     touches the decided-alert register is left to the owner. The rule's one
-    home is wc_decided_alert_register (via board_merge.touches_register)."""
+    home is wc_decided_alert_register."""
     if snap.get("files") is None:
         return _cond(REGISTER_CONDITION, "not-read", "the pull request's files were not read")
-    if board_merge.touches_register(snap.get("files")):
+    if touches_register(snap.get("files")):
         return _cond(REGISTER_CONDITION, "unmet", "the pull request touches the decided-alert register")
     return _cond(REGISTER_CONDITION, "met")
 
