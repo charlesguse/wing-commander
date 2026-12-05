@@ -813,6 +813,15 @@ jobs:
           git -c user.name=wing-commander-bot -c user.email=wing-commander-bot@users.noreply.github.com commit -m "plan: record spec approval point"
           git push origin "HEAD:refs/heads/$BRANCH"
 
+      - name: Report approval point not recorded (no pull request number)
+        if: steps.dupe.outputs.skip != 'true' && steps.meta.outputs.layout == 'series' && inputs.pr-number == '' && steps.meta.outputs.issue != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
+          ISSUE: ${{ steps.meta.outputs.issue }}
+        run: |
+          gh issue comment "$ISSUE" --body "⚠️ Plan was re-run without a draft pull request number, so no approval point was recorded; the final review will report the approval as unreadable. Re-run plan from the merged draft PR to record it."
+
       - name: Report approval point on lifecycle issue
         if: steps.approval.outcome != 'skipped' && steps.meta.outputs.issue != ''
         continue-on-error: true

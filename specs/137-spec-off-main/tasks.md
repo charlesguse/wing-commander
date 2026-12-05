@@ -283,13 +283,13 @@ MVP is Setup, Foundational and User Story 1, plus the approval point recording (
 
   Detail: gh issue comment failure is swallowed; a triple-backtick line in the diff also breaks the fence.
 
-- [ ] Review finding: Empty layout on spec-meta read failure silently skips series approval checks
+- [x] Review finding: Empty layout on spec-meta read failure silently skips series approval checks
 
   `|| layout=` yields an empty layout, so the verify, diff and report steps gated on layout == 'series' are skipped with no report.
 
   - .github/workflows/finalize.yml
 
-- [ ] Review finding: Plan records approval only with a PR number, so workflow_dispatch re-runs record none
+- [x] Review finding: Plan records approval only with a PR number, so workflow_dispatch re-runs record none
 
   A dispatched plan re-run has no pr-number, skips the Record step, and finalize then returns unreadable, blocking the lifecycle.
 
@@ -301,7 +301,7 @@ MVP is Setup, Foundational and User Story 1, plus the approval point recording (
 
   - .github/workflows/wing-commander-3-plan.yml
 
-- [ ] Review finding: Layout compared case-sensitively in bash but case-insensitively in expressions, unvalidated
+- [x] Review finding: Layout compared case-sensitively in bash but case-insensitively in expressions, unvalidated
 
   A value like 'Series' mixes main and series behaviour, so the PR base can disagree with the recorded layout.
 
