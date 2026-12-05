@@ -39,8 +39,9 @@ skips a PR whose per-PR run is already queued or running.
    the per-PR runs already queued or running) whose
    checks and mergeability `lifecycle_readiness.py`'s `select_prefilter()`
    accepts (#889; `select_batch()` makes the whole choice), or the oldest
-   outright when none is ready, so `readiness` states its unmet
-   condition. A selecting run outputs the chosen PRs as `dispatch-prs` for
+   outright when none is ready and a place in the batch is free, so
+   `readiness` states its unmet condition. Active runs are listed one
+   not-completed status at a time, never from the newest 100 runs alone. A selecting run outputs the chosen PRs as `dispatch-prs` for
    `fan-out`; a per-PR run (batch size 1, its own PR only) outputs
    `pr-number`, `issue`, `spec-dir`,
    `head-sha` (the PR's raw current head), `review-gate-head-sha` (the
