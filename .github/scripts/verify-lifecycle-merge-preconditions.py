@@ -810,6 +810,28 @@ def self_test():
           "got {0!r}".format(got))
     check("not-merging-when-any-condition-fails", got["may_merge"] is False)
 
+    # specs/144-exact-head-evidence FR-004: a SKIPPED `lint` aggregate did
+    # not run the suite, so the merge gate refuses it; a SKIPPED entry beside
+    # a real success is passed over.
+    lint_skipped = {"name": "lint", "workflowName": "lint · workflows",
+                    "conclusion": "SKIPPED", "status": "COMPLETED",
+                    "detailsUrl": "https://github.com/o/r/actions/runs/1/job/1",
+                    "startedAt": "2026-01-01T00:00:00Z"}
+    lint_ok = dict(lint_skipped, conclusion="SUCCESS",
+                   detailsUrl="https://github.com/o/r/actions/runs/2/job/2",
+                   startedAt="2026-01-01T00:05:00Z")
+    got = evaluate_from_snapshot(
+        dict(_clear_snapshot(), statusCheckRollup=[lint_skipped]),
+        _clear_gate(), False, [], "bot", constitution_text=X_NAMES_REGISTER)
+    check("only-skipped-lint-refuses-the-merge",
+          got["may_merge"] is False and got["unmet_reason"] in ("checks_green", "gate_suite_green"),
+          "got {0!r}".format(got))
+    got = evaluate_from_snapshot(
+        dict(_clear_snapshot(), statusCheckRollup=[lint_skipped, lint_ok]),
+        _clear_gate(), False, [], "bot", constitution_text=X_NAMES_REGISTER)
+    check("skipped-beside-success-is-passed-over",
+          got["may_merge"] is True, "got {0!r}".format(got))
+
     # A review_gate that has never run is not a clean round at this head --
     # never a crash, and never a merge.
     got = evaluate_from_snapshot(_clear_snapshot(), None, False, [], "bot")

@@ -40,7 +40,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from board_item_marker import (  # noqa: E402
-    find_latest_marker_matching, find_markers_matching, read_marker_with_timestamp)
+    HEAD_MOVED_CLEARER, find_latest_marker_matching, find_markers_matching,
+    read_marker_with_timestamp)
 
 MAINTAINER_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 
@@ -147,7 +148,10 @@ _SETTLED_PR_STATES = ("CLOSED", "MERGED", UNOWNED_MERGED_PR_STATE)
 # spec.md Assumptions -- "Threshold value: 3 not-ready outcomes per PR", a
 # value, not a mechanism (FR-004(a)).
 NOT_READY_THRESHOLD = 3
-NOT_READY_CLASSES = frozenset({"self-clearing", "durable"})
+# specs/144-exact-head-evidence C1: readiness's unmet class when no converged
+# review covered the live head; the resume step routes it back to review.
+HEAD_MOVED_CLASS = "head-moved"
+NOT_READY_CLASSES = frozenset({"self-clearing", "durable", HEAD_MOVED_CLASS})
 
 
 def not_ready_record(marker):
@@ -198,6 +202,18 @@ def readmission_round(round_):
         return "0"
 
 
+def review_over_budget(round_, budget):
+    """specs/144-exact-head-evidence FR-006/C4: True when a loop-started
+    review would run at a round past the budget (`round > budget`), whether
+    or not an earlier round converged. A round or budget that does not
+    parse as an integer reads as over -- an unreadable count never buys a
+    review. A directed run never reaches this check (select skips it)."""
+    try:
+        return int(round_) > int(budget)
+    except (TypeError, ValueError):
+        return True
+
+
 def not_ready_handover_due(nr_count):
     """FR-004(a): True when `nr_count` has reached NOT_READY_THRESHOLD."""
     return nr_count >= NOT_READY_THRESHOLD
@@ -225,6 +241,40 @@ def _most_recent_labeled_actor_association(label_name, labeled_events):
         return None
     matches.sort(key=lambda event: event.get("created_at") or "")
     return (matches[-1].get("actor") or {}).get("association")
+
+
+def hold_cleared_by(events, label_name=STALLED_LABEL):
+    """specs/144-exact-head-evidence FR-009/C5: who resolved a durable
+    not-ready hold -- the login of the actor of the most recent `unlabeled`
+    event for `label_name` when that actor is a person, read from the
+    issue event's own `actor` (never comment text). A bot actor, a missing
+    actor or no such event is not a person's clearing: the answer is then
+    HEAD_MOVED_CLEARER, the live head differing from the recorded one being
+    the only thing that lifted the hold."""
+    events = [e for e in events or [] if isinstance(e, dict)]
+    # Only an unlabel AFTER the hold's own (latest) labeling can have
+    # resolved this hold; an older one belongs to an earlier hold.
+    # Ordered by position in the event list (the API returns it
+    # chronologically), never by created_at, which is only second-precise: a
+    # label and its removal in one second must still order correctly.
+    labeled_idx = max((i for i, e in enumerate(events)
+                       if e.get("event") == "labeled"
+                       and ((e.get("label") or {}).get("name")) == label_name),
+                      default=-1)
+    matches = [
+        event for i, event in enumerate(events)
+        if event.get("event") == "unlabeled"
+        and ((event.get("label") or {}).get("name")) == label_name
+        and i > labeled_idx
+    ]
+    if not matches:
+        return HEAD_MOVED_CLEARER
+    actor = matches[-1].get("actor") or {}
+    login = actor.get("login")
+    if (not isinstance(login, str) or not login or actor.get("type") != "User"
+            or login.endswith("[bot]")):
+        return HEAD_MOVED_CLEARER
+    return login
 
 
 def classify_issue(issue, labeled_events):

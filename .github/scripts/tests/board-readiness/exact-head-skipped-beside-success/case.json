@@ -1,0 +1,15 @@
+{
+  "snapshot": {
+    "headRefOid": "bbbb222",
+    "statusCheckRollup": [
+      {"name": "lint", "workflowName": "lint · workflows", "status": "COMPLETED", "conclusion": "SKIPPED",
+       "detailsUrl": "https://github.com/o/r/actions/runs/1/job/1", "startedAt": "2026-01-01T00:00:00Z"},
+      {"name": "lint", "workflowName": "lint · workflows", "status": "COMPLETED", "conclusion": "SUCCESS",
+       "detailsUrl": "https://github.com/o/r/actions/runs/2/job/2", "startedAt": "2026-01-01T00:05:00Z"}
+    ]
+  },
+  "open_in_scope_findings": 0,
+  "backstop_holds": true,
+  "kill_switch_paused": false,
+  "expected": {"ready": true, "reason_contains": null}
+}
