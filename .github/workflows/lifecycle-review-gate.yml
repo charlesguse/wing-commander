@@ -426,7 +426,7 @@ jobs:
               over-batch) echo "lifecycle-review-gate: PR #$number skipped -- ready, but LIFECYCLE_REVIEW_BATCH_SIZE rounds are already in flight or chosen (a later run picks it)." ;;
               *) echo "lifecycle-review-gate: PR #$number skipped -- not ready yet (${reason#unmet:} unmet)." ;;
             esac
-          done < <(printf '%s' "$choice" | jq -r '.skipped[] | "\(.number)\t\(.reason)"') >> "$GITHUB_STEP_SUMMARY"
+          done < <(printf '%s' "$choice" | jq -r '.passed_over[] | "\(.number)\t\(.reason)"') >> "$GITHUB_STEP_SUMMARY"
           mapfile -t chosen < <(printf '%s' "$choice" | jq -r '.selected[]')
           if [ "${#chosen[@]}" -gt 0 ] && [ "$(printf '%s' "$choice" | jq -r '.fallback')" = "true" ]; then
             echo "lifecycle-review-gate: no candidate is ready -- PR #${chosen[0]}, the oldest not pending, goes to readiness to post its unmet condition." >> "$GITHUB_STEP_SUMMARY"

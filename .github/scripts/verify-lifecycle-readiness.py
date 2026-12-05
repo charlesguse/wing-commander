@@ -394,21 +394,21 @@ def self_test():
     got = select_batch([cand(11, 1), cand(12, 2, red), cand(13, 3, conflicting),
                         cand(14, 4), cand(15, 5)], 3)
     check("batch-skips-red-and-unmergeable", got["selected"] == [11, 14, 15], repr(got))
-    check("batch-names-each-skip", got["skipped"] == [
+    check("batch-names-each-skip", got["passed_over"] == [
         {"number": 12, "reason": "unmet:checks_green"},
-        {"number": 13, "reason": "unmet:mergeable"}], repr(got["skipped"]))
+        {"number": 13, "reason": "unmet:mergeable"}], repr(got["passed_over"]))
     got = select_batch([cand(11, 1), cand(11, 1), cand(12, 2), cand(12, 2)], 3)
     check("batch-selects-each-pr-once", got["selected"] == [11, 12], repr(got))
     got = select_batch([cand(11, 1, active=True), cand(12, 2), cand(13, 3)], 3)
     check("batch-skips-pr-with-an-active-run", got["selected"] == [12, 13]
-          and {"number": 11, "reason": "active"} in got["skipped"], repr(got))
+          and {"number": 11, "reason": "active"} in got["passed_over"], repr(got))
     # The batch size bounds the rounds in flight, not only the ones one
     # selecting run adds: a round outlasts the 10-minute schedule, so a
     # run that ignored the active ones would add 3 more every interval.
     got = select_batch([cand(11, 1, active=True), cand(12, 2, active=True),
                         cand(13, 3), cand(14, 4)], 3)
     check("batch-counts-active-runs-against-the-limit", got["selected"] == [13]
-          and {"number": 14, "reason": "over-batch"} in got["skipped"]
+          and {"number": 14, "reason": "over-batch"} in got["passed_over"]
           and got["fallback"] is False, repr(got))
     got = select_batch([cand(11, 1, active=True), cand(12, 2, active=True),
                         cand(13, 3, active=True), cand(14, 4), cand(15, 5, red)], 3)
@@ -424,7 +424,7 @@ def self_test():
     got = select_batch([cand(11, 1, pending_snapshot["snapshot"])], 3,
                        pending_snapshot.get("now"))
     check("batch-pending-is-never-the-fallback",
-          got["selected"] == [] and got["skipped"] == [{"number": 11, "reason": "pending"}],
+          got["selected"] == [] and got["passed_over"] == [{"number": 11, "reason": "pending"}],
           repr(got))
     check("batch-empty-selects-nothing", select_batch([], 3)["selected"] == [])
     for bad in (0, MAX_BATCH_SIZE + 1, "3", True, None):

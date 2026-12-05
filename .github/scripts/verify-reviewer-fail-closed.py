@@ -2310,8 +2310,8 @@ SELECT_READY_MUTATIONS = (
      'snapshot="$(gh pr view "$number"', 'snapshot="$(false "$number"', SELECT_READY_CASES[0]),
     ("the fallback is dropped", "jq -r '.selected[]'",
      "jq -r 'if .fallback then empty else .selected[] end'", SELECT_READY_CASES[1]),
-    ("a skip is not reported", "jq -r '.skipped[] | ",
-     "jq -r '.skipped[] | select(false) | ", SELECT_READY_CASES[4]),
+    ("a skip is not reported", "jq -r '.passed_over[] | ",
+     "jq -r '.passed_over[] | select(false) | ", SELECT_READY_CASES[4]),
 )
 
 

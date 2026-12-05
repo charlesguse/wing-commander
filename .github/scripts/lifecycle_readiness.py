@@ -181,7 +181,7 @@ def select_batch(candidates, limit, now=None):
     its unmet condition (spec 062 US1 scenario 4, #889).
 
     Returns {"selected": [numbers, oldest first], "fallback": bool,
-    "skipped": [{"number": int, "reason": str}]}."""
+    "passed_over": [{"number": int, "reason": str}]}."""
     if isinstance(limit, bool) or not isinstance(limit, int) \
             or not 1 <= limit <= MAX_BATCH_SIZE:
         raise ValueError("batch size must be an integer from 1 to {0}, got {1!r}".format(
@@ -196,22 +196,22 @@ def select_batch(candidates, limit, now=None):
         ordered.append(dict(cand, number=number))
 
     slots = limit - sum(1 for cand in ordered if cand.get("active"))
-    selected, skipped, fallback, ready_seen = [], [], None, False
+    selected, passed_over, fallback, ready_seen = [], [], None, False
     for cand in ordered:
         number = cand["number"]
         if cand.get("active"):
-            skipped.append({"number": number, "reason": "active"})
+            passed_over.append({"number": number, "reason": "active"})
             continue
         if cand.get("snapshot") is None:
-            skipped.append({"number": number, "reason": "unreadable"})
+            passed_over.append({"number": number, "reason": "unreadable"})
             fallback = number if fallback is None else fallback
             continue
         prefilter = select_prefilter(cand["snapshot"], now)
         if not prefilter["ready"]:
             if prefilter["pending"]:
-                skipped.append({"number": number, "reason": "pending"})
+                passed_over.append({"number": number, "reason": "pending"})
                 continue
-            skipped.append({"number": number,
+            passed_over.append({"number": number,
                             "reason": "unmet:" + (prefilter["unmet_reason"] or "unknown")})
             fallback = number if fallback is None else fallback
             continue
@@ -219,10 +219,10 @@ def select_batch(candidates, limit, now=None):
         if len(selected) < slots:
             selected.append(number)
         else:
-            skipped.append({"number": number, "reason": "over-batch"})
+            passed_over.append({"number": number, "reason": "over-batch"})
     if not ready_seen and fallback is not None:
-        return {"selected": [fallback], "fallback": True, "skipped": skipped}
-    return {"selected": selected, "fallback": False, "skipped": skipped}
+        return {"selected": [fallback], "fallback": True, "passed_over": passed_over}
+    return {"selected": selected, "fallback": False, "passed_over": passed_over}
 
 
 def evaluate(pr_number, review_gate, kill_switch_paused):
