@@ -123,3 +123,69 @@ Workflow comments are byte-compared by gates, so treat comment edits as code edi
 ## Implementation Strategy
 
 MVP is Setup, Foundational and User Story 1, plus the approval point recording (T011). That gives a series draft PR that merges without moving `main`. Add US3 next so the reference is not lost, then US2, US4 and US5, then US6 and the schedule. The switch stays off here until the maintainer follow-up.
+
+## Review Gate Round 1 Findings
+
+- [ ] Review finding: Series approval point is recorded on the default-branch checkout, where spec-meta.json doesn't exist
+
+  plan.yml's Record approval point (series) step runs before the spec-branch checkout, so record fails with exit 1 and no approval is ever written or committed.
+
+  - .github/workflows/plan.yml
+
+  Detail: Record step near line 693; spec-branch checkout only at about line 790. read_meta raises FileNotFoundError, the composite swallows the exit code, and the final review reports unreadable.
+
+- [ ] Review finding: load_pr hardcodes maintainer=True so the merger-is-maintainer precondition never fails
+
+  wc_approval_point.py never queries the merger's permission, and verify checks only the bot suffix, so any human who merges a draft spec PR gets a valid approval.
+
+  - .github/scripts/wc_approval_point.py
+
+  Detail: Line ~940 sets maintainer True. A non-maintainer with write access could merge and have the approval accepted, bypassing constitution V and FR-004.
+
+- [ ] Review finding: Finalize posts a changed-open/unreadable verdict only as a best-effort comment, not a blocking finding
+
+  The finalize.yml verdict comment uses continue-on-error and an untruncated diff, so a failed post (GitHub's 65536-character limit) leaves no open finding and an unreviewed spec change can merge.
+
+  - .github/workflows/finalize.yml
+
+  Detail: Around line 1401. T017, the contract and the data model require an open in-scope finding. Truncate $DIFF and feed the verdict into the findings or merge-gate path.
+
+- [ ] Review finding: unbuilt_specs_snapshot reads branches with per_page=100 and no pagination
+
+  Past 100 branches, spec/* branches are silently omitted from the Approved, unbuilt specs section, and each spec/ branch costs two extra API calls.
+
+  - .github/scripts/wc_board_status.py
+
+  Detail: Line ~1141. Paginate, or use the matching-refs endpoint for the spec/ prefix. Affects FR-016 and SC-008.
+
+- [ ] Review finding: Approval-point composite drops stderr, so refusal reasons never reach the plan report
+
+  action.yml captures only stdout with out=$(python3 ...), while the tool's refusal messages go to stderr, so the report shows an empty reason.
+
+  - .github/actions/wing-commander-approval-point/action.yml
+
+  Detail: Line ~119. Capture with 2>&1 or append stderr to result.
+
+- [ ] Review finding: Detect mode step makes one unpaginated jobs API call per historical scheduled run
+
+  auto-release.yml's mode step lists all completed scheduled runs with --paginate and calls .../jobs once per run, so cost grows without bound and a failed call under-counts the verification index.
+
+  - .github/workflows/auto-release.yml
+
+  Detail: Line ~1229. Bound the history or keep a persisted counter, and paginate the jobs read.
+
+- [ ] Review finding: record checks only that the draft PR base starts with spec/, not that it matches the head's slug
+
+  A draft PR spec-draft/137-x merged into spec/200-y passes the check and records an approval for the wrong spec.
+
+  - .github/scripts/wc_approval_point.py
+
+  Detail: Line ~973. Require base_ref == SPEC_PREFIX + head_ref[len(DRAFT_PREFIX):], as cleanup.yml does.
+
+- [ ] Review finding: Unrelated edit changed '} >> "$GITHUB_OUTPUT"' to '}>> "$GITHUB_OUTPUT"' in the spec-meta composite
+
+  A formatting-only change to a load-bearing line that gates byte-compare. Restore the space.
+
+  - .github/actions/wing-commander-spec-meta/action.yml
+
+  Detail: Line ~99.
