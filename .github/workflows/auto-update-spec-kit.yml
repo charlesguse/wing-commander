@@ -3359,6 +3359,22 @@ jobs:
           echo "action=report" >> "$GITHUB_OUTPUT"
           echo "act: opened rollback PR $pr_url restoring v$ROLLBACK_TARGET." >> "$GITHUB_STEP_SUMMARY"
 
+      # The rollback step above checked out the revert branch at the root, a
+      # git placement that can replace .wing-commander-pipeline with branch
+      # content. This guard removes the sidecar (and fails) when it is no
+      # longer the trusted checkout, so no later `./` step loads branch code
+      # from it. Same `if:` as the placement, no continue-on-error (spec 142).
+      - name: Verify the pipeline checkout survived the rollback step
+        id: rollback-guard
+        shell: bash
+        if: needs.health-check.outputs.pinned-ok == 'false'
+        env:
+          WC_PIPELINE_REF: ${{ steps.pipeline-ref.outputs.ref }}
+        run: |
+          p=.wing-commander-pipeline; want="$(cd "$GITHUB_WORKSPACE" && pwd -P)/$p"
+          if [ -L "$p" ] || [ ! -d "$p" ] || [ -L "$p/.git" ] || [ ! -d "$p/.git" ] || [ "$(git -C "$p" rev-parse --show-toplevel 2>/dev/null)" != "$want" ] || { [[ "${WC_PIPELINE_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "$(git -C "$p" rev-parse HEAD 2>/dev/null)" != "$(git -C "$p" rev-parse --verify -q "${WC_PIPELINE_REF}^{commit}" 2>/dev/null)" ]; }; then rm -rf -- "$p"; echo "::error::wing-commander: $p is no longer the trusted pipeline checkout (a symlink, a missing or replaced .git, or another commit): the rollback step replaced it. Removed it so no later step loads branch code from there (#611)."; exit 1; fi
+          git -C "$p" cat-file blob HEAD:.github/scripts/pipeline-checkout-guard.sh | bash -s
+
       # specs/049-single-home-release-idioms: the label/lookup/create-or-
       # comment mechanics above are now the shared _shared/durable-failure-
       # issue composite -- see
