@@ -26,13 +26,14 @@ To shrink a workflow, move a self-contained `run:` body into a step script
 (see wc_workflow_step_scripts.py) or a composite under .github/actions/.
 So that a step script stays one step's body, it also fails a step-script
 call whose script is missing, a step script no workflow calls, and one
-called from more than one step.
+called from more than one step, and a step script holding a `${{ }}`
+expression, which GitHub never expands outside a workflow's own text.
 
 --self-test writes a synthetic oversize workflow and a synthetic oversize
 composite into a scratch tree and asserts each fails, and that a file at
-exactly LIMIT passes; it also asserts a missing, an uncalled and a
-twice-called step script each fail, and runs wc_workflow_step_scripts.py's
-own self-test.
+exactly LIMIT passes; it also asserts a missing, an uncalled, a
+twice-called and an expression-holding step script each fail, and runs
+wc_workflow_step_scripts.py's own self-test.
 
 Usage: python3 .github/scripts/verify-workflow-size.py [--self-test]
 """
@@ -95,7 +96,17 @@ def step_script_problems(root="."):
         if not where:
             problems.append("::error::Gate 206: step script {0}/{1} is called by no workflow step".format(
                 wss.STEP_SCRIPT_DIR.replace(os.sep, "/"), name))
-        elif len(where) > 1:
+        else:
+            with open(os.path.join(step_dir, name), encoding="utf-8") as fh:
+                body = fh.read()
+            if "${{" in body:
+                problems.append("::error file={0}/{1},line={2}::Gate 206: step script {1} holds a "
+                                "`${{{{ }}}}` expression, which GitHub expands only in a workflow's own "
+                                "`run:` text: here it reaches bash as literal text. Pass the value "
+                                "through the step's env: instead".format(
+                                    wss.STEP_SCRIPT_DIR.replace(os.sep, "/"), name,
+                                    body[:body.index("${{")].count("\n") + 1))
+        if where and len(where) > 1:
             problems.append("::error::Gate 206: step script {0} is called from {1} steps ({2}); a step "
                             "script is one step's body -- share logic through a composite".format(
                                 name, len(where), ", ".join(where)))
@@ -138,6 +149,8 @@ def self_test():
             ("a missing step script", ["j-a.sh"], {}, "does not exist"),
             ("an uncalled step script", [], {"j-b.sh": ""}, "called by no workflow step"),
             ("a twice-called step script", ["j-c.sh", "j-c.sh"], {"j-c.sh": ""}, "called from 2 steps"),
+            ("a step script holding a ${{ }} expression", ["j-d.sh"],
+             {"j-d.sh": "set -u\njq -n '\"${{ github.ref }}\"'\n"}, "literal text"),
         )
         for label, called, present, want in cases:
             for name in os.listdir(step_dir):

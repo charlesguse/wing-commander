@@ -51,13 +51,16 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import unicodedata
 
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from wc_workflow_step_scripts import STEP_SCRIPT_DIR, read_workflow_text  # noqa: E402
 from board_route_backstop import (  # noqa: E402
     PIPELINE_STAGES, RATIONALE_MAX_CHARS, changed_line_count, contract_widened, diff_name_list,
     drafted_contract_widened, grounds_line, normalize_category, normalize_repo_path,
@@ -159,6 +162,63 @@ RATIONALE_CASES = [
 BOARD_LOOP = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), os.pardir, "workflows",
     "board-loop.yml")
+
+
+def board_loop_text(path=BOARD_LOOP):
+    """board-loop.yml's text with each select-job step body that moved into
+    .github/scripts/board-loop-steps/*.sh back in place: the one-home checks
+    below (inline workflow-path checks, `git diff --name-only` listings,
+    pasted hold prose or line counts) must see a paste in a moved body as a
+    paste in board-loop.yml. Never open() the file directly."""
+    return read_workflow_text(path)
+
+
+def moved_body_paste_failures():
+    """A `git diff --name-only` listing and an inline `.github/workflows/`
+    check, appended to each step script board-loop.yml calls, are each
+    caught as they are inline. Returns the failure count."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(BOARD_LOOP))))
+    with open(BOARD_LOOP, encoding="utf-8") as fh:
+        raw = fh.read()
+    called = sorted(set(re.findall(r"board-loop-steps/([A-Za-z0-9._-]+\.sh)", raw)))
+    if not called:
+        print("::error::verify-board-route-backstop: board-loop.yml calls no step script; "
+              "retire moved_body_paste_failures()")
+        return 1
+    pastes = ('changed_paths="$(git diff --name-only "$BASE_SHA" HEAD)"\n',
+              "if grep -q '^\\.github/workflows/' <<<\"$changed_paths\"; then exit 0; fi\n")
+    missed = []
+    with tempfile.TemporaryDirectory() as tmp:
+        shutil.copytree(os.path.join(root, STEP_SCRIPT_DIR), os.path.join(tmp, STEP_SCRIPT_DIR))
+        os.makedirs(os.path.join(tmp, ".github", "workflows"))
+        workflow = os.path.join(tmp, ".github", "workflows", "board-loop.yml")
+        with open(workflow, "w", encoding="utf-8") as fh:
+            fh.write(raw)
+
+        def problems():
+            text = board_loop_text(workflow)
+            return len(workflow_scope_single_home_problems(yaml.safe_load(text), text))
+
+        baseline = problems()
+        for name in called:
+            script = os.path.join(tmp, STEP_SCRIPT_DIR, name)
+            with open(script, encoding="utf-8") as fh:
+                original = fh.read()
+            for paste in pastes:
+                with open(script, "w", encoding="utf-8") as fh:
+                    fh.write(original + paste)
+                if problems() <= baseline:
+                    missed.append((name, paste.strip()))
+            with open(script, "w", encoding="utf-8") as fh:
+                fh.write(original)
+    for name, paste in missed:
+        print("::error::verify-board-route-backstop: `{0}` pasted into the moved step body "
+              "{1} was NOT caught".format(paste, name))
+    if not missed:
+        print("[ok] a listing or workflow-path check pasted into any moved step body is caught")
+    return len(missed)
+
+
 EXTRACTED_ASSIGN_RE = re.compile(r"^\s*extracted = (?!False\s*$)(.*)$",
                                  re.MULTILINE)
 NORMALIZE_IMPORT = "from board_route_backstop import normalize_category"
@@ -1170,8 +1230,8 @@ def run():
         failures += 1
         print("::error::verify-board-route-backstop: grounds_line() did not truncate long "
               "grounds (got {0} chars).".format(len(long_grounds)))
-    for problem in (route_grounds_wiring_problems(open(BOARD_LOOP, encoding="utf-8").read())
-                    + blocked_work_problems(open(BOARD_LOOP, encoding="utf-8").read())):
+    for problem in (route_grounds_wiring_problems(board_loop_text())
+                    + blocked_work_problems(board_loop_text())):
         failures += 1
         print("::error::verify-board-route-backstop: {0}".format(problem))
 
@@ -1478,9 +1538,9 @@ def run():
             print("::error::verify-board-route-backstop: mutation 'constitution re-adds the "
                   "retired Workflows-permission claim' was NOT caught.")
 
+    failures += moved_body_paste_failures()
     try:
-        with open(BOARD_LOOP, encoding="utf-8") as fh:
-            workflow_text = fh.read()
+        workflow_text = board_loop_text()
     except OSError as exc:
         workflow_text = ""
         failures += 1

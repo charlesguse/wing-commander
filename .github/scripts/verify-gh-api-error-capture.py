@@ -31,17 +31,22 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from wc_gh_capture import classify_failure_path, find_capture_sites  # noqa: E402
+from wc_workflow_step_scripts import STEP_SCRIPT_DIR  # noqa: E402
 
 
 def posix(path):
     return path.replace(os.sep, "/")
 
 
-def subject_files():
-    paths = (glob.glob(".github/workflows/*.yml")
-             + glob.glob(".github/workflows/*.yaml")
-             + glob.glob(".github/actions/**/action.yml", recursive=True)
-             + glob.glob(".github/actions/**/action.yaml", recursive=True))
+def subject_files(root="."):
+    """Every workflow and composite action, and every workflow step script:
+    a `run:` body moved out of its workflow (wc_workflow_step_scripts.py)
+    is scanned as the raw shell text it is, at its own line numbers."""
+    pats = (".github/workflows/*.yml", ".github/workflows/*.yaml",
+            ".github/actions/**/action.yml", ".github/actions/**/action.yaml",
+            os.path.join(STEP_SCRIPT_DIR, "*.sh"))
+    paths = [os.path.relpath(p, root) for pat in pats
+             for p in glob.glob(os.path.join(root, pat), recursive=True)]
     return sorted(set(posix(p) for p in paths))
 
 
@@ -282,6 +287,23 @@ def self_test():
         else:
             problems.append((label, ["mutation survived: no fixture noticed"]))
             print("SURVIVED {0}".format(label))
+
+    # A `run:` body moved into a step script is a subject of its own: its
+    # workflow shows only the one-line call (wc_workflow_step_scripts.py).
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        for rel in (".github/workflows/w.yml",
+                    os.path.join(STEP_SCRIPT_DIR, "j-s.sh")):
+            os.makedirs(os.path.dirname(os.path.join(td, rel)), exist_ok=True)
+            open(os.path.join(td, rel), "w", encoding="utf-8").close()
+        got = subject_files(td)
+        want = [".github/scripts/board-loop-steps/j-s.sh", ".github/workflows/w.yml"]
+        if got != want:
+            problems.append(("step scripts are subjects",
+                             ["subject_files() gave {0!r}, want {1!r}".format(got, want)]))
+            print("FAIL  step scripts are subjects")
+        else:
+            print("ok    step scripts are subjects")
 
     print()
     if problems:

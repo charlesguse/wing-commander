@@ -120,6 +120,7 @@ from collections import namedtuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from wc_shell_harness import use_utf8_stdout  # noqa: E402
+import wc_workflow_step_scripts as wss  # noqa: E402
 
 import yaml  # noqa: E402
 
@@ -483,25 +484,38 @@ def check_job_scope(root, path, token_re):
             run = str(step.get("run") or "")
             if not run:
                 continue
-            run_lines = run.split("\n")
-            first_line = run_lines[0] if run_lines else ""
-            offset = text.find(first_line, cursor) if first_line else -1
-            if offset == -1:
-                # Fallback: text.find from the start, so a step this
-                # cursor-based search cannot place still gets SOME line
-                # number rather than none.
-                offset = text.find(first_line) if first_line else 0
-                offset = max(offset, 0)
+            where = path
+            script = wss.step_script_relpath(run)
+            if script is not None:
+                # A body moved into a step script (wc_workflow_step_scripts.py)
+                # is still this job's step: read it, and report its own lines.
+                try:
+                    body = wss.step_script_body(run, os.path.join(root, path))
+                except OSError as e:
+                    raise GateParseError(f"{path}: job {job!r} calls step script "
+                                         f"{script}, which cannot be read ({e})") from e
+                run_lines = (body[:-1] if body.endswith("\n") else body).split("\n")
+                where, base_line = script, 1
             else:
-                cursor = offset + len(first_line)
-            base_line = line_of(text, offset)
+                run_lines = run.split("\n")
+                first_line = run_lines[0] if run_lines else ""
+                offset = text.find(first_line, cursor) if first_line else -1
+                if offset == -1:
+                    # Fallback: text.find from the start, so a step this
+                    # cursor-based search cannot place still gets SOME line
+                    # number rather than none.
+                    offset = text.find(first_line) if first_line else 0
+                    offset = max(offset, 0)
+                else:
+                    cursor = offset + len(first_line)
+                base_line = line_of(text, offset)
 
             for line in run_lines:
                 for label in _extract_creates(line):
                     created.add(label)
             for idx, label in _iter_applies(run_lines, token_re):
                 if label not in created:
-                    findings.append(Finding(path, job, label, base_line + idx))
+                    findings.append(Finding(where, job, label, base_line + idx))
     return findings
 
 
@@ -625,6 +639,31 @@ def selftest_missing_create_fails():
                "--add-label \"board:stalled\"\n")
         findings, hard = evaluate(tmp)
         _assert_finding_for(case, findings, hard, "board:stalled", job="x")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def selftest_step_script_body_is_scanned():
+    case = ("a run: body moved into a step script is still its job's step: "
+            "an apply there with no create fails at the script's own line, "
+            "and an earlier inline create in the job covers it")
+    tmp = tempfile.mkdtemp(prefix="wc-board-label-")
+    try:
+        _write(tmp, ".github/scripts/board-loop-steps/x-s.sh",
+               "set -uo pipefail\n"
+               "gh issue edit \"$N\" -R \"$GITHUB_REPOSITORY\" --add-label \"board:stalled\"\n")
+        head = "on: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n"
+        call = "      - run: bash -e .github/scripts/board-loop-steps/x-s.sh\n"
+        _write(tmp, BOARD_LOOP_FILE, head + call)
+        findings, hard = evaluate(tmp)
+        _assert_finding_for(case, findings, hard, "board:stalled", job="x",
+                            path=".github/scripts/board-loop-steps/x-s.sh")
+        if [f.line for f in findings] != [2]:
+            fail(f"[{case}] the finding is not at the step script's line 2: {findings}")
+        _write(tmp, BOARD_LOOP_FILE, head +
+               "      - run: gh label create \"board:stalled\" --force\n" + call)
+        findings, hard = evaluate(tmp)
+        _assert_clean(case + " (created earlier)", findings, hard)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1242,6 +1281,7 @@ def run_selftest():
     selftest_real_composite_reads_any_whitespace_between_labels()
     selftest_same_job_inline_create_passes()
     selftest_missing_create_fails()
+    selftest_step_script_body_is_scanned()
     selftest_spec_request_missing_create_fails()
     selftest_composite_creates_are_derived_not_hardcoded()
     selftest_composite_call_covers_later_applies()
