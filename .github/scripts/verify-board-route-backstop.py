@@ -269,7 +269,17 @@ NO_CHANGE_DIFF = 'git diff --quiet "$BASE_SHA" HEAD --'
 NO_CHANGE_GATE = "steps.no-change-hold.outputs.held == 'false'"
 # The hold posts the fixer's "issue" part as its reason, so the schema
 # must ask for the blocker there (code review of #1552).
-FIXER_ISSUE_PART = '"issue": "what the issue is, in one sentence; when you commit nothing, what the fix waits on"'
+FIXER_ISSUE_PART = ('"issue": "what the issue is, in one sentence; when you commit nothing, '
+                    'why (what the fix waits on, or that main already fixes it)"')
+# A fixer that ran unhealthy (a 429, the turn ceiling) and committed
+# nothing made no choice: it fails the step and is never stalled, and
+# its verdict reaches fix through a fix-agent output (code review of #1552).
+AGENT_VERDICT_OUTPUT = ("agent-verdict", "${{ steps.fix-verdict.outputs.verdict }}")
+AGENT_VERDICT_ENV = ("AGENT_VERDICT", "${{ needs.fix-agent.outputs.agent-verdict }}")
+UNHEALTHY_CHECK = 'if [ "${AGENT_VERDICT:-}" != "healthy" ]; then'
+STALL_CALL = 'board_item_marker.py" --step stalled'
+# A failed no-change check must not read as a gate-suite pass either.
+NO_CHANGE_FAILED_LABEL = "steps.no-change-hold.outcome == 'failure' && 'fix: no-change check failed'"
 # Only a real change (git diff exit 1) is held=false; any other non-zero
 # exit fails the step (code review of #1552).
 NO_CHANGE_BRANCHES = (('if [ "$rc" -eq 1 ]; then', 'echo "held=false" >> "$GITHUB_OUTPUT"'),
@@ -338,6 +348,21 @@ def blocked_work_problems(workflow_text):
             problems.append("board-loop.yml fix job: no-change-hold does not branch {0!r} -> "
                             "{1!r}: only a real change may be pushed, and an unreadable diff "
                             "must fail the step (#1489)".format(cond, then or "exit 1"))
+    agent_outputs = doc["jobs"]["fix-agent"].get("outputs") or {}
+    hold_env = hold.get("env") or {}
+    if (agent_outputs.get(AGENT_VERDICT_OUTPUT[0]) != AGENT_VERDICT_OUTPUT[1]
+            or hold_env.get(AGENT_VERDICT_ENV[0]) != AGENT_VERDICT_ENV[1]):
+        problems.append("board-loop.yml: no-change-hold does not read the fixer's agent verdict "
+                        "(fix-agent output {0}: {1}; step env {2}: {3}) (#1489)".format(
+                            *(AGENT_VERDICT_OUTPUT + AGENT_VERDICT_ENV)))
+    at = stripped.index(UNHEALTHY_CHECK) if UNHEALTHY_CHECK in stripped else -1
+    stall_at = next((i for i, ln in enumerate(stripped) if STALL_CALL in ln), -1)
+    if (at < 0 or stall_at < 0 or at > stall_at
+            or not any(ln == "exit 1" for ln in stripped[at + 1:at + 4])):
+        problems.append("board-loop.yml fix job: no-change-hold does not fail on an unhealthy "
+                        "fixer ({0!r} -> exit 1) before it stalls the item: a 429 or a turn "
+                        "ceiling would be held as a choice to commit nothing (#1489)".format(
+                            UNHEALTHY_CHECK))
     label = " ".join(str(((next((st for st in doc["jobs"]["fix"]["steps"]
                                   if isinstance(st, dict)
                                   and st.get("name") == "Record run outcome (fix)"), {})
@@ -346,6 +371,10 @@ def blocked_work_problems(workflow_text):
         problems.append("board-loop.yml fix job: the run-outcome record does not label a "
                         "no-change hold ({0!r}), so a stall reads as 'fix: gate-suite pass' "
                         "(#1489)".format(NO_CHANGE_RUN_LABEL))
+    if NO_CHANGE_FAILED_LABEL not in label:
+        problems.append("board-loop.yml fix job: the run-outcome record does not label a failed "
+                        "no-change check ({0!r}), so it reads as 'fix: gate-suite pass' "
+                        "(#1489)".format(NO_CHANGE_FAILED_LABEL))
     if NO_CHANGE_GATE not in str((fix_steps.get("push-hold") or {}).get("if", "")):
         problems.append("board-loop.yml fix job: push-hold (and so the push) does not wait on "
                         "{0} (#1489)".format(NO_CHANGE_GATE))
@@ -1409,6 +1438,12 @@ def run():
                  '--from-step "fix (no change)"\n          echo "held=false"'),
                 ("fixer schema's issue part drops the blocker",
                  FIXER_ISSUE_PART, '"issue": "what the issue is, in one sentence"'),
+                ("fix-agent exports no agent verdict",
+                 "      agent-verdict: ${{ steps.fix-verdict.outputs.verdict }}\n", ""),
+                ("no-change hold stalls an unhealthy fixer",
+                 UNHEALTHY_CHECK, 'if false; then'),
+                ("a failed no-change check is labelled a gate-suite pass",
+                 "                " + NO_CHANGE_FAILED_LABEL + " ||\n", ""),
                 ("no-change hold pushes an unchanged branch",
                  'if [ "$rc" -eq 1 ]; then', 'if [ "$rc" -eq 0 ]; then'),
                 ("no-change hold pushes on an unreadable diff",
