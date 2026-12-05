@@ -100,6 +100,10 @@ Workflow comments are byte-compared by gates, so treat comment edits as code edi
 - [ ] T032 [maintainer] After T031 merges, set the repository variable `WING_COMMANDER_SPEC_LAYOUT` to `series` (FR-014)
 - [ ] T033 [maintainer] Post-merge proof: dispatch one series lifecycle and the daily end-to-end run, and record that the draft PR base was `spec/NNN-slug`, `main` did not move, and the final review reported the approval verdict
 
+## Phase 12: Convergence
+
+- [ ] T034 Pass the layout derived by `detect` in `.github/workflows/auto-release.yml` (`needs.detect.outputs.layout`) to the end-to-end verification so the test repository's lifecycle actually runs under that layout, and record it in the verdict beside `mode`; today it is only derived and reported in the step summary per FR-020 (partial)
+
 ## Dependencies & Execution Order
 
 - Phase 1 then Phase 2 block everything. T003 before T006; T005 before T006.
