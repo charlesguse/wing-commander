@@ -14,6 +14,12 @@ Subcommands (JSON on stdin, JSON or one word on stdout):
   outcome  {run, rerun_started, open_issue}                -> outcome object
   body     {open_body, jobs, run_url, head, last_green_head, commits}
                                                            -> {title, body, gates}
+  evidence {labels, body, latest_run, jobs}                -> red_main close evidence
+  jobs     [`gh api .../actions/runs/ID/jobs --paginate` pages] -> [job, ...]
+           (the one home of the job listing: pages are concatenated objects)
+  latest-run [`gh run list --json ...,event,headBranch` array] -> the newest
+           default-branch run as JSON, or nothing (a pull-request run is
+           never one: DEFAULT_BRANCH_EVENTS below is the one allow-list)
 Exit is 0 for every decision (ignored and passed runs included); non-zero only
 for a malformed input, which is a tool fault and must be loud.
 """
@@ -32,6 +38,7 @@ FORWARD_ONLY = ("Forward-only: this item records the red run(s) above. It is clo
 
 _GATE_STEP_RE = re.compile(r"^\s*Gate\s+(\d+)\b", re.IGNORECASE)
 _FAILED = {"failure", "timed_out", "startup_failure"}
+NO_FAILED_JOB = "step:(unknown) / (no failed job found)"
 # FR-001's default-branch triggers. A pull-request run is never one (FR-004),
 # even when its head branch is named `main` (a fork's `main`, say): the
 # workflow_run `branches:` filter and head_branch match that run too, so the
@@ -80,6 +87,19 @@ def outcome(run, rerun_started=None, open_issue=None):
     return result
 
 
+def _name(text, fallback):
+    """A run's job or step name as the managed block stores it: one line,
+    whitespace collapsed, so parse() reads back exactly what was rendered and
+    a stored entry matches the same gate reported by a later run."""
+    return " ".join((text or "").split()) or fallback
+
+
+def _entry(job_name, step_name):
+    match = _GATE_STEP_RE.match(step_name)
+    return ("gate:Gate " + match.group(1) if match
+            else "step:{0} / {1}".format(job_name, step_name))
+
+
 def gates_from_jobs(jobs):
     """Failed gates of a run, never empty (FR-005). A failed step whose name
     starts `Gate N` is `gate:Gate N`; any other failed step is
@@ -88,28 +108,56 @@ def gates_from_jobs(jobs):
     `step:(unknown) / (no failed job found)`."""
     gates = []
     for job in jobs or []:
-        job_name = job.get("name") or "(unnamed job)"
+        job_name = _name(job.get("name"), "(unnamed job)")
         failed_steps = [s for s in job.get("steps") or [] if s.get("conclusion") in _FAILED]
         for step in failed_steps:
-            step_name = step.get("name") or "(unnamed step)"
-            match = _GATE_STEP_RE.match(step_name)
-            gates.append("gate:Gate " + match.group(1) if match
-                         else "step:{0} / {1}".format(job_name, step_name))
+            gates.append(_entry(job_name, _name(step.get("name"), "(unnamed step)")))
         if not failed_steps and job.get("conclusion") in _FAILED:
             gates.append("step:{0} / (job)".format(job_name))
     gates = list(dict.fromkeys(gates))
-    return gates or ["step:(unknown) / (no failed job found)"]
+    return gates or [NO_FAILED_JOB]
+
+
+def passed_gates(jobs):
+    """Entries a run shows as having run and passed: a step that concluded
+    `success`, or a job that did (its `(job)` entry). A skipped, cancelled or
+    never-run gate is not in it."""
+    passed = []
+    for job in jobs or []:
+        job_name = _name(job.get("name"), "(unnamed job)")
+        if job.get("conclusion") == "success":
+            passed.append("step:{0} / (job)".format(job_name))
+        for step in job.get("steps") or []:
+            if step.get("conclusion") == "success":
+                passed.append(_entry(job_name, _name(step.get("name"), "(unnamed step)")))
+    return list(dict.fromkeys(passed))
+
+
+def latest_run(runs):
+    """The newest run in `runs` (newest first, as `gh run list` gives them)
+    started by a default-branch event on the default branch, or None. A
+    pull-request run from a branch named `main` (a fork's) is never one."""
+    for run in runs or []:
+        if run.get("event") not in DEFAULT_BRANCH_EVENTS:
+            continue
+        if run.get("headBranch", DEFAULT_BRANCH) != DEFAULT_BRANCH:
+            continue
+        return run
+    return None
 
 
 def suspects(head, last_green_head, commits):
     """`commits` is main's history, newest first. The suspect is the head;
-    since-last-green lists every commit after the last green head, or None
-    ("no earlier green run found") when it is unknown or not in `commits`."""
+    since-last-green lists the head and every commit after the last green
+    head up to it (commits that landed after the head are not suspects), or
+    None ("no earlier green run found") when either is not in `commits` or
+    the last green is not older than the head."""
     commits = list(commits or [])
-    if last_green_head and last_green_head in commits:
-        since = commits[:commits.index(last_green_head)]
-    else:
-        since = None
+    since = None
+    if head and last_green_head and head in commits and last_green_head in commits:
+        start, stop = commits.index(head), commits.index(last_green_head)
+        if start < stop:
+            since = commits[start:stop]
     return {"suspect": head, "since_last_green": since}
 
 
@@ -200,22 +248,64 @@ def close_evidence(payload):
     `red_main_green` ground reads. {labels, body, latest_run: {url, conclusion},
     jobs} -> {} for an issue not labelled `red-main`, else {gates, latest_run:
     {url, conclusion, failed_gates}}. `jobs` are the latest run's jobs; an absent
-    run stays absent so an unreadable run never closes the item."""
+    run stays absent so an unreadable run never closes the item.
+
+    A listed gate is green only if the run shows it ran and passed
+    (passed_gates): one that was skipped, cancelled or never ran is reported
+    in failed_gates, so it never reads as green. A failure on the run's first
+    attempt is not evidence either (`unconfirmed`): FR-002 re-runs it."""
     if "red-main" not in (payload.get("labels") or []):
         return {}
     run = payload.get("latest_run") or {}
-    latest = {"url": run.get("url"), "conclusion": run.get("conclusion"), "failed_gates": []}
-    if run.get("conclusion") == "failure":
-        latest["failed_gates"] = gates_from_jobs(payload.get("jobs"))
-    return {"gates": parse(payload.get("body"))["gates"], "latest_run": latest}
+    gates = parse(payload.get("body"))["gates"]
+    conclusion = run.get("conclusion")
+    if conclusion == "failure" and int(run.get("attempt") or 1) < 2:
+        conclusion = "unconfirmed"
+    latest = {"url": run.get("url"), "conclusion": conclusion, "failed_gates": []}
+    if conclusion in ("success", "failure"):
+        jobs = payload.get("jobs")
+        failed = gates_from_jobs(jobs) if conclusion == "failure" else []
+        passed = set(passed_gates(jobs))
+        if conclusion == "success":
+            passed.add(NO_FAILED_JOB)
+        failed += [g for g in gates if g not in passed]
+        latest["failed_gates"] = list(dict.fromkeys(failed))
+    return {"gates": gates, "latest_run": latest}
+
+
+def jobs_from_pages(text):
+    """Every job of a run from `gh api .../jobs --paginate` output, which is
+    one `{"total_count", "jobs": [...]}` object per page, concatenated."""
+    decoder, jobs, pos = json.JSONDecoder(), [], 0
+    text = text or ""
+    while True:
+        while pos < len(text) and text[pos].isspace():
+            pos += 1
+        if pos >= len(text):
+            return jobs
+        page, pos = decoder.raw_decode(text, pos)
+        jobs += page["jobs"]
 
 
 def main(argv):
-    if len(argv) != 2 or argv[1] not in ("decide", "outcome", "body", "evidence"):
-        print("usage: red_main_handoff.py decide|outcome|body|evidence < input.json", file=sys.stderr)
+    commands = ("decide", "outcome", "body", "evidence", "latest-run", "jobs")
+    if len(argv) != 2 or argv[1] not in commands:
+        print("usage: red_main_handoff.py {0} < input.json".format("|".join(commands)),
+              file=sys.stderr)
         return 2
+    if argv[1] == "jobs":
+        text = sys.stdin.read()
+        if not text.strip():
+            print("red_main_handoff.py jobs: no pages on stdin", file=sys.stderr)
+            return 1
+        print(json.dumps(jobs_from_pages(text)))
+        return 0
     payload = json.load(sys.stdin)
-    if argv[1] == "evidence":
+    if argv[1] == "latest-run":
+        run = latest_run(payload)
+        if run is not None:
+            print(json.dumps(run))
+    elif argv[1] == "evidence":
         print(json.dumps(close_evidence(payload)))
     elif argv[1] == "decide":
         print(decide(payload))

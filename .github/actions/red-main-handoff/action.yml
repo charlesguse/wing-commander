@@ -112,9 +112,12 @@ runs:
 
         failed=0
         if [ "$file" = "true" ] || [ "$update" = "true" ]; then
-          jobs_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" --paginate --jq '.jobs[]' | jq -s '.') || exit 1
+          jobs_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" --paginate | python3 "$script" jobs) || exit 1
           # The suite's previous green run, and main's recent history, for the suspects.
-          last_green=$(gh run list -R "$GITHUB_REPOSITORY" --workflow "$SUITE_WORKFLOW_FILE" --branch main --status success --limit 1 --json headSha --jq '.[0].headSha // empty') || last_green=""
+          # latest-run keeps only a default-branch event's run: a fork's
+          # pull-request run from a branch named main is never the last green.
+          last_green=$(gh run list -R "$GITHUB_REPOSITORY" --workflow "$SUITE_WORKFLOW_FILE" --branch main --status success --limit 20 --json headSha,event,headBranch \
+            | python3 "$script" latest-run | jq -r '.headSha // empty') || last_green=""
           commits=$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=main&per_page=100" --jq '[.[].sha]') || commits='[]'
           payload=$(jq -n --argjson open "$open_issue" --argjson jobs "$jobs_json" --arg url "$RUN_URL" \
             --arg head "$HEAD_SHA" --arg green "$last_green" --argjson commits "$commits" \

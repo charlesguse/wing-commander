@@ -24,10 +24,11 @@ import sys
 
 
 def _changed_lines(patch):
+    """Added and removed lines of a pull-request file patch. GitHub's API
+    patches carry hunks only, no `---`/`+++` file headers, so a line starting
+    `---` is a removed line whose content starts `--` and is kept."""
     added, removed = [], []
     for line in (patch or "").splitlines():
-        if line.startswith("+++") or line.startswith("---"):
-            continue
         if line.startswith("+"):
             added.append(line[1:])
         elif line.startswith("-"):
@@ -105,24 +106,61 @@ def gate_script(suite_text, gate):
     return None
 
 
+TESTS_DIR = ".github/scripts/tests/"
+# `os.path.join(..., "tests", "<dir>")` or a literal `tests/<dir>` in a verifier.
+_FIXTURE_REF_RES = (re.compile(r"""["']tests["']\s*,\s*["']([A-Za-z0-9_.-]+)["']"""),
+                    re.compile(r"""\btests/([A-Za-z0-9_.-]+)"""))
+
+
+def _script_text(script, scripts_dir, script_texts):
+    if script in (script_texts or {}):
+        return script_texts[script]
+    if not scripts_dir:
+        return None
+    try:
+        with open(os.path.join(scripts_dir, script), encoding="utf-8") as fh:
+            return fh.read()
+    except (OSError, ValueError):
+        return None
+
+
+def fixtures_dirs(script, scripts_dir, script_texts=None):
+    """The fixture directories of verifier `script`: tests/<stem>/ plus every
+    tests/<dir> its own text names, read from `scripts_dir` (main's copy of
+    .github/scripts) or `script_texts` ({name: text}). A verifier whose text
+    cannot be read may keep its fixtures anywhere, so all of tests/ counts as
+    its fixtures (fail closed)."""
+    stem = script[len("verify-"):-len(".py")]
+    dirs = [TESTS_DIR + stem + "/"]
+    text = _script_text(script, scripts_dir, script_texts)
+    if text is None:
+        return [TESTS_DIR]
+    for pattern in _FIXTURE_REF_RES:
+        dirs += [TESTS_DIR + name + "/" for name in pattern.findall(text)]
+    return list(dict.fromkeys(dirs))
+
+
 def weakens_for_gates(payload):
     """{gates: [managed-block entries], suite_workflow, suite_text, waiver_paths,
-    files: [{path,status,patch}]} -> weakens() over each gate, combined. A
-    gate whose script cannot be found, or a `step:` gate, is judged on the
+    scripts_dir, script_texts, files: [{path,status,patch}]} -> weakens()
+    over each gate, combined; a recognised gate's fixtures are
+    fixtures_dirs(). A gate whose script cannot be found, or a `step:` gate, is judged on the
     suite workflow alone (any `if:` / `continue-on-error:` change still counts),
     so an unrecognised gate is never silently waved through."""
     reasons = []
     for gate in payload.get("gates") or [None]:
         script = gate_script(payload.get("suite_text"), gate) if gate else None
-        stem = script[len("verify-"):-len(".py")] if script else ""
-        result = weakens({
-            "gate_script": ".github/scripts/" + script if script else "",
-            "fixtures_dir": ".github/scripts/tests/{0}/".format(stem) if stem else "",
-            "waiver_paths": payload.get("waiver_paths") or [],
-            "suite_workflow": payload.get("suite_workflow") or "",
-            "files": payload.get("files") or [],
-        })
-        reasons += result["reasons"]
+        dirs = (fixtures_dirs(script, payload.get("scripts_dir"), payload.get("script_texts"))
+                if script else [""])
+        for fixtures_dir in dirs:
+            result = weakens({
+                "gate_script": ".github/scripts/" + script if script else "",
+                "fixtures_dir": fixtures_dir,
+                "waiver_paths": payload.get("waiver_paths") or [],
+                "suite_workflow": payload.get("suite_workflow") or "",
+                "files": payload.get("files") or [],
+            })
+            reasons += result["reasons"]
         if not script:
             # Unrecognised gate: any edit to a verifier or its fixtures counts.
             for entry in payload.get("files") or []:

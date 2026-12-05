@@ -8,7 +8,9 @@
 ## `red_main_handoff.py`
 - `decide(run) -> action` (table in data-model.md); `run` carries `event`, and any event outside FR-001's list is `ignore`.
 - `gates_from_jobs(jobs) -> list[str]` never empty.
-- `suspects(head, last_green_head, commits) -> dict`.
+- `suspects(head, last_green_head, commits) -> dict`: since-last-green runs from the head back to (not including) the last green head; commits newer than the head are never listed, and a last green that is not older than the head is "no earlier green run found".
+- `latest_run(runs)` (`latest-run` subcommand) is the one home of the default-branch event allow-list: the composite's last-green lookup and the board loop's close evidence both read runs through it.
+- `close_evidence(payload)` (`evidence` subcommand): a listed gate counts as green only when the run shows it ran and passed; a skipped, cancelled or never-run gate is reported failed, and a failure on attempt 1 is not evidence.
 - `render(body_state) / merge(open_body, new_state)` set-union of gates, runs, suspects.
 - Exit 0 always for ignored/passed; non-zero only for tool faults (loud).
 
@@ -18,4 +20,4 @@
 - Merge: `weakens_gate` true -> review done, `board:stalled` hold, no merge.
 
 ## Fixtures (FR-015), one failure branch each
-rerun-first-failure, pass-on-rerun, rerun-cannot-start, cancelled, non-main, pull-request-named-main, file-new, update-open, update-held-no-dispatch, non-gate-step-named, select-first, select-behind-in-flight, close-on-green, no-close-when-one-red, weakening-script/fixture/waiver/step-delete/if/continue-on-error/args.
+rerun-first-failure, pass-on-rerun, rerun-cannot-start, cancelled, non-main, pull-request-named-main, file-new, update-open, update-held-no-dispatch, non-gate-step-named, select-first, select-behind-in-flight, close-on-green, no-close-when-one-red, weakening-script/fixture/waiver/step-delete/if/continue-on-error/args; verify-red-main-handoff.py's REQUIRED set is the full list.
