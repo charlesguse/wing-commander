@@ -5,21 +5,34 @@ description: >-
   .github/scripts/wc_approval_point.py; callers use this action's outputs.
 inputs:
   mode:
-    description: record, verify or diff
+    description: record, verify, diff or find-pr
     required: true
   spec-dir:
-    description: The feature's spec directory, e.g. specs/137-spec-off-main
-    required: true
+    description: The feature's spec directory, e.g. specs/137-spec-off-main (all modes but find-pr)
+    required: false
+    default: ''
+  slug:
+    description: The feature's slug, NNN-name (find-pr mode only)
+    required: false
+    default: ''
   pr:
     description: The merged draft spec PR number (record mode only)
     required: false
     default: ''
+  spec-prefix:
+    description: The configured feature-branch prefix (the stage's spec-prefix input)
+    required: false
+    default: spec/
+  draft-prefix:
+    description: The configured draft-branch prefix (the stage's spec-draft-prefix input)
+    required: false
+    default: spec-draft/
 outputs:
   exit-code:
-    description: Exit code of wc_approval_point.py (0/2/3 record; 0/10/11/1 verify and diff)
+    description: Exit code of wc_approval_point.py (0/2/3 record; 0/10/11/1 verify and diff; 0/4/1 find-pr)
     value: ${{ steps.run.outputs.exit-code }}
   result:
-    description: Stdout of the tool (JSON verdict for verify, unified diff for diff)
+    description: Stdout of the tool (JSON verdict for verify, unified diff for diff, the PR number for find-pr)
     value: ${{ steps.run.outputs.result }}
 runs:
   using: composite
@@ -30,10 +43,14 @@ runs:
         MODE: ${{ inputs.mode }}
         SPEC_DIR: ${{ inputs.spec-dir }}
         PR: ${{ inputs.pr }}
+        SLUG: ${{ inputs.slug }}
+        SPEC_PREFIX: ${{ inputs.spec-prefix }}
+        DRAFT_PREFIX: ${{ inputs.draft-prefix }}
         GH_TOKEN: ${{ github.token }}
       run: |
         set +e
-        args=("$MODE" --spec-dir "$SPEC_DIR")
+        args=("$MODE" --spec-prefix "$SPEC_PREFIX" --draft-prefix "$DRAFT_PREFIX")
+        if [ "$MODE" = find-pr ]; then args+=(--slug "$SLUG"); else args+=(--spec-dir "$SPEC_DIR"); fi
         if [ "$MODE" = record ]; then args+=(--pr "$PR"); fi
         out=$(python3 "${GITHUB_ACTION_PATH}/../../scripts/wc_approval_point.py" "${args[@]}" 2>"${RUNNER_TEMP:-/tmp}/approval-point.err")
         code=$?

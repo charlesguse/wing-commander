@@ -126,26 +126,41 @@ jobs:
           CONTAINER_PAUSED: ${{ vars.WING_COMMANDER_AUTO_RELEASE_E2E_CONTAINER_PAUSED == 'true' }}
         run: |
           set -uo pipefail
-          # Spec 137 (FR-020, research.md D12): a count of the scheduled
-          # verifications that actually ran -- completed scheduled runs whose
-          # verify-e2e job was not skipped -- NOT calendar days, so a quiet
-          # or skipped day never shifts the pattern (and no year seam
-          # exists, SC-009). layout = index % 2, runner = (index / 2) % 2:
-          # four combinations in four runs, each layout in any two
-          # consecutive runs. An unreadable history counts as zero and says
-          # so; it never fails detect.
+          # Spec 137 (FR-020, research.md D12): the index of this run among
+          # the scheduled verifications that actually ran -- NOT calendar
+          # days, so a quiet or skipped day never shifts the pattern (and no
+          # year seam exists, SC-009). layout = index % 2, runner =
+          # (index / 2) % 2: four combinations in four runs, each layout in
+          # any two consecutive runs. The index is the previous
+          # verification's own index plus one, read off that run's
+          # "Verification index N" step below -- never a count of the
+          # retained run history, which stops growing once the retention
+          # window is full and would freeze the rotation. Runs are listed
+          # newest first; the first completed scheduled run whose
+          # verify-e2e ran is the previous verification. None found (a
+          # fresh repository), or one with no marker (it predates the
+          # marker), starts at zero; an unreadable history counts as zero
+          # and says so. Never fails detect.
           verified_index=0
           if ! ids="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/workflows/auto-release.yml/runs?event=schedule&status=completed&per_page=100" --jq '.workflow_runs[].id' 2>/dev/null)"; then
             ids=""
-            echo "detect: the scheduled-run history was unreadable; counting zero verifications." >> "$GITHUB_STEP_SUMMARY"
+            echo "detect: the scheduled-run history was unreadable; starting the verification index at zero." >> "$GITHUB_STEP_SUMMARY"
           fi
           for rid in $ids; do
-            if ! ran="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/jobs?per_page=100" --jq '.jobs[] | select(.name == "verify-e2e" and (.conclusion == "success" or .conclusion == "failure")) | .id' 2>/dev/null)"; then
-              ran=""
-              echo "detect: the jobs of scheduled run ${rid} were unreadable; it is not counted, so the layout/mode index may be off by one." >> "$GITHUB_STEP_SUMMARY"
+            if ! seen="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/jobs?per_page=100" --jq '.jobs[] | if .name == "verify-e2e" and (.conclusion == "success" or .conclusion == "failure") then "ran" elif .name == "detect" then (.steps[]?.name // "" | select(startswith("Verification index ")) | "index " + ltrimstr("Verification index ")) else empty end' 2>/dev/null)"; then
+              echo "detect: the jobs of scheduled run ${rid} were unreadable; looking further back for the previous verification." >> "$GITHUB_STEP_SUMMARY"
+              continue
             fi
-            [ -n "$ran" ] && verified_index=$(( verified_index + 1 ))
+            printf '%s\n' "$seen" | grep -qx ran || continue
+            prev="$(printf '%s\n' "$seen" | sed -n 's/^index \([0-9][0-9]*\)$/\1/p' | head -n 1)"
+            if [ -n "$prev" ]; then
+              verified_index=$(( prev + 1 ))
+            else
+              echo "detect: the previous verification (run ${rid}) recorded no verification index; starting at zero." >> "$GITHUB_STEP_SUMMARY"
+            fi
+            break
           done
+          echo "index=$verified_index" >> "$GITHUB_OUTPUT"
           if [ $(( (verified_index / 2) % 2 )) -eq 0 ]; then
             mode=default-runner
           else
@@ -172,6 +187,13 @@ jobs:
           if [ "$paused" = "true" ]; then
             echo "detect: container leg paused -- the four-combination (mode x layout) coverage obligation is dropped; layout alternation continues on the default runner." >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      # Spec 137 (FR-020): this run's verification index, carried in the
+      # step's own name so the next run's mode step reads it back through
+      # the jobs API (the only per-run record the API keeps that detect can
+      # write with a read-only token). Never rename it without that reader.
+      - name: "Verification index ${{ steps.mode.outputs.index }}"
+        run: "true"
 
       # A pass may only clear a failure it actually disproves (#966): a
       # container-mode failure that a default-runner pass closed was never

@@ -32,8 +32,10 @@ def h(t):
 
 def build(d, c):
     pr = dict(BASE_PR, **c.get("pr_edit", {}))
+    fx = {"pr": pr, "approved_spec": c.get("approved")}
+    fx.update(c.get("fixture_extra", {}))
     with open(os.path.join(d, "fx.json"), "w") as f:
-        json.dump({"pr": pr, "approved_spec": c.get("approved")}, f)
+        json.dump(fx, f)
     cur = c.get("current", c.get("approved") or "")
     with open(os.path.join(d, "spec.md"), "w") as f:
         f.write(cur)
@@ -49,6 +51,7 @@ def build(d, c):
         meta["approval"] = dict(ap, spec_sha256=h(c["approved"]))
     if c.get("preexisting_other"):
         meta["approval"] = dict(ap, merged_by="someone-else")
+    meta.update(c.get("meta_edit", {}))
     with open(os.path.join(d, "spec-meta.json"), "w") as f:
         json.dump(meta, f)
     j = c.get("justify")
@@ -60,19 +63,47 @@ def build(d, c):
 
 
 def run(cmd, c):
-    with tempfile.TemporaryDirectory() as d:
+    with tempfile.TemporaryDirectory() as root:
+        # A real spec directory shape (specs/<slug>), so review-finding can
+        # derive the slug from it.
+        d = os.path.join(root, "specs", "137-x")
+        os.makedirs(d)
         build(d, c)
-        args = [sys.executable, "-I", TOOL, cmd, "--spec-dir", d, "--fixture",
-                os.path.join(d, "fx.json")]
+        where = ["--slug", "137-x"] if cmd == "find-pr" else ["--spec-dir", d]
+        args = [sys.executable, "-I", TOOL, cmd, *where, "--fixture",
+                os.path.join(d, "fx.json"), *c.get("args", [])]
         return subprocess.run(args, capture_output=True, text=True)
+
+
+def _load_admit():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "verify_board_review_finding_schema",
+        os.path.join(HERE, "verify-board-review-finding-schema.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.admit_finding
+
+
+def findings_ok(stdout, want):
+    """review-finding prints a JSON list of `want` findings, each one the
+    lifecycle review gate admits as an in-scope finding."""
+    try:
+        items = json.loads(stdout)
+    except ValueError:
+        return False
+    if not isinstance(items, list) or len(items) != want:
+        return False
+    admit = _load_admit()
+    return all(admit(dict(f))[0] and f.get("in_scope") is True for f in items)
 
 
 def main():
     cases = json.load(open(CASES))
     bad = []
     seen_states, seen_codes = set(), set()
-    for cmd in ("verify", "record", "diff"):
-        for c in cases[cmd]:
+    for cmd in ("verify", "record", "diff", "find-pr", "review-finding"):
+        for c in cases.get(cmd, []):
             r = run(cmd, c)
             ok = r.returncode == c["code"]
             if cmd == "verify":
@@ -86,6 +117,8 @@ def main():
                     ok = False
             if "stdout_has" in c and c["stdout_has"] not in r.stdout:
                 ok = False
+            if "findings" in c and not findings_ok(r.stdout, c["findings"]):
+                ok = False
             seen_codes.add((cmd, r.returncode))
             if not ok:
                 bad.append(f"{cmd}/{c['name']}: exit {r.returncode}, stdout={r.stdout[:200]!r}, "
@@ -94,7 +127,7 @@ def main():
     if seen_states != want:
         bad.append(f"verify states not all exercised: {sorted(want - seen_states)}")
     for need in (("record", 0), ("record", 2), ("record", 3), ("verify", 10), ("verify", 11),
-                 ("diff", 11)):
+                 ("diff", 11), ("find-pr", 0), ("find-pr", 4)):
         if need not in seen_codes:
             bad.append(f"exit code never exercised: {need}")
     if bad:

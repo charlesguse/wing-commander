@@ -1322,6 +1322,11 @@ def _run_extract_alone(script, tmproot, transcript, findings_file):
         with open(os.path.join(runner_temp, "claude-execution-output.json"),
                   "w", encoding="utf-8") as fh:
             fh.write(transcript)
+        # The lifecycle extract also reads the approval-point check's result
+        # (spec 137); a clear one is an empty list. Other extracts ignore it.
+        with open(os.path.join(runner_temp, "approval-point-findings.json"),
+                  "w", encoding="utf-8") as fh:
+            fh.write("[]")
         rc, out, outputs, _ = run_step(BASH, script, workdir,
                                        {"REVIEW_VERDICT": "healthy"}, runner_temp)
         kept = None
@@ -1472,20 +1477,34 @@ LIFECYCLE_EXTRACT_SCENARIOS = [
          review_verdict="healthy"), "true"),
     ("control: genuinely zero findings, healthy verdict",
      dict(transcript=_fenced_transcript("[]"), review_verdict="healthy"), "false"),
+    # Spec 137: the approval-point check (the step before extract) left no
+    # readable result -- the round is not completed, never clean.
+    ("the approval-point check left no result",
+     dict(transcript=_fenced_transcript("[]"), review_verdict="healthy", approval=None), "true"),
+    ("the approval-point check left an unreadable result",
+     dict(transcript=_fenced_transcript("[]"), review_verdict="healthy", approval="{not json"),
+     "true"),
 ]
 
 
-def run_lifecycle_extract(script, tmproot, transcript=None, review_verdict="healthy"):
+def run_lifecycle_extract(script, tmproot, transcript=None, review_verdict="healthy",
+                          approval="[]"):
     """lifecycle-review-gate.yml's "Extract and validate the review
     findings" step alone -- its pristine-snapshot import shape
     (RUNNER_TEMP/wc-pristine/scripts) is identical to board-loop.yml's own
-    step, so this reuses prepare_workdir()/stage_pristine() unchanged."""
+    step, so this reuses prepare_workdir()/stage_pristine() unchanged.
+    `approval` is the approval-point check's result file (spec 137), None
+    for none written."""
     workdir, runner_temp = prepare_workdir(tmproot)
     try:
         if transcript is not None:
             with open(os.path.join(runner_temp, "claude-execution-output.json"),
                       "w", encoding="utf-8") as fh:
                 fh.write(transcript)
+        if approval is not None:
+            with open(os.path.join(runner_temp, "approval-point-findings.json"),
+                      "w", encoding="utf-8") as fh:
+                fh.write(approval)
         rc, out, outputs, _ = run_step(
             BASH, script, workdir, {"REVIEW_VERDICT": review_verdict}, runner_temp)
         return outputs, (None if rc == 0 else "step exited {0}: {1}".format(rc, out))
@@ -1508,6 +1527,31 @@ def check_lifecycle_extract(extract_script, tmproot):
         else:
             print("[ok] #T071 {0}: parse-failed={1!r}".format(label, outputs.get("parse-failed")))
     return failures
+
+
+def check_lifecycle_extract_approval(extract_script, tmproot):
+    """Spec 137 (FR-008/FR-009): an approval-point finding joins the round
+    as in scope, so a reviewer that found nothing still cannot make the
+    round clean while the spec change is open."""
+    finding = {"title": "spec.md changed since approval, no justification covers abc (round 2)",
+               "what": "spec.md differs from the approved version.",
+               "evidence": {"file_paths": ["specs/137-x/spec.md"]},
+               "in_scope": True, "failure_class": "silent",
+               "silent_description": "the final PR would merge with an unapproved spec change",
+               "severity": "important", "security": False,
+               "fingerprint_basis": {"file_path": "specs/137-x/spec.md",
+                                     "gate_or_artifact": "wc_approval_point.py verify"}}
+    outputs, err = run_lifecycle_extract(extract_script, tmproot,
+                                         transcript=_fenced_transcript("[]"),
+                                         approval=json.dumps([finding]))
+    label = "lifecycle extract: an approval-point finding beside zero reviewer findings"
+    if err:
+        return ["{0}: {1}".format(label, err)]
+    if outputs.get("in-scope-count") != "1" or outputs.get("parse-failed") != "false":
+        return ["{0}: in-scope-count={1!r}, parse-failed={2!r}, expected '1' and 'false'".format(
+            label, outputs.get("in-scope-count"), outputs.get("parse-failed"))]
+    print("[ok] #137 {0}: in-scope-count='1'".format(label))
+    return []
 
 
 LIFECYCLE_EXTRACT_MISSING_ELSE_RE = re.compile(
@@ -2965,6 +3009,7 @@ def main():
         failures += check_583(extract_script, round_script, compose_script,
                               fence_scripts["oos"], file_script, tmproot)
         failures += check_lifecycle_extract(lifecycle_extract_script, tmproot)
+        failures += check_lifecycle_extract_approval(lifecycle_extract_script, tmproot)
         failures += check_title_clip(extract_script, round_script, compose_script,
                                      lifecycle_extract_script, spec_extract_script, tmproot)
         failures += check_lifecycle_extract_mutation(lifecycle_extract_script, tmproot)

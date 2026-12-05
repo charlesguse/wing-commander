@@ -631,8 +631,21 @@ jobs:
           SPEC_PREFIX: ${{ inputs.spec-prefix }}
           LAYOUT: ${{ steps.layout.outputs.layout }}
           LAYOUT_IDENTITY_OK: ${{ steps.layout.outputs.identity-ok }}
+          LAYOUT_FETCH_OK: ${{ steps.layout.outputs.fetch-ok }}
           LAYOUT_ISSUE: ${{ steps.layout.outputs.issue }}
         run: |
+          # Spec 137: a layout the record carries but nobody recognises is
+          # never read as `main` -- that would plan against the default
+          # branch and record no approval point.
+          if [ "$LAYOUT" = "invalid" ]; then
+            msg="wing-commander plan stage: $SPEC_DIR/spec-meta.json on $SPEC_PREFIX$SLUG records a layout that is neither main nor series. Planning did not start; correct the layout field."
+            echo "::error::$msg"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            if [ -n "$PR_NUMBER" ]; then
+              gh pr comment "$PR_NUMBER" --body "⚠️ $msg"
+            fi
+            exit 1
+          fi
           if [ "$LAYOUT" = "series" ] && [ "$LAYOUT_IDENTITY_OK" = "true" ]; then
             if ! git cat-file -e "refs/remotes/origin/$SPEC_PREFIX$SLUG:$SPEC_DIR/spec.md" 2>/dev/null; then
               msg="wing-commander plan stage: cannot find $SPEC_DIR/spec.md. This lifecycle records layout=series, so I looked on $SPEC_PREFIX$SLUG (not $DB) and it is not there."
@@ -649,7 +662,10 @@ jobs:
           fi
           echo "layout=main" >> "$GITHUB_OUTPUT"
           if [ ! -f "$SPEC_DIR/spec.md" ] || [ ! -f "$SPEC_DIR/spec-meta.json" ]; then
-            msg="wing-commander plan stage: cannot match this trigger to a specification — expected $SPEC_DIR/spec.md and $SPEC_DIR/spec-meta.json on $DB. They are produced by the intake stage (intake.yml), or committed by hand for a hand-submitted spec."
+            # FR-021: say where it looked. A series lifecycle whose feature
+            # branch could not be read lands here too, and fails rather than
+            # planning: its spec is never on the default branch.
+            msg="wing-commander plan stage: cannot match this trigger to a specification — expected $SPEC_DIR/spec.md and $SPEC_DIR/spec-meta.json on $DB (spec-meta.json on $SPEC_PREFIX$SLUG gave no series layout: fetch-ok=${LAYOUT_FETCH_OK:-unknown}, identity-ok=${LAYOUT_IDENTITY_OK:-unknown}). They are produced by the intake stage (intake.yml), or committed by hand for a hand-submitted spec."
             echo "::error::$msg"
             echo "$msg" >> "$GITHUB_STEP_SUMMARY"
             if [ -n "$PR_NUMBER" ]; then
@@ -793,14 +809,29 @@ jobs:
       # the series draft PR has merged. The logic has one home, the composite.
       # It runs on the spec-branch checkout above, where spec-meta.json lives,
       # and the result is committed to that branch before the agent starts.
+      # A workflow_dispatch re-run carries no pr-number, so the merged draft
+      # PR is resolved from GitHub's own record (head <spec-draft-prefix><slug>,
+      # base <spec-prefix><slug>) instead of recording nothing.
+      - name: Resolve the merged draft spec PR (series, no pr-number)
+        id: find-draft
+        if: steps.dupe.outputs.skip != 'true' && steps.meta.outputs.layout == 'series' && inputs.pr-number == ''
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-approval-point
+        with:
+          mode: find-pr
+          slug: ${{ needs.resolve-spec.outputs.slug }}
+          spec-prefix: ${{ inputs.spec-prefix }}
+          draft-prefix: ${{ inputs.spec-draft-prefix }}
+
       - name: Record approval point (series)
         id: approval
-        if: steps.dupe.outputs.skip != 'true' && steps.meta.outputs.layout == 'series' && inputs.pr-number != ''
+        if: steps.dupe.outputs.skip != 'true' && steps.meta.outputs.layout == 'series' && (inputs.pr-number != '' || steps.find-draft.outputs.exit-code == '0')
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-approval-point
         with:
           mode: record
           spec-dir: ${{ needs.resolve-spec.outputs.spec-dir }}
-          pr: ${{ inputs.pr-number }}
+          pr: ${{ inputs.pr-number || steps.find-draft.outputs.result }}
+          spec-prefix: ${{ inputs.spec-prefix }}
+          draft-prefix: ${{ inputs.spec-draft-prefix }}
 
       - name: Commit approval point to the spec branch
         if: steps.approval.outcome != 'skipped' && steps.approval.outputs.exit-code == '0'
@@ -813,14 +844,16 @@ jobs:
           git -c user.name=wing-commander-bot -c user.email=wing-commander-bot@users.noreply.github.com commit -m "plan: record spec approval point"
           git push origin "HEAD:refs/heads/$BRANCH"
 
-      - name: Report approval point not recorded (no pull request number)
-        if: steps.dupe.outputs.skip != 'true' && steps.meta.outputs.layout == 'series' && inputs.pr-number == '' && steps.meta.outputs.issue != ''
+      - name: Report approval point not recorded (no merged draft PR found)
+        if: steps.find-draft.outcome != 'skipped' && steps.find-draft.outputs.exit-code != '0' && steps.meta.outputs.issue != ''
         continue-on-error: true
         env:
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
           ISSUE: ${{ steps.meta.outputs.issue }}
+          CODE: ${{ steps.find-draft.outputs.exit-code }}
+          RESULT: ${{ steps.find-draft.outputs.result }}
         run: |
-          gh issue comment "$ISSUE" --body "⚠️ Plan was re-run without a draft pull request number, so no approval point was recorded; the final review will report the approval as unreadable. Re-run plan from the merged draft PR to record it."
+          gh issue comment "$ISSUE" --body "⚠️ Plan ran without a draft pull request number and found no merged draft spec PR on GitHub (exit $CODE: $RESULT), so no approval point was recorded; the final review will report the approval as unreadable."
 
       - name: Report approval point on lifecycle issue
         if: steps.approval.outcome != 'skipped' && steps.meta.outputs.issue != ''

@@ -1425,12 +1425,13 @@ def shell_pause_readers(root):
 
     def ar_mode_reader(value):
         with tempfile.TemporaryDirectory() as tmp:
-            # Two scheduled verifications already ran, so this run is index
-            # 2: the container turn (spec 137 FR-020, (index / 2) % 2 == 1),
-            # the only turn the pause changes anything. A stub `gh` answers
-            # the run-history read with two runs, each with verify-e2e run.
+            # The previous verification recorded index 1, so this run is
+            # index 2: the container turn (spec 137 FR-020, (index / 2) % 2
+            # == 1), the only turn the pause changes anything. A stub `gh`
+            # answers the run-history read with that run, its verify-e2e
+            # run and its "Verification index 1" step.
             with open(os.path.join(tmp, "gh"), "w", encoding="utf-8") as fh_:
-                fh_.write('#!/bin/sh\ncase "$*" in\n  *"/jobs"*) echo 1 ;;\n  *) printf "11\\n12\\n" ;;\nesac\n')
+                fh_.write('#!/bin/sh\ncase "$*" in\n  *"/jobs"*) printf "ran\\nindex 1\\n" ;;\n  *) printf "12\\n11\\n" ;;\nesac\n')
             os.chmod(os.path.join(tmp, "gh"), 0o755)
             code, outputs, _ = _run_step('PATH="$PATH_PREFIX:$PATH"\n' + ar_mode["run"], {
                 "PATH_PREFIX": tmp, "GITHUB_REPOSITORY": "o/r",

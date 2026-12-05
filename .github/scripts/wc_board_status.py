@@ -361,7 +361,8 @@ def render(snap):
 
 def unbuilt_specs_block(rows):
     """Spec 137 FR-016: approved specs that live only on a `spec/*` branch,
-    with no merged final PR. Each row: branch, spec, approved_at, status, issue."""
+    with no merged final PR. Each row: branch, spec, approved_at, status
+    (`active` or `abandoned`), issue."""
     out = ["### Approved, unbuilt specs ({0})".format(len(rows)), ""]
     out.append("| Branch | Spec | Approved | Status | Issue |")
     out.append("|---|---|---|---|---|")
@@ -405,9 +406,19 @@ def unbuilt_specs_snapshot(repo, gh_json=None):
                 repo, repo.split("/")[0], name)) or []
             if any(p.get("merged_at") for p in merged):
                 continue
+            # FR-018: abandoned means the lifecycle issue is closed while the
+            # final PR has not merged (checked above), read from the issue
+            # itself, so a reopened lifecycle reads active again; never the
+            # branch's own stage or abandoned flag.
+            issue = meta.get("issue")
+            status = "active"
+            if isinstance(issue, int) and not isinstance(issue, bool):
+                state = (gh_json("repos/{0}/issues/{1}".format(repo, issue)) or {}).get("state")
+                if state not in ("open", "closed"):
+                    raise ValueError("issue #{0} state unreadable".format(issue))
+                status = "abandoned" if state == "closed" else "active"
             rows.append({"branch": name, "spec": spec, "approved_at": ap.get("merged_at"),
-                         "status": "abandoned" if meta.get("abandoned") else meta.get("stage", "approved"),
-                         "issue": meta.get("issue")})
+                         "status": status, "issue": issue})
         return rows
     except (subprocess.CalledProcessError, ValueError, KeyError, TypeError):
         return None

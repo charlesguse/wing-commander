@@ -60,14 +60,22 @@ VERIFY_STEP = ("Decide whether this run verifies (unreleased head, or an "
 BASH = None
 
 # The mode step reads the scheduled-run history (spec 137 FR-020): the
-# completed scheduled run ids, then each run's verify-e2e job. `date` is a
-# fixed stub so the calendar can never influence the result.
+# completed scheduled run ids, newest first, then each run's jobs until the
+# first whose verify-e2e ran, whose "Verification index N" step name it reads
+# back. `date` is a fixed stub so the calendar can never influence the result.
+# GH_STUB_RUN_IDS lists the retained ids newest first; GH_STUB_RAN lists
+# `id:index` for each run whose verify-e2e ran (`id:` for one that predates
+# the marker).
 STUB_GH_RUNS = r'''#!/usr/bin/env bash
 case "$*" in
   "api --paginate repos/"*"/actions/runs/"*"/jobs"*)
     id="${3##*/runs/}"; id="${id%%/*}"
-    for r in $GH_STUB_RAN_IDS; do
-      if [ "$r" = "$id" ]; then echo 1; exit 0; fi
+    for r in $GH_STUB_RAN; do
+      if [ "${r%%:*}" = "$id" ]; then
+        echo ran
+        [ -z "${r#*:}" ] || echo "index ${r#*:}"
+        exit 0
+      fi
     done
     exit 0
     ;;
@@ -103,8 +111,10 @@ def run_mode_step(script, history, container_paused, tmproot):
     env = {
         "CONTAINER_PAUSED": container_paused,
         "GITHUB_REPOSITORY": "example/repo",
-        "GH_STUB_RUN_IDS": "" if history is None else " ".join(str(i) for i, _ in history),
-        "GH_STUB_RAN_IDS": "" if history is None else " ".join(str(i) for i, r in history if r),
+        # history is oldest first; the API lists newest first.
+        "GH_STUB_RUN_IDS": "" if history is None else " ".join(str(h[0]) for h in reversed(history)),
+        "GH_STUB_RAN": "" if history is None else " ".join(
+            "{0}:{1}".format(h[0], "" if h[2] is None else h[2]) for h in history if h[1]),
         "GH_STUB_FAIL_RUNS": "1" if history is None else "",
         "PATH": bindir + os.pathsep + os.environ["PATH"],
     }
@@ -115,14 +125,16 @@ def run_mode_step(script, history, container_paused, tmproot):
         shutil.rmtree(d, ignore_errors=True)
     if rc != 0:
         sys.exit(f"::error::the mode step exited {rc}:\n{out}")
-    return outputs.get("mode"), outputs.get("paused"), outputs.get("layout")
+    return outputs.get("mode"), outputs.get("paused"), outputs.get("layout"), outputs.get("index")
 
 
-# Spec 137 FR-020 / research.md D12: the schedule is a function of the count
-# of completed scheduled runs whose verify-e2e job actually ran. A run is
-# (id, ran): ran=False models a quiet day whose verification was skipped.
-def _runs(*ran_flags):
-    return [(i + 1, r) for i, r in enumerate(ran_flags)]
+# Spec 137 FR-020 / research.md D12: the schedule is a function of this
+# run's index among the scheduled verifications that actually ran, carried
+# forward from the previous verification's own recorded index. A run is
+# (id, ran, index): ran=False models a quiet day whose verification was
+# skipped; index is the index that run recorded (None: no marker).
+def _runs(*indexes):
+    return [(i + 1, True, x) for i, x in enumerate(indexes)]
 
 
 def _expected(index):
@@ -138,44 +150,73 @@ def suite(script, tmproot):
         seen = set()
         history = []
         for index in range(4):
-            mode, _p, layout = run_mode_step(script, history, "false", tmproot)
+            mode, _p, layout, got = run_mode_step(script, history, "false", tmproot)
             want = _expected(index)
             tag = f"[index {index}, skipped days between: {skipped_between}]"
-            if (mode, layout) != want:
-                failures.append(f"{tag} got mode={mode!r} layout={layout!r}, "
-                                f"expected {want}")
+            if (mode, layout) != want or got != str(index):
+                failures.append(f"{tag} got mode={mode!r} layout={layout!r} index={got!r}, "
+                                f"expected {want} at index {index}")
             seen.add((mode, layout))
-            history.append((len(history) + 1, True))
+            history.append((len(history) + 1, True, got))
             if skipped_between:
-                history.append((len(history) + 1, False))
+                history.append((len(history) + 1, False, None))
         if len(seen) != 4:
             failures.append(f"four runs covered {len(seen)} combination(s), not 4: {seen}")
 
+    # Round-4 review of #1557: the retained history is a window, not the
+    # whole record. Once older runs expire the rotation must keep turning:
+    # with only the last two runs retained (the previous verification at
+    # index 41, then a quiet day), this run is index 42, whatever the
+    # number of retained runs.
+    for retained in ([(900, True, "41"), (901, False, None)],
+                     [(899, True, "40"), (900, True, "41")]):
+        mode, _p, layout, got = run_mode_step(script, retained, "false", tmproot)
+        if got != "42" or (mode, layout) != _expected(42):
+            failures.append(f"[retention window {retained}] got index={got!r} "
+                            f"mode={mode!r} layout={layout!r}, expected index 42 {_expected(42)}")
+
     # Two consecutive runs always cover both layouts.
     l0 = run_mode_step(script, [], "false", tmproot)[2]
-    l1 = run_mode_step(script, _runs(True), "false", tmproot)[2]
+    l1 = run_mode_step(script, _runs("0"), "false", tmproot)[2]
     if l0 == l1:
         failures.append("two consecutive verifications ran the same layout")
+
+    # A previous verification that predates the marker starts at zero.
+    got = run_mode_step(script, _runs(None), "false", tmproot)[3]
+    if got != "0":
+        failures.append(f"[previous verification without a marker] got index {got!r}, expected 0")
 
     # Pause control: forces default-runner + paused=true on an otherwise-
     # container turn (index 2), keeps the layout alternating, never marks a
     # default-runner turn paused.
-    mode, paused, layout = run_mode_step(script, _runs(True, True), "true", tmproot)
+    mode, paused, layout, _i = run_mode_step(script, _runs("0", "1"), "true", tmproot)
     if (mode, paused, layout) != ("default-runner", "true", "main"):
         failures.append(
             "[pause control on a container turn] expected default-runner/"
             f"paused=true/main, got {mode!r}/{paused!r}/{layout!r}")
-    mode, paused, layout = run_mode_step(script, _runs(True), "true", tmproot)
+    mode, paused, layout, _i = run_mode_step(script, _runs("0"), "true", tmproot)
     if (mode, paused, layout) != ("default-runner", "false", "series"):
         failures.append(
             "[pause control on a default-runner turn] expected default-runner/"
             f"paused=false/series, got {mode!r}/{paused!r}/{layout!r}")
 
     # An unreadable history counts zero and never fails the step.
-    mode, _p, layout = run_mode_step(script, None, "false", tmproot)
+    mode, _p, layout, _i = run_mode_step(script, None, "false", tmproot)
     if (mode, layout) != ("default-runner", "main"):
         failures.append(f"[unreadable history] got {mode!r}/{layout!r}")
     return failures
+
+
+def mut_retained_count(script):
+    """Round-4 review of #1557: count the retained verifications instead of
+    carrying the previous one's index forward."""
+    old = "verified_index=$(( prev + 1 ))"
+    if script.count(old) != 1 or script.count("\n  break\n") != 1:
+        sys.exit("::error::verify-auto-release-mode: could not locate the "
+                 "carried-forward index to mutate -- update this harness "
+                 "alongside the step.")
+    return script.replace(old, "verified_index=$(( verified_index + 1 ))", 1).replace(
+        "\n  break\n", "\n", 1)
 
 
 def mut_calendar_days(script):
@@ -551,6 +592,16 @@ def main():
             print("::error::MUTATION SURVIVED -- calendar days instead of "
                   "the verification count broke nothing in this suite.")
             failures.append("mutation survived: calendar-day derivation")
+
+        mutated = mut_retained_count(script)
+        mutations_run += 1
+        if suite(mutated, tmproot):
+            print("Mutation OK -- counting the retained history instead of "
+                  "carrying the previous index forward fails the suite.")
+        else:
+            print("::error::MUTATION SURVIVED -- a count of the retained "
+                  "history broke nothing in this suite.")
+            failures.append("mutation survived: retained-history count")
 
         verify_script = str(find_step(WORKFLOW, VERIFY_STEP)["run"])
         if "${{" in verify_script:

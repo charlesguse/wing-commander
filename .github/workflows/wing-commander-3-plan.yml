@@ -23,13 +23,14 @@ permissions: {}
 
 jobs:
   plan:
-    # Gate: a draft spec PR merged into main, or a manual restart. The
+    # Gate: a draft spec PR merged into main or, under the series layout
+    # (spec 137), into its feature branch; or a manual restart. The
     # head-prefix guard prevents unrelated PRs touching specs/** from
     # false-triggering.
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.pull_request.merged == true &&
-       (github.event.pull_request.base.ref == 'main' || startsWith(github.event.pull_request.base.ref, 'spec/')) &&
+       (github.event.pull_request.base.ref == 'main' || startsWith(github.event.pull_request.base.ref, vars.WING_COMMANDER_SPEC_PREFIX || 'spec/')) &&
        startsWith(github.event.pull_request.head.ref, vars.WING_COMMANDER_SPEC_DRAFT_PREFIX || 'spec-draft/'))
     permissions:
       contents: write

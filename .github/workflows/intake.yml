@@ -97,9 +97,10 @@ on:
         default: main
       spec-prefix:
         description: >
-          Branch prefix for the persistent spec branch. Not used for any git
-          operation in this stage — forwarded to wing-commander-preflight's
-          collision check only (FR-010).
+          Branch prefix for the persistent spec branch. Forwarded to
+          wing-commander-preflight's collision check (FR-010); under
+          spec-layout `series` it also names the feature branch intake creates
+          and bases the draft spec PR on (specs/137-spec-off-main).
         type: string
         required: false
         default: spec/
@@ -688,6 +689,26 @@ jobs:
           [ -n "$db" ] || db="$(gh repo view "$GITHUB_REPOSITORY" --json defaultBranchRef --jq .defaultBranchRef.name)"
           echo "name=$db" >> "$GITHUB_OUTPUT"
 
+      # Spec 137 (FR-012): the one place the spec-layout input is read. It is
+      # lowercased and checked here, before anything is written, so every step
+      # below and the spec-meta.json the agent writes carry exactly `main` or
+      # `series` -- the later readers (read-spec-meta.sh) accept nothing else.
+      - name: Normalise the spec layout
+        id: layout
+        if: steps.lifecycle-gate.outputs.is-open == 'true'
+        env:
+          RAW_LAYOUT: ${{ inputs.spec-layout }}
+        run: |
+          layout="$(printf '%s' "${RAW_LAYOUT:-main}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+          case "$layout" in
+            main|series) echo "layout=$layout" >> "$GITHUB_OUTPUT" ;;
+            *)
+              shown="$(printf '%s' "$RAW_LAYOUT" | tr -cd 'A-Za-z0-9_-' | cut -c1-40)"
+              echo "::error::wing-commander intake stage: spec-layout '$shown' is neither main nor series (repository variable WING_COMMANDER_SPEC_LAYOUT). Intake did not start."
+              exit 1
+              ;;
+          esac
+
       # clean: false — a default `git clean` here would delete the untracked
       # .wing-commander-pipeline checkout the composite steps below still need.
       - name: Re-checkout default branch as wing-commander-bot
@@ -998,20 +1019,20 @@ jobs:
                {"issue": ${{ inputs.issue-number }}, "spec_dir": "<spec-dir>",
                 "feature_num": "<NNN>", "stage": "spec", "iteration": 0,
                 "spec_branch": null}
-               ${{ inputs.spec-layout == 'series' && 'LAYOUT IS series: write "layout": "series" and "spec_branch": "spec/<NNN-slug>" in that file instead of "spec_branch": null.' || '' }}
-            5. ${{ inputs.spec-layout == 'series' && format('Layout is series. First create the feature branch spec/<NNN-slug> from {0} and push it, unless it already exists on the remote: reuse it only when its spec-meta.json names issue #{1}, otherwise STOP and comment on issue #{1} saying the branch belongs to another lifecycle (return specified false). Then create branch {2}<NNN-slug> from spec/<NNN-slug>', steps.defbranch.outputs.name, inputs.issue-number, inputs.spec-draft-prefix) || format('Create branch {0}<NNN-slug> from {1}', inputs.spec-draft-prefix, steps.defbranch.outputs.name) }},
+               ${{ steps.layout.outputs.layout == 'series' && format('LAYOUT IS series: write "layout": "series" and "spec_branch": "{0}<NNN-slug>" in that file instead of "spec_branch": null.', inputs.spec-prefix) || '' }}
+            5. ${{ steps.layout.outputs.layout == 'series' && format('Layout is series. First create the feature branch {3}<NNN-slug> from {0} and push it, unless it already exists on the remote: reuse it only when its spec-meta.json names issue #{1}, otherwise STOP and comment on issue #{1} saying the branch belongs to another lifecycle (return specified false). Then create branch {2}<NNN-slug> from {3}<NNN-slug>', steps.defbranch.outputs.name, inputs.issue-number, inputs.spec-draft-prefix, inputs.spec-prefix) || format('Create branch {0}<NNN-slug> from {1}', inputs.spec-draft-prefix, steps.defbranch.outputs.name) }},
                commit ONLY the new
                spec directory (git add <spec-dir>), and push it.
 
                ${{ steps.commit-guidance-intake.outputs.guidance }}
-            6. Open a pull request to ${{ inputs.spec-layout == 'series' && 'spec/<NNN-slug> (the feature branch, not the default branch)' || steps.defbranch.outputs.name }}. First
+            6. Open a pull request to ${{ steps.layout.outputs.layout == 'series' && format('{0}<NNN-slug> (the feature branch, not the default branch)', inputs.spec-prefix) || steps.defbranch.outputs.name }}. First
                write its body (a summary of the spec, then the line
                'Closes nothing — lifecycle issue: #${{ inputs.issue-number }}')
                with the Write tool to exactly
                ${{ steps.ctx.outputs.runner-temp }}/intake-pr-body.md -- not under the
                repository; --body-file avoids the quoting hazards of a
                multi-line --body on the command line -- then run:
-               gh pr create --base ${{ inputs.spec-layout == 'series' && 'spec/<NNN-slug>' || steps.defbranch.outputs.name }} --head ${{ inputs.spec-draft-prefix }}<NNN-slug> \
+               gh pr create --base ${{ steps.layout.outputs.layout == 'series' && format('{0}<NNN-slug>', inputs.spec-prefix) || steps.defbranch.outputs.name }} --head ${{ inputs.spec-draft-prefix }}<NNN-slug> \
                  --title "Spec: <feature name> (#${{ inputs.issue-number }})" \
                  --body-file ${{ steps.ctx.outputs.runner-temp }}/intake-pr-body.md
             7. Update the lifecycle issue #${{ inputs.issue-number }}:
@@ -1206,15 +1227,16 @@ jobs:
           SLUG: ${{ steps.publish-stranded.outputs.label-first-slug }}
           PREFIX: ${{ inputs.spec-draft-prefix }}
           BASE: ${{ steps.defbranch.outputs.name }}
-          LAYOUT: ${{ inputs.spec-layout }}
+          LAYOUT: ${{ steps.layout.outputs.layout }}
+          SPEC_PREFIX: ${{ inputs.spec-prefix }}
           BODY_FILE: ${{ runner.temp }}/intake-pr-body.md
           RECORD: ${{ runner.temp }}/wing-commander-intake-hooks/validated-slug
         run: |
           set -euo pipefail
           branch="$PREFIX$PROJECT/$SLUG"
-          if [ "$(echo "${LAYOUT:-main}" | tr '[:upper:]' '[:lower:]')" = "series" ]; then
+          if [ "${LAYOUT:-main}" = "series" ]; then
             # series layout (specs/137-spec-off-main): the PR base is the feature branch.
-            feature="spec/$PROJECT/$SLUG"
+            feature="$SPEC_PREFIX$PROJECT/$SLUG"
             if ! git ls-remote --exit-code --heads origin "$feature" >/dev/null 2>&1; then
               git push origin "origin/$BASE:refs/heads/$feature"
             fi

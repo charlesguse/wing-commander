@@ -1,16 +1,24 @@
 #!/usr/bin/env python3
 """Approval point tool (spec 137, contracts/approval-point.md).
 
-Commands: record / verify / diff, each with --spec-dir D. Hash is over the raw
-bytes of spec.md as carried by refs/pull/N/head; no normalisation.
+Commands: record / verify / diff, each with --spec-dir D; find-pr --slug S;
+review-finding --spec-dir D --round N. Hash is over the raw bytes of spec.md
+as carried by the merged draft PR's head commit; no normalisation.
+--spec-prefix / --draft-prefix name the configured branch prefixes (the
+stages' spec-prefix and spec-draft-prefix inputs); they default to spec/ and
+spec-draft/.
 
-GitHub is reached through `load_pr()`. With --fixture FILE (gate use) the PR
-record comes from a JSON file instead:
+GitHub is reached through `load_pr()` and `find_merged_draft()`. With
+--fixture FILE (gate use) the records come from a JSON file instead:
   {"pr": {"number","merged","head_ref","base_ref","merge_commit","merged_by",
           "merged_at","merged_by_is_bot","maintainer"},
-   "approved_spec": "text" | null}
+   "gh_view": {...}  (optional: the raw `gh pr view --json` shape, read
+                      through pr_from_gh() in place of "pr"),
+   "approved_spec": "text" | null,
+   "drafts": [{"number", "mergedAt"}]  (find-pr / review-finding)}
 """
 import argparse
+import base64
 import difflib
 import hashlib
 import json
@@ -33,43 +41,102 @@ def _gh(*args):
     return subprocess.run(["gh", *args], check=True, capture_output=True).stdout
 
 
-def load_pr(n, spec_dir, fixture):
-    """Return (pr dict, approved spec bytes or None)."""
-    if fixture:
-        with open(fixture, encoding="utf-8") as f:
-            d = json.load(f)
-        t = d.get("approved_spec")
-        return d["pr"], (t.encode() if t is not None else None)
-    v = json.loads(_gh("pr", "view", str(n), "--json",
-                       "number,state,headRefName,baseRefName,mergeCommit,mergedBy,mergedAt"))
-    pr = {
-        "number": v["number"], "merged": v["state"] == "MERGED",
-        "head_ref": v["headRefName"], "base_ref": v["baseRefName"],
+def merged_by_is_bot(merged_by):
+    """True when GitHub's record of the merger is a bot. gh reports a GitHub
+    App's login without the `[bot]` suffix (`is_bot` carries it), the REST
+    API reports it with the suffix and `type: Bot`; any one of them counts."""
+    m = merged_by or {}
+    login = str(m.get("login") or "")
+    return bool(m.get("is_bot")) or m.get("type") == "Bot" or login.endswith("[bot]")
+
+
+def pr_from_gh(v):
+    """The PR record from the raw `gh pr view --json number,state,headRefName,
+    baseRefName,headRefOid,mergeCommit,mergedBy,mergedAt` shape; `maintainer`
+    is filled in by the caller."""
+    m = v.get("mergedBy") or {}
+    return {
+        "number": v["number"], "merged": v.get("state") == "MERGED",
+        "head_ref": v.get("headRefName"), "base_ref": v.get("baseRefName"),
+        "head_sha": v.get("headRefOid"),
         "merge_commit": (v.get("mergeCommit") or {}).get("oid"),
-        "merged_by": (v.get("mergedBy") or {}).get("login"),
-        "merged_by_is_bot": ((v.get("mergedBy") or {}).get("login") or "").endswith("[bot]"),
+        "merged_by": m.get("login"),
+        "merged_by_is_bot": merged_by_is_bot(m),
         "merged_at": v.get("mergedAt"),
         "maintainer": False,
     }
+
+
+def _repo():
+    return os.environ.get("GITHUB_REPOSITORY") or "{owner}/{repo}"
+
+
+def load_fixture(fixture):
+    with open(fixture, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def load_pr(n, spec_dir, fixture):
+    """Return (pr dict, approved spec bytes or None)."""
+    if fixture:
+        d = load_fixture(fixture)
+        t = d.get("approved_spec")
+        if "gh_view" in d:
+            pr = pr_from_gh(d["gh_view"])
+            pr["maintainer"] = bool(d.get("maintainer"))
+        else:
+            pr = d["pr"]
+        return pr, (t.encode() if t is not None else None)
+    v = json.loads(_gh("pr", "view", str(n), "--json",
+                       "number,state,headRefName,baseRefName,headRefOid,mergeCommit,"
+                       "mergedBy,mergedAt"))
+    pr = pr_from_gh(v)
     login = pr["merged_by"]
     if login and not pr["merged_by_is_bot"]:
         try:
-            repo = os.environ.get("GITHUB_REPOSITORY", "")
-            perm = json.loads(_gh("api", f"repos/{repo}/collaborators/{login}/permission"))
+            perm = json.loads(_gh("api", f"repos/{_repo()}/collaborators/{login}/permission"))
             # `permission` is the legacy field and reports the maintain role as
             # write; role_name carries the real role.
             pr["maintainer"] = (perm.get("role_name") or perm.get("permission")) in (
                 "admin", "maintain")
         except (subprocess.CalledProcessError, ValueError):
             pr["maintainer"] = False
-    try:
-        subprocess.run(["git", "fetch", "origin", f"refs/pull/{n}/head"], check=True,
-                       capture_output=True)
-        body = subprocess.run(["git", "show", f"FETCH_HEAD:{spec_dir}/spec.md"], check=True,
-                              capture_output=True).stdout
-    except subprocess.CalledProcessError:
-        body = None
+    # The approved content is the spec.md at the PR's own head commit, read
+    # through the API: it needs no git credentials, and the commit outlives a
+    # deleted or rebased branch.
+    body = None
+    if pr.get("head_sha"):
+        try:
+            obj = json.loads(_gh("api", f"repos/{_repo()}/contents/{spec_dir}/spec.md"
+                                 f"?ref={pr['head_sha']}"))
+            body = base64.b64decode(obj["content"])
+        except (subprocess.CalledProcessError, ValueError, KeyError, TypeError):
+            body = None
     return pr, body
+
+
+def find_merged_draft(slug, a):
+    """The number of the most recently merged draft spec PR from
+    <draft-prefix><slug> into <spec-prefix><slug>, or None when there is
+    none. A failed read raises: the caller must not read it as "none"."""
+    head, base = a.draft_prefix + slug, a.spec_prefix + slug
+    if a.fixture:
+        rows = load_fixture(a.fixture).get("drafts") or []
+    else:
+        rows = json.loads(_gh("pr", "list", "--state", "merged", "--head", head, "--base", base,
+                              "--json", "number,mergedAt", "--limit", "50"))
+    rows = [r for r in rows if isinstance(r.get("number"), int) and r.get("mergedAt")]
+    if not rows:
+        return None
+    return max(rows, key=lambda r: r["mergedAt"])["number"]
+
+
+def slug_of(spec_dir):
+    """specs/NNN-x -> NNN-x; P/specs/NNN-x -> P/NNN-x."""
+    parts = spec_dir.strip("/").split("/")
+    if len(parts) >= 2 and parts[-2] == "specs":
+        return "/".join(parts[:-2] + [parts[-1]])
+    raise ValueError(f"not a spec directory: {spec_dir}")
 
 
 def meta_path(spec_dir):
@@ -91,12 +158,13 @@ def cmd_record(a):
     why = []
     if not pr.get("merged"):
         why.append("PR is not merged")
-    if not str(pr.get("head_ref", "")).startswith(DRAFT_PREFIX):
+    dp, sp = a.draft_prefix, a.spec_prefix
+    head_ref = str(pr.get("head_ref") or "")
+    if not head_ref.startswith(dp):
         why.append("head ref lacks the draft prefix")
-    head_ref = str(pr.get("head_ref", ""))
-    if not str(pr.get("base_ref", "")).startswith(SPEC_PREFIX):
+    if not str(pr.get("base_ref") or "").startswith(sp):
         why.append("base ref lacks the spec prefix")
-    elif head_ref.startswith(DRAFT_PREFIX) and pr.get("base_ref") != SPEC_PREFIX + head_ref[len(DRAFT_PREFIX):]:
+    elif head_ref.startswith(dp) and pr.get("base_ref") != sp + head_ref[len(dp):]:
         why.append("base ref does not match the head's slug")
     if pr.get("merged_by_is_bot") or not pr.get("merged_by"):
         why.append("merger is the bot or unknown")
@@ -207,17 +275,85 @@ def cmd_diff(a):
     return 0
 
 
+def cmd_find_pr(a):
+    n = find_merged_draft(a.slug, a)
+    if n is None:
+        print(f"no merged draft PR from {a.draft_prefix}{a.slug} into {a.spec_prefix}{a.slug}",
+              file=sys.stderr)
+        return 4
+    print(n)
+    return 0
+
+
+def review_finding(v, spec_dir, rnd):
+    """The lifecycle review gate's in-scope finding for a verdict that is not
+    clear (FR-008, FR-009), or None. The round is in the title, so the
+    finding is never deduplicated as "already folded" by a later round: it
+    stays open, and the round stays not clean, for as long as the verdict
+    does."""
+    if CODES[v["state"]] == 0:
+        return None
+    cur = (v.get("current_sha256") or "unknown")[:12]
+    if v["state"] == "changed-open":
+        title = f"spec.md changed since approval, no justification covers {cur} (round {rnd})"
+        what = ("spec.md differs from the approved version and no approval-justifications.json "
+                "entry covers its current content; restore it or add a justification (FR-008).")
+        basis = f"{spec_dir}/spec.md"
+    else:
+        title = f"Approval point is {v['state']}: spec change since approval unknown (round {rnd})"
+        what = ("The recorded approval point is missing, unreadable or disagrees with GitHub's "
+                "record of the merged draft spec PR (" + "; ".join(v.get("reasons") or []) +
+                "); restore it, or a maintainer merges by hand (FR-009).")
+        basis = f"{spec_dir}/spec-meta.json"
+    return {"title": title[:120], "what": " ".join(what.split()),
+            "evidence": {"file_paths": [f"{spec_dir}/spec.md", f"{spec_dir}/spec-meta.json"],
+                         "detail": json.dumps(v)},
+            "in_scope": True, "failure_class": "silent",
+            "silent_description": "the final PR would merge with an unapproved spec change",
+            "severity": "important", "security": False,
+            "fingerprint_basis": {"file_path": basis,
+                                  "gate_or_artifact": "wc_approval_point.py verify (spec 137)"}}
+
+
+def cmd_review_finding(a):
+    """Print a JSON list of zero or one findings. A series lifecycle is one
+    whose spec-meta.json says so OR whose draft spec PR GitHub records as
+    merged into the feature branch: the branch's own claim alone is not
+    trusted, since a stage agent can edit it. A failed GitHub read exits 1
+    (the caller treats the round as not completed, never as clean)."""
+    try:
+        layout = read_meta(a.spec_dir).get("layout")
+    except (OSError, ValueError, AttributeError):
+        layout = None
+    if layout != "series" and find_merged_draft(slug_of(a.spec_dir), a) is None:
+        print("[]")
+        return 0
+    v, _, _ = compute(a)
+    f = review_finding(v, a.spec_dir, a.round)
+    print(json.dumps([f] if f else []))
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("command", choices=("record", "verify", "diff"))
-    p.add_argument("--spec-dir", required=True)
+    p.add_argument("command", choices=("record", "verify", "diff", "find-pr", "review-finding"))
+    p.add_argument("--spec-dir")
     p.add_argument("--pr", type=int)
+    p.add_argument("--slug")
+    p.add_argument("--round", default="?")
+    p.add_argument("--spec-prefix", default=SPEC_PREFIX)
+    p.add_argument("--draft-prefix", default=DRAFT_PREFIX)
     p.add_argument("--fixture")
     a = p.parse_args(argv)
+    if a.command == "find-pr" and not a.slug:
+        p.error("find-pr needs --slug")
+    if a.command != "find-pr" and not a.spec_dir:
+        p.error(f"{a.command} needs --spec-dir")
     if a.command == "record" and a.pr is None and not a.fixture:
         p.error("record needs --pr")
     try:
-        return {"record": cmd_record, "verify": cmd_verify, "diff": cmd_diff}[a.command](a)
+        return {"record": cmd_record, "verify": cmd_verify, "diff": cmd_diff,
+                "find-pr": cmd_find_pr, "review-finding": cmd_review_finding}[a.command](a)
     except Exception as e:  # noqa: BLE001
         print(f"internal error: {e}", file=sys.stderr)
         return 1

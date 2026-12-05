@@ -1492,9 +1492,15 @@ jobs:
           summary: "wing-commander finalize stage: gh pr create did not result in a verifiable open pull request from ${{ inputs.spec-prefix }}${{ steps.spec.outputs.slug }} to ${{ steps.defbranch.outputs.name }}. spec-meta.json was left untouched; retrigger the finalize stage to retry."
           body: ${{ steps.cost-line.outputs.line }}
 
-      # Spec 137 (FR-007..FR-009): the final review reports whether spec.md
-      # changed since approval. Series lifecycles only; the logic has one
-      # home, the wing-commander-approval-point composite.
+      # Spec 137 (FR-007..FR-009): finalize reports whether spec.md changed
+      # since approval when it opens the final PR. Series lifecycles only; the
+      # logic has one home, wc_approval_point.py (here through the
+      # wing-commander-approval-point composite). This report is the
+      # reader's notice, not the block: the lifecycle review gate re-runs the
+      # same check on every round's head and raises a non-clear verdict as an
+      # in-scope finding (wc_approval_point.py review-finding), so the PR
+      # cannot merge clean while it stands, whether or not this comment
+      # posts.
       - name: Read recorded spec layout
         id: layout
         if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.verify-pr.outputs.pr-number != ''
@@ -1533,15 +1539,19 @@ jobs:
           DIFF: ${{ steps.approval-diff.outputs.result }}
         run: |
           [ "$LAYOUT" = "unreadable" ] && CODE=11
+          # The diff fence is one backtick longer than any backtick run in the
+          # diff, so spec text cannot close it early.
+          fence='`````'
+          while printf '%s' "$DIFF" | grep -qF -- "$fence"; do fence="$fence\`"; done
           case "$CODE" in
             0) body="Approval check on final PR #$PR: spec.md is unchanged since approval, or the change is justified. Verdict: \`$VERDICT\`" ;;
-            10) body="⚠️ Open finding on final PR #$PR: spec.md changed since approval with no justification covering the current content. Verdict: \`$VERDICT\`"$'\n\n'"\`\`\`\`\`diff"$'\n'"$DIFF"$'\n'"\`\`\`\`\`" ;;
+            10) body="⚠️ Open finding on final PR #$PR: spec.md changed since approval with no justification covering the current content. Verdict: \`$VERDICT\`"$'\n\n'"${fence}diff"$'\n'"$DIFF"$'\n'"$fence" ;;
             *) body="⚠️ Open finding on final PR #$PR: the approval point is unreadable or disagrees with GitHub (exit ${CODE:-none}). Verdict: \`$VERDICT\`" ;;
           esac
           # GitHub caps a comment at 65536 characters: bound the diff so a big
           # spec edit cannot make the open finding fail to post.
           if [ "${#body}" -gt 60000 ]; then
-            body="${body:0:60000}"$'\n'"… (diff truncated)"$'\n'"\`\`\`\`\`"
+            body="${body:0:60000}"$'\n'"… (diff truncated)"$'\n'"$fence"
           fi
           if ! gh issue comment "$ISSUE" --body "$body"; then
             echo "::error::wing-commander finalize: the approval verdict (exit ${CODE:-none}) could not be posted on #$ISSUE."

@@ -40,7 +40,9 @@
 #   meta_issue=<digits or empty>
 #   meta_stage=<word or empty>
 #   meta_iteration=<digits or empty>
-#   meta_layout=main|series      the recorded layout; absent means main (spec 137)
+#   meta_layout=main|series|invalid  the recorded layout; absent means main,
+#                                and a value that is neither reads `invalid`
+#                                so no caller mistakes it for main (spec 137)
 #   meta_spec_branch=<branch or empty>
 # Never exits non-zero. Callers `eval` the output, which is safe because every
 # value is empty or matches the character class named for it — anything else
@@ -126,9 +128,15 @@ if [ -n "$SLUG" ] && [ -n "$SPEC_DIR" ]; then
     meta_issue="$(only "$(field "$meta" '.issue // empty')" '^[0-9]+$')"
     meta_stage="$(only "$(field "$meta" '.stage // empty')" '^[A-Za-z0-9_-]+$')"
     meta_iteration="$(only "$(field "$meta" '.iteration // empty')" '^[0-9]+$')"
-    # Spec 137: an absent or unrecognised layout means `main` (the legacy
-    # layout), so a lifecycle in flight before the switch finishes unchanged.
-    meta_layout="$(only "$(field "$meta" '.layout // empty')" '^(main|series)$')"
+    # Spec 137: an absent layout means `main` (the legacy layout), so a
+    # lifecycle in flight before the switch finishes unchanged. A present
+    # value that is neither main nor series is `invalid`, never main: read
+    # as main it would send a series lifecycle to the default branch.
+    raw_layout="$(field "$meta" 'if has("layout") and .layout != null then (.layout | tostring) else empty end')"
+    if [ -n "$raw_layout" ]; then
+      meta_layout="$(only "$raw_layout" '^(main|series)$')"
+      [ -n "$meta_layout" ] || meta_layout="invalid"
+    fi
     meta_spec_branch="$(only "$(field "$meta" '.spec_branch // empty')" '^[A-Za-z0-9._/-]+$')"
   fi
 fi

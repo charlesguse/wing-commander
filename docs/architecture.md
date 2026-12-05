@@ -1664,11 +1664,14 @@ code path every published stage carries is dogfooded end to end rather
 than only ever exercised on a bare runner:
 
 - **Mode derivation**: `detect`'s `mode` step derives `container` vs
-  `default-runner` fresh every run from the count of completed scheduled
-  runs whose `verify-e2e` job actually ran (spec 137 FR-020: the layout is
-  `index % 2`, the runner `(index / 2) % 2`) — not calendar days, so a
-  skipped day never shifts the pattern and no year boundary seam exists
-  (SC-009) — and nothing is persisted beyond the run history, so a
+  `default-runner` every run from this run's index among the scheduled
+  verifications that actually ran (spec 137 FR-020: the layout is
+  `index % 2`, the runner `(index / 2) % 2`). The index is the previous
+  verification's own index plus one, read back from that run's
+  `Verification index N` step name — not calendar days, so a skipped day
+  never shifts the pattern and no year boundary seam exists (SC-009), and
+  not a count of the retained run history, which stops growing once old
+  runs expire. Nothing is persisted beyond the run history, so a
   cancelled or manually dispatched run can never leave the rotation stuck
   on one mode (research.md D1). On a
   `default-runner` turn, the `scaffold` step
