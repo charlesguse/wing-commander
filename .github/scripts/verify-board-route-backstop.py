@@ -35,6 +35,14 @@ the fixtures, grounds_line()'s sanitising, and the route job's wiring: the
 decide step passes the proposal's `spec-grounds` to route(), and the
 prompt lists the stages from PIPELINE_STAGES itself.
 
+#1489: route proposes "fix" for work blocked on something not yet on
+main, while the fixer prompt said route had decided the issue was
+fixable now and gave it no way out, so a fixer whose blocker was an open
+PR rebuilt it and opened a duplicate with every gate green. This gate
+pins the two prompts' agreement (blocked_work_problems()): the fixer
+never rebuilds the blocker and commits nothing instead, and the fix job
+holds an unchanged branch under board:stalled before any push.
+
 Fixtures (FR-064 bullet 3), each a checked-in case.json under
 .github/scripts/tests/board-route-backstop/<case>/. Fails loudly, not
 vacuously, if any fixture file is missing.
@@ -274,6 +282,157 @@ def route_grounds_wiring_problems(workflow_text, workflows_dir=WORKFLOWS_DIR):
         if not os.path.isfile(os.path.join(workflows_dir, stage + ".yml")):
             problems.append("PIPELINE_STAGES names {0!r}, but .github/workflows/{0}.yml does not "
                             "exist".format(stage))
+    return problems
+
+
+# #1489: route proposes "fix" for work blocked on something not yet on
+# main, so the fixer must be told it may get such work and must never
+# rebuild the blocker (which, with the blocker an open PR, opened a silent
+# duplicate of that PR's work); its way out -- committing nothing -- must
+# be held by the fix job, never pushed. The route prompt must say the same.
+ROUTE_BLOCKED_RULE = ('The fixer never rebuilds work that is not yet on main; when nothing '
+                      'can be built without it, the fixer commits nothing and the loop holds '
+                      'the item for a person')
+FIXER_BLOCKED_ASK = ('Never rebuild or duplicate work that is not yet on main',
+                     'When nothing can be built without that work, commit nothing',
+                     # The fixer is told to commit as it goes, and the hold
+                     # compares trees, so a fixer that committed before it
+                     # found the blocker must undo it (code review of #1552).
+                     'If you already committed changes before you found that, undo them '
+                     'with Edit or Write and commit the undo',
+                     # It cannot delete a file it added, only empty it.
+                     'empty a file you added (write it with no content)')
+FIXER_FORBIDDEN = ("Route already decided this issue is fix-shaped and small",)
+# The comparison lives in board_no_change.py: a file the fixer added and
+# then emptied (it cannot delete one) is no change, which a plain
+# `git diff --quiet "$BASE_SHA" HEAD --` would push as one (code review
+# of #1552).
+NO_CHANGE_DIFF = 'python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_no_change.py" --base-sha "$BASE_SHA"'
+NO_CHANGE_GATE = "steps.no-change-hold.outputs.held == 'false'"
+# The hold posts the fixer's "issue" part as its reason, so the schema
+# must ask for the blocker there (code review of #1552).
+FIXER_ISSUE_PART = ('"issue": "what the issue is, in one sentence; when you commit nothing, '
+                    'why (what the fix waits on, or that main already fixes it)"')
+# A fixer that ran unhealthy (a 429, the turn ceiling) and committed
+# nothing made no choice: it fails the step and is never stalled, and
+# its verdict reaches fix through a fix-agent output (code review of #1552).
+AGENT_VERDICT_OUTPUT = ("agent-verdict", "${{ steps.fix-verdict.outputs.verdict }}")
+AGENT_VERDICT_ENV = ("AGENT_VERDICT", "${{ needs.fix-agent.outputs.agent-verdict }}")
+UNHEALTHY_CHECK = 'if [ "${AGENT_VERDICT:-}" != "healthy" ]; then'
+STALL_CALL = 'board_item_marker.py" --step stalled'
+# A fixer that ran unhealthy and committed nothing is labelled as that,
+# not as a broken check (code review of #1552, pass 3).
+NO_CHANGE_UNHEALTHY_OUTPUT = 'echo "unhealthy=true" >> "$GITHUB_OUTPUT"'
+NO_CHANGE_UNHEALTHY_LABEL = ("steps.no-change-hold.outputs.unhealthy == 'true' && "
+                             "'fix: no change (fixer unhealthy)'")
+# A failed no-change check must not read as a gate-suite pass either.
+NO_CHANGE_FAILED_LABEL = "steps.no-change-hold.outcome == 'failure' && 'fix: no-change check failed'"
+# Only a real change (git diff exit 1) is held=false; any other non-zero
+# exit fails the step (code review of #1552).
+NO_CHANGE_BRANCHES = (('if [ "$rc" -eq 1 ]; then', 'echo "held=false" >> "$GITHUB_OUTPUT"'),
+                      ('elif [ "$rc" -ne 0 ]; then', None))
+# A held run's outcome record must not read as a pushed fix.
+NO_CHANGE_RUN_LABEL = "steps.no-change-hold.outputs.held == 'true' && 'fix: no change (held)'"
+
+
+def blocked_work_problems(workflow_text):
+    """#1489: the route-propose prompt (blocked work is a "fix") and the
+    fixer prompt agree -- the fixer is told it may get blocked work, never
+    rebuilds it and commits nothing instead -- and the fix job holds a
+    branch with no change (stalled, never pushed) before any push step.
+    Fails closed when a step is not found."""
+    try:
+        doc = yaml.safe_load(workflow_text)
+        route_steps = {st.get("id"): st for st in doc["jobs"]["route"]["steps"]
+                       if isinstance(st, dict) and st.get("id")}
+        agent_steps = {st.get("id"): st for st in doc["jobs"]["fix-agent"]["steps"]
+                       if isinstance(st, dict) and st.get("id")}
+        fix_steps = {st.get("id"): st for st in doc["jobs"]["fix"]["steps"]
+                     if isinstance(st, dict) and st.get("id")}
+    except (yaml.YAMLError, KeyError, TypeError, AttributeError) as exc:
+        return ["board-loop.yml: cannot read the route, fix-agent or fix job's steps "
+                "({0})".format(exc)]
+    problems = []
+
+    def flat_prompt(steps, step_id):
+        return " ".join(((((steps.get(step_id) or {}).get("with") or {}).get("prompt"))
+                         or "").split())
+
+    route_prompt = flat_prompt(route_steps, "propose")
+    fixer_prompt = flat_prompt(agent_steps, "fixer")
+    if ROUTE_BLOCKED_RULE not in route_prompt:
+        problems.append("board-loop.yml route-propose prompt does not say what the fixer does "
+                        "with blocked work ({0!r}) (#1489)".format(ROUTE_BLOCKED_RULE))
+    for phrase in FIXER_BLOCKED_ASK:
+        if phrase not in fixer_prompt:
+            problems.append("board-loop.yml fixer prompt does not say {0!r}: route proposes "
+                            "\"fix\" for blocked work, and a fixer with no way out rebuilds "
+                            "the blocker (#1489)".format(phrase))
+    if FIXER_ISSUE_PART not in fixer_prompt:
+        problems.append("board-loop.yml fixer prompt's explanation schema does not ask for "
+                        "what the fix waits on in \"issue\" ({0!r}), which the no-change "
+                        "hold posts as the fixer's reason (#1489)".format(FIXER_ISSUE_PART))
+    for phrase in FIXER_FORBIDDEN:
+        if phrase in fixer_prompt:
+            problems.append("board-loop.yml fixer prompt still says {0!r}, which the route "
+                            "prompt's blocked-work rule contradicts (#1489)".format(phrase))
+    hold = fix_steps.get("no-change-hold") or {}
+    hold_code = [ln for ln in str(hold.get("run", "")).splitlines()
+                 if not ln.lstrip().startswith("#")]
+    if (not any(NO_CHANGE_DIFF in ln for ln in hold_code)
+            or not any("--step stalled" in ln and '--add-label "board:stalled"' in ln
+                       for ln in hold_code)
+            or not any('echo "held=true"' in ln for ln in hold_code)):
+        problems.append("board-loop.yml fix job: no no-change-hold step that compares the "
+                        "branch with its base ({0}) and stalls an unchanged one (#1489)".format(
+                            NO_CHANGE_DIFF))
+    stripped = [ln.strip() for ln in hold_code]
+    for cond, then in NO_CHANGE_BRANCHES:
+        at = stripped.index(cond) if cond in stripped else -1
+        if at < 0 or at + 1 >= len(stripped) or (
+                then is not None and stripped[at + 1] != then) or (
+                then is None and not any(ln == "exit 1" for ln in stripped[at + 1:at + 4])):
+            problems.append("board-loop.yml fix job: no-change-hold does not branch {0!r} -> "
+                            "{1!r}: only a real change may be pushed, and an unreadable diff "
+                            "must fail the step (#1489)".format(cond, then or "exit 1"))
+    agent_outputs = doc["jobs"]["fix-agent"].get("outputs") or {}
+    hold_env = hold.get("env") or {}
+    if (agent_outputs.get(AGENT_VERDICT_OUTPUT[0]) != AGENT_VERDICT_OUTPUT[1]
+            or hold_env.get(AGENT_VERDICT_ENV[0]) != AGENT_VERDICT_ENV[1]):
+        problems.append("board-loop.yml: no-change-hold does not read the fixer's agent verdict "
+                        "(fix-agent output {0}: {1}; step env {2}: {3}) (#1489)".format(
+                            *(AGENT_VERDICT_OUTPUT + AGENT_VERDICT_ENV)))
+    at = stripped.index(UNHEALTHY_CHECK) if UNHEALTHY_CHECK in stripped else -1
+    stall_at = next((i for i, ln in enumerate(stripped) if STALL_CALL in ln), -1)
+    if (at < 0 or stall_at < 0 or at > stall_at
+            or not any(ln == "exit 1" for ln in stripped[at + 1:at + 4])
+            or NO_CHANGE_UNHEALTHY_OUTPUT not in stripped[at + 1:at + 4]):
+        problems.append("board-loop.yml fix job: no-change-hold does not fail on an unhealthy "
+                        "fixer ({0!r} -> exit 1) before it stalls the item: a 429 or a turn "
+                        "ceiling would be held as a choice to commit nothing (#1489)".format(
+                            UNHEALTHY_CHECK))
+    label = " ".join(str(((next((st for st in doc["jobs"]["fix"]["steps"]
+                                  if isinstance(st, dict)
+                                  and st.get("name") == "Record run outcome (fix)"), {})
+                            .get("with") or {}).get("run-label")) or "").split())
+    if NO_CHANGE_RUN_LABEL not in label:
+        problems.append("board-loop.yml fix job: the run-outcome record does not label a "
+                        "no-change hold ({0!r}), so a stall reads as 'fix: gate-suite pass' "
+                        "(#1489)".format(NO_CHANGE_RUN_LABEL))
+    if NO_CHANGE_UNHEALTHY_LABEL not in label or (
+            NO_CHANGE_FAILED_LABEL in label
+            and label.index(NO_CHANGE_UNHEALTHY_LABEL) > label.index(NO_CHANGE_FAILED_LABEL)):
+        problems.append("board-loop.yml fix job: the run-outcome record does not label an "
+                        "unhealthy fixer's unchanged branch ({0!r}) ahead of a failed check, so "
+                        "a 429 or turn ceiling reads as 'fix: no-change check failed' "
+                        "(#1489)".format(NO_CHANGE_UNHEALTHY_LABEL))
+    if NO_CHANGE_FAILED_LABEL not in label:
+        problems.append("board-loop.yml fix job: the run-outcome record does not label a failed "
+                        "no-change check ({0!r}), so it reads as 'fix: gate-suite pass' "
+                        "(#1489)".format(NO_CHANGE_FAILED_LABEL))
+    if NO_CHANGE_GATE not in str((fix_steps.get("push-hold") or {}).get("if", "")):
+        problems.append("board-loop.yml fix job: push-hold (and so the push) does not wait on "
+                        "{0} (#1489)".format(NO_CHANGE_GATE))
     return problems
 
 
@@ -1011,7 +1170,8 @@ def run():
         failures += 1
         print("::error::verify-board-route-backstop: grounds_line() did not truncate long "
               "grounds (got {0} chars).".format(len(long_grounds)))
-    for problem in route_grounds_wiring_problems(open(BOARD_LOOP, encoding="utf-8").read()):
+    for problem in (route_grounds_wiring_problems(open(BOARD_LOOP, encoding="utf-8").read())
+                    + blocked_work_problems(open(BOARD_LOOP, encoding="utf-8").read())):
         failures += 1
         print("::error::verify-board-route-backstop: {0}".format(problem))
 
@@ -1453,6 +1613,65 @@ def run():
                 print("::error::verify-board-route-backstop: mutation {0!r} "
                       "no longer applies -- update it.".format(label))
             elif not route_grounds_wiring_problems(workflow_text.replace(old, new)):
+                failures += 1
+                print("::error::verify-board-route-backstop: mutation {0!r} "
+                      "was NOT caught.".format(label))
+            else:
+                print("[ok] mutation caught ({0})".format(label))
+
+        # #1489: the blocked-work agreement check must be able to fail; the
+        # first mutation is the pre-#1489 fixer prompt.
+        for label, old, new in (
+                ("fixer prompt back to 'Route already decided'",
+                 "Route proposed this issue\n            as a fix; that includes work blocked on something not yet on\n            main.",
+                 "Route already decided this\n            issue is fix-shaped and small."),
+                ("fixer prompt loses its way out",
+                 "When nothing can be built without that\n            work, commit nothing",
+                 "When nothing can be built without that\n            work, build it anyway"),
+                ("fixer never told to undo work committed before the blocker",
+                 " If you\n            already committed changes before you found that, undo them\n"
+                 "            with Edit or Write and commit the undo: the loop holds the\n"
+                 "            item only when the branch's files match its base again.", ""),
+                ("fixer never told to empty a file it added",
+                 " You\n            cannot delete a file, so empty a file you added (write it with\n"
+                 "            no content); the loop counts an empty added file as no change.", ""),
+                ("no-change hold back to a plain tree comparison",
+                 NO_CHANGE_DIFF, 'git diff --quiet "$BASE_SHA" HEAD --'),
+                ("fixer told it may rebuild the blocker",
+                 "Never rebuild or duplicate work", "Rebuild or duplicate work"),
+                ("route prompt drops the fixer's rule",
+                 "The fixer never rebuilds work\n            that is not yet on main;",
+                 "The fixer rebuilds work\n            that is not yet on main;"),
+                ("no-change hold never compares", NO_CHANGE_DIFF, "false"),
+                ("no-change hold never stalls",
+                 '--from-step "fix (no change)"\n          echo "held=true"',
+                 '--from-step "fix (no change)"\n          echo "held=false"'),
+                ("fixer schema's issue part drops the blocker",
+                 FIXER_ISSUE_PART, '"issue": "what the issue is, in one sentence"'),
+                ("fix-agent exports no agent verdict",
+                 "      agent-verdict: ${{ steps.fix-verdict.outputs.verdict }}\n", ""),
+                ("no-change hold stalls an unhealthy fixer",
+                 UNHEALTHY_CHECK, 'if false; then'),
+                ("an unhealthy fixer is labelled a failed check",
+                 "                " + NO_CHANGE_UNHEALTHY_LABEL + " ||\n", ""),
+                ("an unhealthy fixer sets no output",
+                 "            " + NO_CHANGE_UNHEALTHY_OUTPUT + "\n", ""),
+                ("a failed no-change check is labelled a gate-suite pass",
+                 "                " + NO_CHANGE_FAILED_LABEL + " ||\n", ""),
+                ("no-change hold pushes an unchanged branch",
+                 'if [ "$rc" -eq 1 ]; then', 'if [ "$rc" -eq 0 ]; then'),
+                ("no-change hold pushes on an unreadable diff",
+                 'elif [ "$rc" -ne 0 ]; then', 'elif false; then'),
+                ("a no-change hold is labelled a gate-suite pass",
+                 "                " + NO_CHANGE_RUN_LABEL + " ||\n", ""),
+                ("push no longer waits on the no-change hold",
+                 "        if: " + NO_CHANGE_GATE + "\n",
+                 "        if: steps.gate-suite.outputs.outcome == 'pass'\n")):
+            if workflow_text.count(old) != 1:
+                failures += 1
+                print("::error::verify-board-route-backstop: mutation {0!r} "
+                      "no longer applies -- update it.".format(label))
+            elif not blocked_work_problems(workflow_text.replace(old, new)):
                 failures += 1
                 print("::error::verify-board-route-backstop: mutation {0!r} "
                       "was NOT caught.".format(label))

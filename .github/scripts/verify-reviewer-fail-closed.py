@@ -49,9 +49,9 @@ own assertions now FAIL against the mutated step -- proving this gate
 would actually catch each fix being silently reverted, not just that its
 current shape happens to look right.
 
-#580: five steps post reviewer- or fixer-agent text -- the review body,
-the out-of-scope issue body, the budget-spent comment and both gate-
-failure comments. Each is run against hostile text (a mention, #N, HTML,
+#580: six steps post reviewer- or fixer-agent text -- the review body,
+the out-of-scope issue body, the budget-spent comment, both gate-
+failure comments and the no-change hold's comment (#1489). Each is run against hostile text (a mention, #N, HTML,
 a forged board item marker and `**Run:**` line, a lone 300-backtick line)
 and nothing of it may render outside a well-formed fence; a mutation per
 site that posts the text raw must be caught. The review body is also
@@ -129,7 +129,8 @@ PRISTINE_DIR = "wc-pristine"
 # path's finding fingerprint (specs/062-lifecycle-review-gate). The real
 # snapshot copies all of .github/scripts.
 PRISTINE_SCRIPTS = SHARED_SCRIPTS + ("board_item_marker.py", "board_eligibility.py",
-                                     "wc_step_output.py", "wc_review_finding_fingerprint.py")
+                                     "wc_step_output.py", "wc_review_finding_fingerprint.py",
+                                     "board_no_change.py")
 
 
 def _fenced_transcript(findings_json_text):
@@ -472,7 +473,7 @@ def check_mutations(extract_script, round_script, compose_script, tmproot):
 
 # --- #580: agent text in the review's bot comments stays fenced ----------
 #
-# Five steps post reviewer- or fixer-agent text. Each is run here, out of
+# Six steps post reviewer- or fixer-agent text. Each is run here, out of
 # board-loop.yml, against hostile text, and nothing from that text may
 # render outside a fence: not an @mention, a #N backlink, HTML, a board
 # item marker, a `**Run:**` line, or a lone 300-backtick line (longer than
@@ -484,6 +485,8 @@ OOS_BODY = os.path.join("board-review-oos", "board-review-oos-{0}.md")
 BUDGET_STEP = "Post the converged/stalled outcome and marker"
 FIXER_GATE_STEP = "Comment the failing gate on the issue (fixer, gate suite red)"
 FIXUP_GATE_STEP = "Comment the failing gate on the issue (review-fixup, gate suite red)"
+# #1489: the no-change hold posts the fixer's own explanation "issue" part.
+NO_CHANGE_STEP = "Hold a fix the fixer made no change for (fix)"
 FENCE_SCRIPTS = ("board_spec_request_body.py", "board_item_marker.py", "board_eligibility.py")
 CMARK_MAX_FENCE = 255
 
@@ -572,6 +575,13 @@ while [ $# -gt 0 ]; do
 done
 exit 0
 """
+# The no-change hold asks board_no_change.py, which reads
+# `git diff-tree`, whether the branch changed; this stub answers "no
+# change" (an empty raw diff) and hands every other git call on.
+STUB_GIT_BODY = r"""#!/usr/bin/env bash
+[ "${1:-}" = "diff-tree" ] && exit 0
+exec "$REAL_GIT" "$@"
+"""
 
 
 def _prepare_fence_workdir(tmproot):
@@ -585,6 +595,9 @@ def _prepare_fence_workdir(tmproot):
     with open(os.path.join(bindir, "gh"), "w", encoding="utf-8", newline="\n") as fh:
         fh.write(STUB_GH_BODY)
     os.chmod(os.path.join(bindir, "gh"), 0o755)
+    with open(os.path.join(bindir, "git"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(STUB_GIT_BODY)
+    os.chmod(os.path.join(bindir, "git"), 0o755)
     return workdir, runner_temp, bindir
 
 
@@ -600,7 +613,7 @@ def _run_fence_step(script, tmproot, env, findings=None, read=None):
                       "w", encoding="utf-8") as fh:
                 json.dump(findings, fh)
         stub_body = os.path.join(workdir, "posted-body")
-        full_env = dict(env, STUB_BODY=stub_body,
+        full_env = dict(env, STUB_BODY=stub_body, REAL_GIT=shutil.which("git") or "git",
                         PATH=bindir + os.pathsep + os.environ["PATH"],
                         GITHUB_REPOSITORY="example/example",
                         GITHUB_SERVER_URL="https://github.com", GITHUB_RUN_ID="42")
@@ -621,6 +634,10 @@ BUDGET_ENV = {"ISSUE_NUMBER": "1", "PR_NUMBER": "2", "BRANCH": "fix/1-a", "ROUND
               "ROUND_BUDGET": "5", "OUTCOME": "stalled", "STALL_REASON": "budget-spent"}
 GATE_ENV = {"ISSUE_NUMBER": "1", "FIX_BRANCH": "fix/1-a", "BASE_SHA": "abc",
             "FIRST_FAILURE": "FAIL     1.0s  " + HOSTILE_LINE + " " + "`" * 300}
+
+NO_CHANGE_ENV = {"ISSUE_NUMBER": "1", "BRANCH": "fix/1-a", "BASE_SHA": "abc",
+                 "AGENT_VERDICT": "healthy",
+                 "EXPLAIN_JSON": json.dumps({"issue": HOSTILE_BLOCK})}
 
 RAW_FENCE_LAMBDA = "fenced_section = lambda heading, text, budget: heading + \"\\n\\n\" + text"
 FENCE_IMPORT = "from board_spec_request_body import fenced_section\n"
@@ -663,6 +680,8 @@ def fence_sites(scripts):
          lambda s: _swap_arg(s, "$failure", '"$FIRST_FAILURE"')),
         ("review-fixup gate-failure comment", scripts["fixup_gate"], GATE_ENV, None, None,
          lambda s: _swap_arg(s, "$failure", '"$FIRST_FAILURE"')),
+        ("no-change hold comment", scripts["no_change"], NO_CHANGE_ENV, None, None,
+         lambda s: _swap_arg(s, "$reason", '"$waits"')),
     ]
 
 
@@ -2874,7 +2893,8 @@ def main():
     fence_scripts = {"compose": compose_script}
     for key, step_name in (("oos", OOS_STEP), ("budget", BUDGET_STEP),
                            ("fixer_gate", FIXER_GATE_STEP),
-                           ("fixup_gate", FIXUP_GATE_STEP)):
+                           ("fixup_gate", FIXUP_GATE_STEP),
+                           ("no_change", NO_CHANGE_STEP)):
         step = find_step(WORKFLOW, step_name)
         if step is None:
             sys.exit(f"::error file={WORKFLOW}::step {step_name!r} not found.")

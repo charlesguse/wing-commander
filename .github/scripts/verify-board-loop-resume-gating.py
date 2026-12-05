@@ -2658,9 +2658,11 @@ def _mutations(text):
     # specs/093-not-ready-board-release adds a fifth: readiness's
     # not-ready handover. specs/144-exact-head-evidence adds a sixth:
     # select's round-budget stall. specs/140-red-main-board-handoff adds a
-    # seventh: merge's hold on a red-main fix that weakens its gate.
-    if len(render_at) != 7:
-        raise AssertionError("self-test: expected 7 literal stalled renders, found {0}".format(len(render_at)))
+    # seventh: merge's hold on a red-main fix that weakens its gate. #1489
+    # adds an eighth: fix's hold of a branch the fixer left unchanged
+    # (no-change-hold).
+    if len(render_at) != 8:
+        raise AssertionError("self-test: expected 8 literal stalled renders, found {0}".format(len(render_at)))
     for n, at in enumerate(render_at):
         flags_at = text.index(stall_flags, at)
         muts.append(("stalled render #{0}: no --issue/--add-label".format(n + 1),
