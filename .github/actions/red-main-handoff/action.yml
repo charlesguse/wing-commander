@@ -112,6 +112,7 @@ runs:
 
         failed=0
         if [ "$file" = "true" ] || [ "$update" = "true" ]; then
+          # wc-pagination-exempt: red_main_handoff.py jobs reads the concatenated pages itself (jobs_from_pages)
           jobs_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" --paginate | python3 "$script" jobs) || exit 1
           # The suite's previous green run, and main's recent history, for the suspects.
           # latest-run keeps only a default-branch event's run: a fork's

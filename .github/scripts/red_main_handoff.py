@@ -15,7 +15,7 @@ Subcommands (JSON on stdin, JSON or one word on stdout):
   body     {open_body, jobs, run_url, head, last_green_head, commits}
                                                            -> {title, body, gates}
   evidence {labels, body, latest_run, jobs}                -> red_main close evidence
-  jobs     [`gh api .../actions/runs/ID/jobs --paginate` pages] -> [job, ...]
+  jobs     [the run's paginated jobs listing, page by page] -> [job, ...]
            (the one home of the job listing: pages are concatenated objects)
   latest-run [`gh run list --json ...,event,headBranch` array] -> the newest
            default-branch run as JSON, or nothing (a pull-request run is
@@ -274,7 +274,7 @@ def close_evidence(payload):
 
 
 def jobs_from_pages(text):
-    """Every job of a run from `gh api .../jobs --paginate` output, which is
+    """Every job of a run from the paginated jobs listing, which is
     one `{"total_count", "jobs": [...]}` object per page, concatenated."""
     decoder, jobs, pos = json.JSONDecoder(), [], 0
     text = text or ""

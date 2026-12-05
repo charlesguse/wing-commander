@@ -2589,6 +2589,7 @@ jobs:
           printf '%s' "$run" | jq -e --arg c "$created" '.createdAt > $c' > /dev/null || exit 0
           run_id="$(printf '%s' "$run" | jq -r '.databaseId')"
           # A green run's jobs too: a listed gate is green only if it ran and passed.
+          # wc-pagination-exempt: red_main_handoff.py jobs reads the concatenated pages itself (jobs_from_pages)
           jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs" --paginate 2>/dev/null \
             | python3 .github/scripts/red_main_handoff.py jobs 2>/dev/null)" || exit 0
           jq -n --argjson issue "$issue" --argjson run "$run" --argjson jobs "$jobs" \
