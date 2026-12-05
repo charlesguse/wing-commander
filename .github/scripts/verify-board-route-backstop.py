@@ -262,10 +262,20 @@ def route_grounds_wiring_problems(workflow_text, workflows_dir=WORKFLOWS_DIR):
 ROUTE_BLOCKED_RULE = ('The fixer never rebuilds work that is not yet on main; when nothing '
                       'can be built without it, the fixer commits nothing and the loop holds '
                       'the item for a person')
-FIXER_BLOCKED_ASK = ('Never rebuild or duplicate work that is not yet on main', 'commit nothing')
+FIXER_BLOCKED_ASK = ('Never rebuild or duplicate work that is not yet on main',
+                     'When nothing can be built without that work, commit nothing')
 FIXER_FORBIDDEN = ("Route already decided this issue is fix-shaped and small",)
 NO_CHANGE_DIFF = 'git diff --quiet "$BASE_SHA" HEAD --'
 NO_CHANGE_GATE = "steps.no-change-hold.outputs.held == 'false'"
+# The hold posts the fixer's "issue" part as its reason, so the schema
+# must ask for the blocker there (code review of #1552).
+FIXER_ISSUE_PART = '"issue": "what the issue is, in one sentence; when you commit nothing, what the fix waits on"'
+# Only a real change (git diff exit 1) is held=false; any other non-zero
+# exit fails the step (code review of #1552).
+NO_CHANGE_BRANCHES = (('if [ "$rc" -eq 1 ]; then', 'echo "held=false" >> "$GITHUB_OUTPUT"'),
+                      ('elif [ "$rc" -ne 0 ]; then', None))
+# A held run's outcome record must not read as a pushed fix.
+NO_CHANGE_RUN_LABEL = "steps.no-change-hold.outputs.held == 'true' && 'fix: no change (held)'"
 
 
 def blocked_work_problems(workflow_text):
@@ -301,6 +311,10 @@ def blocked_work_problems(workflow_text):
             problems.append("board-loop.yml fixer prompt does not say {0!r}: route proposes "
                             "\"fix\" for blocked work, and a fixer with no way out rebuilds "
                             "the blocker (#1489)".format(phrase))
+    if FIXER_ISSUE_PART not in fixer_prompt:
+        problems.append("board-loop.yml fixer prompt's explanation schema does not ask for "
+                        "what the fix waits on in \"issue\" ({0!r}), which the no-change "
+                        "hold posts as the fixer's reason (#1489)".format(FIXER_ISSUE_PART))
     for phrase in FIXER_FORBIDDEN:
         if phrase in fixer_prompt:
             problems.append("board-loop.yml fixer prompt still says {0!r}, which the route "
@@ -315,6 +329,23 @@ def blocked_work_problems(workflow_text):
         problems.append("board-loop.yml fix job: no no-change-hold step that compares the "
                         "branch with its base ({0}) and stalls an unchanged one (#1489)".format(
                             NO_CHANGE_DIFF))
+    stripped = [ln.strip() for ln in hold_code]
+    for cond, then in NO_CHANGE_BRANCHES:
+        at = stripped.index(cond) if cond in stripped else -1
+        if at < 0 or at + 1 >= len(stripped) or (
+                then is not None and stripped[at + 1] != then) or (
+                then is None and not any(ln == "exit 1" for ln in stripped[at + 1:at + 4])):
+            problems.append("board-loop.yml fix job: no-change-hold does not branch {0!r} -> "
+                            "{1!r}: only a real change may be pushed, and an unreadable diff "
+                            "must fail the step (#1489)".format(cond, then or "exit 1"))
+    label = " ".join(str(((next((st for st in doc["jobs"]["fix"]["steps"]
+                                  if isinstance(st, dict)
+                                  and st.get("name") == "Record run outcome (fix)"), {})
+                            .get("with") or {}).get("run-label")) or "").split())
+    if NO_CHANGE_RUN_LABEL not in label:
+        problems.append("board-loop.yml fix job: the run-outcome record does not label a "
+                        "no-change hold ({0!r}), so a stall reads as 'fix: gate-suite pass' "
+                        "(#1489)".format(NO_CHANGE_RUN_LABEL))
     if NO_CHANGE_GATE not in str((fix_steps.get("push-hold") or {}).get("if", "")):
         problems.append("board-loop.yml fix job: push-hold (and so the push) does not wait on "
                         "{0} (#1489)".format(NO_CHANGE_GATE))
@@ -1376,6 +1407,14 @@ def run():
                 ("no-change hold never stalls",
                  '--from-step "fix (no change)"\n          echo "held=true"',
                  '--from-step "fix (no change)"\n          echo "held=false"'),
+                ("fixer schema's issue part drops the blocker",
+                 FIXER_ISSUE_PART, '"issue": "what the issue is, in one sentence"'),
+                ("no-change hold pushes an unchanged branch",
+                 'if [ "$rc" -eq 1 ]; then', 'if [ "$rc" -eq 0 ]; then'),
+                ("no-change hold pushes on an unreadable diff",
+                 'elif [ "$rc" -ne 0 ]; then', 'elif false; then'),
+                ("a no-change hold is labelled a gate-suite pass",
+                 "                " + NO_CHANGE_RUN_LABEL + " ||\n", ""),
                 ("push no longer waits on the no-change hold",
                  "        if: " + NO_CHANGE_GATE + "\n",
                  "        if: steps.gate-suite.outputs.outcome == 'pass'\n")):

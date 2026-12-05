@@ -3695,7 +3695,7 @@ jobs:
 
             ```wing-commander-explanation
             {"code": "the files, functions or gates concerned",
-             "issue": "what the issue is, in one sentence",
+             "issue": "what the issue is, in one sentence; when you commit nothing, what the fix waits on",
              "why_it_matters": "why it is or might be a problem",
              "options": "the alternatives a reader might have expected instead",
              "what_this_pr_does": "which of those options this change takes"}
@@ -4558,6 +4558,7 @@ jobs:
           # per-job re-derivation.
           run-label: >-
             ${{ steps.killswitch-recheck.outputs.stop-cause != '' && format('fix: {0}', steps.killswitch-recheck.outputs.stop-cause-run-label) ||
+                steps.no-change-hold.outputs.held == 'true' && 'fix: no change (held)' ||
                 format('fix: gate-suite {0}', steps.gate-suite.outputs.outcome) }}
           record-path: ${{ runner.temp }}/wing-commander-metrics-record-fix-outcome.json
           spec-identity-is-own: 'false'
