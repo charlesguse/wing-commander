@@ -2377,9 +2377,8 @@ jobs:
       # rule the board loop has kept since #901. The label is created here,
       # from its one home, so the act agent never creates one itself.
       # continue-on-error as at board-loop.yml's own call sites: a failed
-      # create is a warning, the agent's `--label spec-proposal` create then
-      # fails, and its prompt says to stop there and report `mutated: false`
-      # rather than file the issue unlabelled.
+      # create is a warning, and the deterministic filing step below (spec
+      # 146) fails rather than file the issue unlabelled.
       - name: Ensure the spec-proposal label exists
         if: >-
           steps.relay-gate.outputs.proceed == 'true' && steps.route.outputs.agent-needed == 'true' &&
@@ -2738,8 +2737,8 @@ jobs:
       # spec's issue is created and labelled here from the drafted
       # title/body, and the needs-permission PR the agent opened is labelled
       # here -- through the composite, the one home of both writes. The
-      # label is an input (research D1): spec-request, which stays in the
-      # gate's protected set.
+      # label is an input (research D1): spec-proposal, never spec-request
+      # (bl-cd9207b6 above); Gate 200's check 5 refuses spec-request here.
       - name: Read the drafted issue (new-spec)
         id: spinoff-draft
         if: steps.act-result.outputs.mutated == 'true' && steps.leg.outputs.out-of-pr == 'true' && steps.route.outputs.effective-category == 'new-functionality' && steps.route.outputs.effective-fold-target == 'new-spec'

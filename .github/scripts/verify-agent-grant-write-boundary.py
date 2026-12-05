@@ -11,7 +11,7 @@ It resolves each agent step's EFFECTIVE grant, not the literal text: the
 `default-allowed-tools` of a `wing-commander-tool-args` step (or the
 `--allowedTools` of an inline `claude_args`), minus every entry the same
 step's own denies (`default-disallowed-tools`, `always-deny-tools`, or
-`--disallowedTools`) name verbatim. Then it applies four checks:
+`--disallowedTools`) name verbatim. Then it applies five checks:
 
 1. Git (FR-001/003): no raw `git log`/`git diff`/`git show`, bare `Bash` or
    `Bash(git:*)`. Each takes `--output=<path>`, which writes under `.git/`.
@@ -28,6 +28,10 @@ step's own denies (`default-disallowed-tools`, `always-deny-tools`, or
    lifecycle (empty project) with a `no-write-paths` that omits a protected
    path still yields `Edit(<path>**)` and `Write(<path>**)` for all three,
    once each.
+5. Filing label (FR-005, bl-cd9207b6): no step that calls the
+   `wing-commander-act-file-issue` composite passes `label: spec-request`.
+   The deterministic new-spec filing step files a `spec-proposal`; only the
+   owner applies spec-request, which starts intake.
 
 Agent steps holding a raw git log/diff/show grant when this gate was written
 (T002; each is closed by the same change): board-loop.yml (two write steps),
@@ -204,11 +208,35 @@ def check_spec_request(g):
     return out
 
 
+FILE_ISSUE = "wing-commander-act-file-issue"
+
+
+def check_filing_labels(path):
+    """Check 5: a deterministic filing step never applies spec-request."""
+    doc = yaml.safe_load(open(path, encoding="utf-8")) or {}
+    wf = os.path.basename(path)
+    out = []
+    for job_id, job in (doc.get("jobs") or {}).items():
+        for i, step in enumerate((job or {}).get("steps") or []):
+            step = step or {}
+            if not str(step.get("uses", "")).endswith(FILE_ISSUE):
+                continue
+            label = str((step.get("with") or {}).get("label", "")).strip()
+            if label == "spec-request":
+                name = step.get("name") or step.get("id") or f"#{i}"
+                out.append(f"(5 filing label) {wf} job {job_id!r} step "
+                           f"{name!r}: files with label spec-request; a "
+                           f"new-spec spin-off is a spec-proposal -- only "
+                           f"the owner applies spec-request.")
+    return out
+
+
 def run_workflows(paths):
     out = []
     for path in paths:
         for g in grants(path):
             out += check_git(g) + check_act(g) + check_spec_request(g)
+        out += check_filing_labels(path)
     return out
 
 

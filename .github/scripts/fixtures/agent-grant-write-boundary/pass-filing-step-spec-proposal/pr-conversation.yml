@@ -1,0 +1,11 @@
+name: fixture
+on: workflow_call
+jobs:
+  act:
+    runs-on: ubuntu-latest
+    steps:
+      - name: File the spin-off (new-spec issue)
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-act-file-issue
+        with:
+          kind: issue
+          label: spec-proposal

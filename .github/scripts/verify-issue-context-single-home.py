@@ -240,16 +240,18 @@ WHAT IT CHECKS
 8. pr-conversation files a spec-proposal, never a spec-request (Maintenance
    backlog line bl-cd9207b6, owner decision 2026-12-03; the board loop's
    rule since #901). Only the owner applies `spec-request`, and its label
-   event starts intake. In pr-conversation.yml: the act prompt's new-spec
-   route files with `--label spec-proposal`, says to stop rather than file
-   the issue without the label, and every sentence of that prompt naming
-   `spec-request` forbids applying it (a negated verb before the name);
-   no `run:` applies
-   `spec-request` (`gh issue/pr create|edit`, `gh api` labels); the
-   act-result recovery reads `--label spec-proposal`, or the issue the
-   agent filed would never be found; the act job creates the label through
-   wing-commander-board-labels before the agent runs and lists the
-   proposal on the Roadmap through board_roadmap.py after act-result.
+   event starts intake. In pr-conversation.yml (spec 146: the agent files
+   nothing; a deterministic step files the drafted issue): the act prompt's
+   new-spec route tells the agent to create no issue and apply no label,
+   and every sentence of that prompt naming `spec-request` forbids
+   applying it (a negated verb before the name); no `run:` applies
+   `spec-request` (`gh issue/pr create|edit`, `gh api` labels); after
+   act-result, a step calls wing-commander-act-file-issue with
+   `kind: issue` and `label: spec-proposal`; the act job creates the label
+   through wing-commander-board-labels before the agent runs and lists the
+   proposal on the Roadmap through board_roadmap.py after that filing step.
+   (Gate 200's check 5 refuses `label: spec-request` on that composite in
+   any workflow; this check requires the spec-proposal filing to exist.)
    `--self-test` reverts each of these in the real workflow and requires
    the check to fail.
 
@@ -1749,14 +1751,13 @@ SPEC_REQUEST_RE = re.compile(r"\bspec-request\b")
 FORBIDS_SPEC_REQUEST_RE = re.compile(
     r"\b(?:never|do not|don't|must not)\s+(?:apply|add|use|set)\b[^.;:]*?\bspec-request\b",
     re.IGNORECASE)
-UNLABELLED_STOP_RE = re.compile(r"\bnever file the issue without the\s+label\b", re.IGNORECASE)
+AGENT_FILES_NOTHING_RE = re.compile(r"\bcreate no\s+issue and apply no label\b", re.IGNORECASE)
+PRC_FILE_ISSUE = "wing-commander-act-file-issue"
 SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?:;])\s+")
 GH_APPLY_RE = re.compile(r"\bgh\s+(?:(?:issue|pr)\s+(?:create|edit)|api)\b")
 SPEC_REQUEST_APPLY_RE = re.compile(
     r"(?:--add-label|--label|(?<![\w-])-l)(?:=|\s+)[\"']?[^\s\"']*\bspec-request\b"
     r"|labels(?:\[\])?=[\"']?spec-request\b")
-PROPOSAL_LABEL_RE = re.compile(r"--label\s+[\"']?spec-proposal\b")
-SPEC_REQUEST_READ_RE = re.compile(r"--label\s+[\"']?spec-request\b")
 
 
 def check_pr_conversation_spin_off(path=PR_CONVERSATION):
@@ -1790,30 +1791,28 @@ def check_pr_conversation_spin_off(path=PR_CONVERSATION):
     if not bullet:
         problems.append(f"{path}: the act prompt has no 'new-functionality with fold-target "
                         f"new-spec' route -- check 8 would pass vacuously.")
-    elif not PROPOSAL_LABEL_RE.search(bullet.group(1)):
-        problems.append(f"{path}: the act prompt's new-spec route does not file with "
-                        f"`--label spec-proposal` (check 8).")
-    elif not UNLABELLED_STOP_RE.search(" ".join(bullet.group(1).split())):
+    elif not AGENT_FILES_NOTHING_RE.search(" ".join(bullet.group(1).split())):
         problems.append(f"{path}: the act prompt's new-spec route does not tell the agent to "
-                        f"stop rather than file the issue without the label (check 8).")
+                        f"create no issue and apply no label -- the deterministic filing "
+                        f"step files it (check 8).")
     for sentence in SENTENCE_SPLIT_RE.split(" ".join(prompt.split())):
         if SPEC_REQUEST_RE.search(sentence) and not FORBIDS_SPEC_REQUEST_RE.search(sentence):
             problems.append(f"{path}: the act prompt names `spec-request` without forbidding "
                             f"it: {sentence[:160]!r} (check 8).")
-    recovery = str(steps[result_at].get("run") or "")
-    if not PROPOSAL_LABEL_RE.search(recovery) or SPEC_REQUEST_READ_RE.search(recovery):
-        problems.append(f"{path}: step {PRC_RESULT_ID!r} does not recover the new-spec "
-                        f"artifact by `--label spec-proposal`, so an issue the agent filed "
-                        f"but did not report would not be found (check 8).")
-    # Shared review of #1481, F1-1: the board loop files spec-proposal issues
-    # as the same App, so the recovery takes a URL only when exactly one
-    # issue matches; newest-first `.[0]` could record a board-loop proposal.
-    proposal_list = re.search(r"--label spec-proposal --state all[^\n]*\n[^\n]*--jq \"([^\n]*)", recovery)
-    if proposal_list is None or "if length == 1 then .[0].url else empty end" not in proposal_list.group(1):
-        problems.append(f"{path}: step {PRC_RESULT_ID!r} recovers the new-spec artifact "
-                        f"without requiring exactly one matching spec-proposal issue, so a "
-                        f"board-loop proposal filed in the same window can be recorded "
-                        f"instead (check 8).")
+    filing_at = None
+    for i, step in enumerate(steps[result_at + 1:], start=result_at + 1):
+        w = step.get("with") or {}
+        if (str(step.get("uses") or "").endswith(PRC_FILE_ISSUE)
+                and str(w.get("kind") or "").strip() == "issue"):
+            if str(w.get("label") or "").strip() == "spec-proposal":
+                filing_at = i
+            else:
+                problems.append(f"{path}: step {step.get('name')!r} files the new-spec issue "
+                                f"with label {w.get('label')!r}, not `spec-proposal` (check 8).")
+    if filing_at is None:
+        problems.append(f"{path}: job {PRC_ACT_JOB!r} has no step after {PRC_RESULT_ID!r} that "
+                        f"files the new-spec issue through {PRC_FILE_ISSUE} with "
+                        f"`label: spec-proposal` (check 8).")
     if not any("wing-commander-board-labels" in str(step.get("uses") or "")
                and "spec-proposal" in str((step.get("with") or {}).get("labels") or "").split()
                for step in steps[:agent_at]):
@@ -1821,10 +1820,10 @@ def check_pr_conversation_spin_off(path=PR_CONVERSATION):
                         f"through wing-commander-board-labels (`labels: spec-proposal`) before "
                         f"step {PRC_AGENT_ID!r} (check 8).")
     if not any(re.search(r"\bboard_roadmap\.py\b[^\n]*--pull-request", str(step.get("run") or ""))
-               for step in steps[result_at + 1:]):
+               for step in steps[(filing_at or result_at) + 1:]):
         problems.append(f"{path}: job {PRC_ACT_JOB!r} never lists the spec proposal on the "
-                        f"Roadmap (`board_roadmap.py ... --pull-request`) after step "
-                        f"{PRC_RESULT_ID!r} (check 8).")
+                        f"Roadmap (`board_roadmap.py ... --pull-request`) after the filing "
+                        f"step (check 8).")
     return problems
 
 
@@ -1844,28 +1843,25 @@ def _self_test_pr_conversation_spin_off(tmpdir):
         if not check_pr_conversation_spin_off(path):
             failures.append(f"check 8 mutation ({label}) was not caught")
 
-    caught("the prompt files with --label spec-request",
-           "`gh issue create --label spec-proposal`", "`gh issue create --label spec-request`")
+    caught("the filing step files with label spec-request",
+           "          kind: issue\n          label: spec-proposal\n",
+           "          kind: issue\n          label: spec-request\n")
+    caught("no filing step files the new-spec issue",
+           "          kind: issue\n          label: spec-proposal\n",
+           "          kind: pr-label\n          label: spec-proposal\n")
     caught("the prompt tells the agent to apply spec-request",
-           "starts the spec lifecycle.",
-           "starts the spec lifecycle. Then apply the `spec-request` label to it.")
+           "`issue-title`/`issue-body` and labels it.",
+           "`issue-title`/`issue-body` and labels it. Then apply the `spec-request` label to it.")
     caught("the prompt applies spec-request in a sentence with an unrelated 'not'",
-           "starts the spec lifecycle.",
-           "starts the spec lifecycle. Apply the `spec-request` label if the issue does "
+           "`issue-title`/`issue-body` and labels it.",
+           "`issue-title`/`issue-body` and labels it. Apply the `spec-request` label if the issue does "
            "not have it yet.")
-    caught("the prompt lets the agent file the issue unlabelled",
-           "never file the issue without the\n              label.", "")
+    caught("the prompt lets the agent file the issue itself",
+           "create no\n              issue and apply no label", "create the\n              issue")
     caught("a run: step applies spec-request",
            'python3 -I .wing-commander-pipeline/.github/scripts/board_roadmap.py',
            'gh issue edit "$number" --add-label spec-request\n          '
            'python3 -I .wing-commander-pipeline/.github/scripts/board_roadmap.py')
-    caught("act-result recovers by --label spec-request",
-           "--label spec-proposal --state all", "--label spec-request --state all")
-    caught("act-result recovery takes the newest of several spec-proposal issues",
-           "| if length == 1 then .[0].url else empty end\" 2>/dev/null) || artifact_url=\"\"\n"
-           "                ;;\n              small-unrelated-change)",
-           "| .[0].url // empty\" 2>/dev/null) || artifact_url=\"\"\n"
-           "                ;;\n              small-unrelated-change)")
     caught("no label step before the agent",
            "          labels: spec-proposal\n", "")
     caught("no Roadmap listing", "board_roadmap.py --proposal", "board_backlog_edit.py --proposal")

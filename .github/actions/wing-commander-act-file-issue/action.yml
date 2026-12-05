@@ -28,7 +28,7 @@ inputs:
     description: issue | pr-label
     required: true
   label:
-    description: The label to apply (spec-request/spec-proposal for a new-spec issue, permission-request for a needs-permission PR)
+    description: The label to apply (spec-proposal for a new-spec issue, never spec-request, permission-request for a needs-permission PR)
     required: true
   title:
     description: Drafted issue title (kind=issue)
