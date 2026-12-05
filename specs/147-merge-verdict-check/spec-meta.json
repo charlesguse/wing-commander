@@ -2,7 +2,7 @@
   "issue": 1509,
   "spec_dir": "specs/147-merge-verdict-check",
   "feature_num": "147",
-  "stage": "implement",
+  "stage": "review",
   "iteration": 6,
   "spec_branch": "spec/147-merge-verdict-check",
   "truncated_count": 0,
