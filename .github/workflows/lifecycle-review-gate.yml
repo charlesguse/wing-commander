@@ -171,7 +171,9 @@ jobs:
           case "$ONLY_PR" in
             '') batch_size="$LIFECYCLE_REVIEW_BATCH_SIZE" ;;
             *[!0-9]*|0*)
-              echo "::error::lifecycle-review-gate select: pr-number input '${ONLY_PR//[$'\r\n']/ }' is not a PR number."
+              # One line, so a newline in the input starts no workflow command.
+              shown="$(printf '%s' "$ONLY_PR" | tr '\r\n' '  ')"
+              echo "::error::lifecycle-review-gate select: pr-number input '$shown' is not a PR number."
               exit 1
               ;;
             *) batch_size=1 ;;
