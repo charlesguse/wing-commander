@@ -44,7 +44,7 @@ The third class the bot may merge is the lifecycle pull request merge: the final
 ## Operational Constraints
 
 - Spec artifacts live in `[<P>/]specs/<NNN-slug>/` (spec.md, plan.md, tasks.md, spec-meta.json, checklists/), where `P` is the lifecycle's project path: empty for the root project, so root specs stay at `specs/<NNN-slug>/`. `spec-meta.json` is the machine-readable source of truth for a spec's lifecycle state.
-- Branch conventions: the pipeline's default branch prefixes are `spec-draft/[<P>/]<NNN-slug>` (draft spec PRs to main), `spec/[<P>/]<NNN-slug>` (long-lived per-spec integration branch), and `plan/[<P>/]<NNN-slug>`, `tasks/[<P>/]<NNN-slug>`, `impl/[<P>/]<NNN-slug>-iterN` (stage work branches), with `P` absent for the root project. Each prefix is consumer-configurable via a repository variable, defaulting to the literal shown (see docs/setup.md).
+- Branch conventions: the pipeline's default branch prefixes are `spec-draft/[<P>/]<NNN-slug>` (draft spec PRs: to main under the default `main` layout; under the `series` layout, into the feature's own `spec/[<P>/]<NNN-slug>`, so the spec reaches main only with the feature's final PR; a maintainer's merge of the draft spec PR approves the spec under either layout, and the layout is chosen by the `WING_COMMANDER_SPEC_LAYOUT` repository variable and recorded per lifecycle), `spec/[<P>/]<NNN-slug>` (long-lived per-spec integration branch), and `plan/[<P>/]<NNN-slug>`, `tasks/[<P>/]<NNN-slug>`, `impl/[<P>/]<NNN-slug>-iterN` (stage work branches), with `P` absent for the root project. Each prefix is consumer-configurable via a repository variable, defaulting to the literal shown (see docs/setup.md).
 - The implement ⟲ converge loop is capped (default 5 iterations); the final converge report is always posted to the lifecycle issue.
 - Concurrent specs are supported: stages of one spec serialize via a per-spec concurrency group; different specs run in parallel.
 - Spec-kit is pinned. The pinned version is the `speckit_version` in `.specify/init-options.json`, mirrored as `SPECKIT_SUPPORTED_VERSION` in `.github/actions/wing-commander-preflight/action.yml`; the auto-update stage moves both, and no prose in this repository restates the number. Upgrades re-verify `.specify/scripts` behavior before adoption.
@@ -57,4 +57,4 @@ Stages and their gates: intake (`/speckit-specify`, human gate = maintainer labe
 
 This constitution supersedes ad-hoc practice in this repository. Every spec, plan, and implementation PR is checked against it during review; violations must be fixed or the constitution amended first. Amendments arrive as ordinary PRs that modify this file, state the motivation, and bump the version below (semver: breaking principle changes = MAJOR, new principles/sections = MINOR, clarifications = PATCH).
 
-**Version**: 3.1.0 | **Ratified**: 2026-07-04 | **Last Amended**: 2026-12-02
+**Version**: 3.2.0 | **Ratified**: 2026-07-04 | **Last Amended**: 2026-12-05
