@@ -268,9 +268,15 @@ FIXER_BLOCKED_ASK = ('Never rebuild or duplicate work that is not yet on main',
                      # compares trees, so a fixer that committed before it
                      # found the blocker must undo it (code review of #1552).
                      'If you already committed changes before you found that, undo them '
-                     'with Edit or Write and commit the undo')
+                     'with Edit or Write and commit the undo',
+                     # It cannot delete a file it added, only empty it.
+                     'empty a file you added (write it with no content)')
 FIXER_FORBIDDEN = ("Route already decided this issue is fix-shaped and small",)
-NO_CHANGE_DIFF = 'git diff --quiet "$BASE_SHA" HEAD --'
+# The comparison lives in board_no_change.py: a file the fixer added and
+# then emptied (it cannot delete one) is no change, which a plain
+# `git diff --quiet "$BASE_SHA" HEAD --` would push as one (code review
+# of #1552).
+NO_CHANGE_DIFF = 'python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_no_change.py" --base-sha "$BASE_SHA"'
 NO_CHANGE_GATE = "steps.no-change-hold.outputs.held == 'false'"
 # The hold posts the fixer's "issue" part as its reason, so the schema
 # must ask for the blocker there (code review of #1552).
@@ -1449,6 +1455,11 @@ def run():
                  " If you\n            already committed changes before you found that, undo them\n"
                  "            with Edit or Write and commit the undo: the loop holds the\n"
                  "            item only when the branch's files match its base again.", ""),
+                ("fixer never told to empty a file it added",
+                 " You\n            cannot delete a file, so empty a file you added (write it with\n"
+                 "            no content); the loop counts an empty added file as no change.", ""),
+                ("no-change hold back to a plain tree comparison",
+                 NO_CHANGE_DIFF, 'git diff --quiet "$BASE_SHA" HEAD --'),
                 ("fixer told it may rebuild the blocker",
                  "Never rebuild or duplicate work", "Rebuild or duplicate work"),
                 ("route prompt drops the fixer's rule",

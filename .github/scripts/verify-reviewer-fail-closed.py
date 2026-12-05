@@ -129,7 +129,8 @@ PRISTINE_DIR = "wc-pristine"
 # path's finding fingerprint (specs/062-lifecycle-review-gate). The real
 # snapshot copies all of .github/scripts.
 PRISTINE_SCRIPTS = SHARED_SCRIPTS + ("board_item_marker.py", "board_eligibility.py",
-                                     "wc_step_output.py", "wc_review_finding_fingerprint.py")
+                                     "wc_step_output.py", "wc_review_finding_fingerprint.py",
+                                     "board_no_change.py")
 
 
 def _fenced_transcript(findings_json_text):
@@ -574,10 +575,11 @@ while [ $# -gt 0 ]; do
 done
 exit 0
 """
-# The no-change hold asks `git diff --quiet` whether the branch changed;
-# this stub answers "no change" and hands every other git call on.
+# The no-change hold asks board_no_change.py, which reads
+# `git diff-tree`, whether the branch changed; this stub answers "no
+# change" (an empty raw diff) and hands every other git call on.
 STUB_GIT_BODY = r"""#!/usr/bin/env bash
-[ "${1:-}" = "diff" ] && exit 0
+[ "${1:-}" = "diff-tree" ] && exit 0
 exec "$REAL_GIT" "$@"
 """
 

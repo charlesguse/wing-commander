@@ -3728,7 +3728,9 @@ jobs:
             for a person instead of opening a pull request. If you
             already committed changes before you found that, undo them
             with Edit or Write and commit the undo: the loop holds the
-            item only when the branch's files match its base again.
+            item only when the branch's files match its base again. You
+            cannot delete a file, so empty a file you added (write it with
+            no content); the loop counts an empty added file as no change.
             When main already fixes the issue, commit nothing and say so in
             the "issue" part; the item is held the same way.
             Commit your work with `git commit` as you go (never `git
@@ -4154,7 +4156,10 @@ jobs:
       # rebuild it. A branch whose tree equals its base is held here like
       # a red gate suite (board:stalled and a stalled marker; a line is
       # held), never pushed into a PR-less failure or a duplicate of the
-      # blocker's work. held=false only on a real change; an unreadable
+      # blocker's work. The fixer cannot delete a file, so a file it added
+      # and then emptied counts as no change; a file on the base that it
+      # modified or emptied does not (board_no_change.py, the one home of
+      # the check). held=false only on a real change; an unreadable
       # diff fails the step, which leaves held unset and the push skipped.
       # An unchanged branch from a fixer whose run was not healthy (a 429,
       # the turn ceiling, a crash) is not a choice to commit nothing: the
@@ -4172,12 +4177,12 @@ jobs:
         run: |
           set -uo pipefail
           rc=0
-          git diff --quiet "$BASE_SHA" HEAD -- || rc=$?
+          python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_no_change.py" --base-sha "$BASE_SHA" || rc=$?
           if [ "$rc" -eq 1 ]; then
             echo "held=false" >> "$GITHUB_OUTPUT"
             exit 0
           elif [ "$rc" -ne 0 ]; then
-            echo "::error::board-loop fix: the fixer's branch could not be compared with its base $BASE_SHA (git diff exit $rc) -- nothing is pushed."
+            echo "::error::board-loop fix: the fixer's branch could not be compared with its base $BASE_SHA (board_no_change.py exit $rc) -- nothing is pushed."
             exit 1
           fi
           if [ "${AGENT_VERDICT:-}" != "healthy" ]; then
@@ -4194,7 +4199,7 @@ jobs:
           [ -n "$waits" ] || waits="(the fixer gave no reason)"
           reason="$(WAITS="$waits" python3 -I -c "import os, sys; sys.path.insert(0, os.path.join(os.environ['RUNNER_TEMP'], 'wc-pristine', 'scripts')); from board_spec_request_body import fenced_section; print(fenced_section('The fixer\'s reason (agent output, shown as text):', os.environ['WAITS'], 4000))")" \
             || reason="(the fixer's reason could not be rendered)"
-          gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --body "$(printf 'The fixer made no change on its branch -- the fix waits on work not yet on main, main already carries it, or nothing could be built. Nothing was pushed, no PR was opened:\n\n%s\n\n%s' "$reason" "$marker")" \
+          gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --body "$(printf 'The fixer made no change on its branch (a file it added and left empty counts as none) -- the fix waits on work not yet on main, main already carries it, or nothing could be built. Nothing was pushed, no PR was opened:\n\n%s\n\n%s' "$reason" "$marker")" \
             || { echo "::error::board-loop fix (no change): board:stalled was applied to issue #$ISSUE_NUMBER but the stalled-marker comment could not be posted."; exit 1; }
           python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_item_marker.py" --record-stall-summary --issue "$ISSUE_NUMBER" --from-step "fix (no change)"
           echo "held=true" >> "$GITHUB_OUTPUT"
