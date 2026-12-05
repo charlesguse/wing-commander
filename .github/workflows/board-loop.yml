@@ -1476,8 +1476,8 @@ jobs:
         env:
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
           ISSUE_NUMBER: ${{ steps.item.outputs.issue-number }}
-          BOARD_LOOP_ROUND_BUDGET: ${{ env.BOARD_LOOP_ROUND_BUDGET }}
           BOT_LOGIN: ${{ steps.ctx.outputs.bot-slug }}[bot]
+          BOARD_LOOP_ROUND_BUDGET: ${{ env.BOARD_LOOP_ROUND_BUDGET }}
           # -- see board_item_marker.current_line_id()
           BOARD_LINE_ID: ${{ steps.item.outputs.line-id }}
         run: |
@@ -1991,6 +1991,7 @@ jobs:
             echo "base-sha=$marker_base_sha"
             echo "nr-count=$marker_nr_count"
             echo "budget-spent=$(printf '%s' "$step_resolution_json" | jq -r '.budget_spent')"
+            echo "issue-number=$ISSUE_NUMBER"
           } >> "$GITHUB_OUTPUT"
 
       # specs/144-exact-head-evidence FR-006/C4: a loop-started review whose
@@ -2005,7 +2006,7 @@ jobs:
         if: steps.resume.outputs.budget-spent == 'true' && steps.killswitch.outputs.status != 'paused' && steps.stand-down.outputs.status != 'in-flight'
         env:
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
-          ISSUE_NUMBER: ${{ steps.line.outputs.issue-number || steps.select.outputs.issue-number }}
+          ISSUE_NUMBER: ${{ steps.resume.outputs.issue-number }}
           PR_NUMBER: ${{ steps.resume.outputs.pr }}
           ROUND: ${{ steps.resume.outputs.round }}
           BRANCH: ${{ steps.resume.outputs.branch }}
