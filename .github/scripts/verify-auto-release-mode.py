@@ -64,17 +64,16 @@ BASH = None
 # fixed stub so the calendar can never influence the result.
 STUB_GH_RUNS = r'''#!/usr/bin/env bash
 case "$*" in
-  "api --paginate repos/"*"/runs?"*)
-    if [ -n "${GH_STUB_FAIL_RUNS:-}" ]; then echo "boom" >&2; exit 1; fi
-    for i in $GH_STUB_RUN_IDS; do echo "$i"; done
-    exit 0
-    ;;
-  "api repos/"*"/actions/runs/"*"/jobs"*)
-    id="${2##*/runs/}"; id="${id%%/*}"
+  "api --paginate repos/"*"/actions/runs/"*"/jobs"*)
+    id="${3##*/runs/}"; id="${id%%/*}"
     for r in $GH_STUB_RAN_IDS; do
       if [ "$r" = "$id" ]; then echo 1; exit 0; fi
     done
-    echo 0
+    exit 0
+    ;;
+  "api --paginate repos/"*"/runs?"*)
+    if [ -n "${GH_STUB_FAIL_RUNS:-}" ]; then echo "boom" >&2; exit 1; fi
+    for i in $GH_STUB_RUN_IDS; do echo "$i"; done
     exit 0
     ;;
 esac

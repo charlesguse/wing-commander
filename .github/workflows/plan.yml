@@ -690,33 +690,6 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # Spec 137 (FR-005/FR-006): record the approved spec.md hash once, when
-      # the series draft PR has merged. The logic has one home, the composite.
-      - name: Record approval point (series)
-        id: approval
-        if: steps.dupe.outputs.skip != 'true' && steps.meta.outputs.layout == 'series' && inputs.pr-number != ''
-        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-approval-point
-        with:
-          mode: record
-          spec-dir: ${{ needs.resolve-spec.outputs.spec-dir }}
-          pr: ${{ inputs.pr-number }}
-
-      - name: Report approval point on lifecycle issue
-        if: steps.approval.outcome != 'skipped' && steps.meta.outputs.issue != ''
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
-          ISSUE: ${{ steps.meta.outputs.issue }}
-          CODE: ${{ steps.approval.outputs.exit-code }}
-          RESULT: ${{ steps.approval.outputs.result }}
-        run: |
-          if [ "$CODE" = "0" ]; then
-            body="Approval point recorded for the series layout: $RESULT"
-          else
-            body="⚠️ Approval point was NOT recorded (exit $CODE): $RESULT. The final review will report this as unreadable."
-          fi
-          gh issue comment "$ISSUE" --body "$body"
-
       # Hand-submitted specs (spec-meta.json has "issue": null) get their
       # lifecycle issue created before any reporting.
       - name: Create lifecycle issue if missing
@@ -815,6 +788,46 @@ jobs:
           identity: ${{ needs.resolve-spec.outputs.slug }}
           identity-kind: slug
           token: ${{ github.token }}
+
+      # Spec 137 (FR-005/FR-006): record the approved spec.md hash once, when
+      # the series draft PR has merged. The logic has one home, the composite.
+      # It runs on the spec-branch checkout above, where spec-meta.json lives,
+      # and the result is committed to that branch before the agent starts.
+      - name: Record approval point (series)
+        id: approval
+        if: steps.dupe.outputs.skip != 'true' && steps.meta.outputs.layout == 'series' && inputs.pr-number != ''
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-approval-point
+        with:
+          mode: record
+          spec-dir: ${{ needs.resolve-spec.outputs.spec-dir }}
+          pr: ${{ inputs.pr-number }}
+
+      - name: Commit approval point to the spec branch
+        if: steps.approval.outcome != 'skipped' && steps.approval.outputs.exit-code == '0'
+        env:
+          SPEC_DIR: ${{ needs.resolve-spec.outputs.spec-dir }}
+          BRANCH: ${{ inputs.spec-prefix }}${{ needs.resolve-spec.outputs.slug }}
+        run: |
+          git add -- "$SPEC_DIR/spec-meta.json"
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name=wing-commander-bot -c user.email=wing-commander-bot@users.noreply.github.com commit -m "plan: record spec approval point"
+          git push origin "HEAD:refs/heads/$BRANCH"
+
+      - name: Report approval point on lifecycle issue
+        if: steps.approval.outcome != 'skipped' && steps.meta.outputs.issue != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
+          ISSUE: ${{ steps.meta.outputs.issue }}
+          CODE: ${{ steps.approval.outputs.exit-code }}
+          RESULT: ${{ steps.approval.outputs.result }}
+        run: |
+          if [ "$CODE" = "0" ]; then
+            body="Approval point recorded for the series layout: $RESULT"
+          else
+            body="⚠️ Approval point was NOT recorded (exit $CODE): $RESULT. The final review will report this as unreadable."
+          fi
+          gh issue comment "$ISSUE" --body "$body"
 
       # specs/068-plan-tasks-branch-advance R2: the "before" half of the
       # branch-advance capture, shared by both review modes. The checkout

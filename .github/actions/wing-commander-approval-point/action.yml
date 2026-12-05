@@ -35,8 +35,11 @@ runs:
         set +e
         args=("$MODE" --spec-dir "$SPEC_DIR")
         if [ "$MODE" = record ]; then args+=(--pr "$PR"); fi
-        out=$(python3 "${GITHUB_ACTION_PATH}/../../scripts/wc_approval_point.py" "${args[@]}")
+        out=$(python3 "${GITHUB_ACTION_PATH}/../../scripts/wc_approval_point.py" "${args[@]}" 2>"${RUNNER_TEMP:-/tmp}/approval-point.err")
         code=$?
+        if [ "$code" -ne 0 ] && [ -s "${RUNNER_TEMP:-/tmp}/approval-point.err" ]; then
+          out="$out"$'\n'"$(cat "${RUNNER_TEMP:-/tmp}/approval-point.err")"
+        fi
         {
           echo "exit-code=$code"
           echo "result<<WC_APPROVAL_EOF"

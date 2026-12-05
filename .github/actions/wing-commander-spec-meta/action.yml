@@ -98,7 +98,7 @@ runs:
           echo "iteration=$meta_iteration"
           echo "layout=$meta_layout"
           echo "spec-branch=$meta_spec_branch"
-        }>> "$GITHUB_OUTPUT"
+        } >> "$GITHUB_OUTPUT"
         where="${SPEC_DIR:-specs/$SLUG}/spec-meta.json on ${SPEC_PREFIX}${SLUG}"
         if [ "$meta_fetch_ok" != "true" ]; then
           echo "spec-meta: could not fetch ${SPEC_PREFIX}${SLUG} from origin — no fields read (a stale local ref is never read through)." >> "$GITHUB_STEP_SUMMARY"

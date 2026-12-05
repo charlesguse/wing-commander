@@ -140,8 +140,11 @@ jobs:
             echo "detect: the scheduled-run history was unreadable; counting zero verifications." >> "$GITHUB_STEP_SUMMARY"
           fi
           for rid in $ids; do
-            ran="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/jobs" --jq '[.jobs[] | select(.name == "verify-e2e" and (.conclusion == "success" or .conclusion == "failure"))] | length' 2>/dev/null)" || ran=0
-            [ "$ran" -gt 0 ] 2>/dev/null && verified_index=$(( verified_index + 1 ))
+            if ! ran="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/jobs?per_page=100" --jq '.jobs[] | select(.name == "verify-e2e" and (.conclusion == "success" or .conclusion == "failure")) | .id' 2>/dev/null)"; then
+              ran=""
+              echo "detect: the jobs of scheduled run ${rid} were unreadable; it is not counted, so the layout/mode index may be off by one." >> "$GITHUB_STEP_SUMMARY"
+            fi
+            [ -n "$ran" ] && verified_index=$(( verified_index + 1 ))
           done
           if [ $(( (verified_index / 2) % 2 )) -eq 0 ]; then
             mode=default-runner

@@ -49,8 +49,16 @@ def load_pr(n, spec_dir, fixture):
         "merged_by": (v.get("mergedBy") or {}).get("login"),
         "merged_by_is_bot": ((v.get("mergedBy") or {}).get("login") or "").endswith("[bot]"),
         "merged_at": v.get("mergedAt"),
-        "maintainer": True,
+        "maintainer": False,
     }
+    login = pr["merged_by"]
+    if login and not pr["merged_by_is_bot"]:
+        try:
+            repo = os.environ.get("GITHUB_REPOSITORY", "")
+            perm = json.loads(_gh("api", f"repos/{repo}/collaborators/{login}/permission"))
+            pr["maintainer"] = perm.get("permission") in ("admin", "maintain")
+        except (subprocess.CalledProcessError, ValueError):
+            pr["maintainer"] = False
     try:
         subprocess.run(["git", "fetch", "origin", f"refs/pull/{n}/head"], check=True,
                        capture_output=True)
@@ -82,8 +90,11 @@ def cmd_record(a):
         why.append("PR is not merged")
     if not str(pr.get("head_ref", "")).startswith(DRAFT_PREFIX):
         why.append("head ref lacks the draft prefix")
+    head_ref = str(pr.get("head_ref", ""))
     if not str(pr.get("base_ref", "")).startswith(SPEC_PREFIX):
         why.append("base ref lacks the spec prefix")
+    elif head_ref.startswith(DRAFT_PREFIX) and pr.get("base_ref") != SPEC_PREFIX + head_ref[len(DRAFT_PREFIX):]:
+        why.append("base ref does not match the head's slug")
     if pr.get("merged_by_is_bot") or not pr.get("merged_by"):
         why.append("merger is the bot or unknown")
     elif not pr.get("maintainer"):

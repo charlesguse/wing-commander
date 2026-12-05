@@ -1536,7 +1536,18 @@ jobs:
             10) body="⚠️ Open finding on final PR #$PR: spec.md changed since approval with no justification covering the current content. Verdict: \`$VERDICT\`"$'\n\n'"\`\`\`diff"$'\n'"$DIFF"$'\n'"\`\`\`" ;;
             *) body="⚠️ Open finding on final PR #$PR: the approval point is unreadable or disagrees with GitHub (exit ${CODE:-none}). Verdict: \`$VERDICT\`" ;;
           esac
-          gh issue comment "$ISSUE" --body "$body"
+          # GitHub caps a comment at 65536 characters: bound the diff so a big
+          # spec edit cannot make the open finding fail to post.
+          if [ "${#body}" -gt 60000 ]; then
+            body="${body:0:60000}"$'\n'"… (diff truncated)"$'\n'"\`\`\`"
+          fi
+          if ! gh issue comment "$ISSUE" --body "$body"; then
+            echo "::error::wing-commander finalize: the approval verdict (exit ${CODE:-none}) could not be posted on #$ISSUE."
+            [ "$CODE" = "0" ] || exit 1
+          fi
+          if [ "$CODE" != "0" ] && [ -n "$PR" ]; then
+            gh pr comment "$PR" --body "⚠️ Open finding: the approval check for this spec returned exit ${CODE:-none}; see the verdict on #$ISSUE." || true
+          fi
 
       # Both label writes happen here, ahead of the announce and metadata
       # steps rather than after them: everything below this can fail (the

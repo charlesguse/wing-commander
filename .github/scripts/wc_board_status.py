@@ -377,7 +377,15 @@ def unbuilt_specs_snapshot(repo, gh_json=None):
     read (the section is then left out, never guessed)."""
     gh_json = gh_json or _gh_json
     try:
-        branches = gh_json("repos/{0}/branches?per_page=100".format(repo)) or []
+        # matching-refs lists only refs under spec/, paged until a short page,
+        # so a repository with many other branches never hides a spec branch.
+        branches = []
+        for page in range(1, 51):
+            batch = gh_json("repos/{0}/git/matching-refs/heads/spec/?per_page=100&page={1}".format(
+                repo, page)) or []
+            branches += [{"name": r.get("ref", "")[len("refs/heads/"):]} for r in batch]
+            if len(batch) < 100:
+                break
         rows = []
         for b in branches:
             name = b.get("name", "")
