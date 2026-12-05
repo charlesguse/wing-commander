@@ -1663,13 +1663,14 @@ alternates between two execution legs on every run, so the `container:`
 code path every published stage carries is dogfooded end to end rather
 than only ever exercised on a bare runner:
 
-- **Mode derivation**: a `mode` step, first in the job, derives
-  `container` vs `default-runner` fresh every run from a monotonic count
-  of days since the Unix epoch (`date -u +%s`, divided by 86400) — not
-  day-of-year parity, which repeats the same mode across a non-leap
-  year's December 31st/January 1st boundary (SC-009) — and nothing is
-  persisted, so a cancelled, skipped, or manually dispatched run can
-  never leave the rotation stuck on one mode (research.md D1). On a
+- **Mode derivation**: `detect`'s `mode` step derives `container` vs
+  `default-runner` fresh every run from the count of completed scheduled
+  runs whose `verify-e2e` job actually ran (spec 137 FR-020: the layout is
+  `index % 2`, the runner `(index / 2) % 2`) — not calendar days, so a
+  skipped day never shifts the pattern and no year boundary seam exists
+  (SC-009) — and nothing is persisted beyond the run history, so a
+  cancelled or manually dispatched run can never leave the rotation stuck
+  on one mode (research.md D1). On a
   `default-runner` turn, the `scaffold` step
   blanks the container-image passthrough in every wrapper it copies into
   the test repository, so a permanently-configured
