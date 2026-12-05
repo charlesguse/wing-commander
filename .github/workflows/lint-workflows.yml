@@ -5446,13 +5446,12 @@ jobs:
       # Gate 171 — specs/127-shared-pr-reviewer. The shared reviewer's
       # record marker is disjoint from spec 116's (FR-020), and its
       # deterministic module (records, identity, blocking rule, verdict,
-      # run confirmation, budget) is exercised by checked-in fixtures.
+      # run confirmation, budget) is exercised by checked-in fixtures, which
+      # run with every other unittest module under .github/scripts/tests in
+      # the harness-tests job's one runner (#1531).
       - name: Gate 171 — the shared reviewer's marker is disjoint from the convergence round marker
         if: "!cancelled()"
         run: python3 .github/scripts/verify-shared-review-marker-disjoint.py --self-test
-      - name: Gate 171 fixtures — shared reviewer records, verdict, blocking rule, identity, confirmation and budget
-        if: "!cancelled()"
-        run: python3 .github/scripts/verify-shared-review-fixtures.py
       - name: Gate 171 isolation — code-run holds no permission or secret, the agents hold no write token, web or Bash tool
         if: "!cancelled()"
         env:
@@ -5651,10 +5650,11 @@ jobs:
         if: "!cancelled()"
         run: bash .github/scripts/e2e-provisioning-tests/run-tests.sh
 
-      # The unittest modules under .github/scripts/tests (test_*.py) ran in
-      # no gate or workflow, so a regression in the code they cover stayed
-      # green (#1531). They run here, the same convention as Gate 4: a
-      # broken test fails the PR.
+      # The one runner for the unittest modules under .github/scripts/tests
+      # (test_*.py), the same convention as Gate 4: a broken test fails the
+      # PR. Before #1531 only the shared reviewer's modules ran (Gate 171's
+      # own runner, now folded in here) and test_gh_argv_calls.py ran
+      # nowhere.
       - name: Unit tests under .github/scripts/tests
         if: "!cancelled()"
         run: python3 .github/scripts/verify-script-unit-tests.py

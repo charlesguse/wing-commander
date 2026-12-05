@@ -653,15 +653,23 @@ def check_unit_tests_run(root="."):
     (UNIT_TEST_RUNNER). Before #1531 nothing ran them, so a broken test
     failed nothing; a test module nothing runs is the same orphan the
     forward-wiring rule catches for a verify-* script."""
-    tests = glob.glob(os.path.join(root, UNIT_TESTS_DIR, "test_*.py"))
+    failures = []
+    top = os.path.join(root, UNIT_TESTS_DIR)
+    nested = sorted(path for path in glob.glob(os.path.join(top, "**", "test_*.py"), recursive=True)
+                    if os.path.dirname(path) != top)
+    for path in nested:
+        failures.append(f"{os.path.relpath(path, root)} is a unittest module below the top of "
+                        f"{UNIT_TESTS_DIR}, which {UNIT_TEST_RUNNER} does not discover, so it "
+                        f"runs nowhere: move it to the top level (#1531).")
+    tests = glob.glob(os.path.join(top, "test_*.py"))
     if not tests:
-        return []
+        return failures
     invoked = {script for script, _ in pr_time_invocations(root)}
     if UNIT_TEST_RUNNER in invoked and os.path.exists(os.path.join(root, UNIT_TEST_RUNNER)):
-        return []
-    return [f"{len(tests)} unittest module(s) under {UNIT_TESTS_DIR} (test_*.py) "
-            f"run in no PR-time gate: lint-workflows.yml must run "
-            f"{UNIT_TEST_RUNNER}, or a broken test fails nothing (#1531)."]
+        return failures
+    return failures + [f"{UNIT_TESTS_DIR} holds {len(tests)} unittest module(s) (test_*.py), and "
+                       f"lint-workflows.yml does not run their runner {UNIT_TEST_RUNNER}, so a "
+                       f"broken test fails nothing (#1531)."]
 
 
 def check_shared_wiring(root="."):
@@ -1364,7 +1372,8 @@ def _fixture_push_paths_match():
 def _fixture_unit_tests_run():
     """#1531: a test_*.py under .github/scripts/tests with no PR-time run
     of the unit-test runner is reported; once lint-workflows.yml runs it,
-    nothing is."""
+    nothing is; and a test_*.py in a subdirectory, which the runner would
+    skip, is reported."""
     root = tempfile.mkdtemp(prefix="wc-gate-wiring-")
     try:
         _write(root, ".github/scripts/tests/test_widget.py", "import unittest\n")
@@ -1376,8 +1385,11 @@ def _fixture_unit_tests_run():
         _write(root, ".github/workflows/lint-workflows.yml",
                bare.replace("echo nothing", "python3 .github/scripts/verify-script-unit-tests.py"))
         wired = check_unit_tests_run(root)
-        ok = len(unwired) == 1 and "#1531" in unwired[0] and not wired
-        return ok, f"unwired {unwired!r}, wired {wired!r}"
+        _write(root, ".github/scripts/tests/sub-dir/test_nested.py", "import unittest\n")
+        nested = check_unit_tests_run(root)
+        ok = (len(unwired) == 1 and "#1531" in unwired[0] and not wired
+              and len(nested) == 1 and "test_nested.py" in nested[0])
+        return ok, f"unwired {unwired!r}, wired {wired!r}, nested {nested!r}"
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

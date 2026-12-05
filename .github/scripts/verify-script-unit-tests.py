@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """Run the unittest modules under .github/scripts/tests (test_*.py).
 
-Nothing ran them before #1531, so a regression in the code they cover
+The one runner for them. Before #1531 only the shared reviewer's modules
+ran (Gate 171's verify-shared-review-fixtures.py, folded in here) and
+test_gh_argv_calls.py ran nowhere, so a regression in the code it covers
 stayed green. lint-workflows.yml's harness-tests job calls this script, and
-run-local-gates.py picks it up from there like any other gate.
+run-local-gates.py picks it up from there like any other gate. Discovery
+reads the top level only; verify-gate-wiring.py fails on a test_*.py in a
+subdirectory, which this runner would skip.
 
 Run: python3 .github/scripts/verify-script-unit-tests.py
 """
