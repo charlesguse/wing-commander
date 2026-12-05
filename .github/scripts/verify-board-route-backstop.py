@@ -1348,18 +1348,18 @@ def run():
                 print("[ok] mutation caught ({0})".format(label))
         # bl-d9e2306f: the grounds wiring check must be able to fail.
         for label, old, new in (
-                ("grounds not passed to route()", "              " + GROUNDS_ARG + ")", "              )"),
+                ("grounds not passed to route()", "              " + GROUNDS_ARG + ",\n", ""),
                 ("grounds line dropped from the decision record",
                  '"grounds": grounds_line(decision.get("spec_grounds"))', '"grounds": ""'),
                 ("prompt lists no stages", STAGES_PROMPT_REF, "intake, clarify"),
                 ("prompt asks for no grounds", '"spec-grounds"', '"grounds"'),
                 ("stages step pasted inline", STAGES_IMPORT, "PIPELINE_STAGES = ('plan',)"),
                 ("grounds argument moved into a comment",
-                 "              " + GROUNDS_ARG + ")",
-                 "              )\n          # " + GROUNDS_ARG),
+                 "              " + GROUNDS_ARG + ",\n",
+                 "              # " + GROUNDS_ARG + ",\n"),
                 ("prompt no longer asks a spec for a draft",
-                 'change, for a "spec" as well as a "fix" (a refused spec is',
-                 'change (empty array when category is "spec"; a refused spec is'),
+                 '"spec" as well as a "fix" (a refused spec is',
+                 '"fix" only (a refused spec is'),
                 ("prompt says the gate never widens",
                  "final say: it narrows a",
                  "final say and can only narrow your proposal, never widen it. It narrows a")):
