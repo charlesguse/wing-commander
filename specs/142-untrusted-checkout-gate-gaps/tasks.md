@@ -108,7 +108,7 @@ Decision references (D1–D10) are in research.md. Field names are in data-model
 - [ ] T039 Re-run `--audit` after T038 and list, per workflow, the post-agent `./` steps with a status check that are not gated on their re-checkout; that list is the scope of T040–T050.
 - [x] T040 auto-update-spec-kit.yml: give each post-agent removal and re-checkout an `id:` and add the FR-020 gate to each flagged post-agent step.
 - [x] T041 cleanup.yml: same as T040.
-- [ ] T042 clarify.yml: same as T040.
+- [x] T042 clarify.yml: same as T040.
 - [ ] T043 finalize.yml: same as T040.
 - [ ] T044 implement.yml (cycle, retry, progress re-checkouts): same as T040.
 - [ ] T045 intake.yml: same as T040.
