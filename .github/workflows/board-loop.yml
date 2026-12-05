@@ -3179,6 +3179,9 @@ jobs:
 
       - name: Extract the route-propose fenced proposal
         id: extract
+        env:
+          # specs/149: read as the decide step reads it (one_decision_usable()).
+          BOUND_OPTION: ${{ steps.bound.outputs.option }}
         run: |
           set -uo pipefail
           python3 - <<'PYEOF'
@@ -3187,7 +3190,7 @@ jobs:
           import sys
 
           sys.path.insert(0, ".github/scripts")
-          from board_route_backstop import normalize_category
+          from board_route_backstop import normalize_category, one_decision_usable
           from wc_fence_extract import extract_fenced_json
 
           path = os.path.join(os.environ["RUNNER_TEMP"], "claude-execution-output.json")
@@ -3227,7 +3230,9 @@ jobs:
                       # (normalize_category(), #548), so "SPEC" is an
                       # extracted spec in both places.
                       extracted = normalize_category(
-                          parsed.get("category"), backlog_line=bool(os.environ.get("BOARD_LINE_ID"))) is not None
+                          parsed.get("category"),
+                          backlog_line=one_decision_usable(os.environ.get("BOARD_LINE_ID"),
+                                                           os.environ.get("BOUND_OPTION"))) is not None
                       if not extracted:
                           print("::warning::board-loop route-propose: parsed ```board-route-proposal``` block has no fix/spec category (got {0!r}) -- the route does not report it as the agent's own judgment".format(parsed.get("category")))
                   else:
@@ -3294,9 +3299,9 @@ jobs:
           import sys
 
           sys.path.insert(0, ".github/scripts")
-          from board_route_backstop import (drafted_contract_widened, grounds_line,
-                                            normalize_repo_path, one_line_rationale, route,
-                                            workflow_push_blocked_paths)
+          from board_route_backstop import (changed_line_count, drafted_contract_widened,
+                                            grounds_line, normalize_repo_path, one_decision_usable,
+                                            one_line_rationale, route, workflow_push_blocked_paths)
 
           runner_temp = os.environ["RUNNER_TEMP"]
           bound_option = os.environ.get("BOUND_OPTION") or ""
@@ -3326,15 +3331,14 @@ jobs:
               # A one-decision option's own drafted diff (route() vets each
               # option alone): counted here against the same limits.
               paths = {normalize_repo_path(c.get("path")) for c in fc if isinstance(c, dict)}
-              changed = sum(1 for c in fc if isinstance(c, dict)
-                            for ln in str(c.get("diff") or "").splitlines()
-                            if ln.startswith(("+", "-")) and not ln.startswith(("+++", "---")))
+              changed = sum(changed_line_count(str(c.get("diff") or ""))
+                            for c in fc if isinstance(c, dict))
               return (len(paths) > max_files or changed > max_lines), len(paths), changed
 
           diff_paths = [normalize_repo_path(fc.get("path")) for fc in file_changes
                         if isinstance(fc, dict) and fc.get("path")]
-          blocked = workflow_push_blocked_paths(
-              diff_paths, os.environ.get("CAN_PUSH_WORKFLOWS") == "true")
+          can_push_workflows = os.environ.get("CAN_PUSH_WORKFLOWS") == "true"
+          blocked = workflow_push_blocked_paths(diff_paths, can_push_workflows)
 
           # This job checks out main, so main's own file content is what the
           # drafted hunks are located against (drafted_contract_widened);
@@ -3362,9 +3366,11 @@ jobs:
               grounds=proposal.get("spec-grounds"),
               # A custom answer is already bound: asking again would drop it,
               # so `fix-one-decision` is not a usable category then.
-              backlog_line=bool(os.environ.get("BOARD_LINE_ID")) and not bound_option,
+              backlog_line=one_decision_usable(os.environ.get("BOARD_LINE_ID"), bound_option),
               options=proposal.get("options"),
-              option_widened=lambda draft: drafted_contract_widened(draft, read_text))
+              option_widened=lambda draft: drafted_contract_widened(draft, read_text),
+              # An option this loop cannot push is never offered.
+              can_push_workflows=can_push_workflows)
 
           runner_temp = os.environ["RUNNER_TEMP"]
           with open(os.path.join(runner_temp, "board-route-decision.json"), "w", encoding="utf-8") as fh:
@@ -3406,11 +3412,8 @@ jobs:
               saved = json.load(fh)
           proposal, keys = saved["proposal"], saved["decision"].get("options") or []
           survivors = [o for o in proposal.get("options") or [] if o.get("key") in keys]
-          def one(v):
-              s = " ".join(str(v or "").split())
-              while "<!--" in s or "-->" in s:  # nesting cannot rebuild a delimiter
-                  s = s.replace("<!--", "").replace("-->", "")
-              return s[:400]
+          # bda.one_line() is the one home of the agent-text sanitiser.
+          one = bda.one_line
           parts = {"line": one(sys.argv[1]),
                    "issue": "{0}/{1}/issues/{2}".format(os.environ["GITHUB_SERVER_URL"],
                                                          os.environ["GITHUB_REPOSITORY"], os.environ["ISSUE_NUMBER"]),
@@ -4458,7 +4461,7 @@ jobs:
           import sys
 
           sys.path.insert(0, os.path.join(os.environ["RUNNER_TEMP"], "wc-pristine", "scripts"))
-          from board_route_backstop import (diff_name_list, read_base_contents,
+          from board_route_backstop import (changed_line_count, diff_name_list, read_base_contents,
                                             read_worktree_contents, route_final_diff)
 
           runner_temp = os.environ["RUNNER_TEMP"]
@@ -4468,8 +4471,7 @@ jobs:
           file_contents = read_worktree_contents(diff_paths)
 
           files = len(diff_paths)
-          lines = sum(1 for line in diff_text.splitlines()
-                      if line.startswith(("+", "-")) and not line.startswith(("+++", "---")))
+          lines = changed_line_count(diff_text)
           board_max_files = int(os.environ["BOARD_MAX_FILES"])
           board_max_lines = int(os.environ["BOARD_MAX_LINES"])
 
@@ -4501,10 +4503,11 @@ jobs:
 
       # specs/149 FR-006a: an answered line whose final diff is spec-shaped
       # opens no PR. The failure is recorded on the backlog issue and a
-      # spec-proposal cites the answer.
+      # spec-proposal cites the answer. A line the keyword hold held is not
+      # pushed either way, and stays held: nothing is filed for it.
       - name: Fetch issue context (answered-line breach spec-request)
         id: issue-context-answered
-        if: steps.final-diff-backstop.outputs.answered-breach == 'true'
+        if: steps.final-diff-backstop.outputs.answered-breach == 'true' && steps.keyword-hold.outputs.held != 'true' && steps.keyword-hold.outcome != 'failure'
         continue-on-error: true
         uses: ./.wc-pristine-repo/.github/actions/wing-commander-issue-context
         with:
@@ -4514,7 +4517,7 @@ jobs:
 
       - name: Record an answered line's final-diff breach (no PR)
         id: answered-breach
-        if: steps.final-diff-backstop.outputs.answered-breach == 'true'
+        if: steps.final-diff-backstop.outputs.answered-breach == 'true' && steps.keyword-hold.outputs.held != 'true' && steps.keyword-hold.outcome != 'failure'
         env:
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
           ISSUE_NUMBER: ${{ needs.select.outputs.issue-number }}
@@ -4526,8 +4529,6 @@ jobs:
           bound="$(python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_decision_answer.py" bound "$ISSUE_NUMBER" "$BOARD_LINE_ID" "$BOT_LOGIN")" || bound='{}'
           answer_url="$(jq -r '.answer_url // empty' <<<"$bound")"
           line_title="$(python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_backlog_lines.py" --line-title "$ISSUE_NUMBER" "$BOARD_LINE_ID")" || line_title="$BOARD_LINE_ID"
-          gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --body "$(printf 'The fix for line %s per the maintainer'"'"'s answer (%s) grew spec-shaped on its final diff (measured=%s). No PR is opened; a spec proposal is filed citing the answer.' "$BOARD_LINE_ID" "${answer_url:-no answer link}" "$measured")" \
-            || echo "::warning::board-loop fix: could not record the answered-line breach on #$ISSUE_NUMBER (specs/149 FR-006a)."
           notice="$(printf 'A backlog line (%s on #%s) was answered by a maintainer (%s), but the fix grew past the size-and-path backstop on its final diff (measured=%s). No PR was opened; this spec request covers finishing it at a size a plan should decide.' "$BOARD_LINE_ID" "$ISSUE_NUMBER" "${answer_url:-no answer link}" "$measured")"
           footer="$(printf 'Originating issue: %s/%s/issues/%s' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$ISSUE_NUMBER")"
           spec_body_file="$RUNNER_TEMP/board-spec-request-body.md"
@@ -4540,6 +4541,10 @@ jobs:
             --label spec-proposal)"
           [[ "$spec_url" =~ ^https?://[^[:space:]]+/issues/[0-9]+$ ]] || { echo "::error::board-loop fix: the spec-proposal for answered line $BOARD_LINE_ID returned no issue URL (got '$spec_url') (specs/149 FR-006a)."; exit 1; }
           echo "spec-url=$spec_url" >> "$GITHUB_OUTPUT"
+          # Recorded only once the proposal is filed: a failed create leaves
+          # nothing posted, so the run that retries it records it once.
+          gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --body "$(printf 'The fix for line %s per the maintainer'"'"'s answer (%s) grew spec-shaped on its final diff (measured=%s). No PR is opened; spec proposal %s cites the answer.' "$BOARD_LINE_ID" "${answer_url:-no answer link}" "$measured" "$spec_url")" \
+            || echo "::warning::board-loop fix: could not record the answered-line breach on #$ISSUE_NUMBER (specs/149 FR-006a)."
           python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_duplicate_disposition.py" --originating "$ISSUE_NUMBER" \
             --spec-request-issue "${spec_url##*/issues/}" --spec-request-url "$spec_url" \
             --reason "Answered line $BOARD_LINE_ID breached the final-diff backstop (measured=$measured)" \
@@ -6628,7 +6633,7 @@ jobs:
 
           sys.path.insert(0, os.path.join(os.environ["RUNNER_TEMP"], "wc-pristine", "scripts"))
           from board_eligibility import BREACH_STEP
-          from board_route_backstop import (contract_widened, diff_name_list,
+          from board_route_backstop import (changed_line_count, contract_widened, diff_name_list,
                                             read_base_contents, read_worktree_contents)
 
           runner_temp = os.environ["RUNNER_TEMP"]
@@ -6638,8 +6643,7 @@ jobs:
           file_contents = read_worktree_contents(diff_paths)
 
           files = len(diff_paths)
-          lines = sum(1 for line in diff_text.splitlines()
-                      if line[:1] in "+-" and not line.startswith(("+++", "---")))
+          lines = changed_line_count(diff_text)
           board_max_files = int(os.environ["BOARD_MAX_FILES"])
           board_max_lines = int(os.environ["BOARD_MAX_LINES"])
           widened = contract_widened(diff_paths, diff_text, file_contents,

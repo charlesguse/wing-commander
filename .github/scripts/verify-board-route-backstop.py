@@ -51,9 +51,9 @@ import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from board_route_backstop import (  # noqa: E402
-    PIPELINE_STAGES, RATIONALE_MAX_CHARS, contract_widened, diff_name_list,
+    PIPELINE_STAGES, RATIONALE_MAX_CHARS, changed_line_count, contract_widened, diff_name_list,
     drafted_contract_widened, grounds_line, normalize_category, normalize_repo_path,
-    one_line_rationale, read_base_contents, read_worktree_contents, route,
+    one_decision_usable, one_line_rationale, read_base_contents, read_worktree_contents, route,
     route_final_diff, spec_grounds, workflow_push_blocked_paths)
 
 FIXTURES_DIR = os.path.join(
@@ -185,7 +185,38 @@ def extract_step_problems(workflow_text):
     if NORMALIZE_IMPORT not in run:
         problems.append("board-loop.yml route extract step does not import "
                         "normalize_category itself")
+    # Round-3 review of #1532: the extract and decide steps read
+    # `backlog_line` from one_decision_usable() alone, so a proposal is
+    # never counted extracted by one and unusable by the other.
+    decide = [st.get("run", "") for st in steps
+              if isinstance(st, dict) and st.get("id") == "decide"]
+    for name, text in (("extract", run), ("decide", decide[0] if decide else "")):
+        code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+        if ("backlog_line=one_decision_usable(" not in "".join(code.split())
+                or re.search(r"backlog_line\s*=\s*(?!one_decision_usable\()", code)):
+            problems.append("board-loop.yml route {0} step: normalize_category()/route() "
+                            "`backlog_line` is not one_decision_usable(...), its one "
+                            "home".format(name))
+    if decide and "can_push_workflows=can_push_workflows" not in decide[0]:
+        problems.append("board-loop.yml route decide step: route() is not given "
+                        "can_push_workflows, so a one-decision option this loop cannot push "
+                        "is offered")
     return problems
+
+
+# Round-3 review of #1532: board_route_backstop.changed_line_count() is the
+# one home of the changed-line count; a pasted copy in board-loop.yml drifts.
+LINE_COUNT_COPY_RE = re.compile(r"""startswith\(\(\s*["']\+\+\+["']""")
+
+
+def changed_line_count_problems(workflow_text):
+    if LINE_COUNT_COPY_RE.search(workflow_text):
+        return ["board-loop.yml counts a diff's changed lines inline -- use "
+                "board_route_backstop.changed_line_count(), its one home"]
+    if workflow_text.count("changed_line_count(") < 3:
+        return ["board-loop.yml: route's decide step, fix's final-diff backstop and "
+                "readiness's final-diff check must each count with changed_line_count()"]
+    return []
 
 
 WORKFLOWS_DIR = os.path.join(
@@ -833,6 +864,36 @@ def one_decision_failures():
        repr(after_over))
     ck("a final diff within bounds stays a fix",
        after_ok["backstop_verdict"] == "fix", repr(after_ok))
+    # Round-3 review of #1532: an option whose drafted diff edits a workflow
+    # file this loop cannot push is never offered; when that leaves fewer
+    # than two, the line is held (workflow_scope), never asked or specced.
+    wf = dict(options[1], draft_diff=[{"path": ".github/workflows/x.yml",
+                                       "diff": "@@ -1 +1 @@\n-a\n+b\n"}])
+    blocked = route("fix-one-decision", None, 3, 40, measure, backlog_line=True,
+                    options=[options[0], wf], option_widened=widened, can_push_workflows=False)
+    ck("an option this loop cannot push holds the line",
+       blocked["backstop_verdict"] == "hold" and blocked["reason"] == "workflow_scope"
+       and blocked["measured"].get("workflow_paths") == [".github/workflows/x.yml"],
+       repr(blocked))
+    pushable = route("fix-one-decision", None, 3, 40, measure, backlog_line=True,
+                     options=[options[0], wf], option_widened=widened, can_push_workflows=True)
+    ck("an option is offered when this loop may push workflow files",
+       pushable["backstop_verdict"] == "fix-one-decision", repr(pushable))
+    third = dict(options[0], key="third-opt")
+    some = route("fix-one-decision", None, 3, 40, measure, backlog_line=True,
+                 options=[options[0], third, wf], option_widened=widened, can_push_workflows=False)
+    ck("an unpushable option is dropped from the ones asked",
+       some["backstop_verdict"] == "fix-one-decision" and wf["key"] not in some["options"]
+       and {"key": wf["key"], "reason": "workflow_scope", "paths": [".github/workflows/x.yml"]}
+       in some["measured"]["dropped_options"], repr(some))
+    ck("a proposal whose own draft this loop cannot push is held",
+       route("fix-one-decision", None, 3, 40, measure, backlog_line=True, options=options,
+             workflow_push_blocked=[".github/workflows/w.yml"])["reason"] == "workflow_scope")
+    ck("changed_line_count() skips file headers",
+       changed_line_count("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n c\n") == 2)
+    ck("one_decision_usable() refuses a bound line",
+       one_decision_usable("bl-1", "") and not one_decision_usable("bl-1", "custom")
+       and not one_decision_usable("", ""))
     # An issue (not a backlog line) given the category keeps today's routing.
     issue = route("fix-one-decision", None, 3, 40, measure, options=options)
     ck("an issue keeps today's routing",
@@ -1266,7 +1327,8 @@ def run():
         print("::error::verify-board-route-backstop: cannot read {0}: "
               "{1}".format(BOARD_LOOP, exc))
     if workflow_text:
-        for problem in extract_step_problems(workflow_text) + hold_wiring_problems(workflow_text):
+        for problem in (extract_step_problems(workflow_text) + hold_wiring_problems(workflow_text)
+                        + changed_line_count_problems(workflow_text)):
             failures += 1
             print("::error::verify-board-route-backstop: " + problem)
         for label, old, new in (
@@ -1330,12 +1392,21 @@ def run():
         # The check must be able to fail: the pre-#548 line, and the
         # import dropped, are both caught.
         good = ("extracted = normalize_category(\n"
-                "                          parsed.get(\"category\"), "
-                "backlog_line=bool(os.environ.get(\"BOARD_LINE_ID\"))) is not None")
+                "                          parsed.get(\"category\"),\n")
+        usable = ("backlog_line=one_decision_usable(os.environ.get(\"BOARD_LINE_ID\"),\n"
+                  "                                                           os.environ.get(\"BOUND_OPTION\"))) is not None")
         for label, old, new in (
                 ("exact-match extracted line",
-                 good, 'extracted = parsed.get("category") in ("fix", "spec")'),
-                ("import dropped", NORMALIZE_IMPORT + "\n", "")):
+                 good, 'extracted = parsed.get("category") in ("fix", "spec") and (\n'),
+                ("import dropped", NORMALIZE_IMPORT, "import board_route_backstop as _brb"),
+                # Round-3 review of #1532: the pre-fix extract line.
+                ("extract ignores a bound answer", usable,
+                 'backlog_line=bool(os.environ.get("BOARD_LINE_ID"))) is not None'),
+                ("decide computes its own backlog_line",
+                 'backlog_line=one_decision_usable(os.environ.get("BOARD_LINE_ID"), bound_option),',
+                 'backlog_line=bool(os.environ.get("BOARD_LINE_ID")) and not bound_option,'),
+                ("route() not told whether workflow files can be pushed",
+                 "              can_push_workflows=can_push_workflows)", "              )")):
             if old not in workflow_text:
                 failures += 1
                 print("::error::verify-board-route-backstop: mutation {0!r} "
@@ -1346,6 +1417,20 @@ def run():
                       "was NOT caught.".format(label))
             else:
                 print("[ok] mutation caught ({0})".format(label))
+        # Round-3 review of #1532: a pasted changed-line count is caught.
+        old = "          lines = changed_line_count(diff_text)\n"
+        pasted = ("          lines = sum(1 for line in diff_text.splitlines()\n"
+                  "                      if line.startswith((\"+\", \"-\")) and not line.startswith((\"+++\", \"---\")))\n")
+        if old not in workflow_text:
+            failures += 1
+            print("::error::verify-board-route-backstop: mutation 'changed-line count pasted back' "
+                  "no longer applies -- update it.")
+        elif not changed_line_count_problems(workflow_text.replace(old, pasted, 1)):
+            failures += 1
+            print("::error::verify-board-route-backstop: mutation 'changed-line count pasted back' "
+                  "was NOT caught.")
+        else:
+            print("[ok] mutation caught (changed-line count pasted back)")
         # bl-d9e2306f: the grounds wiring check must be able to fail.
         for label, old, new in (
                 ("grounds not passed to route()", "              " + GROUNDS_ARG + ",\n", ""),

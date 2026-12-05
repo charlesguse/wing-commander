@@ -237,6 +237,16 @@ def _apply_drafted_diff(old_text, diff_text):
 COMPOSITE_CONTRACT_KEY_RE = re.compile(r"^(inputs|outputs):")
 
 
+def changed_line_count(diff_text):
+    """The one home of the board's changed-line count: the `+`/`-` lines of
+    a unified diff, file headers (`+++`/`---`) not counted. board-loop.yml's
+    route decide step (each drafted option), fix's final-diff backstop and
+    readiness's final-diff check all count with it
+    (verify-board-route-backstop.py's single-home check)."""
+    return sum(1 for line in (diff_text or "").splitlines()
+               if line[:1] in ("+", "-") and not line.startswith(("+++", "---")))
+
+
 def _unapplied_diff_signals_contract(path, diff):
     """For a drafted diff _apply_drafted_diff() could not place: True when
     one of its own added or removed lines names the contract outright -- a
@@ -422,14 +432,18 @@ ONE_DECISION = "fix-one-decision"
 MIN_OPTIONS = 2
 
 
-def vet_options(options, board_max_files, board_max_lines, measure_backstop, option_widened=None):
+def vet_options(options, board_max_files, board_max_lines, measure_backstop, option_widened=None,
+                can_push_workflows=True):
     """specs/149 FR-001a: each drafted option is vetted alone. Returns
     (survivors, dropped): survivors keep their `key`, `summary`,
     `implications` and `draft_diff`; dropped is [{"key", "reason"}] with
-    reason `malformed`, `duplicate_key`, `contract_widening` or
-    `over_threshold`. `option_widened(draft_diff)` returns the paths the
-    option's drafted diff widens a contract at (drafted_contract_widened()
-    with main's text), default none."""
+    reason `malformed`, `duplicate_key`, `contract_widening`,
+    `over_threshold` or `workflow_scope` (with `paths`: the option's
+    drafted diff edits a file workflow_push_blocked_paths() says this loop
+    cannot push, so a maintainer choosing it could never be served).
+    `option_widened(draft_diff)` returns the paths the option's drafted diff
+    widens a contract at (drafted_contract_widened() with main's text),
+    default none."""
     survivors, dropped, seen = [], [], set()
     for option in options if isinstance(options, list) else []:
         key = option.get("key") if isinstance(option, dict) else None
@@ -449,6 +463,12 @@ def vet_options(options, board_max_files, board_max_lines, measure_backstop, opt
         over, _files, _lines = measure_backstop(option["draft_diff"], board_max_files, board_max_lines)
         if over:
             dropped.append({"key": key, "reason": "over_threshold"})
+            continue
+        blocked = workflow_push_blocked_paths(
+            [c.get("path") for c in option["draft_diff"] if isinstance(c, dict) and c.get("path")],
+            can_push_workflows)
+        if blocked:
+            dropped.append({"key": key, "reason": "workflow_scope", "paths": blocked})
             continue
         survivors.append(option)
     return survivors, dropped
@@ -470,6 +490,17 @@ def normalize_category(category, backlog_line=False):
         # the category keeps today's routing for a value it does not know.
         return None
     return category if category in PROPOSAL_CATEGORIES else None
+
+
+def one_decision_usable(line_id, bound_option):
+    """The one home of normalize_category()'s `backlog_line` for the route
+    job: `fix-one-decision` is usable for a backlog line (`line_id`, the
+    job's BOARD_LINE_ID) with no answer bound yet. A line whose answer is
+    already bound (`bound_option`, an option key or `custom`) is never asked
+    again -- asking would drop the answer. board-loop.yml's extract and
+    decide steps both read it, so a proposal is never counted as extracted
+    by one and as unusable by the other."""
+    return bool(line_id) and not bound_option
 
 
 # Route by shape (CLAUDE.md "Working the issue board"; owner decision of
@@ -555,7 +586,7 @@ def route(agent_proposal, file_changes, board_max_files, board_max_lines,
           widened_paths_override=None, proposal_extracted=True,
           workflow_push_blocked=None, base_contents=None,
           agent_rate_limited=False, contract_unknown_paths=None, grounds=None,
-          backlog_line=False, options=None, option_widened=None):
+          backlog_line=False, options=None, option_widened=None, can_push_workflows=True):
     """FR-016..FR-020. `measure_backstop` is a callable
     (file_changes, max_files, max_lines) -> (over_threshold, files, lines)
     -- the runtime caller (board-loop.yml) supplies one that shells out to
@@ -608,7 +639,15 @@ def route(agent_proposal, file_changes, board_max_files, board_max_lines,
     reason `one_decision_options_failed`, and `contract_widening` or
     `over_threshold` on the proposal itself override the agent as for a
     fix. A passing proposal's verdict is `fix-one-decision`, reason
-    `options_vetted`, with `options` the surviving keys."""
+    `options_vetted`, with `options` the surviving keys.
+    `can_push_workflows` (WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS) drops an
+    option whose drafted diff this loop cannot push (vet_options(),
+    `workflow_scope`), and a proposal whose own drafted change it cannot
+    push (`workflow_push_blocked`) is held as a fix would be. When the
+    push-blocked drops alone leave fewer than two options, the line is held
+    (`workflow_scope`, never a spec: push permission is not a design
+    trade-off), with every blocked path and `contract_unknown_paths`
+    recorded."""
     category = normalize_category(agent_proposal, backlog_line)
     if category == ONE_DECISION:
         over_threshold, files, lines = measure_backstop([], board_max_files, board_max_lines)
@@ -622,8 +661,22 @@ def route(agent_proposal, file_changes, board_max_files, board_max_lines,
             return {"agent_proposal": category, "backstop_verdict": "spec",
                     "reason": "over_threshold", "measured": measured}
         survivors, dropped = vet_options(options, board_max_files, board_max_lines,
-                                         measure_backstop, option_widened)
+                                         measure_backstop, option_widened, can_push_workflows)
         measured["dropped_options"] = dropped
+        scope_paths = list(dict.fromkeys(
+            list(workflow_push_blocked or [])
+            + [p for d in dropped if d["reason"] == "workflow_scope" for p in d["paths"]]))
+        unpushable = sum(1 for d in dropped if d["reason"] == "workflow_scope")
+        if workflow_push_blocked or (len(survivors) < MIN_OPTIONS
+                                     and len(survivors) + unpushable >= MIN_OPTIONS):
+            # The same hold a fix this loop cannot push gets (route()'s
+            # `workflow_scope` below): never asked, never a spec.
+            measured["workflow_paths"] = scope_paths
+            unchecked = list(dict.fromkeys(contract_unknown_paths or []))
+            if unchecked:
+                measured["contract_unknown_paths"] = unchecked
+            return {"agent_proposal": category, "backstop_verdict": "hold",
+                    "reason": "workflow_scope", "measured": measured}
         if len(survivors) < MIN_OPTIONS:
             return {"agent_proposal": category, "backstop_verdict": "spec",
                     "reason": "one_decision_options_failed", "measured": measured}

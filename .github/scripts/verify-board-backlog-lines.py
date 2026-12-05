@@ -500,6 +500,18 @@ def run_route_line(case):
     return "; ".join(errors) or None
 
 
+def _question_body(match):
+    """A `{QUESTION:id:text}` fixture stand-in: the one-decision question for
+    the backlog line `text`, its `The line` part derived as the Ask step
+    derives it (--line-title, then bda.one_line())."""
+    import board_decision_answer as bda
+    import wc_message_parts as mp
+    options = bda.options_text([{"key": "a", "summary": "first"}, {"key": "b", "summary": "second"}])
+    return mp.render_question({"line": bda.one_line(bbl.title_for(match.group(2), prefix="")),
+                               "options": options, "evidence": "- `docs`: not an option"},
+                              match.group(1))
+
+
 def run_line_item(case):
     """board_backlog_lines.decide_line_item() over a fixture request; the
     backlog comments are built from (step, line) pairs as loop markers."""
@@ -534,9 +546,12 @@ def run_line_item(case):
     import board_decision_answer as bda
     for entry in case.get("extra_comments", []):
         base["comments"].append({
-            "created_at": "2026-02-01T00:00:00Z",
-            # `{KEY:text}` stands for bda.text_key("text"), a hash a fixture cannot spell.
-            "body": re.sub(r"\{KEY:([^}]*)\}", lambda m: bda.text_key(m.group(1)), entry["body"]),
+            "created_at": entry.get("at", "2026-02-01T00:00:00Z"),
+            # `{KEY:text}` stands for bda.text_key("text"), a hash a fixture cannot spell;
+            # `{QUESTION:id:text}` for the question render_question() posts about the
+            # line `text` (as board-loop.yml's Ask step renders it).
+            "body": re.sub(r"\{KEY:([^}]*)\}", lambda m: bda.text_key(m.group(1)),
+                           re.sub(r"\{QUESTION:([^:}]*):([^}]*)\}", _question_body, entry["body"])),
             "user": {"login": entry.get("by", base["bot_login"]),
                      "type": "Bot" if entry.get("by", base["bot_login"]) == base["bot_login"] else "User"}})
     actual = fn(base)

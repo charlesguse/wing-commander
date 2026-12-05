@@ -2,7 +2,13 @@
   "op": "line-item",
   "body": "- [ ] a line\n",
   "extra_comments": [
-    {"body": "<!-- wing-commander-decision-question id=bl-0a1b2c3f -->\nThe line: a line"}
+    {
+      "body": "{QUESTION:bl-0a1b2c3f:a line}"
+    }
   ],
-  "expect": {"withdrawn": ["bl-0a1b2c3f"]}
+  "expect": {
+    "withdrawn": [
+      "bl-0a1b2c3f"
+    ]
+  }
 }

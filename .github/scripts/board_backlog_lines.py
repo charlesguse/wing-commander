@@ -903,35 +903,50 @@ def answer_records(request, body, by_id):
     """FR-005b/d/e: what a deleted `answered` or `asked` token means. Returns
     {"restore": [...], "withdrawn": [ids]} from the App-authored line markers
     and question comments only: an `answered` line whose token is gone is
-    restored when its marker says it was held, else withdrawn; an `asked`
+    restored when its marker says it was held and no later loop marker for
+    the line ended that hold, else withdrawn; an `asked`
     line whose token is gone is withdrawn. An id already withdrawn is left."""
     import board_decision_answer as bda
     comments = request.get("comments") or []
     bot = request.get("bot_login") or ""
+    import board_item_marker as bim
     done = bda.withdrawn_ids(comments, bot)
     out = {"restore": [], "withdrawn": []}
     markers = bda.line_markers(comments, bot)
+    item_markers = bim.find_markers_matching(comments, bot, bim.is_line_marker, include_line=True)
+
+    def hold_ended(line_id, since):
+        # A held=true line marker speaks for the line only until the loop
+        # works the line again: any newer loop marker for it other than the
+        # stall itself (a release's record, a re-claim) ends that hold, so a
+        # stale held=true never restores a token deleted after a release.
+        return any(m.get("line") == line_id and created > since and m.get("step") != bim.STALLED_STEP
+                   for created, m in item_markers)
+
     for line_id, marker in sorted(markers.items()):
         if line_id in by_id or line_id in done:
             continue
         line = _unannotated(body, key=marker["text_key"])
         if line is None:
             continue
-        if marker["held"]:
+        if marker["held"] and not hold_ended(line_id, marker["created_at"]):
             out["restore"].append({"line_id": line_id, "option": marker["option"],
                                    "answer": marker["answer"], "text": line["text"]})
         else:
             out["withdrawn"].append(line_id)
-    unannotated = [" ".join(line["text"].split())[:400] for line in parse_lines(body)
-                   if not line["checked"] and line["id"] is None]
+    # The question's `The line` part is bda.one_line() of the line's title
+    # (board-loop.yml's Ask step, fed by --line-title): the same derivation
+    # here, compared whole -- never a substring of the comment.
+    unannotated = {bda.one_line(title_for(line["text"], prefix="")) for line in parse_lines(body)
+                   if not line["checked"] and line["id"] is None}
     for line_id, question in sorted(bda.question_ids(comments, bot).items()):
         if line_id in by_id or line_id in done or line_id in markers \
                 or line_id in out["withdrawn"]:
             continue
         # Only a question whose line is still on the backlog, token gone, is
         # withdrawn; a pruned, ticked or released line has nothing to withdraw.
-        asked_body = " ".join(str(question.get("body") or "").split())
-        if any(text and text in asked_body for text in unannotated):
+        asked_line = bda.question_part(question.get("body"), "The line")
+        if asked_line and asked_line in unannotated:
             out["withdrawn"].append(line_id)
     return out
 

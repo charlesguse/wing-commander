@@ -137,6 +137,20 @@ def fenced_custom(text):
 
 
 OPTION_LINE_RE = re.compile(r"^- `([a-z0-9-]{1,40})`: (.*)$", re.M)
+ONE_LINE_CAP = 400
+FENCE_LINE_RE = re.compile(r"^(`{3,}|~{3,})\s*$")
+
+
+def one_line(value, limit=ONE_LINE_CAP):
+    """The one home of the question's agent-text sanitiser: whitespace
+    collapsed to one line, every HTML comment delimiter removed (nesting
+    cannot rebuild one), cut to `limit`. options_text() and board-loop.yml's
+    Ask step both call it; a backlog line's question part is compared
+    against it (board_backlog_lines.answer_records())."""
+    text = " ".join(str(value or "").split())
+    while "<!--" in text or "-->" in text:  # nesting cannot rebuild a delimiter
+        text = text.replace("<!--", "").replace("-->", "")
+    return text[:limit]
 
 
 def options_text(options):
@@ -148,20 +162,46 @@ def options_text(options):
         summary = " ".join(str(option.get("summary") or "").split())
         implications = " ".join(str(option.get("implications") or "").split())
         text = summary + (" -- " + implications if implications else "")
-        text = text.replace("`", "'")
-        while "<!--" in text or "-->" in text:  # nesting cannot rebuild a delimiter
-            text = text.replace("<!--", "").replace("-->", "")
-        text = text[:400]
-        lines.append("- `{0}`: {1}".format(option["key"], text))
+        lines.append("- `{0}`: {1}".format(option["key"], one_line(text.replace("`", "'"))))
     return "\n".join(lines)
 
 
+def question_part(question_body, label):
+    """The fenced text of the question's `**label**` part (render_question()
+    via wc_message_parts._assemble()), or None when the part is a gap or
+    absent. Only a label line outside every fence counts, so agent text in
+    another part can never stand in for it."""
+    fence, want, found = None, "**{0}**".format(label), None
+    for line in (question_body or "").replace("\r", "").split("\n"):
+        if fence is not None:
+            if line == fence:
+                if found is not None:
+                    return "\n".join(found)
+                fence = None
+            elif found is not None:
+                found.append(line)
+            continue
+        opening = FENCE_LINE_RE.match(line)
+        if opening:
+            fence = opening.group(1)
+            if want is None:
+                found = []
+            continue
+        if want is not None and line == want:
+            want = None  # the next fence opened is this part's
+        elif want is None and line.strip():
+            return None  # gap text, not a fenced part
+    return None
+
+
 def option_keys(question_body):
-    return [m.group(1) for m in OPTION_LINE_RE.finditer(question_body or "")]
+    """The keys offered in the question's Options part only (never a
+    backtick-key line in another part)."""
+    return [m.group(1) for m in OPTION_LINE_RE.finditer(question_part(question_body, "Options") or "")]
 
 
 def option_line(question_body, key):
-    for m in OPTION_LINE_RE.finditer(question_body or ""):
+    for m in OPTION_LINE_RE.finditer(question_part(question_body, "Options") or ""):
         if m.group(1) == key:
             return m.group(2)
     return None
