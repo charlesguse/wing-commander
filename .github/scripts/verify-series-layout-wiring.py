@@ -115,6 +115,14 @@ def check_e2e_schedule(text):
         bad.append("auto-release.yml lost the daily runner-mode alternation")
     if "four-combination" not in text:
         bad.append("auto-release.yml does not report the dropped four-combination obligation when paused")
+    # The derived layout must reach the test repository's lifecycle and
+    # the verdict, not only the step summary.
+    if "LAYOUT: ${{ needs.detect.outputs.layout }}" not in text:
+        bad.append("auto-release.yml scaffold step does not read detect's layout output")
+    if "s/vars\\.WING_COMMANDER_SPEC_LAYOUT || 'main'/'${LAYOUT}'/" not in text:
+        bad.append("auto-release.yml scaffold does not set the intake wrapper's spec layout to this turn's layout")
+    if "WC_E2E_LAYOUT: ${{ needs.detect.outputs.layout }}" not in text:
+        bad.append("auto-release.yml verify-e2e does not pass the layout to the verdict helper")
     seen = {(d % 2, (d // 2) % 2) for d in range(4)}
     if len(seen) != 4:
         bad.append("the mode/layout formulas do not cover four combinations in four runs")
@@ -135,8 +143,15 @@ def main():
                            "_shared", "project-name.sh")) as f:
         pname = f.read()
     bad += check_e2e_schedule(files["auto-release.yml"])
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "actions",
+                           "_shared", "auto-release-verdict.sh")) as f:
+        verdict_sh = f.read()
+    if 'layout="${WC_E2E_LAYOUT:-}"' not in verdict_sh or "{layout:$layout}" not in verdict_sh:
+        bad.append("auto-release-verdict.sh no longer records WC_E2E_LAYOUT as the verdict's layout")
     for m in (files["auto-release.yml"].replace("/ 86400 / 2) % 2", "x"),
-              files["auto-release.yml"].replace("four-combination", "x")):
+              files["auto-release.yml"].replace("four-combination", "x"),
+              files["auto-release.yml"].replace("s/vars\\.WING_COMMANDER_SPEC_LAYOUT", "s/x"),
+              files["auto-release.yml"].replace("WC_E2E_LAYOUT: ", "X: ")):
         if not check_e2e_schedule(m):
             bad.append("self-test: check_e2e_schedule did not fail on a mutated input")
     bad += check_cleanup_and_listing(files["cleanup.yml"], pname, board)

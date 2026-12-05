@@ -102,7 +102,7 @@ Workflow comments are byte-compared by gates, so treat comment edits as code edi
 
 ## Phase 12: Convergence
 
-- [ ] T034 Pass the layout derived by `detect` in `.github/workflows/auto-release.yml` (`needs.detect.outputs.layout`) to the end-to-end verification so the test repository's lifecycle actually runs under that layout, and record it in the verdict beside `mode`; today it is only derived and reported in the step summary per FR-020 (partial)
+- [x] T034 Pass the layout derived by `detect` in `.github/workflows/auto-release.yml` (`needs.detect.outputs.layout`) to the end-to-end verification so the test repository's lifecycle actually runs under that layout, and record it in the verdict beside `mode`; today it is only derived and reported in the step summary per FR-020 (partial)
 
 ## Dependencies & Execution Order
 
