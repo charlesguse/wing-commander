@@ -298,9 +298,18 @@ def check_job(path, job_name, steps):
                            "gated if: always() — it would be skipped on a "
                            "non-success outcome.")
                 ok = False
+            # Spec 142 FR-020: the verdict step is a post-agent `./` step, so
+            # it may gate on the success of the removal / re-checkout steps
+            # that sit between the agent step and itself.
+            restore_ids = tuple(
+                s.get("id") for s in steps[agent_idx + 1:verdict_idx]
+                if s.get("id") and (
+                    str(s.get("uses") or "").lower().startswith(
+                        "actions/checkout@")
+                    or re.search(r"\brm\b", str(s.get("run") or ""))))
             if agent_id and not check_skip_guard(
                     site, "wing-commander-agent-verdict", verdict_step,
-                    agent_id, ()):
+                    agent_id, restore_ids):
                 ok = False
 
         if verdict_id:
