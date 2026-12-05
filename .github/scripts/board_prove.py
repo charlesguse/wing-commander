@@ -804,6 +804,8 @@ def directed_run_effect(stand_down_reason):
                "the proof run (prove never removes it)")
     elif reason == "unreadable":
         why = "the target issue could not be read"
+    elif reason == "not-recorded":
+        why = "the target issue was read and excluded, but the stand-down record named no reason"
     else:
         why = f"the target issue is excluded from the board ({reason})"
     return {
@@ -820,7 +822,7 @@ def directed_run_effect(stand_down_reason):
 def outcome_reason(group_busy, redrive_workflow, directed_stage_value,
                     conclusion, disambiguated_reason,
                     stand_down_reason=None, admission_failed=False):
-    """contracts/proof-outcome-taxonomy.md's eight-reason table (research.md
+    """contracts/proof-outcome-taxonomy.md's nine-reason table (research.md
     D6), computed in one place rather than a workflow `run:` block's own
     shell `if`/`elif` chain (Principle IX) -- the judgment gates whether an
     issue closes, a durable action.

@@ -218,6 +218,7 @@ EXCLUDED_EFFECT_CASES = [
     ("auto-release:failed", "auto-release:failed", False),
     ("unreadable", "unreadable", False),
     ("board:stalled", "board:stalled", True),
+    ("not-recorded", "not-recorded", False),
 ]
 
 

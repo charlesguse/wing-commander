@@ -139,7 +139,7 @@ MVP is User Story 1 (T001–T007): directed triage, review and readiness stop ac
 
 ## Review Gate Round 2 Findings
 
-- [ ] Review finding: A transient comments-read failure in directed-admission is recorded as excluded and non-recoverable
+- [X] Review finding: A transient comments-read failure in directed-admission is recorded as excluded and non-recoverable
 
   Prove maps a failed directed-admission job to 'excluded' with recoverable=False, so a transient API 5xx or rate limit permanently stops automatic proof recovery for that issue.
 
@@ -148,25 +148,25 @@ MVP is User Story 1 (T001–T007): directed triage, review and readiness stop ac
 
   Detail: The directed-admission job also fails when the REST call for the issue's comments cannot be read. outcome_reason returns excluded for conclusion == failure.
 
-- [ ] Review finding: The resolve-model gate on directed-stage blocks any directed stage other than triage, review and readiness
+- [X] Review finding: The resolve-model gate on directed-stage blocks any directed stage other than triage, review and readiness
 
   The gate's clause requires directed-admission to have succeeded, but that job is skipped for other stages such as prove, so resolve-model is skipped for them too.
 
   - .github/workflows/board-loop.yml
 
-- [ ] Review finding: directed-admission runs board_eligibility.py from the working tree instead of the pristine checkout
+- [X] Review finding: directed-admission runs board_eligibility.py from the working tree instead of the pristine checkout
 
   The composites use the pinned .wc-pristine-repo copy, but the admission rule script runs from the default checkout.
 
   - .github/workflows/board-loop.yml
 
-- [ ] Review finding: The no-inlined-rule check in the gate is a brittle literal word list
+- [X] Review finding: The no-inlined-rule check in the gate is a brittle literal word list
 
   Gate 201 searches the admit step for a list of label literals, so a different inlined exclusion passes and a harmless mention of 'stage:' fails it.
 
   - .github/scripts/verify-directed-run-exclusion.py
 
-- [ ] Review finding: outcome_reason docstring says eight reasons but there are nine, and an empty stand-down reason reads as unreadable
+- [X] Review finding: outcome_reason docstring says eight reasons but there are nine, and an empty stand-down reason reads as unreadable
 
   The docstring is stale after the excluded reason was added, and an artifact with an empty reason is reported as 'could not be read' when the issue was read.
 

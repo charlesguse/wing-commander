@@ -39,8 +39,6 @@ BOT = "wing-commander[bot]"
 GATE_REF = "needs.directed-admission.outputs.admitted"
 GATE_CLAUSE = GATE_REF + " == 'true'"
 OVERRIDE_INPUT_RE = re.compile(r"override|force|bypass|ignore|skip-exclu", re.IGNORECASE)
-RULE_LITERALS = ("board:stalled", "disposition:", "stage:", "spec:", "auto-release:failed",
-                 "auto-update:", "spec-request", "spec-proposal")
 
 
 def _issue(state="OPEN", labels=(), number=7, **extra):
@@ -136,10 +134,14 @@ def check_workflow(doc, table):
     runs = "\n".join(step.get("run", "") for step in adm.get("steps") or [])
     if "board_eligibility.py directed-admission" not in runs:
         problems.append("directed-admission does not call board_eligibility.py directed-admission")
-    for literal in RULE_LITERALS:
-        if literal in runs:
-            problems.append("directed-admission inlines the exclusion rule (names '{0}') "
-                            "instead of calling directed_admission()".format(literal))
+    # Structural: the only value that reaches the `admitted` output is the
+    # rule's own `.admitted` field, so no other logic can decide admission.
+    out_writes = [ln.strip() for ln in runs.splitlines() if "GITHUB_OUTPUT" in ln]
+    assigns = [ln.strip() for ln in runs.splitlines() if re.match(r"\s*admitted=", ln)]
+    if out_writes != ['echo "admitted=$admitted" >> "$GITHUB_OUTPUT"'] or len(assigns) != 1 \
+            or "jq -r '.admitted'" not in assigns[0] or '"$result"' not in assigns[0]:
+        problems.append("directed-admission inlines the exclusion rule: `admitted` must be "
+                        "written only from directed_admission()'s own result")
     if not any(str(s.get("uses", "")).startswith("actions/upload-artifact@")
                and (s.get("with") or {}).get("name") == "directed-stand-down"
                for s in adm.get("steps") or []):
@@ -194,7 +196,7 @@ def self_test():
         print("::error::verify-directed-run-exclusion self-test: the unmutated workflow is not clean")
 
     mutated = copy.deepcopy(doc)
-    mutated["jobs"]["directed-admission"]["steps"][-2]["run"] += "\ncase x in board:stalled) ;; esac\n"
+    mutated["jobs"]["directed-admission"]["steps"][-2]["run"] += "\nadmitted=true\n"
     expect("an inlined rule", check_workflow(mutated, DIRECTED_EXCLUSION), "inlines the exclusion rule")
 
     mutated = copy.deepcopy(doc)
