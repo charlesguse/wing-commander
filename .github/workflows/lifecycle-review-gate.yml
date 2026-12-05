@@ -37,8 +37,8 @@ permissions: {}
 
 concurrency:
   # One round in flight per PR, never two on the same PR; rounds on
-  # different PRs run side by side, at most LIFECYCLE_REVIEW_BATCH_SIZE per
-  # fan-out (owner decision, 2026-12-04: review 2 or 3 PRs per run, at a
+  # different PRs run side by side, at most LIFECYCLE_REVIEW_BATCH_SIZE in
+  # flight at once (owner decision, 2026-12-04: review 2 or 3 PRs per run, at a
   # higher hourly cost). Selecting runs (no pr-number) keep the single
   # repository-wide group they always had, so two never fan out at once.
   group: ${{ inputs.pr-number && format('wing-commander-lifecycle-review-gate-pr-{0}', inputs.pr-number) || 'wing-commander-lifecycle-review-gate' }}
@@ -50,8 +50,9 @@ env:
   # stands down and hands it to a human (contracts/lifecycle-review-gate-workflow.md
   # "Round budget").
   LIFECYCLE_REVIEW_ROUND_BUDGET: 5
-  # Owner decision, 2026-12-04: how many ready PRs one selecting run
-  # dispatches per-PR runs for. A PR-reviewed constant like the budget
+  # Owner decision, 2026-12-04: how many per-PR review runs may be in
+  # flight at once; a selecting run dispatches only the difference. A
+  # PR-reviewed constant like the budget
   # above, never a vars. override; lifecycle_readiness.MAX_BATCH_SIZE (3)
   # caps it, and select fails rather than exceed the cap.
   LIFECYCLE_REVIEW_BATCH_SIZE: 3
@@ -79,11 +80,15 @@ jobs:
   # filters to spec-meta.json.stage == "review", keeps those whose
   # review_gate.head_sha (if any) differs from the PR's current
   # headRefOid (and, after a not-converging stop, whose diff against main
-  # differs from the stopped round's -- spec 116 FR-008), then picks the
-  # oldest whose checks and mergeability lifecycle_readiness.py's
-  # select_prefilter() accepts (#889). Outputs are all empty on the common,
-  # cheapest-read case (nothing qualifies) -- SC-009's "at most one round
-  # per SHA" starts here, before any billable step runs.
+  # differs from the stopped round's -- spec 116 FR-008), then hands them
+  # to lifecycle_readiness.py's select_batch(), which picks the oldest whose
+  # checks and mergeability select_prefilter() accepts (#889). A selecting
+  # run (no pr-number input) picks up to LIFECYCLE_REVIEW_BATCH_SIZE, less
+  # the per-PR runs already in flight, and outputs only `dispatch-prs` for
+  # `fan-out`; a per-PR run looks at its own PR alone and outputs
+  # `pr-number` and the rest for `readiness`. Outputs are all empty on the
+  # common, cheapest-read case (nothing qualifies) -- SC-009's "at most one
+  # round per SHA" starts here, before any billable step runs.
   select:
     if: vars.WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED != 'true'
     runs-on: ubuntu-latest
@@ -165,7 +170,7 @@ jobs:
 
           case "$ONLY_PR" in
             '') batch_size="$LIFECYCLE_REVIEW_BATCH_SIZE" ;;
-            *[!0-9]*)
+            *[!0-9]*|0*)
               echo "::error::lifecycle-review-gate select: pr-number input '$ONLY_PR' is not a PR number."
               exit 1
               ;;
@@ -364,7 +369,10 @@ jobs:
           # #1233). A selecting run also skips a PR whose per-PR run is
           # already queued or running: that run records the round, and a
           # second dispatch would only queue behind it in the PR's
-          # concurrency group. A failed runs read marks nothing active -- a
+          # concurrency group -- and counts it against the batch size, so
+          # the size bounds the rounds in flight, not only the ones this run
+          # adds (a round outlasts the schedule's interval). A failed runs
+          # read marks nothing active -- a
           # duplicate dispatch waits in that group and then finds the round
           # recorded, so it can cost a run but never a second review.
           active_prs=" "
@@ -415,6 +423,7 @@ jobs:
               active) echo "lifecycle-review-gate: PR #$number skipped -- its per-PR run is already queued or running." ;;
               unreadable) echo "lifecycle-review-gate: PR #$number skipped -- its checks and mergeability could not be read." ;;
               pending) echo "lifecycle-review-gate: PR #$number skipped -- the lint aggregate has not reported yet (self-clearing; a later run re-evaluates it)." ;;
+              over-batch) echo "lifecycle-review-gate: PR #$number skipped -- ready, but LIFECYCLE_REVIEW_BATCH_SIZE rounds are already in flight or chosen (a later run picks it)." ;;
               *) echo "lifecycle-review-gate: PR #$number skipped -- not ready yet (${reason#unmet:} unmet)." ;;
             esac
           done < <(printf '%s' "$choice" | jq -r '.skipped[] | "\(.number)\t\(.reason)"') >> "$GITHUB_STEP_SUMMARY"

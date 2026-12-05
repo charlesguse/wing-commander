@@ -402,6 +402,18 @@ def self_test():
     got = select_batch([cand(11, 1, active=True), cand(12, 2), cand(13, 3)], 3)
     check("batch-skips-pr-with-an-active-run", got["selected"] == [12, 13]
           and {"number": 11, "reason": "active"} in got["skipped"], repr(got))
+    # The batch size bounds the rounds in flight, not only the ones one
+    # selecting run adds: a round outlasts the 10-minute schedule, so a
+    # run that ignored the active ones would add 3 more every interval.
+    got = select_batch([cand(11, 1, active=True), cand(12, 2, active=True),
+                        cand(13, 3), cand(14, 4)], 3)
+    check("batch-counts-active-runs-against-the-limit", got["selected"] == [13]
+          and {"number": 14, "reason": "over-batch"} in got["skipped"]
+          and got["fallback"] is False, repr(got))
+    got = select_batch([cand(11, 1, active=True), cand(12, 2, active=True),
+                        cand(13, 3, active=True), cand(14, 4), cand(15, 5, red)], 3)
+    check("batch-full-of-active-runs-has-no-fallback-while-one-is-ready",
+          got["selected"] == [] and got["fallback"] is False, repr(got))
     got = select_batch([cand(11, 1, None), cand(12, 2, red), cand(13, 3)], 3)
     check("batch-unreadable-skipped-not-fallback-when-one-is-ready",
           got["selected"] == [13] and got["fallback"] is False, repr(got))

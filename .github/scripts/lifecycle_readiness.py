@@ -167,9 +167,13 @@ def select_batch(candidates, limit, now=None):
     gate is already queued or running for it}]. limit: 1..MAX_BATCH_SIZE.
 
     Oldest first (created, then number), each PR at most once: the first
-    `limit` candidates select_prefilter() accepts are selected. An active
-    candidate is skipped (its run will record the round; picking it again
-    would only queue a duplicate behind it). A candidate whose snapshot
+    candidates select_prefilter() accepts are selected, up to `limit` less
+    the number of active candidates, so `limit` bounds the per-PR rounds in
+    flight at once, not only the ones this run adds (a round outlasts the
+    schedule's interval). An active candidate is skipped (its run will
+    record the round; picking it again would only queue a duplicate behind
+    it). A ready candidate past the free slots is skipped as "over-batch"
+    and is never the fallback. A candidate whose snapshot
     could not be read, or that is not ready, is skipped and may become the
     fallback; one whose only unmet condition is the pending lint aggregate
     is skipped and never the fallback (code review of #1233). When nothing
@@ -191,7 +195,8 @@ def select_batch(candidates, limit, now=None):
         seen.add(number)
         ordered.append(dict(cand, number=number))
 
-    selected, skipped, fallback = [], [], None
+    slots = limit - sum(1 for cand in ordered if cand.get("active"))
+    selected, skipped, fallback, ready_seen = [], [], None, False
     for cand in ordered:
         number = cand["number"]
         if cand.get("active"):
@@ -210,9 +215,12 @@ def select_batch(candidates, limit, now=None):
                             "reason": "unmet:" + (prefilter["unmet_reason"] or "unknown")})
             fallback = number if fallback is None else fallback
             continue
-        if len(selected) < limit:
+        ready_seen = True
+        if len(selected) < slots:
             selected.append(number)
-    if not selected and fallback is not None:
+        else:
+            skipped.append({"number": number, "reason": "over-batch"})
+    if not ready_seen and fallback is not None:
         return {"selected": [fallback], "fallback": True, "skipped": skipped}
     return {"selected": selected, "fallback": False, "skipped": skipped}
 

@@ -6,9 +6,10 @@ cron expression is an implementation-time choice, not a design one) plus
 `workflow_dispatch` (optional `pr-number` input). Owner decision,
 2026-12-04 (review 2 or 3 PRs per run): a run with no `pr-number` (the
 schedule, or an input-less hand run) only selects, then dispatches one
-run of this same workflow per selected PR (job `fan-out`), up to
-`LIFECYCLE_REVIEW_BATCH_SIZE` (3, capped by
-`lifecycle_readiness.MAX_BATCH_SIZE`). Selecting runs share one
+run of this same workflow per selected PR (job `fan-out`), so that at
+most `LIFECYCLE_REVIEW_BATCH_SIZE` (3, capped by
+`lifecycle_readiness.MAX_BATCH_SIZE`) per-PR runs are queued or running
+at once: one already in flight takes a place in the batch. Selecting runs share one
 concurrency group (`wing-commander-lifecycle-review-gate`); each per-PR
 run joins `wing-commander-lifecycle-review-gate-pr-<N>`, so two runs never
 review one PR at once while different PRs are reviewed side by side.
@@ -34,7 +35,8 @@ skips a PR whose per-PR run is already queued or running.
    a PR stopped as `not-converging` or `budget-exhausted` whose diff
    against main still matches the stopped round's recorded fingerprint
    (spec 116 FR-008, `wc_convergence.py rearmed`; see "Round budget"),
-   then picks, oldest first and each PR once, the first batch-size whose
+   then picks, oldest first and each PR once, the first batch-size (less
+   the per-PR runs already queued or running) whose
    checks and mergeability `lifecycle_readiness.py`'s `select_prefilter()`
    accepts (#889; `select_batch()` makes the whole choice), or the oldest
    outright when none is ready, so `readiness` states its unmet

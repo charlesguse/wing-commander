@@ -2453,6 +2453,12 @@ SELECT_BATCH_CASES = (
      {"batch": "3", "only_pr": "4"}, "", "4", "selected PR #4"),
     ("a per-PR run ignores active runs (its own is one)",
      {"batch": "3", "only_pr": "3", "active": "3"}, "", "3", "selected PR #3"),
+    # The batch size bounds the rounds in flight: an active per-PR run
+    # takes a place, so a full batch dispatches nothing new and stands no
+    # PR down, and a ready PR left over is named in the summary.
+    ("an active per-PR run takes a place in the batch",
+     {"batch": "1", "active": "3"}, "", "",
+     "PR #4 skipped -- ready, but LIFECYCLE_REVIEW_BATCH_SIZE rounds are already in flight"),
 )
 
 
@@ -2477,6 +2483,13 @@ def check_lifecycle_select_batch(select_script, tmproot):
     if rc == 0 or "pr-number" in outputs:
         failures.append("lifecycle select batch: a non-numeric pr-number input was "
                         "not refused (rc={0})".format(rc))
+    # A leading zero names no PR (#07 is never #7, nor its concurrency
+    # group or run title), so it is refused rather than quietly matching
+    # nothing.
+    rc, out, outputs = run_lifecycle_select(select_script, tmproot, only_pr="03")
+    if rc == 0 or "pr-number" in outputs:
+        failures.append("lifecycle select batch: a pr-number input with a leading "
+                        "zero was not refused (rc={0})".format(rc))
     rc, out, outputs = run_lifecycle_select(select_script, tmproot, batch="4")
     if rc == 0 or "dispatch-prs" in outputs:
         failures.append("lifecycle select batch: a batch size over "
@@ -2513,6 +2526,70 @@ def check_lifecycle_select_batch_mutations(select_script, tmproot):
             failures.append("mutation 'lifecycle select batch: {0}' was NOT caught".format(title))
         else:
             print("note: mutation 'lifecycle select batch: {0}' confirmed caught.".format(title))
+    return failures
+
+
+# Owner decision, 2026-12-04: `fan-out` dispatches one per-PR run per PR
+# select chose. One failed dispatch must not stop the rest, a non-numeric
+# entry is refused without a dispatch, and the job fails after trying all.
+LIFECYCLE_FANOUT_STEP = "Dispatch one review run per selected PR"
+FANOUT_GH_STUB = """#!/usr/bin/env bash
+echo "$*" >> "$STUB_LOG"
+case "$*" in *"pr-number=$STUB_FAIL_PR"*) echo 'gh: HTTP 502' >&2; exit 1 ;; esac
+exit 0
+"""
+
+
+def fanout_problems(fanout_script, tmproot):
+    """Runs the shipped fan-out step on "3 x 4 5" with #4's dispatch
+    failing; returns what went wrong."""
+    work = tempfile.mkdtemp(dir=tmproot)
+    bindir, runner_temp = os.path.join(work, "bin"), os.path.join(work, "temp")
+    os.makedirs(bindir)
+    os.makedirs(runner_temp)
+    with open(os.path.join(bindir, "gh"), "w", encoding="utf-8") as fh:
+        fh.write(FANOUT_GH_STUB)
+    os.chmod(os.path.join(bindir, "gh"), 0o755)
+    log = os.path.join(work, "gh.log")
+    open(log, "w", encoding="utf-8").close()
+    env = {"GH_TOKEN": "x", "DISPATCH_PRS": "3 x 4 5", "STUB_FAIL_PR": "4", "STUB_LOG": log,
+           "GITHUB_REPOSITORY": "example/example", "GITHUB_REF_NAME": "main",
+           "PATH": bindir + os.pathsep + os.environ.get("PATH", "")}
+    rc, out, _outputs, summary = run_step(BASH, fanout_script, work, env, runner_temp)
+    with open(log, encoding="utf-8") as fh:
+        tried = re.findall(r"pr-number=(\S+)", fh.read())
+    problems = []
+    if tried != ["3", "4", "5"]:
+        problems.append("dispatches tried {0!r}, want ['3', '4', '5']".format(tried))
+    if rc == 0:
+        problems.append("the step exited 0 after #4's dispatch failed")
+    if "'x' is not a PR number" not in out:
+        problems.append("the non-numeric entry was not refused by name")
+    if "dispatched a review run for PR #5" not in summary:
+        problems.append("PR #5's dispatch is missing from the summary")
+    return problems
+
+
+FANOUT_MUTATIONS = (
+    ("a failed dispatch stops the rest", "failed=1\n  fi\ndone", "exit 1\n  fi\ndone"),
+    ("a non-numeric entry is dispatched", "failed=1; continue ;;", "failed=1 ;;"),
+    ("the job passes after a failed dispatch", 'exit "$failed"', "exit 0"),
+)
+
+
+def check_lifecycle_fanout(fanout_script, tmproot):
+    failures = ["lifecycle fan-out: " + p for p in fanout_problems(fanout_script, tmproot)]
+    for title, old, new in FANOUT_MUTATIONS:
+        if fanout_script.count(old) != 1:
+            failures.append("lifecycle fan-out mutation {0!r}: expected one {1!r} in "
+                            "the step; update this harness.".format(title, old))
+        elif not fanout_problems(fanout_script.replace(old, new, 1), tmproot):
+            failures.append("mutation 'lifecycle fan-out: {0}' was NOT caught".format(title))
+        else:
+            print("note: mutation 'lifecycle fan-out: {0}' confirmed caught.".format(title))
+    if not failures:
+        print("[ok] lifecycle fan-out: every PR is tried, a non-numeric entry is refused, "
+              "and a failed dispatch fails the job")
     return failures
 
 
@@ -2818,6 +2895,8 @@ def main():
         failures += check_lifecycle_select_closed_issue_mutations(lifecycle_select_script, tmproot)
         failures += check_lifecycle_select_batch(lifecycle_select_script, tmproot)
         failures += check_lifecycle_select_batch_mutations(lifecycle_select_script, tmproot)
+        failures += check_lifecycle_fanout(
+            str(find_step(LIFECYCLE_WORKFLOW, LIFECYCLE_FANOUT_STEP)["run"]), tmproot)
         failures += check_lifecycle_disposition_failed_reports_error(
             lifecycle_outcome_script, tmproot, lifecycle_status_script)
         failures += check_lifecycle_disposition_failed_status_mutation(
