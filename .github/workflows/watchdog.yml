@@ -1011,7 +1011,7 @@ jobs:
             # saves the others the redundant `gh run download` round-trip.
             mr_dir="$RUNNER_TEMP/metrics-record-shared"
             mkdir -p "$mr_dir" 2>/dev/null || true
-            if [ -n "$(find "$mr_dir" -type f -name '*.json' 2>/dev/null)" ] || { [ -n "$RUN_ID" ] && GH_TOKEN="$ACTIONS_TOKEN" gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -p 'metrics-record*' -D "$mr_dir" >/dev/null 2>&1; }; then
+            if [ -n "$(find "$mr_dir" -type f -name '*.json' 2>/dev/null)" ] || { [ -n "$RUN_ID" ] && GH_TOKEN="$ACTIONS_TOKEN" gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -p 'metrics-record*' -D "$RUNNER_TEMP/metrics-record-shared" >/dev/null 2>&1; }; then
               while IFS= read -r rec; do
                 avail="$(jq -r '.branch_advance.available // false' "$rec" 2>/dev/null || true)"
                 [ "$avail" = "true" ] || continue
