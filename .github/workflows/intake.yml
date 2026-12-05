@@ -1324,7 +1324,8 @@ jobs:
           # An agent that reported specified != true did not finish a spec;
           # a stale or partial branch must not move the lifecycle to stage:spec.
           raw="$(jq -r '[.[] | select(.type=="result")] | last | .result // empty' "$RUNNER_TEMP/claude-execution-output.json" 2>/dev/null || true)"
-          if [ "$(printf '%s' "$raw" | jq -r '.specified == true' 2>/dev/null || echo false)" != "true" ]; then
+          specified="$(printf '%s' "$raw" | jq -r '.specified == true' 2>/dev/null)" || specified=false
+          if [ "$specified" != "true" ]; then
             echo "Agent reported specified != true; the issue was not labelled." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
