@@ -148,6 +148,7 @@ jobs:
           fi
           for rid in $ids; do
             if ! seen="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/jobs?per_page=100" --jq '.jobs[] | if .name == "verify-e2e" and (.conclusion == "success" or .conclusion == "failure") then "ran" elif .name == "detect" then (.steps[]?.name // "" | select(startswith("Verification index ")) | "index " + ltrimstr("Verification index ")) else empty end' 2>/dev/null)"; then
+              seen=""
               echo "detect: the jobs of scheduled run ${rid} were unreadable; looking further back for the previous verification." >> "$GITHUB_STEP_SUMMARY"
               continue
             fi

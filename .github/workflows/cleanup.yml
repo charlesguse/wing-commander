@@ -1417,8 +1417,10 @@ jobs:
         run: |
           [ "$BASE_REF" = "${SPEC_PREFIX}$SLUG" ] || exit 0
           feature="${SPEC_PREFIX}$SLUG"
-          if ! ahead="$(gh api "repos/$GITHUB_REPOSITORY/compare/${DB}...${feature}" --jq '.ahead_by' 2>/dev/null)" \
-             || ! [[ "$ahead" =~ ^[0-9]+$ ]]; then
+          if ! ahead="$(gh api "repos/$GITHUB_REPOSITORY/compare/${DB}...${feature}" --jq '.ahead_by' 2>/dev/null)"; then
+            ahead=""
+          fi
+          if ! [[ "$ahead" =~ ^[0-9]+$ ]]; then
             msg="Kept the series feature branch \`$feature\`: its commits beyond \`$DB\` could not be read, so it may hold an approved spec. Delete it by hand if it holds nothing."
           elif [ "$ahead" -gt 0 ]; then
             msg="Kept the series feature branch \`$feature\`: it carries $ahead commit(s) beyond \`$DB\` (an approved spec or later work), so the rejected draft does not remove it."
