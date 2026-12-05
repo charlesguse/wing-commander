@@ -27,7 +27,8 @@ def run(record=None, current=HEAD, head=None, collect_error=None):
     with mock.patch.object(wme, "evaluate", return_value=record), \
             mock.patch.object(wme, "validate_record", side_effect=lambda r: r), \
             mock.patch.object(wme, "_gh_json", return_value={"number": 7}):
-        return wme.fresh_verdict("o/r", 7, "bot", head=head, collect_pr=collect_pr, head_now=lambda *_: current)
+        return wme.fresh_verdict("o/r", 7, "bot", head=head, collect_pr=collect_pr,
+                                 head_now=lambda *_: current, read_pr=lambda r, p: {"number": p})
 
 
 class FreshVerdict(unittest.TestCase):
@@ -58,6 +59,54 @@ class FreshVerdict(unittest.TestCase):
 
     def test_head_argument_match_passes(self):
         self.assertEqual(run(verdict(), head=HEAD)["outcome"], "pass")
+
+    def test_not_read_first_condition_is_no_verdict(self):
+        record = verdict(first_unmet="mergeable")
+        record["conditions"] = [{"name": "mergeable", "result": "not-read"}]
+        self.assertEqual(run(record)["outcome"], "no-verdict")
+
+    def test_mergeable_unknown_is_not_read(self):
+        self.assertEqual(wme._mergeable_condition({"mergeable": "UNKNOWN"})["result"], "not-read")
+        self.assertEqual(wme._mergeable_condition({"mergeable": "CONFLICTING"})["result"], "unmet")
+
+    def test_prefixes_default_to_the_configured_ones(self):
+        seen = []
+
+        def collect_pr(repo, item, bot, token, branch, final_prefix, spec_prefix):
+            seen.append((final_prefix, spec_prefix))
+            return {"number": 7}
+
+        with mock.patch.dict(os.environ, {"FINAL_PREFIX": "f/", "SPEC_PREFIX": "s/"}), \
+                mock.patch.object(wme, "evaluate", return_value=verdict()), \
+                mock.patch.object(wme, "validate_record", side_effect=lambda r: r):
+            wme.fresh_verdict("o/r", 7, "bot", collect_pr=collect_pr, head_now=lambda *_: HEAD,
+                              read_pr=lambda r, p: {"number": p})
+        self.assertEqual(seen, [("f/", "s/")])
+
+    def test_backstop_measurement_reaches_the_snapshot(self):
+        snaps = []
+
+        def evaluate(snap, *_a):
+            snaps.append(snap)
+            return verdict()
+
+        with mock.patch.object(wme, "evaluate", side_effect=evaluate), \
+                mock.patch.object(wme, "validate_record", side_effect=lambda r: r):
+            wme.fresh_verdict("o/r", 7, "bot", collect_pr=lambda *_a: {"number": 7},
+                              head_now=lambda *_: HEAD, read_pr=lambda r, p: {"number": p},
+                              backstop={"holds": True, "head": HEAD})
+        self.assertEqual((snaps[0]["backstop_holds"], snaps[0]["backstop_head"]), (True, HEAD))
+
+    def test_ruleset_excluding_main_or_targeting_tags_is_not_enforcing(self):
+        base = {"enforcement": "active", "bypass_actors": [],
+                "rules": [{"type": "required_status_checks",
+                           "parameters": {"required_status_checks": [{"context": wme.STATUS_CONTEXT}]}}]}
+        ok = dict(base, conditions={"ref_name": {"include": ["~DEFAULT_BRANCH"]}})
+        self.assertEqual(wme.ruleset_field([ok]), "active")
+        excl = dict(base, conditions={"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": ["refs/heads/main"]}})
+        self.assertEqual(wme.ruleset_field([excl]), "no ruleset")
+        tag = dict(ok, target="tag")
+        self.assertEqual(wme.ruleset_field([tag]), "no ruleset")
 
     def test_own_status_never_counted_in_checks(self):
         rollup = [{"name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS", "workflowName": "lint"},

@@ -603,8 +603,14 @@ def main():
         with open(a.inputs, encoding="utf-8") as fh:
             payload = json.load(fh)
         import wc_merge_evidence  # the verdict's home imports this module, so it is read lazily
+        # The readiness job's backstop measurement and the head it was taken
+        # at; unset, a board-fix verdict has no backstop reading (no verdict).
+        backstop = ({"holds": os.environ.get("BACKSTOP_HOLDS") == "true",
+                     "head": os.environ.get("BACKSTOP_HEAD_SHA") or None}
+                    if os.environ.get("BACKSTOP_HOLDS") else None)
         payload["fresh"] = wc_merge_evidence.fresh_verdict(
-            a.repo, int(a.pr), payload.get("bot_login") or "", actions_token=os.environ.get("WC_ACTIONS_TOKEN") or None)
+            a.repo, int(a.pr), payload.get("bot_login") or "", actions_token=os.environ.get("WC_ACTIONS_TOKEN") or None,
+            backstop=backstop)
         try:
             decision = decide(payload)
         except ValueError as exc:

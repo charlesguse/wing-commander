@@ -68,6 +68,10 @@ def action_for(prior, outcome):
     """The state to post, or None: the table in the module docstring."""
     if outcome == "pass":
         return None if prior == "success" else "success"
+    if outcome == "no-verdict":
+        # A transient read failure must not revoke a success already posted;
+        # no verdict never posts a pass, and the next run decides.
+        return None
     return "failure" if prior == "success" else None
 
 

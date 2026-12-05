@@ -436,7 +436,9 @@ def _mergeable_condition(snap):
     """Moved from lifecycle_merge_preconditions (FR-004, D3a): GitHub's own
     `mergeable` at the exact head."""
     value = snap.get("mergeable")
-    if value is None:
+    if value is None or value == "UNKNOWN":
+        # UNKNOWN is GitHub still computing right after a push: not read, so
+        # the verdict is no-verdict (wait), never a hard refusal.
         return _cond("mergeable", "not-read", "GitHub's mergeable state was not read")
     if value != "MERGEABLE":
         return _cond("mergeable", "unmet", "GitHub reports the pull request as {0}".format(value))
@@ -505,7 +507,8 @@ def evaluate(snap, bot_login, now, final_prefix="spec/", spec_prefix="spec-draft
         # A merged PR's audit replay (as_of set) has no backstop measurement
         # to read; the merge itself was gated on it, so it is not re-asked.
         conditions.append(_backstop_condition(snap))
-    elif kind == "final":
+    elif kind == "final" and not snap.get("as_of"):
+        # Same exemption: a merged final PR's replay has neither field.
         conditions += [_mergeable_condition(snap), _principle_x_condition(snap)]
     reported_conditions = [_ci_definition_condition(snap)]
     if not complete:
@@ -813,7 +816,12 @@ def ruleset_field(rulesets_at_merge):
         return "not read"
     states = []
     for doc in rulesets_at_merge:
-        include = (((doc.get("conditions") or {}).get("ref_name")) or {}).get("include") or []
+        if doc.get("target") not in (None, "branch"):
+            continue  # a tag or push ruleset does not guard main
+        ref_name = ((doc.get("conditions") or {}).get("ref_name")) or {}
+        include = ref_name.get("include") or []
+        if any(e in ("refs/heads/main", "~DEFAULT_BRANCH") for e in ref_name.get("exclude") or []):
+            continue  # main is excluded
         contexts = [c.get("context") for r in doc.get("rules") or [] if r.get("type") == "required_status_checks"
                     for c in ((r.get("parameters") or {}).get("required_status_checks")) or []]
         if STATUS_CONTEXT not in contexts or not any(i in ("refs/heads/main", "~DEFAULT_BRANCH") for i in include):
@@ -1141,32 +1149,31 @@ def collect(repo, bot_login, actions_token=None, default_branch="main", final_pr
 
 def _collect_pr(repo, pr, bot_login, actions_token, default_branch, final_prefix, spec_prefix):
     """One open PR's snapshot (the body of collect(), shared with fresh_verdict())."""
-    if True:
-        not_read = []
-        try:
-            snap = board_merge.fetch_snapshot(repo, pr["number"], bot_login, actions_token)
-            snap["number"] = pr["number"]
-            snap["pr_url"] = pr_url(repo, pr["number"])
-            snap["not_read"] = not_read
-            _extend_with_evidence(repo, snap, bot_login, not_read, default_branch, final_prefix, spec_prefix,
-                                  actions_token)
-            # When this PR's snapshot was read, taken after the read: the
-            # record's time (#1173 round 5, finding 6).
-            snap["read_at"] = _now()
-        except (subprocess.CalledProcessError, ValueError) as exc:
-            snap = {"number": pr["number"], "headRefOid": (pr.get("head") or {}).get("sha"),
-                    "headRefName": (pr.get("head") or {}).get("ref"), "baseRefName": default_branch,
-                    "statusCheckRollup": None,
-                    "author": {"login": (pr.get("user") or {}).get("login"),
-                               "is_bot": (pr.get("user") or {}).get("type") == "Bot"},
-                    "body": pr.get("body") or "",
-                    "cross_repository": ((pr.get("head") or {}).get("repo") or {}).get("full_name") != repo,
-                    "not_read": ["the snapshot: {0}".format((getattr(exc, "stderr", "") or str(exc)).strip())]}
-            # The kind from what the PR list itself shows, so a read error
-            # does not file the record under 'maintainer' by default.
-            _assign_once(snap, bot_login, final_prefix, spec_prefix, default_branch)
-            snap["read_at"] = _now()
-        return snap
+    not_read = []
+    try:
+        snap = board_merge.fetch_snapshot(repo, pr["number"], bot_login, actions_token)
+        snap["number"] = pr["number"]
+        snap["pr_url"] = pr_url(repo, pr["number"])
+        snap["not_read"] = not_read
+        _extend_with_evidence(repo, snap, bot_login, not_read, default_branch, final_prefix, spec_prefix,
+                              actions_token)
+        # When this PR's snapshot was read, taken after the read: the
+        # record's time (#1173 round 5, finding 6).
+        snap["read_at"] = _now()
+    except (subprocess.CalledProcessError, ValueError) as exc:
+        snap = {"number": pr["number"], "headRefOid": (pr.get("head") or {}).get("sha"),
+                "headRefName": (pr.get("head") or {}).get("ref"), "baseRefName": default_branch,
+                "statusCheckRollup": None,
+                "author": {"login": (pr.get("user") or {}).get("login"),
+                           "is_bot": (pr.get("user") or {}).get("type") == "Bot"},
+                "body": pr.get("body") or "",
+                "cross_repository": ((pr.get("head") or {}).get("repo") or {}).get("full_name") != repo,
+                "not_read": ["the snapshot: {0}".format((getattr(exc, "stderr", "") or str(exc)).strip())]}
+        # The kind from what the PR list itself shows, so a read error
+        # does not file the record under 'maintainer' by default.
+        _assign_once(snap, bot_login, final_prefix, spec_prefix, default_branch)
+        snap["read_at"] = _now()
+    return snap
 
 
 def _head_now(repo, number):
@@ -1177,27 +1184,42 @@ def _head_now(repo, number):
         return None
 
 
-def fresh_verdict(repo, pr, bot_login, default_branch="main", final_prefix="spec/", spec_prefix="spec-draft/",
-                  actions_token=None, head=None, collect_pr=None, head_now=None):
+def _read_pr(repo, pr):
+    """The open PR's REST item, or None when it cannot be read."""
+    return _gh_json(["api", "repos/{0}/pulls/{1}".format(repo, pr)], "gh api pulls")
+
+
+def fresh_verdict(repo, pr, bot_login, default_branch="main", final_prefix=None, spec_prefix=None,
+                  actions_token=None, head=None, collect_pr=None, head_now=None, read_pr=None,
+                  backstop=None):
     """FR-003: the one fresh verdict every merger and the poster read. Reads
     one PR now, evaluates it, re-reads its head, and returns
     {verdict, outcome, read_at, reason}. outcome is `pass`, `unmet`, or
     `no-verdict` (unreadable, incomplete, head moved, or `head` not the
     PR's head). Never reads the ledger. `collect_pr` and `head_now` are the
-    two reads, replaceable by a test."""
+    reads, replaceable by a test. The prefixes default to the configured
+    FINAL_PREFIX / SPEC_PREFIX, as the CLI and the poster honour them."""
     collect_pr = collect_pr or _collect_pr
     head_now = head_now or _head_now
+    read_pr = read_pr or _read_pr
+    final_prefix = final_prefix or os.environ.get("FINAL_PREFIX") or "spec/"
+    spec_prefix = spec_prefix or os.environ.get("SPEC_PREFIX") or "spec-draft/"
     read_at = _now()
 
     def no_verdict(reason, verdict=None):
         return {"verdict": verdict, "outcome": "no-verdict", "read_at": read_at, "reason": reason}
 
     try:
-        item = _gh_json(["api", "repos/{0}/pulls/{1}".format(repo, pr)], "gh api pulls") if collect_pr is _collect_pr \
-            else {"number": pr}
+        item = read_pr(repo, pr)
         if item is None:
             return no_verdict("the pull request could not be read")
         snap = collect_pr(repo, item, bot_login, actions_token, default_branch, final_prefix, spec_prefix)
+        if backstop:
+            # The caller's measurement (the board loop's readiness job) and
+            # the head it was taken at; absent, a board-fix verdict reads
+            # the backstop as not measured and is no verdict.
+            snap["backstop_holds"] = bool(backstop.get("holds"))
+            snap["backstop_head"] = backstop.get("head")
         verdict = validate_record(evaluate(snap, bot_login, snap.get("read_at") or _now(), final_prefix,
                                            spec_prefix, default_branch))
     except (subprocess.CalledProcessError, ValueError, RecordError) as exc:
@@ -1213,6 +1235,11 @@ def fresh_verdict(repo, pr, bot_login, default_branch="main", final_prefix="spec
     if head and head != current:
         return no_verdict("the head is {0}, not the {1} asked about".format(current[:12], head[:12]), verdict)
     if verdict["first_unmet"] is not None:
+        first = next((c for c in verdict["conditions"] if c["name"] == verdict["first_unmet"]), {})
+        if first.get("result") == "not-read":
+            # A part not read (e.g. mergeable UNKNOWN right after a push)
+            # is wait-and-retry, not a refusal.
+            return no_verdict("not read: " + verdict["first_unmet"], verdict)
         return {"verdict": verdict, "outcome": "unmet", "read_at": read_at, "reason": verdict["first_unmet"]}
     return {"verdict": verdict, "outcome": "pass", "read_at": read_at, "reason": ""}
 
