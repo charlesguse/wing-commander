@@ -79,11 +79,11 @@ jobs:
             gh api "repos/$REPO/pulls/$pr/files" --paginate --jq '.[]' | jq -s '.' > "$RUNNER_TEMP/files.json"
             gh api "repos/$REPO/issues/$pr/comments" --paginate --jq '.[]' | jq -s '.' > "$RUNNER_TEMP/comments.json"
           fi
-          printf '%s' "$REPO_VARS" > "$RUNNER_TEMP/vars.json"
+          printf '%s' "$REPO_VARS" > "$RUNNER_TEMP/repo-variables.json"
           python3 .github/scripts/merge_redrive.py decide \
             --repo "$REPO" --sha "$SHA" --ref "$REF" --default-branch "$DEFAULT_BRANCH" \
             --pr-list "$RUNNER_TEMP/pr-list.json" --files "$RUNNER_TEMP/files.json" \
-            --comments "$RUNNER_TEMP/comments.json" --vars "$RUNNER_TEMP/vars.json"
+            --comments "$RUNNER_TEMP/comments.json" --vars "$RUNNER_TEMP/repo-variables.json"
 
   redrive:
     needs: decide
