@@ -382,12 +382,17 @@ jobs:
           # Each not-completed status is listed on its own: an unfiltered
           # list of the 100 newest runs loses a round queued for hours once
           # the 10-minute selecting runs push it out (code review of #1551).
+          # The reads follow the order a run moves through, and `queued` is
+          # read again after `pending`: a round released by its concurrency
+          # group goes pending -> queued -> in_progress, so a round that
+          # moves between two reads lands in one not yet read rather than
+          # in none (code review of #1551).
           active_prs=" "
           in_flight=0
           if [ -z "$ONLY_PR" ]; then
             active_titles=""
             runs_read=true
-            for run_status in requested queued pending waiting in_progress; do
+            for run_status in requested queued pending waiting queued in_progress; do
               titles="$(GH_TOKEN="$ACTIONS_TOKEN" gh api \
                 "repos/$GITHUB_REPOSITORY/actions/workflows/lifecycle-review-gate.yml/runs?status=$run_status&per_page=100" \
                 --jq '.workflow_runs[] | select(.status != "completed") | .display_title')" || { runs_read=false; break; }

@@ -2042,12 +2042,22 @@ fi
 # (code review of #1551): STUB_ACTIVE's runs answer only under
 # STUB_ACTIVE_STATUS (default in_progress), and an unfiltered list is not
 # served, since the 100 newest runs can hide a long-queued round.
+# STUB_ACTIVE_STEPS moves the round along instead: its Nth word is the
+# status it has at the Nth runs read (the last word holds).
 case "$1 $2" in
   "api repos/example/example/actions/workflows/lifecycle-review-gate.yml/runs?status="*"&per_page=100")
     [ -z "${{STUB_RUNS_FAIL:-}}" ] || {{ echo 'gh: Server Error (HTTP 502)' >&2; exit 1; }}
     st="${{2#*runs?status=}}"; st="${{st%%&*}}"
     [ "$st" = "in_progress" ] && echo "lifecycle-review-gate"
-    if [ "$st" = "${{STUB_ACTIVE_STATUS:-in_progress}}" ]; then
+    now="${{STUB_ACTIVE_STATUS:-in_progress}}"
+    if [ -n "${{STUB_ACTIVE_STEPS:-}}" ]; then
+      reads=$(( $(cat "$STUB_STATE/runs-reads" 2>/dev/null || echo 0) + 1 ))
+      echo "$reads" > "$STUB_STATE/runs-reads"
+      set -- $STUB_ACTIVE_STEPS
+      [ "$reads" -le "$#" ] || reads=$#
+      now="${{!reads}}"
+    fi
+    if [ "$st" = "$now" ]; then
       for n in ${{STUB_ACTIVE:-}}; do echo "lifecycle-review-gate PR #$n"; done
     fi
     exit 0 ;;
@@ -2143,7 +2153,7 @@ def _stage_select_trusted_copy(repo):
 def run_lifecycle_select(select_script, tmproot, comments="ok", issue=SELECT_ISSUE,
                          pending="", view_fail="", summary=False, agg_pending="",
                          issue_state="open", only_pr="", batch="1", active="",
-                         runs_fail="", active_status=""):
+                         runs_fail="", active_status="", active_steps=""):
     """Runs the shipped select step. only_pr empty is a selecting run (its
     choice is the `dispatch-prs` output, read with _picked()); set, a
     per-PR run (`pr-number` and the rest). batch is the workflow's
@@ -2163,7 +2173,8 @@ def run_lifecycle_select(select_script, tmproot, comments="ok", issue=SELECT_ISS
           "STUB_AGG_PENDING": agg_pending, "STUB_ISSUE_STATE": issue_state,
           "ONLY_PR": only_pr, "LIFECYCLE_REVIEW_BATCH_SIZE": batch,
           "ACTIONS_TOKEN": "x", "STUB_ACTIVE": active, "STUB_RUNS_FAIL": runs_fail,
-          "STUB_ACTIVE_STATUS": active_status,
+          "STUB_ACTIVE_STATUS": active_status, "STUB_ACTIVE_STEPS": active_steps,
+          "STUB_STATE": tempfile.mkdtemp(dir=tmproot),
           "PATH": bindir + os.pathsep + os.environ.get("PATH", "")}
     rc, out, outputs, step_summary = run_step(BASH, select_script, repo, env, runner_temp)
     if summary:
@@ -2474,6 +2485,13 @@ SELECT_BATCH_CASES = (
     # read on its own (code review of #1551).
     ("a round waiting on its concurrency group is active",
      {"batch": "3", "active": "3", "active_status": "pending"}, "4", "",
+     "PR #3 skipped -- its per-PR run is already queued or running"),
+    # A round released by its concurrency group moves pending -> queued
+    # while select reads: here it is pending at the first two reads and
+    # queued from the third (the `pending` read) on, so it is seen only if
+    # `queued` is read again after `pending` (code review of #1551).
+    ("a round that moves from pending to queued mid-read is active",
+     {"batch": "3", "active": "3", "active_steps": "pending pending queued"}, "4", "",
      "PR #3 skipped -- its per-PR run is already queued or running"),
     # A round in flight for a PR that is no longer a candidate (#9 here:
     # its fold commit or marker filtered it out) still takes a place
