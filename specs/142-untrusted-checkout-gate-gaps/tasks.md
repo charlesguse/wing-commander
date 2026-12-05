@@ -112,7 +112,7 @@ Decision references (D1–D10) are in research.md. Field names are in data-model
 - [x] T043 finalize.yml: same as T040.
 - [ ] T044 implement.yml (cycle, retry, progress re-checkouts): same as T040.
 - [x] T045 intake.yml: same as T040.
-- [ ] T046 plan.yml (auto and pr re-checkouts, which have no `id:` today): same as T040.
+- [x] T046 plan.yml (auto and pr re-checkouts, which have no `id:` today): same as T040.
 - [ ] T047 pr-conversation.yml (both jobs with a post-agent re-checkout): same as T040.
 - [ ] T048 rebase.yml: same as T040.
 - [ ] T049 tasks.yml (auto and pr): same as T040.
