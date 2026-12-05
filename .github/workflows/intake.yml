@@ -1152,7 +1152,7 @@ jobs:
 
       - name: Publish stranded commits (post-agent)
         id: publish-stranded
-        if: "!cancelled() && steps.agent.outcome != 'skipped' && steps.containment.outcome != 'failure' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'"
+        if: "!cancelled() && steps.agent.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success' && steps.containment.outcome != 'failure'"
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-publish-stranded-commits
         with:
