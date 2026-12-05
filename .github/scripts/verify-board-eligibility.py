@@ -339,6 +339,79 @@ def run_in_flight_cases():
     return failures
 
 
+def hold_resolution_check():
+    """specs/144-exact-head-evidence FR-008/FR-009/C5: a readiness-step
+    marker carries an unresolved durable not-ready record unchanged, a
+    self-clearing or already-cleared record is not carried, a clearing for
+    one head never covers another, and only a person's removal of
+    board:stalled is named as the clearer."""
+    import board_eligibility
+    bot = "wc[bot]"
+
+    def comment(marker):
+        return {"created_at": "2026-01-01T00:00:00Z", "user": {"login": bot, "type": "Bot"},
+                "body": "x\n<!-- wing-commander-board-item: {0} -->".format(json.dumps(marker))}
+
+    base = {"step": "readiness", "round": 2, "pr": 7, "branch": "b", "base_sha": "s",
+            "nr_head_sha": "a" * 40, "nr_class": "durable", "nr_count": 2}
+    problems = []
+    carried = board_item_marker.carried_not_ready([comment(base)], bot)
+    if carried != {"nr_head_sha": "a" * 40, "nr_class": "durable", "nr_count": 2}:
+        problems.append("a durable record is not carried unchanged: {0!r}".format(carried))
+    if board_item_marker.carried_not_ready([comment(dict(base, nr_class="self-clearing"))], bot):
+        problems.append("a self-clearing record was carried by a directed review")
+    if board_item_marker.carried_not_ready([comment(dict(base, nr_cleared_head_sha="a" * 40,
+                                                          nr_cleared_by="alice"))], bot):
+        problems.append("a record already cleared for its own head was carried")
+    if not board_item_marker.carried_not_ready([comment(dict(base, nr_cleared_head_sha="b" * 40,
+                                                              nr_cleared_by="alice"))], bot):
+        problems.append("a clearing for head B covered the record made for head A")
+    # Round 4: a later readiness marker without a record (a converged review
+    # after the hold lifted) ends the scan, and a directed review at a head
+    # that moved off the record's records it cleared instead of carrying it.
+    def dated(marker, created_at):
+        return dict(comment(marker), created_at=created_at)
+    clean = {"step": "readiness", "round": 3, "pr": 7, "branch": "b", "base_sha": "s"}
+    resurrected = board_item_marker.carried_not_ready(
+        [dated(base, "2026-01-01T00:00:00Z"), dated(clean, "2026-01-02T00:00:00Z")], bot)
+    if resurrected:
+        problems.append("a clean readiness marker after the hold did not end the scan: {0!r}".format(resurrected))
+    stalled = {"step": "stalled", "round": 3, "pr": 7}
+    if not board_item_marker.carried_not_ready(
+            [dated(base, "2026-01-01T00:00:00Z"), dated(stalled, "2026-01-02T00:00:00Z")], bot):
+        problems.append("a stalled marker after the hold hid the unresolved durable record")
+    # Round 5: a stalled handover marker carries nr_head_sha but no nr_class,
+    # so a label removal at an unmoved head never re-carries it as a durable hold.
+    handover = {"step": "stalled", "round": 3, "pr": 7, "nr_head_sha": "a" * 40}
+    if board_item_marker.carried_not_ready(
+            [dated(base, "2026-01-01T00:00:00Z"), dated(handover, "2026-01-02T00:00:00Z")], bot):
+        problems.append("a stalled handover marker was re-carried as a durable hold")
+    moved = board_item_marker.carried_not_ready([comment(base)], bot, live_head="B" * 40)
+    if moved != {"nr_cleared_head_sha": "a" * 40, "nr_cleared_by": board_item_marker.HEAD_MOVED_CLEARER}:
+        problems.append("a directed review at a moved head re-carried the lifted hold: {0!r}".format(moved))
+    if board_item_marker.carried_not_ready([comment(base)], bot, live_head="A" * 40) != carried:
+        problems.append("a directed review at the record's own head did not carry it unchanged")
+    rendered = board_item_marker.write_marker("readiness", 2, 7, "b", "s", nr_count=2,
+                                              nr_head_sha="a" * 40, nr_class="durable",
+                                              nr_cleared_head_sha="a" * 40, nr_cleared_by="alice")
+    if '"nr_cleared_head_sha": "{0}"'.format("a" * 40) not in rendered or '"nr_cleared_by": "alice"' not in rendered:
+        problems.append("write_marker does not record nr_cleared_head_sha / nr_cleared_by")
+    person = [{"event": "unlabeled", "created_at": "2026-01-02T00:00:00Z",
+               "label": {"name": "board:stalled"}, "actor": {"login": "alice", "type": "User"}}]
+    bot_event = [dict(person[0], actor={"login": "wc[bot]", "type": "Bot"})]
+    if board_eligibility.hold_cleared_by(person) != "alice":
+        problems.append("a person's removal of board:stalled is not named")
+    if board_eligibility.hold_cleared_by(bot_event) != board_eligibility.HEAD_MOVED_CLEARER:
+        problems.append("a bot actor was named as the person who cleared the hold")
+    if board_eligibility.hold_cleared_by([]) != board_eligibility.HEAD_MOVED_CLEARER:
+        problems.append("no event did not read as a moved head")
+    for problem in problems:
+        print("::error::verify-board-eligibility: hold resolution: {0}".format(problem))
+    if not problems:
+        print("[ok] hold resolution: carry, clearing record and actor rules hold")
+    return len(problems)
+
+
 def author_mutation_check():
     """#555: each AUTHOR_MUTATIONS predicate, swapped into
     board_item_marker, must fail at least one in-flight case."""
@@ -490,6 +563,7 @@ def run():
     else:
         print("[ok] NOT_READY_THRESHOLD == 3 and not_ready_handover_due() agrees")
 
+    failures += hold_resolution_check()
     failures += author_mutation_check()
     failures += marker_rule_mutation_check()
     failures += main_requires_bot_login()

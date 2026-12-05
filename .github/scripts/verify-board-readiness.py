@@ -47,6 +47,17 @@ FIXTURES_DIR = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "tests", "board-readiness")
 
 EXPECTED_CASES = {
+    # specs/144-exact-head-evidence: the reviewed-head condition and the
+    # SKIPPED-aggregate reading of the shared gate-suite reader.
+    "exact-head-moved", "exact-head-none", "exact-head-malformed",
+    "exact-head-skipped-lint-only", "exact-head-skipped-beside-success",
+    "exact-head-success-then-skipped",
+    "exact-head-failure-then-later-success-durable",
+    # Round 5: a SKIPPED-only aggregate beside green shards stays green
+    # (the units decide); an off-default dispatch's all-SKIPPED run, whose
+    # only real result is `names & release tags`, never does.
+    "exact-head-skipped-lint-green-shards",
+    "exact-head-skipped-dispatch-run-durable",
     "stale-check-summary", "no-checks", "open-findings",
     "backstop-breach", "kill-switch-set", "all-clear",
     # specs/093-not-ready-board-release FR-005: the unmet condition's
@@ -62,8 +73,8 @@ EXPECTED_CASES = {
     # specs/129-parallel-pr-lint: a run a newer push cancelled (units
     # cancelled, the always() aggregate failed) is durable not-ready; and a
     # failed shard under a skipped aggregate is not-ready too, through
-    # checks_green, even though gate_suite_green reads a SKIPPED `lint` as
-    # green.
+    # checks_green (gate_suite_green passes a SKIPPED `lint` over, per
+    # specs/144-exact-head-evidence C2).
     "cancelled-run", "failed-unit-skipped-aggregate",
     # Every unit green and no `lint` entry yet: GitHub has not queued the
     # aggregate, which clears on its own (self-clearing) -- unless another
@@ -237,6 +248,13 @@ def matcher_single_home_problems(sources):
                 problems.append("{0}: {1!r} (line {2}) is a second gate-suite matcher; "
                                 "call board_readiness.{3}".format(
                                     name, node.value, node.lineno, MATCHER_FUNC))
+            # specs/144 FR-004: how a SKIPPED entry reads has one home too.
+            if (name != MATCHER_HOME and isinstance(node, ast.Constant)
+                    and isinstance(node.value, str) and id(node) not in docstrings
+                    and node.value.strip().upper() == "SKIPPED"):
+                problems.append("{0}: {1!r} (line {2}) is a second SKIPPED reading; "
+                                "call board_readiness.{3}".format(
+                                    name, node.value, node.lineno, MATCHER_FUNC))
     return problems
 
 
@@ -289,11 +307,21 @@ def run():
                   "case.json.".format(case_path))
             continue
         spec = _load(case_path)
+        # The fixtures name heads by 7 hex chars; readiness reads only a full
+        # 40-hex SHA, so expand each short head (and the text that quotes it).
+        def _full(sha):
+            return sha.ljust(40, "0") if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{7}", sha) else sha
+        snap = dict(spec["snapshot"])
+        snap["headRefOid"] = _full(snap.get("headRefOid"))
+        reviewed = _full(spec.get("reviewed_head", spec["snapshot"].get("headRefOid")))
         got = evaluate_from_snapshot(
-            spec["snapshot"], spec["open_in_scope_findings"],
+            snap, spec["open_in_scope_findings"],
             spec["backstop_holds"], spec["kill_switch_paused"],
-            now=spec.get("now"))
-        expected = spec["expected"]
+            now=spec.get("now"), reviewed_head=reviewed)
+        expected = dict(spec["expected"])
+        if expected.get("reason_contains"):
+            expected["reason_contains"] = re.sub(
+                r"\b[0-9a-f]{7}\b", lambda m: _full(m.group(0)), expected["reason_contains"])
 
         ok = got["ready"] == expected["ready"]
         if expected.get("reason_contains"):
