@@ -829,7 +829,9 @@ SCENARIOS = [
     # to run.
     # specs/148-directed-run-exclusion: directed-admission runs first on a
     # directed triage/review/readiness dispatch and gates the stage on its
-    # `admitted` output; an excluded target stands the stage down.
+    # `admitted` output; an excluded or unreadable target stands the stage
+    # down, and resolve-model (which needs admission) does not run either:
+    # a stood-down run does no work (plan research D1).
     ("directed dispatch: review reaches the job",
      {"vars": {"__event": "workflow_dispatch",
                "__inputs": {"directed-stage": "review", "directed-issue": "396"}},
@@ -849,22 +851,22 @@ SCENARIOS = [
      {"vars": {"__event": "workflow_dispatch",
                "__inputs": {"directed-stage": "triage", "directed-issue": "396"}},
       "outputs": {"directed-admission": {"admitted": "false"}}},
-     ("directed-admission", "resolve-model")),
+     ("directed-admission",)),
     ("directed dispatch: an excluded target stands review down",
      {"vars": {"__event": "workflow_dispatch",
                "__inputs": {"directed-stage": "review", "directed-issue": "396"}},
       "outputs": {"directed-admission": {"admitted": "false"}}},
-     ("directed-admission", "resolve-model")),
+     ("directed-admission",)),
     ("directed dispatch: an excluded target stands readiness down",
      {"vars": {"__event": "workflow_dispatch",
                "__inputs": {"directed-stage": "readiness", "directed-issue": "396"}},
       "outputs": {"directed-admission": {"admitted": "false"}}},
-     ("directed-admission", "resolve-model")),
+     ("directed-admission",)),
     ("directed dispatch: an unreadable target fails admission and nothing runs after it",
      {"vars": {"__event": "workflow_dispatch",
                "__inputs": {"directed-stage": "triage", "directed-issue": "abc"}},
       "fail": ("directed-admission",)},
-     ("directed-admission", "resolve-model")),
+     ("directed-admission",)),
 ]
 
 
