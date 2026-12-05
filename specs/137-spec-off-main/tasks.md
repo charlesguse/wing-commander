@@ -79,7 +79,7 @@ Workflow comments are byte-compared by gates, so treat comment edits as code edi
 
 **Independent Test**: Two approved specs on feature branches only; file a third and check its number, the listing and cleanup.
 
-- [ ] T023 [US6] Make the feature-number allocation in `.github/workflows/intake.yml` count `spec/NNN-*` branches as well as `specs/` directories on the default branch (FR-015)
+- [x] T023 [US6] Make the feature-number allocation in `.github/workflows/intake.yml` count `spec/NNN-*` branches as well as `specs/` directories on the default branch (FR-015)
 - [ ] T024 [P] [US6] Add an "Approved, unbuilt specs" section to `.github/workflows/board-status.yml` built from `spec/*` branches carrying `approval` with no merged final PR, with `branch`, `spec`, `approved_at`, `status`, `issue` (FR-016; `data-model.md` listing row)
 - [ ] T025 [US6] In `.github/workflows/cleanup.yml` and `wing-commander-7-cleanup.yml`, remove both `spec-draft/` and `spec/` branches when a draft PR closes unmerged under `series`, and keep and mark as abandoned the feature branch when the lifecycle issue closes with the final PR unmerged; report both on the lifecycle issue (FR-017, FR-018)
 - [ ] T026 [US6] Add fixtures and a gate check for the number scan, the listing and the two cleanup cases (extend `.github/scripts/verify-series-layout-wiring.py` or the existing cleanup gate; do not copy logic)
