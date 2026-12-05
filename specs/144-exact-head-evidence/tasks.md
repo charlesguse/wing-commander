@@ -262,7 +262,7 @@ MVP is Phase 1–3 (US1, #1473): stops the loop reporting ready for an unreviewe
 
 ## Review Gate Round 5 Findings
 
-- [ ] Review finding: Skipped-only lint aggregate makes a PR permanently not-ready
+- [X] Review finding: Skipped-only lint aggregate makes a PR permanently not-ready
 
   _gate_suite_green drops SKIPPED lint entries and then requires at least one remaining, so a PR whose only lint entry is SKIPPED with all shards green becomes durable not-ready.
 
@@ -270,7 +270,7 @@ MVP is Phase 1–3 (US1, #1473): stops the loop reporting ready for an unreviewe
 
   Detail: A rollup with lint=SKIPPED and all shards green used to give gate_suite_green true. It now gives false while checks_green is true, so the merge gate and audit refuse the PR until the head moves.
 
-- [ ] Review finding: Stall-past-round-budget step has no loop pause or stand-down gate
+- [X] Review finding: Stall-past-round-budget step has no loop pause or stand-down gate
 
   The step is gated only on budget-spent == 'true', so it adds board:stalled and comments even when the board loop is paused.
 
@@ -278,7 +278,7 @@ MVP is Phase 1–3 (US1, #1473): stops the loop reporting ready for an unreviewe
 
   Detail: With WING_COMMANDER_BOARD_LOOP_PAUSED=true, if the resume step still resolves step=review with budget-spent=true, the step mutates labels and comments while the loop is meant to be inert.
 
-- [ ] Review finding: Failed events API call is indistinguishable from an empty event list
+- [X] Review finding: Failed events API call is indistinguishable from an empty event list
 
   The `|| echo '[]'` fallback fires only under pipefail; otherwise a gh failure leaves an empty file that parses as [] and records head-moved for a hold a person lifted.
 
@@ -286,7 +286,7 @@ MVP is Phase 1–3 (US1, #1473): stops the loop reporting ready for an unreviewe
 
   Detail: On a 5xx from the events API, hold_cleared_by returns head-moved, so the marker records nr_cleared_by=head-moved for a hold a person lifted. This is a silent mis-attribution. Check that pipefail is on in this step, or use an explicit if ! gh api form.
 
-- [ ] Review finding: Head-moved unmet reason is garbled when no converged review exists
+- [X] Review finding: Head-moved unmet reason is garbled when no converged review exists
 
   The reason reads 'covered none found, not head_sha X' for the none case, and it feeds the not-ready dedup comparison and the posted report.
 
@@ -294,7 +294,7 @@ MVP is Phase 1–3 (US1, #1473): stops the loop reporting ready for an unreviewe
 
   Detail: Render 'no converged review found for head_sha X' for the none case and update the fixtures that assert the old text. Changing the wording later also changes the dedup key.
 
-- [ ] Review finding: carried_not_ready scan may re-carry a stalled handover marker as a durable hold
+- [X] Review finding: carried_not_ready scan may re-carry a stalled handover marker as a durable hold
 
   The scan takes the newest marker of any step carrying nr_head_sha, then reads only nr_class == 'durable'. A stalled marker could be re-carried when a person lifted the label at an unmoved head.
 
@@ -302,7 +302,7 @@ MVP is Phase 1–3 (US1, #1473): stops the loop reporting ready for an unreviewe
 
   Detail: Confirm that a stalled handover marker carries nr_class and the same hold semantics. Add a test for a stalled handover marker followed by label removal at an unmoved head.
 
-- [ ] Review finding: Head-moved not-ready branch skips the count and handover, leaving only the round budget as a bound
+- [X] Review finding: Head-moved not-ready branch skips the count and handover, leaving only the round budget as a bound
 
   A head that never matches a converged review re-reviews each tick, at one full round of agent spend each, until the round budget stalls it. The stall then looks like a budget stall, not a readiness mismatch.
 

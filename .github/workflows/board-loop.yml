@@ -2002,7 +2002,7 @@ jobs:
       # this step's resume output, so no review starts.
       - name: Stall a review past its round budget
         id: budget-stall
-        if: steps.resume.outputs.budget-spent == 'true'
+        if: steps.resume.outputs.budget-spent == 'true' && steps.killswitch.outputs.status != 'paused' && steps.stand-down.outputs.status != 'in-flight'
         env:
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
           ISSUE_NUMBER: ${{ steps.line.outputs.issue-number || steps.select.outputs.issue-number }}
@@ -2013,7 +2013,7 @@ jobs:
           set -uo pipefail
           marker="$(python3 .github/scripts/board_item_marker.py --step stalled --pr "$PR_NUMBER" --round "$ROUND" --branch "$BRANCH" --issue "$ISSUE_NUMBER" --add-label "board:stalled")" \
             || { echo "::error::board-loop select (budget-spent): board:stalled could not be added to issue #$ISSUE_NUMBER -- no stalled marker is posted (#604)."; exit 1; }
-          gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --body "$(printf 'Review round budget (%s) spent on PR #%s: the next review would be round %s. No further review is started by the loop. The PR is left open, unmerged. Removing board:stalled starts a fresh round budget.\n\n%s' "$BOARD_LOOP_ROUND_BUDGET" "$PR_NUMBER" "$ROUND" "$marker")" \
+          gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --body "$(printf 'Review round budget (%s) spent on PR #%s: the next review would be round %s. No further review is started by the loop. The PR is left open, unmerged. If the rounds were spent because readiness kept finding no converged review for the head (head-moved), the budget is the only bound on that loop and the review verdict reading is the place to look. Removing board:stalled starts a fresh round budget.\n\n%s' "$BOARD_LOOP_ROUND_BUDGET" "$PR_NUMBER" "$ROUND" "$marker")" \
             || { echo "::error::board-loop select (budget-spent): board:stalled was applied to issue #$ISSUE_NUMBER but the stalled-marker comment could not be posted."; exit 1; }
           python3 .github/scripts/board_item_marker.py --record-stall-summary --issue "$ISSUE_NUMBER" --from-step "select (round budget spent)"
 

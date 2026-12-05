@@ -380,6 +380,12 @@ def hold_resolution_check():
     if not board_item_marker.carried_not_ready(
             [dated(base, "2026-01-01T00:00:00Z"), dated(stalled, "2026-01-02T00:00:00Z")], bot):
         problems.append("a stalled marker after the hold hid the unresolved durable record")
+    # Round 5: a stalled handover marker carries nr_head_sha but no nr_class,
+    # so a label removal at an unmoved head never re-carries it as a durable hold.
+    handover = {"step": "stalled", "round": 3, "pr": 7, "nr_head_sha": "a" * 40}
+    if board_item_marker.carried_not_ready(
+            [dated(base, "2026-01-01T00:00:00Z"), dated(handover, "2026-01-02T00:00:00Z")], bot):
+        problems.append("a stalled handover marker was re-carried as a durable hold")
     moved = board_item_marker.carried_not_ready([comment(base)], bot, live_head="B" * 40)
     if moved != {"nr_cleared_head_sha": "a" * 40, "nr_cleared_by": board_item_marker.HEAD_MOVED_CLEARER}:
         problems.append("a directed review at a moved head re-carried the lifted hold: {0!r}".format(moved))

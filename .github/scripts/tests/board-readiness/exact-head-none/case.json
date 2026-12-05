@@ -9,5 +9,5 @@
   "open_in_scope_findings": 0,
   "backstop_holds": true,
   "kill_switch_paused": false,
-  "expected": {"ready": false, "reason_contains": "covered none found, not head_sha bbbb222", "unmet_class": "head-moved"}
+  "expected": {"ready": false, "reason_contains": "no converged review found for head_sha bbbb222", "unmet_class": "head-moved"}
 }

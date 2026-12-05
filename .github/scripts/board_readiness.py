@@ -375,8 +375,11 @@ def evaluate_from_snapshot(snapshot, open_in_scope_findings, backstop_holds,
                   and backstop_holds and kill_switch_clear)
     if not ready and others_met:
         unmet_class = "head-moved"
-        unmet_reason = ("the last converged review covered {0}, not head_sha {1}".format(
-            reviewed or "none found", head_sha))
+        if reviewed:
+            unmet_reason = ("the last converged review covered {0}, not head_sha {1}".format(
+                reviewed, head_sha))
+        else:
+            unmet_reason = "no converged review found for head_sha {0}".format(head_sha)
     elif not ready:
         # Open findings, a breached backstop or the kill switch stay unmet
         # when the checks finish, so they are durable whatever the rollup
