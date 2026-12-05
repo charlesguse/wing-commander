@@ -10,7 +10,8 @@
     {"name": "disagrees-hash-edited", "approved": "A\n", "current": "B\n", "approval_edit": {"spec_sha256": "HASH_OF_CURRENT"}, "expect": "disagrees", "code": 11},
     {"name": "disagrees-agent-rewrote-approval-after-edit", "approved": "A\n", "current": "B\n", "justify": "current", "approval_edit": {"spec_sha256": "HASH_OF_CURRENT", "merge_commit": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"}, "expect": "disagrees", "code": 11},
     {"name": "rebased-branch-unchanged", "approved": "A\n", "current": "A\n", "note": "input is PR refs, branch commits do not matter", "expect": "unchanged", "code": 0},
-    {"name": "bot-merger", "approved": "A\n", "current": "A\n", "pr_edit": {"merged_by_is_bot": true}, "expect": "disagrees", "code": 11}
+    {"name": "bot-merger", "approved": "A\n", "current": "A\n", "pr_edit": {"merged_by_is_bot": true}, "expect": "disagrees", "code": 11},
+    {"name": "non-maintainer-merger", "approved": "A\n", "current": "A\n", "pr_edit": {"maintainer": false}, "expect": "disagrees", "code": 11}
   ],
   "record": [
     {"name": "record-ok", "approved": "A\n", "code": 0},

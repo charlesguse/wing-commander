@@ -40,10 +40,13 @@ runs:
         if [ "$code" -ne 0 ] && [ -s "${RUNNER_TEMP:-/tmp}/approval-point.err" ]; then
           out="$out"$'\n'"$(cat "${RUNNER_TEMP:-/tmp}/approval-point.err")"
         fi
+        # Unpredictable delimiter: the output can carry spec.md text, so a
+        # fixed one could be ended early by a line of the spec.
+        delim="WC_APPROVAL_${RANDOM}${RANDOM}${RANDOM}_$$"
         {
           echo "exit-code=$code"
-          echo "result<<WC_APPROVAL_EOF"
+          echo "result<<$delim"
           echo "$out"
-          echo "WC_APPROVAL_EOF"
+          echo "$delim"
         } >> "$GITHUB_OUTPUT"
         exit 0

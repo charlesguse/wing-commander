@@ -56,7 +56,10 @@ def load_pr(n, spec_dir, fixture):
         try:
             repo = os.environ.get("GITHUB_REPOSITORY", "")
             perm = json.loads(_gh("api", f"repos/{repo}/collaborators/{login}/permission"))
-            pr["maintainer"] = perm.get("permission") in ("admin", "maintain")
+            # `permission` is the legacy field and reports the maintain role as
+            # write; role_name carries the real role.
+            pr["maintainer"] = (perm.get("role_name") or perm.get("permission")) in (
+                "admin", "maintain")
         except (subprocess.CalledProcessError, ValueError):
             pr["maintainer"] = False
     try:
@@ -164,7 +167,7 @@ def compute(a):
                            ("merged_at", "merged_at")) if ap.get(k) != pr.get(pk)]
     if sha(body) != ap["spec_sha256"]:
         dis.append("spec_sha256")
-    if not pr.get("merged") or pr.get("merged_by_is_bot"):
+    if not pr.get("merged") or pr.get("merged_by_is_bot") or not pr.get("maintainer"):
         dis.append("merge state")
     if dis:
         v["state"] = "disagrees"

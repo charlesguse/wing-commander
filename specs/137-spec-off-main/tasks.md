@@ -216,7 +216,7 @@ MVP is Setup, Foundational and User Story 1, plus the approval point recording (
 
   Detail: Resolve the merged draft PR by head ref spec-draft/<slug> when pr-number is empty.
 
-- [ ] Review finding: Maintainer check reads legacy permission field, so the maintain role is refused
+- [x] Review finding: Maintainer check reads legacy permission field, so the maintain role is refused
 
   wc_approval_point.py accepts only admin or maintain from the collaborator permission endpoint's legacy field, which reports the maintain role as write.
 
@@ -233,7 +233,7 @@ MVP is Setup, Foundational and User Story 1, plus the approval point recording (
 
   Detail: finalize uses `jq ... || layout=`, which gives an empty layout and skips verify and diff.
 
-- [ ] Review finding: verify and diff do not require the merger to be a maintainer
+- [x] Review finding: verify and diff do not require the merger to be a maintainer
 
   compute fails only on merged_by_is_bot and field mismatches, and the maintainer value from load_pr is ignored, so only record enforces the maintainer requirement.
 
@@ -249,7 +249,7 @@ MVP is Setup, Foundational and User Story 1, plus the approval point recording (
 
   Detail: Normalise to lowercase and validate main|series once.
 
-- [ ] Review finding: Fixed heredoc delimiter WC_APPROVAL_EOF in the composite output can be injected through spec content
+- [x] Review finding: Fixed heredoc delimiter WC_APPROVAL_EOF in the composite output can be injected through spec content
 
   The diff output contains spec.md text, so a line equal to WC_APPROVAL_EOF ends the result block early and the rest is read as extra output assignments.
 
