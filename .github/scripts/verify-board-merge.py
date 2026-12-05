@@ -38,6 +38,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -47,12 +48,17 @@ import board_merge  # noqa: E402
 from board_readiness import CONDITIONS as READINESS_CONDITIONS  # noqa: E402
 from board_item_marker import (last_converged_review_head, marker_json,  # noqa: E402
                                render_bump_verification, write_marker)
+# board-loop.yml's largest select-job bodies live in step scripts; every read
+# of a workflow here goes through read_workflow_text(), which puts them back,
+# so a merge, approve or auto-merge call added to one is still seen.
+from wc_workflow_step_scripts import read_workflow_text  # noqa: E402
 
 SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 FIXTURES_DIR = os.path.join(SCRIPTS_DIR, "fixtures", "board-merge")
 BOARD_LOOP = ".github/workflows/board-loop.yml"
 AUTO_UPDATE = ".github/workflows/auto-update-spec-kit.yml"
 WORKFLOWS_DIR = ".github/workflows"
+STEP_SCRIPT_DIR = ".github/scripts/board-loop-steps"
 
 failures = 0
 
@@ -784,13 +790,20 @@ def check_handover_claims_self_test():
         ok("self-test: 'handed to a human' contract prose is caught, and the job list must name `merge`")
 
 
+def _doc_text(path):
+    """A document's text; a workflow's with its moved step bodies in place."""
+    if path.startswith(WORKFLOWS_DIR + "/"):
+        return read_workflow_text(path)
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
 def check_handover_claims():
     for path in HANDOVER_CLAIM_DOCS + tuple(unscoped_merge_claim_docs()):
         if not os.path.isfile(path):
             fail("{0} does not exist; run from the repository root".format(path))
             continue
-        with open(path, encoding="utf-8") as fh:
-            found = handover_claims(fh.read())
+        found = handover_claims(_doc_text(path))
         if found:
             fail("{0} says readiness hands the PR to a human or the board loop never merges, "
                  "though the `merge` job may merge it with WING_COMMANDER_BOARD_AUTO_MERGE on; "
@@ -802,8 +815,7 @@ def check_handover_claims():
         fail("{0} or {1} does not exist; run from the repository root".format(
             BOARD_LOOP, BOARD_LOOP_CONTRACT))
         return
-    with open(BOARD_LOOP, encoding="utf-8") as fh:
-        has_merge_job = re.search(r"(?m)^  merge:\s*$", fh.read()) is not None
+    has_merge_job = re.search(r"(?m)^  merge:\s*$", board_loop_text()) is not None
     with open(BOARD_LOOP_CONTRACT, encoding="utf-8") as fh:
         listed = lists_merge_job(fh.read())
     if has_merge_job and not listed:
@@ -813,25 +825,85 @@ def check_handover_claims():
         ok("{0}'s job list names the `merge` job".format(BOARD_LOOP_CONTRACT))
 
 
+def board_loop_text(path=BOARD_LOOP):
+    """board-loop.yml's text with every moved step body (a select-job step
+    whose `run:` calls .github/scripts/board-loop-steps/*.sh) back in place.
+    Every check here reads board-loop.yml through this, never open(): the
+    raw file holds only the one-line call, so a merge, approve or auto-merge
+    call added to a step script would pass unseen."""
+    return read_workflow_text(path)
+
+
+def forbidden_merge_problems(lines):
+    """The board-loop-wide merge rules: no --admin, --auto or approval in any
+    `run:` body, and no `gh pr merge` outside the merge job."""
+    code = _run_blocks_text(lines)
+    problems = []
+    for pattern, label in ((r"--admin\b", "--admin"), (r"--auto\b", "--auto"),
+                           (r"gh\s+pr\s+review\b[^\n]*--approve", "gh pr review --approve"),
+                           (r"event=APPROVE\b", "event=APPROVE")):
+        if re.search(pattern, code):
+            problems.append("{0} contains {1}".format(BOARD_LOOP, label))
+    outside = merge_calls_outside(lines)
+    if outside:
+        problems.append("`gh pr merge` outside the merge job: {0}".format(outside[0].strip()))
+    return problems
+
+
+def check_step_script_merge_self_test():
+    """A merge call planted in a moved step body is caught (review of the
+    board-loop size fix: appending `gh pr merge "$PR" --admin --merge` to
+    select-resume.sh once gave 0 failures, because this gate read the raw
+    file, where that body is a one-line call)."""
+    if not os.path.isfile(BOARD_LOOP) or not os.path.isdir(STEP_SCRIPT_DIR):
+        fail("step-script merge self-test: {0} or {1} does not exist".format(BOARD_LOOP, STEP_SCRIPT_DIR))
+        return
+    with open(BOARD_LOOP, encoding="utf-8") as fh:
+        raw = fh.read()
+    called = sorted(set(re.findall(r"board-loop-steps/([A-Za-z0-9._-]+\.sh)", raw)))
+    if not called:
+        fail("step-script merge self-test: {0} calls no step script; retire this test".format(BOARD_LOOP))
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        shutil.copytree(STEP_SCRIPT_DIR, os.path.join(tmp, STEP_SCRIPT_DIR))
+        os.makedirs(os.path.join(tmp, WORKFLOWS_DIR))
+        workflow = os.path.join(tmp, BOARD_LOOP)
+        with open(workflow, "w", encoding="utf-8") as fh:
+            fh.write(raw)
+        baseline = forbidden_merge_problems(board_loop_text(workflow).splitlines())
+        missed = []
+        for name in called:
+            script = os.path.join(tmp, STEP_SCRIPT_DIR, name)
+            with open(script, encoding="utf-8") as fh:
+                original = fh.read()
+            with open(script, "a", encoding="utf-8") as fh:
+                fh.write('gh pr merge "$PR" --admin --merge\n')
+            if not forbidden_merge_problems(board_loop_text(workflow).splitlines()):
+                missed.append(name)
+            with open(script, "w", encoding="utf-8") as fh:
+                fh.write(original)
+    if baseline:
+        fail("step-script merge self-test: the unplanted copy already fails: {0}".format(baseline))
+    elif missed:
+        fail("a `gh pr merge --admin` call planted in a step script is not caught: {0}".format(missed))
+    else:
+        ok("self-test: a merge call planted in any board-loop step script is caught")
+
+
 def check_board_loop():
     if not os.path.isfile(BOARD_LOOP):
         fail("{0} does not exist; run from the repository root".format(BOARD_LOOP))
         return
-    with open(BOARD_LOOP, encoding="utf-8") as fh:
-        text = fh.read()
+    text = board_loop_text()
     lines = text.splitlines()
     merge_job = job_block(lines, "merge")
     if merge_job is None:
         fail("{0} has no `merge` job".format(BOARD_LOOP))
         return
-    code = _run_blocks_text(lines)
     merge_code = _run_blocks_text(merge_job)
 
-    for pattern, label in ((r"--admin\b", "--admin"), (r"--auto\b", "--auto"),
-                           (r"gh\s+pr\s+review\b[^\n]*--approve", "gh pr review --approve"),
-                           (r"event=APPROVE\b", "event=APPROVE")):
-        if re.search(pattern, code):
-            fail("{0} contains {1}".format(BOARD_LOOP, label))
+    for problem in forbidden_merge_problems(lines):
+        fail(problem)
     merge_calls = find_merge_calls(merge_code)
     if not merge_calls:
         fail("the merge job never calls `gh pr merge`")
@@ -840,9 +912,6 @@ def check_board_loop():
             fail("a `gh pr merge` call without --match-head-commit: {0}".format(call.splitlines()[0]))
         if "--squash" not in call or re.search(r"--(merge|rebase)\b", call):
             fail("a `gh pr merge` call that is not --squash only: {0}".format(call.splitlines()[0]))
-    outside = merge_calls_outside(lines)
-    if outside:
-        fail("`gh pr merge` outside the merge job: {0}".format(outside[0].strip()))
     for problem in merge_job_shape_problems(merge_job):
         fail(problem)
 
@@ -906,8 +975,7 @@ def check_board_loop():
     # board_merge.py (CLAUDE.md).
     run_codes = []
     for path in sorted(glob.glob(os.path.join(WORKFLOWS_DIR, "*.yml"))):
-        with open(path, encoding="utf-8") as fh:
-            run_codes.append((path, _run_blocks_text(fh.read().splitlines())))
+        run_codes.append((path, _run_blocks_text(read_workflow_text(path).splitlines())))
     for problem in workflow_copy_problems(run_codes):
         fail(problem)
     for name in ("attributed_to_auto_update", "verification_passed_at_head"):
@@ -927,8 +995,7 @@ def check_readiness_head_binding():
     measured (its own `git rev-parse HEAD` after the branch fetch), not only
     the head a later `gh pr view` read: a push between the two would bind a
     backstop measured on one head to another."""
-    with open(BOARD_LOOP, encoding="utf-8") as fh:
-        readiness = job_block(fh.read().splitlines(), "readiness")
+    readiness = job_block(board_loop_text().splitlines(), "readiness")
     if readiness is None:
         fail("{0} has no `readiness` job".format(BOARD_LOOP))
         return
@@ -992,8 +1059,7 @@ def review_head_binding_problems(merge_job):
 
 
 def check_review_head_binding():
-    with open(BOARD_LOOP, encoding="utf-8") as fh:
-        merge_job = job_block(fh.read().splitlines(), "merge") or []
+    merge_job = job_block(board_loop_text().splitlines(), "merge") or []
     problems = review_head_binding_problems(merge_job)
     for problem in problems:
         fail("verdict binding: {0}".format(problem))
@@ -1039,8 +1105,7 @@ def check_pass2_findings():
             fail("merged_by_us({0!r}, head {1!r}) is wrong".format(pr, head))
         if not bad:
             ok("merged_by_us() holds only for this App's merge at the pinned head")
-    with open(BOARD_LOOP, encoding="utf-8") as fh:
-        merge_job = job_block(fh.read().splitlines(), "merge") or []
+    merge_job = job_block(board_loop_text().splitlines(), "merge") or []
     merge_code = _run_blocks_text(merge_job)
     if re.search(r"sub\(\s*\"\^app/", merge_code) or "merged-by-us" not in merge_code:
         fail("the merge step normalizes mergedBy.login in jq instead of asking board_merge.py merged-by-us "
@@ -1093,8 +1158,7 @@ def check_889_findings():
         fail("a user account named like the App is taken as the bot's auto-update PR")
     else:
         ok("a user account named like the App is never an auto-update PR author")
-    with open(BOARD_LOOP, encoding="utf-8") as fh:
-        merge_job = job_block(fh.read().splitlines(), "merge") or []
+    merge_job = job_block(board_loop_text().splitlines(), "merge") or []
     problems = snapshot_fetch_problems(merge_job)
     for problem in problems:
         fail("snapshot fetch: {0}".format(problem))
@@ -1292,8 +1356,7 @@ def check_merge_contract_marker_fields():
                    r"\1", text)
     if stale == text or len(merge_contract_marker_fields_problems(stale)) != 2:
         fail("the step-8 marker-fields check does not refuse a contract without the sentence")
-    with open(BOARD_LOOP, encoding="utf-8") as fh:
-        merge_code = _run_blocks_text(job_block(fh.read().splitlines(), "merge") or [])
+    merge_code = _run_blocks_text(job_block(board_loop_text().splitlines(), "merge") or [])
     flag_problems = merge_marker_flag_problems(merge_code)
     for problem in flag_problems:
         fail(problem)
@@ -1406,8 +1469,7 @@ def check_no_bump_merge_path():
              "merge_verdict alone, so the probe cannot see the verdict's kind accept it".format(blocking))
     else:
         ok("a verified bump PR passed off as a fix is blocked by the verdict's kind alone")
-    with open(BOARD_LOOP, encoding="utf-8") as fh:
-        merge_code = _run_blocks_text(job_block(fh.read().splitlines(), "merge") or [])
+    merge_code = _run_blocks_text(job_block(board_loop_text().splitlines(), "merge") or [])
     with open(os.path.join(SCRIPTS_DIR, "board_merge.py"), encoding="utf-8") as fh:
         module_source = fh.read()
     merge_classes = getattr(board_merge, "MERGE_CLASSES", None)
@@ -1501,8 +1563,7 @@ def check_marker_round_and_verdict():
     # silently in every later merge and resume (review of #1321).
     found = None
     if os.path.isfile(BOARD_LOOP):
-        with open(BOARD_LOOP, encoding="utf-8") as fh:
-            found = re.search(r"printf '(Review round %s converged -- [^']*)'", fh.read())
+        found = re.search(r"printf '(Review round %s converged -- [^']*)'", board_loop_text())
     if found is None:
         fail("{0} has no `printf 'Review round %s converged -- ...'` comment to check the verdict reader "
              "against".format(BOARD_LOOP))
@@ -1560,6 +1621,7 @@ def main():
     check_unscoped_merge_claims()
     check_handover_claims_self_test()
     check_handover_claims()
+    check_step_script_merge_self_test()
     check_board_loop()
     check_readiness_head_binding()
     check_review_head_binding()
