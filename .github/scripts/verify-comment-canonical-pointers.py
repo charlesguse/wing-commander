@@ -84,6 +84,9 @@ import re
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from wc_workflow_step_scripts import read_workflow_text  # noqa: E402
+
 WORKFLOWS_DIR = ".github/workflows"
 SCRIPTS_DIR = ".github/scripts"
 
@@ -150,6 +153,20 @@ def _strip_comment(line):
     return s[1:] if s.startswith(" ") else s
 
 
+def _file_text(path):
+    """A file's text; a workflow's (.github/workflows/*.yml) through
+    wc_workflow_step_scripts.read_workflow_text(), which puts back each step
+    body that moved into .github/scripts/board-loop-steps/*.sh -- a pointer
+    or canonical block in a moved body is that workflow's comment, checked
+    like any other, at the expanded workflow's line."""
+    parent = os.path.dirname(os.path.abspath(path))
+    if (os.path.basename(parent) == "workflows"
+            and os.path.basename(os.path.dirname(parent)) == ".github"):
+        return read_workflow_text(path)
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
 def comment_blocks(path):
     """Every maximal run of consecutive `#`-comment lines in a file.
 
@@ -157,8 +174,7 @@ def comment_blocks(path):
     A block ends at the first non-comment line (blank included), which is
     exactly the paragraph boundary this repo's comment style uses.
     """
-    with open(path, encoding="utf-8") as f:
-        raw_lines = f.read().splitlines()
+    raw_lines = _file_text(path).splitlines()
     blocks = []
     cur = []
     for i, line in enumerate(raw_lines, start=1):
@@ -830,6 +846,24 @@ def self_test():
               any("gone-unclosed.yml" in v and "does not exist" in v
                   and "quote never closes" in v for v in p),
               f"got {p!r}")
+
+        # A pointer in a step body that moved into a step script
+        # (.github/scripts/board-loop-steps/*.sh) is its workflow's pointer:
+        # one naming a missing file fails like one written inline.
+        _write(os.path.join(td, SCRIPTS_DIR, "board-loop-steps", "x-moved.sh"), (
+            "set -uo pipefail\n"
+            "# fetch failures stop the step -- see gone-moved.yml.\n"
+            "echo moved\n"))
+        _write(os.path.join(wf, "moved.yml"), (
+            "on: push\n"
+            "jobs:\n"
+            "  a:\n"
+            "    steps:\n"
+            "      - id: moved\n"
+            "        run: bash -e .github/scripts/board-loop-steps/x-moved.sh\n"))
+        p, _ = check_pointers(td)
+        check("a pointer in a moved step body is checked as its workflow's",
+              any("moved.yml" in v and "gone-moved.yml" in v for v in p), f"got {p!r}")
 
     print(f"{failures} failure(s).")
     return 1 if failures else 0

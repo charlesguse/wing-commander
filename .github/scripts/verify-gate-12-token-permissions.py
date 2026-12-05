@@ -16,6 +16,7 @@ import glob, json, os, re, sys, yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from wc_gh_callsites import Dynamic, Run, api_parts, locate, step_runs  # noqa: E402
+from wc_workflow_step_scripts import read_workflow_text  # noqa: E402
 
 AUTHORING_RULE = "Authoring rule for `gh` call sites"
 AUTHORING_RULE_DOC = "CONTRIBUTING.md"
@@ -913,7 +914,8 @@ def run_lines_of(path, in_jobs):
 
 for f in sorted(glob.glob(".github/workflows/*.yml") + glob.glob(".github/workflows/*.yaml")):
     try:
-        wf = yaml.safe_load(open(f, encoding="utf-8")) or {}
+        # A step body that moved into a step script is read back in place.
+        wf = yaml.safe_load(read_workflow_text(f)) or {}
     except Exception as e:
         failures.append(f"{f}: YAML parse failure: {e}")
         continue

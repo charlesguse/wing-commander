@@ -167,6 +167,9 @@ import tempfile
 
 import yaml
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from wc_workflow_step_scripts import read_workflow_text  # noqa: E402
+
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 WORKFLOW = os.path.join(ROOT, ".github", "workflows", "board-loop.yml")
 BOT_LOGIN = "wing-commander-bot[bot]"
@@ -2904,8 +2907,7 @@ def main():
     parser.add_argument("--simulate", action="store_true", help="print the scenario table")
     parser.add_argument("--workflow", default=WORKFLOW)
     args = parser.parse_args()
-    with open(args.workflow, encoding="utf-8") as fh:
-        text = fh.read()
+    text = read_workflow_text(args.workflow)
     if args.self_test:
         return run_selftest(text)
     table = [] if args.simulate else None

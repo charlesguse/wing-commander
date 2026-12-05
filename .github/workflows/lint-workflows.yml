@@ -3110,6 +3110,17 @@ jobs:
         if: "!cancelled()"
         run: python3 .github/scripts/verify-sentinel-collector.py
 
+      # Gate 206 — GitHub refuses to start a workflow file over 512,000
+      # bytes, silently: board-loop.yml reached 516,111 with #1530 and every
+      # run since failed to start while actionlint and every gate passed.
+      # Fails any workflow or composite action over 490,000 bytes.
+      - name: Gate 206 — no workflow or composite action nears GitHub's file size limit
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-workflow-size.py
+      - name: Gate 206 self-test — a synthetic oversize workflow and composite each fail
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-workflow-size.py --self-test
+
   lint-shard-3:
     if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
