@@ -3144,8 +3144,24 @@ jobs:
 
       # contracts/wing-commander-fold-queue-release.md's step-placement
       # contract: MUST be if: always() and the job's LAST step.
-      - name: Release this leg's fold-queue ticket
+      - name: Remove the pipeline checkout before the ticket release
+        id: pipeline-rm-release
         if: always()
+        run: rm -rf -- .wing-commander-pipeline
+
+      - name: Re-checkout pipeline repository (ticket release)
+        id: pipeline-recheckout-release
+        if: always()
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.pipeline-repo }}
+          ref: ${{ steps.pipeline-ref.outputs.ref }}
+          token: ${{ secrets.pipeline-repo-token || github.token }}
+          path: .wing-commander-pipeline
+          persist-credentials: false
+
+      - name: Release this leg's fold-queue ticket
+        if: always() && steps.pipeline-rm-release.outcome == 'success' && steps.pipeline-recheckout-release.outcome == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-fold-queue-release
         with:
           spec-dir: ${{ needs.classify-and-announce.outputs.spec-dir }}
@@ -3381,8 +3397,24 @@ jobs:
       # dispatch-kind ticket this job enqueued/requeued. Same deterministic-
       # token + best-effort/abandon approach as fold-turn-act's matching
       # step above (the ticket may be mid-requeue, not at the queue head).
-      - name: Abandon this run's dispatch-kind ticket if this job failed or was cancelled
+      - name: Remove the pipeline checkout before the ticket abandon
+        id: pipeline-rm-abandon
         if: failure() || cancelled()
+        run: rm -rf -- .wing-commander-pipeline
+
+      - name: Re-checkout pipeline repository (ticket abandon)
+        id: pipeline-recheckout-abandon
+        if: failure() || cancelled()
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.pipeline-repo }}
+          ref: ${{ steps.pipeline-ref.outputs.ref }}
+          token: ${{ secrets.pipeline-repo-token || github.token }}
+          path: .wing-commander-pipeline
+          persist-credentials: false
+
+      - name: Abandon this run's dispatch-kind ticket if this job failed or was cancelled
+        if: (failure() || cancelled()) && steps.pipeline-rm-abandon.outcome == 'success' && steps.pipeline-recheckout-abandon.outcome == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-fold-queue-release
         with:
           spec-dir: ${{ needs.classify-and-announce.outputs.spec-dir }}
