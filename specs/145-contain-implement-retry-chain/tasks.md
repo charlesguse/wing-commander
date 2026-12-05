@@ -6,12 +6,13 @@
 
 **Guidance (prose, not tasks)**: Workflow comments are load-bearing (gates byte-compare them), so treat comment edits as code edits. Shared shell goes in a composite under `.github/actions/`, never pasted into a second workflow. Edits to `if:`/`continue-on-error:` warrant a `review-step-gating` pass, and new `container:` jobs a `container-shell-safety` pass. The implement agent runs only the gates for files it changed, by name (`python .github/scripts/run-local-gates.py <name>`).
 
+**Before building (prose, not tasks; formerly T001 and T002)**: read `.github/workflows/implement.yml`, `.github/workflows/pr-conversation.yml`, `.github/scripts/wc_gate_suite_sites.py` and the spec 095 main-leg jobs (`gate-suite-implement-cycle`, `implement-publish`), noting the existing guards (concurrency, lifecycle `if:`, kill-switch step) each parent job carries, to copy exactly. Also locate the Gate 193 script, the git-hardening check, and the guard check (grep `.github/scripts/` for `verify-*` covering post-agent verdict, `git -c core.hooksPath`, and concurrency) to know which existing gate each later task extends. Nothing from this reading is committed; start building at T003.
+
 ## Format: `[ID] [P?] [Story] Description`
 
 ## Phase 1: Setup
 
-- [ ] T001 Read `.github/workflows/implement.yml`, `.github/workflows/pr-conversation.yml`, `.github/scripts/wc_gate_suite_sites.py` and the spec 095 main-leg jobs (`gate-suite-implement-cycle`, `implement-publish`) and list, in a scratch note kept out of the commit, the existing guards (concurrency, lifecycle `if:`, kill-switch step) each parent job carries, to copy exactly.
-- [ ] T002 [P] Locate the Gate 193 script, the git-hardening check, and the guard check (grep `.github/scripts/` for `verify-*` covering post-agent verdict, `git -c core.hooksPath`, and concurrency) to know which existing gate each later task extends.
+No setup tasks: the reading this phase used to list is guidance above (see "Before building"), so the first buildable task is T003.
 
 ---
 
