@@ -1,0 +1,5 @@
+{
+  "op": "select",
+  "body": "- [ ] plain\n- [ ] asked one [wc:bl-aaaaaaa1 asked 1]\n- [ ] first answered [wc:bl-aaaaaaa2 answered a 2]\n- [ ] second answered [wc:bl-aaaaaaa3 answered b 3]\n",
+  "expect": {"id": "bl-aaaaaaa2", "text": "first answered"}
+}

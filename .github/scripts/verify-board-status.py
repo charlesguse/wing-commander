@@ -229,6 +229,15 @@ def render_half():
     nologin = bs.outside_lines(two, [bot_marker("app[bot]", "bl-0a0a0a0a")], "")
     check("no configured loop login: nothing is reported claimed outside, never a guess "
           "(round-4 review of #1517)", nologin == [], nologin)
+    asking = bs.render(dict(SNAP, maintenance=dict(SNAP["maintenance"], asked=[
+        {"id": "bl-0a1b2c3d", "text": "flaky gate",
+         "question_url": "https://example.invalid/q#issuecomment-4001"}])))
+    check("an asked backlog line is listed with its id and a link to the question (specs/149 FR-008)",
+          "backlog line `bl-0a1b2c3d` on #889: `flaky gate`" in asking
+          and "[question](https://example.invalid/q#issuecomment-4001)" in asking
+          and "### Waiting on you (11)" in asking, asking)
+    check("no asked line means no question row (an answered or withdrawn line is not listed)",
+          "one-decision question" not in body, body)
     check("the waiting-on-you count is in its heading", "### Waiting on you (10)" in body, body)
     check("PRs outside any lifecycle are named", "not part of a lifecycle: #909" in body, body)
     check("the roadmap is linked", "Roadmap issue, #890" in body, body)

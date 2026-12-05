@@ -307,9 +307,34 @@ def review_problems():
     return ["review body: " + p for p in problems]
 
 
+def question_problems():
+    """specs/149 FR-002/FR-003: the one-decision question names its line id
+    in a marker the answer parser finds, shows every part (gap text when
+    missing), and refuses an issue number."""
+    ident = "bl-0a1b2c3d"
+    problems = []
+    body = mp.render_question({"line": "a defect", "options": "a: x\nb: y"}, ident)
+    import board_decision_answer as bda
+    if bda.QUESTION_MARKER.format(ident) not in body.split("\n")[0]:
+        problems.append("no decision-question marker on the first line")
+    for _part, label in mp.QUESTION_PARTS:
+        if "**{0}**".format(label) not in body:
+            problems.append("part {0!r} is missing".format(label))
+    if mp.gap_text("evidence", "missing").split(":")[0] not in body:
+        problems.append("a missing part shows no gap text")
+    try:
+        mp.render_question({}, "#12")
+        problems.append("an issue number was accepted")
+    except mp.Refusal:
+        pass
+    if not single_home_problems([("w.yml", "echo '<!-- wing-commander-decision-question id=x -->'")]):
+        problems.append("a second renderer of the question is not caught")
+    return ["question: " + p for p in problems]
+
+
 def check_all():
     problems = (options_roundtrip_problems() + closing_forms_problems()
-                + review_problems())
+                + review_problems() + question_problems())
     cases = load_fixtures()
     if not cases:
         return ["no fixtures found in {0}".format(FIXTURES)]
@@ -518,7 +543,9 @@ def _read_source(name):
 
 WORKFLOWS = os.path.join(HERE, os.pardir, "workflows")
 PASTED_RE = re.compile(r"\*\*(The line|The code|Why it matters|Not decided)\*\*"
-                       r"|_PARTS\s*=|def (render_explanation|render_review)")
+                       r"|_PARTS\s*=|def (render_explanation|render_review|render_question)"
+                       # specs/149 FR-003: the one-decision question has one renderer.
+                       r"|wing-commander-decision-question")
 
 
 def single_home_problems(texts):

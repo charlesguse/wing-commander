@@ -701,7 +701,36 @@ def _hold_line(issue_number, line_id, reason):
               "stalled marker is rendered (#604, specs/121 FR-014/FR-016).".format(
                   line_id, issue_number, result), file=sys.stderr)
         return False
+    _mirror_held_answer(issue_number, line_id, bbe)
     return True
+
+
+def _mirror_held_answer(issue_number, line_id, bbe):
+    """specs/149 FR-005d: holding a line that carries an answered binding
+    posts the App-authored line marker with held=true, so a hold token
+    deleted by hand is restored to `answered` (decide_line_item()) instead of
+    the line being withdrawn. Best effort: a failure here warns and the
+    hold stands."""
+    try:
+        import board_backlog_lines as bbl
+        import board_decision_answer as bda
+        line = bbl.find_line(bbe.gh_fetch(issue_number), line_id)
+        carried = bbl.ANSWERED_DETAIL_RE.match((line or {}).get("detail") or "")
+        if not carried:
+            return
+        marker = bda.render_line_marker(line_id, carried.group(1), int(carried.group(2)),
+                                        True, line["text"])
+        proc = subprocess.run(
+            ["gh", "api", "-X", "POST", "repos/{0}/issues/{1}/comments".format(
+                os.environ.get("GITHUB_REPOSITORY", ""), issue_number), "-f",
+             "body=Board loop: backlog line `{0}` is held with its answer kept.\n\n{1}".format(
+                 line_id, marker)], capture_output=True, text=True)
+        if proc.returncode != 0:
+            print("::warning::board_item_marker: the held line marker for {0} could not be "
+                  "posted ({1}).".format(line_id, (proc.stderr or "").strip()), file=sys.stderr)
+    except (RuntimeError, OSError, ValueError) as exc:
+        print("::warning::board_item_marker: the held line marker for {0} was not posted: {1}".format(
+            line_id, exc), file=sys.stderr)
 
 
 def _resolve_step(value):

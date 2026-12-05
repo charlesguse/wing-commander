@@ -18,7 +18,7 @@ LINE_RE = re.compile(r"^- \[( |x|X)\] (.*)$")
 ANNOTATION_RE = re.compile(r"\[wc:([a-z0-9-]{1,40}) ([a-z-]+)(?: ([^\]\n]*))?\]")
 FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 
-STATES = ("in-progress", "held", "proposal", "fixed", "evidence")
+STATES = ("in-progress", "held", "proposal", "fixed", "evidence", "asked", "answered")
 
 
 def _sanitise(detail):
@@ -106,10 +106,14 @@ def _replace(body, index, new_raw):
 # Which current states each annotation may replace (None = un-annotated):
 # a stale progress write must not un-hold a held line, nor a proposal.
 ANNOTATE_FROM = {
-    "in-progress": (None, "in-progress"),
-    "held": (None, "in-progress", "held"),
-    "proposal": (None, "in-progress", "proposal"),
+    "in-progress": (None, "in-progress", "answered"),
+    "held": (None, "in-progress", "held", "answered"),
+    "proposal": (None, "in-progress", "proposal", "answered"),
+    "asked": (None, "in-progress"),
+    "answered": ("asked",),
 }
+
+ANSWERED_DETAIL_RE = re.compile(r"^answered:([a-z0-9-]{1,40}) (\d+)(?: |$)")
 
 
 def annotate(body, line_id, state, detail=""):
@@ -124,6 +128,25 @@ def annotate(body, line_id, state, detail=""):
         return None
     if line["state"] not in ANNOTATE_FROM.get(state, (line["state"],)):
         return None
+    if state == "asked" and ANSWERED_DETAIL_RE.match(line["detail"] or ""):
+        return None  # a bound answer is never replaced by a new question
+    if state in ("in-progress", "held"):
+        # FR-005c: an answered line's option and answer id ride as a prefix of
+        # every in-progress and held rewrite, so a later release restores
+        # `answered`.
+        carry = None
+        if line["state"] == "answered":
+            option, _sep, answer = (line["detail"] or "").partition(" ")
+            carry = "answered:{0} {1}".format(option, answer)
+        elif line["state"] in ("in-progress", "held"):
+            found = ANSWERED_DETAIL_RE.match(line["detail"] or "")
+            if found:
+                carry = "answered:{0} {1}".format(found.group(1), found.group(2))
+        if carry:
+            note = _sanitise(detail)
+            if note.startswith(carry):
+                note = note[len(carry):].strip()
+            detail = carry + (" " + note if note else "")
     token = "[wc:{0} {1}{2}]".format(line_id, state, " " + _sanitise(detail) if _sanitise(detail) else "")
     return _replace(body, line["index"], _rewrite(line, " ", token))
 
@@ -139,6 +162,46 @@ def claim(body, line_id, text):
             return _replace(body, line["index"],
                             _rewrite(line, " ", "[wc:{0} in-progress]".format(line_id)))
     return None
+
+
+def _unannotated(body, text=None, key=None):
+    """Topmost unchecked un-annotated line whose text equals `text`, or
+    whose text_key is `key`."""
+    import board_decision_answer as bda
+    for line in parse_lines(body):
+        if line["checked"] or line["id"] is not None:
+            continue
+        if (text is not None and line["text"] == text) or (key is not None
+                                                           and bda.text_key(line["text"]) == key):
+            return line
+    return None
+
+
+def ask(body, line_id, text, question_id):
+    """FR-005: the topmost unchecked un-annotated line whose text equals
+    `text` becomes `asked <question comment id>` under `line_id`. None when
+    nothing matches or `line_id` is already present."""
+    if any(line["id"] == line_id for line in parse_lines(body)):
+        return None
+    line = _unannotated(body, text=text)
+    if line is None:
+        return None
+    token = "[wc:{0} asked {1}]".format(line_id, _sanitise(question_id))
+    return _replace(body, line["index"], _rewrite(line, " ", token))
+
+
+def restore_answered(body, line_id, text, option, answer):
+    """FR-005d: a held answered line whose token was deleted by hand gets
+    its `answered` token back (the App-authored line marker is the record;
+    decide_line_item() found the line by the marker's text key and names its
+    `text`). None when none matches or `line_id` is present."""
+    if any(line["id"] == line_id for line in parse_lines(body)):
+        return None
+    line = _unannotated(body, text=text)
+    if line is None:
+        return None
+    token = "[wc:{0} answered {1} {2}]".format(line_id, _sanitise(option), int(answer))
+    return _replace(body, line["index"], _rewrite(line, " ", token))
 
 
 def tick(body, line_id, annotation_state, detail=""):
@@ -169,6 +232,11 @@ def clear_note(body, line_id, states=("held",)):
         return None
     rest = line["raw"][6:]
     match = ANNOTATION_RE.search(rest)
+    answered = ANSWERED_DETAIL_RE.match(line["detail"] or "") if line["state"] == "held" else None
+    if answered and match:
+        # FR-005d: releasing a held answered line restores `answered`.
+        token = "[wc:{0} answered {1} {2}]".format(line_id, answered.group(1), answered.group(2))
+        return _replace(body, line["index"], _rewrite(line, " ", token))
     return _replace(body, line["index"],
                     "- [ ] " + (rest[:match.start()].rstrip() + rest[match.end():]).rstrip())
 
@@ -217,8 +285,14 @@ def note_proof(body, line_id, reason, url=""):
 
 
 def select_line(body):
-    """The topmost unchecked, un-annotated line, or None."""
-    for line in parse_lines(body):
+    """The topmost unchecked `answered` line, else the topmost unchecked,
+    un-annotated line, or None (FR-005c; asked, held, in-progress, proposal,
+    fixed and evidence lines are skipped)."""
+    lines = parse_lines(body)
+    for line in lines:
+        if not line["checked"] and line["state"] == "answered":
+            return line
+    for line in lines:
         if not line["checked"] and line["id"] is None:
             return line
     return None
@@ -749,7 +823,8 @@ def decide_line_item(request):
     (release_attempt()) before anything is claimed (#1135, option (c))."""
     out = {"action": "none", "issue": None, "line_id": None, "text": None,
            "reason": None, "stand_down": [], "pr": None, "awaiting": [], "released": [],
-           "claimed_outside": [], "recover": [], "unrecorded_holds": [], "notes": []}
+           "claimed_outside": [], "recover": [], "unrecorded_holds": [], "notes": [],
+           "restore": [], "withdrawn": [], "answered": None}
     issue, reason = resolve_backlog(request.get("tracking_issues") or [],
                                     request.get("bot_login") or "")
     if issue is None:
@@ -762,6 +837,7 @@ def decide_line_item(request):
     for line in lines:
         if line["id"]:
             by_id.setdefault(line["id"], []).append(line)
+    out.update(answer_records(request, body, by_id))
     markers = _line_markers(request.get("comments") or [], request.get("bot_login") or "")
     from board_item_marker import STALLED_STEP
     for line_id, marker in sorted(markers.items()):
@@ -798,6 +874,9 @@ def decide_line_item(request):
         out.update(action="resume", line_id=claimed[0]["id"], text=claimed[0]["text"],
                    pr=(markers.get(claimed[0]["id"]) or {}).get("pr"))
         return out
+    if out["restore"]:
+        out["reason"] = "held answered line(s) to restore first"
+        return out
     if request.get("issue_selected"):
         return out
     ok, reason = selection_gate({"backlog_lines_switch": request.get("switch"),
@@ -810,7 +889,65 @@ def decide_line_item(request):
     if line is None:
         out["reason"] = "no unchecked, unclaimed backlog line on #{0}".format(issue)
         return out
+    if line["state"] == "answered":
+        # FR-005c: an answered line keeps its id; the bound option rides along.
+        option, _sep, answer = (line["detail"] or "").partition(" ")
+        out.update(action="claim", line_id=line["id"], text=line["text"],
+                   answered={"option": option, "answer": int(answer) if answer.isdigit() else None})
+        return out
     out.update(action="claim", line_id=mint_id(body), text=line["text"])
+    return out
+
+
+def answer_records(request, body, by_id):
+    """FR-005b/d/e: what a deleted `answered` or `asked` token means. Returns
+    {"restore": [...], "withdrawn": [ids]} from the App-authored line markers
+    and question comments only: an `answered` line whose token is gone is
+    restored when its marker says it was held and no later loop marker for
+    the line ended that hold, else withdrawn; an `asked`
+    line whose token is gone is withdrawn. An id already withdrawn is left."""
+    import board_decision_answer as bda
+    comments = request.get("comments") or []
+    bot = request.get("bot_login") or ""
+    import board_item_marker as bim
+    done = bda.withdrawn_ids(comments, bot)
+    out = {"restore": [], "withdrawn": []}
+    markers = bda.line_markers(comments, bot)
+    item_markers = bim.find_markers_matching(comments, bot, bim.is_line_marker, include_line=True)
+
+    def hold_ended(line_id, since):
+        # A held=true line marker speaks for the line only until the loop
+        # works the line again: any newer loop marker for it other than the
+        # stall itself (a release's record, a re-claim) ends that hold, so a
+        # stale held=true never restores a token deleted after a release.
+        return any(m.get("line") == line_id and created > since and m.get("step") != bim.STALLED_STEP
+                   for created, m in item_markers)
+
+    for line_id, marker in sorted(markers.items()):
+        if line_id in by_id or line_id in done:
+            continue
+        line = _unannotated(body, key=marker["text_key"])
+        if line is None:
+            continue
+        if marker["held"] and not hold_ended(line_id, marker["created_at"]):
+            out["restore"].append({"line_id": line_id, "option": marker["option"],
+                                   "answer": marker["answer"], "text": line["text"]})
+        else:
+            out["withdrawn"].append(line_id)
+    # The question's `The line` part is bda.one_line() of the line's title
+    # (board-loop.yml's Ask step, fed by --line-title): the same derivation
+    # here, compared whole -- never a substring of the comment.
+    unannotated = {bda.one_line(title_for(line["text"], prefix="")) for line in parse_lines(body)
+                   if not line["checked"] and line["id"] is None}
+    for line_id, question in sorted(bda.question_ids(comments, bot).items()):
+        if line_id in by_id or line_id in done or line_id in markers \
+                or line_id in out["withdrawn"]:
+            continue
+        # Only a question whose line is still on the backlog, token gone, is
+        # withdrawn; a pruned, ticked or released line has nothing to withdraw.
+        asked_line = bda.question_part(question.get("body"), "The line")
+        if asked_line and asked_line in unannotated:
+            out["withdrawn"].append(line_id)
     return out
 
 
@@ -1143,7 +1280,7 @@ def main():
             result = closing_keyword_hits(request.get("title", ""), body,
                                           request.get("commits", []))
         elif op in ("claim", "progress", "hold", "recover-release", "route-proposal",
-                    "tick-evidence", "tick-fixed", "note-proof"):
+                    "tick-evidence", "tick-fixed", "note-proof", "ask", "answer", "restore"):
             import board_backlog_edit as bbe
             detail = request.get("detail", "")
             if op == "tick-fixed" and request.get("pr") is not None:

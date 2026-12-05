@@ -1,0 +1,10 @@
+{
+  "op": "line-item",
+  "body": "- [ ] the answered line\n",
+  "extra_comments": [
+    {"body": "<!-- wing-commander-line-marker id=bl-0a1b2c3d option=opt-a answer=4002 held=true text={KEY:the answered line} -->"}
+  ],
+  "expect": {"action": "none", "withdrawn": [],
+             "restore": [{"line_id": "bl-0a1b2c3d", "option": "opt-a", "answer": 4002,
+                          "text": "the answered line"}]}
+}

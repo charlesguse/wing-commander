@@ -1,0 +1,12 @@
+{
+  "op": "line-item",
+  "body": "- [ ] another line\n",
+  "extra_comments": [
+    {
+      "body": "{QUESTION:bl-0a1b2c3f:a line that was pruned}"
+    }
+  ],
+  "expect": {
+    "withdrawn": []
+  }
+}
