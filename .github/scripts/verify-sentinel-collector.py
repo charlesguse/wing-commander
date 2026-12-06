@@ -890,7 +890,7 @@ def mut_fetch_log_in_place(script):
          '--allow-escape-sequences > "$OUT_DIR/$id.log"'),
         ('if [ ! -s "$OUT_DIR/$id.log.tmp" ]; then',
          'if [ ! -s "$OUT_DIR/$id.log" ]; then'),
-        ('if ! mv "$OUT_DIR/$id.log.tmp" "$OUT_DIR/$id.log"; then',
+        ('if ! mv "$OUT_DIR/$id.log.tmp" "$RUNNER_TEMP/$OUT_REL/$id.log"; then',
          'if false; then'),
     ])
 
