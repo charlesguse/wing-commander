@@ -3620,7 +3620,7 @@ jobs:
       # or absent when the shadow died before writing one.
       - name: Compute diagnose shadow verdict
         id: diagnose-shadow-verdict
-        if: always() && steps.diagnose-shadow.outcome != 'skipped'
+        if: always() && steps.diagnose-shadow.outcome != 'skipped' && steps.pipeline-rm-shadow.outcome == 'success' && steps.pipeline-recheckout-shadow.outcome == 'success'
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-verdict
         with:
@@ -3680,7 +3680,7 @@ jobs:
       # turn-budget collector, skip it by that label (FR-011).
       - name: Agent run metrics summary (diagnose shadow)
         id: diagnose-shadow-metrics
-        if: steps.diagnose-shadow-findings.outcome == 'success'
+        if: steps.diagnose-shadow-findings.outcome == 'success' && steps.pipeline-rm-shadow.outcome == 'success' && steps.pipeline-recheckout-shadow.outcome == 'success'
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-metrics-summary
         with:
@@ -3701,7 +3701,7 @@ jobs:
       # (specs/110-haiku-5-5-tier-trial/contracts/trial-record.md).
       - name: Write the diagnose shadow trial record
         id: diagnose-shadow-trial
-        if: steps.diagnose-shadow-metrics.outcome == 'success'
+        if: steps.diagnose-shadow-metrics.outcome == 'success' && steps.pipeline-rm-shadow.outcome == 'success' && steps.pipeline-recheckout-shadow.outcome == 'success'
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-trial-record
         with:

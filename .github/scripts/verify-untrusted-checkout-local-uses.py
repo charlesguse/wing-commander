@@ -558,6 +558,10 @@ class Tree:
         self.checkout = checkout
 
 
+class _Coe(str):
+    """A restoring step's id, for a step that has `continue-on-error`."""
+
+
 def _if_text(step):
     x = step.get("if")
     if x is None:
@@ -581,9 +585,13 @@ def gate_ok(if_expr, restored_by):
     if not _on("needs-gating"):
         return True
     if restored_by and all(restored_by) and all(re.search(
-            r"steps\.{0}\.(?:outcome|conclusion)\s*==\s*'success'".format(
-                re.escape(sid)), e) for sid in restored_by):
+            r"steps\.{0}\.{1}\s*==\s*'success'".format(
+                re.escape(sid),
+                "outcome" if isinstance(sid, _Coe)
+                else "(?:outcome|conclusion)"), e) for sid in restored_by):
         return True
+    if any(isinstance(sid, _Coe) for sid in restored_by):
+        return False
     if STATUS_FN_RE.search(e):
         return False
     for m in re.finditer(r"success\s*\(\s*\)", e):
@@ -795,17 +803,20 @@ class Walker:
         the copy untrusted."""
         rem = next((r for r in self.removals if r["seq"] > tree.restored_seq
                     and self._encloses(r["path"], tree.path)), None)
-        if ctx["coe"] or (rem is not None and rem["coe"]):
+        # A `continue-on-error` step's conclusion is always success, so a
+        # later step must name its `outcome`; one with no id cannot be named.
+        if (ctx["coe"] and not ctx["sid"]) or (
+                rem is not None and rem["coe"] and not rem["sid"]):
             tree.trusted, tree.restored_by = False, []
             tree.taints = [{"kind": "git", "at_root": tree.path == ".",
                             "if": ctx["if"], "seq": self._next(),
                             "step": ctx["label"]}]
             return
-        used = [ctx["sid"]]
-        if rem is not None and not (rem["sid"] and re.search(
+        used = [_Coe(ctx["sid"]) if ctx["coe"] else ctx["sid"]]
+        if rem is not None and (rem["coe"] or not (rem["sid"] and re.search(
                 r"steps\.{0}\.(?:outcome|conclusion)\s*==\s*'success'".format(
-                    re.escape(rem["sid"])), ctx["if"] or "")):
-            used.append(rem["sid"])
+                    re.escape(rem["sid"])), ctx["if"] or ""))):
+            used.append(_Coe(rem["sid"]) if rem["coe"] else rem["sid"])
         tree.restored_by, tree.restored_pos = used, ctx["pos"]
         tree.restored_seq = self._next()
 
@@ -948,7 +959,8 @@ class Walker:
         every earlier step, the restoring ones included, succeeded)?"""
         e = str(expr or "")
         if not _on("gated-via-step") or tree.restored_pos is None \
-                or "||" in e:
+                or "||" in e or any(isinstance(s, _Coe)
+                                    for s in tree.restored_by):
             return False
         for m in re.finditer(
                 r"steps\.([\w-]+)\.(?:outcome|conclusion)\s*"
@@ -1754,6 +1766,14 @@ def _cases():
         ("a continue-on-error re-checkout fails",
          _job(CO, SIDE, dict(SIDE, id="rc", **{"continue-on-error": True}),
               SREF), "a.yml", True),
+        ("a continue-on-error re-checkout gated on its outcome passes",
+         _job(CO, SIDE, dict(SIDE, id="rc", **{"continue-on-error": True}),
+              dict(SREF, **{"if": "always() && steps.rc.outcome == "
+                                  "'success'"})), "a.yml", False),
+        ("a continue-on-error re-checkout gated on its conclusion fails",
+         _job(CO, SIDE, dict(SIDE, id="rc", **{"continue-on-error": True}),
+              dict(SREF, **{"if": "always() && steps.rc.conclusion == "
+                                  "'success'"})), "a.yml", True),
         # --- FR-019: one fixed-name file from a temp root
         ("cp of one temp file to an unresolved target passes",
          _job(CO, _run('cp "$RUNNER_TEMP/out.json" "$target"'), LOCAL),
