@@ -141,6 +141,30 @@ def blame_file(ref, path, cwd):
     return [line.split(" ", 1)[0].lstrip("^") for line in _lines(out.stdout)]
 
 
+_C_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13,
+              '"': 34, "\\": 92}
+
+
+def _unquote_c(name):
+    """A path git C-quoted (quotes, control characters), unquoted; others as is."""
+    if len(name) < 2 or not (name.startswith('"') and name.endswith('"')):
+        return name
+    body, out, i = name[1:-1], bytearray(), 0
+    while i < len(body):
+        ch = body[i]
+        if ch != "\\" or i + 1 >= len(body):
+            out += ch.encode("utf-8")
+            i += 1
+        elif body[i + 1] in _C_ESCAPES:
+            out.append(_C_ESCAPES[body[i + 1]])
+            i += 2
+        else:
+            octal = body[i + 1:i + 4]
+            out.append(int(octal, 8) & 0xFF)
+            i += 1 + len(octal)
+    return out.decode("utf-8", "replace")
+
+
 def removed_ranges(old, new, cwd):
     """(path, start, count) for every old-side range a diff rewrites or deletes."""
     out = git(["-c", "core.quotePath=false", "diff", "-U0", "--no-renames",
@@ -158,6 +182,7 @@ def removed_ranges(old, new, cwd):
             target = line[4:]
             if target.endswith("\t"):
                 target = target[:-1]
+            target = _unquote_c(target)
             path = target[2:] if target.startswith("a/") else None
         elif line.startswith("@@"):
             in_header = False
