@@ -6510,6 +6510,7 @@ jobs:
         env:
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
           PR_NUMBER: ${{ steps.candidate.outputs.pr }}
+          ISSUE_NUMBER: ${{ steps.candidate.outputs.issue }}
           HEAD_SHA: ${{ steps.decide.outputs.head-sha }}
           BOT_SLUG: ${{ steps.ctx.outputs.bot-slug }}
           # The retry's decide reads the same backstop measurement.
@@ -6571,6 +6572,31 @@ jobs:
             fi
             attempt=2
             sleep 20
+            # FR-007: a stop request must be re-read immediately before THIS
+            # merge call too, not only before the first attempt. A request
+            # found (or an unreadable one) means no retry; the held decision
+            # is announced as not merged, reason `stop_request`.
+            if gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" --paginate \
+                 --jq '.[] | {body, author_association, created_at, user: {login: .user.login, type: .user.type}, html_url}' \
+                 | jq -s '.' > "$RUNNER_TEMP/board-merge-retry-stop-comments.json" \
+               && stop_json="$(jq -n --slurpfile comments "$RUNNER_TEMP/board-merge-retry-stop-comments.json" \
+                 --arg run_id "$GITHUB_RUN_ID" --arg bot_login "${BOT_SLUG}[bot]" \
+                 '{comments: $comments[0], current_run_id: $run_id, bot_login: $bot_login}' \
+                 | python3 -I "$scripts/board_stop_check.py")" \
+               && jq -e '.stand_down | type == "boolean"' >/dev/null <<<"$stop_json"; then
+              if [ "$(jq -r '.stand_down' <<<"$stop_json")" = "true" ]; then
+                jq '.may_merge = false | .unmet_reason = "stop_request"' "$RUNNER_TEMP/board-merge-decision.json" \
+                  > "$RUNNER_TEMP/board-merge-decision.stop.json" \
+                  && mv "$RUNNER_TEMP/board-merge-decision.stop.json" "$RUNNER_TEMP/board-merge-decision.json"
+                echo "::warning::board-loop merge: a maintainer stop request arrived before the retry -- not retried."
+                echo "outcome=not-merged" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            else
+              { echo "outcome=transient"; echo "refusal-class=$refusal_class"; } >> "$GITHUB_OUTPUT"
+              echo "::warning::board-loop merge: could not re-read stop requests for the retry -- not retried."
+              exit 0
+            fi
             # Re-fetched beside the first snapshot and decision, replacing
             # them only once both are whole: a failed re-fetch leaves the
             # announcement reading the pair the first attempt used.

@@ -1601,6 +1601,36 @@ def check_marker_round_and_verdict():
         ok("a review verdict counts as converged only as the review job's whole comment")
 
 
+def stop_recheck_before_retry_problems(merge_job):
+    """FR-007: the merge step's retry (after its 20s sleep) re-reads maintainer
+    stop requests through board_stop_check.py before the retry's own snapshot
+    and `gh pr merge` call, not only before the first attempt."""
+    code = _run_blocks_text(merge_job)
+    slept = code.split("sleep 20", 1)
+    if len(slept) != 2:
+        return ["expected exactly one `sleep 20` before the merge retry"]
+    after = slept[1]
+    stop = after.find("board_stop_check.py")
+    snap = SNAPSHOT_CALL_RE.search(after)
+    if stop < 0 or snap is None or stop > snap.start():
+        return ["the merge retry does not re-check for a stop request (board_stop_check.py) between its "
+                "`sleep 20` and the retry's snapshot"]
+    return []
+
+
+def check_retry_stop_recheck():
+    merge_job = job_block(board_loop_text().splitlines(), "merge") or []
+    problems = stop_recheck_before_retry_problems(merge_job)
+    for problem in problems:
+        fail(problem)
+    if not problems:
+        ok("the merge retry re-checks for a stop request before it merges again")
+    # Self-test: the check must fire when the re-check is missing.
+    mutated = [line.replace("board_stop_check.py", "board_stop_gone.py") for line in merge_job]
+    if not stop_recheck_before_retry_problems(mutated):
+        fail("the retry stop re-check check passes with the re-check removed")
+
+
 def main():
     if not os.path.isdir(FIXTURES_DIR):
         fail("fixtures directory {0} does not exist".format(FIXTURES_DIR))
@@ -1626,6 +1656,7 @@ def main():
     check_readiness_head_binding()
     check_review_head_binding()
     check_pass2_findings()
+    check_retry_stop_recheck()
     check_no_bump_merge_path()
     check_889_findings()
     check_merged_proof_disposition()
