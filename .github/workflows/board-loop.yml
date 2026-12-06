@@ -6528,8 +6528,9 @@ jobs:
             local sha=""
             for _ in 1 2 3 4 5; do
               sha="$(gh pr view "$PR_NUMBER" -R "$GITHUB_REPOSITORY" --json mergeCommit --jq '.mergeCommit.oid // empty')" || sha=""
-              # The REST pull record can carry the SHA while the GraphQL read is empty.
-              [ -n "$sha" ] || sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.merge_commit_sha // empty')" || sha=""
+              # The REST pull record can carry the SHA while the GraphQL read is empty;
+              # only a merged record counts, since before the merge it holds the test-merge SHA.
+              [ -n "$sha" ] || sha="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq 'select(.merged == true) | .merge_commit_sha // empty')" || sha=""
               [ -n "$sha" ] && break
               sleep 3
             done
