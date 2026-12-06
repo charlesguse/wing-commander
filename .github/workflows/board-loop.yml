@@ -6295,10 +6295,10 @@ jobs:
           issue="$FIX_ISSUE"
           # The stop-point record the re-check below may write names the
           # branch and the base this candidate was measured against.
-          branch="$(gh pr view "$pr" -R "$GITHUB_REPOSITORY" --json headRefName --jq .headRefName)" \
-            || { echo "::error::board-loop merge: could not read PR #$pr's branch."; exit 1; }
-          base_sha="$(gh pr view "$pr" -R "$GITHUB_REPOSITORY" --json baseRefOid --jq .baseRefOid)" \
-            || { echo "::error::board-loop merge: could not read PR #$pr's base."; exit 1; }
+          # One call, so the branch and the base are one moment's state.
+          view="$(gh pr view "$pr" -R "$GITHUB_REPOSITORY" --json headRefName,baseRefOid --jq '[.headRefName, .baseRefOid] | @tsv')" \
+            || { echo "::error::board-loop merge: could not read PR #$pr's branch and base."; exit 1; }
+          IFS=$'\t' read -r branch base_sha <<< "$view"
           { echo "pr=$pr"; echo "issue=$issue"; echo "branch=$branch"; echo "base-sha=$base_sha"; } >> "$GITHUB_OUTPUT"
 
       # FR-051/FR-052: see readiness's re-check. Every durable step below
