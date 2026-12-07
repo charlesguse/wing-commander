@@ -246,7 +246,14 @@ if [ "$diagnose_conclusion" = "skipped" ]; then
   # the silent-success shape this whole verifier exists to refuse.
   c="$(step collect 'Report "passed inspection" to lifecycle issue (empty signal set, no agent)')"
   cni="$(step collect 'Report "could not inspect" to lifecycle issue')"
-  if { [ -z "$c" ] || [ "$c" = "skipped" ]; } && \
+  # A collect that never started (an upstream job such as
+  # verify-image-prerequisites failed, so collect was skipped) decided
+  # nothing: the failed-jobs check above already names the real cause.
+  collect_conclusion="$(jq -r '[.jobs[] | select(.name == "collect" or (.name | endswith("/ collect"))) | .conclusion] | first // "missing"' <<<"$jobs_json")"
+  # A collect job absent from the list (or with no conclusion yet) reads
+  # "missing", not skipped, so it still reaches the reason below.
+  if [ "$collect_conclusion" != "skipped" ] && \
+     { [ -z "$c" ] || [ "$c" = "skipped" ]; } && \
      { [ -z "$cni" ] || [ "$cni" = "skipped" ]; }; then
     reason "diagnose was skipped but neither of collect's reporters ran — the run decided something and recorded nothing"
   fi
