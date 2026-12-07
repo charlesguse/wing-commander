@@ -114,15 +114,22 @@ def is_loop_marker_author(comment, bot_login):
     return bool(bot_login) and user.get("type") == "Bot" and user.get("login") == bot_login
 
 
+def loop_branch_pattern(issue_number=None):
+    """The one home of the fix job's branch shape: `fix/<issue>-<slug>`, the
+    slug being the title lowercased, reduced to [a-z0-9-] and cut to 40
+    characters (or `issue`). `issue_number` None matches any issue number
+    (board_merge.FIX_BRANCH_RE); a number pins it (is_loop_branch)."""
+    issue = r"\d+" if issue_number is None else str(int(issue_number))
+    return r"fix/{0}-[a-z0-9-]{{1,40}}".format(issue)
+
+
 def is_loop_branch(branch, issue_number):
-    """True when `branch` is a name the fix job cuts for `issue_number`:
-    `fix/<issue>-<slug>`, the slug being the title lowercased, reduced to
-    [a-z0-9-] and cut to 40 characters (or `issue`). The resume step adopts
-    a marker's branch only when this holds (issue #555)."""
+    """True when `branch` is a name the fix job cuts for `issue_number`
+    (shape: loop_branch_pattern). The resume step adopts a marker's branch
+    only when this holds (issue #555)."""
     if not branch or not str(issue_number).isdigit():
         return False
-    pattern = r"fix/{0}-[a-z0-9-]{{1,40}}".format(int(issue_number))
-    return re.fullmatch(pattern, branch) is not None
+    return re.fullmatch(loop_branch_pattern(issue_number), branch) is not None
 
 
 # specs/121-board-backlog-line-items (research.md D5/D7): the canonical
