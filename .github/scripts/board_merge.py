@@ -39,7 +39,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from board_item_marker import (BUMP_VERIFICATION_MARKER, is_loop_marker_author,  # noqa: E402
                                app_slug as _slug,
-                               marker_regexes, read_marker_payload,
+                               loop_branch_pattern, marker_regexes, read_marker_payload,
                                render_bump_verification, render_marker)
 from board_prove import actions_only  # noqa: E402
 from wc_constitution import CONSTITUTION_PATH  # noqa: E402
@@ -103,7 +103,8 @@ BUMP_BRANCH_RE = re.compile(r"auto-update-spec-kit/v\d+\.\d+\.\d+(?:[-+][0-9A-Za
 # Board status report read them; no merge announcement is posted for a bump.
 BUMP_BODY_MARKER = "<!-- wing-commander-auto-update-spec-kit: version-bump -->"
 BUMP_ISSUE_RE = re.compile(r"^Closes #(\d+)\s*$", re.MULTILINE)
-FIX_BRANCH_RE = re.compile(r"fix/\d+-[a-z0-9-]{1,40}")
+# The branch shape's one home is board_item_marker.loop_branch_pattern().
+FIX_BRANCH_RE = re.compile(loop_branch_pattern())
 # A spec, plan or lifecycle (final implementation) PR is never a candidate
 # (FR-012); the fix-branch shape already excludes them, this names the reason.
 NON_CANDIDATE_BRANCH_PREFIXES = ("spec/", "plan/", "lifecycle/")
