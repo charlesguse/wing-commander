@@ -646,6 +646,17 @@ JSON
     fail "$tag s13: expected exit 1 + 'neither of collect's reporters ran', got rc=$rc: $(tail -5 <<<"$out")"
   fi
 
+  # s13b: collect itself was skipped (an upstream job such as
+  # verify-image-prerequisites failed): no reporter was owed, so the
+  # "recorded nothing" reason must not be added on top of the failed job.
+  sed -i '/"name": "watchdog \/ collect"/s/"conclusion": "success"/"conclusion": "skipped"/' "$work/fixtures/jobs.json"
+  run_scenario "$script" '' false
+  if ! grep -q "neither of collect's reporters ran" <<<"$out"; then
+    ok "$tag s13b: a skipped collect does not draw the 'recorded nothing' reason"
+  else
+    fail "$tag s13b: skipped collect still drew 'neither of collect's reporters ran': $(tail -5 <<<"$out")"
+  fi
+
   mv "$work/run.json.bak_cp" "$work/fixtures/run.json"
   mv "$work/jobs.json.bak_cp" "$work/fixtures/jobs.json"
   mv "$work/history.json.bak_cp" "$work/fixtures/history.json"
