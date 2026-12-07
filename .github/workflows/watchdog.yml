@@ -3021,7 +3021,7 @@ jobs:
 
       - name: Re-checkout pipeline repository (post-agent)
         id: pipeline-recheckout
-        if: always() && steps.diagnose.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success'
+        if: always() && steps.diagnose.outcome != 'skipped'
         uses: actions/checkout@v7
         with:
           repository: ${{ inputs.pipeline-repo }}
@@ -3034,7 +3034,7 @@ jobs:
       # -- see specs/037-agent-turn-budget-guard/data-model.md.
       - name: Compute agent run verdict
         id: diagnose-verdict
-        if: always() && steps.diagnose.outcome != 'skipped' && steps.pipeline-recheckout.outcome == 'success'
+        if: always() && steps.diagnose.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-verdict
         with:
           intended-turns: ${{ inputs.diagnose-max-turns }}
@@ -3070,7 +3070,7 @@ jobs:
 
       - name: Agent run metrics summary
         id: metrics-summary
-        if: always() && steps.diagnose.outcome != 'skipped' && steps.pipeline-recheckout.outcome == 'success'
+        if: always() && steps.diagnose.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-metrics-summary
         with:
