@@ -6382,9 +6382,10 @@ jobs:
             exit 1
           fi
           printf '%s' "$issue" | jq -e '[.labels[].name] | index("red-main")' > /dev/null || exit 0
-          # Pin the check to the head it reads; the merge refuses a different head.
-          head_sha="$(gh pr view "$PR_NUMBER" -R "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid 2>/dev/null)" \
-            || fail_closed "could not read the PR's head"
+          # Pin the check to the snapshot's head (no second PR read); the merge
+          # refuses a different head.
+          head_sha="$(jq -er '.headRefOid' "$RUNNER_TEMP/board-merge-snapshot.json" 2>/dev/null)" \
+            || fail_closed "could not read the PR's head from the snapshot"
           echo "$head_sha" > "$RUNNER_TEMP/board-merge-weakens-head.txt"
           if ! files="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --paginate \
             --jq '.[] | {path: .filename, previous_path: .previous_filename, status: .status, patch: .patch}' | jq -s '.')"; then
