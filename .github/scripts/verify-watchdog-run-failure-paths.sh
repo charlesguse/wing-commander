@@ -657,6 +657,17 @@ JSON
     fail "$tag s13b: skipped collect still drew 'neither of collect's reporters ran': $(tail -5 <<<"$out")"
   fi
 
+  # s13c: no collect job in the jobs list at all (not skipped): that is not
+  # a collect that decided nothing, it is a run whose shape we cannot read,
+  # so the "recorded nothing" reason must still fire.
+  sed -i '/"name": "watchdog \/ collect"/s/"name": "watchdog \/ collect"/"name": "watchdog \/ other"/' "$work/fixtures/jobs.json"
+  run_scenario "$script" '' false
+  if grep -q "neither of collect's reporters ran" <<<"$out"; then
+    ok "$tag s13c: a missing collect job still draws the 'recorded nothing' reason"
+  else
+    fail "$tag s13c: missing collect job drew no 'neither of collect's reporters ran': $(tail -5 <<<"$out")"
+  fi
+
   mv "$work/run.json.bak_cp" "$work/fixtures/run.json"
   mv "$work/jobs.json.bak_cp" "$work/fixtures/jobs.json"
   mv "$work/history.json.bak_cp" "$work/fixtures/history.json"

@@ -249,8 +249,10 @@ if [ "$diagnose_conclusion" = "skipped" ]; then
   # A collect that never started (an upstream job such as
   # verify-image-prerequisites failed, so collect was skipped) decided
   # nothing: the failed-jobs check above already names the real cause.
-  collect_conclusion="$(jq -r '[.jobs[] | select(.name == "collect" or (.name | endswith("/ collect"))) | .conclusion] | first // empty' <<<"$jobs_json")"
-  if [ -n "$collect_conclusion" ] && [ "$collect_conclusion" != "skipped" ] && \
+  collect_conclusion="$(jq -r '[.jobs[] | select(.name == "collect" or (.name | endswith("/ collect"))) | .conclusion] | first // "missing"' <<<"$jobs_json")"
+  # A collect job absent from the list (or with no conclusion yet) reads
+  # "missing", not skipped, so it still reaches the reason below.
+  if [ "$collect_conclusion" != "skipped" ] && \
      { [ -z "$c" ] || [ "$c" = "skipped" ]; } && \
      { [ -z "$cni" ] || [ "$cni" = "skipped" ]; }; then
     reason "diagnose was skipped but neither of collect's reporters ran — the run decided something and recorded nothing"
