@@ -608,6 +608,18 @@ jobs:
       # The spec artifacts must exist on the default branch; report and stop
       # rather than planning the wrong thing (FR-009: the message names the
       # step that provides them).
+      # Spec 137 (series layout): the spec lives on the feature branch, not
+      # on the default branch, so the record is read off that branch through
+      # the one home for the read (Gate 61). A lifecycle with no recorded
+      # layout reads as `main` and is verified on the default branch below.
+      - name: Read spec-meta.json from the feature branch (layout)
+        id: layout
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-spec-meta
+        with:
+          spec-prefix: ${{ inputs.spec-prefix }}
+          slug: ${{ needs.resolve-spec.outputs.slug }}
+          spec-dir: ${{ needs.resolve-spec.outputs.spec-dir }}
+
       - name: Verify spec artifacts and resolve lifecycle issue
         id: meta
         env:
@@ -615,9 +627,45 @@ jobs:
           SPEC_DIR: ${{ needs.resolve-spec.outputs.spec-dir }}
           PR_NUMBER: ${{ inputs.pr-number }}
           DB: ${{ steps.defbranch.outputs.name }}
+          SLUG: ${{ needs.resolve-spec.outputs.slug }}
+          SPEC_PREFIX: ${{ inputs.spec-prefix }}
+          LAYOUT: ${{ steps.layout.outputs.layout }}
+          LAYOUT_IDENTITY_OK: ${{ steps.layout.outputs.identity-ok }}
+          LAYOUT_FETCH_OK: ${{ steps.layout.outputs.fetch-ok }}
+          LAYOUT_ISSUE: ${{ steps.layout.outputs.issue }}
         run: |
+          # Spec 137: a layout the record carries but nobody recognises is
+          # never read as `main` -- that would plan against the default
+          # branch and record no approval point.
+          if [ "$LAYOUT" = "invalid" ]; then
+            msg="wing-commander plan stage: $SPEC_DIR/spec-meta.json on $SPEC_PREFIX$SLUG records a layout that is neither main nor series. Planning did not start; correct the layout field."
+            echo "::error::$msg"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            if [ -n "$PR_NUMBER" ]; then
+              gh pr comment "$PR_NUMBER" --body "⚠️ $msg"
+            fi
+            exit 1
+          fi
+          if [ "$LAYOUT" = "series" ] && [ "$LAYOUT_IDENTITY_OK" = "true" ]; then
+            if ! git cat-file -e "refs/remotes/origin/$SPEC_PREFIX$SLUG:$SPEC_DIR/spec.md" 2>/dev/null; then
+              msg="wing-commander plan stage: cannot find $SPEC_DIR/spec.md. This lifecycle records layout=series, so I looked on $SPEC_PREFIX$SLUG (not $DB) and it is not there."
+              echo "::error::$msg"
+              echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+              if [ -n "$PR_NUMBER" ]; then
+                gh pr comment "$PR_NUMBER" --body "⚠️ $msg Planning did not start."
+              fi
+              exit 1
+            fi
+            echo "issue=$LAYOUT_ISSUE" >> "$GITHUB_OUTPUT"
+            echo "layout=series" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "layout=main" >> "$GITHUB_OUTPUT"
           if [ ! -f "$SPEC_DIR/spec.md" ] || [ ! -f "$SPEC_DIR/spec-meta.json" ]; then
-            msg="wing-commander plan stage: cannot match this trigger to a specification — expected $SPEC_DIR/spec.md and $SPEC_DIR/spec-meta.json on $DB. They are produced by the intake stage (intake.yml), or committed by hand for a hand-submitted spec."
+            # FR-021: say where it looked. A series lifecycle whose feature
+            # branch could not be read lands here too, and fails rather than
+            # planning: its spec is never on the default branch.
+            msg="wing-commander plan stage: cannot match this trigger to a specification — expected $SPEC_DIR/spec.md and $SPEC_DIR/spec-meta.json on $DB (spec-meta.json on $SPEC_PREFIX$SLUG gave no series layout: fetch-ok=${LAYOUT_FETCH_OK:-unknown}, identity-ok=${LAYOUT_IDENTITY_OK:-unknown}). They are produced by the intake stage (intake.yml), or committed by hand for a hand-submitted spec."
             echo "::error::$msg"
             echo "$msg" >> "$GITHUB_STEP_SUMMARY"
             if [ -n "$PR_NUMBER" ]; then
@@ -757,6 +805,72 @@ jobs:
           identity-kind: slug
           token: ${{ github.token }}
 
+      # Spec 137 (FR-005/FR-006): record the approved spec.md hash once, when
+      # the series draft PR has merged. The logic has one home, the composite.
+      # It runs on the spec-branch checkout above, where spec-meta.json lives,
+      # and the result is committed to that branch before the agent starts.
+      # A workflow_dispatch re-run carries no pr-number, so the merged draft
+      # PR is resolved from GitHub's own record (head <spec-draft-prefix><slug>,
+      # base <spec-prefix><slug>) instead of recording nothing.
+      - name: Resolve the merged draft spec PR (series, no pr-number)
+        id: find-draft
+        if: steps.dupe.outputs.skip != 'true' && steps.meta.outputs.layout == 'series' && inputs.pr-number == ''
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-approval-point
+        with:
+          mode: find-pr
+          slug: ${{ needs.resolve-spec.outputs.slug }}
+          spec-prefix: ${{ inputs.spec-prefix }}
+          draft-prefix: ${{ inputs.spec-draft-prefix }}
+
+      - name: Record approval point (series)
+        id: approval
+        if: steps.dupe.outputs.skip != 'true' && steps.meta.outputs.layout == 'series' && (inputs.pr-number != '' || steps.find-draft.outputs.exit-code == '0')
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-approval-point
+        with:
+          mode: record
+          spec-dir: ${{ needs.resolve-spec.outputs.spec-dir }}
+          pr: ${{ inputs.pr-number || steps.find-draft.outputs.result }}
+          spec-prefix: ${{ inputs.spec-prefix }}
+          draft-prefix: ${{ inputs.spec-draft-prefix }}
+
+      - name: Commit approval point to the spec branch
+        if: steps.approval.outcome != 'skipped' && steps.approval.outputs.exit-code == '0'
+        env:
+          SPEC_DIR: ${{ needs.resolve-spec.outputs.spec-dir }}
+          BRANCH: ${{ inputs.spec-prefix }}${{ needs.resolve-spec.outputs.slug }}
+        run: |
+          git add -- "$SPEC_DIR/spec-meta.json"
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name=wing-commander-bot -c user.email=wing-commander-bot@users.noreply.github.com commit -m "plan: record spec approval point"
+          git push origin "HEAD:refs/heads/$BRANCH"
+
+      - name: Report approval point not recorded (no merged draft PR found)
+        if: steps.find-draft.outcome != 'skipped' && steps.find-draft.outputs.exit-code != '0' && steps.meta.outputs.issue != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
+          ISSUE: ${{ steps.meta.outputs.issue }}
+          CODE: ${{ steps.find-draft.outputs.exit-code }}
+          RESULT: ${{ steps.find-draft.outputs.result }}
+        run: |
+          gh issue comment "$ISSUE" --body "⚠️ Plan ran without a draft pull request number and found no merged draft spec PR on GitHub (exit $CODE: $RESULT), so no approval point was recorded; the final review will report the approval as unreadable."
+
+      - name: Report approval point on lifecycle issue
+        if: steps.approval.outcome != 'skipped' && steps.meta.outputs.issue != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
+          ISSUE: ${{ steps.meta.outputs.issue }}
+          CODE: ${{ steps.approval.outputs.exit-code }}
+          RESULT: ${{ steps.approval.outputs.result }}
+        run: |
+          if [ "$CODE" = "0" ]; then
+            body="Approval point recorded for the series layout: $RESULT"
+          else
+            body="⚠️ Approval point was NOT recorded (exit $CODE): $RESULT. The final review will report this as unreadable."
+          fi
+          gh issue comment "$ISSUE" --body "$body"
+
       # specs/068-plan-tasks-branch-advance R2: the "before" half of the
       # branch-advance capture, shared by both review modes. The checkout
       # just above is always ${spec-prefix}${slug}, so HEAD here is that
@@ -815,8 +929,9 @@ jobs:
         id: tool-args-plan-direct-commit
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
         with:
-          default-allowed-tools: "Skill,Read,Write,Edit,Glob,Grep,Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(git ls-tree:*),Bash(git branch:*),Bash(echo:*),Bash(ls:*),Bash(mkdir:*),Bash(cat:*),Bash(grep:*),Bash(head:*),Bash(tail:*),Bash(sort:*),Bash(uniq:*),Bash(wc:*),Bash(cut:*),Bash(printenv SPECIFY_FEATURE_DIRECTORY),Bash(.specify/scripts/bash/setup-plan.sh:*),Bash(bash .specify/scripts/bash/setup-plan.sh:*),Bash(.specify/scripts/bash/check-prerequisites.sh:*),Bash(bash .specify/scripts/bash/check-prerequisites.sh:*),Bash(gh issue view:*),Bash(gh issue comment:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh issue list:*)"
+          default-allowed-tools: "Skill,Read,Write,Edit,Glob,Grep,Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*),Bash(git ls-tree:*),Bash(git branch:*),Bash(echo:*),Bash(ls:*),Bash(mkdir:*),Bash(cat:*),Bash(grep:*),Bash(head:*),Bash(tail:*),Bash(sort:*),Bash(uniq:*),Bash(wc:*),Bash(cut:*),Bash(printenv SPECIFY_FEATURE_DIRECTORY),Bash(.specify/scripts/bash/setup-plan.sh:*),Bash(bash .specify/scripts/bash/setup-plan.sh:*),Bash(.specify/scripts/bash/check-prerequisites.sh:*),Bash(bash .specify/scripts/bash/check-prerequisites.sh:*),Bash(gh issue view:*),Bash(gh issue comment:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh issue list:*)"
           default-disallowed-tools: "WebFetch,ScheduleWakeup,Monitor,SendMessage"
+          always-deny-tools: "Bash(git log:*),Bash(git diff:*),Bash(git show:*)"
           extra-allowed-tools: ${{ inputs.extra-allowed-tools }}
           extra-disallowed-tools: ${{ inputs.extra-disallowed-tools }}
           allowed-tools-override: ${{ inputs.allowed-tools-override }}
@@ -1119,8 +1234,9 @@ jobs:
         id: tool-args-plan-pr
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
         with:
-          default-allowed-tools: "Skill,Read,Write,Edit,Glob,Grep,Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(git checkout:*),Bash(git switch:*),Bash(git push:*),Bash(git branch:*),Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(git ls-tree:*),Bash(echo:*),Bash(ls:*),Bash(mkdir:*),Bash(cat:*),Bash(grep:*),Bash(head:*),Bash(tail:*),Bash(sort:*),Bash(uniq:*),Bash(wc:*),Bash(cut:*),Bash(printenv SPECIFY_FEATURE_DIRECTORY),Bash(.specify/scripts/bash/setup-plan.sh:*),Bash(bash .specify/scripts/bash/setup-plan.sh:*),Bash(.specify/scripts/bash/check-prerequisites.sh:*),Bash(bash .specify/scripts/bash/check-prerequisites.sh:*),Bash(gh issue view:*),Bash(gh issue comment:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh issue list:*),Bash(gh pr create:*)"
+          default-allowed-tools: "Skill,Read,Write,Edit,Glob,Grep,Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(git checkout:*),Bash(git switch:*),Bash(git push:*),Bash(git branch:*),Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*),Bash(git ls-tree:*),Bash(echo:*),Bash(ls:*),Bash(mkdir:*),Bash(cat:*),Bash(grep:*),Bash(head:*),Bash(tail:*),Bash(sort:*),Bash(uniq:*),Bash(wc:*),Bash(cut:*),Bash(printenv SPECIFY_FEATURE_DIRECTORY),Bash(.specify/scripts/bash/setup-plan.sh:*),Bash(bash .specify/scripts/bash/setup-plan.sh:*),Bash(.specify/scripts/bash/check-prerequisites.sh:*),Bash(bash .specify/scripts/bash/check-prerequisites.sh:*),Bash(gh issue view:*),Bash(gh issue comment:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh issue list:*),Bash(gh pr create:*)"
           default-disallowed-tools: "WebFetch,ScheduleWakeup,Monitor,SendMessage"
+          always-deny-tools: "Bash(git log:*),Bash(git diff:*),Bash(git show:*)"
           extra-allowed-tools: ${{ inputs.extra-allowed-tools }}
           extra-disallowed-tools: ${{ inputs.extra-disallowed-tools }}
           allowed-tools-override: ${{ inputs.allowed-tools-override }}

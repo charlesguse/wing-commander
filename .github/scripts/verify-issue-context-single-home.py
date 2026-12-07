@@ -237,6 +237,24 @@ WHAT IT CHECKS
    intake.yml's `comment-trust-gate` step hands wing-commander-issue-
    context, and the contract names no other token expression.
 
+8. pr-conversation files a spec-proposal, never a spec-request (Maintenance
+   backlog line bl-cd9207b6, owner decision 2026-12-03; the board loop's
+   rule since #901). Only the owner applies `spec-request`, and its label
+   event starts intake. In pr-conversation.yml (spec 146: the agent files
+   nothing; a deterministic step files the drafted issue): the act prompt's
+   new-spec route tells the agent to create no issue and apply no label,
+   and every sentence of that prompt naming `spec-request` forbids
+   applying it (a negated verb before the name); no `run:` applies
+   `spec-request` (`gh issue/pr create|edit`, `gh api` labels); after
+   act-result, a step calls wing-commander-act-file-issue with
+   `kind: issue` and `label: spec-proposal`; the act job creates the label
+   through wing-commander-board-labels before the agent runs and lists the
+   proposal on the Roadmap through board_roadmap.py after that filing step.
+   (Gate 200's check 5 refuses `label: spec-request` on that composite in
+   any workflow; this check requires the spec-proposal filing to exist.)
+   `--self-test` reverts each of these in the real workflow and requires
+   the check to fail.
+
 `--self-test`: synthetic tempdir fixtures prove each check can fail (a
 board-loop tool-args grant carrying `gh issue view`, a second file
 re-implementing all three trust-filter fragments, and spec-request
@@ -1719,8 +1737,162 @@ def _self_test_trust_gate_contract(tmpdir):
     return failures
 
 
+PR_CONVERSATION = ".github/workflows/pr-conversation.yml"
+PRC_ACT_JOB = "act"
+PRC_AGENT_ID = "agent"
+PRC_RESULT_ID = "act-result"
+PRC_NEW_SPEC_BULLET_RE = re.compile(
+    r"-\s+new-functionality with fold-target new-spec:(.*?)(?=\n[ \t]*\n[ \t]*- |\Z)", re.DOTALL)
+SPEC_REQUEST_RE = re.compile(r"\bspec-request\b")
+# A sentence naming spec-request must forbid applying it: a negated verb
+# BEFORE the name. A bare "not" anywhere in the sentence ("Apply the
+# `spec-request` label if the issue does not have it") is no prohibition
+# (code review of #1481, pass 1).
+FORBIDS_SPEC_REQUEST_RE = re.compile(
+    r"\b(?:never|do not|don't|must not)\s+(?:apply|add|use|set)\b[^.;:]*?\bspec-request\b",
+    re.IGNORECASE)
+AGENT_FILES_NOTHING_RE = re.compile(r"\bcreate no\s+issue and apply no label\b", re.IGNORECASE)
+PRC_FILE_ISSUE = "wing-commander-act-file-issue"
+SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?:;])\s+")
+GH_APPLY_RE = re.compile(r"\bgh\s+(?:(?:issue|pr)\s+(?:create|edit)|api)\b")
+SPEC_REQUEST_APPLY_RE = re.compile(
+    r"(?:--add-label|--label|(?<![\w-])-l)(?:=|\s+)[\"']?[^\s\"']*\bspec-request\b"
+    r"|labels(?:\[\])?=[\"']?spec-request\b")
+
+
+def check_pr_conversation_spin_off(path=PR_CONVERSATION):
+    """Check 8: pr-conversation.yml never applies `spec-request`; its
+    new-spec spin-off files a `spec-proposal` (see the module docstring)."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = yaml.safe_load(fh) or {}
+    except (OSError, yaml.YAMLError) as exc:
+        return [f"{path}: could not read ({exc})"]
+    problems = []
+    jobs = doc.get("jobs") or {}
+    for job_id, job in jobs.items():
+        for step in (job or {}).get("steps") or []:
+            for line in _logical_lines(str(step.get("run") or "")):
+                code = line.split(" #", 1)[0]
+                if code.lstrip().startswith("#"):
+                    continue
+                if GH_APPLY_RE.search(code) and SPEC_REQUEST_APPLY_RE.search(code):
+                    problems.append(f"{path}: job {job_id!r} step {step.get('name')!r} applies "
+                                    f"`spec-request` -- only the owner applies it; file a "
+                                    f"`spec-proposal` (check 8).")
+    steps = list((jobs.get(PRC_ACT_JOB) or {}).get("steps") or [])
+    index = {step.get("id"): i for i, step in enumerate(steps) if step.get("id")}
+    if PRC_AGENT_ID not in index or PRC_RESULT_ID not in index:
+        return problems + [f"{path}: job {PRC_ACT_JOB!r} has no {PRC_AGENT_ID!r} or "
+                           f"{PRC_RESULT_ID!r} step -- check 8 would pass vacuously."]
+    agent_at, result_at = index[PRC_AGENT_ID], index[PRC_RESULT_ID]
+    prompt = str((steps[agent_at].get("with") or {}).get("prompt") or "")
+    bullet = PRC_NEW_SPEC_BULLET_RE.search(prompt)
+    if not bullet:
+        problems.append(f"{path}: the act prompt has no 'new-functionality with fold-target "
+                        f"new-spec' route -- check 8 would pass vacuously.")
+    elif not AGENT_FILES_NOTHING_RE.search(" ".join(bullet.group(1).split())):
+        problems.append(f"{path}: the act prompt's new-spec route does not tell the agent to "
+                        f"create no issue and apply no label -- the deterministic filing "
+                        f"step files it (check 8).")
+    for sentence in SENTENCE_SPLIT_RE.split(" ".join(prompt.split())):
+        if SPEC_REQUEST_RE.search(sentence) and not FORBIDS_SPEC_REQUEST_RE.search(sentence):
+            problems.append(f"{path}: the act prompt names `spec-request` without forbidding "
+                            f"it: {sentence[:160]!r} (check 8).")
+    filing_at = None
+    for i, step in enumerate(steps[result_at + 1:], start=result_at + 1):
+        w = step.get("with") or {}
+        if (str(step.get("uses") or "").endswith(PRC_FILE_ISSUE)
+                and str(w.get("kind") or "").strip() == "issue"):
+            if str(w.get("label") or "").strip() == "spec-proposal":
+                filing_at = i
+                # The draft step feeding this one runs on the effective
+                # new-spec route alone: an extra `out-of-pr` guard skips it
+                # for a leg the agent reported done, so no issue is filed
+                # and the "not filed" fail step (keyed on that draft step's
+                # success) never fires (review round 4 of #1529).
+                src = re.search(r"steps\.([\w-]+)\.outputs\.title", str(w.get("title") or ""))
+                draft = next((st for st in steps if src and st.get("id") == src.group(1)), None)
+                if draft is None:
+                    problems.append(f"{path}: step {step.get('name')!r} takes its title from no "
+                                    f"step of job {PRC_ACT_JOB!r} (check 8).")
+                elif "out-of-pr" in str(draft.get("if") or ""):
+                    problems.append(f"{path}: step {draft.get('name')!r} reads the new-spec draft "
+                                    f"only when out-of-pr is true, so a new-spec leg the agent "
+                                    f"reported done can pass with no issue filed (check 8).")
+            else:
+                problems.append(f"{path}: step {step.get('name')!r} files the new-spec issue "
+                                f"with label {w.get('label')!r}, not `spec-proposal` (check 8).")
+    if filing_at is None:
+        problems.append(f"{path}: job {PRC_ACT_JOB!r} has no step after {PRC_RESULT_ID!r} that "
+                        f"files the new-spec issue through {PRC_FILE_ISSUE} with "
+                        f"`label: spec-proposal` (check 8).")
+    if not any("wing-commander-board-labels" in str(step.get("uses") or "")
+               and "spec-proposal" in str((step.get("with") or {}).get("labels") or "").split()
+               for step in steps[:agent_at]):
+        problems.append(f"{path}: job {PRC_ACT_JOB!r} does not create the spec-proposal label "
+                        f"through wing-commander-board-labels (`labels: spec-proposal`) before "
+                        f"step {PRC_AGENT_ID!r} (check 8).")
+    if not any(re.search(r"\bboard_roadmap\.py\b[^\n]*--pull-request", str(step.get("run") or ""))
+               for step in steps[(filing_at or result_at) + 1:]):
+        problems.append(f"{path}: job {PRC_ACT_JOB!r} never lists the spec proposal on the "
+                        f"Roadmap (`board_roadmap.py ... --pull-request`) after the filing "
+                        f"step (check 8).")
+    return problems
+
+
+def _self_test_pr_conversation_spin_off(tmpdir):
+    failures = []
+    with open(PR_CONVERSATION, encoding="utf-8") as fh:
+        real = fh.read()
+    path = os.path.join(tmpdir, "pr-conversation.yml")
+
+    def caught(label, old, new):
+        if real.count(old) != 1:
+            failures.append(f"check 8 mutation ({label}): anchor not found once in "
+                            f"{PR_CONVERSATION}")
+            return
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(real.replace(old, new))
+        if not check_pr_conversation_spin_off(path):
+            failures.append(f"check 8 mutation ({label}) was not caught")
+
+    caught("the filing step files with label spec-request",
+           "          kind: issue\n          label: spec-proposal\n",
+           "          kind: issue\n          label: spec-request\n")
+    caught("no filing step files the new-spec issue",
+           "          kind: issue\n          label: spec-proposal\n",
+           "          kind: pr-label\n          label: spec-proposal\n")
+    caught("the prompt tells the agent to apply spec-request",
+           "`issue-title`/`issue-body` and labels it.",
+           "`issue-title`/`issue-body` and labels it. Then apply the `spec-request` label to it.")
+    caught("the prompt applies spec-request in a sentence with an unrelated 'not'",
+           "`issue-title`/`issue-body` and labels it.",
+           "`issue-title`/`issue-body` and labels it. Apply the `spec-request` label if the issue does "
+           "not have it yet.")
+    caught("the prompt lets the agent file the issue itself",
+           "create no\n              issue and apply no label", "create the\n              issue")
+    caught("a run: step applies spec-request",
+           'python3 -I .wing-commander-pipeline/.github/scripts/board_roadmap.py',
+           'gh issue edit "$number" --add-label spec-request\n          '
+           'python3 -I .wing-commander-pipeline/.github/scripts/board_roadmap.py')
+    caught("no label step before the agent",
+           "          labels: spec-proposal\n", "")
+    caught("no Roadmap listing", "board_roadmap.py --proposal", "board_backlog_edit.py --proposal")
+    caught("the new-spec draft step is also gated on out-of-pr",
+           "        if: steps.act-result.outputs.mutated == 'true' && steps.route.outputs.effective-category"
+           " == 'new-functionality' && steps.route.outputs.effective-fold-target == 'new-spec'\n",
+           "        if: steps.act-result.outputs.mutated == 'true' && steps.leg.outputs.out-of-pr == 'true'"
+           " && steps.route.outputs.effective-category == 'new-functionality' &&"
+           " steps.route.outputs.effective-fold-target == 'new-spec'\n")
+    if check_pr_conversation_spin_off(PR_CONVERSATION):
+        failures.append("check 8 flags the real pr-conversation.yml")
+    return failures
+
+
 def check_repo():
     problems = []
+    problems.extend(check_pr_conversation_spin_off())
     problems.extend(check_trust_gate_contract_token())
     problems.extend(check_tool_grants(BOARD_LOOP))
     problems.extend(check_spec_request_bodies(BOARD_LOOP))
@@ -3212,8 +3384,7 @@ FLEET_READ_ONLY_GIT_MUTATIONS = (
      f'default-allowed-tools: "Read,Write,Grep,Glob,{_PUB_GRANT_LIT}'),
     (".github/workflows/finalize.yml",
      "finalize drops Write and becomes a read-only agent holding raw git",
-     'default-allowed-tools: "Read,Glob,Grep,Bash(git log:*),'
-     'Bash(git diff:*),Bash(git show:*),Write"',
+     f'default-allowed-tools: "Read,Glob,Grep,{_PUB_GRANT_LIT},Write"',
      'default-allowed-tools: "Read,Glob,Grep,Bash(git log:*),'
      'Bash(git diff:*),Bash(git show:*)"'),
 )
@@ -3670,6 +3841,7 @@ def run_self_test():
         failures.extend(_self_test_read_only_git(tmpdir))
         failures.extend(_self_test_gh_rationale_home(tmpdir))
         failures.extend(_self_test_trust_gate_contract(tmpdir))
+        failures.extend(_self_test_pr_conversation_spin_off(tmpdir))
     failures.extend(_self_test_builder())
     failures.extend(_mutation_check_builder())
     failures.extend(_mutation_check_spec_request_sites())
@@ -3712,7 +3884,9 @@ def main():
           "workflow (by the pipeline-checkout path in a published stage). "
           "The reviewer prompt names only files its "
           "gather step writes, and the read-only `gh` rationale has one "
-          "home, docs/agent-friendly-workflows.md.")
+          "home, docs/agent-friendly-workflows.md. pr-conversation.yml "
+          "files its new-spec spin-off as a spec-proposal and never "
+          "applies spec-request.")
 
     if not self_test:
         return 0

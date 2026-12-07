@@ -42,8 +42,67 @@ def edit(issue, apply_fn, verify_fn, *, fetch, write, max_attempts=5):
     return FAILED
 
 
-def _operations(op, line_id, detail, url=""):
-    """(apply_fn, verify_fn) for a named CLI operation."""
+def gh_comments(issue):
+    """The issue's comments, as the REST API returns them."""
+    out = _gh(["api", _issue_path(issue) + "/comments", "--paginate", "--jq",
+               '.[] | {created_at, body: (.body // ""), user: {login: .user.login, type: .user.type}}'])
+    return [json.loads(row) for row in out.splitlines() if row.strip()]
+
+
+def newest_marker(comments, line_id, bot_login=None):
+    """The newest loop marker for `line_id` in `comments`, or None. Without
+    a `bot_login` it is the one Bot account whose comments carry a board
+    item marker; with several, ValueError (a person passes --bot-login).
+    An issue no comment of which carries a board item marker has nothing to
+    protect, so its lines have no marker (None): a session's plain claim is
+    released. A marker no Bot account posted cannot be told from the
+    loop's, so it is ValueError too, never "no marker" (round 2). With a
+    `bot_login` that posted no marker while markers are on the issue, the
+    login is taken for a typo and it is ValueError, never "no marker",
+    which would release a live claim (round 4)."""
+    import board_item_marker as bim
+    if bot_login:
+        marked = [c for c in comments or [] if bim.MARKER_OPEN_RE.search(c.get("body") or "")]
+        if marked and not any((c.get("user") or {}).get("login") == bot_login for c in marked):
+            raise ValueError("board item markers are on the issue but none was posted by {0}; "
+                             "check --bot-login".format(bot_login))
+    if not bot_login:
+        bot_login = bbl.loop_bot_login(comments)
+    if not bot_login:
+        if any(bim.MARKER_OPEN_RE.search(c.get("body") or "") for c in comments or []):
+            raise ValueError("a board item marker is on the issue but no bot account posted it, "
+                             "so the loop's claim cannot be told from a session's; pass --bot-login")
+        return None
+    return bbl._line_markers(comments, bot_login).get(line_id)
+
+
+def _restore_args(spec):
+    option, answer = (str(spec).split(" ") + ["", "0"])[:2]
+    return option, int(answer) if answer.isdigit() else 0
+
+
+def _operations(op, line_id, detail, url="", marker=None):
+    """(apply_fn, verify_fn) for a named CLI operation. `marker` is the
+    line's newest loop marker, read by `release` (FR-015)."""
+    def release(body):
+        if released(body):
+            return body
+        # `marker` may be a callable, re-read on every attempt so a loop claim
+        # made after the first read is never judged against a stale marker.
+        line = bbl.find_line(body, line_id)
+        if line is not None and line["state"] == "in-progress" and not line["checked"]:
+            current = marker() if callable(marker) else marker
+        else:
+            current = None  # only an in-progress line is judged by its marker
+        if not bbl.release_allowed(line, current):
+            return None
+        return bbl.clear_note(body, line_id, ("held", "in-progress"))
+
+    def recover_release(body):
+        # The decision (decide_line_item()'s `recover`) already weighed the
+        # marker and the closed PR; this only clears the claim or hold.
+        return body if released(body) else bbl.clear_note(body, line_id, ("held", "in-progress"))
+
     def state_of(body):
         hits = [line for line in bbl.parse_lines(body) if line["id"] == line_id]
         return hits[0] if len(hits) == 1 else None
@@ -59,14 +118,26 @@ def _operations(op, line_id, detail, url=""):
         "tick-evidence": (lambda b: bbl.tick(b, line_id, "evidence", detail), "evidence", True),
         "tick-fixed": (lambda b: bbl.tick(b, line_id, "fixed", detail), "fixed", True),
         "note-proof": (lambda b: bbl.note_proof(b, line_id, detail, url), "fixed", True),
-        "release": (lambda b: b if released(b) else bbl.clear_note(b, line_id), None, False),
+        "release": (release, None, False),
+        "recover-release": (recover_release, None, False),
+        # One-decision route (specs/149): `ask` takes the line's text in
+        # --detail and the question comment id in --url; `answer` takes
+        # "<option> <answer comment id>"; `restore` takes the line's text in
+        # --detail and "<option> <answer id>" in --url.
+        "ask": (lambda b: bbl.ask(b, line_id, detail, url), "asked", False),
+        "answer": (lambda b: bbl.annotate(b, line_id, "answered", detail), "answered", False),
+        # `ask-claimed`: the route asks about a line the loop already claimed
+        # (--detail: the question comment id); the id is kept.
+        "ask-claimed": (lambda b: bbl.annotate(b, line_id, "asked", detail), "asked", False),
+        "restore": (lambda b: bbl.restore_answered(b, line_id, detail, *_restore_args(url)),
+                    "answered", False),
     }
     if op not in table:
         raise SystemExit("unknown --op {0!r}".format(op))
     apply_fn, state, checked = table[op]
 
     def verify(body):
-        if op == "release":
+        if op in ("release", "recover-release"):
             # Releasing removes the id with its annotation, so a released
             # line is one no line carries any more; a release run again, or
             # on a line already released, changes nothing (#1135).
@@ -74,6 +145,13 @@ def _operations(op, line_id, detail, url=""):
         line = state_of(body)
         if line is None or line["state"] != state or line["checked"] != checked:
             return False
+        if op in ("progress", "hold") and bbl.ANSWERED_DETAIL_RE.match(line["detail"] or ""):
+            # The answered carry is a prefix; the caller's note follows it.
+            return (line["detail"] or "").endswith(bbl._sanitise(detail))
+        if op == "ask":
+            return (line["detail"] or "") == bbl._sanitise(url)
+        if op in ("answer", "ask-claimed"):
+            return (line["detail"] or "") == bbl._sanitise(detail)
         if op in ("progress", "hold", "route-proposal", "tick-evidence", "tick-fixed"):
             return (line["detail"] or "") == bbl._sanitise(detail)
         if op == "note-proof":
@@ -153,14 +231,25 @@ def main():
     parser.add_argument("--line-id", required=True)
     parser.add_argument("--detail", default="")
     parser.add_argument("--url", default="")
+    parser.add_argument("--bot-login", default=os.environ.get("BOT_LOGIN", ""),
+                        help="with --op release: the loop's bot login, to read the line's newest marker")
     parser.add_argument("--report-text", default=None, metavar="RESULT",
                         help="print report_text() for RESULT (stand_down or failed) and edit nothing")
     args = parser.parse_args()
     if args.report_text is not None:
         print(report_text(args.op, args.line_id, args.report_text) or "")
         return
-    apply_fn, verify = _operations(args.op, args.line_id, args.detail, args.url)
-    result = edit(args.issue, apply_fn, verify, fetch=gh_fetch, write=gh_write)
+    marker = None
+    if args.op == "release":
+        def marker():
+            return newest_marker(gh_comments(args.issue), args.line_id, args.bot_login)
+    apply_fn, verify = _operations(args.op, args.line_id, args.detail, args.url, marker)
+    try:
+        result = edit(args.issue, apply_fn, verify, fetch=gh_fetch, write=gh_write)
+    except (RuntimeError, ValueError, OSError) as exc:
+        print("::error::board_backlog_edit: {0} failed, nothing was written -- {1}".format(args.op, exc),
+              file=sys.stderr)
+        sys.exit(1)
     report(args.issue, args.op, args.line_id, result)
     print(result)
     sys.exit(1 if result == FAILED else 0)

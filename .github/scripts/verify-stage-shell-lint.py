@@ -110,6 +110,9 @@ import zipfile
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from wc_workflow_step_scripts import STEP_SCRIPT_DIR  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from wc_actionlint import ensure_pinned_tool, ensure_shellcheck  # noqa: E402
 from wc_published_stages import published_stages  # noqa: E402
 from wc_shell_harness import use_utf8_stdout  # noqa: E402
@@ -183,10 +186,13 @@ FIXED_TMP_ALLOWED = {
 
 
 def tmp_subject_files(root="."):
-    """Every workflow, composite action and composite-shared shell script."""
+    """Every workflow, composite action and composite-shared shell script,
+    and every workflow step script (a `run:` body moved out of its workflow,
+    wc_workflow_step_scripts.py), which the step's one-line call hides."""
     pats = (".github/workflows/*.yml", ".github/workflows/*.yaml",
             ".github/actions/**/action.yml", ".github/actions/**/action.yaml",
-            ".github/actions/**/*.sh")
+            ".github/actions/**/*.sh",
+            os.path.join(STEP_SCRIPT_DIR, "*.sh").replace(os.sep, "/"))
     found = set()
     for p in pats:
         for f in glob.glob(os.path.join(root, p), recursive=True):
@@ -584,9 +590,14 @@ def self_test():
                        "#!/bin/bash\n# /tmp/ok-in-comment\ncat /tmp/s.txt\n")
         check("a composite-shared shell script is scanned too",
               len(got) == 1 and "/tmp/s.txt" in got[0], f"got {got!r}")
-        check("discovery finds workflows, action.yml and .sh files",
+        got = tmp_hits(".github/scripts/board-loop-steps/j-s.sh",
+                       "set -uo pipefail\necho x > /tmp/moved.txt\n")
+        check("a workflow step script (a moved run: body) is scanned too",
+              len(got) == 1 and "/tmp/moved.txt" in got[0], f"got {got!r}")
+        check("discovery finds workflows, action.yml, .sh files and step scripts",
               tmp_subject_files(td) == [".github/actions/_shared/s.sh",
                                         ".github/actions/x/action.yml",
+                                        ".github/scripts/board-loop-steps/j-s.sh",
                                         ".github/workflows/w.yml"],
               f"got {tmp_subject_files(td)!r}")
 

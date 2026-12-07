@@ -20,6 +20,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from board_prove import actions_only, reaching_workflows  # noqa: E402,F401
 from board_triage import any_run_url_pattern  # noqa: E402
 import wc_board_status  # noqa: E402
+# The merge re-drive step's marker and its one attempt-status rule (specs/141).
+from merge_redrive import BOT_LOGIN as MERGE_REDRIVE_LOGIN, attempt_status, parse_marker  # noqa: E402
 
 STATES = (1, 2, 3, 4, 5)
 WINDOW_DAYS = 30
@@ -125,6 +127,11 @@ def comment_steps_1_to_4(entry, comment, shared, repository):
     if not _on_place(entry, comment):
         return False
     if parse_time(comment["posted_at"]) <= parse_time(entry["merged_at"]):
+        return False
+    # specs/141 FR-009: the merge re-drive step's candidate record or notice
+    # is never a record. Only that step's own account posts it; a person's
+    # reply quoting the marker is read like any other comment.
+    if _redrive_marker(comment):
         return False
     marker = comment.get("marker_step", "none")
     if marker != "none":
@@ -263,6 +270,98 @@ def workflow_summary(runs):
             "earliest": ordered[0].get("html_url"), "latest": ordered[-1].get("html_url")}
 
 
+ATTEMPT_STATUSES = ("candidate", "set-apart", "none")
+_PROVE_NOTICE_REASONS = ("group-busy", "not-started", "unfinished", "displaced", "uncorrelated",
+                         "no-target", "nothing-reaches")
+
+
+def _redrive_marker(comment):
+    """The merge re-drive marker of `comment`, when the step's own account
+    (github-actions[bot]) posted it; None for anyone else's paste."""
+    if comment.get("account") != MERGE_REDRIVE_LOGIN:
+        return None
+    return parse_marker(comment.get("body"))
+
+
+def _prove_step(body):
+    """True when the board item marker in `body` names the prove step."""
+    from board_item_marker import MARKER_OPEN_RE, last_marker_match
+    if not MARKER_OPEN_RE.search(body or ""):
+        return False
+    match = last_marker_match(body)
+    try:
+        return match is not None and json.loads(match.group(1)).get("step") == "prove"
+    except (ValueError, AttributeError):
+        return False
+
+
+def attempt(entry, comments, repository=None):
+    """(status, detail) of attempt_with_time()."""
+    return attempt_with_time(entry, comments, repository)[:2]
+
+
+def attempt_with_time(entry, comments, repository=None):
+    """specs/141 FR-011: ("candidate", run link, posted_at) |
+    ("set-apart", reason, posted_at) | ("none", None, None) for the newest
+    comment, after the merge and on the entry's place, that is this step's
+    marker or a board loop prove-step notice. A notice naming a run is a
+    candidate; one that names none is set apart with the first outcome reason
+    its text carries. Never a verdict (FR-010)."""
+    newest, found = None, None
+    for comment in comments:
+        if not _on_place(entry, comment):
+            continue
+        when = parse_time(comment["posted_at"])
+        if when <= parse_time(entry["merged_at"]) or (newest and when <= newest):
+            continue
+        marker = _redrive_marker(comment)
+        if marker:
+            status = attempt_status(marker["reason"])
+            detail = marker["reason"]
+            if status == "candidate" and marker["run"] != "none" and repository:
+                detail = "https://github.com/{0}/actions/runs/{1}".format(repository, marker["run"])
+            result = (status, detail)
+        elif _prove_step(comment.get("body")):
+            text = comment.get("body") or ""
+            url = _RUN_URL_RE.search(text)
+            # A set-apart reason in the notice wins over a run link: an
+            # unfinished or displaced run's notice cites its run URL too.
+            # Whole tokens only: "unfinished" inside a longer word or
+            # hyphenated name is prose, not the outcome reason.
+            reason = next((r for r in _PROVE_NOTICE_REASONS
+                           if re.search(r"(?<![\w-])" + re.escape(r) + r"(?![\w-])", text)), None)
+            if reason:
+                result = ("set-apart", reason)
+            elif url:
+                result = ("candidate", url.group(0))
+            else:
+                result = ("set-apart", "unfinished")
+        else:
+            continue
+        newest, found = when, result + (comment["posted_at"],)
+    return found or ("none", None, None)
+
+
+def attempt_counts(attempts):
+    """{status: n} for a {sha: (status, detail)} map."""
+    out = {s: 0 for s in ATTEMPT_STATUSES}
+    for status, _detail in attempts.values():
+        out[status] += 1
+    return out
+
+
+def attempt_word(status):
+    return "set apart" if status == "set-apart" else status
+
+
+def _attempt_cell(attempt_pair, form):
+    status, detail = attempt_pair
+    word = attempt_word(status)
+    if form == "names_only" or not detail:
+        return word
+    return "{0} ({1})".format(word, detail)
+
+
 STANDING_LINE = "State 3 means the scan found no edge, not that nothing runs the change."
 SHORTENED_LINE = "This list was shortened to fit the issue: each entry shows only the names of its reaching workflows."
 LABELS = {1: "needs no run", 2: "on record", 3: "no edge found", 4: "reached, no run counts",
@@ -279,10 +378,12 @@ def _entry_cell(entry):
 
 
 def render(entries, states, runs, counts_by_state, aged_out, set_apart_count,
-           built_at, start, end, form="full"):
+           built_at, start, end, form="full", attempts=None):
     """The section's Markdown body (inside the <details> block), `full` or
     `names_only` (contracts/proof-list-report.md "Content when built"). No
-    wording of verdict (FR-010)."""
+    wording of verdict (FR-010). `attempts` ({sha: (status, detail)}, from
+    attempt()) adds the specs/141 attempt column and counts line; without it
+    the body is spec 124's alone."""
     lines = ["Window: {0} to {1}.".format(parse_time(start).date(), parse_time(end).date()), ""]
     lines.append("| State | Entries |")
     lines.append("|---|---|")
@@ -290,11 +391,18 @@ def render(entries, states, runs, counts_by_state, aged_out, set_apart_count,
         lines.append("| {0} {1} | {2} |".format(state, LABELS[state], counts_by_state.get(state, 0)))
     lines += ["", "Aged out in the 24 hours before the window start: {0}.".format(aged_out),
               "Runs set apart (could not be placed on this repository's history): {0}.".format(set_apart_count),
-              "", STANDING_LINE, ""]
+              ""]
+    if attempts is not None:
+        cts = attempt_counts(attempts)
+        lines += ["attempt candidate {0} · attempt set apart {1} · attempt none {2}".format(
+            cts["candidate"], cts["set-apart"], cts["none"]), ""]
+    lines += [STANDING_LINE, ""]
     if form == "names_only":
         lines += [SHORTENED_LINE, ""]
     listed = [e for e in entries if states.get(e["sha"]) in (STATE_NO_RUN, STATE_RUN_NO_RECORD)]
-    if listed:
+    if listed and attempts is not None:
+        lines += ["| Commit | PR | State | Reaching workflows | Attempt |", "|---|---|---|---|---|"]
+    elif listed:
         lines += ["| Commit | PR | State | Reaching workflows |", "|---|---|---|---|"]
     for entry in listed:
         state = states[entry["sha"]]
@@ -311,7 +419,10 @@ def render(entries, states, runs, counts_by_state, aged_out, set_apart_count,
                     name += " ({0}; [first]({1}), [last]({2}))".format(
                         kinds, summary["earliest"], summary["latest"])
             cells.append(name)
-        lines.append("| {0} | {1} | {2} |".format(_entry_cell(entry), state, "; ".join(cells)))
+        row = "| {0} | {1} | {2} |".format(_entry_cell(entry), state, "; ".join(cells))
+        if attempts is not None:
+            row += " attempt: {0} |".format(_attempt_cell(attempts.get(entry["sha"], ("none", None)), form))
+        lines.append(row)
     if not listed:
         lines.append("No entries in state 4 or 5.")
     return "\n".join(lines) + "\n"
@@ -328,15 +439,28 @@ def assemble_report(entries, runs, comments_by_sha, named_runs, repository, buil
     apart = set_apart(entries, runs, comments_by_sha, named_runs, repository, start, end)
     in_win = [e for e in entries if e["sha"] in states]
     cts = counts(states)
+    timed = {e["sha"]: attempt_with_time(e, comments_by_sha.get(e["sha"], ()), repository)
+             for e in in_win if states[e["sha"]] in (STATE_NO_RUN, STATE_RUN_NO_RECORD)}
+    attempts = {sha: triple[:2] for sha, triple in timed.items()}
+    # State 4 or 5 means nothing is on record, so every candidate here is one
+    # nobody has confirmed; Board status lists the old ones (FR-012).
+    # "run" is the candidate's run link; a detail that is not one (a reason
+    # word, when the marker named no run) is no run at all.
+    candidates = [{"sha": e["sha"], "pr": e.get("pr"),
+                   "run": timed[e["sha"]][1] if _RUN_URL_RE.fullmatch(timed[e["sha"]][1] or "") else None,
+                   "posted_at": utc_text(timed[e["sha"]][2])}
+                  for e in in_win if timed.get(e["sha"], ("none",))[0] == "candidate"]
     args = (in_win, states, runs, cts, aged_out, apart, built_at, start, end)
-    full, names_only = render(*args, form="full"), render(*args, form="names_only")
+    full = render(*args, form="full", attempts=attempts)
+    names_only = render(*args, form="names_only", attempts=attempts)
     if utf16_len(names_only) > max_units:
         raise ValueError("the names-only form is {0} UTF-16 units, over the {1} limit".format(
             utf16_len(names_only), max_units))
     return {"schema": 1, "built_at": utc_text(built_at),
             "window": {"start": utc_text(start), "end": utc_text(end)},
             "head_sha": head_sha, "counts": {str(k): v for k, v in cts.items()},
-            "aged_out": aged_out, "set_apart": apart, "full": full, "names_only": names_only}
+            "aged_out": aged_out, "set_apart": apart, "full": full, "names_only": names_only,
+            "attempt_counts": attempt_counts(attempts), "candidates": candidates}
 
 
 def counts(states):
@@ -892,6 +1016,7 @@ def collect(repository, built_at, window=window_for):
 # fixtures) were ~15 MB of a 27 MB archive, extracted and deleted once per
 # merge in the window. An exclude that matches nothing is no error.
 TREE_PATHSPECS = (".github", ":(exclude,glob).github/scripts/*/**")
+STEP_SCRIPT_PATHSPEC = ".github/scripts/board-loop-steps"
 
 
 def tree_reaching(sha, changed_paths):
@@ -912,6 +1037,16 @@ def tree_reaching(sha, changed_paths):
     with tempfile.TemporaryDirectory() as tmp:
         with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
             tar.extractall(tmp, filter="data")
+        # Step scripts (wc_workflow_step_scripts.py) are a subdirectory the
+        # pathspec above leaves out, but the scan reads each back into the
+        # step that runs it, so they come too when the tree has them.
+        if git("ls-tree", "--name-only", sha, "--", STEP_SCRIPT_PATHSPEC).strip():
+            steps = _subprocess(["git", "archive", sha, "--", STEP_SCRIPT_PATHSPEC], capture_output=True)
+            if steps.returncode != 0:
+                raise ReadError("git archive {0} {1} failed: {2}".format(
+                    sha[:10], STEP_SCRIPT_PATHSPEC, steps.stderr.decode(errors="replace")))
+            with tarfile.open(fileobj=io.BytesIO(steps.stdout)) as tar:
+                tar.extractall(tmp, filter="data")
         previous = os.getcwd()
         os.chdir(tmp)
         try:

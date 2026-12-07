@@ -1,0 +1,19 @@
+name: fixture-tool-args-always-deny-override
+description: A compose step that drops the caller's always-deny entries when a disallowed-tools-override is set.
+runs:
+  using: composite
+  steps:
+    - name: Compose tool args
+      shell: bash
+      run: |
+        denies=""
+        declare -A seen=()
+        IFS=',' read -ra items <<< "${NO_WRITE_PATHS:+$NO_WRITE_PATHS,}.claude/,.git/,.wing-commander-pipeline/"
+        for p in "${items[@]}"; do
+          [ -z "$p" ] && continue
+          [ -n "${seen[$p]+x}" ] && continue
+          seen["$p"]=1
+          denies="${denies:+$denies,}Edit(${p}**),Write(${p}**)"
+        done
+        [ "$DISALLOWED_OVERRIDE" = "__unset__" ] && denies="$denies${ALWAYS_DENY:+,$ALWAYS_DENY}"
+        echo "disallowed-tools=$denies" >> "$GITHUB_OUTPUT"

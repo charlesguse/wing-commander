@@ -1,0 +1,11 @@
+{
+  "name": "extra branch",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {"ref_name": {"include": ["refs/heads/main", "refs/heads/release"], "exclude": []}},
+  "rules": [
+    {"type": "pull_request", "parameters": {"required_approving_review_count": 0}},
+    {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "wing-commander/merge-evidence", "integration_id": 0}]}}
+  ],
+  "bypass_actors": []
+}

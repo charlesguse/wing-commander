@@ -1,0 +1,15 @@
+{
+  "snapshot": {
+    "headRefOid": "bbbb333",
+    "statusCheckRollup": [
+      {"name": "lint-shard-1", "workflowName": "lint · workflows", "status": "COMPLETED", "conclusion": "SUCCESS"},
+      {"name": "lint-shard-2", "workflowName": "lint · workflows", "status": "COMPLETED", "conclusion": "SUCCESS"},
+      {"name": "harness tests", "workflowName": "lint · workflows", "status": "COMPLETED", "conclusion": "SUCCESS"},
+      {"name": "lint", "workflowName": "lint · workflows", "status": "COMPLETED", "conclusion": "SKIPPED"}
+    ]
+  },
+  "open_in_scope_findings": 0,
+  "backstop_holds": true,
+  "kill_switch_paused": false,
+  "expected": {"ready": true, "reason_contains": null}
+}

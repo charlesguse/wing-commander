@@ -1,0 +1,9 @@
+# expect: fail write permission
+# register: [{"job":"cand","class":"candidate"}]
+jobs:
+  cand:
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - run: echo

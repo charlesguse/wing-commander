@@ -120,6 +120,7 @@ from collections import namedtuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from wc_shell_harness import use_utf8_stdout  # noqa: E402
+import wc_workflow_step_scripts as wss  # noqa: E402
 
 import yaml  # noqa: E402
 
@@ -411,11 +412,15 @@ def _extract_creates(line):
 # --------------------------------------------------------------------------
 # Composite actions: creates are DERIVED, never a hardcoded belief
 # --------------------------------------------------------------------------
-def _composite_creates(root, uses_path):
+def _composite_creates(root, uses_path, with_=None):
     """Every literal label a local composite action (`uses: ./...`)
     actually creates, derived by walking ITS OWN `runs.steps` through the
     same `_extract_creates` a workflow job's inline `run:` blocks use --
-    never a hardcoded belief about what a named composite does. Raises
+    never a hardcoded belief about what a named composite does. A
+    composite that declares a `labels` input creates only the names the
+    calling step's `with: labels:` lists (whitespace-separated), or the
+    input's default when the step passes none: wing-commander-board-labels
+    guards each create with it (code review of #1481, pass 1). Raises
     GateParseError if the composite's action.yml exists but fails to
     parse; returns an empty set if the composite simply is not there."""
     rel = uses_path
@@ -436,6 +441,12 @@ def _composite_creates(root, uses_path):
                     run = str(step.get("run") or "")
                     for line in run.split("\n"):
                         creates.update(_extract_creates(line))
+            labels_input = (doc.get("inputs") or {}).get("labels")
+            if labels_input is not None:
+                requested = (with_ or {}).get("labels")
+                if requested is None:
+                    requested = (labels_input or {}).get("default") or ""
+                creates &= set(str(requested).split())
             return creates
     return set()
 
@@ -468,30 +479,43 @@ def check_job_scope(root, path, token_re):
             step = step or {}
             uses = str(step.get("uses") or "").strip()
             if uses.startswith("./"):
-                created.update(_composite_creates(root, uses))
+                created.update(_composite_creates(root, uses, step.get("with")))
                 continue
             run = str(step.get("run") or "")
             if not run:
                 continue
-            run_lines = run.split("\n")
-            first_line = run_lines[0] if run_lines else ""
-            offset = text.find(first_line, cursor) if first_line else -1
-            if offset == -1:
-                # Fallback: text.find from the start, so a step this
-                # cursor-based search cannot place still gets SOME line
-                # number rather than none.
-                offset = text.find(first_line) if first_line else 0
-                offset = max(offset, 0)
+            where = path
+            script = wss.step_script_relpath(run)
+            if script is not None:
+                # A body moved into a step script (wc_workflow_step_scripts.py)
+                # is still this job's step: read it, and report its own lines.
+                try:
+                    body = wss.step_script_body(run, os.path.join(root, path))
+                except OSError as e:
+                    raise GateParseError(f"{path}: job {job!r} calls step script "
+                                         f"{script}, which cannot be read ({e})") from e
+                run_lines = (body[:-1] if body.endswith("\n") else body).split("\n")
+                where, base_line = script, 1
             else:
-                cursor = offset + len(first_line)
-            base_line = line_of(text, offset)
+                run_lines = run.split("\n")
+                first_line = run_lines[0] if run_lines else ""
+                offset = text.find(first_line, cursor) if first_line else -1
+                if offset == -1:
+                    # Fallback: text.find from the start, so a step this
+                    # cursor-based search cannot place still gets SOME line
+                    # number rather than none.
+                    offset = text.find(first_line) if first_line else 0
+                    offset = max(offset, 0)
+                else:
+                    cursor = offset + len(first_line)
+                base_line = line_of(text, offset)
 
             for line in run_lines:
                 for label in _extract_creates(line):
                     created.add(label)
             for idx, label in _iter_applies(run_lines, token_re):
                 if label not in created:
-                    findings.append(Finding(path, job, label, base_line + idx))
+                    findings.append(Finding(where, job, label, base_line + idx))
     return findings
 
 
@@ -615,6 +639,31 @@ def selftest_missing_create_fails():
                "--add-label \"board:stalled\"\n")
         findings, hard = evaluate(tmp)
         _assert_finding_for(case, findings, hard, "board:stalled", job="x")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def selftest_step_script_body_is_scanned():
+    case = ("a run: body moved into a step script is still its job's step: "
+            "an apply there with no create fails at the script's own line, "
+            "and an earlier inline create in the job covers it")
+    tmp = tempfile.mkdtemp(prefix="wc-board-label-")
+    try:
+        _write(tmp, ".github/scripts/board-loop-steps/x-s.sh",
+               "set -uo pipefail\n"
+               "gh issue edit \"$N\" -R \"$GITHUB_REPOSITORY\" --add-label \"board:stalled\"\n")
+        head = "on: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n"
+        call = "      - run: bash -e .github/scripts/board-loop-steps/x-s.sh\n"
+        _write(tmp, BOARD_LOOP_FILE, head + call)
+        findings, hard = evaluate(tmp)
+        _assert_finding_for(case, findings, hard, "board:stalled", job="x",
+                            path=".github/scripts/board-loop-steps/x-s.sh")
+        if [f.line for f in findings] != [2]:
+            fail(f"[{case}] the finding is not at the step script's line 2: {findings}")
+        _write(tmp, BOARD_LOOP_FILE, head +
+               "      - run: gh label create \"board:stalled\" --force\n" + call)
+        findings, hard = evaluate(tmp)
+        _assert_clean(case + " (created earlier)", findings, hard)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1156,10 +1205,83 @@ def selftest_extended_apply_forms_pass_with_matching_create():
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+_SUBSET_COMPOSITE = (
+    "inputs:\n  labels:\n    required: false\n"
+    "    default: \"board:stalled board:owned\"\n"
+    "runs:\n  using: composite\n  steps:\n"
+    "    - shell: bash\n      run: |\n"
+    "        wanted board:stalled && gh label create \"board:stalled\" --force\n"
+    "        wanted board:owned && gh label create \"board:owned\" --force\n")
+
+
+def selftest_composite_labels_input_limits_its_creates():
+    case = ("a composite with a `labels` input creates only the subset the "
+            "caller passes, or its default (code review of #1481, pass 1)")
+    for with_labels, applied, want_finding in (
+            ("board:owned", "board:stalled", True),
+            ("board:owned", "board:owned", False),
+            ("|\n            board:owned\n            board:stalled", "board:stalled", False),
+            (None, "board:stalled", False)):
+        tmp = tempfile.mkdtemp(prefix="wc-board-label-")
+        try:
+            _write(tmp, ".github/actions/wing-commander-board-labels/action.yml", _SUBSET_COMPOSITE)
+            with_block = ("        with:\n          labels: " + with_labels + "\n") if with_labels else ""
+            _write(tmp, BOARD_LOOP_FILE,
+                   "on: push\njobs:\n  route:\n    runs-on: ubuntu-latest\n    steps:\n"
+                   "      - uses: ./.github/actions/wing-commander-board-labels\n" + with_block +
+                   "      - shell: bash\n        run: |\n"
+                   "          gh issue edit \"$N\" --add-label \"" + applied + "\"\n")
+            findings, hard = evaluate(tmp)
+            label = "{0} (labels: {1!r}, applies {2})".format(case, with_labels, applied)
+            if want_finding:
+                _assert_finding_for(label, findings, hard, applied, job="route")
+            else:
+                _assert_clean(label, findings, hard)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def selftest_real_composite_reads_any_whitespace_between_labels():
+    """Runs the real wing-commander-board-labels run: block with a stub `gh`
+    that records each create: a newline-separated `labels` value (a YAML
+    `labels: |` block) creates every name it lists, and only those."""
+    import subprocess
+    case = "the real composite creates each label of a newline-separated input"
+    path = ".github/actions/wing-commander-board-labels/action.yml"
+    with open(path, encoding="utf-8") as fh:
+        doc = yaml.safe_load(fh)
+    script = str(doc["runs"]["steps"][0]["run"])
+    tmp = tempfile.mkdtemp(prefix="wc-board-label-run-")
+    try:
+        log = os.path.join(tmp, "created")
+        stub = os.path.join(tmp, "gh")
+        with open(stub, "w", encoding="utf-8") as fh:
+            fh.write("#!/usr/bin/env bash\n[ \"$1 $2\" = \"label create\" ] && "
+                     "printf '%s\\n' \"$3\" >> \"$GH_STUB_LOG\"\nexit 0\n")
+        os.chmod(stub, 0o755)
+        env = dict(os.environ, PATH=tmp + os.pathsep + os.environ.get("PATH", ""),
+                   GH_STUB_LOG=log, GH_TOKEN="x", GITHUB_REPOSITORY="o/r",
+                   LABELS="spec-proposal\n  board:stalled\n")
+        proc = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+        try:
+            with open(log, encoding="utf-8") as fh:
+                created = fh.read().split()
+        except OSError:
+            created = []
+        if proc.returncode != 0 or sorted(created) != ["board:stalled", "spec-proposal"] \
+                or "::warning::" in proc.stdout:
+            fail(f"[{case}] exit {proc.returncode}, created {created}, stdout {proc.stdout!r}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def run_selftest():
     use_utf8_stdout()
+    selftest_composite_labels_input_limits_its_creates()
+    selftest_real_composite_reads_any_whitespace_between_labels()
     selftest_same_job_inline_create_passes()
     selftest_missing_create_fails()
+    selftest_step_script_body_is_scanned()
     selftest_spec_request_missing_create_fails()
     selftest_composite_creates_are_derived_not_hardcoded()
     selftest_composite_call_covers_later_applies()

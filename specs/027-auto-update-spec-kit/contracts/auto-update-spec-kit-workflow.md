@@ -220,7 +220,10 @@ fails when it changed no Spec Kit artifact (#191), applies the two pin
 edits (`.specify/init-options.json`'s `speckit_version`,
 `wing-commander-preflight`'s `SPECKIT_SUPPORTED_VERSION` constant), commits
 the result on the default branch's tip, and uploads it as a bundle
-(`auto-update-spec-kit-prepare-candidate`).
+(`auto-update-spec-kit-prepare-candidate`) together with a result
+envelope `candidate-result.json` (kind `prepare-diff`: run id, run
+attempt, version, outcome, and the bundle's sha256 and size). Its
+`passed` and `diagnostics-attempt` job outputs are claims only (spec 136).
 
 ### `prepare` (`needs: evaluate-path, prepare-candidate` when `clean-bump`)
 
@@ -231,6 +234,18 @@ whatever the candidate's own artifact regeneration produces — by
 committing `prepare-candidate`'s tree, as data, on its parent, which must
 be one commit on the default branch. It runs on `prepare-candidate`'s
 failure too, and fails, so `act`'s prepare-failure arm reports it.
+Before it reads the bundle it validates the envelope as data
+(`validate_candidate_result.py`: present, well-formed, this run, the
+producing attempt, within size bounds, hash and size matching, and the
+job's output claim agreeing with the artifact), and it checks the diff
+against the version-bump path allowlist (`check_version_bump_paths.py`),
+which also requires every added or changed `.specify/scripts/` file to be
+byte-for-byte the release's own, read from upstream's source at the release
+tag that `prepare` fetches itself.
+Every refusal fails the job, so `act`'s prepare-failure arm labels the
+issue `auto-update:failed` and holds `failed=<version>`; a failure claim
+takes that arm with or without a valid artifact. An output alone never
+triggers acting on a pass.
 No `git push` yet — the diff is materialized locally for `verify` to
 validate against before anything is proposed.
 

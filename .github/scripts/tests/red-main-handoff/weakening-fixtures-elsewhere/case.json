@@ -1,0 +1,32 @@
+{
+  "fn": "weakening-gates",
+  "input": {
+    "gates": [
+      "gate:Gate 7"
+    ],
+    "suite_workflow": ".github/workflows/lint-workflows.yml",
+    "suite_text": "      - name: Gate 7 - thing\n        run: python3 .github/scripts/verify-foo-bar.py\n",
+    "waiver_paths": [],
+    "script_texts": {
+      "verify-foo-bar.py": "CASES = os.path.join(HERE, \"tests\", \"foo\")\n"
+    },
+    "files": [
+      {
+        "path": ".github/scripts/tests/foo/a/case.json",
+        "status": "removed",
+        "patch": null
+      },
+      {
+        "path": ".github/scripts/tests/unrelated/b.json",
+        "status": "modified",
+        "patch": "+x"
+      }
+    ]
+  },
+  "expected": {
+    "weakens": true,
+    "reasons": [
+      "fixture:.github/scripts/tests/foo/a/case.json"
+    ]
+  }
+}

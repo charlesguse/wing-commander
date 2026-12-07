@@ -55,6 +55,9 @@ import wc_shell_harness as harness  # noqa: E402
 
 GATE = os.path.join(HERE, "verify-gate-12-token-permissions.py")
 LOCATOR = os.path.join(HERE, "wc_gh_callsites.py")
+# The locator and the gate read moved step bodies through this module, so
+# a mutant's directory carries it too.
+STEP_SCRIPTS = os.path.join(HERE, "wc_workflow_step_scripts.py")
 CORPUS = os.path.join(HERE, "gate-12-corpus.json")
 FUZZ_DIR = os.path.join(HERE, "gate-12-fuzz")
 
@@ -217,6 +220,21 @@ FIXTURES = [
      "naming file and line",
      mkcase("", "", [APP_ENV], ['gh run cancel "$RUN_ID"']),
      True, ("run cancel", "App token", f".github/workflows/w.yml :: work / step")),
+
+    ("a gh call named in a `shell: python` step is not read as bash",
+     {".github/workflows/w.yml": wf(step([APP_ENV], ['import subprocess',
+                                                      'subprocess.run(["gh", "run", "cancel", "1"])']
+                                         ).replace("        run: |",
+                                                   "        shell: python\n        run: |")),
+      "docs/setup.md": DOCS_OK},
+     False, ()),
+
+    ("a gh call in a step with a non-python, non-bash `shell:` is still checked",
+     {".github/workflows/w.yml": wf(step([APP_ENV], ['gh run cancel "$RUN_ID"']
+                                         ).replace("        run: |",
+                                                   "        shell: pwsh\n        run: |")),
+      "docs/setup.md": DOCS_OK},
+     True, ("run cancel", "App token")),
 
     ("a partly quoted owner/repo in a gh api path is still this repository",
      mkcase("", "", [APP_ENV],
@@ -1480,7 +1498,11 @@ def differential():
                 under_bash = under_bash.replace(e, "EXPRV")
             if "${{" in under_bash:
                 continue
-            calls = bash_run(bash, bin_dir, under_bash)
+            try:
+                calls = bash_run(bash, bin_dir, under_bash)
+            except ValueError as e:
+                failures.append((label, [str(e), f"script: {script!r}"], ""))
+                continue
             if calls is None:
                 continue
             ran += 1
@@ -1510,6 +1532,7 @@ def mutation(scenarios, root):
         return True, 0               # the mutation target moved: fail loudly
     mdir = tempfile.mkdtemp(prefix="mutant_", dir=root)
     shutil.copy(GATE, mdir)
+    shutil.copy(STEP_SCRIPTS, mdir)
     with open(os.path.join(mdir, "wc_gh_callsites.py"), "w", encoding="utf-8") as fh:
         fh.write(src.replace(needle, needle.replace('"call"', '"mention"')))
     sample = [s for s in scenarios if s[2] and s[3]][:MUTATION_SAMPLE]
@@ -1547,6 +1570,7 @@ def gate_mutations(root, mutations=GATE_MUTATIONS):
             continue
         mdir = tempfile.mkdtemp(prefix="gate_mutant_", dir=root)
         shutil.copy(LOCATOR, mdir)
+        shutil.copy(STEP_SCRIPTS, mdir)
         mgate = os.path.join(mdir, os.path.basename(GATE))
         with open(mgate, "w", encoding="utf-8") as fh:
             fh.write(mutant)

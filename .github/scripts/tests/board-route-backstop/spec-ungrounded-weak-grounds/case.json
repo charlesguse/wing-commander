@@ -1,0 +1,31 @@
+{
+  "agent_proposal": "spec",
+  "board_max_files": 6,
+  "board_max_lines": 120,
+  "measure": {
+    "over_threshold": false,
+    "files": 0,
+    "lines": 0
+  },
+  "diff_paths": [],
+  "diff_text": "",
+  "_note": "Grounds that do not meet the bar name none: one option, one stage, jobs of one workflow named as stages, a question with no '?'.",
+  "grounds": {
+    "trade-off": [
+      "add a stall step"
+    ],
+    "stages": [
+      "board-loop",
+      "fix job",
+      "readiness job"
+    ],
+    "questions": [
+      "needs a design choice"
+    ]
+  },
+  "expected": {
+    "backstop_verdict": "fix",
+    "reason": "spec_ungrounded",
+    "spec_refused": true
+  }
+}

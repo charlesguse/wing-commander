@@ -571,13 +571,16 @@ def check_prompt_and_route_wiring(stage_text=None):
 # ---------------------------------------------------------------------------
 
 STATEMENT_FIXTURES = [
-    ("", "This run's agent may write any path in the checkout."),
-    (".claude/", "This run's agent may not write: .claude/."),
-    (".claude/,.git/", "This run's agent may not write: .claude/, .git/."),
+    # Spec 146 (FR-007): the three protected paths are always named, for
+    # an empty or overridden no-write-paths too, each once.
+    ("", "This run's agent may not write: .claude/, .git/, .wing-commander-pipeline/."),
+    (".claude/", "This run's agent may not write: .claude/, .git/, .wing-commander-pipeline/."),
+    (".claude/,.git/", "This run's agent may not write: .claude/, .git/, .wing-commander-pipeline/."),
+    ("specs/", "This run's agent may not write: specs/, .claude/, .git/, .wing-commander-pipeline/."),
     # review-gate-round-4 item 7: two spellings of the same boundary
     # (no trailing slash vs. one) must dedup to a single statement entry
     # -- the dedup key is now the NORMALIZED form, not the raw text.
-    (".claude,.claude/", "This run's agent may not write: .claude."),
+    (".claude,.claude/", "This run's agent may not write: .claude, .git/, .wing-commander-pipeline/."),
 ]
 
 

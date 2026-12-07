@@ -22,6 +22,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import board_merge  # noqa: E402
 import wc_message_parts as mp  # noqa: E402
 
 FIXTURES = os.path.join(HERE, "fixtures", "board-message-parts")
@@ -306,9 +307,34 @@ def review_problems():
     return ["review body: " + p for p in problems]
 
 
+def question_problems():
+    """specs/149 FR-002/FR-003: the one-decision question names its line id
+    in a marker the answer parser finds, shows every part (gap text when
+    missing), and refuses an issue number."""
+    ident = "bl-0a1b2c3d"
+    problems = []
+    body = mp.render_question({"line": "a defect", "options": "a: x\nb: y"}, ident)
+    import board_decision_answer as bda
+    if bda.QUESTION_MARKER.format(ident) not in body.split("\n")[0]:
+        problems.append("no decision-question marker on the first line")
+    for _part, label in mp.QUESTION_PARTS:
+        if "**{0}**".format(label) not in body:
+            problems.append("part {0!r} is missing".format(label))
+    if mp.gap_text("evidence", "missing").split(":")[0] not in body:
+        problems.append("a missing part shows no gap text")
+    try:
+        mp.render_question({}, "#12")
+        problems.append("an issue number was accepted")
+    except mp.Refusal:
+        pass
+    if not single_home_problems([("w.yml", "echo '<!-- wing-commander-decision-question id=x -->'")]):
+        problems.append("a second renderer of the question is not caught")
+    return ["question: " + p for p in problems]
+
+
 def check_all():
     problems = (options_roundtrip_problems() + closing_forms_problems()
-                + review_problems())
+                + review_problems() + question_problems())
     cases = load_fixtures()
     if not cases:
         return ["no fixtures found in {0}".format(FIXTURES)]
@@ -335,6 +361,13 @@ REQUIRED_IDS = ("merge-transient-fix", "prove-verify-only",
 CLAIM_PHRASE_RE = re.compile(
     r"next board-loop run|a maintainer may merge|board loop merges|"
     r"waits for a maintainer|nothing merges")
+
+
+def board_merge_classes():
+    """The PR classes the board loop's merge job announces on: board_merge's
+    MERGE_CLASSES, the one home (a Spec Kit bump PR is not one, owner
+    decision 2026-12-03)."""
+    return board_merge.MERGE_CLASSES
 
 
 def claim_holds(claim, cfg):
@@ -364,7 +397,7 @@ def check_registry(registry, read_source, required=REQUIRED_IDS):
         reach = m.get("reachable") or {}
         for auto in (True, False):
             for kill in (True, False):
-                for klass in ("fix", "bump"):
+                for klass in board_merge_classes():
                     cfg = {"auto_merge": auto, "kill_switch": kill,
                            "pr_class": klass}
                     if not _matches(reach, cfg):
@@ -510,7 +543,9 @@ def _read_source(name):
 
 WORKFLOWS = os.path.join(HERE, os.pardir, "workflows")
 PASTED_RE = re.compile(r"\*\*(The line|The code|Why it matters|Not decided)\*\*"
-                       r"|_PARTS\s*=|def (render_explanation|render_review)")
+                       r"|_PARTS\s*=|def (render_explanation|render_review|render_question)"
+                       # specs/149 FR-003: the one-decision question has one renderer.
+                       r"|wing-commander-decision-question")
 
 
 def single_home_problems(texts):
@@ -661,7 +696,7 @@ def registry_self_test():
         failed.append("drifted source text accepted")
     split = copy.deepcopy(base)
     split["messages"][0]["variants"] = [
-        {"when": {"pr_class": "fix"}, "text": "hello", "claims": []}]
+        {"when": {"auto_merge": True}, "text": "hello", "claims": []}]
     if not chk(split, lambda _n: src):
         failed.append("uncovered configuration accepted")
     # MF002: an untagged message -- a claim phrase in a registered source
@@ -711,8 +746,6 @@ def self_test():
         "id": "m", "source": "s", "reachable": {"auto_merge": True,
                                                  "kill_switch": False},
         "variants": [{"when": {"pr_class": "fix"}, "text": "hello",
-                      "claims": ["board_merges_next_run"]},
-                     {"when": {"pr_class": "bump"}, "text": "hello",
                       "claims": ["board_merges_next_run"]}]}]}
     if not check_registry(swapped, lambda _n: "# fixed-message: m\nhello\n",
                           required=("m",)):

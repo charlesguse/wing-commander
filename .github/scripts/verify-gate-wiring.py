@@ -643,6 +643,35 @@ def check_reverse_wiring(root="."):
     return failures
 
 
+UNIT_TESTS_DIR = os.path.join(".github", "scripts", "tests")
+UNIT_TEST_RUNNER = ".github/scripts/verify-script-unit-tests.py"
+
+
+def check_unit_tests_run(root="."):
+    """-> list of failure strings. The unittest modules under
+    .github/scripts/tests (test_*.py) are run by a PR-time gate
+    (UNIT_TEST_RUNNER). Before #1531 nothing ran them, so a broken test
+    failed nothing; a test module nothing runs is the same orphan the
+    forward-wiring rule catches for a verify-* script."""
+    failures = []
+    top = os.path.join(root, UNIT_TESTS_DIR)
+    nested = sorted(path for path in glob.glob(os.path.join(top, "**", "test_*.py"), recursive=True)
+                    if os.path.dirname(path) != top)
+    for path in nested:
+        failures.append(f"{os.path.relpath(path, root)} is a unittest module below the top of "
+                        f"{UNIT_TESTS_DIR}, which {UNIT_TEST_RUNNER} does not discover, so it "
+                        f"runs nowhere: move it to the top level (#1531).")
+    tests = glob.glob(os.path.join(top, "test_*.py"))
+    if not tests:
+        return failures
+    invoked = {script for script, _ in pr_time_invocations(root)}
+    if UNIT_TEST_RUNNER in invoked and os.path.exists(os.path.join(root, UNIT_TEST_RUNNER)):
+        return failures
+    return failures + [f"{UNIT_TESTS_DIR} holds {len(tests)} unittest module(s) (test_*.py), and "
+                       f"lint-workflows.yml does not run their runner {UNIT_TEST_RUNNER}, so a "
+                       f"broken test fails nothing (#1531)."]
+
+
 def check_shared_wiring(root="."):
     """-> ({module: [importer, ...]}, failures). Every wc_*.py shared
     module is imported by something -- an empty importer list is the
@@ -701,6 +730,7 @@ def main():
     # --- argv: CI's gate set and the local runner's agree -----------------
     failures.extend(check_local_runner_parity())
     failures.extend(check_local_runner_script_coverage())
+    failures.extend(check_unit_tests_run())
 
     # --- triggers: every subject document a gate reads fires the suite ----
     failures.extend(check_subject_triggers())
@@ -1339,7 +1369,34 @@ def _fixture_push_paths_match():
 # Each entry: (name, fixture_fn), fixture_fn() -> (ok: bool, detail: str).
 # A fixture builds and tears down its own tempdir, so a FAILing fixture never
 # leaves scratch state for the next one to trip over.
+def _fixture_unit_tests_run():
+    """#1531: a test_*.py under .github/scripts/tests with no PR-time run
+    of the unit-test runner is reported; once lint-workflows.yml runs it,
+    nothing is; and a test_*.py in a subdirectory, which the runner would
+    skip, is reported."""
+    root = tempfile.mkdtemp(prefix="wc-gate-wiring-")
+    try:
+        _write(root, ".github/scripts/tests/test_widget.py", "import unittest\n")
+        _write(root, ".github/scripts/verify-script-unit-tests.py", "print('ok')\n")
+        bare = ("on: pull_request\njobs:\n  harness-tests:\n    runs-on: ubuntu-latest\n"
+                "    steps:\n      - run: echo nothing\n")
+        _write(root, ".github/workflows/lint-workflows.yml", bare)
+        unwired = check_unit_tests_run(root)
+        _write(root, ".github/workflows/lint-workflows.yml",
+               bare.replace("echo nothing", "python3 .github/scripts/verify-script-unit-tests.py"))
+        wired = check_unit_tests_run(root)
+        _write(root, ".github/scripts/tests/sub-dir/test_nested.py", "import unittest\n")
+        nested = check_unit_tests_run(root)
+        ok = (len(unwired) == 1 and "#1531" in unwired[0] and not wired
+              and len(nested) == 1 and "test_nested.py" in nested[0])
+        return ok, f"unwired {unwired!r}, wired {wired!r}, nested {nested!r}"
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 FIXTURES = [
+    ("unittest modules under .github/scripts/tests that no PR-time gate "
+     "runs are reported (#1531)", _fixture_unit_tests_run),
     ("a PR-time step running a script the local runner does not derive is "
      "reported (#825)", _fixture_uncovered_script_call),
     ("the `lint` aggregate's steps are no PR-time gate, and a lone "

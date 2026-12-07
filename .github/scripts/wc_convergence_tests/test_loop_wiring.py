@@ -419,6 +419,10 @@ class LifecycleSelect(LoopRepo):
                      "  'api repos/o/r/issues/{issue}') echo open ;;\n"
                      "  'api repos/o/r/issues/{issue}/comments') jq -c . '{comment}' ;;\n"
                      "  'api repos/o/r/pulls/7/reviews') jq -c . '{review}' ;;\n"
+                     # A selecting run's read of this workflow's queued and
+                     # running per-PR runs: none, so no PR is skipped as
+                     # already in a round.
+                     "  'api repos/o/r/actions/workflows/lifecycle-review-gate.yml/runs?status='*) ;;\n"
                      # #889: select's readiness snapshot -- green and mergeable,
                      # so these cases turn on the re-arm rule alone.
                      "  'pr view') echo '{{\"mergeable\": \"MERGEABLE\", \"statusCheckRollup\": "
@@ -427,17 +431,26 @@ class LifecycleSelect(LoopRepo):
                      "  *) exit 1 ;;\n"
                      "esac\n".format(issue=ISSUE, **data))
         os.chmod(stub, os.stat(stub).st_mode | stat.S_IEXEC)
-        selected = self.run_shipped(LIFECYCLE, self.STEP, {
-            "GH_TOKEN": "x", "GITHUB_REPOSITORY": "o/r", "BOT_LOGIN": BOT,
-            "LIFECYCLE_REVIEW_ROUND_BUDGET": budget,
-            "PATH": bindir + os.pathsep + os.environ["PATH"]}, path_prepend=bindir)["pr-number"]
-        # The readiness prefilter really ran: a lifecycle_readiness.py that
-        # cannot load its imports lands in the "could not read" branch, and
-        # the oldest-candidate fallback would still select "7" (code review
-        # of #1226, pass 3).
-        self.assertNotIn("could not be read", self.summary or "")
-        self.assertNotIn("no candidate is ready", self.summary or "")
-        return selected
+        env = {"GH_TOKEN": "x", "ACTIONS_TOKEN": "x", "GITHUB_REPOSITORY": "o/r",
+               "BOT_LOGIN": BOT, "LIFECYCLE_REVIEW_ROUND_BUDGET": budget,
+               "LIFECYCLE_REVIEW_BATCH_SIZE": "3",
+               "PATH": bindir + os.pathsep + os.environ["PATH"]}
+        # Both shapes of select (PR #1551): a selecting run (no pr-number)
+        # names the PRs fan-out dispatches; the per-PR run fan-out starts
+        # (pr-number=7) selects the PR its review jobs run on. The re-arm
+        # rule must decide both the same way.
+        selected = []
+        for only_pr, key in (("", "dispatch-prs"), ("7", "pr-number")):
+            selected.append(self.run_shipped(LIFECYCLE, self.STEP, dict(env, ONLY_PR=only_pr),
+                                             path_prepend=bindir)[key])
+            # The readiness prefilter really ran: a lifecycle_readiness.py
+            # that cannot load its imports lands in the "could not read"
+            # branch, and the oldest-candidate fallback would still select
+            # "7" (code review of #1226, pass 3).
+            self.assertNotIn("could not be read", self.summary or "")
+            self.assertNotIn("no candidate is ready", self.summary or "")
+        self.assertEqual(selected[0], selected[1])
+        return selected[1]
 
     def test_a_rebase_alone_does_not_re_arm_a_not_converging_stop(self):
         head = self.rebase_onto_new_main("pr1-fixed\nfix1\n")

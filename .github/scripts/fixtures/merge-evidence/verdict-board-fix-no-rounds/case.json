@@ -1,0 +1,3 @@
+{"base": "board-fix", "patch": {"issue_comments": []},
+ "expect": {"kind": "board-fix", "first_unmet": "review_verdict_at_head",
+            "reason_contains": "no converged review verdict"}}

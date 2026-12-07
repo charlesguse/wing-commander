@@ -1,0 +1,10 @@
+{
+  "name": "no pull request rule",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}},
+  "rules": [
+    {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "wing-commander/merge-evidence", "integration_id": 0}]}}
+  ],
+  "bypass_actors": []
+}

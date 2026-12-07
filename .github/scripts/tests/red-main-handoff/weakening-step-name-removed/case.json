@@ -1,0 +1,6 @@
+{
+  "fn": "weakening",
+  "input": {"gate_script": "", "fixtures_dir": "", "waiver_paths": [], "suite_workflow": ".github/workflows/lint-workflows.yml",
+    "files": [{"path": ".github/workflows/lint-workflows.yml", "status": "modified", "patch": "-      - name: Some step gate"}]},
+  "expected": {"weakens": true, "reasons": ["step-delete:.github/workflows/lint-workflows.yml"]}
+}

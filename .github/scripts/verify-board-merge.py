@@ -18,10 +18,19 @@ not bring back the retired whole-loop "never merges" sentences
 say readiness hands every ready PR to a human (HANDOVER_CLAIMS), and the
 board-loop workflow contract's job list names the `merge` job.
 
+The loop merges its own fix PRs only. A Spec Kit version-bump PR is merged
+only by the owner (owner decision, 2026-12-03, on the Roadmap issue), so
+check_no_bump_merge_path() fails if a bump merge path comes back: a merge
+class beside `fix`, a decide() that lets a verified bump PR merge, a bump
+decision or pick in board_merge.py, or a merge job that scans for any PR but
+readiness's fix PR.
+
 Fixtures live in .github/scripts/fixtures/board-merge/, named
-`<class>-<condition>[-variant].json` (a case where that condition is the
-first unmet one), `<class>-pass[-variant].json` (every condition holds) and
-`refusal-<class>.json` (gh stderr plus the expected refusal class).
+`fix-<condition>[-variant].json` (a case where that condition is the first
+unmet one), `fix-pass[-variant].json` (every condition holds),
+`refusal-<class>.json` (gh stderr plus the expected refusal class) and
+`bump-evidence-<condition>[-variant].json` (the bump evidence the merge
+evidence audit reads, BUMP_EVIDENCE: no merge decision reads it).
 
     python3 .github/scripts/verify-board-merge.py
 """
@@ -29,6 +38,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -38,12 +48,17 @@ import board_merge  # noqa: E402
 from board_readiness import CONDITIONS as READINESS_CONDITIONS  # noqa: E402
 from board_item_marker import (last_converged_review_head, marker_json,  # noqa: E402
                                render_bump_verification, write_marker)
+# board-loop.yml's largest select-job bodies live in step scripts; every read
+# of a workflow here goes through read_workflow_text(), which puts them back,
+# so a merge, approve or auto-merge call added to one is still seen.
+from wc_workflow_step_scripts import read_workflow_text  # noqa: E402
 
 SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
 FIXTURES_DIR = os.path.join(SCRIPTS_DIR, "fixtures", "board-merge")
 BOARD_LOOP = ".github/workflows/board-loop.yml"
 AUTO_UPDATE = ".github/workflows/auto-update-spec-kit.yml"
 WORKFLOWS_DIR = ".github/workflows"
+STEP_SCRIPT_DIR = ".github/scripts/board-loop-steps"
 
 failures = 0
 
@@ -63,31 +78,128 @@ def _load(path):
         return json.load(fh)
 
 
+HEAD = "a" * 40
+
+
+def fresh_verdict_result(outcome="pass", kind="board-fix", reason="", head=HEAD):
+    """wc_merge_evidence.fresh_verdict()'s result shape, stubbed (spec 147):
+    the merge decides solely from it, so every condition the decision once
+    held is fixtured against the verdict by verify-merge-evidence.py."""
+    return {"outcome": outcome, "reason": reason, "read_at": "2026-12-04T00:00:00Z",
+            "verdict": None if outcome == "no-verdict" else {"head": head, "kind": kind}}
+
+
+def _decide_pass(klass, snapshot=None):
+    """The decision for a PR whose fresh verdict passes (a stub, never a snapshot read)."""
+    kind = board_merge.CLASS_KINDS[klass]
+    head = (snapshot or {}).get("headRefOid") or HEAD
+    return board_merge.decide({"class": klass, "switch_on": True, "paused": False,
+                               "fresh": fresh_verdict_result("pass", kind, head=head)})
+
+
 def check_decision_fixtures():
-    for klass, names in (("fix", board_merge.CONDITIONS_FIX), ("bump", board_merge.CONDITIONS_BUMP)):
-        passes = sorted(glob.glob(os.path.join(FIXTURES_DIR, "{0}-pass*.json".format(klass))))
-        if not passes:
-            fail("no all-pass fixture for class {0}".format(klass))
-        cases = [(path, None) for path in passes]
-        for name in names:
-            found = sorted(glob.glob(os.path.join(FIXTURES_DIR, "{0}-{1}*.json".format(klass, name))))
-            if not found:
-                fail("condition {0} of class {1} has no fixture".format(name, klass))
-            cases += [(path, name) for path in found]
-        for path, blocked_by in cases:
-            spec = _load(path)
-            got = board_merge.decide(spec["inputs"])
-            want = spec["expect"]
-            label = os.path.basename(path)
-            if (got["may_merge"] != want["may_merge"] or got["unmet_reason"] != want["unmet_reason"]
-                    or got["unmet_reason"] != blocked_by):
-                fail("{0}: expected {1!r} (named by its file), got may_merge={2} unmet_reason={3!r}".format(
-                    label, want, got["may_merge"], got["unmet_reason"]))
-            elif list(got["conditions"]) != list(names):
-                fail("{0}: decision lists conditions {1}, expected {2}".format(
-                    label, list(got["conditions"]), list(names)))
-            else:
-                ok("{0}: may_merge={1} unmet_reason={2!r}".format(label, got["may_merge"], got["unmet_reason"]))
+    """Spec 147 FR-001/FR-006: each way the decision refuses, by name. A
+    passing verdict of the class's kind, with both switches clear, merges. A
+    bump PR is never merged here (owner decision, 2026-12-03)."""
+    cases = (
+        ("fix-pass", "fix", {}, True, None),
+        ("fix-switch_on", "fix", {"switch_on": False}, False, "switch_on"),
+        ("fix-kill_switch_clear", "fix", {"paused": True}, False, "kill_switch_clear"),
+        ("fix-unmet-verdict", "fix", {"outcome": "unmet", "reason": "round_clean"}, False, "round_clean"),
+        ("fix-no-verdict", "fix", {"outcome": "no-verdict", "reason": "head moved"}, False, "no_verdict"),
+        ("fix-wrong-kind", "fix", {"kind": "final"}, False, "wrong_kind"),
+    )
+    for label, klass, extra, want_merge, want_reason in cases:
+        extra = dict(extra)
+        switches = {"switch_on": extra.pop("switch_on", True), "paused": extra.pop("paused", False)}
+        got = board_merge.decide(dict(switches, **{"class": klass, "fresh": fresh_verdict_result(
+            **dict({"kind": board_merge.CLASS_KINDS[klass]}, **extra))}))
+        if got["may_merge"] != want_merge or got["unmet_reason"] != want_reason:
+            fail("{0}: expected may_merge={1} unmet_reason={2!r}, got {3}/{4!r}".format(
+                label, want_merge, want_reason, got["may_merge"], got["unmet_reason"]))
+        elif list(got["conditions"]) != list(board_merge.CONDITIONS):
+            fail("{0}: decision lists conditions {1}, expected {2}".format(
+                label, list(got["conditions"]), list(board_merge.CONDITIONS)))
+        else:
+            ok("{0}: may_merge={1} unmet_reason={2!r}".format(label, got["may_merge"], got["unmet_reason"]))
+    stale = board_merge.decide({"class": "fix", "switch_on": True, "paused": False, "fresh": None})
+    if stale["may_merge"] or stale["unmet_reason"] != "no_verdict":
+        fail("a decision with no fresh verdict read may merge: {0!r}".format(stale))
+    else:
+        ok("a decision with no fresh verdict never merges")
+    try:
+        board_merge.decide({"class": "bump", "switch_on": True, "paused": False,
+                            "fresh": fresh_verdict_result("pass", "bump")})
+        fail("decide() accepted a bump PR; the owner merges it (owner decision, 2026-12-03)")
+    except ValueError:
+        ok("a bump PR is refused by decide()")
+
+
+# The bump evidence board_merge keeps for the merge evidence audit
+# (wc_merge_evidence._bump_conditions and assign_kind), in the order a
+# bump-evidence fixture names its first unmet one. No merge decision reads it.
+BUMP_EVIDENCE = ("snapshot_complete", "attributed_to_auto_update", "verification_passed_at_head")
+
+
+def bump_evidence(snapshot, bot_login):
+    """{name: bool} for BUMP_EVIDENCE, from board_merge's own helpers: the
+    verification holds when the latest record at the head passed and the
+    Actions API confirms the run it names (verification_run_confirms)."""
+    head = snapshot.get("headRefOid")
+    record = board_merge.latest_record_at_head(board_merge.bump_records(snapshot.get("comments"), bot_login), head)
+    return {"snapshot_complete": board_merge.snapshot_complete(snapshot),
+            "attributed_to_auto_update": board_merge.attributed_to_auto_update(snapshot, bot_login),
+            "verification_passed_at_head": (record is not None and record.get("result") == "passed"
+                                            and board_merge.verification_run_confirms(
+                                                record, snapshot.get("verificationRun"), head))}
+
+
+def condition_name_copies(run_code):
+    """The merge condition and bump evidence names `run_code` carries, each a
+    copy of a rule whose one home is board_merge.py (CLAUDE.md). `switch_on`
+    and `review_converged` also name payload keys the merge job passes in.
+    The bump evidence names stay scanned although no merge reads them: the
+    merge evidence audit does (pass 1 of the review of #1484)."""
+    names = ((set(board_merge.CONDITIONS) | set(BUMP_EVIDENCE))
+             - set(READINESS_CONDITIONS) - {"switch_on", "review_converged"})
+    return sorted(name for name in names if name in run_code)
+
+
+def workflow_copy_problems(run_codes):
+    """(path, run code) pairs -> one problem per workflow that carries a copy
+    of a merge condition name or of classify_refusal()'s refusal regex, whose
+    one home is board_merge.py (CLAUDE.md). Every workflow is checked, not
+    only the last one read (pass 2 of the review of #1484)."""
+    problems = []
+    for path, body in run_codes:
+        for name in condition_name_copies(body):
+            problems.append("{0} carries the merge condition name {1}; it lives in board_merge.py only".format(
+                path, name))
+        if "not mergeable" in body or "approving review" in body:
+            problems.append("{0} carries a refusal regex; classify_refusal() is its one home".format(path))
+    return problems
+
+
+def check_bump_evidence_fixtures():
+    passes = sorted(glob.glob(os.path.join(FIXTURES_DIR, "bump-evidence-pass*.json")))
+    if not passes:
+        fail("no all-pass bump-evidence fixture")
+    cases = [(path, None) for path in passes]
+    for name in BUMP_EVIDENCE:
+        found = sorted(glob.glob(os.path.join(FIXTURES_DIR, "bump-evidence-{0}*.json".format(name))))
+        if not found:
+            fail("bump evidence {0} has no fixture".format(name))
+        cases += [(path, name) for path in found]
+    for path, blocked_by in cases:
+        spec = _load(path)
+        results = bump_evidence(spec["inputs"]["snapshot"], spec["inputs"]["bot_login"])
+        got = next((name for name in BUMP_EVIDENCE if not results[name]), None)
+        label = os.path.basename(path)
+        if got != spec["expect"]["first_unmet"] or got != blocked_by:
+            fail("{0}: expected first unmet {1!r} (named by its file), got {2!r}".format(
+                label, spec["expect"]["first_unmet"], got))
+        else:
+            ok("{0}: first unmet {1!r}".format(label, got))
 
 
 def check_refusal_fixtures():
@@ -212,37 +324,20 @@ def _verified(head, cid):
     return _bot_comment(render_bump_verification(head, "lightweight", "passed", "1"), cid)
 
 
-def check_bump_pick_and_dedup():
-    """Review round 1 of PR #1059: one stuck bump PR never hides a newer
-    verified one; a PR refused at its head is released until the head moves;
-    an outcome is announced once per head; quoted stderr carries no marker."""
-    bot = "wing-commander[bot]"
-    stuck = _bump_snapshot(1, "2026-10-01T00:00:00Z", "aaa1")
-    verified = _bump_snapshot(2, "2026-10-02T00:00:00Z", "bbb2", [_verified("bbb2", 10)])
-    try:
-        picked = board_merge.pick_bump_candidate([verified, stuck], bot)
-    except Exception as exc:  # noqa: BLE001 -- an old signature is a failure, not a crash
-        picked = exc
-    if not isinstance(picked, dict) or picked.get("pr") != 2 or str(picked.get("issue")) != "77":
-        fail("pick_bump_candidate let an older unverified PR hide a newer verified one: got {0!r}".format(picked))
-    else:
-        ok("a newer verified bump PR is picked over an older stuck one")
+def _fix_decision(head):
+    return _decide_pass("fix", {"headRefOid": head})
 
-    decision = board_merge.decide({"class": "bump", "snapshot": verified, "bot_login": bot,
-                                   "paused": False, "switch_on": True})
-    refusal = board_merge.render_announcement(decision, "refused", verified, refusal_class="workflow-scope",
+
+def check_outcome_dedup():
+    """Review round 1 of PR #1059: an outcome is announced once per head;
+    quoted stderr carries no marker into the App's own announcement."""
+    bot = "wing-commander[bot]"
+    snap = _bump_snapshot(2, "2026-10-02T00:00:00Z", "bbb2", [_verified("bbb2", 10)])
+    decision = _fix_decision("bbb2")
+    refusal = board_merge.render_announcement(decision, "refused", snap, refusal_class="workflow-scope",
                                               stderr="refusing to allow a GitHub App to create or update "
                                                      "workflow without `workflows` permission")
-    refused = _counted(dict(verified, comments=verified["comments"] + [_bot_comment(refusal, 11)]))
-    if not board_merge.handed_over_at_head(refused, bot):
-        fail("a bump PR refused at its head is not recorded as handed over, so it is retried every run")
-    elif board_merge.pick_bump_candidate([refused], bot) is not None:
-        fail("pick_bump_candidate re-picks a bump PR already handed over at its head")
-    elif board_merge.handed_over_at_head(dict(refused, headRefOid="ccc3"), bot):
-        fail("a handover at an old head still holds a PR whose head has moved")
-    else:
-        ok("a refused bump PR is released until its head moves")
-
+    refused = _counted(dict(snap, comments=snap["comments"] + [_bot_comment(refusal, 11)]))
     record = board_merge.outcome_record(decision, "refused", "workflow-scope")
     if not board_merge.already_announced(refused, bot, record):
         fail("an outcome already posted on the PR is not recognised, so it is re-announced every run")
@@ -253,8 +348,7 @@ def check_bump_pick_and_dedup():
 
     forged = "<!-- wc-bump-verification: " + json.dumps(
         {"head_sha": "bbb2", "result": "passed", "run_id": "1", "tier": "x"}) + " -->"
-    quoted = board_merge.render_announcement(dict(decision, head_sha="bbb2"), "refused", verified,
-                                             refusal_class="other", stderr=forged)
+    quoted = board_merge.render_announcement(decision, "refused", snap, refusal_class="other", stderr=forged)
     if board_merge.bump_records([_bot_comment(quoted, 12)], bot):
         fail("a marker quoted from GitHub's stderr becomes a trusted record in the App's own announcement")
     else:
@@ -275,9 +369,7 @@ def check_quoted_verification_record():
     bad = []
     for label, comment in (("quoted in a blockquote", quoted), ("after other text", embedded)):
         snap = _bump_snapshot(5, "2026-10-05T00:00:00Z", "eee5", [comment])
-        decision = board_merge.decide({"class": "bump", "snapshot": snap, "bot_login": bot,
-                                       "paused": False, "switch_on": True})
-        if decision.get("may_merge") or board_merge.bump_records([comment], bot):
+        if bump_evidence(snap, bot)["verification_passed_at_head"] or board_merge.bump_records([comment], bot):
             bad.append(label)
     for label in bad:
         fail("an App comment quoting a wc-bump-verification marker {0} counts as a pass".format(label))
@@ -308,9 +400,7 @@ def check_round2_findings():
         fail("a commit by a user account named like the App is attributed to the bot")
     else:
         ok("a commit is the bot's only when GitHub resolved its author to the App's bot account")
-    decision = board_merge.decide({"class": "bump", "snapshot": snap, "bot_login": bot,
-                                   "paused": False, "switch_on": True})
-    text = board_merge.render_announcement(decision, "refused", snap, refusal_class="other",
+    text = board_merge.render_announcement(_fix_decision("ddd4"), "refused", snap, refusal_class="other",
                                            stderr="boom\n```\n# injected heading")
     if text.count("```") != 2:
         fail("quoted stderr closes its code fence: {0} fence markers".format(text.count("```")))
@@ -700,13 +790,20 @@ def check_handover_claims_self_test():
         ok("self-test: 'handed to a human' contract prose is caught, and the job list must name `merge`")
 
 
+def _doc_text(path):
+    """A document's text; a workflow's with its moved step bodies in place."""
+    if path.startswith(WORKFLOWS_DIR + "/"):
+        return read_workflow_text(path)
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
 def check_handover_claims():
     for path in HANDOVER_CLAIM_DOCS + tuple(unscoped_merge_claim_docs()):
         if not os.path.isfile(path):
             fail("{0} does not exist; run from the repository root".format(path))
             continue
-        with open(path, encoding="utf-8") as fh:
-            found = handover_claims(fh.read())
+        found = handover_claims(_doc_text(path))
         if found:
             fail("{0} says readiness hands the PR to a human or the board loop never merges, "
                  "though the `merge` job may merge it with WING_COMMANDER_BOARD_AUTO_MERGE on; "
@@ -718,8 +815,7 @@ def check_handover_claims():
         fail("{0} or {1} does not exist; run from the repository root".format(
             BOARD_LOOP, BOARD_LOOP_CONTRACT))
         return
-    with open(BOARD_LOOP, encoding="utf-8") as fh:
-        has_merge_job = re.search(r"(?m)^  merge:\s*$", fh.read()) is not None
+    has_merge_job = re.search(r"(?m)^  merge:\s*$", board_loop_text()) is not None
     with open(BOARD_LOOP_CONTRACT, encoding="utf-8") as fh:
         listed = lists_merge_job(fh.read())
     if has_merge_job and not listed:
@@ -729,25 +825,85 @@ def check_handover_claims():
         ok("{0}'s job list names the `merge` job".format(BOARD_LOOP_CONTRACT))
 
 
+def board_loop_text(path=BOARD_LOOP):
+    """board-loop.yml's text with every moved step body (a select-job step
+    whose `run:` calls .github/scripts/board-loop-steps/*.sh) back in place.
+    Every check here reads board-loop.yml through this, never open(): the
+    raw file holds only the one-line call, so a merge, approve or auto-merge
+    call added to a step script would pass unseen."""
+    return read_workflow_text(path)
+
+
+def forbidden_merge_problems(lines):
+    """The board-loop-wide merge rules: no --admin, --auto or approval in any
+    `run:` body, and no `gh pr merge` outside the merge job."""
+    code = _run_blocks_text(lines)
+    problems = []
+    for pattern, label in ((r"--admin\b", "--admin"), (r"--auto\b", "--auto"),
+                           (r"gh\s+pr\s+review\b[^\n]*--approve", "gh pr review --approve"),
+                           (r"event=APPROVE\b", "event=APPROVE")):
+        if re.search(pattern, code):
+            problems.append("{0} contains {1}".format(BOARD_LOOP, label))
+    outside = merge_calls_outside(lines)
+    if outside:
+        problems.append("`gh pr merge` outside the merge job: {0}".format(outside[0].strip()))
+    return problems
+
+
+def check_step_script_merge_self_test():
+    """A merge call planted in a moved step body is caught (review of the
+    board-loop size fix: appending `gh pr merge "$PR" --admin --merge` to
+    select-resume.sh once gave 0 failures, because this gate read the raw
+    file, where that body is a one-line call)."""
+    if not os.path.isfile(BOARD_LOOP) or not os.path.isdir(STEP_SCRIPT_DIR):
+        fail("step-script merge self-test: {0} or {1} does not exist".format(BOARD_LOOP, STEP_SCRIPT_DIR))
+        return
+    with open(BOARD_LOOP, encoding="utf-8") as fh:
+        raw = fh.read()
+    called = sorted(set(re.findall(r"board-loop-steps/([A-Za-z0-9._-]+\.sh)", raw)))
+    if not called:
+        fail("step-script merge self-test: {0} calls no step script; retire this test".format(BOARD_LOOP))
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        shutil.copytree(STEP_SCRIPT_DIR, os.path.join(tmp, STEP_SCRIPT_DIR))
+        os.makedirs(os.path.join(tmp, WORKFLOWS_DIR))
+        workflow = os.path.join(tmp, BOARD_LOOP)
+        with open(workflow, "w", encoding="utf-8") as fh:
+            fh.write(raw)
+        baseline = forbidden_merge_problems(board_loop_text(workflow).splitlines())
+        missed = []
+        for name in called:
+            script = os.path.join(tmp, STEP_SCRIPT_DIR, name)
+            with open(script, encoding="utf-8") as fh:
+                original = fh.read()
+            with open(script, "a", encoding="utf-8") as fh:
+                fh.write('gh pr merge "$PR" --admin --merge\n')
+            if not forbidden_merge_problems(board_loop_text(workflow).splitlines()):
+                missed.append(name)
+            with open(script, "w", encoding="utf-8") as fh:
+                fh.write(original)
+    if baseline:
+        fail("step-script merge self-test: the unplanted copy already fails: {0}".format(baseline))
+    elif missed:
+        fail("a `gh pr merge --admin` call planted in a step script is not caught: {0}".format(missed))
+    else:
+        ok("self-test: a merge call planted in any board-loop step script is caught")
+
+
 def check_board_loop():
     if not os.path.isfile(BOARD_LOOP):
         fail("{0} does not exist; run from the repository root".format(BOARD_LOOP))
         return
-    with open(BOARD_LOOP, encoding="utf-8") as fh:
-        text = fh.read()
+    text = board_loop_text()
     lines = text.splitlines()
     merge_job = job_block(lines, "merge")
     if merge_job is None:
         fail("{0} has no `merge` job".format(BOARD_LOOP))
         return
-    code = _run_blocks_text(lines)
     merge_code = _run_blocks_text(merge_job)
 
-    for pattern, label in ((r"--admin\b", "--admin"), (r"--auto\b", "--auto"),
-                           (r"gh\s+pr\s+review\b[^\n]*--approve", "gh pr review --approve"),
-                           (r"event=APPROVE\b", "event=APPROVE")):
-        if re.search(pattern, code):
-            fail("{0} contains {1}".format(BOARD_LOOP, label))
+    for problem in forbidden_merge_problems(lines):
+        fail(problem)
     merge_calls = find_merge_calls(merge_code)
     if not merge_calls:
         fail("the merge job never calls `gh pr merge`")
@@ -756,9 +912,6 @@ def check_board_loop():
             fail("a `gh pr merge` call without --match-head-commit: {0}".format(call.splitlines()[0]))
         if "--squash" not in call or re.search(r"--(merge|rebase)\b", call):
             fail("a `gh pr merge` call that is not --squash only: {0}".format(call.splitlines()[0]))
-    outside = merge_calls_outside(lines)
-    if outside:
-        fail("`gh pr merge` outside the merge job: {0}".format(outside[0].strip()))
     for problem in merge_job_shape_problems(merge_job):
         fail(problem)
 
@@ -818,18 +971,22 @@ def check_board_loop():
     else:
         ok("merge runs as the App and prove-gate takes its closed event")
 
-    # The decision logic has one home: board_merge.py (CLAUDE.md). `switch_on`
-    # and `review_converged` also name payload keys the job passes in.
-    names = ((set(board_merge.CONDITIONS_FIX) | set(board_merge.CONDITIONS_BUMP))
-             - set(READINESS_CONDITIONS) - {"switch_on", "review_converged"})
+    # The decision logic has one home: the fresh verdict (spec 147), read by
+    # board_merge.py (CLAUDE.md).
+    run_codes = []
     for path in sorted(glob.glob(os.path.join(WORKFLOWS_DIR, "*.yml"))):
-        with open(path, encoding="utf-8") as fh:
-            body = _run_blocks_text(fh.read().splitlines())
-        for name in sorted(names):
-            if name in body:
-                fail("{0} carries the merge condition name {1}; it lives in board_merge.py only".format(path, name))
-        if "not mergeable" in body or "approving review" in body:
-            fail("{0} carries a refusal regex; classify_refusal() is its one home".format(path))
+        run_codes.append((path, _run_blocks_text(read_workflow_text(path).splitlines())))
+    for problem in workflow_copy_problems(run_codes):
+        fail(problem)
+    for name in ("attributed_to_auto_update", "verification_passed_at_head"):
+        if name not in condition_name_copies("python3 -c 'print({0})'".format(name)):
+            fail("the single-home scan no longer sees the bump evidence name {0} in a workflow".format(name))
+    probe = workflow_copy_problems([("a.yml", "grep -q 'not mergeable' \"$err\""), ("z.yml", "echo ok")])
+    if not any(p.startswith("a.yml carries a refusal regex") for p in probe):
+        fail("the single-home scan no longer sees a refusal regex in a workflow that is not read last: "
+             "{0}".format(probe))
+    else:
+        ok("the single-home scan reads every workflow for a refusal regex, not only the last")
 
 
 def check_readiness_head_binding():
@@ -838,8 +995,7 @@ def check_readiness_head_binding():
     measured (its own `git rev-parse HEAD` after the branch fetch), not only
     the head a later `gh pr view` read: a push between the two would bind a
     backstop measured on one head to another."""
-    with open(BOARD_LOOP, encoding="utf-8") as fh:
-        readiness = job_block(fh.read().splitlines(), "readiness")
+    readiness = job_block(board_loop_text().splitlines(), "readiness")
     if readiness is None:
         fail("{0} has no `readiness` job".format(BOARD_LOOP))
         return
@@ -879,52 +1035,43 @@ def step_block(job_lines, name):
 
 
 def review_head_binding_problems(merge_job):
-    """Follow-up review of PR #1059 (FR-003): readiness's "ready" can come
-    from an earlier run's step=readiness marker that never re-checks the
-    head the review converged on, so decide() also needs the issue's newest
-    review verdict to have converged on the snapshot's head
-    (fixtures/board-merge/fix-review_converged-stale-head.json). The merge
-    job must read those verdicts fresh and hand them to every decide call,
-    the retry's included, or the fixture's guard never runs live. The fetch
-    is looked for in the snapshot step itself (pass 6 of review-until-clean):
-    the Announce step's own fetch of the same comments, for the marker's
-    round, runs after the decision and feeds none of it."""
+    """Spec 147 FR-001/FR-003 (superseding PR #1059's review binding):
+    readiness's "ready" can come from an earlier run's marker that never
+    re-checks the head, so the merge job reads the verdict fresh for the exact
+    head instead: every decide call, the retry's included, is given `--repo`
+    and `--pr`, from which board_merge.py reads wc_merge_evidence.
+    fresh_verdict(), and none is given readiness's own outputs or the fix
+    issue's comments to decide from."""
     code = _run_blocks_text(merge_job)
     decides = re.findall(r"board_merge\.py\" decide\b(?:[^\n]*\\\n)*[^\n]*", code)
     problems = []
-    if ISSUE_COMMENTS_FETCH not in _run_blocks_text(step_block(merge_job, SNAPSHOT_STEP)):
-        problems.append("the merge job's '{0}' step does not fetch the fix issue's comments".format(SNAPSHOT_STEP))
     if len(decides) < 2:
         problems.append("expected the decision and the retry's re-decision, found {0} decide call(s)".format(
             len(decides)))
     for call in decides:
-        if '--issue-comments "$RUNNER_TEMP/board-merge-issue-comments.json"' not in call:
-            problems.append("a decide call does not pass the freshly read issue comments")
+        if '--repo "$GITHUB_REPOSITORY"' not in call or '--pr "$PR_NUMBER"' not in call:
+            problems.append("a decide call does not read the fresh verdict (--repo and --pr)")
+        if "--issue-comments" in call:
+            problems.append("a decide call still decides from the issue's comments, not the verdict")
+    if ISSUE_COMMENTS_FETCH in _run_blocks_text(step_block(merge_job, SNAPSHOT_STEP)):
+        problems.append("the snapshot step still fetches the issue's comments for a decision the verdict makes")
     return problems
 
 
 def check_review_head_binding():
-    with open(BOARD_LOOP, encoding="utf-8") as fh:
-        merge_job = job_block(fh.read().splitlines(), "merge") or []
+    merge_job = job_block(board_loop_text().splitlines(), "merge") or []
     problems = review_head_binding_problems(merge_job)
     for problem in problems:
-        fail("review head binding: {0}".format(problem))
+        fail("verdict binding: {0}".format(problem))
     if not problems:
-        ok("the merge job re-reads the review verdicts and every decide call binds them to its head")
-    # Self-test: the merge job with the snapshot step's fetch removed, the
-    # Announce step's fetch left in place, is caught.
-    snapshot = step_block(merge_job, SNAPSHOT_STEP)
-    if not snapshot:
-        fail("review head binding self-test: the merge job has no '{0}' step".format(SNAPSHOT_STEP))
-        return
-    start = merge_job.index(snapshot[0])
-    mutated = (merge_job[:start] + [line for line in snapshot if ISSUE_COMMENTS_FETCH not in line]
-               + merge_job[start + len(snapshot):])
-    if not review_head_binding_problems(mutated):
-        fail("review head binding self-test: a snapshot step without the issue-comments fetch is not caught "
-             "(another step's fetch of the same comments feeds no decision)")
+        ok("every decide call of the merge job reads the fresh verdict for its PR")
+    # Self-test: a decide call without --pr is caught.
+    mutated = [line.replace('--pr "$PR_NUMBER"', "", 1) if "--inputs" in line and "--repo" in line else line
+               for line in merge_job]
+    if mutated == merge_job or not review_head_binding_problems(mutated):
+        fail("verdict binding self-test: a decide call without --pr is not caught")
     else:
-        ok("review head binding self-test: a snapshot step without the issue-comments fetch is caught")
+        ok("verdict binding self-test: a decide call without --pr is caught")
 
 
 def check_pass2_findings():
@@ -958,12 +1105,11 @@ def check_pass2_findings():
             fail("merged_by_us({0!r}, head {1!r}) is wrong".format(pr, head))
         if not bad:
             ok("merged_by_us() holds only for this App's merge at the pinned head")
-    with open(BOARD_LOOP, encoding="utf-8") as fh:
-        merge_job = job_block(fh.read().splitlines(), "merge") or []
+    merge_job = job_block(board_loop_text().splitlines(), "merge") or []
     merge_code = _run_blocks_text(merge_job)
     if re.search(r"sub\(\s*\"\^app/", merge_code) or "merged-by-us" not in merge_code:
         fail("the merge step normalizes mergedBy.login in jq instead of asking board_merge.py merged-by-us "
-             "(the login rule's one home is board_merge._slug)")
+             "(the login rule's one home is board_item_marker.app_slug)")
     elif any(re.fullmatch(r"\s*fetch-depth:\s*0\s*", line) for line in merge_job):
         fail("the merge job checks out with fetch-depth: 0; it reads no history")
     else:
@@ -977,48 +1123,13 @@ def check_pass2_findings():
         ok("a PR merged elsewhere is announced as merged elsewhere, keeping its outcome record")
 
 
-def check_stalled_tracking_issue():
-    """Owner's decision on pass 3's C2 (#903, option b): a maintainer /stop
-    on a bump PR's auto-update:tracking issue leaves it board:stalled, and
-    the pick skips every bump PR closing a stalled tracking issue, so the
-    release is removing the label, as for a fix item. The merge job must
-    hand the pick the open board:stalled issues."""
-    bot = "wing-commander[bot]"
-    stalled = _bump_snapshot(6, "2026-10-06T00:00:00Z", "fff6", [_verified("fff6", 40)], body_issue=88)
-    other = _bump_snapshot(7, "2026-10-07T00:00:00Z", "ggg7", [_verified("ggg7", 41)], body_issue=77)
-    try:
-        held = board_merge.pick_bump_candidate([stalled], bot, ["88"])
-        released = board_merge.pick_bump_candidate([stalled], bot, ["12"])
-        next_up = board_merge.pick_bump_candidate([stalled, other], bot, [88])
-    except TypeError as exc:
-        fail("pick_bump_candidate takes no stalled tracking issues: {0}".format(exc))
-        return
-    if held is not None:
-        fail("a bump PR whose tracking issue is board:stalled is still picked: got {0!r}".format(held))
-    elif not isinstance(released, dict) or released.get("pr") != 6:
-        fail("a bump PR is held although its tracking issue is not board:stalled: got {0!r}".format(released))
-    elif not isinstance(next_up, dict) or next_up.get("pr") != 7:
-        fail("a stalled tracking issue's bump PR hides another tracking issue's: got {0!r}".format(next_up))
-    else:
-        ok("a bump PR whose tracking issue is board:stalled is skipped until the label is removed")
-    with open(BOARD_LOOP, encoding="utf-8") as fh:
-        merge_code = _run_blocks_text(job_block(fh.read().splitlines(), "merge") or [])
-    if not re.search(r"pick-bump\b[^\n]*--stalled-issues\s+\"\$\w+\"", merge_code) \
-            or not re.search(r"gh\s+issue\s+list\b[^\n]*--state\s+open\b[^\n]*--json\s+number,labels\b", merge_code) \
-            or 'index("board:stalled")' not in merge_code:
-        fail("the merge job does not hand pick-bump the open board:stalled issues (--stalled-issues)")
-    else:
-        ok("the merge job hands pick-bump the open board:stalled issues")
-
-
 SNAPSHOT_CALL_RE = re.compile(r"board_merge\.py\"? snapshot\b")
 
 
 def snapshot_fetch_problems(merge_job):
     """#889: every snapshot a decision reads comes from board_merge.py
-    snapshot (whole REST lists, their counts, the verification run), never
-    a bare `gh pr view --json` of the truncating lists; and each step that
-    fetches one hands it the token it reads the run with."""
+    snapshot (whole REST lists and their counts), never a bare `gh pr view
+    --json` of the truncating lists."""
     problems = []
     code = _run_blocks_text(merge_job)
     # Any `gh pr view --json` naming a truncating list, or a field list it
@@ -1028,12 +1139,9 @@ def snapshot_fetch_problems(merge_job):
         problems.append("the merge job reads files, commits or comments with a bare `gh pr view --json`")
     steps = [block for block in re.split(r"\n      - name: ", "\n".join(merge_job))[1:]]
     fetching = [block for block in steps if SNAPSHOT_CALL_RE.search(_run_blocks_text(block.splitlines()))]
-    if len(fetching) < 3:
-        problems.append("expected the candidate scan, the fresh fetch and the retry to use board_merge.py "
-                        "snapshot, found {0} step(s)".format(len(fetching)))
-    for block in fetching:
-        if "WC_ACTIONS_TOKEN: ${{ github.token }}" not in block:
-            problems.append("step '{0}' fetches a snapshot without WC_ACTIONS_TOKEN".format(block.split("\n", 1)[0]))
+    if len(fetching) < 2:
+        problems.append("expected the fresh fetch and the retry to use board_merge.py snapshot, found {0} "
+                        "step(s)".format(len(fetching)))
     return problems
 
 
@@ -1041,24 +1149,21 @@ def check_889_findings():
     """#889, before WING_COMMANDER_BOARD_AUTO_MERGE is enabled: identity is
     the account GitHub resolved (type Bot), never a login or email alone;
     each list is whole; a verification record counts only when the Actions
-    API confirms its run. The decision fixtures cover the rules; this covers
-    the bump-shape filters and the workflows that feed them."""
+    API confirms its run. The fixtures cover the rules; this covers the
+    PR-author filter and the workflows that feed them."""
     bot = "wing-commander[bot]"
-    impostor = {"number": 9, "author": {"login": "wing-commander", "is_bot": False},
-                "headRefName": "auto-update-spec-kit/v1.2.9", "createdAt": "2026-10-09T00:00:00Z"}
     snap = dict(_bump_snapshot(9, "2026-10-09T00:00:00Z", "hhh9", [_verified("hhh9", 50)]),
-                author=impostor["author"])
-    if board_merge.bump_shaped([impostor], bot) or board_merge.pick_bump_candidate([snap], bot) is not None:
+                author={"login": "wing-commander", "is_bot": False})
+    if board_merge.attributed_to_auto_update(snap, bot):
         fail("a user account named like the App is taken as the bot's auto-update PR")
     else:
         ok("a user account named like the App is never an auto-update PR author")
-    with open(BOARD_LOOP, encoding="utf-8") as fh:
-        merge_job = job_block(fh.read().splitlines(), "merge") or []
+    merge_job = job_block(board_loop_text().splitlines(), "merge") or []
     problems = snapshot_fetch_problems(merge_job)
     for problem in problems:
         fail("snapshot fetch: {0}".format(problem))
     if not problems:
-        ok("every merge-job snapshot is board_merge.py snapshot's whole, run-bound read")
+        ok("every merge-job snapshot is board_merge.py snapshot's whole read")
     for pasted_read in ('gh pr view "$n" -R "$GITHUB_REPOSITORY" --json "$fields" > x.json',
                         'gh pr view "$n" -R "$GITHUB_REPOSITORY" --json "$snapshot_fields" > x.json',
                         'gh pr view "$n" -R "$GITHUB_REPOSITORY" --json number,files,commits,comments > x.json'):
@@ -1174,16 +1279,18 @@ def merge_contract_stage_ref_problems(text):
     """#889 (found by the code review of #1284): the live contract says
     what verification_run_confirms() checks, so the stage call's resolved
     `ref` must appear in both places the contract names the run's facts:
-    step 4's snapshot (called workflows with their `ref`) and the
-    evaluate_bump bullet (the call's `ref` is refs/heads/<BASE_BRANCH>)."""
+    the snapshot step (called workflows with their `ref`) and the
+    verification_run_confirms bullet (the call's `ref` is
+    refs/heads/<BASE_BRANCH>)."""
     problems = []
     want = "`refs/heads/{0}`".format(board_merge.BASE_BRANCH)
     step4 = re.search(r"(?m)^4\. .*$", text)
     if not step4 or "called workflows each with the `ref`" not in step4.group(0):
         problems.append("step 4 does not say the snapshot keeps each called workflow's `ref`")
-    bullet = re.search(r"(?m)^- `evaluate_bump\(.*$", text)
+    bullet = re.search(r"(?m)^- `verification_run_confirms\(.*$", text)
     if not bullet or "AUTO_UPDATE_STAGE_PATH" not in bullet.group(0) or want not in bullet.group(0):
-        problems.append("the evaluate_bump bullet does not require the stage call's `ref` to be {0}".format(want))
+        problems.append("the verification_run_confirms bullet does not require the stage call's `ref` to be "
+                        "{0}".format(want))
     return problems
 
 
@@ -1245,12 +1352,11 @@ def check_merge_contract_marker_fields():
     problems = merge_contract_marker_fields_problems(text)
     for problem in problems:
         fail("{0}: {1}".format(MERGE_CONTRACT, problem))
-    stale = re.sub(r"(?m)^(8\. Fix class: write the issue marker `merged` or `handed-over`\. ).*?\(#889\)[^.]*\. ",
+    stale = re.sub(r"(?m)^(8\. Fix class: write the issue marker `merged` or `handed-over`\. ).*?\(#889\)[^.]*\.(?: |$)",
                    r"\1", text)
     if stale == text or len(merge_contract_marker_fields_problems(stale)) != 2:
         fail("the step-8 marker-fields check does not refuse a contract without the sentence")
-    with open(BOARD_LOOP, encoding="utf-8") as fh:
-        merge_code = _run_blocks_text(job_block(fh.read().splitlines(), "merge") or [])
+    merge_code = _run_blocks_text(job_block(board_loop_text().splitlines(), "merge") or [])
     flag_problems = merge_marker_flag_problems(merge_code)
     for problem in flag_problems:
         fail(problem)
@@ -1277,24 +1383,9 @@ def check_auto_update():
 
 
 def check_merged_proof_disposition():
-    """#889: prove-gate enters prove only for the board loop's own fix PR,
-    so a merged bump's announcement must not promise a re-drive. On all four
-    bumps merged before this (#1089, #1109, #1124, #1136) it said "a proof
-    re-drive follows the merge" and the closed-PR run skipped prove. A fix
-    PR's disposition is still board_prove.actions_only()'s."""
-    bot = "wing-commander[bot]"
-    snap = _bump_snapshot(10, "2026-10-10T00:00:00Z", "iii0", [_verified("iii0", 60)])
-    decision = board_merge.decide({"class": "bump", "snapshot": snap, "bot_login": bot,
-                                   "paused": False, "switch_on": True})
-    text = board_merge.render_announcement(decision, "merged", snap, merge_sha="mmm0")
-    proof = next((line for line in text.splitlines() if line.startswith("Proof: ")), "")
-    if "re-drive follows the merge" in proof or "no proof re-drive follows" not in proof:
-        fail("a merged bump's announcement promises a proof re-drive prove never runs: {0!r}".format(proof))
-    elif "not needed" in proof:
-        fail("a merged bump's announcement says a proof is not needed, a decision nobody made: {0!r}".format(proof))
-    else:
-        ok("a merged bump's announcement says no proof re-drive follows")
-    fix = dict(decision, **{"class": "fix"})
+    """A merged fix PR's disposition is board_prove.actions_only()'s."""
+    snap = _bump_snapshot(10, "2026-10-10T00:00:00Z", "iii0")
+    fix = _fix_decision("iii0")
     for files, want in (([{"path": ".github/workflows/x.yml"}], "a proof re-drive follows the merge"),
                         ([{"path": "docs/x.md"}], "no proof re-drive is needed"),
                         # #889: a rename away from a workflow is an Actions change.
@@ -1307,6 +1398,127 @@ def check_merged_proof_disposition():
             fail("a merged fix PR touching {0} is announced {1!r}, want {2!r}".format(files[0], line, want))
         else:
             ok("a merged fix PR touching {0} keeps the actions_only() disposition".format(files[0]))
+
+
+# Owner decision, 2026-12-03 (Roadmap issue): a Spec Kit version-bump PR is
+# merged only by the owner, never by the board loop, whatever
+# WING_COMMANDER_BOARD_AUTO_MERGE says. What a bump merge path looked like
+# before it was removed, in the merge job's run code and in board_merge.py.
+BUMP_MERGE_JOB_PATTERNS = (
+    (r"\bgh\s+pr\s+list\b", "lists open PRs (the merge job evaluates readiness's fix PR only)"),
+    (r"\bpick-bump\b", "picks a bump candidate (board_merge.py pick-bump)"),
+    (r"\bbump-shaped\b", "lists auto-update-shaped PRs (board_merge.py bump-shaped)"),
+    (r"\bclass=bump\b", "sets a bump merge class"),
+    (r"auto-update-spec-kit", "names the auto-update stage's branch or PR marker"),
+)
+BUMP_MERGE_MODULE_PATTERNS = (
+    (r"(?m)^def\s+(?:\w*(?:evaluate|pick|decide|merge)\w*bump\w*|\w*bump\w*(?:candidate|shaped|merge|decision)\w*)"
+     r"\s*\(", "defines a bump decision or pick"),
+    (r"\bCONDITIONS_BUMP\b", "names bump merge conditions"),
+    (r"add_parser\(\s*\"[^\"]*bump", "has a bump subcommand"),
+)
+
+
+def _verified_bump_payload(klass, verified_bump, bot):
+    """decide()'s payload for a verified bump PR: the fresh verdict the merge
+    reads for it is of kind `bump`, so a fix-class decision on it is blocked by
+    the verdict's kind alone (spec 147)."""
+    return {"class": klass, "bot_login": bot, "paused": False, "switch_on": True,
+            "fresh": fresh_verdict_result("pass", "bump", head=verified_bump.get("headRefOid"))}
+
+
+def bump_merge_path_problems(merge_code, module_source, decide, merge_classes, verified_bump, bot):
+    """Every way a board-loop merge path for a Spec Kit bump PR has shown up
+    (or could): the merge job's run code scanning for a bump candidate,
+    board_merge.py carrying a bump decision, pick or subcommand, a merge
+    class beside `fix`, or decide() letting a verified bump PR merge, under
+    the bump class or passed off as a fix."""
+    problems = []
+    for pattern, what in BUMP_MERGE_JOB_PATTERNS:
+        if re.search(pattern, merge_code):
+            problems.append("the merge job {0}".format(what))
+    for pattern, what in BUMP_MERGE_MODULE_PATTERNS:
+        if re.search(pattern, module_source):
+            problems.append("board_merge.py {0}".format(what))
+    if tuple(merge_classes or ()) != ("fix",):
+        problems.append("board_merge.MERGE_CLASSES is {0!r}, expected exactly ('fix',)".format(merge_classes))
+    for klass in ("bump", "fix"):
+        payload = _verified_bump_payload(klass, verified_bump, bot)
+        try:
+            decision = decide(payload)
+        except ValueError:
+            continue
+        if decision.get("may_merge"):
+            problems.append("decide() lets a verified Spec Kit bump PR merge as class {0!r}".format(klass))
+    return problems
+
+
+def check_no_bump_merge_path():
+    bot = "wing-commander[bot]"
+    # A hex head: the converged review verdict names it (_REVIEW_CONVERGED_RE).
+    verified = _bump_snapshot(11, "2026-10-11T00:00:00Z", "abc1234", [_verified("abc1234", 70)])
+    if not all(bump_evidence(verified, bot).values()):
+        fail("no-bump-merge self-test: the verified bump PR fixture is not fully verified: {0}".format(
+            bump_evidence(verified, bot)))
+    # The "passed off as a fix" probe is only a probe when the verdict's kind
+    # is the one fix condition that blocks the verified bump PR.
+    as_fix = board_merge.decide(_verified_bump_payload("fix", verified, bot))
+    blocking = sorted(name for name, held in as_fix["conditions"].items() if not held)
+    if blocking != ["merge_verdict"]:
+        fail("no-bump-merge self-test: a verified bump PR passed off as a fix is blocked by {0}, not by "
+             "merge_verdict alone, so the probe cannot see the verdict's kind accept it".format(blocking))
+    else:
+        ok("a verified bump PR passed off as a fix is blocked by the verdict's kind alone")
+    merge_code = _run_blocks_text(job_block(board_loop_text().splitlines(), "merge") or [])
+    with open(os.path.join(SCRIPTS_DIR, "board_merge.py"), encoding="utf-8") as fh:
+        module_source = fh.read()
+    merge_classes = getattr(board_merge, "MERGE_CLASSES", None)
+    problems = bump_merge_path_problems(merge_code, module_source, board_merge.decide, merge_classes,
+                                        verified, bot)
+    for problem in problems:
+        fail("a Spec Kit bump PR is merged only by the owner (owner decision, 2026-12-03), but {0}".format(problem))
+    if not problems:
+        ok("the board loop has no merge path for a Spec Kit bump PR")
+    # Mutations: each brings back one piece of the removed path.
+    scan = ('gh pr list -R "$GITHUB_REPOSITORY" --state open --json number,author,headRefName > o.json\n'
+            'picked="$(python3 -I "$scripts/board_merge.py" pick-bump --bot-login "$BOT_LOGIN" < s.json)"\n'
+            'class=bump\n')
+
+    def lets_bump_merge(payload):
+        return {"may_merge": True, "class": payload["class"]}
+    mutations = (
+        ("a candidate scan in the merge job", (merge_code + "\n" + scan, module_source, board_merge.decide,
+                                                merge_classes)),
+        ("a bump decision in board_merge.py", (merge_code, module_source + "\ndef evaluate_bump(snapshot, records):\n"
+                                               "    pass\n", board_merge.decide, merge_classes)),
+        ("a bump subcommand", (merge_code, module_source + '\nsub.add_parser("pick-bump")\n', board_merge.decide,
+                               merge_classes)),
+        ("a second merge class", (merge_code, module_source, board_merge.decide, ("fix", "bump"))),
+        ("a decide() that merges a verified bump", (merge_code, module_source, lets_bump_merge, merge_classes)),
+    )
+    for label, args in mutations:
+        if not bump_merge_path_problems(*args, verified_bump=verified, bot=bot):
+            fail("no-bump-merge self-test: {0} is not caught".format(label))
+        else:
+            ok("no-bump-merge self-test: {0} is caught".format(label))
+    # CLASS_KINDS widened so the fix class accepts a bump verdict: the merge
+    # job's fix path would then squash-merge a verified bump PR.
+    saved = board_merge.CLASS_KINDS
+    board_merge.CLASS_KINDS = {"fix": "bump"}
+    try:
+        widened = bump_merge_path_problems(merge_code, module_source, board_merge.decide, merge_classes,
+                                           verified_bump=verified, bot=bot)
+    finally:
+        board_merge.CLASS_KINDS = saved
+    if not widened:
+        fail("no-bump-merge self-test: a CLASS_KINDS that lets the fix class accept a bump verdict is not caught")
+    else:
+        ok("no-bump-merge self-test: a CLASS_KINDS that lets the fix class accept a bump verdict is caught")
+    evidence = ("def bump_records(comments, bot_login):\n    pass\n"
+                "def _rendered_bump_verification(record):\n    pass\n")
+    if bump_merge_path_problems("", evidence, board_merge.decide, ("fix",), verified, bot):
+        fail("no-bump-merge self-test: the evidence readers bump_records and _rendered_bump_verification are "
+             "flagged")
 
 
 def _board_marker(payload):
@@ -1351,8 +1563,7 @@ def check_marker_round_and_verdict():
     # silently in every later merge and resume (review of #1321).
     found = None
     if os.path.isfile(BOARD_LOOP):
-        with open(BOARD_LOOP, encoding="utf-8") as fh:
-            found = re.search(r"printf '(Review round %s converged -- [^']*)'", fh.read())
+        found = re.search(r"printf '(Review round %s converged -- [^']*)'", board_loop_text())
     if found is None:
         fail("{0} has no `printf 'Review round %s converged -- ...'` comment to check the verdict reader "
              "against".format(BOARD_LOOP))
@@ -1390,14 +1601,45 @@ def check_marker_round_and_verdict():
         ok("a review verdict counts as converged only as the review job's whole comment")
 
 
+def stop_recheck_before_retry_problems(merge_job):
+    """FR-007: the merge step's retry (after its 20s sleep) re-reads maintainer
+    stop requests through board_stop_check.py before the retry's own snapshot
+    and `gh pr merge` call, not only before the first attempt."""
+    code = _run_blocks_text(merge_job)
+    slept = code.split("sleep 20", 1)
+    if len(slept) != 2:
+        return ["expected exactly one `sleep 20` before the merge retry"]
+    after = slept[1]
+    stop = after.find("board_stop_check.py")
+    snap = SNAPSHOT_CALL_RE.search(after)
+    if stop < 0 or snap is None or stop > snap.start():
+        return ["the merge retry does not re-check for a stop request (board_stop_check.py) between its "
+                "`sleep 20` and the retry's snapshot"]
+    return []
+
+
+def check_retry_stop_recheck():
+    merge_job = job_block(board_loop_text().splitlines(), "merge") or []
+    problems = stop_recheck_before_retry_problems(merge_job)
+    for problem in problems:
+        fail(problem)
+    if not problems:
+        ok("the merge retry re-checks for a stop request before it merges again")
+    # Self-test: the check must fire when the re-check is missing.
+    mutated = [line.replace("board_stop_check.py", "board_stop_gone.py") for line in merge_job]
+    if not stop_recheck_before_retry_problems(mutated):
+        fail("the retry stop re-check check passes with the re-check removed")
+
+
 def main():
     if not os.path.isdir(FIXTURES_DIR):
         fail("fixtures directory {0} does not exist".format(FIXTURES_DIR))
     else:
         check_decision_fixtures()
+        check_bump_evidence_fixtures()
         check_refusal_fixtures()
     check_transient_refusals()
-    check_bump_pick_and_dedup()
+    check_outcome_dedup()
     check_round2_findings()
     check_quoted_verification_record()
     check_marker_round_and_verdict()
@@ -1409,11 +1651,13 @@ def main():
     check_unscoped_merge_claims()
     check_handover_claims_self_test()
     check_handover_claims()
+    check_step_script_merge_self_test()
     check_board_loop()
     check_readiness_head_binding()
     check_review_head_binding()
     check_pass2_findings()
-    check_stalled_tracking_issue()
+    check_retry_stop_recheck()
+    check_no_bump_merge_path()
     check_889_findings()
     check_merged_proof_disposition()
     check_merge_contract_marker_fields()

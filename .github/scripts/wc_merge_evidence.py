@@ -37,7 +37,7 @@ import board_merge  # noqa: E402
 import board_readiness  # noqa: E402
 import wc_board_status  # noqa: E402
 import lifecycle_merge_preconditions as lmp  # noqa: E402
-from wc_decided_alert_register import file_entry  # noqa: E402
+from wc_decided_alert_register import file_entry, touches_register  # noqa: E402
 import lifecycle_readiness  # noqa: E402
 import wc_lifecycle_review_marker  # noqa: E402
 import wc_shared_review  # noqa: E402
@@ -53,6 +53,13 @@ SECTION_ARTIFACT = "merge-evidence-section"
 WORKFLOW_FILE = "wing-commander-merge-evidence.yml"
 LEDGER_FILE = "ledger.json"
 SECTION_FILE = "merge-evidence-section.json"
+
+# Spec 147: the one home of the status name, the poster's environment and the
+# poster's kill switch. The ruleset file, the poster, the audit and the gates
+# read these; no other file spells the status name.
+STATUS_CONTEXT = "wing-commander/merge-evidence"
+STATUS_ENVIRONMENT = "merge-evidence-status"
+STATUS_KILL_SWITCH = "WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED"
 
 KINDS = ("bump", "board-fix", "final", "spec", "maintainer")
 RESULTS = ("met", "unmet", "not-read")
@@ -156,9 +163,18 @@ def _first_failing_entry(rollup, state_of):
     return None
 
 
+# Every other check is green and only the gate suite (lint) has not reported:
+# the lifecycle merge reports that as pending, since it clears on its own.
+GATE_SUITE_MISSING_REASON = "the gate suite (lint) is not among the green checks"
+
+
 def _checks_condition(rollup, rule):
     if rollup is None:
         return _cond("checks_green_with_gate_suite", "not-read", "the head's checks were not read")
+    # The status this verdict produces never feeds the next verdict (FR-012,
+    # research D7); the review gate's own status is left out for final PRs
+    # only (RULE_NO_GATE below), and counts for every other kind.
+    rollup = [e for e in rollup if e.get("context") != STATUS_CONTEXT]
     if rule == RULE_NO_GATE:
         green = lmp.checks_green_without_gate_status(rollup)
         gate = lmp.gate_suite_green_in_rollup(rollup)
@@ -174,7 +190,7 @@ def _checks_condition(rollup, rule):
                                     board_readiness._entry_state) or "a check is not green")
         return _cond("checks_green_with_gate_suite", "unmet", why)
     if not gate:
-        return _cond("checks_green_with_gate_suite", "unmet", "the gate suite (lint) is not among the green checks")
+        return _cond("checks_green_with_gate_suite", "unmet", GATE_SUITE_MISSING_REASON)
     return _cond("checks_green_with_gate_suite", "met")
 
 
@@ -388,6 +404,109 @@ def _ci_definition_condition(snap):
     return _cond(CI_DEFINITION_CONDITION, "met")
 
 
+REGISTER_CONDITION = "decided_alert_register_untouched"
+
+
+def _register_condition(snap):
+    """Moved from the mergers (FR-004, research D3a): a pull request that
+    touches the decided-alert register is left to the owner. The rule's one
+    home is wc_decided_alert_register."""
+    if snap.get("files") is None:
+        return _cond(REGISTER_CONDITION, "not-read", "the pull request's files were not read")
+    if touches_register(snap.get("files")):
+        return _cond(REGISTER_CONDITION, "unmet", "the pull request touches the decided-alert register")
+    return _cond(REGISTER_CONDITION, "met")
+
+
+def _backstop_condition(snap):
+    """Moved from board_merge (FR-004, D3a): the size-and-path backstop held
+    on the exact head. The measurement is the caller's input
+    (`backstop_holds`, `backstop_head`); absent, it was not read."""
+    if "backstop_holds" not in snap:
+        return _cond("size_path_backstop", "not-read", "the size-and-path backstop was not measured")
+    if snap.get("backstop_head") != snap.get("headRefOid") or not snap.get("headRefOid"):
+        return _cond("size_path_backstop", "unmet", "the backstop was measured at another commit")
+    if not snap.get("backstop_holds"):
+        return _cond("size_path_backstop", "unmet", "the size-and-path backstop does not hold on the final diff")
+    return _cond("size_path_backstop", "met")
+
+
+READINESS_DECISION_PREFIX = "decision: "
+
+
+def recorded_backstop(comments, bot_login):
+    """The board loop's backstop measurement as its readiness report on the
+    pull request recorded it (#1528): the newest App comment carrying a
+    `decision: {...}` line whose JSON names `head_sha` and `backstop_holds`,
+    as {"holds", "head"}; None when there is none. It reads the readiness
+    job's own measurement and never measures the diff."""
+    found = None
+    for comment in sorted((c for c in comments or [] if board_merge.is_app_user(c.get("user"), bot_login)),
+                          key=lambda c: c.get("created_at") or ""):
+        for line in (comment.get("body") or "").splitlines():
+            if not line.startswith(READINESS_DECISION_PREFIX):
+                continue
+            try:
+                decision = json.loads(line[len(READINESS_DECISION_PREFIX):])
+            except ValueError:
+                continue
+            if (isinstance(decision, dict) and isinstance(decision.get("head_sha"), str) and decision["head_sha"]
+                    and isinstance(decision.get("backstop_holds"), bool)):
+                found = {"holds": decision["backstop_holds"], "head": decision["head_sha"]}
+    return found
+
+
+def ledger_backstop(ledger, pr, head, merged_at):
+    """The backstop result the ledger recorded for `pr` at `head` by the
+    merge (#1528): the `backstop` of the newest record for (pr, head)
+    computed at or before `merged_at`, or None when there is no such record
+    or it carries none."""
+    prior = [r for r in (ledger or {}).get("records", {}).values()
+             if r.get("pr") == pr and r.get("head") == head and (r.get("computed_at") or "9") <= merged_at]
+    if not prior:
+        return None
+    backstop = max(prior, key=lambda r: r["computed_at"]).get("backstop")
+    if (isinstance(backstop, dict) and isinstance(backstop.get("holds"), bool)
+            and isinstance(backstop.get("head"), str) and backstop["head"]):
+        return backstop
+    return None
+
+
+def with_ledger_backstop(cut, ledger, merged_at):
+    """A merged PR's replay snapshot (cut_snapshot) with the backstop result
+    the ledger recorded at merge time (owner decision on #1528), so
+    evaluate() judges `size_path_backstop` from it; with no ledger record
+    the snapshot is returned unchanged and the condition stays unchecked."""
+    recorded = ledger_backstop(ledger, cut.get("number"), cut.get("headRefOid"), merged_at)
+    if recorded is not None:
+        cut["backstop_holds"], cut["backstop_head"] = recorded["holds"], recorded["head"]
+    return cut
+
+
+def _mergeable_condition(snap):
+    """Moved from lifecycle_merge_preconditions (FR-004, D3a): GitHub's own
+    `mergeable` at the exact head."""
+    value = snap.get("mergeable")
+    if value is None or value == "UNKNOWN":
+        # UNKNOWN is GitHub still computing right after a push: not read, so
+        # the verdict is no-verdict (wait), never a hard refusal.
+        return _cond("mergeable", "not-read", "GitHub's mergeable state was not read")
+    if value != "MERGEABLE":
+        return _cond("mergeable", "unmet", "GitHub reports the pull request as {0}".format(value))
+    return _cond("mergeable", "met")
+
+
+def _principle_x_condition(snap):
+    """Moved from lifecycle_merge_preconditions (FR-004, D3a): Principle X,
+    read from the default branch, names the register refusal."""
+    text = snap.get("constitution_text")
+    if text is None:
+        return _cond("principle_x_names_register", "not-read", "the default branch's constitution was not read")
+    if not lmp._register.principle_x_names_register(text):
+        return _cond("principle_x_names_register", "unmet", "Principle X does not name the register refusal")
+    return _cond("principle_x_names_register", "met")
+
+
 # The kinds whose conditions read records the pipeline App writes.
 APP_EVIDENCE_KINDS = ("bump", "board-fix", "final")
 
@@ -433,6 +552,16 @@ def evaluate(snap, bot_login, now, final_prefix="spec/", spec_prefix="spec-draft
         conditions += _review_round_conditions(snap, bot_login, base_branch)
     else:
         conditions.append(_cond("review_round_record", "unmet", NO_ROUND_RECORD_REASON))
+    if kind in APP_EVIDENCE_KINDS:
+        conditions.append(_register_condition(snap))
+    if kind == "board-fix" and (not snap.get("as_of") or "backstop_holds" in snap):
+        # A merged PR's audit replay (as_of set) reads the backstop result
+        # the ledger recorded at merge time (with_ledger_backstop, #1528);
+        # with no ledger record it carries none and is not re-asked.
+        conditions.append(_backstop_condition(snap))
+    elif kind == "final" and not snap.get("as_of"):
+        # Same exemption: a merged final PR's replay has neither field.
+        conditions += [_mergeable_condition(snap), _principle_x_condition(snap)]
     reported_conditions = [_ci_definition_condition(snap)]
     if not complete:
         # FR-005: nothing that depended on a part not read may report met.
@@ -632,6 +761,10 @@ def cut_snapshot(snap, merged_at):
     # lets _review_round_conditions leave out a run that completed after it.
     cut["as_of"] = merged_at
     cut["left_out"] = left_out
+    # A merged snapshot carries no backstop measurement of its own: only the
+    # ledger's recorded result may supply one (with_ledger_backstop, #1528).
+    cut.pop("backstop_holds", None)
+    cut.pop("backstop_head", None)
     return cut
 
 
@@ -698,8 +831,116 @@ def prune(ledger, pr_states, now):
 
 
 # ---- audit ----
-def build_audit_entry(pr_info, verdict, ledger):
-    """data-model.md "Audit entry". `verdict` is the as-of-merge VerdictRecord."""
+RULESET_STATES = ("no ruleset", "active", "active (bypass list not empty)", "active (integration_id not set)",
+                  "inactive (break-glass)", "not read")
+STATUS_STATES = ("present", "absent", "not read")
+
+
+def _same_slug(login, slug):
+    def norm(value):
+        value = (value or "").strip().lower()
+        return value[:-len("[bot]")] if value.endswith("[bot]") else value
+    return bool(slug) and norm(login) == norm(slug)
+
+
+def status_field(statuses, slug, merged_at):
+    """Spec 147 FR-018, data-model.md "Audit entry additions": was the head
+    carrying a passing `STATUS_CONTEXT` status from the posting identity when
+    it merged? `statuses` is the head's commit-status history (newest first,
+    each {context, state, creator.login, created_at}), or None when it could
+    not be read. Only the newest status of the name from the posting identity
+    created at or before the merge counts, so a later overwrite never rewrites
+    history; every status of the name is listed as found, a foreign one too,
+    which never counts."""
+    if statuses is None:
+        return {"state": "not read", "found": []}
+    named = [s for s in statuses if s.get("context") == STATUS_CONTEXT]
+    found = [{"context": s.get("context"), "state": s.get("state"),
+              "creator": (s.get("creator") or {}).get("login")} for s in named]
+    ours = [s for s in named if _same_slug((s.get("creator") or {}).get("login"), slug)
+            and str(s.get("created_at") or "") <= merged_at]
+    newest = ours[0] if ours else None
+    return {"state": "present" if newest and newest.get("state") == "success" else "absent", "found": found}
+
+
+def _ref_pattern_matches_main(pattern):
+    """Does a ruleset ref_name include/exclude entry cover `main`? The two
+    spellings of main, `~ALL`, and an fnmatch glob over the full ref."""
+    import fnmatch
+    if not isinstance(pattern, str):
+        return False
+    return pattern in ("~ALL", "~DEFAULT_BRANCH") or fnmatch.fnmatchcase("refs/heads/main", pattern)
+
+
+def ruleset_field(rulesets_at_merge):
+    """The ruleset state at the merge, from the rulesets as they stood then
+    (each a ruleset document with `enforcement`, `bypass_actors`, `rules` and
+    `conditions`), or None when they could not be read. Only a ruleset that
+    requires `STATUS_CONTEXT` on main counts; only `active` with an empty
+    bypass list is `active`; a read failure is `not read`, never `active`."""
+    if rulesets_at_merge is None:
+        return "not read"
+    states = []
+    for doc in rulesets_at_merge:
+        if doc.get("target") not in (None, "branch"):
+            continue  # a tag or push ruleset does not guard main
+        ref_name = ((doc.get("conditions") or {}).get("ref_name")) or {}
+        include = ref_name.get("include") or []
+        if any(_ref_pattern_matches_main(e) for e in ref_name.get("exclude") or []):
+            continue  # main is excluded
+        checks = [c for r in doc.get("rules") or [] if r.get("type") == "required_status_checks"
+                  for c in ((r.get("parameters") or {}).get("required_status_checks")) or []
+                  if c.get("context") == STATUS_CONTEXT]
+        if not checks or not any(_ref_pattern_matches_main(i) for i in include):
+            continue
+        if doc.get("enforcement") != "active":
+            states.append("inactive (break-glass)")
+        elif doc.get("bypass_actors"):
+            states.append("active (bypass list not empty)")
+        elif not any(isinstance(c.get("integration_id"), int) and not isinstance(c.get("integration_id"), bool)
+                     and c["integration_id"] > 0 for c in checks):
+            # No posting App pinned: any token with statuses:write could
+            # satisfy the check, so this is not enforcement.
+            states.append("active (integration_id not set)")
+        else:
+            states.append("active")
+    for state in ("active", "active (bypass list not empty)", "active (integration_id not set)",
+                  "inactive (break-glass)"):
+        if state in states:
+            return state
+    return "no ruleset"
+
+
+def ruleset_events(history, window):
+    """FR-020: the switch-offs, widened bypass lists and removed
+    requirements in the window. `history` is {ruleset name: [{updated_at,
+    ruleset}, ...]} oldest first; each change is compared with the version
+    before it. `requirement-removed` is a version after which the ruleset no
+    longer requires `STATUS_CONTEXT` on main (the rule or the context
+    dropped, or main left its ref_name), judged by ruleset_field. A ruleset
+    deleted outright leaves no history to read (contracts/
+    audit-enforcement.md)."""
+    events = []
+    for name, versions in sorted((history or {}).items()):
+        for before, after in zip(versions, versions[1:]):
+            at = after.get("updated_at") or ""
+            if not window["start"] <= at <= window["end"]:
+                continue
+            was, now = before.get("ruleset") or {}, after.get("ruleset") or {}
+            if was.get("enforcement") == "active" and now.get("enforcement") != "active":
+                events.append({"at": at, "ruleset": name, "change": "switched-off"})
+            if len(now.get("bypass_actors") or []) > len(was.get("bypass_actors") or []):
+                events.append({"at": at, "ruleset": name, "change": "bypass-widened"})
+            if ruleset_field([was]) != "no ruleset" and ruleset_field([now]) == "no ruleset":
+                events.append({"at": at, "ruleset": name, "change": "requirement-removed"})
+    return sorted(events, key=lambda e: (e["at"], e["ruleset"], e["change"]))
+
+
+def build_audit_entry(pr_info, verdict, ledger, enforcement=None):
+    """data-model.md "Audit entry". `verdict` is the as-of-merge VerdictRecord.
+    `enforcement` is {statuses, slug, rulesets} as read for this merge (each
+    None when it could not be read); only `status == present` with `ruleset ==
+    active` counts as enforced (FR-019)."""
     merged_at = pr_info["merged_at"]
     prior = [r for r in ledger["records"].values()
              if r["pr"] == pr_info["pr"] and r["head"] == pr_info["last_head"]
@@ -710,6 +951,10 @@ def build_audit_entry(pr_info, verdict, ledger):
              "last_head": pr_info["last_head"], "merged_at": merged_at, "merged_by": pr_info["merged_by"],
              "verdict_as_of_merge": verdict, "mark": "recorded" if latest else "reconstructed",
              "prior_record_result": None, "decision_record": None}
+    enforcement = enforcement or {}
+    entry["status"] = status_field(enforcement.get("statuses"), enforcement.get("slug"), merged_at)
+    entry["ruleset"] = ruleset_field(enforcement.get("rulesets"))
+    entry["enforced"] = entry["status"]["state"] == "present" and entry["ruleset"] == "active"
     if latest and (result_of(latest) != result_of(verdict) or latest.get("first_unmet") != verdict.get("first_unmet")):
         entry["prior_record_result"] = {"result": result_of(latest), "first_unmet": latest.get("first_unmet")}
     decisions = [r for r in verdict.get("reported") or [] if r["kind"] == "decision-record"]
@@ -740,6 +985,9 @@ def _line(entry):
         text += "; INCOMPLETE ({0})".format("; ".join(v.get("not_read") or []))
     if entry.get("decision_record"):
         text += "; decision record: {0}".format(entry["decision_record"])
+    if "enforced" in entry:
+        text += "; enforced: {0} (status {1}, ruleset {2})".format(
+            "yes" if entry["enforced"] else "no", entry["status"]["state"], entry["ruleset"])
     return text
 
 
@@ -775,10 +1023,15 @@ def render_markdown(section, names_only=False):
                        "" if v.get("complete") else "; INCOMPLETE ({0})".format("; ".join(v.get("not_read") or []))))
     if not section["open_verdicts"]:
         out.append("None.")
+    events = section.get("ruleset_events") or []
+    if events:
+        out += ["", "**Ruleset changes ({0})**".format(len(events)), ""]
+        out += ["- ruleset `{0}` {1} at {2}".format(e["ruleset"], e["change"], e["at"]) for e in events]
     return "\n".join(out) + "\n"
 
 
-def build_section(entries, unpaired, open_verdicts, window, now, ledger, rebuilt_from_ledger_at=None):
+def build_section(entries, unpaired, open_verdicts, window, now, ledger, rebuilt_from_ledger_at=None,
+                  ruleset_events=None):
     # FR-024: a fixed 30 days from the ledger's first write, never from a
     # record, since records are replaced hourly and pruned.
     first = ledger.get("first_written_at")
@@ -792,7 +1045,8 @@ def build_section(entries, unpaired, open_verdicts, window, now, ledger, rebuilt
               "unmet": sum(1 for e in entries if result_of(e["verdict_as_of_merge"]) != "met")}
     section = {"schema": 1, "status": "built", "built_at": now, "window": window,
                "watching_ends": ends, "ledger_written_at": ledger.get("written_at"),
-               "entries": entries, "unpaired": unpaired, "open_verdicts": open_verdicts, "counts": counts}
+               "entries": entries, "unpaired": unpaired, "open_verdicts": open_verdicts, "counts": counts,
+               "ruleset_events": ruleset_events or []}
     section["full"] = render_markdown(section)
     section["names_only"] = render_markdown(section, names_only=True)
     return section
@@ -938,6 +1192,17 @@ def _extend_with_evidence(repo, snap, bot_login, not_read, base_branch=None, fin
     kind = _assign_once(snap, bot_login, final_prefix, spec_prefix, base_branch)
     if kind == "maintainer":
         _read_shared_review_runs(repo, snap, bot_login, actions_token, not_read)
+    if kind == "final":
+        try:
+            snap["mergeable"] = json.loads(_gh_ok(["pr", "view", str(snap["number"]), "-R", repo, "--json",
+                                                   "mergeable"])).get("mergeable")
+            snap["constitution_text"] = _gh_ok(
+                ["api", "-H", "Accept: application/vnd.github.raw",
+                 "repos/{0}/contents/{1}?ref={2}".format(repo, board_merge.CONSTITUTION_PATH,
+                                                        base_branch or "main")])
+        except (subprocess.CalledProcessError, ValueError) as exc:
+            not_read.append("mergeable state or constitution: {0}".format(
+                (getattr(exc, "stderr", "") or str(exc)).strip()))
     issue = linked_issue(kind, snap, repo)
     snap["issue_comments"] = None
     snap["labels"] = None
@@ -957,35 +1222,165 @@ def _extend_with_evidence(repo, snap, bot_login, not_read, base_branch=None, fin
 def collect(repo, bot_login, actions_token=None, default_branch="main", final_prefix="spec/",
             spec_prefix="spec-draft/"):
     """FR-004: a fresh whole snapshot per open PR head into the default branch."""
-    snapshots = []
     prs = board_merge.gh_items("repos/{0}/pulls?state=open&base={1}&per_page=100".format(repo, default_branch))
-    for pr in prs:
-        not_read = []
-        try:
-            snap = board_merge.fetch_snapshot(repo, pr["number"], bot_login, actions_token)
-            snap["number"] = pr["number"]
-            snap["pr_url"] = pr_url(repo, pr["number"])
-            snap["not_read"] = not_read
-            _extend_with_evidence(repo, snap, bot_login, not_read, default_branch, final_prefix, spec_prefix,
-                                  actions_token)
-            # When this PR's snapshot was read, taken after the read: the
-            # record's time (#1173 round 5, finding 6).
-            snap["read_at"] = _now()
-        except (subprocess.CalledProcessError, ValueError) as exc:
-            snap = {"number": pr["number"], "headRefOid": (pr.get("head") or {}).get("sha"),
-                    "headRefName": (pr.get("head") or {}).get("ref"), "baseRefName": default_branch,
-                    "statusCheckRollup": None,
-                    "author": {"login": (pr.get("user") or {}).get("login"),
-                               "is_bot": (pr.get("user") or {}).get("type") == "Bot"},
-                    "body": pr.get("body") or "",
-                    "cross_repository": ((pr.get("head") or {}).get("repo") or {}).get("full_name") != repo,
-                    "not_read": ["the snapshot: {0}".format((getattr(exc, "stderr", "") or str(exc)).strip())]}
-            # The kind from what the PR list itself shows, so a read error
-            # does not file the record under 'maintainer' by default.
-            _assign_once(snap, bot_login, final_prefix, spec_prefix, default_branch)
-            snap["read_at"] = _now()
-        snapshots.append(snap)
-    return snapshots
+    return [_collect_pr(repo, pr, bot_login, actions_token, default_branch, final_prefix, spec_prefix)
+            for pr in prs]
+
+
+def _collect_pr(repo, pr, bot_login, actions_token, default_branch, final_prefix, spec_prefix):
+    """One open PR's snapshot (the body of collect(), shared with fresh_verdict())."""
+    not_read = []
+    try:
+        snap = board_merge.fetch_snapshot(repo, pr["number"], bot_login, actions_token)
+        snap["number"] = pr["number"]
+        snap["pr_url"] = pr_url(repo, pr["number"])
+        snap["not_read"] = not_read
+        _extend_with_evidence(repo, snap, bot_login, not_read, default_branch, final_prefix, spec_prefix,
+                              actions_token)
+        # When this PR's snapshot was read, taken after the read: the
+        # record's time (#1173 round 5, finding 6).
+        snap["read_at"] = _now()
+    except (subprocess.CalledProcessError, ValueError) as exc:
+        snap = {"number": pr["number"], "headRefOid": (pr.get("head") or {}).get("sha"),
+                "headRefName": (pr.get("head") or {}).get("ref"), "baseRefName": default_branch,
+                "statusCheckRollup": None,
+                "author": {"login": (pr.get("user") or {}).get("login"),
+                           "is_bot": (pr.get("user") or {}).get("type") == "Bot"},
+                "body": pr.get("body") or "",
+                "cross_repository": ((pr.get("head") or {}).get("repo") or {}).get("full_name") != repo,
+                "not_read": ["the snapshot: {0}".format((getattr(exc, "stderr", "") or str(exc)).strip())]}
+        # The kind from what the PR list itself shows, so a read error
+        # does not file the record under 'maintainer' by default.
+        _assign_once(snap, bot_login, final_prefix, spec_prefix, default_branch)
+        snap["read_at"] = _now()
+    return snap
+
+
+def _head_now(repo, number):
+    """The PR's head sha right now, or None when it cannot be read."""
+    try:
+        return (json.loads(_gh_ok(["api", "repos/{0}/pulls/{1}".format(repo, number)])).get("head") or {}).get("sha")
+    except (subprocess.CalledProcessError, ValueError):
+        return None
+
+
+def _read_pr(repo, pr):
+    """The open PR's REST item, or None when it cannot be read."""
+    return _gh_json(["api", "repos/{0}/pulls/{1}".format(repo, pr)], "gh api pulls")
+
+
+# fresh_verdict(backstop=RECORDED_BACKSTOP): read the board loop's own
+# measurement off the PR (recorded_backstop), as the verdict CLI does.
+RECORDED_BACKSTOP = "recorded"
+
+
+def fresh_verdict(repo, pr, bot_login, default_branch=None, final_prefix=None, spec_prefix=None,
+                  actions_token=None, head=None, collect_pr=None, head_now=None, read_pr=None,
+                  backstop=None):
+    """FR-003: the one fresh verdict every merger and the poster read. Reads
+    one PR now, evaluates it, re-reads its head, and returns
+    {verdict, outcome, read_at, reason}. outcome is `pass`, `unmet`, or
+    `no-verdict` (unreadable, incomplete, head moved, or `head` not the
+    PR's head). Never reads the ledger. `collect_pr` and `head_now` are the
+    reads, replaceable by a test. The prefixes default to the configured
+    FINAL_PREFIX / SPEC_PREFIX, as the CLI and the poster honour them; the
+    default branch, unless given, is the repository's own as the PR's base
+    repository names it, so every merger reads the same branch the status
+    plan does. `backstop` is a {holds, head} measurement, RECORDED_BACKSTOP
+    for the one the board loop's readiness report recorded on the PR, or
+    None (a board-fix verdict then reads it as not measured)."""
+    collect_pr = collect_pr or _collect_pr
+    head_now = head_now or _head_now
+    read_pr = read_pr or _read_pr
+    final_prefix = final_prefix or os.environ.get("FINAL_PREFIX") or "spec/"
+    spec_prefix = spec_prefix or os.environ.get("SPEC_PREFIX") or "spec-draft/"
+    read_at = _now()
+
+    def no_verdict(reason, verdict=None):
+        return {"verdict": verdict, "outcome": "no-verdict", "read_at": read_at, "reason": reason}
+
+    try:
+        item = read_pr(repo, pr)
+        if item is None:
+            return no_verdict("the pull request could not be read")
+        default_branch = (default_branch or ((item.get("base") or {}).get("repo") or {}).get("default_branch")
+                          or os.environ.get("DEFAULT_BRANCH") or "main")
+        snap = collect_pr(repo, item, bot_login, actions_token, default_branch, final_prefix, spec_prefix)
+        if backstop == RECORDED_BACKSTOP:
+            backstop = recorded_backstop(snap.get("comments"), bot_login)
+        if backstop:
+            # The caller's measurement (the board loop's readiness job) and
+            # the head it was taken at; absent, a board-fix verdict reads
+            # the backstop as not measured and is no verdict.
+            snap["backstop_holds"] = bool(backstop.get("holds"))
+            snap["backstop_head"] = backstop.get("head")
+        verdict = validate_record(evaluate(snap, bot_login, snap.get("read_at") or _now(), final_prefix,
+                                           spec_prefix, default_branch))
+    except (subprocess.CalledProcessError, ValueError, RecordError) as exc:
+        return no_verdict("the verdict could not be computed: {0}".format(
+            (getattr(exc, "stderr", "") or str(exc)).strip()))
+    if not verdict["complete"]:
+        return no_verdict("incomplete: " + "; ".join(verdict["not_read"]), verdict)
+    current = head_now(repo, pr)
+    if not current:
+        return no_verdict("the head could not be re-read", verdict)
+    if current != verdict["head"]:
+        return no_verdict("the head moved from {0} to {1}".format(verdict["head"][:12], current[:12]), verdict)
+    if head and head != current:
+        return no_verdict("the head is {0}, not the {1} asked about".format(current[:12], head[:12]), verdict)
+    if verdict["first_unmet"] is not None:
+        first = next((c for c in verdict["conditions"] if c["name"] == verdict["first_unmet"]), {})
+        if first.get("result") == "not-read":
+            # A part not read (e.g. mergeable UNKNOWN right after a push)
+            # is wait-and-retry, not a refusal.
+            return no_verdict("not read: " + verdict["first_unmet"], verdict)
+        return {"verdict": verdict, "outcome": "unmet", "read_at": read_at, "reason": verdict["first_unmet"]}
+    return {"verdict": verdict, "outcome": "pass", "read_at": read_at, "reason": ""}
+
+
+POST_PLAN_FILE = "post-plan.json"
+POST_PLAN_OUTCOMES = ("pass", "unmet", "no-verdict")
+
+
+def plan_entry(verdict):
+    """One post-plan entry (data-model.md "Post plan") from a validated
+    verdict: an incomplete verdict is `no-verdict`, never a pass."""
+    if not verdict["complete"]:
+        outcome = "no-verdict"
+    else:
+        outcome = "unmet" if verdict["first_unmet"] is not None else "pass"
+    return {"pr": verdict["pr"], "head": verdict["head"], "outcome": outcome,
+            "first_unmet": verdict["first_unmet"] if outcome == "unmet" else None}
+
+
+def _defer_backstop(snap):
+    """The status plan and the ledger have no diff measurement (only the board
+    loop's readiness job measures the size-and-path backstop), so a board-fix
+    PR would never leave `not-read`. They treat it as held at this head; the
+    board-fix merger re-evaluates with its own measurement
+    (`fresh_verdict(backstop=...)`) and refuses when it does not hold."""
+    snap.setdefault("backstop_holds", True)
+    snap.setdefault("backstop_head", snap.get("headRefOid"))
+    return snap
+
+
+def build_post_plan(repo, bot_login, default_branch, out_path, final_prefix="spec/", spec_prefix="spec-draft/",
+                    actions_token=None, collect_prs=None, now=None):
+    """FR-008: a fresh verdict for every open PR into the default branch,
+    written as `post-plan.json` for the posting job. Reads only; the job
+    that posts re-reads each head and treats this file as data."""
+    check_rate_limit()
+    collect_prs = collect_prs or collect
+    entries = []
+    for snap in collect_prs(repo, bot_login, actions_token, default_branch, final_prefix, spec_prefix):
+        _defer_backstop(snap)
+        record =validate_record(evaluate(snap, bot_login, snap.get("read_at") or _now(), final_prefix,
+                                          spec_prefix, default_branch))
+        entries.append(plan_entry(record))
+    plan = {"schema": 1, "computed_at": now or _now(), "default_branch": default_branch, "entries": entries}
+    with open(out_path, "w", encoding="utf-8") as fh:
+        json.dump(plan, fh, sort_keys=True, indent=1)
+    return plan
 
 
 def _pr_state(repo, number):
@@ -1010,13 +1405,20 @@ def run_verdicts(repo, bot_login, default_branch, out_path, final_prefix, spec_p
     for snap in collect(repo, bot_login, os.environ.get("WC_ACTIONS_TOKEN") or None, default_branch,
                         final_prefix, spec_prefix):
         open_prs.add(snap["number"])
+        _defer_backstop(snap)
         # Each record carries the time its own snapshot was read, never the
         # run's start, so a PR merged mid-run is never "recorded" from
         # evidence read after its merge.
         # A record that breaks the VerdictRecord shape fails the run before
         # it reaches the ledger (RecordError).
-        replace_record(ledger, validate_record(evaluate(snap, bot_login, snap.get("read_at") or _now(), final_prefix,
-                                                        spec_prefix, default_branch)))
+        record = validate_record(evaluate(snap, bot_login, snap.get("read_at") or _now(), final_prefix,
+                                          spec_prefix, default_branch))
+        if record["kind"] == "board-fix":
+            # The board loop's own measurement, as its readiness report on
+            # the PR recorded it; the audit replay reads it back (#1528).
+            # The record's conditions keep the deferred backstop above.
+            record["backstop"] = recorded_backstop(snap.get("comments"), bot_login)
+        replace_record(ledger, record)
     states = {}
     for pr in sorted({r["pr"] for r in ledger["records"].values()} - open_prs):
         try:
@@ -1146,12 +1548,64 @@ def capture_corpus(repo, bot_login, window, default_branch="main", final_prefix=
             "window": window, "captured_at": _now(), "merges": merges}
 
 
+def read_ruleset_versions(repo, token, gh_json=None):
+    """FR-018: every ruleset of the repository with its change history, as
+    {name: [{updated_at, ruleset}, ...]} oldest first, read with the audit's
+    own Administration-read token. None when there is no token or any read
+    fails, so every entry then reads `not read` and never `active`."""
+    if not token:
+        return None
+
+    def default_gh_json(path):
+        proc = subprocess.run(["gh", "api", path], capture_output=True, text=True, check=True,
+                              env=dict(os.environ, GH_TOKEN=token))
+        return json.loads(proc.stdout)
+
+    gh_json = gh_json or default_gh_json
+    try:
+        out = {}
+        for item in gh_json("repos/{0}/rulesets?per_page=100".format(repo)):
+            base = "repos/{0}/rulesets/{1}".format(repo, item["id"])
+            versions = []
+            for ver in gh_json(base + "/history?per_page=100"):
+                state = (gh_json("{0}/history/{1}".format(base, ver["version_id"])) or {}).get("state") or {}
+                versions.append({"updated_at": ver.get("updated_at") or "", "ruleset": state})
+            versions.sort(key=lambda v: v["updated_at"])
+            out[item.get("name") or str(item["id"])] = versions
+        return out
+    except (subprocess.CalledProcessError, ValueError, KeyError, TypeError, OSError):
+        return None
+
+
+def rulesets_at(versions_by_name, merged_at):
+    """The rulesets as they stood at `merged_at`: each one's newest version at
+    or before it (a ruleset made later is not among them). None stays None."""
+    if versions_by_name is None:
+        return None
+    out = []
+    for versions in versions_by_name.values():
+        before = [v for v in versions if v["updated_at"] <= merged_at]
+        if before:
+            out.append(before[-1]["ruleset"])
+    return out
+
+
+def _head_statuses(repo, sha):
+    """The head's whole commit-status history, newest first, or None."""
+    try:
+        return board_merge.gh_items("repos/{0}/commits/{1}/statuses?per_page=100".format(repo, sha))
+    except (subprocess.CalledProcessError, ValueError):
+        return None
+
+
 def run_audit(repo, bot_login, default_branch, out_path, final_prefix, spec_prefix, window=None):
     """Rebuilds the whole window; `window` is supplied by a test only (FR-012)."""
     check_rate_limit()
     import tempfile
     now = _now()
     window = window or window_bounds(now)
+    versions = read_ruleset_versions(repo, os.environ.get("WC_ADMIN_TOKEN") or None)
+    slug = os.environ.get("STATUS_APP_SLUG") or ""
     with tempfile.TemporaryDirectory() as tmp:
         path = download_ledger(repo, default_branch, tmp)
         ledger, _found = load_ledger(path)
@@ -1165,10 +1619,13 @@ def run_audit(repo, bot_login, default_branch, out_path, final_prefix, spec_pref
             continue
         info = _merge_info(pull)
         merged.append(info)
-        snap = cut_snapshot(_merged_snapshot(repo, pull, bot_login, token, final_prefix, spec_prefix, default_branch),
-                            pull["merged_at"])
+        snap = with_ledger_backstop(
+            cut_snapshot(_merged_snapshot(repo, pull, bot_login, token, final_prefix, spec_prefix, default_branch),
+                         pull["merged_at"]), ledger, pull["merged_at"])
         verdict = validate_record(evaluate(snap, bot_login, now, final_prefix, spec_prefix, default_branch))
-        entries.append(build_audit_entry(info, verdict, ledger))
+        entries.append(build_audit_entry(info, verdict, ledger, {
+            "statuses": _head_statuses(repo, info["last_head"]), "slug": slug,
+            "rulesets": rulesets_at(versions, pull["merged_at"])}))
     entries.sort(key=lambda e: e["merged_at"], reverse=True)
     log = _run(["git", "log", "--first-parent", "--since", window["start"],
                                                 "--format=%H%x09%an%x09%cn%x09%cI", "origin/" + default_branch])
@@ -1187,7 +1644,8 @@ def run_audit(repo, bot_login, default_branch, out_path, final_prefix, spec_pref
             unpaired.append(dict(c, unchecked=True))
         elif not paired:
             unpaired.append(c)
-    section = build_section(entries, unpaired, open_verdicts, window, now, ledger)
+    section = build_section(entries, unpaired, open_verdicts, window, now, ledger,
+                            ruleset_events=ruleset_events(versions, window))
     with open(out_path, "w", encoding="utf-8") as fh:
         json.dump(section, fh, sort_keys=True, indent=1)
     return section
@@ -1258,14 +1716,24 @@ def _closed_pulls_since(repo, default_branch, start, read=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("collect", "verdicts", "audit"):
+    for name in ("collect", "verdicts", "audit", "post-plan"):
         p = sub.add_parser(name)
         p.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY"))
         p.add_argument("--bot-login", default=os.environ.get("BOT_LOGIN", ""))
         p.add_argument("--default-branch", default="main")
         p.add_argument("--final-prefix", default=os.environ.get("FINAL_PREFIX") or "spec/")
         p.add_argument("--spec-prefix", default=os.environ.get("SPEC_PREFIX") or "spec-draft/")
-        p.add_argument("--out", default={"verdicts": LEDGER_FILE, "audit": SECTION_FILE}.get(name, "-"))
+        p.add_argument("--out", default={"verdicts": LEDGER_FILE, "audit": SECTION_FILE,
+                                         "post-plan": POST_PLAN_FILE}.get(name, "-"))
+    ver = sub.add_parser("verdict", help="print the fresh verdict for one PR (exit 0 pass, 1 unmet, 2 no verdict)")
+    ver.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY"))
+    ver.add_argument("--bot-login", default=os.environ.get("BOT_LOGIN", ""))
+    # Unset: the repository's own default branch, read off the PR.
+    ver.add_argument("--default-branch", default=None)
+    ver.add_argument("--final-prefix", default=os.environ.get("FINAL_PREFIX") or "spec/")
+    ver.add_argument("--spec-prefix", default=os.environ.get("SPEC_PREFIX") or "spec-draft/")
+    ver.add_argument("--pr", type=int, required=True)
+    ver.add_argument("--head", default=None)
     # The SC-003 corpus (maintainer only); its window is the replay's, never a report's.
     cap = sub.add_parser("capture", help="write the SC-003 replay corpus (maintainer only)")
     cap.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY"))
@@ -1277,6 +1745,17 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not args.repo:
         parser.error("--repo or GITHUB_REPOSITORY is required")
+    if args.command == "verdict":
+        # A board-fix PR's backstop is the readiness job's measurement as
+        # its report recorded it, the one the ledger keeps (#1528); none
+        # recorded, or one taken at another head, is no pass.
+        result = fresh_verdict(args.repo, args.pr, args.bot_login, args.default_branch, args.final_prefix,
+                               args.spec_prefix, os.environ.get("WC_ACTIONS_TOKEN") or None, args.head,
+                               backstop=RECORDED_BACKSTOP)
+        print(json.dumps(result, sort_keys=True))
+        print("merge verdict for #{0}: {1}{2}".format(args.pr, result["outcome"],
+                                                      " ({0})".format(result["reason"]) if result["reason"] else ""))
+        return {"pass": 0, "unmet": 1}.get(result["outcome"], 2)
     if args.command == "capture":
         doc = capture_corpus(args.repo, args.bot_login, {"start": args.start, "end": args.end}, args.default_branch,
                              actions_token=os.environ.get("WC_ACTIONS_TOKEN") or None)
@@ -1287,6 +1766,9 @@ def main(argv=None):
     elif args.command == "collect":
         json.dump(collect(args.repo, args.bot_login, os.environ.get("WC_ACTIONS_TOKEN") or None,
                           args.default_branch, args.final_prefix, args.spec_prefix), sys.stdout)
+    elif args.command == "post-plan":
+        build_post_plan(args.repo, args.bot_login, args.default_branch, args.out, args.final_prefix,
+                        args.spec_prefix, os.environ.get("WC_ACTIONS_TOKEN") or None)
     elif args.command == "verdicts":
         run_verdicts(args.repo, args.bot_login, args.default_branch, args.out, args.final_prefix,
                      args.spec_prefix, os.environ.get("GITHUB_RUN_ID"))

@@ -392,7 +392,37 @@ def check_workflow():
     problems = check_workflow_env(text, registry)
     if not check_workflow_env(re.sub(r"^\s*METRICS_BRANCH:.*$", "", text, flags=re.M), registry):
         problems.append("self-check: a workflow env missing a registry switch is not noticed")
+    problems += check_guard_switches(registry, _workflow_text)
+    unregistered = copy.deepcopy(registry)
+    for e in unregistered:
+        if e["name"] == "merge-evidence status":
+            e["kill_switch"] = None
+    if not check_guard_switches(unregistered, _workflow_text):
+        problems.append("self-check: a watch-guard switch the registry leaves out is not noticed (#1533)")
     return problems + check_workflow_text(text, artifact) + check_workflow_fixtures(text, artifact)
+
+
+def _workflow_text(name):
+    path = os.path.join(REPO, ".github", "workflows", name)
+    if not os.path.exists(path):
+        return ""
+    with open(path, encoding="utf-8") as fp:
+        return fp.read()
+
+
+def check_guard_switches(registry, read_text):
+    """#1533: a kill switch a registered workflow honours through its guard
+    (`switch-name: WING_COMMANDER_*_PAUSED`) must be the entry's kill_switch,
+    or setting it reads as unpaused or stale instead of paused."""
+    problems = []
+    for e in registry:
+        for ref in e.get("workflows") or []:
+            for name in sorted(set(re.findall(r"^\s*switch-name:\s*(WING_COMMANDER_\w+_PAUSED)\s*$",
+                                              read_text(ref["file"]), re.M))):
+                if name != e.get("kill_switch"):
+                    problems.append("{0}: {1} honours {2} but the registry's kill_switch is {3}".format(
+                        e["name"], ref["file"], name, e.get("kill_switch")))
+    return problems
 
 
 def check_workflow_env(text, registry):
@@ -680,7 +710,7 @@ def triage_close_grounds_reached(module):
     calling it with each evidence check stubbed to fire in turn (and none, to
     check the no-evidence path closes nothing). The module's own evidence
     checks are restored afterwards."""
-    saved = (module.check_rate_limit, module.check_action_bump)
+    saved = (module.check_rate_limit, module.check_action_bump, module.check_red_main_green)
     grounds = set()
     with tempfile.TemporaryDirectory() as tmp:
         transcript = os.path.join(tmp, "transcript.jsonl")
@@ -690,14 +720,17 @@ def triage_close_grounds_reached(module):
                  "cited_run_transcript_path": transcript, "cited_run_workflow_path": "x.yml",
                  "workflow_files": ["x.yml"], "agent_proposal": {}}
         try:
-            for rate, bump in ((None, None), ({"stub": 1}, None), (None, {"stub": 1})):
+            for rate, bump, red in ((None, None, None), ({"stub": 1}, None, None),
+                                    (None, {"stub": 1}, None), (None, None, {"stub": 1})):
                 module.check_rate_limit = lambda _path, r=rate: r
                 module.check_action_bump = lambda *_a, b=bump: b
+                module.check_red_main_green = lambda _red_main, g=red: g
                 got = module.triage(dict(issue), issue["cited_run_url"])
                 if got.get("outcome") == "closed":
                     grounds.add(got.get("ground"))
         finally:
-            module.check_rate_limit, module.check_action_bump = saved
+            (module.check_rate_limit, module.check_action_bump,
+             module.check_red_main_green) = saved
     return grounds
 
 
@@ -770,6 +803,7 @@ def check_shared_sources():
         problems.append("board_triage.triage() closes on grounds {0}, but TRIAGE_CLOSE_GROUNDS is {1}".format(
             sorted(closed), list(board_triage.TRIAGE_CLOSE_GROUNDS)))
     fake = types.SimpleNamespace(check_rate_limit=None, check_action_bump=None,
+                                 check_red_main_green=None,
                                  triage=lambda issue, run: {"outcome": "closed", "ground": "new_ground"})
     if triage_close_grounds_reached(fake) != {"new_ground"}:
         problems.append("self-check: a triage() that closes on a new ground is not noticed")

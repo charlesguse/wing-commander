@@ -2505,6 +2505,7 @@ jobs:
               "wc_push_from_shim",  # _shared/git-push-hardening.sh (spec 095)
               "wc_current_branch",  # _shared/git-push-hardening.sh (spec 095)
               "kv",                 # _shared/kv.sh (read-spec-meta.sh sources it)
+              "wc_fetch_release_source",    # _shared/candidate-output.sh (spec 136)
           }
           NOT_A_COMMAND = ALWAYS_AVAILABLE | SHARED_SHELL_FUNCTIONS | {
               "[", "[[", "]]", "]", "{", "}", "DOLLARSUBST", "GHEXPR"}
@@ -3109,6 +3110,17 @@ jobs:
         if: "!cancelled()"
         run: python3 .github/scripts/verify-sentinel-collector.py
 
+      # Gate 206 — GitHub refuses to start a workflow file over 512,000
+      # bytes, silently: board-loop.yml reached 516,111 with #1530 and every
+      # run since failed to start while actionlint and every gate passed.
+      # Fails any workflow or composite action over 490,000 bytes.
+      - name: Gate 206 — no workflow or composite action nears GitHub's file size limit
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-workflow-size.py
+      - name: Gate 206 self-test — a synthetic oversize workflow and composite each fail
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-workflow-size.py --self-test
+
   lint-shard-3:
     if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -3372,6 +3384,15 @@ jobs:
       - name: Gate 61 self-test — a pasted copy and a dropped call each fail
         if: "!cancelled()"
         run: python3 .github/scripts/verify-spec-meta-single-home.py --self-test
+
+      # Approval point (specs/137-spec-off-main, contracts/approval-point.md):
+      # wc_approval_point.py record/verify/diff against checked-in fixtures.
+      - name: Approval point tool behaves per its contract
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-approval-point.py
+      - name: Series spec layout is wired consistently
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-series-layout-wiring.py
 
       # Gate 62 — specs/054-e2e-container-coverage (research.md D6, FR-019):
       # Gate 186's drift check is purely textual (it compares the embedded
@@ -3803,12 +3824,47 @@ jobs:
         if: "!cancelled()"
         run: python3 .github/scripts/verify-proof-list.py
 
+      # The merge re-drive step (specs/141-merge-candidate-redrive) decides
+      # every merge by code in merge_redrive.py and posts a candidate, never
+      # a proof. Not numbered: gate numbers are allocated by hand and collide
+      # (#773).
+      - name: Merge re-drive decides every merge by code and never claims a proof
+        if: "!cancelled()"
+        env:
+          # The push filter must name it (unset on a schedule: "main").
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: python3 .github/scripts/verify-merge-redrive.py
+
       # The merge evidence audit (specs/125-merge-evidence-audit) records one
       # verdict per pull-request head by code and only watches. Not numbered:
       # gate numbers are allocated by hand and collide (#773).
       - name: Merge evidence audit records every verdict by code and only watches
         if: "!cancelled()"
         run: python3 .github/scripts/verify-merge-evidence.py
+
+      # Every merger decides from the one fresh merge-evidence verdict
+      # (specs/147-merge-verdict-check): board_merge.py and
+      # lifecycle_merge_preconditions.py keep only their switches. Not
+      # numbered: gate numbers are allocated by hand and collide (#773).
+      - name: Mergers decide solely from the fresh merge-evidence verdict
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-merge-verdict-single-home.py
+
+      # The merge-evidence status (specs/147-merge-verdict-check): the posting
+      # credential lives in one job that meets no pull-request code, and its
+      # only write is a commit status. Not numbered: gate numbers are
+      # allocated by hand and collide (#773).
+      - name: Merge-evidence status posts only a commit status, from a job that runs no pull-request code
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-merge-evidence-status.py
+
+      # The shipped ruleset only describes enforcement (specs/147-merge-verdict-check):
+      # main only, the status required, no bypass, and nothing under .github/
+      # applies it. Not numbered: gate numbers are allocated by hand and
+      # collide (#773).
+      - name: Shipped merge-evidence ruleset matches its contract and nothing applies it
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-merge-evidence-ruleset.py
 
       # The decided-alert dismissal path (specs/138-auto-dismiss-decided-alerts)
       # runs only on schedule and workflow_dispatch, in two main-only jobs:
@@ -3839,6 +3895,14 @@ jobs:
       - name: Auto-release poll merges a stage's PR only after the stage reports it
         if: "!cancelled()"
         run: python3 .github/scripts/verify-auto-release-gate-waits-for-stage.py
+
+      # auto-release.yml's poll merges the final PR only after the issue's
+      # current finalize run completed successfully, so the merge cannot
+      # strand finalize's last write (specs/143-finalize-merge-ordering).
+      # Not numbered, as above.
+      - name: Auto-release poll merges the final PR only after the issue's finalize run succeeds
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-auto-release-merge-waits-for-finalize-run.py
 
       # auto-release.yml's verify-e2e calls the stages through a run-scoped
       # annotated tag on the verified head, the shape of an adopter's `@v2`
@@ -4385,6 +4449,18 @@ jobs:
       - name: Gate 102 — a directed proof run never conflicts with the item it is proving
         if: "!cancelled()"
         run: python3 .github/scripts/verify-directed-proof-no-item-conflict.py
+
+      # Gate 201 — specs/148-directed-run-exclusion (FR-008, SC-001..SC-005):
+      # a directed triage/review/readiness run applies the board exclusion
+      # through board_eligibility.directed_admission() alone, every aimable
+      # stage takes a side in DIRECTED_EXCLUSION, and a stand-down is never
+      # recorded as proof.
+      - name: Gate 201 — a directed board-loop run honours board exclusion, every aimable stage takes a side
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-directed-run-exclusion.py
+      - name: Gate 201 self-test — an inlined rule, an ungated checked stage, an override input, a missing job, a missing or extra table row, an exempt stage with no reason and a checked stage with no gate each fail
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-directed-run-exclusion.py --self-test
 
       # Gate 120 — #569: the dedup key's rule (data-model.md's Fingerprint
       # fenced block) and its shipped implementation
@@ -4964,6 +5040,17 @@ jobs:
         if: "!cancelled()"
         run: python3 .github/scripts/verify-board-backlog-lines.py --self-test
 
+      # Gate 202 — specs/149-one-decision-backlog-route FR-004/FR-004a: the
+      # one-decision answer parser binds only a maintainer's first well-formed
+      # answer to a question and reads nothing else from a reply. Path
+      # triggers: .github/scripts/** above.
+      - name: "Gate 202 — the one-decision answer parser binds only a maintainer's first well-formed answer"
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-board-decision-answer.py
+      - name: "Gate 202 self-test — a parser that ignores the author fails the non-maintainer case"
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-board-decision-answer.py --self-test
+
       # Gate 192 — specs/121-board-backlog-line-items SC-003/FR-024: the one
       # backlog edit helper keeps a concurrent writer's change, never forces a
       # write, and no other file edits the backlog body. Path triggers:
@@ -5121,6 +5208,15 @@ jobs:
         if: "!cancelled()"
         run: python3 .github/scripts/verify-board-triage.py
 
+      # Gate 197 — specs/140-red-main-board-handoff (FR-015): every decision
+      # red-main-handoff.yml makes -- re-run once, confirmed red, file or
+      # update the one item, held item not dispatched -- and the gate-weakening
+      # predicate and merge hold each have a failure-branch fixture, and a
+      # mutation of the decision functions fails at least one of them.
+      - name: Gate 197 — red-main handoff decisions match their failure-branch fixtures
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-red-main-handoff.py
+
   lint-shard-8:
     if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -5128,6 +5224,16 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      # Gate 205 — every repository variable a workflow or composite action
+      # reads has a row in docs/setup.md section 3, its one home for what a
+      # variable means (#1472). See verify-setup-variable-rows.py.
+      - name: Gate 205 — every repository variable a workflow reads has a setup.md row
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-setup-variable-rows.py
+      - name: Gate 205 self-test — a missing row, a row in another section and prose fail; a templated row covers its names
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-setup-variable-rows.py --self-test
 
       # Gate 128 — specs/074-serialized-fold-dispatch (FR-021/FR-022): the
       # fold-queue admission wiring actually serializes every stage-9
@@ -5285,6 +5391,19 @@ jobs:
       - name: Gate 194 self-test — a dropped checksum, an early PATH append or extraction, a workspace pin, a dropped version check, a lost continue-on-error, a set opt-in, a dropped or late or workspace install, a second install step, a lint copy and a second download each fail
         if: "!cancelled()"
         run: python3 .github/scripts/verify-install-zizmor.py --self-test
+      # Gate 200 — specs/146-agent-grant-write-boundary FR-001..FR-010: no
+      # agent step's effective grant holds a raw `git log`/`diff`/`show` (each
+      # takes --output=<path>), the act route holds no issue or label write,
+      # no agent grant can put spec-request on an issue, and a root
+      # lifecycle's compose step renders the .claude/, .git/ and
+      # .wing-commander-pipeline/ Edit/Write denies whatever no-write-paths
+      # holds. The six named bypasses are its failing fixtures.
+      - name: Gate 200 — no agent grant writes under .git or applies a label, and every layout denies the protected paths
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-agent-grant-write-boundary.py
+      - name: Gate 200 self-test — a raw git log or diff grant, a look-alike wrapper path, an act-route issue or label write, a label-capable pr create, an intake label grant and a root lifecycle that drops a protected path each fail
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-agent-grant-write-boundary.py --self-test
       # Gate 178 — specs/132 FR-016a: no `uses: ./` reference resolves inside
       # a tree an untrusted pull request or artifact could have written.
       - name: Gate 178 — no local uses reference resolves from an untrusted checkout
@@ -5354,6 +5473,20 @@ jobs:
       - name: Gate 182 self-test — every closing-keyword form on a tracking issue, a cross-repo or URL reference and a commit message each fail; addresses, a longer number and another repo pass
         if: "!cancelled()"
         run: python3 .github/scripts/verify-pr-closing-keywords.py --self-test
+      # Gate 195 — spec 136: a candidate job in the auto-updater holds no
+      # repository credential route, and a credentialed job neither runs an
+      # agent over candidate output nor interpolates it into run: text. The
+      # gate runs its own fixtures first. The two self-tests below cover the
+      # single-home result validator and the version-bump path allowlist.
+      - name: Gate 195 — candidate jobs hold no credential route, and credentialed jobs treat candidate output as data
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-candidate-credential-isolation.py
+      - name: Gate 195 self-test — result validator refusals (missing, malformed, wrong run, stale attempt, oversized, hash mismatch, disagreeing claim) each fail closed
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-candidate-result-validator.py
+      - name: Gate 195 self-test — version-bump path allowlist rejects workflow, memory, rename, symlink and traversal changes
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-version-bump-paths.py
 
       # Gate 175 — a workflow_dispatch input reaches a typed reusable-workflow
       # input only in an allowlisted form: fromJSON(inputs.X), fromJSON over a
@@ -5423,13 +5556,12 @@ jobs:
       # Gate 171 — specs/127-shared-pr-reviewer. The shared reviewer's
       # record marker is disjoint from spec 116's (FR-020), and its
       # deterministic module (records, identity, blocking rule, verdict,
-      # run confirmation, budget) is exercised by checked-in fixtures.
+      # run confirmation, budget) is exercised by checked-in fixtures, which
+      # run with every other unittest module under .github/scripts/tests in
+      # the harness-tests job's one runner (#1531).
       - name: Gate 171 — the shared reviewer's marker is disjoint from the convergence round marker
         if: "!cancelled()"
         run: python3 .github/scripts/verify-shared-review-marker-disjoint.py --self-test
-      - name: Gate 171 fixtures — shared reviewer records, verdict, blocking rule, identity, confirmation and budget
-        if: "!cancelled()"
-        run: python3 .github/scripts/verify-shared-review-fixtures.py
       - name: Gate 171 isolation — code-run holds no permission or secret, the agents hold no write token, web or Bash tool
         if: "!cancelled()"
         env:
@@ -5627,6 +5759,15 @@ jobs:
       - name: E2E provisioning behavioral tests
         if: "!cancelled()"
         run: bash .github/scripts/e2e-provisioning-tests/run-tests.sh
+
+      # The one runner for the unittest modules under .github/scripts/tests
+      # (test_*.py), the same convention as Gate 4: a broken test fails the
+      # PR. Before #1531 only the shared reviewer's modules ran (Gate 171's
+      # own runner, now folded in here) and test_gh_argv_calls.py ran
+      # nowhere.
+      - name: Unit tests under .github/scripts/tests
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-script-unit-tests.py
 
   # The one PR check named `lint` (specs/129-parallel-pr-lint,
   # contracts/lint-workflow-layout.md). The suite runs as eight shard jobs

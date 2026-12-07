@@ -84,11 +84,23 @@ on:
         type: string
         required: false
         default: spec-draft/
+      spec-layout:
+        description: >
+          Where an approved spec lives until the feature merges (specs/137-spec-off-main).
+          `main` (default) keeps today's behaviour: the draft PR targets the default
+          branch. `series` bases the draft PR on a per-feature `spec/NNN-slug` branch,
+          so the spec reaches main only in the final PR. Set only by the wrapper from
+          the repository variable WING_COMMANDER_SPEC_LAYOUT; stages read the recorded
+          `layout` in spec-meta.json afterwards.
+        type: string
+        required: false
+        default: main
       spec-prefix:
         description: >
-          Branch prefix for the persistent spec branch. Not used for any git
-          operation in this stage — forwarded to wing-commander-preflight's
-          collision check only (FR-010).
+          Branch prefix for the persistent spec branch. Forwarded to
+          wing-commander-preflight's collision check (FR-010); under
+          spec-layout `series` it also names the feature branch intake creates
+          and bases the draft spec PR on (specs/137-spec-off-main).
         type: string
         required: false
         default: spec/
@@ -677,6 +689,26 @@ jobs:
           [ -n "$db" ] || db="$(gh repo view "$GITHUB_REPOSITORY" --json defaultBranchRef --jq .defaultBranchRef.name)"
           echo "name=$db" >> "$GITHUB_OUTPUT"
 
+      # Spec 137 (FR-012): the one place the spec-layout input is read. It is
+      # lowercased and checked here, before anything is written, so every step
+      # below and the spec-meta.json the agent writes carry exactly `main` or
+      # `series` -- the later readers (read-spec-meta.sh) accept nothing else.
+      - name: Normalise the spec layout
+        id: layout
+        if: steps.lifecycle-gate.outputs.is-open == 'true'
+        env:
+          RAW_LAYOUT: ${{ inputs.spec-layout }}
+        run: |
+          layout="$(printf '%s' "${RAW_LAYOUT:-main}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+          case "$layout" in
+            main|series) echo "layout=$layout" >> "$GITHUB_OUTPUT" ;;
+            *)
+              shown="$(printf '%s' "$RAW_LAYOUT" | tr -cd 'A-Za-z0-9_-' | cut -c1-40)"
+              echo "::error::wing-commander intake stage: spec-layout '$shown' is neither main nor series (repository variable WING_COMMANDER_SPEC_LAYOUT). Intake did not start."
+              exit 1
+              ;;
+          esac
+
       # clean: false — a default `git clean` here would delete the untracked
       # .wing-commander-pipeline checkout the composite steps below still need.
       - name: Re-checkout default branch as wing-commander-bot
@@ -866,8 +898,14 @@ jobs:
         id: tool-args-intake
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
         with:
-          default-allowed-tools: "Skill,Read,Write,Edit,Glob,Grep,Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(git checkout:*),Bash(git switch:*),Bash(git push:*),Bash(git branch:*),Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(git ls-tree:*),Bash(echo:*),Bash(ls:*),Bash(mkdir:*),Bash(cat:*),Bash(grep:*),Bash(head:*),Bash(tail:*),Bash(sort:*),Bash(uniq:*),Bash(wc:*),Bash(cut:*),Bash(printenv SPECIFY_FEATURE_DIRECTORY),Bash(gh issue view:*),Bash(gh issue edit:*),Bash(gh issue comment:*),Bash(gh pr create:*),Bash(gh label create:*)"
+          default-allowed-tools: "Skill,Read,Write,Edit,Glob,Grep,Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(git checkout:*),Bash(git switch:*),Bash(git push:*),Bash(git branch:*),Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*),Bash(git ls-tree:*),Bash(echo:*),Bash(ls:*),Bash(mkdir:*),Bash(cat:*),Bash(grep:*),Bash(head:*),Bash(tail:*),Bash(sort:*),Bash(uniq:*),Bash(wc:*),Bash(cut:*),Bash(printenv SPECIFY_FEATURE_DIRECTORY),Bash(gh issue view:*),Bash(gh issue comment:*),Bash(gh pr create:*)"
           default-disallowed-tools: "WebFetch,ScheduleWakeup,Monitor,SendMessage"
+          # Spec 146 (FR-001, FR-006, research D8): the spec and stage labels
+          # are written by the deterministic labelling steps below, for a
+          # root lifecycle as well as a subfolder one, so the agent holds
+          # neither label tool on any layout; git log/diff/show go through
+          # the pristine wrapper.
+          always-deny-tools: "Bash(git log:*),Bash(git diff:*),Bash(git show:*),Bash(gh issue edit:*),Bash(gh label create:*)"
           extra-allowed-tools: ${{ inputs.extra-allowed-tools }}
           extra-disallowed-tools: ${{ inputs.extra-disallowed-tools }}
           allowed-tools-override: ${{ inputs.allowed-tools-override }}
@@ -981,25 +1019,26 @@ jobs:
                {"issue": ${{ inputs.issue-number }}, "spec_dir": "<spec-dir>",
                 "feature_num": "<NNN>", "stage": "spec", "iteration": 0,
                 "spec_branch": null}
-            5. Create branch ${{ inputs.spec-draft-prefix }}<NNN-slug> from
-               ${{ steps.defbranch.outputs.name }}, commit ONLY the new
+               ${{ steps.layout.outputs.layout == 'series' && format('LAYOUT IS series: write "layout": "series" and "spec_branch": "{0}<NNN-slug>" in that file instead of "spec_branch": null.', inputs.spec-prefix) || '' }}
+            5. ${{ steps.layout.outputs.layout == 'series' && format('Layout is series. First create the feature branch {3}<NNN-slug> from {0} and push it, unless it already exists on the remote: reuse it only when its spec-meta.json names issue #{1}, otherwise STOP and comment on issue #{1} saying the branch belongs to another lifecycle (return specified false). Then create branch {2}<NNN-slug> from {3}<NNN-slug>', steps.defbranch.outputs.name, inputs.issue-number, inputs.spec-draft-prefix, inputs.spec-prefix) || format('Create branch {0}<NNN-slug> from {1}', inputs.spec-draft-prefix, steps.defbranch.outputs.name) }},
+               commit ONLY the new
                spec directory (git add <spec-dir>), and push it.
 
                ${{ steps.commit-guidance-intake.outputs.guidance }}
-            6. Open a pull request to ${{ steps.defbranch.outputs.name }}. First
+            6. Open a pull request to ${{ steps.layout.outputs.layout == 'series' && format('{0}<NNN-slug> (the feature branch, not the default branch)', inputs.spec-prefix) || steps.defbranch.outputs.name }}. First
                write its body (a summary of the spec, then the line
                'Closes nothing — lifecycle issue: #${{ inputs.issue-number }}')
                with the Write tool to exactly
                ${{ steps.ctx.outputs.runner-temp }}/intake-pr-body.md -- not under the
                repository; --body-file avoids the quoting hazards of a
                multi-line --body on the command line -- then run:
-               gh pr create --base ${{ steps.defbranch.outputs.name }} --head ${{ inputs.spec-draft-prefix }}<NNN-slug> \
+               gh pr create --base ${{ steps.layout.outputs.layout == 'series' && format('{0}<NNN-slug>', inputs.spec-prefix) || steps.defbranch.outputs.name }} --head ${{ inputs.spec-draft-prefix }}<NNN-slug> \
                  --title "Spec: <feature name> (#${{ inputs.issue-number }})" \
                  --body-file ${{ steps.ctx.outputs.runner-temp }}/intake-pr-body.md
             7. Update the lifecycle issue #${{ inputs.issue-number }}:
-               - Create the spec identity label first (adding a nonexistent label fails):
-                 gh label create "spec:<NNN-slug>" --color C5DEF5 --description "Lifecycle: <spec-dir>" --force
-               - gh issue edit --add-label "spec:<NNN-slug>,stage:spec"
+               - Do NOT create or apply any label (you hold no tool for
+                 it): a deterministic step creates `spec:<NNN-slug>` and
+                 adds it with `stage:spec` after you finish.
                - Return your final result in the shape the provided schema
                  requires: `specified: true` (you reached this step, so a spec
                  was authored — only the step 2 STOP path returns false), plus
@@ -1188,11 +1227,21 @@ jobs:
           SLUG: ${{ steps.publish-stranded.outputs.label-first-slug }}
           PREFIX: ${{ inputs.spec-draft-prefix }}
           BASE: ${{ steps.defbranch.outputs.name }}
+          LAYOUT: ${{ steps.layout.outputs.layout }}
+          SPEC_PREFIX: ${{ inputs.spec-prefix }}
           BODY_FILE: ${{ runner.temp }}/intake-pr-body.md
           RECORD: ${{ runner.temp }}/wing-commander-intake-hooks/validated-slug
         run: |
           set -euo pipefail
           branch="$PREFIX$PROJECT/$SLUG"
+          if [ "${LAYOUT:-main}" = "series" ]; then
+            # series layout (specs/137-spec-off-main): the PR base is the feature branch.
+            feature="$SPEC_PREFIX$PROJECT/$SLUG"
+            if ! git ls-remote --exit-code --heads origin "$feature" >/dev/null 2>&1; then
+              git push origin "origin/$BASE:refs/heads/$feature"
+            fi
+            BASE="$feature"
+          fi
           if [ ! -s "$RECORD" ]; then
             echo "Note: the agent never pushed $branch itself; the pipeline published it." >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -1295,6 +1344,46 @@ jobs:
             echo "branch=" >> "$GITHUB_OUTPUT"
             echo "No $SPEC_DRAFT_PREFIX$NUM-* branch found — intake produced no spec." >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      # Spec 146 (FR-006, research D8): a root lifecycle's spec and stage
+      # labels are put on the issue here, not by the agent. A subfolder
+      # lifecycle's are put on by "Label first" and "Open the spec PR"
+      # below, so this is the root counterpart. Only a branch the agent
+      # actually pushed (created-ref) is labelled, and the label name is
+      # built from the slug the branch name gave, never from agent prose.
+      - name: Label the new spec (root lifecycle)
+        id: label-root
+        if: "!cancelled() && steps.lifecycle-gate.outputs.is-open == 'true' && steps.num.outputs.project == '' && steps.created-ref.outputs.slug != '' && steps.agent-result.outputs.valid == 'true'"
+        env:
+          GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
+          ISSUE: ${{ inputs.issue-number }}
+          SLUG: ${{ steps.created-ref.outputs.slug }}
+          NUM: ${{ steps.num.outputs.num }}
+          # Empty on this root-only step; kept so the description is built
+          # the way verify-project-single-home.py allows.
+          PROJECT: ${{ steps.num.outputs.project }}
+        run: |
+          set -euo pipefail
+          # An agent that reported specified != true did not finish a spec;
+          # a stale or partial branch must not move the lifecycle to stage:spec.
+          raw="$(jq -r '[.[] | select(.type=="result")] | last | .result // empty' "$RUNNER_TEMP/claude-execution-output.json" 2>/dev/null || true)"
+          specified="$(printf '%s' "$raw" | jq -r '.specified == true' 2>/dev/null)" || specified=false
+          if [ "$specified" != "true" ]; then
+            echo "Agent reported specified != true; the issue was not labelled." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if ! [[ "$SLUG" =~ ^[0-9]{3}-[a-z0-9][a-z0-9-]*$ ]]; then
+            echo "::error::wing-commander intake stage: '$SLUG' is not an NNN-slug spec name, so the issue was not labelled."
+            exit 1
+          fi
+          # The branch was found by this lifecycle's allocated number; a
+          # slug that does not start with it is another lifecycle's branch.
+          if [ -z "$NUM" ] || [[ "$SLUG" != "$NUM"-* ]]; then
+            echo "::error::wing-commander intake stage: '$SLUG' does not start with this lifecycle's allocated number '$NUM', so the issue was not labelled."
+            exit 1
+          fi
+          gh label create "spec:$SLUG" --color C5DEF5 --description "Lifecycle: ${PROJECT}specs/$SLUG" --force >/dev/null
+          gh issue edit "$ISSUE" --add-label "spec:$SLUG,stage:spec" >/dev/null
 
       # The created [P/]NNN-slug names its spec dir through the shared parser
       # (spec 114, FR-013); `spec-dir` stays empty when intake produced no
@@ -1843,6 +1932,15 @@ jobs:
       # steps.agent.outcome == 'success' check this replaced is not needed
       # either: the agent step carries continue-on-error, so its own failure
       # never clears success() here in the first place.
+      # Spec 146: a root spec the agent reported (specified=true) but whose
+      # issue never got its spec:/stage:spec labels (no branch found, so the
+      # labelling step was skipped) must not leave the run green.
+      - name: Fail when a specified root spec was not labelled
+        if: "!cancelled() && steps.lifecycle-gate.outputs.is-open == 'true' && steps.num.outputs.project == '' && steps.clarification.outputs.specified == 'true' && steps.label-root.outcome != 'success'"
+        run: |
+          echo "::error::wing-commander intake stage: failing the run — the agent reported a specified spec but the issue was not labelled with its spec: and stage:spec labels (no branch for this lifecycle's number was found, or the labelling step failed; see above)."
+          exit 1
+
       - name: Fail on invalid agent result
         id: invalid-result
         if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.agent-verdict.outputs.verdict == 'healthy' && steps.agent-result.outputs.valid != 'true'

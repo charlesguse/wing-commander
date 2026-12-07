@@ -43,6 +43,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import board_closed_without_landing  # noqa: E402
 import board_eligibility  # noqa: E402
 from board_item_marker import find_markers_matching, read_marker_with_timestamp, write_marker  # noqa: E402
+from wc_workflow_step_scripts import read_workflow_text  # noqa: E402
 
 BOARD_LOOP = ".github/workflows/board-loop.yml"
 BOT = "wing-commander-bot[bot]"
@@ -222,7 +223,7 @@ def _overall_newest_resolve(open_issues, comments_by_issue, bot_login):
 
 
 def run_blocks(path):
-    doc = yaml.safe_load(open(path, encoding="utf-8")) or {}
+    doc = yaml.safe_load(read_workflow_text(path)) or {}
     for job_name, job in (doc.get("jobs") or {}).items():
         for step in (job or {}).get("steps") or []:
             run = (step or {}).get("run")

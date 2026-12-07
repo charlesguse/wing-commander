@@ -1,0 +1,15 @@
+name: fixture
+on: workflow_call
+jobs:
+  act:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.classify.outputs.legs) }}
+    steps:
+      - name: File the spin-off (new-spec issue)
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-act-file-issue
+        with:
+          kind: issue
+          label: spec-proposal
+          dedupe-key: ${{ github.run_id }}

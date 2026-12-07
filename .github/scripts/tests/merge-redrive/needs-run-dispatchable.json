@@ -1,0 +1,14 @@
+{
+  "description": "A merge changing a composite that one dispatchable wrapper reaches yields one dispatch decision (US1 scenario 1, SC-007).",
+  "facts": {
+    "ref": "refs/heads/main", "default_branch": "main", "switch_paused": false, "repo": "o/r",
+    "pr": {"number": 7, "merged": true, "labels": [], "head": {"repo": {"full_name": "o/r"}}},
+    "changed_paths": [".github/actions/x/action.yml"],
+    "comments": ["thanks"],
+    "dispatchable": [".github/workflows/wrap.yml"],
+    "paused": [], "agent_bearing": [],
+    "reaching": [".github/workflows/wrap.yml"],
+    "uses_graph": {".github/workflows/wrap.yml": [".github/actions/x/action.yml"]}
+  },
+  "expect": {"action": "dispatch", "reason": "dispatch", "workflow": "wrap.yml"}
+}

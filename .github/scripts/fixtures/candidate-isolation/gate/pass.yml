@@ -1,0 +1,16 @@
+# expect: pass
+# register: [{"job":"cand","class":"candidate","claim-outputs":["passed"]},{"job":"cred","class":"credentialed"}]
+jobs:
+  cand:
+    permissions:
+      contents: read
+    steps:
+      - run: echo hi
+  cred:
+    needs: [cand]
+    steps:
+      - run: echo ok
+        name: claim ${{ needs.cand.outputs.passed }}
+        if: needs['cand'].outputs['passed'] == 'true'
+        env:
+          CLAIM: ${{ needs.cand.outputs.passed }}

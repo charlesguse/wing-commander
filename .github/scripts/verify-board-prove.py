@@ -202,6 +202,31 @@ OUTCOME_REASON_CASES = [
     # an external target (FR-004): no-target's board-loop.yml-only check
     # never applies, so a directed_stage_value of None does not misfire.
     ("external target success", (False, "release.yml", None, "success", None), "success"),
+    # specs/148 SC-003/SC-004: a stood-down directed run is never a proof.
+    # The directed-stand-down artifact alone decides `excluded`, whatever
+    # the run concluded (round-3 review of #1530): a later unrelated job
+    # failure keeps the reason, and a directed-admission that failed with
+    # no record (checkout, token) stays a plain, recoverable `failure`.
+    ("excluded: success + stand-down artifact",
+     (False, "board-loop.yml", "triage", "success", None, "auto-release:failed"), "excluded"),
+    ("excluded: failure + stand-down artifact",
+     (False, "board-loop.yml", "triage", "failure", None, "board:stalled"), "excluded"),
+    ("excluded: failure + unreadable record",
+     (False, "board-loop.yml", "triage", "failure", None, "unreadable"), "excluded"),
+    ("failure with no stand-down record stays failure",
+     (False, "board-loop.yml", "triage", "failure", None, None), "failure"),
+    ("acted success unchanged",
+     (False, "board-loop.yml", "triage", "success", None, None), "success"),
+]
+
+# specs/148 FR-005/FR-006: what the prove step records for `excluded`.
+from board_prove import OUTCOME_REASONS, directed_run_effect  # noqa: E402
+
+EXCLUDED_EFFECT_CASES = [
+    ("auto-release:failed", "auto-release:failed", False),
+    ("unreadable", "unreadable", False),
+    ("board:stalled", "board:stalled", True),
+    ("not-recorded", "not-recorded", False),
 ]
 
 
@@ -540,8 +565,12 @@ def close_step_run(workflow_text, comment_fails, line_id=""):
         log = os.path.join(work, "gh.log")
         stub = os.path.join(work, "gh")
         with open(stub, "w", encoding="utf-8") as fh:
+            # The round-4 review of #1517: the backlog close guard reads the
+            # issue (`gh api repos/o/r/issues/7`); an ordinary issue.
             fh.write('#!/usr/bin/env bash\necho "$1 $2" >> "$GH_LOG"\n'
-                     'if [ "$1 $2" = "issue comment" ] && [ "$COMMENT_FAILS" = "1" ]; then exit 1; fi\nexit 0\n')
+                     'if [ "$1 $2" = "issue comment" ] && [ "$COMMENT_FAILS" = "1" ]; then exit 1; fi\n'
+                     'if [ "$1" = "api" ] && [ "$#" = 2 ]; then echo \'{"number": 7, "title": "t", "labels": []}\'; fi\n'
+                     'exit 0\n')
         os.chmod(stub, 0o755)
         env = {"PATH": work + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
                "GH_LOG": log, "COMMENT_FAILS": "1" if comment_fails else "0",
@@ -1130,6 +1159,29 @@ def run():
                   "{1!r}, got {2!r}.".format(name, expected, got))
         else:
             print("[ok] outcome_reason {0} = {1!r}".format(name, got))
+
+    if "excluded" not in OUTCOME_REASONS:
+        failures += 1
+        print("::error::verify-board-prove: OUTCOME_REASONS lacks 'excluded' (specs/148).")
+    for name, why, names_label in EXCLUDED_EFFECT_CASES:
+        effect = directed_run_effect(why)
+        problems = []
+        if not effect["issue_open"] or effect["recoverable"]:
+            problems.append("issue must stay open and not be recoverable")
+        if effect["outcome_reason"] != "excluded" or effect["marker_step"] != "prove":
+            problems.append("marker must be step=prove outcome_reason=excluded")
+        if effect["metrics_label"] != "proof: not proven, target excluded":
+            problems.append("wrong metrics label")
+        if "Actions" in effect["comment"] or "proof did not run" not in effect["comment"]:
+            problems.append("comment must say the proof did not run, without the Actions tab")
+        if names_label and "remove that label and re-dispatch" not in effect["comment"]:
+            problems.append("board:stalled comment must tell the maintainer to remove the label")
+        if problems:
+            failures += 1
+            print("::error::verify-board-prove: directed_run_effect {0}: {1}".format(
+                name, "; ".join(problems)))
+        else:
+            print("[ok] directed_run_effect {0}".format(name))
 
     # Integration check, not just fixtures: the synthetic DISPATCHABLE/
     # SAFE_TARGET_CASES above can all pass while scan_dispatchable_and_uses_graph()

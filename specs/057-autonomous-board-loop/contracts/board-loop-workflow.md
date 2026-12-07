@@ -72,9 +72,9 @@ the dispatch mechanism itself.
 6. `readiness` — contracts/readiness-report.md. Never merges (FR-068).
 7. `merge` — specs/115-board-loop-self-merge/contracts/board-merge.md.
    Exists only while `WING_COMMANDER_BOARD_AUTO_MERGE` is `true`; the one
-   job that merges (the fix PR readiness reported ready, or a verified
-   Spec Kit upgrade PR). Switch off, a human merges what readiness
-   reported ready.
+   job that merges (the fix PR readiness reported ready, never a Spec Kit
+   upgrade PR, which only the owner merges). Switch off, a human merges
+   what readiness reported ready.
 
 ## Job (resume path)
 

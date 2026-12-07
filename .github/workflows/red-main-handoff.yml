@@ -1,0 +1,57 @@
+name: "red-main-handoff"
+
+# specs/140-red-main-board-handoff. When the gate suite's run on the default
+# branch fails, re-run its failed jobs once; if the second attempt fails too,
+# file (or update) the one `red-main` issue and dispatch the board loop, so
+# a red main is worked in minutes instead of at the next hourly tick.
+# Every decision lives in .github/scripts/red_main_handoff.py; the gh calls
+# live in .github/actions/red-main-handoff. No agent step, and no credential
+# beyond this job's own GITHUB_TOKEN. The default branch's workflow file runs
+# for a workflow_run event, so this is trusted code, never the failing
+# commit's. The step summary says exactly one of rerun, passed-on-rerun,
+# filed, updated, updated-held, not-confirmed or ignored.
+on:
+  workflow_run:
+    workflows:
+      - "lint · workflows"
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  # One group per suite run and attempt: GitHub keeps only one pending run per
+  # group, so a shared group could replace a queued confirmed-red event unseen.
+  # The composite folds any duplicate item two simultaneous runs file.
+  group: wing-commander-red-main-handoff-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+  cancel-in-progress: false
+
+jobs:
+  handoff:
+    # A skipped run has nothing to hand off; a cancelled one is reported
+    # `ignored` by the script, so the summary still says why.
+    if: github.event.workflow_run.conclusion != 'skipped'
+    permissions:
+      actions: write
+      contents: read
+      issues: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Hand a confirmed-red default branch to the board loop
+        uses: ./.github/actions/red-main-handoff
+        with:
+          token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+          run-attempt: ${{ github.event.workflow_run.run_attempt }}
+          conclusion: ${{ github.event.workflow_run.conclusion }}
+          event: ${{ github.event.workflow_run.event }}
+          head-branch: ${{ github.event.workflow_run.head_branch }}
+          head-sha: ${{ github.event.workflow_run.head_sha }}
+          run-url: ${{ github.event.workflow_run.html_url }}
+          suite-workflow-file: lint-workflows.yml

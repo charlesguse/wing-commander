@@ -926,8 +926,9 @@ jobs:
         if: inputs.sync-method != 'merge'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
         with:
-          default-allowed-tools: "Read,Edit,Grep,Glob,Bash(git status:*),Bash(git diff:*),Bash(git add:*),Bash(git rebase --continue:*),Bash(git rebase --abort:*)"
+          default-allowed-tools: "Read,Edit,Grep,Glob,Bash(git status:*),Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*),Bash(git add:*),Bash(git rebase --continue:*),Bash(git rebase --abort:*)"
           default-disallowed-tools: "WebSearch,WebFetch,ScheduleWakeup,Monitor,SendMessage"
+          always-deny-tools: "Bash(git log:*),Bash(git diff:*),Bash(git show:*)"
           extra-allowed-tools: ${{ inputs.extra-allowed-tools }}
           extra-disallowed-tools: ${{ inputs.extra-disallowed-tools }}
           allowed-tools-override: ${{ inputs.allowed-tools-override }}
@@ -941,8 +942,9 @@ jobs:
         if: inputs.sync-method == 'merge'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
         with:
-          default-allowed-tools: "Read,Edit,Grep,Glob,Bash(git status:*),Bash(git diff:*),Bash(git add:*),Bash(git merge --continue:*),Bash(git merge --abort:*)"
+          default-allowed-tools: "Read,Edit,Grep,Glob,Bash(git status:*),Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*),Bash(git add:*),Bash(git merge --continue:*),Bash(git merge --abort:*)"
           default-disallowed-tools: "WebSearch,WebFetch,ScheduleWakeup,Monitor,SendMessage"
+          always-deny-tools: "Bash(git log:*),Bash(git diff:*),Bash(git show:*)"
           extra-allowed-tools: ${{ inputs.extra-allowed-tools }}
           extra-disallowed-tools: ${{ inputs.extra-disallowed-tools }}
           allowed-tools-override: ${{ inputs.allowed-tools-override }}
@@ -980,7 +982,7 @@ jobs:
           # the pipeline's own App bot is allow-listed too (bare slug) -- see clarify.yml.
           allowed_bots: "github-actions,${{ steps.ctx.outputs.bot-slug }}"
           prompt: |
-            ${{ inputs.sync-method == 'merge' && format('MERGE SYNC MODE. This run merges the default branch into the branch {0}{1}; it is NOT a rebase. The repository is checked out mid-merge (`git merge --no-ff --no-commit` stopped on conflicts). Everywhere the instructions below say rebase, read merge: the conflicted files are those `git diff --name-only --diff-filter=U` lists, finish with a single `git merge --continue` (never `git rebase`), there is exactly one stop and nothing to repeat, and if you cannot reconcile the conflicts run `git merge --abort` and stop. Skip the manifest append in step 2: the manifest is already seeded with the conflicted paths. In the numbered steps below, step 4 ends with `git merge --continue` (not `git rebase --continue`), ignore step 5 (there is no second stop), and step 6 means `git merge --abort`; no rebase command is available to you. Never run `git commit`, `git push`, or any `gh` command.{2}', inputs.spec-prefix, matrix.slug, fromJSON('"\n\n"')) || '' }}You are the conflict-resolution assistant for this repository's
+            ${{ inputs.sync-method == 'merge' && format('MERGE SYNC MODE. This run merges the default branch into the branch {0}{1}; it is NOT a rebase. The repository is checked out mid-merge (`git merge --no-ff --no-commit` stopped on conflicts). Everywhere the instructions below say rebase, read merge: the conflicted files are those `python3 -I .wing-commander-pipeline/.github/scripts/git_read.py diff --name-only --diff-filter=U` lists, finish with a single `git merge --continue` (never `git rebase`), there is exactly one stop and nothing to repeat, and if you cannot reconcile the conflicts run `git merge --abort` and stop. Skip the manifest append in step 2: the manifest is already seeded with the conflicted paths. In the numbered steps below, step 4 ends with `git merge --continue` (not `git rebase --continue`), ignore step 5 (there is no second stop), and step 6 means `git merge --abort`; no rebase command is available to you. Never run `git commit`, `git push`, or any `gh` command.{2}', inputs.spec-prefix, matrix.slug, fromJSON('"\n\n"')) || '' }}You are the conflict-resolution assistant for this repository's
             auto-rebase maintenance stage. A rebase of the branch
             ${{ inputs.spec-prefix }}${{ matrix.slug }} onto the repository's default branch has
             stopped on merge conflicts, and the repository is checked out on
@@ -994,7 +996,7 @@ jobs:
             conflicts, touching nothing else:
 
             1. Run `git status` to see the current conflict stop.
-            2. Run `git diff --name-only --diff-filter=U` to list the
+            2. Run `python3 -I .wing-commander-pipeline/.github/scripts/git_read.py diff --name-only --diff-filter=U` to list the
                conflicted files for this stop. BEFORE resolving them, append
                each of those file paths (one per line) to the manifest file
                ${{ steps.ctx.outputs.runner-temp }}/conflict-manifest.txt using the Edit tool.

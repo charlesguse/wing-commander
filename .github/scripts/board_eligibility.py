@@ -40,14 +40,20 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from board_item_marker import (  # noqa: E402
-    find_latest_marker_matching, find_markers_matching, read_marker_with_timestamp)
+    HEAD_MOVED_CLEARER, find_latest_marker_matching, find_markers_matching,
+    read_marker_with_timestamp)
 
 MAINTAINER_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 
 # FR-006's fixed label list: the pipeline's own filing labels, admitted
 # regardless of the actor who applied them -- a bot-applied label is only
 # ever eligible on THIS ground, never on "a maintainer applied it" (FR-008).
-PIPELINE_LABEL_EXACT = {"pipeline-defect", "auto-release:failed"}
+PIPELINE_LABEL_EXACT = {"pipeline-defect", "auto-release:failed", "red-main"}
+# specs/140-red-main-board-handoff: the one issue red-main-handoff.yml files
+# when the default branch's gate suite is confirmed red. Pipeline-applied
+# (above), never a backlog line; select() ranks it right after the in-flight
+# candidate (red_main_candidate()).
+RED_MAIN_LABEL = "red-main"
 PIPELINE_LABEL_PREFIXES = ("auto-update:", "found-by:")
 
 STALLED_LABEL = "board:stalled"
@@ -147,7 +153,10 @@ _SETTLED_PR_STATES = ("CLOSED", "MERGED", UNOWNED_MERGED_PR_STATE)
 # spec.md Assumptions -- "Threshold value: 3 not-ready outcomes per PR", a
 # value, not a mechanism (FR-004(a)).
 NOT_READY_THRESHOLD = 3
-NOT_READY_CLASSES = frozenset({"self-clearing", "durable"})
+# specs/144-exact-head-evidence C1: readiness's unmet class when no converged
+# review covered the live head; the resume step routes it back to review.
+HEAD_MOVED_CLASS = "head-moved"
+NOT_READY_CLASSES = frozenset({"self-clearing", "durable", HEAD_MOVED_CLASS})
 
 
 def not_ready_record(marker):
@@ -198,6 +207,18 @@ def readmission_round(round_):
         return "0"
 
 
+def review_over_budget(round_, budget):
+    """specs/144-exact-head-evidence FR-006/C4: True when a loop-started
+    review would run at a round past the budget (`round > budget`), whether
+    or not an earlier round converged. A round or budget that does not
+    parse as an integer reads as over -- an unreadable count never buys a
+    review. A directed run never reaches this check (select skips it)."""
+    try:
+        return int(round_) > int(budget)
+    except (TypeError, ValueError):
+        return True
+
+
 def not_ready_handover_due(nr_count):
     """FR-004(a): True when `nr_count` has reached NOT_READY_THRESHOLD."""
     return nr_count >= NOT_READY_THRESHOLD
@@ -225,6 +246,40 @@ def _most_recent_labeled_actor_association(label_name, labeled_events):
         return None
     matches.sort(key=lambda event: event.get("created_at") or "")
     return (matches[-1].get("actor") or {}).get("association")
+
+
+def hold_cleared_by(events, label_name=STALLED_LABEL):
+    """specs/144-exact-head-evidence FR-009/C5: who resolved a durable
+    not-ready hold -- the login of the actor of the most recent `unlabeled`
+    event for `label_name` when that actor is a person, read from the
+    issue event's own `actor` (never comment text). A bot actor, a missing
+    actor or no such event is not a person's clearing: the answer is then
+    HEAD_MOVED_CLEARER, the live head differing from the recorded one being
+    the only thing that lifted the hold."""
+    events = [e for e in events or [] if isinstance(e, dict)]
+    # Only an unlabel AFTER the hold's own (latest) labeling can have
+    # resolved this hold; an older one belongs to an earlier hold.
+    # Ordered by position in the event list (the API returns it
+    # chronologically), never by created_at, which is only second-precise: a
+    # label and its removal in one second must still order correctly.
+    labeled_idx = max((i for i, e in enumerate(events)
+                       if e.get("event") == "labeled"
+                       and ((e.get("label") or {}).get("name")) == label_name),
+                      default=-1)
+    matches = [
+        event for i, event in enumerate(events)
+        if event.get("event") == "unlabeled"
+        and ((event.get("label") or {}).get("name")) == label_name
+        and i > labeled_idx
+    ]
+    if not matches:
+        return HEAD_MOVED_CLEARER
+    actor = matches[-1].get("actor") or {}
+    login = actor.get("login")
+    if (not isinstance(login, str) or not login or actor.get("type") != "User"
+            or login.endswith("[bot]")):
+        return HEAD_MOVED_CLEARER
+    return login
 
 
 def classify_issue(issue, labeled_events):
@@ -386,6 +441,45 @@ def is_excluded(issue, spec_request_state_by_number=None, duplicate_marker=None)
             return False, None
 
     return True, exclusion_labels[0]
+
+
+# specs/148-directed-run-exclusion FR-001/FR-003: which directed stages
+# consult directed_admission(). Keys must equal board_prove.aimable_jobs
+# (verify-directed-run-exclusion.py). "checked" stages stand down on an
+# excluded issue; "exempt" stages carry the reason they never consult it.
+DIRECTED_EXCLUSION = {
+    "triage": {"mode": "checked"},
+    "review": {"mode": "checked"},
+    "readiness": {"mode": "checked"},
+    "prove": {
+        "mode": "exempt",
+        "reason": ("an ordinary prove never consults the exclusion rule and admits its "
+                   "target by its own checks (merged board:owned PR, loop marker, "
+                   "closed-issue stop check); spec 096 recovery unchanged"),
+    },
+}
+
+
+def directed_admission(issue, comments=None, bot_login="", spec_request_state_by_number=None):
+    """specs/148-directed-run-exclusion FR-001/FR-004: the one rule a
+    directed triage/review/readiness run applies to its target issue.
+    Returns {"admitted": bool, "reason": str|None, "unreadable": bool}.
+
+    Delegates to is_excluded() after _find_duplicate_marker(); never
+    re-derives labels. An issue that is missing, has a non-numeric
+    number, or is a pull request is "unreadable" (reason "unreadable")."""
+    unreadable = {"admitted": False, "reason": "unreadable", "unreadable": True}
+    if not isinstance(issue, dict) or "pull_request" in issue:
+        return unreadable
+    try:
+        int(issue.get("number"))
+    except (TypeError, ValueError):
+        return unreadable
+    if not isinstance(issue.get("labels"), list) or not issue.get("state"):
+        return unreadable
+    marker = _find_duplicate_marker(issue, comments or [], bot_login)
+    excluded, reason = is_excluded(issue, spec_request_state_by_number, marker)
+    return {"admitted": not excluded, "reason": reason, "unreadable": False}
 
 
 # FR-011/CLAUDE.md single-home rule: "is this issue an in-flight board item
@@ -651,8 +745,38 @@ def select(open_issues, labeled_events_by_issue, comments_by_issue, pr_state_by_
     if in_flight is not None:
         return in_flight
 
+    # specs/140 FR-010: a fresh red default branch is worked before the
+    # oldest-first scan, behind only the in-flight candidate above.
+    red_main = red_main_candidate(
+        open_issues, labeled_events_by_issue, comments_by_issue, pr_state_by_number, bot_login,
+        spec_request_state_by_number, pr_head_sha_by_number, passed_over)
+    if red_main is not None:
+        return red_main
+    return _oldest_first(
+        open_issues, labeled_events_by_issue, comments_by_issue, pr_state_by_number, bot_login,
+        spec_request_state_by_number, pr_head_sha_by_number, passed_over, red_main_only=False)
+
+
+def red_main_candidate(open_issues, labeled_events_by_issue, comments_by_issue, pr_state_by_number,
+                       bot_login, spec_request_state_by_number=None, pr_head_sha_by_number=None,
+                       passed_over=None):
+    """specs/140 FR-009/FR-010: the oldest open, eligible, unheld issue
+    carrying RED_MAIN_LABEL, or None."""
+    return _oldest_first(
+        open_issues, labeled_events_by_issue, comments_by_issue, pr_state_by_number, bot_login,
+        spec_request_state_by_number, pr_head_sha_by_number, passed_over, red_main_only=True)
+
+
+def _oldest_first(open_issues, labeled_events_by_issue, comments_by_issue, pr_state_by_number,
+                  bot_login, spec_request_state_by_number, pr_head_sha_by_number, passed_over,
+                  red_main_only):
+    """The oldest-first scan; with red_main_only it considers only issues
+    carrying RED_MAIN_LABEL (red_main_candidate), through the same
+    exclusion and hold checks, so a `board:stalled` red-main item is held."""
     candidates = sorted(open_issues, key=lambda issue: issue.get("createdAt") or "")
     for issue in candidates:
+        if red_main_only and RED_MAIN_LABEL not in _label_names(issue):
+            continue
         number = issue.get("number")
         comments = comments_by_issue.get(number) or []
         pair = read_marker_with_timestamp(comments, bot_login)
@@ -736,5 +860,50 @@ def main():
         print(selected)
 
 
+def directed_admission_main():
+    """CLI for board-loop.yml's directed-admission job: reads `{"issue":
+    {...}, "comments": [...], "bot_login": "...",
+    "spec_request_state_by_number": {...}}` from stdin and prints the
+    directed_admission() result as JSON. Exits 2 when unreadable."""
+    try:
+        payload = json.load(sys.stdin)
+    except ValueError:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    states = {}
+    for number, state in (payload.get("spec_request_state_by_number") or {}).items():
+        try:
+            states[int(number)] = state
+        except (TypeError, ValueError):
+            continue
+    issue = payload.get("issue")
+    comments = payload.get("comments")
+    bot_login = (payload.get("bot_login") or "").strip()
+    if not states and isinstance(issue, dict):
+        # The duplicate re-admission carve-out needs the live state of the
+        # spec-request its newest duplicate marker names.
+        marker = _find_duplicate_marker(issue, comments or [], bot_login)
+        try:
+            spec_request = int((marker or {}).get("spec_request"))
+        except (TypeError, ValueError):
+            spec_request = None
+        if spec_request is not None:
+            import subprocess
+            done = subprocess.run(
+                ["gh", "issue", "view", str(spec_request), "-R",
+                 os.environ.get("GITHUB_REPOSITORY", ""), "--json", "state", "--jq", ".state"],
+                capture_output=True, text=True, check=False)
+            if done.returncode == 0 and done.stdout.strip():
+                states[spec_request] = done.stdout.strip().upper()
+    result = directed_admission(issue, comments, bot_login, states)
+    print(json.dumps(result))
+    if result["unreadable"]:
+        sys.exit(2)
+
+
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:2] == ["directed-admission"]:
+        directed_admission_main()
+    else:
+        main()

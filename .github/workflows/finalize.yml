@@ -744,8 +744,9 @@ jobs:
         id: tool-args-finalize
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
         with:
-          default-allowed-tools: "Read,Glob,Grep,Bash(git log:*),Bash(git diff:*),Bash(git show:*),Write"
+          default-allowed-tools: "Read,Glob,Grep,Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*),Write"
           default-disallowed-tools: "WebSearch,WebFetch,ScheduleWakeup,Monitor,SendMessage"
+          always-deny-tools: "Bash(git log:*),Bash(git diff:*),Bash(git show:*)"
           extra-allowed-tools: ${{ inputs.extra-allowed-tools }}
           extra-disallowed-tools: ${{ inputs.extra-disallowed-tools }}
           allowed-tools-override: ${{ inputs.allowed-tools-override }}
@@ -915,8 +916,10 @@ jobs:
             Steps:
             1. Inspect what changed between ${{ steps.defbranch.outputs.name }}
                and this branch:
-               git log ${{ steps.defbranch.outputs.name }}..HEAD
-               git diff --stat ${{ steps.defbranch.outputs.name }}..HEAD
+               python3 -I .wing-commander-pipeline/.github/scripts/git_read.py log ${{ steps.defbranch.outputs.name }}..HEAD
+               python3 -I .wing-commander-pipeline/.github/scripts/git_read.py diff --stat ${{ steps.defbranch.outputs.name }}..HEAD
+               (raw `git log`/`git diff` are denied; that read-only wrapper
+               runs log, diff and show only)
             2. Read ${{ steps.spec.outputs.spec-dir }}/tasks.md.
             3. Write a human-readable narrative (a few short paragraphs,
                plain markdown, no top-level heading) summarizing what this
@@ -1490,6 +1493,75 @@ jobs:
           summary: "wing-commander finalize stage: gh pr create did not result in a verifiable open pull request from ${{ inputs.spec-prefix }}${{ steps.spec.outputs.slug }} to ${{ steps.defbranch.outputs.name }}. spec-meta.json was left untouched; retrigger the finalize stage to retry."
           body: ${{ steps.cost-line.outputs.line }}
 
+      # Spec 137 (FR-007..FR-009): finalize reports whether spec.md changed
+      # since approval when it opens the final PR. Series lifecycles only; the
+      # logic has one home, wc_approval_point.py (here through the
+      # wing-commander-approval-point composite). This report is the
+      # reader's notice, not the block: the lifecycle review gate re-runs the
+      # same check on every round's head and raises a non-clear verdict as an
+      # in-scope finding (wc_approval_point.py review-finding), so the PR
+      # cannot merge clean while it stands, whether or not this comment
+      # posts.
+      - name: Read recorded spec layout
+        id: layout
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.verify-pr.outputs.pr-number != ''
+        env:
+          SPEC_DIR: ${{ steps.spec.outputs.spec-dir }}
+        run: |
+          layout="$(jq -r '.layout // ""' "$SPEC_DIR/spec-meta.json" 2>/dev/null)" || layout=unreadable
+          echo "layout=$layout" >> "$GITHUB_OUTPUT"
+
+      - name: Verify approval point (series)
+        id: approval-verify
+        if: steps.layout.outputs.layout == 'series'
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-approval-point
+        with:
+          mode: verify
+          spec-dir: ${{ steps.spec.outputs.spec-dir }}
+
+      - name: Show spec diff since approval (series)
+        id: approval-diff
+        if: steps.layout.outputs.layout == 'series' && steps.approval-verify.outputs.exit-code != '0' && steps.approval-verify.outputs.exit-code != '11'
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-approval-point
+        with:
+          mode: diff
+          spec-dir: ${{ steps.spec.outputs.spec-dir }}
+
+      - name: Report approval verdict on lifecycle issue
+        if: steps.layout.outputs.layout == 'series' || steps.layout.outputs.layout == 'unreadable'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
+          ISSUE: ${{ inputs.issue-number }}
+          PR: ${{ steps.verify-pr.outputs.pr-number }}
+          LAYOUT: ${{ steps.layout.outputs.layout }}
+          CODE: ${{ steps.approval-verify.outputs.exit-code }}
+          VERDICT: ${{ steps.approval-verify.outputs.result }}
+          DIFF: ${{ steps.approval-diff.outputs.result }}
+        run: |
+          [ "$LAYOUT" = "unreadable" ] && CODE=11
+          # The diff fence is one backtick longer than any backtick run in the
+          # diff, so spec text cannot close it early.
+          fence='`````'
+          while printf '%s' "$DIFF" | grep -qF -- "$fence"; do fence="$fence\`"; done
+          case "$CODE" in
+            0) body="Approval check on final PR #$PR: spec.md is unchanged since approval, or the change is justified. Verdict: \`$VERDICT\`" ;;
+            10) body="⚠️ Open finding on final PR #$PR: spec.md changed since approval with no justification covering the current content. Verdict: \`$VERDICT\`"$'\n\n'"${fence}diff"$'\n'"$DIFF"$'\n'"$fence" ;;
+            *) body="⚠️ Open finding on final PR #$PR: the approval point is unreadable or disagrees with GitHub (exit ${CODE:-none}). Verdict: \`$VERDICT\`" ;;
+          esac
+          # GitHub caps a comment at 65536 characters: bound the diff so a big
+          # spec edit cannot make the open finding fail to post.
+          if [ "${#body}" -gt 60000 ]; then
+            body="${body:0:60000}"$'\n'"… (diff truncated)"$'\n'"$fence"
+          fi
+          if ! gh issue comment "$ISSUE" --body "$body"; then
+            echo "::error::wing-commander finalize: the approval verdict (exit ${CODE:-none}) could not be posted on #$ISSUE."
+            [ "$CODE" = "0" ] || exit 1
+          fi
+          if [ "$CODE" != "0" ] && [ -n "$PR" ]; then
+            gh pr comment "$PR" --body "⚠️ Open finding: the approval check for this spec returned exit ${CODE:-none}; see the verdict on #$ISSUE." || true
+          fi
+
       # Both label writes happen here, ahead of the announce and metadata
       # steps rather than after them: everything below this can fail (the
       # metadata push most plausibly — rebase.yml force-pushes the same spec
@@ -1746,6 +1818,9 @@ jobs:
               {"name": "Assemble PR body", "conclusion": "${{ steps.body.conclusion }}"},
               {"name": "Determine feature title", "conclusion": "${{ steps.title.conclusion }}"},
               {"name": "Verify the final pull request was created", "conclusion": "${{ steps.verify-pr.conclusion }}"},
+              {"name": "Read recorded spec layout", "conclusion": "${{ steps.layout.conclusion }}"},
+              {"name": "Verify approval point (series)", "conclusion": "${{ steps.approval-verify.conclusion }}"},
+              {"name": "Show spec diff since approval (series)", "conclusion": "${{ steps.approval-diff.conclusion }}"},
               {"name": "Flip stage label", "conclusion": "${{ steps.flip-label.conclusion }}"},
               {"name": "Report re-review request failure", "conclusion": "${{ steps.report-re-review.conclusion }}"},
               {"name": "Compose review-announcement summary", "conclusion": "${{ steps.announce-summary.conclusion }}"},

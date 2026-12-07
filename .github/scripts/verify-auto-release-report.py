@@ -1335,9 +1335,11 @@ esac
 STUB_UVX = ("#!/usr/bin/env bash\n[ -z \"${UVX_STUB_OK:-}\" ] || exit 0\n"
             "echo 'specify init: network unreachable' >&2\nexit 1\n")
 # Stands in for pin-e2e-wrapper.sh (HARNESS_STUB_PIN_WRAPPER): a pinned
-# wrapper carrying the passthrough the default-runner turn blanks.
+# wrapper carrying the passthrough the default-runner turn blanks, and
+# the spec-layout passthrough every turn sets (spec 137 FR-020).
 STUB_PIN_WRAPPER = ("#!/usr/bin/env bash\ncat <<'WRAPPER_EOF'\n"
                     "image: ${{ vars.WING_COMMANDER_CONTAINER_IMAGE || '' }}\n"
+                    "spec-layout: ${{ vars.WING_COMMANDER_SPEC_LAYOUT || 'main' }}\n"
                     "WRAPPER_EOF\n")
 
 CLASSIC = dict(MAINTAINER_TOKEN="ghp_x", MAINTAINER_USERNAME="maintainer", E2E_REPO="o/r")
@@ -1400,7 +1402,13 @@ PRE_STAGE_CASES = [
     (SCAFFOLD_STEP, "committing the scaffold failed",
      dict(E2E_REPO="o/r", PIN_TAG="e2e-verify-1-1", SPECKIT_VERSION="1.0.5",
           DEFAULT_BRANCH="main", UVX_STUB_OK="1", HARNESS_STUB_PIN_WRAPPER="1",
-          HARNESS_WANT_CHECK="committing the scaffolded fixture")),
+          LAYOUT="series", HARNESS_WANT_CHECK="committing the scaffolded fixture")),
+    # Spec 137 (FR-020): a turn with no derived layout cannot set the
+    # intake wrapper's spec layout, and says so before the stages run.
+    (SCAFFOLD_STEP, "no spec layout derived for this turn",
+     dict(E2E_REPO="o/r", PIN_TAG="e2e-verify-1-1", SPECKIT_VERSION="1.0.5",
+          DEFAULT_BRANCH="main", UVX_STUB_OK="1", HARNESS_STUB_PIN_WRAPPER="1",
+          LAYOUT="", HARNESS_WANT_CHECK="the spec layout this turn exercises")),
     (KICKOFF_STEP, "the kickoff issue could not be created",
      dict(E2E_REPO="o/r", GH_STUB_FAIL="issue-create")),
     (KICKOFF_STEP, "the kickoff issue could not be labelled",

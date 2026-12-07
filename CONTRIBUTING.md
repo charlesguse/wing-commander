@@ -52,6 +52,15 @@ actionlint -no-color -ignore 'property "job_workflow_sha" is not defined' \
   .github/workflows/*.yml
 ```
 
+Run bare `actionlint` only in a checkout with no `.wing-commander-pipeline/`
+directory. If a stale (untracked) pipeline checkout is present, it resolves
+`uses: ./.wing-commander-pipeline/...` actions from that copy and reports
+bogus `input "project" is not defined` errors at every
+`wing-commander-tool-args` call site. Gate 46
+(`python .github/scripts/run-local-gates.py verify-actionlint`) lints a
+scratch copy of the tree instead and is immune; use it, or delete the stale
+directory first.
+
 `release.yml` also enforces published-stage invariants: no `github.event.*`
 or `vars.*` reads inside stages, no hardcoded `main`, and `--model` +
 `--max-turns` on every agent step.

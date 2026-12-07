@@ -167,6 +167,9 @@ import tempfile
 
 import yaml
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from wc_workflow_step_scripts import read_workflow_text  # noqa: E402
+
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 WORKFLOW = os.path.join(ROOT, ".github", "workflows", "board-loop.yml")
 BOT_LOGIN = "wing-commander-bot[bot]"
@@ -178,7 +181,7 @@ RESUME_JOBS = ("fix-agent", "fix", "review", "readiness")
 # is found by its own killswitch-recheck, which records the stand-down; a
 # job-level pause check would skip it silently (code review of #990).
 PAUSE_BY_STEP = ("fix",)
-SIM_JOBS = ("select", "resolve-model", "triage", "route", "fix-agent", "gate-suite-fix", "fix",
+SIM_JOBS = ("directed-admission", "select", "resolve-model", "triage", "route", "fix-agent", "gate-suite-fix", "fix",
             "review", "readiness")
 PAUSE_VAR = "vars.WING_COMMANDER_BOARD_LOOP_PAUSED"
 
@@ -627,6 +630,21 @@ def _eval(node, ctx):
         return all(_truthy(_eval(p, ctx)) for p in node[1])
     if kind == "or":
         return any(_truthy(_eval(p, ctx)) for p in node[1])
+    if kind == "call" and node[1] == "fromJSON" and len(node[2]) == 1:
+        # specs/148-directed-run-exclusion: resolve-model's admission guard
+        # reads `contains(fromJSON('[...]'), inputs.directed-stage)`. Only a
+        # literal JSON argument is modelled, so a computed one still raises.
+        if node[2][0][0] != "lit" or not isinstance(node[2][0][1], str):
+            raise ValueError("simulator does not model {0}".format(render(node)))
+        return json.loads(node[2][0][1])
+    if (kind == "call" and node[1] == "contains" and len(node[2]) == 2
+            and node[2][0][0] == "call" and node[2][0][1] == "fromJSON"):
+        # GitHub's contains() over a fromJSON array tests membership,
+        # case-insensitively. Only that shape is modelled (round-3 review of
+        # #1530): a contains() over any other value -- a string, a possibly
+        # missing output -- still raises below, never a silent substring test.
+        hay, needle = _eval(node[2][0], ctx), str(_eval(node[2][1], ctx)).lower()
+        return any(str(v).lower() == needle for v in hay)
     if kind == "call":
         anc = [ctx.results[a] for a in ctx.ancestors[ctx.job]]
         if node[1] == "success":
@@ -688,7 +706,7 @@ SCENARIOS = [
      {"outputs": {"select": _item("triage"), "triage": {"outcome": "proceed"},
                   "route": {"decision": "fix"}, "fix": {"pr-number": "42", "breach": "false"},
                   "review": {"pr-number": "42", "outcome": "converged"}}},
-     SIM_JOBS),
+     tuple(j for j in SIM_JOBS if j != "directed-admission")),
     ("fresh: route=fix, review continues (not converged)",
      {"outputs": {"select": _item("triage"), "triage": {"outcome": "proceed"},
                   "route": {"decision": "fix"}, "fix": {"pr-number": "42", "breach": "false"},
@@ -827,12 +845,46 @@ SCENARIOS = [
     # review/readiness dispatch conclude 'success' -- and outcome_reason
     # record 'proven' -- while cascade-skipping the job it was dispatched
     # to run.
+    # specs/148-directed-run-exclusion: directed-admission runs first on a
+    # directed triage/review/readiness dispatch and gates the stage on its
+    # `admitted` output; an excluded or unreadable target stands the stage
+    # down, and resolve-model (which needs admission) does not run either:
+    # a stood-down run does no work (plan research D1).
     ("directed dispatch: review reaches the job",
-     {"vars": {"__inputs": {"directed-stage": "review", "directed-issue": "396"}}},
-     ("resolve-model", "review")),
+     {"vars": {"__event": "workflow_dispatch",
+               "__inputs": {"directed-stage": "review", "directed-issue": "396"}},
+      "outputs": {"directed-admission": {"admitted": "true"}}},
+     ("directed-admission", "resolve-model", "review")),
     ("directed dispatch: readiness reaches the job",
-     {"vars": {"__inputs": {"directed-stage": "readiness", "directed-issue": "396"}}},
-     ("resolve-model", "readiness")),
+     {"vars": {"__event": "workflow_dispatch",
+               "__inputs": {"directed-stage": "readiness", "directed-issue": "396"}},
+      "outputs": {"directed-admission": {"admitted": "true"}}},
+     ("directed-admission", "resolve-model", "readiness")),
+    ("directed dispatch: triage reaches the job",
+     {"vars": {"__event": "workflow_dispatch",
+               "__inputs": {"directed-stage": "triage", "directed-issue": "396"}},
+      "outputs": {"directed-admission": {"admitted": "true"}}},
+     ("directed-admission", "resolve-model", "triage")),
+    ("directed dispatch: an excluded target stands triage down",
+     {"vars": {"__event": "workflow_dispatch",
+               "__inputs": {"directed-stage": "triage", "directed-issue": "396"}},
+      "outputs": {"directed-admission": {"admitted": "false"}}},
+     ("directed-admission",)),
+    ("directed dispatch: an excluded target stands review down",
+     {"vars": {"__event": "workflow_dispatch",
+               "__inputs": {"directed-stage": "review", "directed-issue": "396"}},
+      "outputs": {"directed-admission": {"admitted": "false"}}},
+     ("directed-admission",)),
+    ("directed dispatch: an excluded target stands readiness down",
+     {"vars": {"__event": "workflow_dispatch",
+               "__inputs": {"directed-stage": "readiness", "directed-issue": "396"}},
+      "outputs": {"directed-admission": {"admitted": "false"}}},
+     ("directed-admission",)),
+    ("directed dispatch: an unreadable target fails admission and nothing runs after it",
+     {"vars": {"__event": "workflow_dispatch",
+               "__inputs": {"directed-stage": "triage", "directed-issue": "abc"}},
+      "fail": ("directed-admission",)},
+     ("directed-admission",)),
 ]
 
 
@@ -904,6 +956,8 @@ def _resume_env(step, marker_pr, pr_from_marker, pr_state, pr_number,
         "PR_STATE": pr_state, "PR_NUMBER": pr_number, "PR_HEAD_SHA": pr_head_sha,
         "MARKER_ROUND": round_, "MARKER_BASE_SHA": base_sha, "MARKER_NR_COUNT": nr_count,
         "PR_OWNED": "true" if pr_owned else "false", "ISSUE_NUMBER": "396",
+        # specs/144-exact-head-evidence C4: the workflow-level budget.
+        "BOARD_LOOP_ROUND_BUDGET": "5",
         # spec 100 FR-006b: clause 2b reads COMMENTS_PATH unconditionally
         # once pr_from_fallback fires (board_item_marker.
         # head_moved_since_last_review()'s own comments argument) -- an
@@ -1026,10 +1080,28 @@ RESUME_CASES = [
     # converged review comment, no gh stub) only pins the safe default.
     # The readiness side lives in verify-board-loop-readmission.py's
     # not-ready-handover-* fixtures.
-    ("not-ready handover (stalled, pr+nr_head_sha), no converged review resolvable -> review, round + 1",
+    # specs/144-exact-head-evidence FR-007: clause 0.5a starts a fresh budget
+    # (round 0), as clause 2b does -- a person removed board:stalled.
+    ("not-ready handover (stalled, pr+nr_head_sha), no converged review resolvable -> review, fresh round budget",
      _resume_env("stalled", "42", True, "OPEN", "42",
                  marker_extra={"pr": 42, "nr_head_sha": "deadbeef"}, pr_head_sha="deadbeef"),
-     {"step": "review", "pr_number": "42", "round": "3"}),
+     {"step": "review", "pr_number": "42", "round": "0", "budget_spent": False}),
+    # specs/144 FR-006/C4: a loop-started review past the budget never runs,
+    # converged earlier or not; at the budget it still does.
+    ("review marker at round 6 (past the budget of 5) -> budget spent, no review",
+     _resume_env("review", "42", True, "OPEN", "42", round_="6"),
+     {"step": "review", "round": "6", "budget_spent": True}),
+    ("review marker at round 5 (the budget itself) -> still reviews",
+     _resume_env("review", "42", True, "OPEN", "42", round_="5"),
+     {"step": "review", "round": "5", "budget_spent": False}),
+    ("review marker at round 2 -> still reviews",
+     _resume_env("review", "42", True, "OPEN", "42", round_="2"),
+     {"step": "review", "round": "2", "budget_spent": False}),
+    ("readiness marker, head moved, round 5 -> round 6 past the budget",
+     _resume_env("readiness", "42", True, "OPEN", "42", round_="5",
+                 marker_extra={"pr": 42, "nr_count": 1, "nr_head_sha": "aaaa", "nr_class": "durable"},
+                 pr_head_sha="bbbb"),
+     {"step": "review", "round": "6", "budget_spent": True}),
     # A handover whose PR was merged or closed since is not resumed on that
     # PR (code review of #1010): it falls to a fresh triage with the PR
     # cleared, like any pr-less stall with no open PR -- never prove, which
@@ -1650,7 +1722,17 @@ def readiness_stop_gate_findings(doc):
 # running the three shipped steps against a stub gh.
 # ---------------------------------------------------------------------------
 
-_COMMENTS_FETCH = re.compile(r'gh api "repos/\$GITHUB_REPOSITORY/issues/\$\w+/comments"')
+_COMMENTS_FETCH = re.compile(r'gh api "repos/\$GITHUB_REPOSITORY/issues/\$\w+/(?:comments|events)"')
+# specs/144-exact-head-evidence FR-009 (round 5): resume's issue-events read
+# (who lifted a not-ready hold) is held to the same rule -- '[]' in its
+# place records head-moved for a hold a person lifted.
+_EVENTS_FETCH = 'gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/events"'
+
+
+# specs/144-exact-head-evidence C1 (round 4): readiness's reviewed-head read
+# is held to the same fail-loud rule -- '[]' in its place reads as "no review
+# covered this head" and silently sends a green PR back to review.
+_FAIL_LOUD_COMMENTS_FETCHES = MARKER_READERS + (("readiness", "decide"),)
 
 
 def fetch_handling_findings(doc):
@@ -1658,7 +1740,19 @@ def fetch_handling_findings(doc):
     `if ! ...; then` whose body emits ::error:: and exits 1 -- no `||`
     swallow in the command, no `[]` written in its place (#557)."""
     findings = []
-    for job, step_id in MARKER_READERS:
+    decide_run = _step_run(doc, "readiness", "decide")
+    if not _COMMENTS_FETCH.search(decide_run):
+        findings.append("readiness/decide: no issue comments fetch found (the reviewed head is never read)")
+    if _EVENTS_FETCH not in _step_run(doc, "select", "resume"):
+        findings.append("select/resume: no issue events fetch found (who lifted a hold is never read)")
+    # The directed converged review passes the head it covered, so a hold the
+    # head's move lifted is recorded cleared, never carried again (round 4).
+    review_run = "\n".join(
+        str(st.get("run", "")) for st in ((doc.get("jobs") or {}).get("review") or {}).get("steps") or []
+        if isinstance(st, dict))
+    if '--carry-nr-from "$RUNNER_TEMP/board-directed-issue-comments.json" --bot-login "$BOT_LOGIN" --live-head "$HEAD_SHA"' not in review_run:
+        findings.append("review: the directed hold carry does not pass --live-head \"$HEAD_SHA\" (round 4)")
+    for job, step_id in _FAIL_LOUD_COMMENTS_FETCHES:
         where = "{0}/{1}".format(job, step_id)
         run = _step_run(doc, job, step_id)
         for m in _COMMENTS_FETCH.finditer(run):
@@ -1753,6 +1847,9 @@ case "$*" in
     fi
     cat "$STUB_COMMENTS" ;;
   "api repos/$GITHUB_REPOSITORY/issues/"*"/timeline"*) ;;
+  # The round-4 review of #1517: prove-gate's backlog close guard reads the
+  # issue itself; an ordinary issue.
+  "api repos/$GITHUB_REPOSITORY/issues/"*) echo '{"number": 7, "title": "a defect", "labels": []}' ;;
   "api repos/$GITHUB_REPOSITORY/issues -X GET"*"labels=board:owned"*)
     if [ -n "${STUB_OWNED_FAIL:-}" ]; then echo "gh: Server Error (HTTP $STUB_OWNED_FAIL)" >&2; exit 1; fi
     if [ -n "${STUB_OWNED:-}" ]; then cat "$STUB_OWNED"; fi ;;
@@ -2324,6 +2421,14 @@ def _mutations(text):
     sub("readiness select guard reverted to the pre-#490-fix bare form",
         "(needs.select.result == 'success' || inputs.directed-stage == 'readiness')",
         "needs.select.result == 'success'", after="\n  readiness:\n")
+    # specs/148-directed-run-exclusion: resolve-model's admission guard
+    # names the directed stages it gates in a contains(fromJSON(...)) list;
+    # a stage dropped from that list lets resolve-model run for an excluded
+    # target. Caught by simulation alone (the "stands triage down" scenario).
+    sub("resolve-model admission guard drops triage from its directed-stage list",
+        "contains(fromJSON('[\"triage\",\"review\",\"readiness\"]'), inputs.directed-stage)",
+        "contains(fromJSON('[\"review\",\"readiness\"]'), inputs.directed-stage)",
+        after="\n  resolve-model:\n")
     sub("fix route branch without route.result guard",
         "(needs.route.result == 'success' && needs.route.outputs.decision == 'fix')",
         "needs.route.outputs.decision == 'fix'")
@@ -2527,9 +2632,11 @@ def _mutations(text):
         "        || (needs.select.outputs.step == 'breach' && needs.select.outputs.pr != '')\n", "",
         after="\n  readiness:\n")
     sub("review resumes on a breach marker",
-        "|| (needs.select.outputs.step == 'review' && needs.select.outputs.pr != '')",
+        "|| (needs.select.outputs.step == 'review' && needs.select.outputs.pr != '' "
+        "&& needs.select.outputs.budget-spent != 'true')",
         "|| ((needs.select.outputs.step == 'review' || needs.select.outputs.step == 'breach') "
-        "&& needs.select.outputs.pr != '')", after="\n  review:\n")
+        "&& needs.select.outputs.pr != '' && needs.select.outputs.budget-spent != 'true')",
+        after="\n  review:\n")
     sub("readiness backstop does not force a breach on step=breach",
         "          if breach_retry:\n              holds = False\n", "")
     sub("readiness backstop without RESUME_STEP",
@@ -2552,9 +2659,13 @@ def _mutations(text):
     # review-fixup's) render theirs inside board_workflow_scope_hold.py,
     # their one home, which verify-board-route-backstop.py gates.
     # specs/093-not-ready-board-release adds a fifth: readiness's
-    # not-ready handover.
-    if len(render_at) != 5:
-        raise AssertionError("self-test: expected 5 literal stalled renders, found {0}".format(len(render_at)))
+    # not-ready handover. specs/144-exact-head-evidence adds a sixth:
+    # select's round-budget stall. specs/140-red-main-board-handoff adds a
+    # seventh: merge's hold on a red-main fix that weakens its gate. #1489
+    # adds an eighth: fix's hold of a branch the fixer left unchanged
+    # (no-change-hold).
+    if len(render_at) != 8:
+        raise AssertionError("self-test: expected 8 literal stalled renders, found {0}".format(len(render_at)))
     for n, at in enumerate(render_at):
         flags_at = text.index(stall_flags, at)
         muts.append(("stalled render #{0}: no --issue/--add-label".format(n + 1),
@@ -2573,9 +2684,10 @@ def _mutations(text):
     # readiness's not-ready record (specs/093-not-ready-board-release), the
     # merge job's merged and handed-over records
     # (specs/115-board-loop-self-merge), and select's backlog-line stood-down
-    # and first triage records (specs/121-board-backlog-line-items).
-    if len(other_at) != 16:
-        raise AssertionError("self-test: expected 16 non-stalled marker renders, found {0}".format(len(other_at)))
+    # and first triage records (specs/121-board-backlog-line-items), and
+    # select's backlog-line recovered record (specs/139-backlog-line-recovery).
+    if len(other_at) != 17:
+        raise AssertionError("self-test: expected 17 non-stalled marker renders, found {0}".format(len(other_at)))
     for n, at in enumerate(other_at):
         guard_at = text.index('|| { echo "::error::', at)
         guard_start = text.rindex(" \\\n", at, guard_at)
@@ -2602,6 +2714,20 @@ def _mutations(text):
             "        if: steps.report-unmet.outputs.spec-url != '' && steps.killswitch-recheck.outputs.paused == 'false'\n"):
         sub("readiness step without the stop gate: {0}".format(step_if.strip().splitlines()[-1][:60]),
             step_if, step_if.replace(" && steps.killswitch-recheck.outputs.paused == 'false'", ""))
+    sub("readiness reviewed-head fetch swallowed to '[]' (round 4)",
+        "' | jq -s '.' > \"$RUNNER_TEMP/board-readiness-comments.json\"; then\n",
+        "' | jq -s '.' > \"$RUNNER_TEMP/board-readiness-comments.json\" || echo '[]' > "
+        "\"$RUNNER_TEMP/board-readiness-comments.json\"; then\n")
+    sub("resume hold-clearer events fetch swallowed to '[]' (round 5)",
+        "| jq -s '.' > \"$RUNNER_TEMP/board-issue-events.json\"; then\n",
+        "| jq -s '.' > \"$RUNNER_TEMP/board-issue-events.json\" || echo '[]' > "
+        "\"$RUNNER_TEMP/board-issue-events.json\"; then\n")
+    sub("resume hold-clearer events fetch not under `if !` (round 5)",
+        '            if ! gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/events"',
+        '            true; gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/events"',
+        after="      - name: Resume - read the board item marker")
+    sub("directed hold carry without --live-head (round 4)",
+        ' --bot-login "$BOT_LOGIN" --live-head "$HEAD_SHA")', ' --bot-login "$BOT_LOGIN")')
     sub("readiness report-unmet gated `paused != 'true'`",
         "        id: report-unmet\n        if: steps.decide.outputs.ready != 'true' && steps.killswitch-recheck.outputs.paused == 'false'\n",
         "        id: report-unmet\n        if: steps.decide.outputs.ready != 'true' && steps.killswitch-recheck.outputs.paused != 'true'\n")
@@ -2652,12 +2778,28 @@ def run_selftest(text):
         # through the static rules: main's pre-#525 conditions and a
         # missing breach exclusion each change which jobs run.
         if ("pre-#525" in label or "breach exclusion" in label or "awaiting-merge marker" in label
-                or "step=breach resume branch" in label or "resumes on a breach marker" in label):
+                or "step=breach resume branch" in label or "resumes on a breach marker" in label
+                or "admission guard drops" in label):
             sim = simulation_findings(yaml.safe_load(mutated))
             if not sim:
                 failures.append("mutation `{0}`: the simulation alone did NOT detect it".format(label))
             else:
                 print("    simulated: {0}".format(sim[0]))
+    # Round-3 review of #1530: the simulator models contains() only over a
+    # fromJSON array; any other haystack must raise, not substring-match.
+    ctx = _Ctx({}, {}, {"j": []}, "j", {"__inputs": {"directed-stage": "review"}})
+    for expr, want in (
+            ("contains(fromJSON('[\"triage\",\"review\"]'), inputs.directed-stage)", True),
+            ("contains(fromJSON('[\"triage\"]'), inputs.directed-stage)", False)):
+        got = _eval(parse_expr(expr), ctx)
+        if got is not want:
+            failures.append("simulator: `{0}` evaluated {1}, expected {2}".format(expr, got, want))
+    try:
+        got = _eval(parse_expr("contains(inputs.directed-stage, 'rev')"), ctx)
+        failures.append("simulator: contains() over a non-fromJSON haystack evaluated "
+                        "{0} instead of raising".format(got))
+    except ValueError:
+        print("  detected: contains() over a non-fromJSON haystack is not modelled")
     # board_eligibility.py mutation (#532): the unmutated workflow run
     # against a copy of .github/scripts whose FIX_OR_LATER_STEPS has lost
     # AWAITING_MERGE_STEP must fail the select lookup check.
@@ -2765,8 +2907,7 @@ def main():
     parser.add_argument("--simulate", action="store_true", help="print the scenario table")
     parser.add_argument("--workflow", default=WORKFLOW)
     args = parser.parse_args()
-    with open(args.workflow, encoding="utf-8") as fh:
-        text = fh.read()
+    text = read_workflow_text(args.workflow)
     if args.self_test:
         return run_selftest(text)
     table = [] if args.simulate else None

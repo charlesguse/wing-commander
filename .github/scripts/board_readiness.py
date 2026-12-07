@@ -20,8 +20,11 @@ import json
 import re
 import sys
 
-CONDITIONS = ("checks_green", "gate_suite_green", "zero_open_findings",
-              "backstop_holds", "kill_switch_clear")
+CONDITIONS = ("checks_green", "gate_suite_green", "reviewed_head_matches",
+              "zero_open_findings", "backstop_holds", "kill_switch_clear")
+
+# A commit SHA as the marker records it: the full 40 hex.
+_HEX40_RE = re.compile(r"[0-9a-fA-F]{40}")
 
 
 GREEN_STATES = ("SUCCESS", "NEUTRAL", "SKIPPED")
@@ -181,11 +184,58 @@ def _gate_suite_green(rollup):
     among any repository's same-named jobs, rather than a `name` guess
     that never matches a real rollup entry. Only the lint job's newest
     result counts (latest_per_check)."""
-    for entry in latest_per_check(rollup):
-        name = entry.get("name") or entry.get("context") or ""
-        if name == "lint" and is_gate_suite_workflow(entry.get("workflowName")):
-            return _entry_state(entry) in GREEN_STATES
-    return False
+    # specs/144-exact-head-evidence C2: a SKIPPED `lint` aggregate did not
+    # run the suite, so it is passed over, never read as green. Green needs
+    # every remaining lint entry SUCCESS or NEUTRAL; with none remaining,
+    # the suite's own units decide (below).
+    # SKIPPED entries are dropped BEFORE latest_per_check, so a newer
+    # SKIPPED re-run never supersedes an earlier real result.
+    # Only SKIPPED `lint` entries are dropped; every other unit stays in the
+    # rollup so latest_per_check still sees a cancelled unit beside an
+    # aggregate FAILURE (round 3).
+    unskipped = [entry for entry in rollup
+                 if not (_entry_state(entry) == "SKIPPED"
+                         and (entry.get("name") or entry.get("context") or "") == "lint")]
+    newest = latest_per_check(unskipped)
+    lint = [entry for entry in newest
+            if (entry.get("name") or entry.get("context") or "") == "lint"
+            and is_gate_suite_workflow(entry.get("workflowName"))]
+    if lint:
+        return all(_entry_state(e) in ("SUCCESS", "NEUTRAL") for e in lint)
+    if not any(_entry_state(e) == "SKIPPED"
+               and (e.get("name") or e.get("context") or "") == "lint"
+               and is_gate_suite_workflow(e.get("workflowName")) for e in rollup):
+        # No `lint` entry at all: never green (a missing or not-yet-queued
+        # aggregate is _gate_suite_pending's to tell apart).
+        return False
+    # Only SKIPPED `lint` entries were there: the units the aggregate `needs`
+    # (lint-shard-*, harness tests) decide, as their real results, never as
+    # a SKIPPED one (round 5: a SKIPPED-only aggregate beside green shards
+    # was green before C2 and must stay so). A SKIPPED unit ran nothing and
+    # is passed over; `names & release tags` is not a unit -- it runs on the
+    # off-default dispatch whose SKIPPED aggregate and units C2 ignores, so
+    # counting it would re-admit that run. At least one shard must have run.
+    # SKIPPED units are dropped before latest_per_check, as `lint` is above,
+    # so a newer SKIPPED attempt never supersedes a unit's real failure.
+    units = [entry for entry in latest_per_check(
+                 [e for e in unskipped
+                  if not (_entry_state(e) == "SKIPPED"
+                          and _is_suite_unit(e.get("name") or e.get("context") or ""))])
+             if is_gate_suite_workflow(entry.get("workflowName"))
+             and _is_suite_unit(entry.get("name") or entry.get("context") or "")]
+    return (any((e.get("name") or e.get("context") or "").startswith(SUITE_SHARD_PREFIX)
+                for e in units)
+            and all(_entry_state(e) in ("SUCCESS", "NEUTRAL") for e in units))
+
+
+# lint-workflows.yml's `lint` aggregate `needs`: its lint-shard-N jobs and
+# its harness tests job (job id harness-tests, check name "harness tests").
+SUITE_SHARD_PREFIX = "lint-shard-"
+SUITE_OTHER_UNITS = ("harness tests", "harness-tests")
+
+
+def _is_suite_unit(name):
+    return name.startswith(SUITE_SHARD_PREFIX) or name in SUITE_OTHER_UNITS
 
 
 # How long after its last unit concluded a missing `lint` aggregate still
@@ -294,7 +344,7 @@ def _unmet_class(rollup, checks_green):
 
 
 def evaluate_from_snapshot(snapshot, open_in_scope_findings, backstop_holds,
-                            kill_switch_paused, now=None):
+                            kill_switch_paused, now=None, reviewed_head=None):
     """snapshot: {"headRefOid": str, "statusCheckRollup": [{"state"|
     "conclusion": str, "name"|"context": str, "workflowName": str}, ...]}
     -- the `gh pr view --json headRefOid,statusCheckRollup` shape, fetched
@@ -309,12 +359,28 @@ def evaluate_from_snapshot(snapshot, open_in_scope_findings, backstop_holds,
     zero_open_findings = open_in_scope_findings == 0
     kill_switch_clear = not kill_switch_paused
 
-    ready = (checks_green and gate_suite_green and zero_open_findings
-             and backstop_holds and kill_switch_clear)
+    # Contract C1: only a review that covered this exact head counts. A
+    # malformed or empty reviewed head reads as none found.
+    reviewed = reviewed_head if (isinstance(reviewed_head, str)
+                                 and _HEX40_RE.fullmatch(reviewed_head)) else None
+    reviewed_head_matches = bool(
+        reviewed and head_sha and reviewed.lower() == str(head_sha).lower())
+
+    ready = (checks_green and gate_suite_green and reviewed_head_matches
+             and zero_open_findings and backstop_holds and kill_switch_clear)
 
     unmet_reason = None
     unmet_class = None
-    if not ready:
+    others_met = (checks_green and gate_suite_green and zero_open_findings
+                  and backstop_holds and kill_switch_clear)
+    if not ready and others_met:
+        unmet_class = "head-moved"
+        if reviewed:
+            unmet_reason = ("the last converged review covered {0}, not head_sha {1}".format(
+                reviewed, head_sha))
+        else:
+            unmet_reason = "no converged review found for head_sha {0}".format(head_sha)
+    elif not ready:
         # Open findings, a breached backstop or the kill switch stay unmet
         # when the checks finish, so they are durable whatever the rollup
         # says.
@@ -370,6 +436,8 @@ def evaluate_from_snapshot(snapshot, open_in_scope_findings, backstop_holds,
         "head_sha": head_sha,
         "checks_green": checks_green,
         "gate_suite_green": gate_suite_green,
+        "reviewed_head": reviewed,
+        "reviewed_head_matches": reviewed_head_matches,
         "open_findings": open_in_scope_findings,
         "backstop_holds": backstop_holds,
         "ready": ready,
@@ -403,7 +471,8 @@ def main():
     payload = json.load(sys.stdin)
     decision = evaluate_from_snapshot(
         payload["snapshot"], payload["open_in_scope_findings"],
-        payload["backstop_holds"], payload["kill_switch_paused"])
+        payload["backstop_holds"], payload["kill_switch_paused"],
+        reviewed_head=payload.get("reviewed_head"))
     print(json.dumps(decision))
 
 

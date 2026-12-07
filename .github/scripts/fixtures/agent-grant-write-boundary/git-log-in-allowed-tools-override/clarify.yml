@@ -1,0 +1,13 @@
+name: fixture
+on: workflow_call
+jobs:
+  clarify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compose tool args (clarify)
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
+        with:
+          default-allowed-tools: "Read,Edit,Write,Bash(git status:*)"
+          allowed-tools-override: "Read,Bash(git log:*)"
+          default-disallowed-tools: "WebFetch"
+          step-label: "clarify"

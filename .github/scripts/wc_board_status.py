@@ -20,6 +20,7 @@ opened by a bot, creating it on the first run.
     python3 wc_board_status.py publish        # the workflow's only call
     python3 wc_board_status.py render FILE    # print the body for a snapshot
 """
+import base64
 import datetime
 import json
 import os
@@ -31,6 +32,7 @@ MARKER = "<!-- wing-commander-board-status -->"
 TITLE = "Board status"
 TRACKING_LABEL = "disposition:tracking"
 AUTO_RELEASE_FAILED_LABEL = "auto-release:failed"
+AUTO_UPDATE_TRACKING_LABEL = "auto-update:tracking"
 LINT_WORKFLOW = "lint-workflows.yml"
 TITLE_LIMIT = 80
 
@@ -151,6 +153,29 @@ def lifecycle_wait(issue, prs, switches):
     return who, what
 
 
+def bump_pr_for(issue, prs, bot_login=""):
+    """The open Spec Kit version-bump PR that closes this `auto-update:tracking`
+    issue, or None: the App's PR whose body carries the auto-update stage's
+    version-bump marker and `Closes #<issue>` (board_merge's BUMP_BODY_MARKER
+    and BUMP_ISSUE_RE, their one home). Only the owner merges it (owner
+    decision, 2026-12-03), so it waits on the owner. The author must be the
+    App itself (`bot_login`, board_item_marker.is_loop_marker_author, the one
+    author predicate), not any Bot-typed account that copied the public
+    marker (the shared reviewer's F1-1 on #1484); with no `bot_login` nothing
+    matches."""
+    _scripts_on_path()
+    import board_merge
+    from board_item_marker import is_loop_marker_author
+    for pr in sorted(prs, key=lambda p: p["number"]):
+        body = pr.get("body") or ""
+        closes = board_merge.BUMP_ISSUE_RE.search(body)
+        author = {"user": {"type": pr.get("user_type"), "login": pr.get("user_login")}}
+        if (is_loop_marker_author(author, bot_login) and board_merge.BUMP_BODY_MARKER in body
+                and closes and int(closes.group(1)) == issue["number"]):
+            return pr
+    return None
+
+
 def classify(snap):
     """-> dict of the rendered sections' rows, so fixtures can assert on
     the decision separately from the markdown."""
@@ -170,6 +195,12 @@ def classify(snap):
                 ref = "#{0} spec {1}".format(issue["number"], spec.split(":", 1)[1].split("-", 1)[0])
             who, what = lifecycle_wait(issue, prs, switches)
             (owner if who == "owner" else pipeline).append((ref, what, age))
+        elif AUTO_UPDATE_TRACKING_LABEL in labels and bump_pr_for(issue, prs, snap.get("bot_login") or ""):
+            # The board loop never merges a Spec Kit bump PR, whatever its
+            # merge switch says: the owner does (board_merge.MERGE_CLASSES).
+            owner.append((ref, "review and merge the Spec Kit bump PR (#{0}); the board loop never "
+                               "merges it".format(bump_pr_for(issue, prs, snap.get("bot_login") or "")["number"]),
+                          age))
         elif AUTO_RELEASE_FAILED_LABEL in labels:
             # The board loop never acts on it (board_eligibility.
             # SELF_MANAGED_LABELS; verify-board-status.py holds the label
@@ -195,6 +226,15 @@ def classify(snap):
             if names:
                 family = "found-by:*" if names[0].startswith("found-by:") else names[0]
             signals.setdefault(family, []).append(issue["number"])
+    # specs/149 FR-008: a backlog line waiting on the owner's one-decision
+    # answer is listed with its id and a link to the question; once answered
+    # or withdrawn its token is no longer `asked`, so it drops off.
+    maintenance = snap.get("maintenance") or {}
+    for asked in maintenance.get("asked") or []:
+        owner.append(("backlog line `{0}` on #{1}: {2}".format(
+            asked["id"], maintenance.get("number"), _title(asked.get("text", ""))),
+            "answer its one-decision question ([question]({0}))".format(asked.get("question_url", "")),
+            _days(now, asked.get("asked_at")) if asked.get("asked_at") else "-"))
     return {"owner": owner, "pipeline": pipeline, "signals": signals}
 
 
@@ -240,7 +280,7 @@ def render(snap):
         rel_text, state("auto_release_paused", "**paused**", "on")))
     # The switches as the owner set them, so the line says what the pipeline
     # may do on its own: the board loop's kill switch, its merge switch for
-    # fix and Spec Kit bump PRs (constitution X), whether it may push a
+    # its own fix PRs (constitution X), whether it may push a
     # workflow-file fix at all (docs/setup.md), and the lifecycle merge
     # switch. A paused loop merges nothing whatever its merge switch says.
     lines.append("- **board loop:** {0}; board auto-merge {1}; workflow-file fixes {2}; "
@@ -279,6 +319,14 @@ def render(snap):
             lines.append("The board loop is working line `{0}` on #{1}{2}: {3}".format(
                 line["id"], maint["number"],
                 " ({0})".format(line["detail"]) if line.get("detail") else "", line["text"]))
+        # specs/139 FR-003: a claim no loop marker names is a session's; the
+        # loop never moves it, so a person releases it (board_backlog_edit.py
+        # --op release --line-id ID) when its session is done with it.
+        for line in maint.get("outside") or []:
+            lines.append("")
+            lines.append("Line `{0}` on #{1} is claimed outside the board loop, which leaves it "
+                         "alone until a person releases it: {2}".format(
+                             line["id"], maint["number"], line["text"]))
     else:
         lines.append("No open Maintenance backlog issue.")
     lines.append("")
@@ -306,7 +354,74 @@ def render(snap):
         body = append_section(body, merge_evidence_block(snap["merge_evidence"], body))
     if snap.get("feature_health"):
         body = append_section(body, feature_health_block(snap["feature_health"], body))
+    if snap.get("unbuilt_specs"):
+        body = append_section(body, unbuilt_specs_block(snap["unbuilt_specs"]))
     return body
+
+
+def unbuilt_specs_block(rows):
+    """Spec 137 FR-016: approved specs that live only on a `spec/*` branch,
+    with no merged final PR. Each row: branch, spec, approved_at, status
+    (`active` or `abandoned`), issue."""
+    out = ["### Approved, unbuilt specs ({0})".format(len(rows)), ""]
+    out.append("| Branch | Spec | Approved | Status | Issue |")
+    out.append("|---|---|---|---|---|")
+    for r in rows:
+        out.append("| `{0}` | {1} | {2} | {3} | {4} |".format(
+            r["branch"], r["spec"], r.get("approved_at") or "unknown", r["status"],
+            "#{0}".format(r["issue"]) if r.get("issue") else "none"))
+    return "\n".join(out) + "\n"
+
+
+def unbuilt_specs_snapshot(repo, gh_json=None):
+    """Rows for `unbuilt_specs_block`, or None when the branches cannot be
+    read (the section is then left out, never guessed)."""
+    gh_json = gh_json or _gh_json
+    try:
+        # matching-refs lists only refs under spec/, paged until a short page,
+        # so a repository with many other branches never hides a spec branch.
+        branches = []
+        for page in range(1, 51):
+            batch = gh_json("repos/{0}/git/matching-refs/heads/spec/?per_page=100&page={1}".format(
+                repo, page)) or []
+            branches += [{"name": r.get("ref", "")[len("refs/heads/"):]} for r in batch]
+            if len(batch) < 100:
+                break
+        rows = []
+        for b in branches:
+            name = b.get("name", "")
+            if not name.startswith("spec/"):
+                continue
+            slug = name[len("spec/"):]
+            spec = "specs/" + slug
+            meta_obj = gh_json("repos/{0}/contents/{1}/spec-meta.json?ref={2}".format(
+                repo, spec, name), absent_on_404=True)
+            if not meta_obj:
+                continue
+            meta = json.loads(base64.b64decode(meta_obj["content"]))
+            ap = meta.get("approval")
+            if not isinstance(ap, dict):
+                continue
+            merged = gh_json("repos/{0}/pulls?head={1}:{2}&state=all&per_page=20".format(
+                repo, repo.split("/")[0], name)) or []
+            if any(p.get("merged_at") for p in merged):
+                continue
+            # FR-018: abandoned means the lifecycle issue is closed while the
+            # final PR has not merged (checked above), read from the issue
+            # itself, so a reopened lifecycle reads active again; never the
+            # branch's own stage or abandoned flag.
+            issue = meta.get("issue")
+            status = "active"
+            if isinstance(issue, int) and not isinstance(issue, bool):
+                state = (gh_json("repos/{0}/issues/{1}".format(repo, issue)) or {}).get("state")
+                if state not in ("open", "closed"):
+                    raise ValueError("issue #{0} state unreadable".format(issue))
+                status = "abandoned" if state == "closed" else "active"
+            rows.append({"branch": name, "spec": spec, "approved_at": ap.get("merged_at"),
+                         "status": status, "issue": issue})
+        return rows
+    except (subprocess.CalledProcessError, ValueError, KeyError, TypeError):
+        return None
 
 
 def append_section(body, block):
@@ -440,7 +555,7 @@ def _pl_block(status, built, last_good, summary, content, tag="wc-proof-list"):
             "<!-- {5}:end -->\n").format(status, built, last_good, summary, content.rstrip("\n"), tag)
 
 
-def _section_block(pl, body, label, notices, tag):
+def _section_block(pl, body, label, notices, tag, keys=("full", "names_only")):
     """The section for snapshot entry `pl`, placed after `body`: the full form
     if the whole body fits MAX_BODY_UNITS, else names-only, else the failed
     notice, else nothing (logged; as feature_health_block). Entries are never
@@ -453,7 +568,7 @@ def _section_block(pl, body, label, notices, tag):
         section = pl.get("section") or {}
         built = section.get("built_at", "none")
         summary = "{0}: built {1} (window 30 days)".format(label, built[:10])
-        for key in ("full", "names_only"):
+        for key in keys:
             block = _pl_block("built", built, last_good, summary, section.get(key, ""), tag)
             if section_fits(body, block):
                 return block
@@ -468,8 +583,64 @@ def _section_block(pl, body, label, notices, tag):
                         "{0} {1}.".format(notice, when[0].upper() + when[1:]), tag), label.lower())
 
 
+CANDIDATE_CONFIRM_HOURS = 24
+# Rows shown, so the appended list cannot push the section past its limit.
+CANDIDATE_LIST_CAP = 10
+
+
+def unconfirmed_candidates(section):
+    """specs/141 FR-012: the merge re-drive candidates, oldest first, that the
+    section's build (the section's own `built_at`, so the same build always
+    gives the same list) found older than a day with nothing on record.
+    Every candidate in the section is in state 4 or 5, which means nothing is
+    on record. Each is {"pr", "run", "age_days"}."""
+    import datetime
+
+    def parse(value):
+        return datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+
+    try:
+        built = parse(section.get("built_at") or "")
+    except ValueError:
+        return []
+    rows = []
+    for item in section.get("candidates") or ():
+        try:
+            age = built - parse(item.get("posted_at") or "")
+        except ValueError:
+            continue
+        if age >= datetime.timedelta(hours=CANDIDATE_CONFIRM_HOURS):
+            rows.append((parse(item["posted_at"]), item.get("pr"), item.get("run"), age.days))
+    return [{"pr": pr, "run": run, "age_days": days} for _when, pr, run, days in sorted(rows, key=lambda r: r[0])]
+
+
+def candidate_list_text(section):
+    """The "Candidate runs nobody has confirmed" list, or "" when none."""
+    rows = unconfirmed_candidates(section)
+    if not rows:
+        return ""
+    lines = ["", "Candidate runs nobody has confirmed (oldest first):", ""]
+    for row in rows[:CANDIDATE_LIST_CAP]:
+        pr = "PR #{0}".format(row["pr"]) if row["pr"] is not None else "direct push"
+        lines.append("- {0}, run {1}, {2} day(s) old".format(pr, row["run"] or "unknown", row["age_days"]))
+    if len(rows) > CANDIDATE_LIST_CAP:
+        lines.append("- and {0} more".format(len(rows) - CANDIDATE_LIST_CAP))
+    return "\n".join(lines) + "\n"
+
+
 def proof_list_block(pl, body):
-    return _section_block(pl, body, "Proof list", PROOF_LIST_NOTICES, "wc-proof-list")
+    section = pl.get("section") if pl.get("status") == "built" else None
+    extra = candidate_list_text(section) if section else ""
+    keys = ("full", "names_only")
+    if extra:
+        # The list is tried last-resort-first: each form with the list, then
+        # without it, so a section too large with the list still shows.
+        section = dict(section,
+                       full_list=(section.get("full") or "").rstrip("\n") + "\n" + extra,
+                       names_only_list=(section.get("names_only") or "").rstrip("\n") + "\n" + extra)
+        pl = dict(pl, section=section)
+        keys = ("full_list", "full", "names_only_list", "names_only")
+    return _section_block(pl, body, "Proof list", PROOF_LIST_NOTICES, "wc-proof-list", keys)
 
 
 # --------------------------------------------------------------------------
@@ -531,20 +702,55 @@ def _gh_json(path, absent_on_404=False):
     return json.loads(r.stdout) if r.stdout.strip() else None
 
 
-def current_lines(body):
+def current_lines(body, comments=None, bot_login=""):
     """The backlog lines the board loop has claimed (annotation state
     `in-progress`), parsed by board_backlog_lines -- the single home of the
-    line grammar (specs/121-board-backlog-line-items FR-018)."""
+    line grammar (specs/121-board-backlog-line-items FR-018). With the
+    backlog issue's `comments`, a line no qualifying loop marker names is a
+    session's claim and is left out (outside_lines() lists it; specs/139
+    FR-003); without them, or without the loop's `bot_login`, every
+    in-progress line counts."""
+    _scripts_on_path()
+    import board_backlog_lines as bbl
+    skip = set()
+    if comments is not None:
+        skip = {line["id"] for line in bbl.claimed_outside_lines(body, comments, bot_login)}
+    return [{"id": line["id"], "text": line["text"], "detail": line["detail"] or ""}
+            for line in bbl.parse_lines(body)
+            if not line["checked"] and line["state"] == "in-progress" and line["id"] not in skip]
+
+
+def outside_lines(body, comments, bot_login=""):
+    """The in-progress lines claimed outside the loop (specs/139 FR-003):
+    no qualifying marker of the loop's `bot_login` (board-status.yml's
+    BOT_LOGIN) names them, so the loop leaves them alone until a person
+    releases them with board_backlog_edit.py --op release. No login, no
+    list: the loop's account is never guessed from the comments."""
     _scripts_on_path()
     import board_backlog_lines as bbl
     return [{"id": line["id"], "text": line["text"], "detail": line["detail"] or ""}
+            for line in bbl.claimed_outside_lines(body, comments, bot_login)]
+
+
+def asked_lines(body, repo, issue_number, comments=None):
+    """The backlog lines annotated `asked` (specs/149): id, text and the
+    link to the question comment their token names."""
+    _scripts_on_path()
+    import board_backlog_lines as bbl
+    created = {str(c.get("id")): c.get("created_at") for c in comments or [] if c.get("id")}
+    return [{"id": line["id"], "text": line["text"],
+             "asked_at": created.get((line["detail"] or "").strip()),
+             "question_url": "https://github.com/{0}/issues/{1}#issuecomment-{2}".format(
+                 repo, issue_number, (line["detail"] or "").strip())}
             for line in bbl.parse_lines(body)
-            if not line["checked"] and line["state"] == "in-progress"]
+            if not line["checked"] and line["state"] == "asked"]
 
 
-def snapshot(repo, switches):
+def snapshot(repo, switches, bot_login=None):
+    if bot_login is None:
+        bot_login = os.environ.get("BOT_LOGIN", "")
     item_jq = ('.[] | {number, title, created_at, pull_request: (.pull_request != null), '
-               'labels: [.labels[].name], body: (.body // ""), user_type: .user.type}')
+               'labels: [.labels[].name], body: (.body // ""), user_type: .user.type, user_login: .user.login}')
     items = _gh_lines("repos/{0}/issues?state=open&per_page=100".format(repo), item_jq)
     issues = [i for i in items if not i["pull_request"]]
     prs = [i for i in items if i["pull_request"]]
@@ -555,10 +761,22 @@ def snapshot(repo, switches):
             continue
         if issue["title"].startswith("Maintenance backlog") and maintenance is None:
             body = issue["body"].splitlines()
+            # specs/139 FR-003: the loop's markers tell its lines from a
+            # session's. Comments that cannot be read leave every claimed
+            # line in `current` and none listed outside, never a guess.
+            try:
+                comments = _gh_lines(
+                    "repos/{0}/issues/{1}/comments?per_page=100".format(repo, issue["number"]),
+                    '.[] | {id, created_at, body: (.body // ""), user: {login: .user.login, type: .user.type}}')
+                outside = outside_lines(issue["body"], comments, bot_login)
+            except (subprocess.CalledProcessError, ValueError):
+                comments, outside = None, []
             maintenance = {"number": issue["number"],
                            "open": sum(1 for l in body if l.lstrip().startswith("- [ ]")),
                            "done": sum(1 for l in body if l.lstrip().lower().startswith("- [x]")),
-                           "current": current_lines(issue["body"])}
+                           "current": current_lines(issue["body"], comments, bot_login),
+                           "outside": outside,
+                           "asked": asked_lines(issue["body"], repo, issue["number"], comments)}
         elif issue["title"].startswith("Roadmap") and roadmap is None:
             roadmap = issue["number"]
     for issue in issues:
@@ -593,11 +811,12 @@ def snapshot(repo, switches):
     rel = _gh_json("repos/{0}/releases/latest".format(repo), absent_on_404=True)
     release = {"tag": rel["tag_name"], "published_at": rel.get("published_at")} if rel else None
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return {"now": now, "issues": issues, "prs": prs, "maintenance": maintenance,
+    return {"now": now, "issues": issues, "prs": prs, "maintenance": maintenance, "bot_login": bot_login,
             "roadmap_number": roadmap, "release": release, "main_ci": main_ci,
             "switches": switches, "proof_list": proof_list_snapshot(repo, switches),
             "merge_evidence": merge_evidence_snapshot(repo, switches),
-            "feature_health": feature_health_snapshot(repo, switches)}
+            "feature_health": feature_health_snapshot(repo, switches),
+            "unbuilt_specs": unbuilt_specs_snapshot(repo)}
 
 
 def _gh_obj(path):

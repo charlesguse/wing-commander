@@ -88,6 +88,20 @@ def read_marker_payload(body, marker_re=MARKER_RE, open_re=MARKER_OPEN_RE):
     return payload if isinstance(payload, dict) else None
 
 
+def app_slug(login):
+    """`app/<slug>`, `<slug>[bot]` and `<slug>` name the same App across the
+    REST and `gh pr view` shapes. The App-login rule's one home: board_merge
+    and board_roadmap both import it from here, a stdlib-only module, so
+    pr-conversation's Roadmap step never loads board_merge's PyYAML import
+    graph in an adopter's image (code review of #1481, pass 3)."""
+    login = (login or "").strip()
+    if login.startswith("app/"):
+        login = login[len("app/"):]
+    if login.endswith("[bot]"):
+        login = login[:-len("[bot]")]
+    return login.lower()
+
+
 def is_loop_marker_author(comment, bot_login):
     """True when `comment` was posted by the board loop's own GitHub App:
     `user.type == "Bot"` AND `user.login == bot_login` (the caller's
@@ -100,15 +114,22 @@ def is_loop_marker_author(comment, bot_login):
     return bool(bot_login) and user.get("type") == "Bot" and user.get("login") == bot_login
 
 
+def loop_branch_pattern(issue_number=None):
+    """The one home of the fix job's branch shape: `fix/<issue>-<slug>`, the
+    slug being the title lowercased, reduced to [a-z0-9-] and cut to 40
+    characters (or `issue`). `issue_number` None matches any issue number
+    (board_merge.FIX_BRANCH_RE); a number pins it (is_loop_branch)."""
+    issue = r"\d+" if issue_number is None else str(int(issue_number))
+    return r"fix/{0}-[a-z0-9-]{{1,40}}".format(issue)
+
+
 def is_loop_branch(branch, issue_number):
-    """True when `branch` is a name the fix job cuts for `issue_number`:
-    `fix/<issue>-<slug>`, the slug being the title lowercased, reduced to
-    [a-z0-9-] and cut to 40 characters (or `issue`). The resume step adopts
-    a marker's branch only when this holds (issue #555)."""
+    """True when `branch` is a name the fix job cuts for `issue_number`
+    (shape: loop_branch_pattern). The resume step adopts a marker's branch
+    only when this holds (issue #555)."""
     if not branch or not str(issue_number).isdigit():
         return False
-    pattern = r"fix/{0}-[a-z0-9-]{{1,40}}".format(int(issue_number))
-    return re.fullmatch(pattern, branch) is not None
+    return re.fullmatch(loop_branch_pattern(issue_number), branch) is not None
 
 
 # specs/121-board-backlog-line-items (research.md D5/D7): the canonical
@@ -297,6 +318,50 @@ def carried_round(issue_comments, bot_login):
     return pair[1]["round"] if pair else 0
 
 
+# specs/144-exact-head-evidence C5: the `nr_cleared_by` value for a hold the
+# live head's move lifted, rather than a person (board_eligibility re-exports
+# it for hold_cleared_by()).
+HEAD_MOVED_CLEARER = "head-moved"
+
+
+def carried_not_ready(issue_comments, bot_login, live_head=None):
+    """specs/144-exact-head-evidence FR-008/C5: the durable not-ready record
+    the newest loop marker holds unresolved, as `{"nr_head_sha", "nr_class",
+    "nr_count"}` for a readiness-step marker to carry unchanged -- so a
+    directed converged review never drops a hold it did not resolve. {}
+    when there is none: no marker, a `self-clearing` record (a directed
+    review clears only those), or a record already cleared for its own head.
+    A clearing recorded for another head (`nr_cleared_head_sha` differing
+    from `nr_head_sha`) never covers this record.
+
+    With `live_head` (the head the directed review covered) differing from
+    the record's head, the move lifted the hold (C5): the answer is the
+    clearing instead, `{"nr_cleared_head_sha", "nr_cleared_by"}`, so a hold
+    a resumed review lifted but never recorded clearing for (it stalled or
+    found issues) is not carried again (round 4)."""
+    # The newest readiness-step marker, or the newest marker that holds an
+    # nr_* record: an intervening marker of another step without one (e.g.
+    # a stalled marker) must not hide an unresolved durable hold (round 3),
+    # but a later readiness marker without one (a converged review after
+    # the hold lifted) ends the scan -- its record is resolved (round 4).
+    pair = find_latest_marker_matching(
+        issue_comments, bot_login,
+        lambda m: m.get("step") == "readiness" or any(
+            isinstance(m.get(k), str) and bool(m.get(k))
+            for k in ("nr_head_sha", "nr_cleared_head_sha")))
+    marker = pair[1] if pair else {}
+    head = marker.get("nr_head_sha")
+    if marker.get("nr_class") != "durable" or not isinstance(head, str) or not head:
+        return {}
+    if marker.get("nr_cleared_head_sha") == head:
+        return {}
+    if isinstance(live_head, str) and live_head and live_head.lower() != head.lower():
+        return {"nr_cleared_head_sha": head, "nr_cleared_by": HEAD_MOVED_CLEARER}
+    count = marker.get("nr_count")
+    return {"nr_head_sha": head, "nr_class": "durable",
+            "nr_count": count if isinstance(count, int) and not isinstance(count, bool) else 0}
+
+
 def read_marker(issue_comments, bot_login):
     """As read_marker_with_timestamp(), returning only the marker dict (or
     None)."""
@@ -307,7 +372,7 @@ def read_marker(issue_comments, bot_login):
 def write_marker(step, round, pr, branch, base_sha, spec_request=None,
                  outcome_reason=None, recovery_attempted=False,
                  nr_count=None, nr_head_sha=None, nr_class=None, nr_reason=None,
-                 merge_sha=None, line=None):
+                 merge_sha=None, line=None, nr_cleared_head_sha=None, nr_cleared_by=None):
     """Renders the run announcement plus the HTML-comment marker line.
     Appended to the loop's own human-legible status comment -- never the
     comment's only content (FR-044) -- by the caller.
@@ -356,6 +421,11 @@ def write_marker(step, round, pr, branch, base_sha, spec_request=None,
         payload_dict["nr_reason"] = nr_reason
     if merge_sha is not None:
         payload_dict["merge_sha"] = merge_sha
+    # specs/144-exact-head-evidence C5: a hold's resolution -- the head it
+    # was measured at and who cleared it. Both or neither.
+    if nr_cleared_head_sha is not None and nr_cleared_by is not None:
+        payload_dict["nr_cleared_head_sha"] = nr_cleared_head_sha
+        payload_dict["nr_cleared_by"] = nr_cleared_by
     # specs/121-board-backlog-line-items: the backlog line id a marker belongs
     # to; issue-path readers skip markers carrying it (is_line_marker()).
     if line is None:
@@ -382,9 +452,18 @@ def is_line_marker(marker):
 
 STALLED_STEP = "stalled"
 
+# specs/139-backlog-line-recovery: the let-go marker steps. A line whose
+# newest loop marker is one of these is no longer the loop's: the loop
+# stood down from it, its hold was released, its closed attempt was
+# recovered (RECOVERED_STEP, carrying the closed PR's number), or it is
+# closed. board_backlog_lines.marker_class() is the one reader.
+RECOVERED_STEP = "recovered"
+LET_GO_STEPS = ("stood-down", "released", RECOVERED_STEP, "closed")
+
 # spec 115: the hidden marker the auto-update stage's act job posts on its
 # upgrade PR once per verification; board_merge.py reads it back (bot-authored
-# comments only) as the gate for merging a dependency bump.
+# comments only) as the bump PR's verification evidence, which the merge
+# evidence audit reports. Only the owner merges a bump PR.
 BUMP_VERIFICATION_MARKER = "wc-bump-verification"
 
 
@@ -629,7 +708,36 @@ def _hold_line(issue_number, line_id, reason):
               "stalled marker is rendered (#604, specs/121 FR-014/FR-016).".format(
                   line_id, issue_number, result), file=sys.stderr)
         return False
+    _mirror_held_answer(issue_number, line_id, bbe)
     return True
+
+
+def _mirror_held_answer(issue_number, line_id, bbe):
+    """specs/149 FR-005d: holding a line that carries an answered binding
+    posts the App-authored line marker with held=true, so a hold token
+    deleted by hand is restored to `answered` (decide_line_item()) instead of
+    the line being withdrawn. Best effort: a failure here warns and the
+    hold stands."""
+    try:
+        import board_backlog_lines as bbl
+        import board_decision_answer as bda
+        line = bbl.find_line(bbe.gh_fetch(issue_number), line_id)
+        carried = bbl.ANSWERED_DETAIL_RE.match((line or {}).get("detail") or "")
+        if not carried:
+            return
+        marker = bda.render_line_marker(line_id, carried.group(1), int(carried.group(2)),
+                                        True, line["text"])
+        proc = subprocess.run(
+            ["gh", "api", "-X", "POST", "repos/{0}/issues/{1}/comments".format(
+                os.environ.get("GITHUB_REPOSITORY", ""), issue_number), "-f",
+             "body=Board loop: backlog line `{0}` is held with its answer kept.\n\n{1}".format(
+                 line_id, marker)], capture_output=True, text=True)
+        if proc.returncode != 0:
+            print("::warning::board_item_marker: the held line marker for {0} could not be "
+                  "posted ({1}).".format(line_id, (proc.stderr or "").strip()), file=sys.stderr)
+    except (RuntimeError, OSError, ValueError) as exc:
+        print("::warning::board_item_marker: the held line marker for {0} was not posted: {1}".format(
+            line_id, exc), file=sys.stderr)
 
 
 def _resolve_step(value):
@@ -682,6 +790,18 @@ def main():
     parser.add_argument("--nr-reason", default=None,
                         help="specs/093-not-ready-board-release: the unmet condition (FR-002), "
                              "which the FR-009 dedup compares")
+    parser.add_argument("--nr-cleared-head-sha", default=None,
+                        help="specs/144-exact-head-evidence: the head a resolved hold was measured at "
+                             "(needs --nr-cleared-by)")
+    parser.add_argument("--nr-cleared-by", default=None,
+                        help="specs/144-exact-head-evidence: the person (actor login) who cleared the hold")
+    parser.add_argument("--carry-nr-from", default=None, metavar="COMMENTS_JSON",
+                        help="specs/144-exact-head-evidence: carry the newest marker's unresolved "
+                             "durable not-ready record (nr_head_sha, nr_class, nr_count) unchanged "
+                             "(needs --bot-login)")
+    parser.add_argument("--live-head", default=None,
+                        help="specs/144-exact-head-evidence: with --carry-nr-from, the head the "
+                             "review covered; a record for another head is recorded cleared, not carried")
     parser.add_argument("--merge-sha", default=None,
                         help="spec 115: the squash commit SHA, with --step merged")
     parser.add_argument("--bump-verification", nargs=4, default=None,
@@ -700,6 +820,15 @@ def main():
             parser.error("--carry-round-from needs --bot-login")
         with open(args.carry_round_from, encoding="utf-8") as fh:
             args.round = carried_round(json.load(fh), args.bot_login)
+    if args.carry_nr_from:
+        if not args.bot_login:
+            parser.error("--carry-nr-from needs --bot-login")
+        with open(args.carry_nr_from, encoding="utf-8") as fh:
+            carried = carried_not_ready(json.load(fh), args.bot_login, live_head=args.live_head)
+        for key, value in carried.items():
+            setattr(args, key, value)
+    if (args.nr_cleared_head_sha is None) != (args.nr_cleared_by is None):
+        parser.error("--nr-cleared-head-sha and --nr-cleared-by go together")
     if args.bump_verification:
         print(render_bump_verification(*args.bump_verification))
         return
@@ -723,7 +852,9 @@ def main():
                        recovery_attempted=args.recovery_attempted,
                        nr_count=args.nr_count, nr_head_sha=args.nr_head_sha,
                        nr_class=args.nr_class, nr_reason=args.nr_reason,
-                       merge_sha=args.merge_sha or None, line=args.line or None))
+                       merge_sha=args.merge_sha or None, line=args.line or None,
+                       nr_cleared_head_sha=args.nr_cleared_head_sha,
+                       nr_cleared_by=args.nr_cleared_by))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,32 @@
+{
+  "fn": "evidence",
+  "input": {
+    "labels": [
+      "red-main"
+    ],
+    "body": "<!-- red-main-handoff:begin -->\ngates:\n- step:lint / Build\nruns:\n- u\nsuspect: a\nsince-last-green: no earlier green run found\n\nx\n<!-- red-main-handoff:end -->",
+    "latest_run": {
+      "url": "https://github.com/example/repo/actions/runs/300",
+      "conclusion": "failure",
+      "attempt": 2
+    },
+    "jobs": [
+      {
+        "name": "lint ",
+        "conclusion": "failure",
+        "steps": [
+          {
+            "name": "Build ",
+            "conclusion": "failure"
+          }
+        ]
+      }
+    ]
+  },
+  "expected": {
+    "outcome": "proceed",
+    "failed_gates": [
+      "step:lint / Build"
+    ]
+  }
+}

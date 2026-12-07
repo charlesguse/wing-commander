@@ -1,0 +1,6 @@
+{"base": "board-fix", "patch": {"verdict_head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+ "merge": {"pr": 10, "merged_commit": "cccccccccccccccccccccccccccccccccccccccc", "merged_at": "2026-11-10T12:00:00Z", "merged_by": "owner"},
+ "ledger": [{"pr": 10, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "computed_at": "2026-11-10T11:07:00Z", "first_unmet": null, "complete": true,
+             "backstop": {"holds": false, "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}],
+ "expect": {"mark": "recorded", "first_unmet": "size_path_backstop", "reason_contains": "does not hold",
+            "result_of": {"size_path_backstop": "unmet"}}}

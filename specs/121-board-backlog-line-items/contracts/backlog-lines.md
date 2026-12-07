@@ -10,7 +10,9 @@ Pure functions (importable) plus a CLI that reads JSON on stdin and prints JSON 
 Returns candidate-shaped lines per data-model.md. Fenced blocks, blockquotes, indented and nested checkboxes are ignored.
 
 ### `select_line(body, *, claimed_ids) -> Line | None`
-Topmost unchecked line with no annotation. `claimed_ids` is informational; an annotated line is skipped regardless.
+The topmost unchecked line annotated `answered` (specs/149, FR-005c; it keeps its id), otherwise the topmost unchecked line with no annotation. `claimed_ids` is informational; a line annotated `asked`, `held`, `in-progress`, `proposal`, `fixed` or `evidence` is skipped regardless.
+
+Release rule (specs/149, FR-005d): `clear_note` on a `held` line whose detail begins `answered:<option> <answer-id>` restores `[wc:<id> answered <option> <answer-id>]`, keeping the id; any other release is unchanged and drops the id.
 
 ### `resolve_backlog(open_issues, bot_login) -> (number | None, reason | None)`
 FR-002. Ambiguity or an unmaintained author returns `(None, reason)`.
@@ -39,6 +41,9 @@ That line's text alone, fenced and framed as untrusted data (FR-007, FR-008). Tr
 ### `release_attempt(issue, line_id, run=None, repository=None, sleep=None, close_attempts=3) -> str | None`
 #1135 option (c): ends a released line's held attempt. `decide_line_item()` lists in `released` each line id whose newest line marker is `stalled` and that no line carries any more (released by the `release` op or by deleting the annotation by hand); board-loop's select line step calls `--release-attempt ISSUE LINE_ID` for each before it claims, and claims nothing while one returns no outcome. It closes every open PR whose head is `branch_for(issue, line_id)` in this repository and whose body cites the line (`pr_cites_line`), and never deletes the branch. Once a PR is closed it posts one comment on it saying the line was released: after the close, never with it, since `gh pr close --comment` posts its comment before it closes and a retried close would repeat it on a PR still open. A note that fails to post leaves the close final. It then posts one record on the backlog issue carrying a `stood-down` line marker, which ends the id's `stalled` state, so no later run repeats it. A close that fails is tried three times in all; a PR the token still cannot close is named in the record with the `gh pr close` command a maintainer runs. With no open PR only the record is posted. `None` (exit 1) when the PRs cannot be listed or the record cannot be posted; the next run retries.
 
+### board-loop's select line step (#557)
+The step continues on error (FR-020), but its failure is never read as "no line claimed": select's `item` step is the one home of the run's item (select's `issue-number` and `line-id` outputs and Resume read it) and starts no item unless the line step succeeded; a run it stood down sets its `stood-down` output, and select's last step then fails the run, so a line step that keeps failing shows as red runs rather than a quiet board. A directed dispatch (`directed-issue` set) never takes a line, so that last step does not fail it and its directed jobs still run. The metrics label reads the item step too. The line step fails on a decision whose `action` is not `none`, `resume` or `claim`, or a `resume` or `claim` naming no backlog issue or line id. Gate: `verify-board-backlog-lines.py` (`item_wiring`).
+
 ### CLI subcommands
 `select`, `claim`, `progress`, `hold`, `release`, `route-proposal`, `tick-evidence`, `tick-fixed`, `note-proof`, `check-closing-keywords`. Each edit subcommand goes through `board_backlog_edit.edit()`.
 
@@ -50,7 +55,7 @@ That line's text alone, fenced and framed as untrusted data (FR-007, FR-008). Tr
 ### CLI
 `board_backlog_edit.py --issue N --op <name> --line-id ID [--detail TEXT]`. This is the only sanctioned way for a local session to edit the backlog body (CLAUDE.md, "Working the issue board"). No other script or workflow runs `gh issue edit` with a body for the backlog (gate-enforced).
 
-`--op release` releases a held line: it removes the `held` annotation and the id with it (`clear_note`). It is idempotent: on a body where no line carries the id (released already) it writes nothing and returns `applied`. It stands down on an id that names a line in any other state, or more than one line.
+`--op release` releases a held line: it removes the `held` annotation and the id with it (`clear_note`). Amended by specs/139-backlog-line-recovery (FR-015): it also releases an unchecked in-progress line that no qualifying loop marker names (a session's claim, or one whose newest marker is a let-go step), and an unchecked in-progress line whose newest loop marker is the held (`stalled`) step, exactly as a held line. The helper reads the line's newest loop marker from the backlog issue's comments (`--bot-login`, default `$BOT_LOGIN`, else the one Bot account that posted a marker). It is idempotent: on a body where no line carries the id (released already) it writes nothing and returns `applied`. It stands down on a ticked line, on an in-progress line another qualifying loop marker names (an active, awaiting-merge, handed-over, merged or prove step), on an id that names a line in any other state, or more than one line. The loop's own recovery of a line whose recorded PR closed unmerged uses `--op recover-release`, which skips the marker check because `decide_line_item()` already weighed it.
 
 ## PR body reference
 

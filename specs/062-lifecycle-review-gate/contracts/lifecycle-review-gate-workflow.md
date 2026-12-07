@@ -3,11 +3,22 @@
 Repository-only workflow (no `workflow_call` — research.md D1). Trigger:
 `schedule:` (a conservative cadence, e.g. every 15 minutes — the exact
 cron expression is an implementation-time choice, not a design one) plus
-`workflow_dispatch`. Single concurrency group
-(`wing-commander-lifecycle-review-gate`), so a run never overlaps a prior
-one, matching `board-loop.yml`'s own one-item-at-a-time discipline
-(spec.md Edge Cases: "concurrent specs do not contend for the usage
-window").
+`workflow_dispatch` (optional `pr-number` input). Owner decision,
+2026-12-04 (review 2 or 3 PRs per run): a run with no `pr-number` (the
+schedule, or an input-less hand run) only selects, then dispatches one
+run of this same workflow per selected PR (job `fan-out`), so that at
+most `LIFECYCLE_REVIEW_BATCH_SIZE` (3, capped by
+`lifecycle_readiness.MAX_BATCH_SIZE`) per-PR runs are queued or running
+at once: one already in flight takes a place in the batch, whether or not
+its PR is still a candidate, and a selecting run that cannot list the runs
+dispatches nothing. A hand run with `pr-number` is not held to the batch
+size: it reviews that PR at once, and later selecting runs count it.
+Selecting runs share one
+concurrency group (`wing-commander-lifecycle-review-gate`); each per-PR
+run joins `wing-commander-lifecycle-review-gate-pr-<N>`, so two runs never
+review one PR at once while different PRs are reviewed side by side.
+A per-PR run's title is `lifecycle-review-gate PR #<N>`; a selecting run
+skips a PR whose per-PR run is already queued or running.
 
 ## Job graph
 
@@ -28,10 +39,15 @@ window").
    a PR stopped as `not-converging` or `budget-exhausted` whose diff
    against main still matches the stopped round's recorded fingerprint
    (spec 116 FR-008, `wc_convergence.py rearmed`; see "Round budget"),
-   then picks the oldest whose checks and mergeability
-   `lifecycle_readiness.py`'s `select_prefilter()` accepts (#889), or the
-   oldest outright when none is ready, so `readiness` states its unmet
-   condition. Outputs `pr-number`, `issue`, `spec-dir`,
+   then picks, oldest first and each PR once, the first batch-size (less
+   the per-PR runs already queued or running) whose
+   checks and mergeability `lifecycle_readiness.py`'s `select_prefilter()`
+   accepts (#889; `select_batch()` makes the whole choice), or the oldest
+   outright when none is ready and a place in the batch is free, so
+   `readiness` states its unmet condition. Active runs are listed one
+   not-completed status at a time, never from the newest 100 runs alone. A selecting run outputs the chosen PRs as `dispatch-prs` for
+   `fan-out`; a per-PR run (batch size 1, its own PR only) outputs
+   `pr-number`, `issue`, `spec-dir`,
    `head-sha` (the PR's raw current head), `review-gate-head-sha` (the
    RECORDED value read off the marker, threaded through for `readiness` to
    compare against its own fresh snapshot rather than comparing `head-sha`
@@ -126,8 +142,10 @@ alone re-selects it.
   re-check-before-a-durable-action discipline
   `wing-commander-board-stop-check` applies to board-loop issues (that
   composite itself is not used here; see job 7).
-- **Two lifecycle PRs ready at once**: the single concurrency group
-  serializes them; `select` picks the oldest ready one each run.
+- **Two lifecycle PRs ready at once**: a selecting run picks up to the
+  batch size of them, oldest first, and dispatches one per-PR run each;
+  the per-PR concurrency groups keep one round per PR (owner decision,
+  2026-12-04).
 - **Human changes-requested review during a round**: `disposition` and
   `merge` both re-read `gh pr view --json reviews` fresh (D6) rather than
   a value cached earlier in the same run — a round that completes after a

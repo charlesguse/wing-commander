@@ -1,0 +1,44 @@
+{
+  "verify": [
+    {"name": "unchanged", "approved": "A\n", "current": "A\n", "expect": "unchanged", "code": 0},
+    {"name": "changed-open", "approved": "A\n", "current": "B\n", "expect": "changed-open", "code": 10},
+    {"name": "changed-cleared", "approved": "A\n", "current": "B\n", "justify": "current", "expect": "changed-cleared", "code": 0},
+    {"name": "second-edit-reopens", "approved": "A\n", "current": "C\n", "justify": "stale", "expect": "changed-open", "code": 10},
+    {"name": "unreadable-no-approval", "approved": "A\n", "current": "A\n", "drop_approval": true, "expect": "unreadable", "code": 11},
+    {"name": "unreadable-content-gone", "approved": null, "current": "A\n", "expect": "unreadable", "code": 11},
+    {"name": "disagrees-merger-edited", "approved": "A\n", "current": "A\n", "approval_edit": {"merged_by": "agent"}, "expect": "disagrees", "code": 11},
+    {"name": "disagrees-hash-edited", "approved": "A\n", "current": "B\n", "approval_edit": {"spec_sha256": "HASH_OF_CURRENT"}, "expect": "disagrees", "code": 11},
+    {"name": "disagrees-agent-rewrote-approval-after-edit", "approved": "A\n", "current": "B\n", "justify": "current", "approval_edit": {"spec_sha256": "HASH_OF_CURRENT", "merge_commit": "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"}, "expect": "disagrees", "code": 11},
+    {"name": "rebased-branch-unchanged", "approved": "A\n", "current": "A\n", "note": "input is PR refs, branch commits do not matter", "expect": "unchanged", "code": 0},
+    {"name": "bot-merger", "approved": "A\n", "current": "A\n", "pr_edit": {"merged_by_is_bot": true}, "expect": "disagrees", "code": 11},
+    {"name": "non-maintainer-merger", "approved": "A\n", "current": "A\n", "pr_edit": {"maintainer": false}, "expect": "disagrees", "code": 11}
+  ],
+  "record": [
+    {"name": "record-ok", "approved": "A\n", "code": 0},
+    {"name": "record-bot-merger", "approved": "A\n", "pr_edit": {"merged_by_is_bot": true}, "code": 2},
+    {"name": "record-not-merged", "approved": "A\n", "pr_edit": {"merged": false}, "code": 2},
+    {"name": "record-bad-base", "approved": "A\n", "pr_edit": {"base_ref": "main"}, "code": 2},
+    {"name": "record-conflicting-second-write", "approved": "A\n", "preexisting_other": true, "code": 3},
+    {"name": "record-identical-second-write", "approved": "A\n", "preexisting_same": true, "code": 0},
+    {"name": "record-gh-shape-maintainer", "approved": "A\n", "fixture_extra": {"gh_view": {"number": 7, "state": "MERGED", "headRefName": "spec-draft/137-x", "baseRefName": "spec/137-x", "headRefOid": "cccccccccccccccccccccccccccccccccccccccc", "mergeCommit": {"oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, "mergedAt": "2026-01-01T00:00:00Z", "mergedBy": {"login": "maint", "is_bot": false}}, "maintainer": true}, "code": 0},
+    {"name": "record-gh-shape-bot-without-suffix", "note": "gh reports an App's login without [bot]; is_bot carries it", "approved": "A\n", "fixture_extra": {"gh_view": {"number": 7, "state": "MERGED", "headRefName": "spec-draft/137-x", "baseRefName": "spec/137-x", "headRefOid": "cccccccccccccccccccccccccccccccccccccccc", "mergeCommit": {"oid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, "mergedAt": "2026-01-01T00:00:00Z", "mergedBy": {"login": "wing-commander-bot", "is_bot": true}}, "maintainer": true}, "code": 2},
+    {"name": "record-custom-prefixes", "approved": "A\n", "pr_edit": {"head_ref": "draft-x/137-x", "base_ref": "feat/137-x"}, "args": ["--spec-prefix", "feat/", "--draft-prefix", "draft-x/"], "code": 0},
+    {"name": "record-custom-prefixes-not-passed", "approved": "A\n", "pr_edit": {"head_ref": "draft-x/137-x", "base_ref": "feat/137-x"}, "code": 2}
+  ],
+  "diff": [
+    {"name": "diff-shows-change", "approved": "A\n", "current": "B\n", "code": 0, "stdout_has": "+B"},
+    {"name": "diff-unrecoverable", "approved": null, "current": "A\n", "code": 11}
+  ],
+  "find-pr": [
+    {"name": "find-latest-merged-draft", "fixture_extra": {"drafts": [{"number": 5, "mergedAt": "2026-01-01T00:00:00Z"}, {"number": 9, "mergedAt": "2026-01-03T00:00:00Z"}]}, "code": 0, "stdout_has": "9"},
+    {"name": "find-none", "fixture_extra": {"drafts": []}, "code": 4}
+  ],
+  "review-finding": [
+    {"name": "rf-series-changed-open", "approved": "A\n", "current": "B\n", "meta_edit": {"layout": "series"}, "args": ["--round", "3"], "code": 0, "findings": 1, "stdout_has": "(round 3)"},
+    {"name": "rf-series-unchanged", "approved": "A\n", "current": "A\n", "meta_edit": {"layout": "series"}, "code": 0, "findings": 0},
+    {"name": "rf-series-cleared", "approved": "A\n", "current": "B\n", "justify": "current", "meta_edit": {"layout": "series"}, "code": 0, "findings": 0},
+    {"name": "rf-series-unreadable", "approved": "A\n", "current": "A\n", "drop_approval": true, "meta_edit": {"layout": "series"}, "code": 0, "findings": 1},
+    {"name": "rf-layout-claim-removed-but-github-says-series", "approved": "A\n", "current": "B\n", "fixture_extra": {"drafts": [{"number": 7, "mergedAt": "2026-01-01T00:00:00Z"}]}, "code": 0, "findings": 1},
+    {"name": "rf-legacy-lifecycle", "approved": "A\n", "current": "B\n", "fixture_extra": {"drafts": []}, "code": 0, "findings": 0}
+  ]
+}
