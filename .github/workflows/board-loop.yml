@@ -349,17 +349,16 @@ jobs:
             fi
             # A board:stalled issue is held and must not be re-marked (spec
             # 097 FR-008); a failed read is fatal, never "not stalled".
-            if ! labels="$(gh api "repos/$GITHUB_REPOSITORY/issues/$number" --jq '[.labels[].name] | join(",")')"; then
-              echo "::error::board-loop: could not read issue #$number's labels -- the proof-run-displacement check is not decided."
+            # The same read also returns the state: the merge list is wide
+            # (-L 200) so an open issue whose merge fell out of a narrow
+            # window is still recovered; a closed issue is not held by
+            # anything, so it is dropped from the scan.
+            if ! issue_read="$(gh api "repos/$GITHUB_REPOSITORY/issues/$number" --jq '.state + " " + ([.labels[].name] | join(","))')"; then
+              echo "::error::board-loop: could not read issue #$number's state and labels -- the proof-run-displacement check is not decided."
               exit 1
             fi
-            # The merge list is wide (-L 200) so an open issue whose merge
-            # fell out of a narrow window is still recovered; a closed
-            # issue is not held by anything, so it is dropped from the scan.
-            if ! issue_state="$(gh api "repos/$GITHUB_REPOSITORY/issues/$number" --jq '.state')"; then
-              echo "::error::board-loop: could not read issue #$number's state -- the proof-run-displacement check is not decided."
-              exit 1
-            fi
+            issue_state="${issue_read%% *}"
+            labels="${issue_read#* }"
             if [ "$issue_state" = "closed" ]; then
               jq --argjson n "$number" 'map(select(.issue != $n))' "$RUNNER_TEMP/board-recent-merges-by-issue.json" \
                 > "$RUNNER_TEMP/board-recent-merges-by-issue.tmp"
