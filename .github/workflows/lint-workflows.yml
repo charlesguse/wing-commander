@@ -5992,3 +5992,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/verify-waiver-citations.py --check-open
+
+      # Gate 170's online half — every action-runtime-pins.json row still
+      # matches what GitHub serves for that pin. A moving tag such as `@v7`
+      # can change runtime with no file in this repository changing, so a PR
+      # cannot show it; it lives with Gates 1, 26 and 124 and the daily
+      # `schedule:` bounds how long a changed runtime can stand. A failed
+      # read fails the step. `!cancelled()` for the same reason as Gate 26.
+      - name: Gate 170 — every action pin's recorded runtime matches what GitHub serves
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/verify-action-runtime-pins.py --check-remote
