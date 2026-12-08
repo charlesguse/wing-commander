@@ -173,11 +173,48 @@ def displacement_scan_problems(workflow_text):
     return []
 
 
+def closed_issue_problems(workflow_text):
+    """The per-issue loop drops a closed issue from the scan, and reads the
+    issue's state and labels in ONE `gh api issues/$number` call (not one
+    call per field, up to 200 extra calls a tick)."""
+    doc = yaml.safe_load(workflow_text) or {}
+    steps = (((doc.get("jobs") or {}).get("select") or {}).get("steps")) or []
+    step = next((st for st in steps if st.get("id") == "displacement"), None)
+    if step is None or SCAN_END not in (step.get("run") or ""):
+        return ["displacement step or its per-issue loop is missing"]
+    loop = step["run"].split(SCAN_END, 1)[1]
+    problems = []
+    reads = loop.count('gh api "repos/$GITHUB_REPOSITORY/issues/$number" ')
+    if reads != 1:
+        problems.append("the per-issue loop reads issues/$number {0} times, not once".format(reads))
+    if '[ "$issue_state" = "closed" ]' not in loop or "select(.issue != $n)" not in loop:
+        problems.append("the per-issue loop does not drop a closed issue from the scan")
+    return problems
+
+
 def displacement_scan_fixture_cases():
     """Fails on the label-only listing (the pre-fix shape), passes on the
     real board-loop.yml."""
     with open(BOARD_LOOP, encoding="utf-8") as fh:
         real = fh.read()
+    split_read = real.replace(
+        '            issue_state="${issue_read%% *}"',
+        '            gh api "repos/$GITHUB_REPOSITORY/issues/$number" --jq .state\n'
+        '            issue_state="${issue_read%% *}"', 1)
+    no_drop = real.replace('[ "$issue_state" = "closed" ]', "false", 1)
+    problems = []
+    for label, text, want in (("the real board-loop.yml", real, False),
+                              ("a second issue read", split_read, True),
+                              ("no closed-issue drop", no_drop, True)):
+        got = bool(closed_issue_problems(text))
+        if got != want:
+            problems.append("closed-issue fixture {0!r}: problems={1}, expected {2}".format(label, got, want))
+        else:
+            print("[ok] closed-issue fixture: {0}".format(label))
+    return problems + _displacement_scan_fixture_cases(real)
+
+
+def _displacement_scan_fixture_cases(real):
     doc = yaml.safe_load(real)
     for st in doc["jobs"]["select"]["steps"]:
         if st.get("id") == "displacement":
