@@ -484,6 +484,11 @@ class NotFound(ReadError):
     """`gh` reported `(HTTP 404)` on stderr."""
 
 
+# The floor is checked once, at start, against the core budget that remains.
+# GITHUB_TOKEN allows 1,000 requests per hour per repository, so in a busy hour
+# other jobs can leave fewer than 600 and the build refuses to start (the proof
+# list reads "failed"). Nothing retries on the primary limit by design: the
+# build is idempotent and the next daily run rebuilds it.
 RATE_LIMIT_FLOOR = 600
 RUN_CAP = 1000
 SECONDARY_RE = re.compile(r"secondary rate limit", re.I)
