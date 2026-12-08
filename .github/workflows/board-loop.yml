@@ -3450,6 +3450,21 @@ jobs:
           held="$(python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_backlog_lines.py" --keyword-hold "$ISSUE_NUMBER" "$BOARD_LINE_ID" fix "$BRANCH" "$BASE_SHA")"
           echo "held=$([ "$held" = "held" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
+      # #889: an issue-born fix has no line to hold, but its commit messages
+      # reach main through the squash settings, so a closing keyword in one
+      # would close the issue at the merge and make prove stand down. The
+      # push is refused (this step fails) when any commit since the base
+      # carries one; the line path above holds instead.
+      - name: Refuse an issue fix whose commits would close an issue
+        if: steps.push-hold.outputs.held == 'false' && env.BOARD_LINE_ID == ''
+        env:
+          BASE_SHA: ${{ steps.base.outputs.base-sha }}
+        run: |
+          set -euo pipefail
+          messages="$(git log --format=%B%x00 "$BASE_SHA..HEAD" | jq -Rs 'split("\u0000") | map(select(test("\\S")))')"
+          hits="$(jq -n --argjson c "$messages" '{op: "check-closing-keywords", title: "", body: "", commits: $c}' | python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_backlog_lines.py")"
+          [ "$hits" = "[]" ] || { echo "::error::board-loop fix: a commit message on the branch carries a closing keyword ($hits) -- the branch is not pushed (#889)."; exit 1; }
+
       # T029/FR-021/FR-018: route_final_diff() re-applies the SAME backstop
       # to the branch's real diff and real file content -- the precise
       # contract_widened() check, unlike route's pre-push
