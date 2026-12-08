@@ -269,7 +269,7 @@ jobs:
         run: |
           set -uo pipefail
           if ! gh pr list -R "$GITHUB_REPOSITORY" --state merged --label board:owned \
-            --json number,body,mergedAt,headRefName,labels,isCrossRepository -L 20 > "$RUNNER_TEMP/board-recent-merges-listed.json"; then
+            --json number,body,mergedAt,headRefName,labels,isCrossRepository -L 200 > "$RUNNER_TEMP/board-recent-merges-listed.json"; then
             echo "::error::board-loop: could not list recent board:owned merges -- displacement detection skipped this tick (FR-010b)."
             exit 1
           fi
@@ -352,6 +352,19 @@ jobs:
             if ! labels="$(gh api "repos/$GITHUB_REPOSITORY/issues/$number" --jq '[.labels[].name] | join(",")')"; then
               echo "::error::board-loop: could not read issue #$number's labels -- the proof-run-displacement check is not decided."
               exit 1
+            fi
+            # The merge list is wide (-L 200) so an open issue whose merge
+            # fell out of a narrow window is still recovered; a closed
+            # issue is not held by anything, so it is dropped from the scan.
+            if ! issue_state="$(gh api "repos/$GITHUB_REPOSITORY/issues/$number" --jq '.state')"; then
+              echo "::error::board-loop: could not read issue #$number's state -- the proof-run-displacement check is not decided."
+              exit 1
+            fi
+            if [ "$issue_state" = "closed" ]; then
+              jq --argjson n "$number" 'map(select(.issue != $n))' "$RUNNER_TEMP/board-recent-merges-by-issue.json" \
+                > "$RUNNER_TEMP/board-recent-merges-by-issue.tmp"
+              mv "$RUNNER_TEMP/board-recent-merges-by-issue.tmp" "$RUNNER_TEMP/board-recent-merges-by-issue.json"
+              continue
             fi
             case ",$labels," in *,board:stalled,*) echo "$number" >> "$RUNNER_TEMP/board-displacement-stalled.txt" ;; esac
             jq --arg number "$number" --slurpfile comments "$RUNNER_TEMP/board-displacement-comments-$number.json" \
