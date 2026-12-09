@@ -659,12 +659,12 @@ STAGING_SCENARIOS = [
     ),
     dict(
         # Spec 142 review round 1: the composite refuses an out-dir outside
-        # the runner temp. The refusal reads as a failed listing, with the
-        # jobs-list reason and an empty jobs.json, like any other.
+        # the runner temp. Round 2: the refusal writes nothing into the
+        # refused directory, so the caller reads an incomplete fetch.
         name="an out-dir outside the runner temp is a refused, failed listing",
         gh_listing=json.dumps({"jobs": FAILED_JOBS}), raw=False,
         outside_temp=True,
-        expect_helper=(0, "failed", "[]", "jobs-list", []),
+        expect_helper=(0, "failed", None, None, []),
         expect_outcome="failed", expect_reason="jobs-list",
         expect_files={},
     ),

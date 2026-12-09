@@ -201,7 +201,7 @@ After T026: T029 (contract) and T030 (docs/reference.md and docstring) in parall
 
 ## Review Gate Round 2 Findings
 
-- [ ] Review finding: finalize announcements require restore steps that are skipped when summarize is skipped
+- [x] Review finding: finalize announcements require restore steps that are skipped when summarize is skipped
 
   Announce/report steps gate on pipeline-rm and pipeline-recheckout outcome == 'success', but both are skipped when steps.summarize is skipped, so announcements never post.
 
@@ -209,7 +209,7 @@ After T026: T029 (contract) and T030 (docs/reference.md and docstring) in parall
 
   Detail: diff.skip != 'true' with empty allowed-tools skips summarize; verify-pr still runs and may open a PR or fail, but no notice reaches the lifecycle issue. Gate on (summarize skipped || restore success), as intake.yml does.
 
-- [ ] Review finding: fetch-job-logs out-dir guard accepts '..' traversal and refusal path still deletes/writes in the refused dir
+- [x] Review finding: fetch-job-logs out-dir guard accepts '..' traversal and refusal path still deletes/writes in the refused dir
 
   The prefix check on $RUNNER_TEMP/ lets $RUNNER_TEMP/../x through, and the refusal branch runs rm -f *.log and writes reason.txt/jobs.json into the caller's directory (e.g. the workspace).
 
@@ -257,7 +257,7 @@ After T026: T029 (contract) and T030 (docs/reference.md and docstring) in parall
 
   Detail: Use install -m, or write to a temp file and rename it.
 
-- [ ] Review finding: implement.yml diagnostics skipped when record-truncation-commit fails and the fallback names only truncation-guard
+- [x] Review finding: implement.yml diagnostics skipped when record-truncation-commit fails and the fallback names only truncation-guard
 
   The diagnostics require truncation-guard success or record-truncation-commit skipped. A failed record step makes both false, and failed-post-agent-step does not name it.
 

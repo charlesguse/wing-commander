@@ -761,7 +761,7 @@ jobs:
       agent-any-failure: ${{ (steps.agent-ran-progress.outputs.conclusion == 'failure' || steps.agent-ran-retry.outputs.conclusion == 'failure' || steps.agent-ran-cycle.outputs.conclusion == 'failure') && 'true' || 'false' }}
       credential-any-refresh-failure: ${{ (steps.credential-status-progress.outputs.ok == 'false' || steps.credential-status-retry.outputs.ok == 'false' || steps.credential-status-cycle.outputs.ok == 'false') && 'true' || 'false' }}
       # Fallback for a failed truncation-record guard -- see clarify.yml.
-      failed-post-agent-step: ${{ steps.failed-step.outputs.step || (steps.truncation-guard.conclusion == 'failure' && 'Refuse a branch that tracks .wing-commander-pipeline/ (truncation record)') || '' }}
+      failed-post-agent-step: ${{ steps.failed-step.outputs.step || (steps.record-truncation-commit.conclusion == 'failure' && 'Record the truncation commit') || (steps.truncation-guard.conclusion == 'failure' && 'Refuse a branch that tracks .wing-commander-pipeline/ (truncation record)') || '' }}
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
         uses: actions/checkout@v7

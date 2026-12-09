@@ -3,7 +3,7 @@
   "spec_dir": "specs/142-untrusted-checkout-gate-gaps",
   "feature_num": "142",
   "stage": "implement",
-  "iteration": 33,
+  "iteration": 34,
   "spec_branch": "spec/142-untrusted-checkout-gate-gaps",
   "truncated_count": 0,
   "truncated_tier": null,

@@ -1149,7 +1149,7 @@ jobs:
       # for the deterministic report.
       - name: Render remaining work
         id: remaining-work
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.skip != 'true' && steps.checkbox-tip-finalize.outcome == 'success' && env.WC_BUILDABLE_REFUSED != 'true' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.skip != 'true' && steps.checkbox-tip-finalize.outcome == 'success' && env.WC_BUILDABLE_REFUSED != 'true' && (steps.summarize.outcome == 'skipped' || (steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'))
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-remaining-work
         with:
           maintainer-items: ${{ steps.checkbox-tip-finalize.outputs.maintainer-items }}
@@ -1209,7 +1209,7 @@ jobs:
           cap: ${{ inputs.findings-cap }}
 
       - name: Announce finalize failure (agent output)
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && always() && steps.verify-agent-output.outputs.failed == 'true' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && always() && steps.verify-agent-output.outputs.failed == 'true' && (steps.summarize.outcome == 'skipped' || (steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'))
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-callout
         with:
           token: ${{ env.WC_BOT_TOKEN }}
@@ -1485,7 +1485,7 @@ jobs:
           echo "Final pull request #$pr opened (${SPEC_PREFIX}$SLUG -> $DB)." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Announce finalize failure (PR verification)
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && always() && steps.verify-pr.outputs.failed == 'true' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && always() && steps.verify-pr.outputs.failed == 'true' && (steps.summarize.outcome == 'skipped' || (steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'))
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-callout
         with:
           token: ${{ env.WC_BOT_TOKEN }}
@@ -1645,7 +1645,7 @@ jobs:
 
       - name: Report re-review request failure
         id: report-re-review
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.pr-state == 'open' && steps.re-review.outputs.failed == 'true' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.pr-state == 'open' && steps.re-review.outputs.failed == 'true' && (steps.summarize.outcome == 'skipped' || (steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'))
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-callout
         with:
           token: ${{ env.WC_BOT_TOKEN }}
@@ -1682,7 +1682,7 @@ jobs:
       # the lifecycle.
       - name: Announce the implementation PR for review
         id: announce-pr
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.skip != 'true' && env.WC_BUILDABLE_REFUSED != 'true' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.skip != 'true' && env.WC_BUILDABLE_REFUSED != 'true' && (steps.summarize.outcome == 'skipped' || (steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'))
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-callout
         with:
           token: ${{ env.WC_BOT_TOKEN }}
@@ -1752,7 +1752,7 @@ jobs:
       # candidates list below.
       - name: Announce remaining manual work on the lifecycle issue
         id: announce-remaining
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.remaining.outputs.has-remaining == 'true' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.remaining.outputs.has-remaining == 'true' && (steps.summarize.outcome == 'skipped' || (steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'))
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-callout
         with:
           token: ${{ env.WC_BOT_TOKEN }}
@@ -1765,7 +1765,7 @@ jobs:
 
       - name: Announce no remaining manual work on the lifecycle issue
         id: announce-no-remaining
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.remaining.outputs.has-remaining == 'false' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.remaining.outputs.has-remaining == 'false' && (steps.summarize.outcome == 'skipped' || (steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'))
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-callout
         with:
           token: ${{ env.WC_BOT_TOKEN }}
