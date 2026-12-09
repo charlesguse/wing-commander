@@ -1262,7 +1262,7 @@ jobs:
 
             verdict=pass
             if [ "${#pre[@]}" -ne "${#post[@]}" ]; then
-              echo "::warning::${SPEC_PREFIX}$SLUG: rebased commit count ${#post[@]} != original ${#pre[@]} — scope check failed."
+              echo "::warning::${SPEC_PREFIX}$SLUG: rebased commit count ${#post[@]} != original ${#pre[@]} — scope check failed; the rebased result is abandoned and NOT pushed, so the remote branch still holds all ${#pre[@]} original commits (nothing is lost; the run escalates)."
               verdict=fail
             else
               i=0
