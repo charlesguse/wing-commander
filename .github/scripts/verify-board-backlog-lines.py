@@ -416,7 +416,7 @@ def run_release_attempt(case):
     if (got is None) != (want is None) or (want is not None and want not in got):
         errors.append("outcome {0!r}, want {1!r}".format(got, want))
     lists = [cmd for cmd in calls if cmd[:2] == ["gh", "api"]]
-    if not lists or "head=o:fix/889-{0}".format(line_id) not in lists[0] or "state=open" not in lists[0]:
+    if not lists or "head=o:fix/889-{0}".format(line_id) not in lists[0] or "state=all" not in lists[0]:
         errors.append("did not list the open pull requests on the line's own branch: {0!r}".format(lists))
     closes = [cmd for cmd in calls if cmd[:3] == ["gh", "pr", "close"]]
     if [int(cmd[3]) for cmd in closes] != case.get("expect_closes", []):
