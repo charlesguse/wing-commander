@@ -1073,8 +1073,9 @@ def release_attempt(issue, line_id, run=None, repository=None, sleep=None, close
     repository = repository or os.environ.get("GITHUB_REPOSITORY", "")
     branch = branch_for(issue, line_id)
     proc = run(["gh", "api", "repos/{0}/pulls".format(repository), "-X", "GET", "--paginate",
-                "-f", "state=open", "-f", "head={0}:{1}".format(repository.split("/")[0], branch),
-                "--jq", '.[] | {number, body: (.body // ""), repo: (.head.repo.full_name // "")}'],
+                "-f", "state=all", "-f", "head={0}:{1}".format(repository.split("/")[0], branch),
+                "--jq", '.[] | {number, state, merged: (.merged_at != null), body: (.body // ""), '
+                        'repo: (.head.repo.full_name // "")}'],
                capture_output=True, text=True)
     if proc.returncode != 0:
         print("::error::board_backlog_lines: could not list the open pull requests on {0} -- "
@@ -1088,6 +1089,10 @@ def release_attempt(issue, line_id, run=None, repository=None, sleep=None, close
               file=sys.stderr)
         return None
     prs = [pr for pr in prs if pr.get("repo") == repository and pr_cites_line(pr.get("body"), issue, line_id)]
+    merged = [pr for pr in prs if pr.get("merged")]
+    # A merged PR is never closed, but the record is still posted: its
+    # stood-down marker is what ends the id's `released` state.
+    prs = [pr for pr in prs if pr.get("state", "open") == "open" and not pr.get("merged")]
     pr_note = ("Board loop: backlog line `{0}` on #{1} was released from its hold, so this attempt "
                "is closed: its merge could no longer tick the line, which can now be claimed fresh "
                "under a new id and branch. Branch `{2}` is left in place.").format(line_id, issue, branch)
@@ -1126,6 +1131,9 @@ def release_attempt(issue, line_id, run=None, repository=None, sleep=None, close
                 "branch: `gh pr close {0} -R {2} --comment \"Backlog line {3} was released.\"`".format(
                     number, _sanitise(why).replace("`", "'") or "no reason given",
                     repository, line_id))
+    if merged:
+        lines.append("Its pull request {0} already merged, so nothing was closed.".format(
+            ", ".join("#{0}".format(pr["number"]) for pr in merged)))
     if not prs:
         lines.append("It has no open pull request to close.")
     lines.append("The line can now be claimed fresh under a new id and branch.")
@@ -1142,6 +1150,9 @@ def release_attempt(issue, line_id, run=None, repository=None, sleep=None, close
     if closed:
         return "closed pull request {0}, branch {1} kept".format(
             ", ".join("#{0}".format(n) for n in closed), branch)
+    if merged:
+        return "pull request {0} already merged, record posted".format(
+            ", ".join("#{0}".format(pr["number"]) for pr in merged))
     return "no open pull request to close"
 
 
