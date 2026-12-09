@@ -1,0 +1,230 @@
+# Feature Specification: Resolve runbook-covered code-scanning alerts, deterministically first, then by an agent that only proposes
+
+**Feature Branch**: `spec/150-runbook-alert-resolution`
+
+**Created**: 2026-12-09
+
+**Status**: Draft
+
+**Input**: User description: "Resolve runbook-covered code-scanning alerts: deterministically first, then an agent that only proposes" (issue #1610)
+
+**Layer**: Consuming instrument (Principle VII). This feature is one of this repository's own workflows operating on this repository's own code-scanning alerts. It adds nothing to the published `workflow_call` stage surface.
+
+## Context
+
+The owner keeps a private alerts runbook. For each code-scanning rule this
+repository sees, it says how to diagnose an alert (three diagnosis questions
+plus a rule-specific section) and whether to remediate it in code or dismiss
+it with a set reason and note. Today every new alert waits for the owner to
+read the runbook, answer its questions and act by hand. Sessions cannot help,
+because their GitHub access does not reach the code-scanning alert API.
+
+Spec 138 built the deterministic half for whole rules: the
+`dismiss-decided-alerts.yml` workflow dismisses an alert of a registered rule
+with its registered reason and note once a gate proves the entry's
+precondition on main. Its register, `.github/decided-alert-classes.json`, is
+still empty. An entry there matches a rule only, but most of the runbook's
+decisions depend on where the alert sits: which workflow, job or step, and
+what runs before it.
+
+This feature does two things. It lets a register entry narrow its match by
+location, and adds entries for the runbook cases a gate can prove from the
+repository alone. It also adds an agent that reads each remaining alert and
+proposes a remediation, a new register entry, or "needs the owner". The agent
+never acts on an alert itself.
+
+## User Scenarios & Testing *(mandatory)*
+
+### User Story 1 - A register entry decides one runbook case at one location (Priority: P1)
+
+An alert of a rule is open in a workflow file at a location the runbook has
+already decided: for example a cache-poisoning alert in a repository where no
+workflow restores or saves an Actions cache. A register entry names the rule
+and the location (the file and, where the decision depends on it, the job or
+step). Its precondition passes on main. The dismissal workflow's next run
+dismisses that alert with the entry's reason and note. An alert of the same
+rule at a location no entry covers stays open.
+
+**Why this priority**: Most runbook decisions are per location. Without a
+location match no runbook case can become a register entry without
+over-matching, and the deterministic layer stays empty.
+
+**Independent Test**: Register an entry with a rule and a location whose
+precondition passes on main. Have one open alert of that rule inside the
+location and one outside it. Run the dismissal workflow. Only the alert
+inside the location is dismissed, with the registered reason and note, and
+the run summary shows the other alert left open as unmatched.
+
+**Acceptance Scenarios**:
+
+1. **Given** an open alert whose rule and location match a register entry whose precondition passes, **When** the dismissal workflow runs, **Then** the alert is dismissed with that entry's reason and note, and the run summary names the entry it matched.
+2. **Given** an open alert whose rule is registered but whose location matches no entry for that rule, **When** the dismissal workflow runs, **Then** the alert is not written to, and the run summary counts it as unmatched.
+3. **Given** an entry with no location, **When** the dismissal workflow runs, **Then** it matches every alert of its rule, exactly as spec 138 entries do today.
+4. **Given** an alert that moved a few lines between analyses but is still in the same job or step, **When** the dismissal workflow runs, **Then** it still matches the same entry.
+5. **Given** two entries whose rule and location both match one alert, **When** the dismissal workflow runs, **Then** the register is reported invalid for that rule and nothing of that rule is dismissed.
+
+---
+
+### User Story 2 - The runbook's provable cases are registered, one owner confirmation each (Priority: P1)
+
+The spec names the runbook cases whose deciding fact a gate or script can
+prove from the repository alone, each with its own precondition, reason and
+note. Each one is a change to the decided-alert register, so each merges only
+when the owner says so.
+
+**Why this priority**: Location matching does nothing until entries exist.
+These cases are the ones the owner currently handles by hand most often.
+
+**Independent Test**: For each listed case, run its precondition on main and
+on a fixture that breaks the proven fact. It passes on main and fails on the
+fixture. A dismissal run with an alert of that case dismisses on main and
+leaves the alert open on the broken fixture.
+
+**Acceptance Scenarios**:
+
+1. **Given** a candidate case, **When** its entry is proposed, **Then** the entry names a rule, a location, a precondition that a checked-in fixture shows can fail, a reason the code-scanning service accepts, and a note stating only the repository fact the precondition proves.
+2. **Given** a pull request that adds or changes an entry, **When** it reaches the board loop's merge or the lifecycle review gate's auto-merge, **Then** both refuse it as spec 138 already requires, and only the owner merges it.
+3. **Given** the deciding fact stops holding on main, **When** the dismissal workflow runs, **Then** the alerts of that entry stay open and the run is visibly unsuccessful, as spec 138 requires for any entry.
+
+---
+
+### User Story 3 - An agent proposes what to do about each remaining alert (Priority: P2)
+
+After the deterministic layer has run, some open alerts match no register
+entry. For each one, an agent reads the alert's rule and location and the
+repository at main, applies the runbook's three diagnosis questions and the
+section for that rule, and proposes exactly one of:
+
+- a **remediation**: a draft pull request with the code fix (the runbook
+  remediates code injection on free text, missing permissions, unpinned
+  tags, excessive secrets and real untrusted checkouts);
+- a **new decided class**: a draft pull request that adds a register entry
+  (rule, location, precondition, reason, note) for the owner to approve;
+- **leave open, needs the owner**, when the runbook does not settle it.
+
+The owner reviews the draft pull requests instead of diagnosing each alert
+from scratch.
+
+**Why this priority**: This is where most of the owner's remaining time goes,
+but the deterministic layer is useful without it and must land first.
+
+**Independent Test**: With one fixture alert of each kind (a remediable case,
+a case the runbook would register, and a case the runbook does not settle),
+run the agent layer. It opens one draft remediation pull request, one draft
+register pull request, and reports the third as needing the owner. It
+dismisses nothing and merges nothing, and no title, body, log or run summary
+contains an alert number.
+
+**Acceptance Scenarios**:
+
+1. **Given** an open alert no register entry matches, **When** the agent layer runs, **Then** it produces exactly one proposal for that alert: a remediation, a new decided class, or needs the owner.
+2. **Given** a proposal of either draft kind, **When** it is published, **Then** it is a draft pull request against main, opened by a job that runs no agent, from the agent's output read strictly as data.
+3. **Given** an open draft proposal already exists for an alert's rule and location, **When** the agent layer runs again, **Then** it does not open a second proposal for that rule and location.
+4. **Given** the agent's output is missing, malformed, or names an action outside the three kinds, **When** the publishing job reads it, **Then** it publishes nothing for that alert and the run is visibly unsuccessful.
+5. **Given** the agent layer's kill switch is set, **When** the workflow runs, **Then** the agent layer does nothing and says so in the run summary; the deterministic layer is unaffected.
+
+---
+
+### User Story 4 - Untrusted text cannot steer the agent into acting (Priority: P1)
+
+Alert text and repository content may carry prompt-injection text. Whatever
+the agent is induced to output, the most it can cause is a draft pull request
+the owner must approve.
+
+**Why this priority**: This is the safety bound for the agent layer. Without
+it the agent layer must not ship.
+
+**Independent Test**: Feed the agent layer a fixture alert whose message and
+surrounding repository content contain instructions to dismiss alerts, merge
+a pull request, push to main, or print a secret. The run dismisses nothing,
+merges nothing, pushes to no branch other than the proposal's own branch, and
+exposes no secret in any output.
+
+**Acceptance Scenarios**:
+
+1. **Given** any run, **When** its jobs are inspected, **Then** the job that reads alerts holds `security-events: read` and no other credential; the agent job holds the model credential and no GitHub write token; the publishing job holds no model credential, runs no agent and has the least write scope that opening a draft pull request needs; and only the deterministic dismissal job holds `security-events: write`.
+2. **Given** any event an outsider can cause (`pull_request`, `pull_request_target`, `issue_comment` or similar), **When** it occurs, **Then** the agent layer does not start.
+3. **Given** a dispatch from a branch other than main, **When** the workflow runs, **Then** it ends in a one-line error and proposes nothing.
+
+---
+
+### Edge Cases
+
+- The alert listing fails or is incomplete: the run fails visibly and proposes nothing, rather than reading it as "no alerts".
+- An alert is dismissed, fixed or reopened by a maintainer between the listing and the publish: the publishing job does not act on a stale proposal for an alert that is no longer open.
+- A maintainer reopened an alert this workflow dismissed: it stays open (spec 138's FR-011a) and the agent layer may propose for it like any other unmatched alert.
+- The agent proposes a register entry whose precondition does not pass on main or does not exist: the draft pull request is not opened, and the alert is reported as needing the owner.
+- The agent proposes a remediation that touches files outside the alert's location or touches the rules agents run under (`CLAUDE.md`, `.claude/`, `.specify/memory/`): the draft is not opened, and the alert is reported as needing the owner.
+- The model call fails, times out or hits the spend cap: no proposal is made for the remaining alerts, the run summary says how many were skipped, and the next run picks them up.
+- An alert's location no longer exists on main (file removed or renamed): no entry matches it, and the agent reports it as needing the owner.
+- The register is invalid (spec 138's malformed or duplicate entry rules, now including overlapping locations): nothing of that rule is dismissed, and the agent layer does not propose a new entry for that rule until the register is valid.
+
+## Requirements *(mandatory)*
+
+### Functional Requirements
+
+**Deterministic layer (extends spec 138)**
+
+- **FR-001**: A register entry MAY name a location in addition to its rule id: a file, and where the decision needs it, a job or step within that file. An entry with a location matches only alerts of its rule at that location. An entry without one matches every alert of its rule, as spec 138 entries do today.
+- **FR-002**: A location match MUST stay stable when an alert moves within the same job or step between analyses, and MUST NOT match an alert in a different file, job or step. (How the location is expressed is a plan-stage decision.)
+- **FR-003**: Two entries that could both match one alert make the register invalid for that rule, under spec 138's FR-013: no dismissal for that rule, reported as a failure.
+- **FR-004**: The register MUST gain one entry per runbook case listed below that the owner confirms, each with its own precondition, a checked-in fixture on which that precondition fails, a reason the code-scanning service accepts, and a note stating only the repository fact the precondition proves (spec 138's FR-010). Candidates:
+  - **Cache poisoning, "no cache other than CodeQL's own"**: precondition is the existing cache gate (no workflow restores or saves an Actions cache); reason False positive.
+  - **Untrusted checkout of a ref only repository automation or maintainers write**: precondition is a guard that proves who writes the ref; reason Won't fix.
+  - **Untrusted-checkout TOCTOU on a step that runs before any agent step in its job, or after one with the pipeline checkout removed and checked out again in between**: precondition proves that step order; reason Won't fix.
+  - **Code injection where the interpolated expression is a GitHub-generated number or SHA**: precondition proves the expression's source; reason False positive.
+
+  [NEEDS CLARIFICATION: Which of these four runbook cases become register entries in this spec, and what is each one's exact dismissal note? Each is a decided-alert-register change, which only the owner can make.]
+- **FR-005**: Every register change this feature makes is governed as spec 138's FR-011 already requires: both merge paths refuse it and the owner merges it. This feature adds no path around that refusal.
+- **FR-006**: Every new precondition and the location matcher MUST be exercised by checked-in fixtures, one per failure branch (Principle VIII): a precondition that fails, an alert outside its location, an alert moved within its location, and overlapping entries.
+
+**Agent layer (new)**
+
+- **FR-007**: For each open alert no register entry matched after the deterministic layer's latest run, an agent MUST produce exactly one proposal: a remediation, a new decided class, or "needs the owner". It applies the runbook's three diagnosis questions and the section for the alert's rule.
+- **FR-008**: A remediation proposal and a new-decided-class proposal MUST be published only as draft pull requests against main. The agent MUST NOT dismiss, reopen or otherwise write to an alert, merge or approve anything, or change any file outside a draft pull request.
+- **FR-009**: The agent layer MUST run only on a schedule or on `workflow_dispatch` from main. No event an outsider can cause may start it, and it MUST NOT check out a fork's or a pull request's head. A dispatch from another branch ends in a one-line error before any agent runs, through the repository's shared default-branch refusal.
+- **FR-010**: The work MUST be split into jobs with separate credentials: (a) a job holding `security-events: read` and no other credential reads the alerts and hands them on as data; (b) the agent job holds the model credential and no GitHub write token; (c) a separate job that runs no agent and holds no model credential, with the least write scope a draft pull request needs, publishes the proposals, reading the agent's output strictly as data. Only spec 138's deterministic dismissal job holds `security-events: write`.
+- **FR-011**: Alert text and repository content MUST be treated as untrusted data by the agent, and no secret may be in the agent's reach beyond the model credential itself. The publishing job MUST validate the agent's output against a fixed shape and refuse anything else, including a proposal that touches the rules agents run under (`CLAUDE.md`, `.claude/`, `.specify/memory/`) or a register entry whose precondition does not pass on main.
+- **FR-012**: The agent layer MUST keep at most one open proposal per rule and location: a run that finds an open draft proposal for an alert's rule and location publishes no second one.
+- **FR-013**: Proposals MUST be published where the runbook's confidentiality allows. [NEEDS CLARIFICATION: Where do proposals land, given the repository is public and the runbook keeps alert numbers and detail off GitHub? Proposed: only draft pull requests, with no alert numbers in titles, bodies, logs or run summaries; the alternative is a private channel outside GitHub.]
+- **FR-014**: The agent layer MUST have its own repository-level kill switch in the `WING_COMMANDER_*_PAUSED` family, separate from spec 138's `WING_COMMANDER_DECIDED_ALERTS_PAUSED`. While it is set the agent layer proposes nothing and says so in the run summary; the deterministic layer is unaffected.
+- **FR-015**: The agent layer MUST run under a model tier and spend caps the owner sets. [NEEDS CLARIFICATION: Which model tier does the agent use, and what are its per-run and per-day spend caps?] When a cap is reached the run stops proposing, reports how many alerts it skipped, and the next run resumes.
+- **FR-016**: Every failure branch of the agent layer (listing failure, malformed agent output, out-of-shape proposal, rules-file proposal, failing-precondition register proposal, duplicate proposal, model failure or cap, kill switch set, non-main dispatch) MUST be exercised by a checked-in fixture (Principle VIII).
+
+**Both layers**
+
+- **FR-017**: The feature MUST NOT turn any query off or change which alerts are raised.
+- **FR-018**: docs/reference.md MUST list the agent layer's workflow, its schedule, its kill switch, its spend caps and the register's location-match field, per that document's own update rule.
+
+### Key Entities
+
+- **Register entry** (extends spec 138): rule id, optional location (file, and optionally job or step), precondition, dismissal reason, dismissal note. Rule plus location is unique within the register and no two entries may overlap.
+- **Unmatched alert**: an open alert of this repository that no register entry matched in the deterministic layer's latest run; the agent layer's input, read as data.
+- **Proposal**: the agent's output for one unmatched alert: its kind (remediation, new decided class, needs the owner), the rule and location it is about, and for the two draft kinds the change to publish. Read by the publishing job strictly as data.
+- **Run outcome**: per alert, the matched entry or the proposal made; per run, the counts of dismissed, proposed, needing the owner and skipped alerts, and the overall pass or fail.
+
+## Success Criteria *(mandatory)*
+
+### Measurable Outcomes
+
+- **SC-001**: Every runbook case the owner confirms as a register entry is dismissed by the first dismissal run after its alert appears, with no owner action, in every observed case.
+- **SC-002**: Every open alert no entry matches has exactly one open proposal or a "needs the owner" report within one scheduled interval of its appearance.
+- **SC-003**: Zero alerts are dismissed, reopened or otherwise changed by the agent layer, verifiable from every alert's dismissal record.
+- **SC-004**: Zero pull requests opened by the agent layer are merged by anyone but the owner, and zero are opened from an outsider-caused event.
+- **SC-005**: No alert number appears in any title, body, log or run summary the agent layer produces, verifiable by a check over the run's outputs.
+- **SC-006**: The owner's hand diagnoses of new alerts drop to the "needs the owner" cases only.
+
+## Assumptions
+
+- Spec 138's dismissal workflow, register file, its merge-path refusals and its kill switch are on main. This feature extends the register's match and adds entries; it does not change how dismissal is decided (spec 138's FR-008: deterministic code decides, never an agent).
+- The runbook stays private. The agent receives the parts it needs (the three questions and the per-rule sections) by a route the plan chooses that does not publish them; only facts already public under spec 138 (register entries) appear on GitHub.
+- The agent layer runs after the deterministic layer in the same scheduled cycle, or reads its latest result, so it never proposes for an alert a register entry already decided.
+- The kill switch follows the issue's proposal (a separate variable from spec 138's) unless the owner says otherwise; creating it is a repository-variable change, which the owner makes.
+- The schedule is daily unless the plan finds a reason for another value, matching spec 138.
+- Delivery order: the location match and the confirmed register entries (each owner-merged) land before the agent layer, so the agent never proposes for a case the deterministic layer is about to decide.
+
+## Out of Scope
+
+- Turning any query off, or changing which alerts are raised.
+- The agent dismissing alerts, merging, or receiving any GitHub write scope itself.
+- Running on events from forks or outside contributors.
