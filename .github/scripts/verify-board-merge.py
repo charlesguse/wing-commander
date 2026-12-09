@@ -354,6 +354,18 @@ def check_outcome_dedup():
     else:
         ok("quoted stderr cannot carry a marker into the App's announcement")
 
+    # #889: a transient announced after ONE attempt (the retry could not be
+    # re-derived) must not claim the merge failed twice.
+    once = board_merge.render_announcement(decision, "transient", snap, refusal_class="other",
+                                           stderr="timeout", attempts=1)
+    twice = board_merge.render_announcement(decision, "transient", snap, refusal_class="other", stderr="timeout")
+    if "twice" in once or "once (the retry could not be re-derived)" not in once:
+        fail("a transient after one attempt is announced as failing twice")
+    elif "failed transiently twice" not in twice:
+        fail("a transient after two attempts no longer says it failed twice")
+    else:
+        ok("a transient announcement says how many attempts were made")
+
 
 def check_quoted_verification_record():
     """Lifecycle review of PR #1059 (F3): only render_announcement() defangs

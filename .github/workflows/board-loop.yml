@@ -6621,7 +6621,7 @@ jobs:
                 exit 0
               fi
             else
-              { echo "outcome=transient"; echo "refusal-class=$refusal_class"; } >> "$GITHUB_OUTPUT"
+              { echo "outcome=transient"; echo "refusal-class=$refusal_class"; echo "attempts=1"; } >> "$GITHUB_OUTPUT"
               echo "::warning::board-loop merge: could not re-read stop requests for the retry -- not retried."
               exit 0
             fi
@@ -6634,7 +6634,7 @@ jobs:
                    --inputs "$RUNNER_TEMP/board-merge-inputs.json" --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" \
                    --snapshot "$RUNNER_TEMP/board-merge-snapshot.retry.json" \
                    > "$RUNNER_TEMP/board-merge-decision.retry.json" \
-              || { { echo "outcome=transient"; echo "refusal-class=$refusal_class"; } >> "$GITHUB_OUTPUT"
+              || { { echo "outcome=transient"; echo "refusal-class=$refusal_class"; echo "attempts=1"; } >> "$GITHUB_OUTPUT"
                    echo "::warning::board-loop merge: could not re-derive the decision for the retry -- not retried."; exit 0; }
             mv "$RUNNER_TEMP/board-merge-snapshot.retry.json" "$RUNNER_TEMP/board-merge-snapshot.json"
             mv "$RUNNER_TEMP/board-merge-decision.retry.json" "$RUNNER_TEMP/board-merge-decision.json"
@@ -6663,6 +6663,7 @@ jobs:
           OUTCOME: ${{ steps.merge.outputs.outcome }}
           MERGE_SHA: ${{ steps.merge.outputs.merge-sha }}
           REFUSAL_CLASS: ${{ steps.merge.outputs.refusal-class }}
+          ATTEMPTS: ${{ steps.merge.outputs.attempts }}
           BOT_LOGIN: ${{ steps.ctx.outputs.bot-slug }}[bot]
         run: |
           set -uo pipefail
@@ -6681,7 +6682,9 @@ jobs:
             merged)
               [ -n "$MERGE_SHA" ] || echo "::warning::board-loop merge: GitHub reported no merge commit for PR #$PR_NUMBER; the announcement and marker carry no merge_sha."
               args+=(--merge-sha "$MERGE_SHA") ;;
-            refused|transient) args+=(--refusal-class "$REFUSAL_CLASS" --stderr-file "$RUNNER_TEMP/board-merge-stderr.txt") ;;
+            refused) args+=(--refusal-class "$REFUSAL_CLASS" --stderr-file "$RUNNER_TEMP/board-merge-stderr.txt") ;;
+            transient) args+=(--refusal-class "$REFUSAL_CLASS" --stderr-file "$RUNNER_TEMP/board-merge-stderr.txt"
+                              --attempts "${ATTEMPTS:-2}") ;;
           esac
           body="$(python3 -I "$scripts/board_merge.py" announce "${args[@]}")" \
             || { echo "::error::board-loop merge: could not render the $outcome announcement."; exit 1; }

@@ -473,7 +473,8 @@ def prove_disposition(snapshot):
     return "no proof re-drive is needed ({0})".format(reason)
 
 
-def render_announcement(decision, outcome, snapshot=None, merge_sha=None, refusal_class=None, stderr=None):
+def render_announcement(decision, outcome, snapshot=None, merge_sha=None, refusal_class=None, stderr=None,
+                        attempts=2):
     """The PR/issue comment for a MergeOutcome (contracts/board-merge.md
     "Announcement"): merged, refused, transient or not-merged, ending with
     its MERGE_OUTCOME_MARKER."""
@@ -493,9 +494,12 @@ def render_announcement(decision, outcome, snapshot=None, merge_sha=None, refusa
     elif outcome == "transient":
         # fixed-message: merge-transient-fix (board-fixed-messages.json)
         after = "the readiness report's hand-off stands, so a maintainer may merge it"
-        text = ("The merge of head_sha {0} ({1} class) failed transiently twice, refusal_class {2}:\n\n"
+        # #889: the merge step stops after ONE attempt when the retry's
+        # re-read or re-derivation fails; it then says so instead of "twice".
+        tries = "twice" if attempts != 1 else "once (the retry could not be re-derived)"
+        text = ("The merge of head_sha {0} ({1} class) failed transiently {5}, refusal_class {2}:\n\n"
                 "```\n{3}\n```\n\nNothing reached main. Not handed over as refused: {4}.".format(
-                    head, klass, refusal_class, quoted, after))
+                    head, klass, refusal_class, quoted, after, tries))
     elif _not_merged_reason(decision) == "merged_elsewhere":
         text = ("Merged elsewhere (`merged_elsewhere`): this PR ({0} class) was merged, but not by the board "
                 "loop at head_sha {1}, so this run announces no merge of its own.\n\nConditions: {2}.".format(
@@ -651,6 +655,7 @@ def main():
     announce_cmd.add_argument("--merge-sha", default=None)
     announce_cmd.add_argument("--refusal-class", default=None)
     announce_cmd.add_argument("--stderr-file", default=None)
+    announce_cmd.add_argument("--attempts", type=int, default=2)
 
     def _announce(a):
         with open(a.decision, encoding="utf-8") as fh:
@@ -663,7 +668,7 @@ def main():
         if a.stderr_file:
             with open(a.stderr_file, encoding="utf-8") as fh:
                 err = fh.read()
-        print(render_announcement(decision, a.outcome, snapshot, a.merge_sha, a.refusal_class, err))
+        print(render_announcement(decision, a.outcome, snapshot, a.merge_sha, a.refusal_class, err, a.attempts))
     announce_cmd.set_defaults(func=_announce)
     merged_by_cmd = sub.add_parser("merged-by-us", help="gh pr view --json mergedBy,headRefOid on stdin -> "
                                                         "exit 0 when this App merged it at --head-sha")
