@@ -205,6 +205,30 @@ def find_fail_loud(steps, verdict_idx, next_agent_idx, verdict_id):
 
 STEP_REF = re.compile(r"steps\.\s*([A-Za-z0-9_-]+)\s*\.")
 
+PIPELINE_DIR = ".wing-commander-pipeline"
+# `rm` as a command (start of a line or after a shell separator), with
+# only option words and `--` before the pipeline checkout as its operand.
+PIPELINE_RM = re.compile(
+    r"(?:^|[;&|]|\bthen\b|\bdo\b)\s*rm(?:\s+-[A-Za-z-]*)*\s+(?:--\s+)?"
+    r"[\"']?(?:\./)?" + re.escape(PIPELINE_DIR) + r"/?[\"']?(?=\s|;|&|\||$)",
+    re.M)
+
+
+def _norm_path(value):
+    p = str(value or "").strip().strip("\"'")
+    while p.startswith("./"):
+        p = p[2:]
+    return p.rstrip("/")
+
+
+def is_pipeline_restore_step(step):
+    """Spec 142 FR-020: a post-agent step that removes the pipeline
+    checkout, or re-checks it out at its own path."""
+    uses = str(step.get("uses") or "").lower()
+    if uses.startswith("actions/checkout@"):
+        return _norm_path((step.get("with") or {}).get("path")) == PIPELINE_DIR
+    return bool(PIPELINE_RM.search(str(step.get("run") or "")))
+
 
 def skip_guard_re(agent_id):
     return re.compile(
@@ -300,13 +324,13 @@ def check_job(path, job_name, steps):
                 ok = False
             # Spec 142 FR-020: the verdict step is a post-agent `./` step, so
             # it may gate on the success of the removal / re-checkout steps
-            # that sit between the agent step and itself.
+            # that sit between the agent step and itself -- and only those:
+            # a step that removes or re-checks-out the pipeline checkout
+            # itself, never any `rm` word (`docker run --rm`, `git rm`) or
+            # any checkout of another path.
             restore_ids = tuple(
                 s.get("id") for s in steps[agent_idx + 1:verdict_idx]
-                if s.get("id") and (
-                    str(s.get("uses") or "").lower().startswith(
-                        "actions/checkout@")
-                    or re.search(r"\brm\b", str(s.get("run") or ""))))
+                if s.get("id") and is_pipeline_restore_step(s))
             if agent_id and not check_skip_guard(
                     site, "wing-commander-agent-verdict", verdict_step,
                     agent_id, restore_ids):

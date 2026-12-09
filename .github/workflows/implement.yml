@@ -760,7 +760,8 @@ jobs:
       # that ran failed/could not refresh, even one a later chain healed.
       agent-any-failure: ${{ (steps.agent-ran-progress.outputs.conclusion == 'failure' || steps.agent-ran-retry.outputs.conclusion == 'failure' || steps.agent-ran-cycle.outputs.conclusion == 'failure') && 'true' || 'false' }}
       credential-any-refresh-failure: ${{ (steps.credential-status-progress.outputs.ok == 'false' || steps.credential-status-retry.outputs.ok == 'false' || steps.credential-status-cycle.outputs.ok == 'false') && 'true' || 'false' }}
-      failed-post-agent-step: ${{ steps.failed-step.outputs.step }}
+      # Fallback for a failed truncation-record guard -- see clarify.yml.
+      failed-post-agent-step: ${{ steps.failed-step.outputs.step || (steps.truncation-guard.conclusion == 'failure' && 'Refuse a branch that tracks .wing-commander-pipeline/ (truncation record)') || '' }}
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
         uses: actions/checkout@v7
@@ -3825,7 +3826,11 @@ jobs:
       # The reset above ran at the workspace root, where a branch that tracks
       # .wing-commander-pipeline/ could replace the trusted copy -- restore
       # it with the same guard as "Refuse a branch that tracks
-      # .wing-commander-pipeline/" (specs/142 FR-003, FR-013).
+      # .wing-commander-pipeline/" (specs/142 FR-003, FR-013). Its if: is
+      # the reset step's own (the gate pins that), so an earlier failure
+      # skips both; the post-agent diagnostics below therefore accept a
+      # skipped reset step (nothing was placed) as well as this guard's
+      # success.
       - name: Refuse a branch that tracks .wing-commander-pipeline/ (truncation record)
         id: truncation-guard
         shell: bash
@@ -4042,7 +4047,7 @@ jobs:
       # below, mirroring each chain's own agent-outcome != 'skipped' test).
       - name: Determine post-agent credential status (cycle)
         id: credential-status-cycle
-        if: "!cancelled() && steps.cycle.outcome != 'skipped' && steps.truncation-guard.outcome == 'success'"
+        if: "!cancelled() && steps.cycle.outcome != 'skipped' && (steps.truncation-guard.outcome == 'success' || steps.record-truncation-commit.outcome == 'skipped')"
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-post-agent-credential-status
         with:
           mint-outcome: ${{ steps.reestablish-cycle.outcome }}
@@ -4050,7 +4055,7 @@ jobs:
 
       - name: Determine post-agent credential status (retry)
         id: credential-status-retry
-        if: "!cancelled() && steps.retry.outcome != 'skipped' && steps.truncation-guard.outcome == 'success'"
+        if: "!cancelled() && steps.retry.outcome != 'skipped' && (steps.truncation-guard.outcome == 'success' || steps.record-truncation-commit.outcome == 'skipped')"
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-post-agent-credential-status
         with:
           mint-outcome: ${{ steps.reestablish-retry.outcome }}
@@ -4058,7 +4063,7 @@ jobs:
 
       - name: Determine post-agent credential status (progress)
         id: credential-status-progress
-        if: "!cancelled() && steps.progress.outcome != 'skipped' && steps.truncation-guard.outcome == 'success'"
+        if: "!cancelled() && steps.progress.outcome != 'skipped' && (steps.truncation-guard.outcome == 'success' || steps.record-truncation-commit.outcome == 'skipped')"
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-post-agent-credential-status
         with:
           mint-outcome: ${{ steps.reestablish-progress.outcome }}
@@ -4082,7 +4087,7 @@ jobs:
       # hard-fail this job.
       - name: Determine failed post-agent step
         id: failed-step
-        if: "!cancelled() && (steps.cycle.outcome != 'skipped' || steps.retry.outcome != 'skipped' || steps.progress.outcome != 'skipped') && steps.truncation-guard.outcome == 'success'"
+        if: "!cancelled() && (steps.cycle.outcome != 'skipped' || steps.retry.outcome != 'skipped' || steps.progress.outcome != 'skipped') && (steps.truncation-guard.outcome == 'success' || steps.record-truncation-commit.outcome == 'skipped')"
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-failed-post-agent-step
         with:
           candidates-json: >-

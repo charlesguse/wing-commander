@@ -139,6 +139,16 @@ drop-detection.
     it names must sit in that agent step's window. Step references in
     checks 6 and 11 match case-insensitively, as GitHub resolves them.
 
+12. A credential-status or failed-step composite call gated `!cancelled()`
+    or `always()` exists for the run that already failed, so it must not
+    require (as an `&&` conjunct) the success of a step whose own `if:`
+    has no status function: an earlier failure skips that step and, with
+    it, this call (spec 142 review round 1, implement.yml's truncation
+    guard). And when the failed-step call requires a step's success, the
+    job's `failed-post-agent-step` output must name that step through a
+    `steps.<id>.conclusion == 'failure'` fallback, since a failed pipeline
+    removal or re-checkout skips the composite itself.
+
 Static structure only (`yaml.safe_load`) -- this gate's subject is step
 *ordering and reference shape*, not step *behaviour*, so no
 `wc_shell_harness.py` execution pass is needed (research.md D6).
@@ -1102,8 +1112,90 @@ def check_stall_reason_job(path, job, wf=None):
     return check_agent_started_wiring(path, job, wf)
 
 
+GATED_DIAGNOSTIC_COMPOSITES = (
+    "wing-commander-post-agent-credential-status",
+    "wing-commander-failed-post-agent-step",
+)
+_STATUS_FN = re.compile(r"\b(?:always|cancelled|failure)\s*\(")
+_SUCCESS_REQ = re.compile(
+    r"steps\.([A-Za-z0-9_-]+)\.(?:outcome|conclusion)\s*==\s*'success'")
+
+
+def _if_str(step):
+    t = str((step or {}).get("if") or "").strip()
+    m = re.fullmatch(r"\$\{\{(.*)\}\}", t, re.S)
+    return (m.group(1) if m else t).strip()
+
+
+def _drop_or_groups(expr):
+    """Remove every parenthesised group holding an `||` (innermost first),
+    so what remains is only the expression's `&&` conjuncts."""
+    while True:
+        changed = False
+        for m in re.finditer(r"\(([^()]*)\)", expr):
+            if "||" in m.group(1):
+                expr = expr[:m.start()] + "OR_GROUP" + expr[m.end():]
+                changed = True
+                break
+        if not changed:
+            # Groups without `||` are plain conjuncts: unwrap them.
+            unwrapped = re.sub(r"\(([^()]*)\)", r" \1 ", expr)
+            if unwrapped == expr:
+                return expr
+            expr = unwrapped
+
+
+def required_successes(expr):
+    """-> the step ids whose success `expr` requires as an && conjunct."""
+    rest = _drop_or_groups(expr)
+    if "||" in rest:
+        return []
+    return [m.group(1) for m in _SUCCESS_REQ.finditer(rest)]
+
+
+def check_job_diagnostic_gating(path, job_name, job):
+    """Check 12."""
+    failures = []
+    steps = (job or {}).get("steps") or []
+    by_id = {str(s.get("id")).lower(): s for s in steps
+             if isinstance(s, dict) and s.get("id")}
+    output = str(((job or {}).get("outputs") or {})
+                 .get("failed-post-agent-step") or "")
+    for s in steps:
+        if not isinstance(s, dict):
+            continue
+        uses = str(s.get("uses") or "")
+        if not any(c in uses for c in GATED_DIAGNOSTIC_COMPOSITES):
+            continue
+        cond = _if_str(s)
+        if not _STATUS_FN.search(cond):
+            continue
+        label = s.get("name") or s.get("id")
+        for sid in required_successes(cond):
+            dep = by_id.get(sid.lower())
+            if dep is not None and not _STATUS_FN.search(_if_str(dep)):
+                failures.append(
+                    f"{path} [{job_name}] step {label!r} requires "
+                    f"steps.{sid}'s success, but that step has no status "
+                    f"function in its if:, so an earlier failure skips it "
+                    f"and this diagnostic with it (check 12)")
+            if "wing-commander-failed-post-agent-step" in uses and \
+                    "steps.failed-step.outputs.step" in output and \
+                    not re.search(r"steps\.{0}\.conclusion\s*==\s*'failure'"
+                                  .format(re.escape(sid)), output):
+                failures.append(
+                    f"{path} [{job_name}] output failed-post-agent-step has "
+                    f"no fallback naming steps.{sid} when it fails, though "
+                    f"its failure skips step {label!r} (check 12)")
+    return failures
+
+
 def scan(loaded):
     failures = []
+
+    for path, wf in loaded.items():
+        for job_name, job in ((wf or {}).get("jobs") or {}).items():
+            failures += check_job_diagnostic_gating(path, job_name, job)
 
     for path, job_name in STALL_REASON_JOBS.items():
         wf = loaded.get(path)
@@ -1918,7 +2010,33 @@ def mut_exempt_job_deleted(loaded):
     del jobs["evaluate-path"]
 
 
+def mut_implement_diagnostic_requires_guard_success(loaded):
+    """Check 12, spec 142 review round 1: implement.yml's credential-status
+    call reverted to requiring the truncation guard's success alone."""
+    job = loaded[".github/workflows/implement.yml"]["jobs"]["implement"]
+    step = _find_step(job, "Determine post-agent credential status (cycle)")
+    assert step is not None, "fixture assumption broken: step renamed"
+    old = ("(steps.truncation-guard.outcome == 'success' || "
+           "steps.record-truncation-commit.outcome == 'skipped')")
+    assert old in step["if"], "fixture assumption broken: if: rewritten"
+    step["if"] = step["if"].replace(
+        old, "steps.truncation-guard.outcome == 'success'")
+
+
+def mut_clarify_failed_step_output_fallback_dropped(loaded):
+    """Check 12, spec 142 review round 1: clarify.yml's failed-post-agent-
+    step output reverted to the composite's output alone."""
+    job = loaded[".github/workflows/clarify.yml"]["jobs"]["clarify"]
+    job["outputs"]["failed-post-agent-step"] = \
+        "${{ steps.failed-step.outputs.step }}"
+
+
 SIMPLE_MUTATIONS = [
+    ("implement.yml's credential-status call requires the truncation "
+     "guard's success alone (check 12)",
+     mut_implement_diagnostic_requires_guard_success),
+    ("clarify.yml's failed-post-agent-step output loses its re-checkout "
+     "fallback (check 12)", mut_clarify_failed_step_output_fallback_dropped),
     ("a post-agent step's credential reference reverted to the stale "
      "steps.ctx.outputs.token form", mut_stale_credential_reference),
     ("a post-agent step's credential reference spelled with bracket "

@@ -371,7 +371,8 @@ FAILED_JOBS = [{"id": 901, "name": "implement", "conclusion": "failure"},
 def run_fetch(fetch_script, listing, out_dir, tmproot, raw=False, logs=None,
               jobs_rc=0, fail_mv=False, crash_jq=False, stale=None,
               crash_logs=False, conclusions="", logs_error=None, sleeps=None,
-              new_gh=None, action_path=None, seen=None):
+              new_gh=None, action_path=None, seen=None,
+              outside_temp=False):
     """Run the shared helper against stub_gh. `listing` is jobs.json for the
     stub: printed as is when `raw`, else a `{"jobs": [...]}` page gh's own
     `--jq` is applied to; the listing exits `jobs_rc`. A listed job's log is
@@ -384,7 +385,8 @@ def run_fetch(fetch_script, listing, out_dir, tmproot, raw=False, logs=None,
     waits the helper took appended; `new_gh` is stub_gh's; `action_path`
     replaces the composite's real directory as $GITHUB_ACTION_PATH; `seen`, a
     dict, gets the step's output under "out" and each .log file's text under
-    its name. Returns
+    its name; `outside_temp` runs the step with `out_dir` outside its
+    runner temp, so the composite's out-dir refusal is what runs. Returns
     (step rc, `result` output or None, jobs.json text or None, reason.txt
     text or None, the .log files left in `out_dir`)."""
     workdir = tempfile.mkdtemp(dir=tmproot)
@@ -435,7 +437,7 @@ def run_fetch(fetch_script, listing, out_dir, tmproot, raw=False, logs=None,
                "CONCLUSIONS": conclusions}
         rc, _out, outs, _sum = run_fetch_step(
             BASH, workdir, env, runner_temp, out_dir, script=fetch_script,
-            action_path=action_path)
+            action_path=action_path, keep_runner_temp=outside_temp)
 
         def text(name):
             try:
@@ -493,7 +495,8 @@ def run_staging(stage_script, fetch_script, sc, tmproot):
                 fetch_script, sc["gh_listing"], fetch_dir, tmproot,
                 raw=sc.get("raw", True), jobs_rc=sc.get("gh_rc", 0),
                 fail_mv=sc.get("fail_mv", False), crash_jq=sc.get("crash_jq", False),
-                stale=sc.get("stale"), crash_logs=sc.get("crash_logs", False))
+                stale=sc.get("stale"), crash_logs=sc.get("crash_logs", False),
+                outside_temp=sc.get("outside_temp", False))
             helper = (f_rc, result, f_jobs, f_reason, f_logs)
         else:
             os.makedirs(fetch_dir)
@@ -651,6 +654,17 @@ STAGING_SCENARIOS = [
         name="a failed move into place fails the helper",
         gh_listing=json.dumps({"jobs": FAILED_JOBS}), raw=False, fail_mv=True,
         expect_helper=(0, "failed", "[]", "jobs-list"),
+        expect_outcome="failed", expect_reason="jobs-list",
+        expect_files={},
+    ),
+    dict(
+        # Spec 142 review round 1: the composite refuses an out-dir outside
+        # the runner temp. The refusal reads as a failed listing, with the
+        # jobs-list reason and an empty jobs.json, like any other.
+        name="an out-dir outside the runner temp is a refused, failed listing",
+        gh_listing=json.dumps({"jobs": FAILED_JOBS}), raw=False,
+        outside_temp=True,
+        expect_helper=(0, "failed", "[]", "jobs-list", []),
         expect_outcome="failed", expect_reason="jobs-list",
         expect_files={},
     ),

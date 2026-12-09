@@ -368,7 +368,12 @@ jobs:
       credential-refresh-ok: ${{ steps.credential-status.outputs.ok }}
       commits-published: ${{ steps.publish-stranded.outputs.commits-published }}
       push-ok: ${{ steps.publish-stranded.outputs.push-ok }}
-      failed-post-agent-step: ${{ steps.failed-step.outputs.step }}
+      # The composite below is pipeline code, so it is skipped when the
+      # post-agent removal or re-checkout of .wing-commander-pipeline fails
+      # (specs/142 FR-020); this one-line fallback still names that step for
+      # the stall notice. The verdict, cost and metrics reporters cannot run
+      # at all then: the trusted copy they load from is gone.
+      failed-post-agent-step: ${{ steps.failed-step.outputs.step || (steps.pipeline-recheckout.conclusion == 'failure' && 'Re-checkout pipeline repository (post-agent)') || (steps.pipeline-rm.conclusion == 'failure' && 'Remove the agent-writable pipeline checkout (post-agent)') || '' }}
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
         uses: actions/checkout@v7

@@ -568,7 +568,8 @@ jobs:
       # 'true' once "Release the intake claim" removed the routing claim;
       # release-claim runs whenever it did not (spec 114, FR-003).
       claim-released: ${{ steps.release-claim.outputs.released }}
-      failed-post-agent-step: ${{ steps.failed-step.outputs.step }}
+      # Fallback for a failed pipeline removal/re-checkout -- see clarify.yml.
+      failed-post-agent-step: ${{ steps.failed-step.outputs.step || (steps.pipeline-recheckout.conclusion == 'failure' && 'Re-checkout pipeline repository (post-agent)') || (steps.pipeline-rm.conclusion == 'failure' && 'Remove the agent-writable pipeline checkout (post-agent)') || '' }}
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
         uses: actions/checkout@v7
@@ -2048,8 +2049,9 @@ jobs:
       # number for every later scan; a run that pushed none frees it.
       # always(), like the claim release: a failed or cancelled intake must
       # not keep a number. Runs pipeline code only from a checkout the agent
-      # never had (the agent did not run, or the post-agent re-checkout
-      # succeeded); a reservation left behind only skips one number.
+      # never had (the agent did not run, or both the post-agent removal and
+      # re-checkout succeeded); a reservation left behind only skips one
+      # number.
       - name: Release the feature-number reservation
         if: always() && steps.num.outputs.number-reservation != '' && (steps.agent.outcome == 'skipped' || (steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'))
         continue-on-error: true

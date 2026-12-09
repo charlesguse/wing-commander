@@ -180,6 +180,37 @@ CREDENTIALED_WITHOUT_MAX_TURNS = replace_once(
     "            --model claude-sonnet-5\n"
     "            # --max-turns ${{ steps.agent-ceiling.outputs.ceiling }}\n")
 
+# Spec 142 FR-020: the verdict step may also gate on the post-agent steps
+# that remove and re-check-out the pipeline checkout -- and on no other
+# step that merely contains the word `rm` or uses actions/checkout.
+def _with_restore_pair(rm_run, checkout_path):
+    return replace_once(
+            GOOD_JOB,
+            "      - id: agent-verdict\n"
+            "        if: always() && steps.agent.outcome != 'skipped'\n",
+            "      - id: pipeline-rm\n"
+            "        if: always() && steps.agent.outcome != 'skipped'\n"
+            f"        run: {rm_run}\n"
+            "      - id: pipeline-recheckout\n"
+            "        if: always() && steps.agent.outcome != 'skipped'\n"
+            "        uses: actions/checkout@v7\n"
+            "        with:\n"
+            f"          path: {checkout_path}\n"
+            "      - id: agent-verdict\n"
+            "        if: always() && steps.agent.outcome != 'skipped' && "
+            "steps.pipeline-rm.outcome == 'success' && "
+            "steps.pipeline-recheckout.outcome == 'success'\n")
+
+
+VERDICT_GATED_ON_PIPELINE_RESTORE = _with_restore_pair(
+    "rm -rf -- .wing-commander-pipeline", ".wing-commander-pipeline")
+VERDICT_GATED_ON_DOCKER_RUN_RM = _with_restore_pair(
+    "docker run --rm alpine true", ".wing-commander-pipeline")
+VERDICT_GATED_ON_GIT_RM = _with_restore_pair(
+    "git rm -q notes.txt", ".wing-commander-pipeline")
+VERDICT_GATED_ON_OTHER_CHECKOUT = _with_restore_pair(
+    "rm -rf -- .wing-commander-pipeline", "other-repo")
+
 UNPARSEABLE_ALONGSIDE_A_GOOD_SITE = {
     "stage.yml": GOOD_JOB,
     "broken.yml": "name: broken\njobs:\n   - [unclosed\n  bad: : :\n",
@@ -233,6 +264,18 @@ CASES = [
     ("a credentialed step whose --max-turns is only in a comment is still "
      "an agent step, and fails, named (#889, shared predicate)",
      CREDENTIALED_WITHOUT_MAX_TURNS, True, ("agent", "does not resolve")),
+    ("spec 142 FR-020: a verdict step gated on the pipeline removal and "
+     "re-checkout steps passes",
+     VERDICT_GATED_ON_PIPELINE_RESTORE, False, ()),
+    ("a verdict step gated on a `docker run --rm` step is not gated on a "
+     "pipeline restore step, and fails, named",
+     VERDICT_GATED_ON_DOCKER_RUN_RM, True,
+     ("agent", "steps.pipeline-rm")),
+    ("a verdict step gated on a `git rm` step fails, named",
+     VERDICT_GATED_ON_GIT_RM, True, ("agent", "steps.pipeline-rm")),
+    ("a verdict step gated on a checkout of another path fails, named",
+     VERDICT_GATED_ON_OTHER_CHECKOUT, True,
+     ("agent", "steps.pipeline-recheckout")),
     ("a workflow that does not parse as YAML fails the gate rather than "
      "dropping out of coverage — checked alongside a compliant workflow so "
      "the zero-in-scope-sites guard cannot be what fails the run",

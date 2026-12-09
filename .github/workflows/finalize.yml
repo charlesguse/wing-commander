@@ -358,7 +358,8 @@ jobs:
       agent-conclusion: ${{ steps.agent-ran.outputs.conclusion }}
       agent-started: ${{ steps.agent-ran.outputs.started }}
       credential-refresh-ok: ${{ steps.credential-status.outputs.ok }}
-      failed-post-agent-step: ${{ steps.failed-step.outputs.step }}
+      # Fallback for a failed pipeline removal/re-checkout -- see clarify.yml.
+      failed-post-agent-step: ${{ steps.failed-step.outputs.step || (steps.pipeline-recheckout.conclusion == 'failure' && 'Re-checkout pipeline repository (post-agent)') || (steps.pipeline-rm.conclusion == 'failure' && 'Remove the agent-writable pipeline checkout (post-agent)') || '' }}
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
         uses: actions/checkout@v7

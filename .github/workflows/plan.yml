@@ -1851,7 +1851,8 @@ jobs:
             (${{ steps.agent-pr-ceiling.outputs.ceiling }}) is the only hard
             stop; this is an observability note, not a failure.
 
-      # Deferred to the job's last steps, one per agent-step branch -- see
+      # Deferred to the job's last steps (only this (pr) copy: the (auto)
+      # copy sits right after its own branch's re-checkout, spec 142) -- see
       # clarify.yml's copy of this note (review-step-gating skill, spec 052
       # self-review after the maintainer review of PR #407).
       - name: Determine post-agent credential status (pr)

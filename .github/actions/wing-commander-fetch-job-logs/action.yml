@@ -20,7 +20,8 @@
 #                    or an empty body is never written as log content, so a
 #                    log file that exists is always real evidence.
 #   reason.txt       only when the result is `failed`: `jobs-list` or
-#                    `log-read`
+#                    `log-read` (`jobs-list` also for an out-dir outside the
+#                    runner temp, which is refused, not fetched into)
 # Jobs concluded `skipped` or `cancelled` are not fetched: they owe no log
 # (spec 024 FR-004/FR-005). A job with no conclusion yet is read best effort
 # (no retry, a failure is not a failed read) when `conclusions` is empty, so
@@ -82,10 +83,17 @@ runs:
         # targets below are written as `$RUNNER_TEMP/$OUT_REL/...` so the
         # untrusted-checkout gate (spec 142 FR-016) reads them as outside the
         # workspace; a directory elsewhere is refused rather than moved into.
+        # The refusal reads as a failed listing (reason `jobs-list`, an empty
+        # jobs.json), so a caller records it like any other unread run.
         case "$OUT_DIR" in
           "$RUNNER_TEMP"/*) OUT_REL="${OUT_DIR#"$RUNNER_TEMP"/}" ;;
           *)
             echo "::error::fetch-job-logs: out-dir must be under the runner temp."
+            if mkdir -p "$OUT_DIR"; then
+              rm -f "$OUT_DIR/jobs.json" "$OUT_DIR"/*.log
+              printf 'jobs-list' > "$OUT_DIR/reason.txt"
+              printf '[]' > "$OUT_DIR/jobs.json"
+            fi
             echo "result=failed" >> "$GITHUB_OUTPUT"
             exit 0 ;;
         esac
