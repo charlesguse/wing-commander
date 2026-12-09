@@ -510,7 +510,7 @@ jobs:
       push-ok: ${{ steps.publish-stranded-auto.outputs.push-ok || steps.publish-stranded-pr.outputs.push-ok }}
       agent-any-failure: ${{ (steps.agent-ran-auto.outputs.conclusion == 'failure' || steps.agent-ran-pr.outputs.conclusion == 'failure') && 'true' || 'false' }}
       credential-any-refresh-failure: ${{ (steps.credential-status-auto.outputs.ok == 'false' || steps.credential-status-pr.outputs.ok == 'false') && 'true' || 'false' }}
-      failed-post-agent-step: ${{ steps.failed-step.outputs.step }}
+      failed-post-agent-step: ${{ steps.failed-step.outputs.step || (steps.pipeline-recheckout-auto.conclusion == 'failure' && 'Re-checkout pipeline repository (post-agent, auto)') || (steps.pipeline-rm-auto.conclusion == 'failure' && 'Remove the agent-writable pipeline checkout (post-agent, auto)') || (steps.pipeline-recheckout-pr.conclusion == 'failure' && 'Re-checkout pipeline repository (post-agent, pr)') || (steps.pipeline-rm-pr.conclusion == 'failure' && 'Remove the agent-writable pipeline checkout (post-agent, pr)') || '' }}
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
         uses: actions/checkout@v7

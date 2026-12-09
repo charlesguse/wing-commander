@@ -234,7 +234,8 @@ def split_commands(script):
             while i < n and s[i] != "\n":
                 i += 1
         elif c in ";|" or (c == "&" and not (
-                (buf and buf[-1] in "<>") or s[i + 1:i + 2] == ">")):
+                (buf and buf[-1][-1:] in ("<", ">")) or
+                s[i + 1:i + 2] == ">")):
             end_cmd()
             i += 1
             while i < n and s[i] in ";&|":
@@ -315,6 +316,70 @@ def _strip_command(words):
     while ws and (ws[0] in SHELL_KEYWORDS or re.match(r"^\w+=", ws[0])):
         ws.pop(0)
     return ws
+
+
+# Commands that run their arguments as another command (spec 142 review
+# round 4): `env`/`nice`/`nohup`/`timeout`/`stdbuf`/`setsid` prefixes are
+# stripped to reach the real command, `bash -c`/`sh -c`/`eval` have their
+# script text read as commands in a subshell, and `xargs` runs its command
+# with arguments the gate cannot see, so an unresolvable word stands in for
+# them and a placement it makes is applied at `.` (FR-016, fail closed).
+_PREFIX_OPTS_WITH_VALUE = {
+    "env": {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"},
+    "nice": {"-n", "--adjustment"},
+    "timeout": {"-s", "--signal", "-k", "--kill-after"},
+    "stdbuf": {"-i", "-o", "-e"},
+    "xargs": {"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s",
+              "--arg-file", "--delimiter", "--max-args", "--max-procs"},
+}
+_PREFIXES = {"env", "nice", "nohup", "timeout", "stdbuf", "setsid", "xargs"}
+_SHELLS = {"bash", "sh", "dash", "zsh", "ksh"}
+XARGS_WORD = "$WC_XARGS_INPUT"
+
+
+def _unwrap(words, depth=0):
+    """-> list of items (command word lists and "(" / ")" markers) that
+    `words` runs once its wrappers are taken off."""
+    orig, words = words, _strip_command(words)
+    if not words or depth > 8:
+        return [orig] if orig else []
+    cmd = posixpath.basename(words[0])
+    if cmd in _PREFIXES:
+        rest, i = words[1:], 0
+        valued = _PREFIX_OPTS_WITH_VALUE.get(cmd, set())
+        while i < len(rest) and (rest[i].startswith("-") or (
+                cmd == "env" and re.match(r"^\w+=", rest[i]))):
+            if rest[i] == "--":
+                i += 1
+                break
+            if rest[i] in valued:
+                i += 1
+            i += 1
+        if cmd == "timeout" and i < len(rest):
+            i += 1  # the duration
+        rest = rest[i:]
+        if cmd == "xargs" and rest:
+            rest = rest + [XARGS_WORD]
+        pre = orig[:len(orig) - len(words)]  # keeps a leading `sudo`
+        return [pre + c if isinstance(c, list) else c
+                for c in _unwrap(rest, depth + 1)] if rest else []
+    if cmd == "eval":
+        return [c for item in split_commands(" ".join(words[1:]))
+                for c in (_unwrap(item, depth + 1)
+                          if isinstance(item, list) else [item])]
+    if cmd in _SHELLS:
+        for j, a in enumerate(words[1:], 1):
+            if a == "-c" or (a.startswith("-") and not a.startswith("--")
+                             and "c" in a[1:]):
+                if j + 1 < len(words):
+                    inner = [c for item in split_commands(words[j + 1])
+                             for c in (_unwrap(item, depth + 1)
+                                       if isinstance(item, list) else [item])]
+                    return ["("] + inner + [")"]
+                break
+            if not a.startswith("-"):
+                break
+    return [orig]
 
 
 def _positionals(args):
@@ -407,7 +472,8 @@ def parse_run(script, wd, resolve, checkout_roots):
                 best = r
         return best
 
-    for item in split_commands(script):
+    for item in (c for it in split_commands(script)
+                 for c in (_unwrap(it) if isinstance(it, list) else [it])):
         if item == "(":
             subs.append((cwd, lost, list(stack)))
             continue
@@ -1291,6 +1357,25 @@ def _cases():
          _job(CO, _dl("."), LOCAL), "a.yml", True),
         ("run-step extraction",
          _job(CO, _run("tar -xzf x.tgz -C ."), LOCAL), "a.yml", True),
+        # An empty quoted word leaves "" as the last buffer chunk, and
+        # `"" in "<>"` is True: the `&` was read as part of a redirect and
+        # the extraction after it vanished (spec 142 review round 4).
+        ("run-step extraction under bash -c",
+         _job(CO, _run("bash -c 'tar -xzf x.tgz -C .'"), LOCAL), "a.yml",
+         True),
+        ("run-step extraction under env",
+         _job(CO, _run("env -u X FOO=1 tar -xzf x.tgz -C ."), LOCAL),
+         "a.yml", True),
+        ("run-step extraction under eval",
+         _job(CO, _run("eval 'tar -xzf x.tgz -C .'"), LOCAL), "a.yml",
+         True),
+        ("run-step copy under xargs (target unseen, applied at .)",
+         _job(CO, _run("echo d | xargs cp -r src"), LOCAL), "a.yml", True),
+        ("run-step under bash -c with a harmless command stays safe",
+         _job(CO, _run("bash -c 'echo hi'"), LOCAL), "a.yml", False),
+        ("run-step extraction after `''&`",
+         _job(CO, _run("echo ''& tar -xzf x.tgz -C ."), LOCAL), "a.yml",
+         True),
         ("safe job: pristine repo at github.sha",
          {"a.yml": _wf("pull_request_target", [
              {"uses": "actions/checkout@v5", "with": {

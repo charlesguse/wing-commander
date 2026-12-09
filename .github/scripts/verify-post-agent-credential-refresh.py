@@ -1179,6 +1179,12 @@ def check_job_diagnostic_gating(path, job_name, job):
                     f"steps.{sid}'s success, but that step has no status "
                     f"function in its if:, so an earlier failure skips it "
                     f"and this diagnostic with it (check 12)")
+        # The output fallback covers every success the call requires in
+        # ANY branch, not only the && conjuncts: tasks.yml gates the call
+        # on (auto rm/re-checkout) || (pr rm/re-checkout), and a failure
+        # of either branch's step skips the call just the same (spec 142
+        # review round 4).
+        for sid in dict.fromkeys(_SUCCESS_REQ.findall(cond)):
             if "wing-commander-failed-post-agent-step" in uses and \
                     "steps.failed-step.outputs.step" in output and \
                     not re.search(r"steps\.{0}\.conclusion\s*==\s*'failure'"
@@ -2023,6 +2029,15 @@ def mut_implement_diagnostic_requires_guard_success(loaded):
         old, "steps.truncation-guard.outcome == 'success'")
 
 
+def mut_tasks_failed_step_output_fallback_dropped(loaded):
+    """Check 12, spec 142 review round 4: tasks.yml's failed-post-agent-
+    step output (its call gated on an auto || pr group) reverted to the
+    composite's output alone."""
+    job = loaded[".github/workflows/tasks.yml"]["jobs"]["tasks"]
+    job["outputs"]["failed-post-agent-step"] = \
+        "${{ steps.failed-step.outputs.step }}"
+
+
 def mut_clarify_failed_step_output_fallback_dropped(loaded):
     """Check 12, spec 142 review round 1: clarify.yml's failed-post-agent-
     step output reverted to the composite's output alone."""
@@ -2037,6 +2052,9 @@ SIMPLE_MUTATIONS = [
      mut_implement_diagnostic_requires_guard_success),
     ("clarify.yml's failed-post-agent-step output loses its re-checkout "
      "fallback (check 12)", mut_clarify_failed_step_output_fallback_dropped),
+    ("tasks.yml's failed-post-agent-step output loses its auto/pr "
+     "re-checkout fallbacks (check 12)",
+     mut_tasks_failed_step_output_fallback_dropped),
     ("a post-agent step's credential reference reverted to the stale "
      "steps.ctx.outputs.token form", mut_stale_credential_reference),
     ("a post-agent step's credential reference spelled with bracket "
