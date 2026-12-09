@@ -264,3 +264,51 @@ After T026: T029 (contract) and T030 (docs/reference.md and docstring) in parall
   - .github/workflows/implement.yml
 
   Detail: Make the condition fire on 'failure' of the record step, or add that step to the failed-post-agent-step fallback.
+
+## Review Gate Round 3 Findings
+
+- [ ] Review finding: Fold-queue ticket release/abandon now depends on a re-checkout step that can fail, skipping the release
+
+  pr-conversation.yml release/abandon steps require the pipeline re-checkout to succeed; if it fails or times out, the ticket is never released and later legs wait on it.
+
+  - .github/workflows/pr-conversation.yml
+
+  Detail: steps.pipeline-recheckout-abandon.outcome != 'success' skips the wing-commander-fold-queue-release step, which must be if: always() and last
+
+- [ ] Review finding: Credential-status steps skipped on truncation-guard failure leave empty ok output read as no refresh failure
+
+  credential-any-refresh-failure tests outputs.ok == 'false', so an unrun status step (empty output) reads as healthy even though credential status was never determined.
+
+  - .github/workflows/implement.yml
+
+  Detail: truncation-guard exit 1 removes the pipeline checkout; credential-status-cycle is skipped with empty ok
+
+- [ ] Review finding: failed-post-agent-step fallback names a step that does not exist
+
+  Fallback 'Record the truncation commit' does not match the real step 'Record truncated-cycle count' (id record-truncation-commit).
+
+  - .github/workflows/implement.yml
+
+- [ ] Review finding: Refused out-dir in fetch-job-logs yields result=failed with no reason, misattributed by callers
+
+  A refused out-dir exits 0 with only result=failed; callers report a jobs-list failure instead of the bad argument.
+
+  - .github/actions/wing-commander-fetch-job-logs/action.yml
+
+- [ ] Review finding: mut_drop_pr_disjunct regex stops at first ')' and may leave a malformed mutated if:
+
+  The mutation may not remove the whole disjunct, so the gate self-test can pass for the wrong reason.
+
+  - .github/scripts/verify-plan-tasks-cost-line.py
+
+- [ ] Review finding: Rebase escalation announcement skipped when guard fails
+
+  Announcement requires guard success, so a guard failure leaves the lifecycle issue unaware of the blocked rebase.
+
+  - .github/workflows/rebase.yml
+
+- [ ] Review finding: cat > replaces cp in containment helper copies, dropping source file modes
+
+  Hook-dir helper copies get umask-default modes; direct execution would fail with Permission denied.
+
+  - .github/actions/wing-commander-containment/action.yml
