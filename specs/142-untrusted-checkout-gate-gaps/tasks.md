@@ -154,3 +154,47 @@ After T026: T029 (contract) and T030 (docs/reference.md and docstring) in parall
 ## Phase 8: Convergence
 
 - [x] T055 (cycle 28: the fetch composite's targets and the acting diagnose steps are fixed; only the five `diagnose-shadow-*` steps remain, unblocked: T050 now says to gate them on the shadow re-checkout's success, keeping its `continue-on-error: true`) Clear the remaining gate failures in watchdog.yml's `diagnose` job (`tool-args-diagnose`, `diagnose-ceiling`, `diagnose-verdict`, `metrics-summary` and the five `diagnose-shadow-*` steps), reported as "placed by step `fetch`": the `mv`/`rm`/redirect targets built from `$OUT_DIR` in `.github/actions/wing-commander-fetch-job-logs/action.yml` are unresolved, so the gate applies them at `.`. Make the composite's targets readable to FR-016/FR-019 (or restructure so it places nothing the gate cannot resolve) without a waiver, then re-run the gate and tick T050, T036, T039, T054 and T028 as they are met per FR-013, SC-002 (partial)
+
+## Review Gate Round 1 Findings
+
+- [ ] Review finding: Post-agent credential-status/failed-step steps gated on truncation-guard success are skipped when job already failed
+
+  implement.yml consumers require steps.truncation-guard.outcome == 'success'; the guard has implicit success(), so an earlier failure skips it and the diagnostics.
+
+  - .github/workflows/implement.yml
+
+  Detail: Give guard !cancelled() or gate consumers on outcome != 'failure'.
+
+- [ ] Review finding: Verdict/metrics/cost/failed-step reporters skipped when post-agent re-checkout fails
+
+  Reporters gated on pipeline-rm and pipeline-recheckout success all skip if the re-checkout fails, leaving a red run with no verdict, cost, metrics or failed-step attribution.
+
+  - .github/workflows/clarify.yml
+  - .github/workflows/intake.yml
+  - .github/workflows/plan.yml
+
+  Detail: Pattern repeated across stage workflows.
+
+- [ ] Review finding: Stale comment on plan.yml credential-status (auto) step after it was moved
+
+  Comment still says both credential-status steps are deferred to the job's last steps, but the auto copy now sits right after the verdict.
+
+  - .github/workflows/plan.yml
+
+- [ ] Review finding: Gate 23 restore_ids matches any rm word or any checkout step
+
+  The regex \brm\b matches docker run --rm, git rm and similar, and any actions/checkout step regardless of path, so the verdict guard can be satisfied by an unrelated step id.
+
+  - .github/scripts/verify-gate-23.py
+
+- [ ] Review finding: fetch-job-logs refusal path for out-dir outside RUNNER_TEMP has no fixture and sets no reason
+
+  The new refusal writes result=failed and exits 0 without reason.txt or other outputs, and the harness rewrites runner_temp so existing fixtures never reach it.
+
+  - .github/actions/wing-commander-fetch-job-logs/action.yml
+
+- [ ] Review finding: Stale comment on intake.yml feature-number reservation release step
+
+  Comment omits that the if: now also requires the removal step to succeed.
+
+  - .github/workflows/intake.yml
