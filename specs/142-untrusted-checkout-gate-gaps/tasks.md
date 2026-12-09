@@ -249,7 +249,7 @@ After T026: T029 (contract) and T030 (docs/reference.md and docstring) in parall
 
   Detail: This conflicts with the 'Shared logic has exactly one home' rule in CLAUDE.md.
 
-- [ ] Review finding: containment action replaces cp with cat redirects, losing file modes and atomicity
+- [x] Review finding: containment action replaces cp with cat redirects, losing file modes and atomicity
 
   Copied helper scripts take the umask default mode, and the paths-file rewrite (cat > PATHS_FILE; rm) can leave a truncated file that is read as complete.
 
@@ -307,7 +307,7 @@ After T026: T029 (contract) and T030 (docs/reference.md and docstring) in parall
 
   - .github/workflows/rebase.yml
 
-- [ ] Review finding: cat > replaces cp in containment helper copies, dropping source file modes
+- [x] Review finding: cat > replaces cp in containment helper copies, dropping source file modes
 
   Hook-dir helper copies get umask-default modes; direct execution would fail with Permission denied.
 
