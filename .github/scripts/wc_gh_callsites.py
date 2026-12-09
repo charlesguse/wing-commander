@@ -99,6 +99,12 @@ WRAPPERS = frozenset(("env", "command", "exec", "sudo", "xargs", "nohup", "nice"
                       "nsenter", "unshare", "runuser", "sg", "strace", "busybox",
                       "time",                 # `X=1 time gh`: /usr/bin/time, not the keyword
                       )) | EVALUATORS
+# The `_shared/*.sh` scripts that run their own arguments as a command (`timeout
+# "$@"`): `bash <path>/<name> gh ...` is a gh call, read as `gh ...`. A script
+# that runs its arguments belongs here; a script that does not stays main's.
+RUNNER_SCRIPTS = ("lifecycle-issue-state.sh",)
+RUNNER_SCRIPT = re.compile(r"(?:^|/)_shared/(?:%s)[\"']?$" % "|".join(
+    map(re.escape, RUNNER_SCRIPTS)))
 PWSH = frozenset(("pwsh", "powershell"))    # `-Command`/`-EncodedCommand`, any case
 SHELLS = frozenset(("bash", "sh", "dash", "zsh", "ksh", "mksh", "ash", "yash", "posh",
                     "csh", "tcsh", "fish", "su")) | PWSH
@@ -685,6 +691,13 @@ class _Scan:
                     self.bare.append(words[k - 1].off)     # see locate()
             return
         head, args = words[k], words[k + 1:]
+        if (_base(head.lit) in ("bash", "sh") and args
+                and RUNNER_SCRIPT.search(args[0].raw)):
+            # `bash .../_shared/runner.sh gh ...`: the script runs its arguments
+            # (`timeout N "$@"`), so they are the command, under this env prefix.
+            ctx.first = was_first
+            self._end(words[:k] + args[1:], ctx)
+            return
         self._fn_args(words[k:])
         if _reads_stdin(words[k:]):    # its script arrives on stdin, from anything before it
             self._condemn(self.fed, "shell-stdin")
