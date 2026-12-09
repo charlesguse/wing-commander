@@ -198,3 +198,69 @@ After T026: T029 (contract) and T030 (docs/reference.md and docstring) in parall
   Comment omits that the if: now also requires the removal step to succeed.
 
   - .github/workflows/intake.yml
+
+## Review Gate Round 2 Findings
+
+- [ ] Review finding: finalize announcements require restore steps that are skipped when summarize is skipped
+
+  Announce/report steps gate on pipeline-rm and pipeline-recheckout outcome == 'success', but both are skipped when steps.summarize is skipped, so announcements never post.
+
+  - .github/workflows/finalize.yml
+
+  Detail: diff.skip != 'true' with empty allowed-tools skips summarize; verify-pr still runs and may open a PR or fail, but no notice reaches the lifecycle issue. Gate on (summarize skipped || restore success), as intake.yml does.
+
+- [ ] Review finding: fetch-job-logs out-dir guard accepts '..' traversal and refusal path still deletes/writes in the refused dir
+
+  The prefix check on $RUNNER_TEMP/ lets $RUNNER_TEMP/../x through, and the refusal branch runs rm -f *.log and writes reason.txt/jobs.json into the caller's directory (e.g. the workspace).
+
+  - .github/actions/wing-commander-fetch-job-logs/action.yml
+
+  Detail: Reject any '..' segment; on refusal only set the output without mkdir/rm/write.
+
+- [ ] Review finding: pr-conversation fold-queue ticket release now depends on a fallible re-checkout
+
+  The release/abandon steps need pipeline-rm and re-checkout to succeed. A checkout failure or an empty pipeline-ref (which falls back to the default branch) leaves the ticket stuck.
+
+  - .github/workflows/pr-conversation.yml
+
+  Detail: Keep the release reachable when the restore fails, and guard against an empty steps.pipeline-ref.outputs.ref.
+
+- [ ] Review finding: Gate 12 _drop_or_groups misreads negated groups and || inside literals/nested groups
+
+  Parenthesised groups without || are unwrapped as plain conjuncts, so !(steps.x.outcome == 'success' && ...) reads as a required success. _SUCCESS_REQ also ignores != forms.
+
+  - .github/scripts/verify-post-agent-credential-refresh.py
+
+  Detail: Treat a group preceded by ! as opaque, or parse the expression properly.
+
+- [ ] Review finding: plan.yml auto credential-status step moved earlier than pr copy and the post-agent steps it reads
+
+  The auto step now runs right after the re-checkout while the pr copy stays at the end of the job, so it can miss later reestablish/refresh outcomes in the same branch.
+
+  - .github/workflows/plan.yml
+
+  Detail: Confirm credential-refresh-ok still reflects later failures, and add a test covering the reorder.
+
+- [ ] Review finding: watchdog.yml path variables replaced by duplicated hard-coded literals
+
+  Variables such as $dl_dir and $fetch_dir are replaced by literal paths in some commands while sibling reads still use the variables, so each path has two homes. The same pattern appears for the stage-findings STATE_FILE.
+
+  - .github/workflows/watchdog.yml
+
+  Detail: This conflicts with the 'Shared logic has exactly one home' rule in CLAUDE.md.
+
+- [ ] Review finding: containment action replaces cp with cat redirects, losing file modes and atomicity
+
+  Copied helper scripts take the umask default mode, and the paths-file rewrite (cat > PATHS_FILE; rm) can leave a truncated file that is read as complete.
+
+  - .github/actions/wing-commander-containment/action.yml
+
+  Detail: Use install -m, or write to a temp file and rename it.
+
+- [ ] Review finding: implement.yml diagnostics skipped when record-truncation-commit fails and the fallback names only truncation-guard
+
+  The diagnostics require truncation-guard success or record-truncation-commit skipped. A failed record step makes both false, and failed-post-agent-step does not name it.
+
+  - .github/workflows/implement.yml
+
+  Detail: Make the condition fire on 'failure' of the record step, or add that step to the failed-post-agent-step fallback.
