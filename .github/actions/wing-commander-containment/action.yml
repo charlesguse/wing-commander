@@ -308,14 +308,14 @@ runs:
         # overwrite these copies (`git diff --output=<path>`). The enforcing
         # post-agent check uses a second, read-only set under a fresh
         # random name (helpers-dir output).
-        for h in "${helpers[@]}"; do install -m 0755 "$shared/$h" "$hooks_dir/$h"; done
+        for h in "${helpers[@]}"; do cat "$shared/$h" > "$hooks_dir/$h"; chmod 0755 "$hooks_dir/$h"; done
         # An earlier read-only set in this job whose check never ran (its
         # agent was skipped) is past use: make it removable again too.
         for stale in "$RUNNER_TEMP"/wing-commander-containment-trusted.*; do
           if [ -d "$stale" ]; then chmod u+w -- "$stale"; fi
         done
         trusted="$(mktemp -d "$RUNNER_TEMP/wing-commander-containment-trusted.XXXXXXXX")"
-        for h in "${helpers[@]}"; do install -m 0755 "$shared/$h" "$trusted/$h"; done
+        for h in "${helpers[@]}"; do cat "$shared/$h" > "$trusted/$h"; chmod 0755 "$trusted/$h"; done
         # The remote's branch heads before the agent runs: the post-agent
         # check tests every branch the agent created or moved, not only
         # this job's own (an agent that pushes can name any ref).
@@ -353,7 +353,7 @@ runs:
         fi
         touch "$PATHS_FILE"
         bash "$GITHUB_ACTION_PATH/../_shared/containment.sh" inside "$PROJECT" < "$PATHS_FILE" > "$PATHS_FILE.inside"
-        install -m 0644 "$PATHS_FILE.inside" "$PATHS_FILE"
+        cat "$PATHS_FILE.inside" > "$PATHS_FILE"
         rm -f "$PATHS_FILE.inside"
 
     - name: Refuse an unknown mode
