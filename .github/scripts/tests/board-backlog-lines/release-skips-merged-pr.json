@@ -12,6 +12,6 @@
   ],
   "expect": "already merged",
   "expect_closes": [],
-  "expect_record": false,
+  "expect_record": true,
   "expect_noted": []
 }

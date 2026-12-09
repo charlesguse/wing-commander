@@ -1090,11 +1090,9 @@ def release_attempt(issue, line_id, run=None, repository=None, sleep=None, close
         return None
     prs = [pr for pr in prs if pr.get("repo") == repository and pr_cites_line(pr.get("body"), issue, line_id)]
     merged = [pr for pr in prs if pr.get("merged")]
-    if merged:
-        # The line's PR already merged: a stood-down record would name no open PR.
-        return "pull request {0} already merged, no record posted".format(
-            ", ".join("#{0}".format(pr["number"]) for pr in merged))
-    prs = [pr for pr in prs if pr.get("state", "open") == "open"]
+    # A merged PR is never closed, but the record is still posted: its
+    # stood-down marker is what ends the id's `released` state.
+    prs = [pr for pr in prs if pr.get("state", "open") == "open" and not pr.get("merged")]
     pr_note = ("Board loop: backlog line `{0}` on #{1} was released from its hold, so this attempt "
                "is closed: its merge could no longer tick the line, which can now be claimed fresh "
                "under a new id and branch. Branch `{2}` is left in place.").format(line_id, issue, branch)
@@ -1133,6 +1131,9 @@ def release_attempt(issue, line_id, run=None, repository=None, sleep=None, close
                 "branch: `gh pr close {0} -R {2} --comment \"Backlog line {3} was released.\"`".format(
                     number, _sanitise(why).replace("`", "'") or "no reason given",
                     repository, line_id))
+    if merged:
+        lines.append("Its pull request {0} already merged, so nothing was closed.".format(
+            ", ".join("#{0}".format(pr["number"]) for pr in merged)))
     if not prs:
         lines.append("It has no open pull request to close.")
     lines.append("The line can now be claimed fresh under a new id and branch.")
@@ -1149,6 +1150,9 @@ def release_attempt(issue, line_id, run=None, repository=None, sleep=None, close
     if closed:
         return "closed pull request {0}, branch {1} kept".format(
             ", ".join("#{0}".format(n) for n in closed), branch)
+    if merged:
+        return "pull request {0} already merged, record posted".format(
+            ", ".join("#{0}".format(pr["number"]) for pr in merged))
     return "no open pull request to close"
 
 
