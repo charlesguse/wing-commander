@@ -1122,6 +1122,8 @@ LOCATOR_CASES = [
     # `timeout "$@"` takes its duration from the arguments too (pass 2).
     ("a function running timeout \"$@\" called with a duration and gh",
      'w() { timeout "$@"; }; w 30 gh api x; w 30 \'gh\' y', [dis("dynamic-command")] * 2),
+    ("top-level timeout \"$@\" runs a duration and gh held in the arguments",
+     'set -- 30 gh api x; timeout "$@"', [dis("dynamic-command")]),
     ("a function running \"$@\" called with a message that mentions gh runs none",
      'log() { "$@"; }; log "gh failed"; w() { bash v.sh "$1"; }; w "gh x"; f() { :; }; f \'gh\'',
      [men("quoted")] * 3),
