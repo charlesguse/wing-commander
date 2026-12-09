@@ -332,13 +332,23 @@ def _unmet_class(rollup, checks_green):
     research.md D9.)"""
     if checks_green:
         return "durable"
-    rollup = latest_per_check(rollup)
+    full = list(rollup or [])
+    rollup = latest_per_check(full)
     if not rollup:
         return "durable"
     for entry in rollup:
         state = _entry_state(entry)
         if (state not in GREEN_STATES and state not in NOT_CONCLUDED_STATES
                 and state not in STOPPED_STATES):
+            # A failure whose re-run (same _check_key) is still queued or
+            # running will be decided by that re-run: self-clearing (#889,
+            # found by the code review of #1226).
+            key = _check_key(entry)
+            if key is not None and any(
+                    other is not entry and _check_key(other) == key
+                    and _entry_state(other) in NOT_CONCLUDED_STATES
+                    for other in full):
+                continue
             return "durable"
     return "self-clearing"
 

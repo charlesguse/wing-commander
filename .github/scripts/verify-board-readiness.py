@@ -115,6 +115,9 @@ EXPECTED_CASES = {
     # supersedes it, but only beside a cancelled unit of that run.
     "cancelled-run-aggregate-superseded-ready",
     "failed-aggregate-no-cancelled-unit-durable",
+    # #889 (found by the code review of #1226): a failure whose re-run of
+    # the same run and job is still queued is self-clearing, not durable.
+    "failure-queued-rerun-self-clearing",
 }
 
 BOARD_LOOP_FILE = ".github/workflows/board-loop.yml"
