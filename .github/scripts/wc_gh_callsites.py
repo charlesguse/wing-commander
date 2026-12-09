@@ -681,6 +681,8 @@ class _Scan:
         if k >= len(words):
             if timeout:                # `timeout "$@"`: the duration is an argument too
                 self._fn_args(words[k - 2:])
+                if EXP in words[k - 1].pat:
+                    self.bare.append(words[k - 1].off)     # see locate()
             return
         head, args = words[k], words[k + 1:]
         self._fn_args(words[k:])
