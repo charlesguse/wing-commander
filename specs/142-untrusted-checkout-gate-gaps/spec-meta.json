@@ -1,3 +1,12 @@
-{"issue": 1316, "spec_dir": "specs/142-untrusted-checkout-gate-gaps",
- "feature_num": "142", "stage": "spec", "iteration": 0,
- "spec_branch": null}
+{
+  "issue": 1316,
+  "spec_dir": "specs/142-untrusted-checkout-gate-gaps",
+  "feature_num": "142",
+  "stage": "review",
+  "iteration": 35,
+  "spec_branch": "spec/142-untrusted-checkout-gate-gaps",
+  "truncated_count": 0,
+  "truncated_tier": null,
+  "gate_suite_ready": true,
+  "pending_re_review_from": []
+}

@@ -253,7 +253,7 @@ runs:
         if [ -z "$slug" ] && [ -n "$RUN_ID" ]; then
           mr_dir="$RUNNER_TEMP/spec-slug-metrics-record"
           mkdir -p "$mr_dir" 2>/dev/null || true
-          if GH_TOKEN="$ACTIONS_TOKEN" gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -p 'metrics-record*' -D "$mr_dir" >"$RUNNER_TEMP/spec-slug-mr-dl.log" 2>&1; then
+          if GH_TOKEN="$ACTIONS_TOKEN" gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -p 'metrics-record*' -D "$RUNNER_TEMP/spec-slug-metrics-record" >"$RUNNER_TEMP/spec-slug-mr-dl.log" 2>&1; then
             # First record that declares identity_is_own: true AND carries
             # a spec_dir under specs/ (#750/FR-008) -- a record whose
             # spec.* merely borrows another run's identity (identity_is_own
@@ -356,7 +356,7 @@ runs:
           # failure (permission, network, rate limit) is worth a warning,
           # because its denials then key on stage `unknown`. Never a step
           # failure either way.
-          if ! GH_TOKEN="$ACTIONS_TOKEN" gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -p 'metrics-record*' -D "$mr_dir" >"$RUNNER_TEMP/stage-mr-dl.log" 2>&1; then
+          if ! GH_TOKEN="$ACTIONS_TOKEN" gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -p 'metrics-record*' -D "$RUNNER_TEMP/spec-slug-metrics-record" >"$RUNNER_TEMP/stage-mr-dl.log" 2>&1; then
             grep -qiE "no artifact|no valid artifacts|no artifacts" "$RUNNER_TEMP/stage-mr-dl.log" 2>/dev/null \
               || echo "::warning::record-stage: metrics-record download for run $RUN_ID failed ($(tr -d '\n' < "$RUNNER_TEMP/stage-mr-dl.log" | head -c 200)) -- this run's denials key on stage 'unknown'."
           fi

@@ -510,7 +510,7 @@ jobs:
       push-ok: ${{ steps.publish-stranded-auto.outputs.push-ok || steps.publish-stranded-pr.outputs.push-ok }}
       agent-any-failure: ${{ (steps.agent-ran-auto.outputs.conclusion == 'failure' || steps.agent-ran-pr.outputs.conclusion == 'failure') && 'true' || 'false' }}
       credential-any-refresh-failure: ${{ (steps.credential-status-auto.outputs.ok == 'false' || steps.credential-status-pr.outputs.ok == 'false') && 'true' || 'false' }}
-      failed-post-agent-step: ${{ steps.failed-step.outputs.step }}
+      failed-post-agent-step: ${{ steps.failed-step.outputs.step || (steps.pipeline-recheckout-auto.conclusion == 'failure' && 'Re-checkout pipeline repository (post-agent, auto)') || (steps.pipeline-rm-auto.conclusion == 'failure' && 'Remove the agent-writable pipeline checkout (post-agent, auto)') || (steps.pipeline-recheckout-pr.conclusion == 'failure' && 'Re-checkout pipeline repository (post-agent, pr)') || (steps.pipeline-rm-pr.conclusion == 'failure' && 'Remove the agent-writable pipeline checkout (post-agent, pr)') || '' }}
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
         uses: actions/checkout@v7
@@ -1000,7 +1000,7 @@ jobs:
       # still perform a network mint and a remote rewrite in the cancel
       # window -- see clarify.yml.
       - name: Record agent-ran signal (auto)
-        if: "!cancelled() && steps.agent-auto.outcome != 'skipped'"
+        if: "!cancelled() && steps.agent-auto.outcome != 'skipped' && steps.pipeline-rm-auto.outcome == 'success' && steps.pipeline-recheckout-auto.outcome == 'success'"
         id: agent-ran-auto
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-ran-signal
         with:
@@ -1008,7 +1008,7 @@ jobs:
 
       - name: Re-establish Wing Commander context (post-agent, auto)
         id: reestablish-auto
-        if: "!cancelled() && steps.agent-auto.outcome != 'skipped'"
+        if: "!cancelled() && steps.agent-auto.outcome != 'skipped' && steps.pipeline-rm-auto.outcome == 'success' && steps.pipeline-recheckout-auto.outcome == 'success'"
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-context
         with:
@@ -1017,7 +1017,7 @@ jobs:
 
       - name: Refresh authenticated spec-branch remote (post-agent, auto)
         id: refresh-remote-auto
-        if: "!cancelled() && steps.agent-auto.outcome != 'skipped'"
+        if: "!cancelled() && steps.agent-auto.outcome != 'skipped' && steps.pipeline-rm-auto.outcome == 'success' && steps.pipeline-recheckout-auto.outcome == 'success'"
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-refresh-remote
         with:
@@ -1028,7 +1028,7 @@ jobs:
       # along -- see clarify.yml.
       - name: Check agent changes stay inside the project folder (auto)
         id: containment-auto
-        if: "!cancelled() && steps.agent-auto.outcome != 'skipped' && steps.project.outputs.project != ''"
+        if: "!cancelled() && steps.agent-auto.outcome != 'skipped' && steps.pipeline-rm-auto.outcome == 'success' && steps.pipeline-recheckout-auto.outcome == 'success' && steps.project.outputs.project != ''"
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-containment
         with:
           project: ${{ steps.project.outputs.project }}
@@ -1038,7 +1038,7 @@ jobs:
 
       - name: Publish stranded commits (post-agent, auto)
         id: publish-stranded-auto
-        if: "!cancelled() && steps.agent-auto.outcome != 'skipped' && steps.containment-auto.outcome != 'failure'"
+        if: "!cancelled() && steps.agent-auto.outcome != 'skipped' && steps.pipeline-rm-auto.outcome == 'success' && steps.pipeline-recheckout-auto.outcome == 'success' && steps.containment-auto.outcome != 'failure'"
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-publish-stranded-commits
         with:
@@ -1055,7 +1055,7 @@ jobs:
       # defect (PR #221 review).
       - name: Compute agent run verdict (auto)
         id: agent-auto-verdict
-        if: always() && steps.agent-auto.outcome != 'skipped'
+        if: always() && steps.agent-auto.outcome != 'skipped' && steps.pipeline-rm-auto.outcome == 'success' && steps.pipeline-recheckout-auto.outcome == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-verdict
         with:
           intended-turns: ${{ inputs.max-turns }}
@@ -1295,7 +1295,7 @@ jobs:
       # still perform a network mint and a remote rewrite in the cancel
       # window -- see clarify.yml.
       - name: Record agent-ran signal (pr)
-        if: "!cancelled() && steps.agent-pr.outcome != 'skipped'"
+        if: "!cancelled() && steps.agent-pr.outcome != 'skipped' && steps.pipeline-rm-pr.outcome == 'success' && steps.pipeline-recheckout-pr.outcome == 'success'"
         id: agent-ran-pr
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-ran-signal
         with:
@@ -1303,7 +1303,7 @@ jobs:
 
       - name: Re-establish Wing Commander context (post-agent, pr)
         id: reestablish-pr
-        if: "!cancelled() && steps.agent-pr.outcome != 'skipped'"
+        if: "!cancelled() && steps.agent-pr.outcome != 'skipped' && steps.pipeline-rm-pr.outcome == 'success' && steps.pipeline-recheckout-pr.outcome == 'success'"
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-context
         with:
@@ -1312,7 +1312,7 @@ jobs:
 
       - name: Refresh authenticated spec-branch remote (post-agent, pr)
         id: refresh-remote-pr
-        if: "!cancelled() && steps.agent-pr.outcome != 'skipped'"
+        if: "!cancelled() && steps.agent-pr.outcome != 'skipped' && steps.pipeline-rm-pr.outcome == 'success' && steps.pipeline-recheckout-pr.outcome == 'success'"
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-refresh-remote
         with:
@@ -1323,7 +1323,7 @@ jobs:
       # along -- see clarify.yml.
       - name: Check agent changes stay inside the project folder (pr)
         id: containment-pr
-        if: "!cancelled() && steps.agent-pr.outcome != 'skipped' && steps.project.outputs.project != ''"
+        if: "!cancelled() && steps.agent-pr.outcome != 'skipped' && steps.pipeline-rm-pr.outcome == 'success' && steps.pipeline-recheckout-pr.outcome == 'success' && steps.project.outputs.project != ''"
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-containment
         with:
           project: ${{ steps.project.outputs.project }}
@@ -1333,7 +1333,7 @@ jobs:
 
       - name: Publish stranded commits (post-agent, pr)
         id: publish-stranded-pr
-        if: "!cancelled() && steps.agent-pr.outcome != 'skipped' && steps.containment-pr.outcome != 'failure'"
+        if: "!cancelled() && steps.agent-pr.outcome != 'skipped' && steps.pipeline-rm-pr.outcome == 'success' && steps.pipeline-recheckout-pr.outcome == 'success' && steps.containment-pr.outcome != 'failure'"
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-publish-stranded-commits
         with:
@@ -1342,7 +1342,7 @@ jobs:
 
       - name: Compute agent run verdict (pr)
         id: agent-pr-verdict
-        if: always() && steps.agent-pr.outcome != 'skipped'
+        if: always() && steps.agent-pr.outcome != 'skipped' && steps.pipeline-rm-pr.outcome == 'success' && steps.pipeline-recheckout-pr.outcome == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-verdict
         with:
           intended-turns: ${{ inputs.max-turns }}
@@ -1371,8 +1371,12 @@ jobs:
         id: branch-advance
         if: >-
           always() &&
-          (steps.agent-auto.outcome != 'skipped' ||
-           steps.agent-pr.outcome != 'skipped')
+          ((steps.agent-auto.outcome != 'skipped' &&
+            steps.pipeline-rm-auto.outcome == 'success' &&
+            steps.pipeline-recheckout-auto.outcome == 'success') ||
+           (steps.agent-pr.outcome != 'skipped' &&
+            steps.pipeline-rm-pr.outcome == 'success' &&
+            steps.pipeline-recheckout-pr.outcome == 'success'))
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-branch-advance
         with:
@@ -1390,8 +1394,12 @@ jobs:
         id: metrics-summary-branch-advance
         if: >-
           always() &&
-          (steps.agent-auto.outcome != 'skipped' ||
-           steps.agent-pr.outcome != 'skipped')
+          ((steps.agent-auto.outcome != 'skipped' &&
+            steps.pipeline-rm-auto.outcome == 'success' &&
+            steps.pipeline-recheckout-auto.outcome == 'success') ||
+           (steps.agent-pr.outcome != 'skipped' &&
+            steps.pipeline-rm-pr.outcome == 'success' &&
+            steps.pipeline-recheckout-pr.outcome == 'success'))
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-metrics-summary
         with:
@@ -1435,8 +1443,12 @@ jobs:
         id: metrics-summary
         if: >-
           always() &&
-          (steps.agent-auto.outcome != 'skipped' ||
-           steps.agent-pr.outcome != 'skipped')
+          ((steps.agent-auto.outcome != 'skipped' &&
+            steps.pipeline-rm-auto.outcome == 'success' &&
+            steps.pipeline-recheckout-auto.outcome == 'success') ||
+           (steps.agent-pr.outcome != 'skipped' &&
+            steps.pipeline-rm-pr.outcome == 'success' &&
+            steps.pipeline-recheckout-pr.outcome == 'success'))
         # Belt-and-braces for the action's own "never fail the job" contract.
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-metrics-summary
@@ -1486,7 +1498,7 @@ jobs:
       # composite (#340, Gate 61); the verify step compares its outputs.
       - name: Read spec-meta.json from the spec branch (auto)
         id: meta-auto
-        if: steps.guard.outputs.skip != 'true' && steps.mode.outputs.mode == 'auto' && steps.agent-auto-verdict.outputs.verdict == 'healthy'
+        if: steps.guard.outputs.skip != 'true' && steps.mode.outputs.mode == 'auto' && steps.pipeline-rm-auto.outcome == 'success' && steps.pipeline-recheckout-auto.outcome == 'success' && steps.agent-auto-verdict.outputs.verdict == 'healthy'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-spec-meta
         with:
           spec-prefix: ${{ inputs.spec-prefix }}
@@ -1560,7 +1572,7 @@ jobs:
       # agent step never reached its own read-back (FR-024) without
       # treating either as "zero findings filed".
       - name: File findings from this run
-        if: ${{ !cancelled() && (steps.verify-tasks-auto.outcome != 'skipped' || steps.verify-tasks-pr.outcome != 'skipped') }}
+        if: ${{ !cancelled() && (steps.verify-tasks-auto.outcome != 'skipped' || steps.verify-tasks-pr.outcome != 'skipped') && ((steps.pipeline-rm-auto.outcome == 'success' && steps.pipeline-recheckout-auto.outcome == 'success') || (steps.pipeline-rm-pr.outcome == 'success' && steps.pipeline-recheckout-pr.outcome == 'success')) }}
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-stage-findings
         with:
@@ -1637,8 +1649,12 @@ jobs:
         continue-on-error: true
         if: >-
           steps.guard.outputs.skip != 'true' && always() && !cancelled() &&
-          (steps.agent-auto.outcome != 'skipped' ||
-           steps.agent-pr.outcome != 'skipped')
+          ((steps.agent-auto.outcome != 'skipped' &&
+            steps.pipeline-rm-auto.outcome == 'success' &&
+            steps.pipeline-recheckout-auto.outcome == 'success') ||
+           (steps.agent-pr.outcome != 'skipped' &&
+            steps.pipeline-rm-pr.outcome == 'success' &&
+            steps.pipeline-recheckout-pr.outcome == 'success'))
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-cost-report
         with:
           token: ${{ env.WC_BOT_TOKEN }}
@@ -1661,7 +1677,7 @@ jobs:
 
       # over-budget is observability, not failure (FR-017) -- see clarify.yml.
       - name: Report over-budget agent run (auto)
-        if: steps.guard.outputs.skip != 'true' && steps.mode.outputs.mode == 'auto' && steps.agent-auto-verdict.outputs.verdict == 'healthy' && steps.agent-auto-verdict.outputs.over-budget == 'true'
+        if: steps.guard.outputs.skip != 'true' && steps.mode.outputs.mode == 'auto' && steps.pipeline-rm-auto.outcome == 'success' && steps.pipeline-recheckout-auto.outcome == 'success' && steps.agent-auto-verdict.outputs.verdict == 'healthy' && steps.agent-auto-verdict.outputs.over-budget == 'true'
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-callout
         with:
@@ -1681,6 +1697,8 @@ jobs:
           steps.guard.outputs.skip != 'true' &&
           steps.mode.outputs.mode == 'pr' &&
           steps.dupe.outputs.skip != 'true' &&
+          steps.pipeline-rm-pr.outcome == 'success' &&
+          steps.pipeline-recheckout-pr.outcome == 'success' &&
           steps.agent-pr-verdict.outputs.verdict == 'healthy' &&
           steps.agent-pr-verdict.outputs.over-budget == 'true'
         continue-on-error: true
@@ -1706,7 +1724,7 @@ jobs:
       # self-review after the maintainer review of PR #407).
       - name: Determine post-agent credential status (auto)
         id: credential-status-auto
-        if: "!cancelled() && steps.agent-auto.outcome != 'skipped'"
+        if: "!cancelled() && steps.agent-auto.outcome != 'skipped' && steps.pipeline-rm-auto.outcome == 'success' && steps.pipeline-recheckout-auto.outcome == 'success' && (steps.agent-pr.outcome == 'skipped' || (steps.pipeline-rm-pr.outcome == 'success' && steps.pipeline-recheckout-pr.outcome == 'success'))"
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-post-agent-credential-status
         with:
           mint-outcome: ${{ steps.reestablish-auto.outcome }}
@@ -1714,7 +1732,7 @@ jobs:
 
       - name: Determine post-agent credential status (pr)
         id: credential-status-pr
-        if: "!cancelled() && steps.agent-pr.outcome != 'skipped'"
+        if: "!cancelled() && steps.agent-pr.outcome != 'skipped' && steps.pipeline-rm-pr.outcome == 'success' && steps.pipeline-recheckout-pr.outcome == 'success'"
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-post-agent-credential-status
         with:
           mint-outcome: ${{ steps.reestablish-pr.outcome }}
@@ -1727,7 +1745,7 @@ jobs:
       # the id-less candidate that never ran simply reads conclusion "".
       - name: Determine failed post-agent step
         id: failed-step
-        if: "!cancelled() && (steps.agent-auto.outcome != 'skipped' || steps.agent-pr.outcome != 'skipped')"
+        if: "!cancelled() && ((steps.agent-auto.outcome != 'skipped' && steps.pipeline-rm-auto.outcome == 'success' && steps.pipeline-recheckout-auto.outcome == 'success') || (steps.agent-pr.outcome != 'skipped' && steps.pipeline-rm-pr.outcome == 'success' && steps.pipeline-recheckout-pr.outcome == 'success'))"
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-failed-post-agent-step
         with:
           candidates-json: >-

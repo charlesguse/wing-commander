@@ -20,7 +20,9 @@
 #                    or an empty body is never written as log content, so a
 #                    log file that exists is always real evidence.
 #   reason.txt       only when the result is `failed`: `jobs-list` or
-#                    `log-read`
+#                    `log-read` (an out-dir outside the runner temp, or with
+#                    a `..` segment, is refused: `result=failed` and nothing
+#                    written, so no reason.txt)
 # Jobs concluded `skipped` or `cancelled` are not fetched: they owe no log
 # (spec 024 FR-004/FR-005). A job with no conclusion yet is read best effort
 # (no retry, a failure is not a failed read) when `conclusions` is empty, so
@@ -78,6 +80,23 @@ runs:
         CONCLUSIONS: ${{ inputs.conclusions }}
       run: |
         set -uo pipefail
+        # Every caller passes a directory under the runner temp. The `mv`
+        # targets below are written as `$RUNNER_TEMP/$OUT_REL/...` so the
+        # untrusted-checkout gate (spec 142 FR-016) reads them as outside the
+        # workspace; a directory elsewhere, or one with a `..` segment, is
+        # refused rather than moved into. The refusal touches nothing in the
+        # refused directory: it sets only `result=failed`, and a caller reads
+        # the absent files as an incomplete fetch.
+        case "$OUT_DIR" in
+          */../*|*/..) OUT_REL="" ;;
+          "$RUNNER_TEMP"/*) OUT_REL="${OUT_DIR#"$RUNNER_TEMP"/}" ;;
+          *) OUT_REL="" ;;
+        esac
+        if [ -z "$OUT_REL" ]; then
+          echo "::error::fetch-job-logs: out-dir must be under the runner temp, with no '..' segment."
+          echo "result=failed" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
         fetch_all() {
           mkdir -p "$OUT_DIR"
           rm -f "$OUT_DIR/reason.txt" "$OUT_DIR/jobs.json" "$OUT_DIR/jobs.json.tmp" "$OUT_DIR/jobs.err"
@@ -99,7 +118,7 @@ runs:
           # failure, so a 403, 404 or rate limit is attributable (FR-019/020).
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/${RUN_ID:-}/jobs" --paginate --jq '.jobs[]' 2> "$OUT_DIR/jobs.err" | jq -s '.' > "$OUT_DIR/jobs.json.tmp" || jobs_rc=$?
           if [ "$jobs_rc" = "0" ]; then
-            mv "$OUT_DIR/jobs.json.tmp" "$OUT_DIR/jobs.json" || jobs_rc="move"
+            mv "$OUT_DIR/jobs.json.tmp" "$RUNNER_TEMP/$OUT_REL/jobs.json" || jobs_rc="move"
           fi
           if [ "$jobs_rc" != "0" ]; then
             echo "jobs-list failed (rc=$jobs_rc): $(head -c 500 "$OUT_DIR/jobs.err" 2>/dev/null)" >&2
@@ -161,7 +180,7 @@ runs:
               rm -f "$OUT_DIR/$id.log.tmp" "$OUT_DIR/$id.log"
               return 0
             fi
-            if ! mv "$OUT_DIR/$id.log.tmp" "$OUT_DIR/$id.log"; then
+            if ! mv "$OUT_DIR/$id.log.tmp" "$RUNNER_TEMP/$OUT_REL/$id.log"; then
               rm -f "$OUT_DIR/$id.log.tmp" "$OUT_DIR/$id.log"
               return 1
             fi

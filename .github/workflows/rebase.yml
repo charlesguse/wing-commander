@@ -884,6 +884,19 @@ jobs:
           echo "outcome=$outcome" >> "$GITHUB_OUTPUT"
           echo "${SPEC_PREFIX}$SLUG: rebase attempt outcome=**$outcome**." >> "$GITHUB_STEP_SUMMARY"
 
+      # The rebase/merge above rewrote the working tree from the branch; verify
+      # the trusted pipeline checkout is still intact before any later step
+      # loads code from it (same guard as after the branch checkout).
+      - name: Verify the pipeline checkout after the rebase attempt
+        id: pipeline-guard-attempt
+        shell: bash
+        env:
+          WC_PIPELINE_REF: ${{ steps.pipeline-ref.outputs.ref }}
+        run: |
+          p=.wing-commander-pipeline; want="$(cd "$GITHUB_WORKSPACE" && pwd -P)/$p"
+          if [ -L "$p" ] || [ ! -d "$p" ] || [ -L "$p/.git" ] || [ ! -d "$p/.git" ] || [ "$(git -C "$p" rev-parse --show-toplevel 2>/dev/null)" != "$want" ] || { [[ "${WC_PIPELINE_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "$(git -C "$p" rev-parse HEAD 2>/dev/null)" != "$(git -C "$p" rev-parse --verify -q "${WC_PIPELINE_REF}^{commit}" 2>/dev/null)" ]; }; then rm -rf -- "$p"; echo "::error::wing-commander: $p is no longer the trusted pipeline checkout (a symlink, a missing or replaced .git, or another commit): the branch just checked out replaced it. Removed it so no later step loads branch code from there (#611)."; exit 1; fi
+          git -C "$p" cat-file blob HEAD:.github/scripts/pipeline-checkout-guard.sh | bash -s
+
       # Clean outcome: decide whether there is anything to publish. A rebase
       # that left the tip unchanged is a no-op — no push, no comment.
       - name: Evaluate clean rebase
@@ -1034,14 +1047,14 @@ jobs:
       # window -- see clarify.yml.
       - name: Record agent-ran signal
         id: agent-ran
-        if: "!cancelled() && steps.agent.outcome != 'skipped'"
+        if: "!cancelled() && steps.agent.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'"
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-ran-signal
         with:
           agent-outcome: ${{ steps.agent.outcome }}
 
       - name: Re-establish Wing Commander context (post-agent)
         id: reestablish
-        if: "!cancelled() && steps.agent.outcome != 'skipped'"
+        if: "!cancelled() && steps.agent.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'"
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-context
         with:
@@ -1055,7 +1068,7 @@ jobs:
       # exempt from this refresh.
       - name: Refresh authenticated spec-branch remote (post-agent)
         id: refresh-remote
-        if: "!cancelled() && steps.agent.outcome != 'skipped'"
+        if: "!cancelled() && steps.agent.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'"
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-refresh-remote
         with:
@@ -1068,7 +1081,7 @@ jobs:
       # reaches the agent, and there is nothing to classify).
       - name: Compute agent run verdict
         id: agent-verdict
-        if: always() && steps.agent.outcome != 'skipped'
+        if: always() && steps.agent.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-verdict
         with:
           intended-turns: ${{ inputs.max-turns }}
@@ -1086,7 +1099,7 @@ jobs:
       # (see intake stage). Reads this entry's transcript at the shared path.
       - name: Agent run metrics summary
         id: metrics-summary
-        if: always() && steps.agent.outcome != 'skipped'
+        if: always() && steps.agent.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'
         # Belt-and-braces for the action's own "never fail the job" contract.
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-metrics-summary
@@ -1177,7 +1190,7 @@ jobs:
       # `if:` as the scope check below, plus a subfolder project.
       - name: Narrow the conflict manifest to the project folder
         id: manifest-filter
-        if: always() && steps.attempt.outputs.outcome == 'conflict' && matrix.project != ''
+        if: always() && steps.attempt.outputs.outcome == 'conflict' && matrix.project != '' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-containment
         with:
           mode: filter
@@ -1321,7 +1334,7 @@ jobs:
       # through a job output relay.
       - name: Determine post-agent credential status
         id: credential-status
-        if: "!cancelled() && steps.agent.outcome != 'skipped'"
+        if: "!cancelled() && steps.agent.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'"
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-post-agent-credential-status
         with:
           mint-outcome: ${{ steps.reestablish.outcome }}
@@ -1448,7 +1461,7 @@ jobs:
       # consumers documented in wing-commander-context-relay.md.
       - name: Determine failed post-agent step
         id: failed-step
-        if: "!cancelled() && steps.agent.outcome != 'skipped'"
+        if: "!cancelled() && steps.agent.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'"
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-failed-post-agent-step
         with:
           candidates-json: >-
@@ -1568,8 +1581,23 @@ jobs:
           echo "issue=$issue" >> "$GITHUB_OUTPUT"
           echo "${SPEC_PREFIX}$SLUG: abandoned and escalated to #$issue with a rebase:blocked marker." >> "$GITHUB_STEP_SUMMARY"
 
+      # The escalation arm runs git rebase/merge --abort in the workspace;
+      # verify the trusted pipeline checkout is intact before the callout.
+      - name: Verify the pipeline checkout after the escalation
+        id: pipeline-guard-escalate
+        shell: bash
+        if: >-
+          !cancelled() &&
+          (steps.verify.outputs.escalate == 'true' || steps.attempt.outputs.outcome == 'error')
+        env:
+          WC_PIPELINE_REF: ${{ steps.pipeline-ref.outputs.ref }}
+        run: |
+          p=.wing-commander-pipeline; want="$(cd "$GITHUB_WORKSPACE" && pwd -P)/$p"
+          if [ -L "$p" ] || [ ! -d "$p" ] || [ -L "$p/.git" ] || [ ! -d "$p/.git" ] || [ "$(git -C "$p" rev-parse --show-toplevel 2>/dev/null)" != "$want" ] || { [[ "${WC_PIPELINE_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "$(git -C "$p" rev-parse HEAD 2>/dev/null)" != "$(git -C "$p" rev-parse --verify -q "${WC_PIPELINE_REF}^{commit}" 2>/dev/null)" ]; }; then rm -rf -- "$p"; echo "::error::wing-commander: $p is no longer the trusted pipeline checkout (a symlink, a missing or replaced .git, or another commit): the branch just checked out replaced it. Removed it so no later step loads branch code from there (#611)."; exit 1; fi
+          git -C "$p" cat-file blob HEAD:.github/scripts/pipeline-checkout-guard.sh | bash -s
+
       - name: Announce the rebase escalation on the lifecycle issue
-        if: always() && steps.escalate.outputs.issue != ''
+        if: always() && steps.escalate.outputs.issue != '' && steps.pipeline-guard-escalate.outcome == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-callout
         with:
           token: ${{ env.WC_BOT_TOKEN }}

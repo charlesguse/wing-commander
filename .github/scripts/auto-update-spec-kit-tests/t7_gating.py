@@ -192,7 +192,10 @@ def act_steps(ifs_steps, ctx, arm):
             "Decline — a pre-existing branch or pull request blocks this candidate",
             "Post the preflight decline on the issue",
         ],
-        "rollback": ["Rollback (health-check failed)"],
+        # spec 142: the sidecar guard after the rollback's git placement
+        # shares its `if:`, so it runs on the rollback arm too.
+        "rollback": ["Rollback (health-check failed)",
+                     "Verify the pipeline checkout survived the rollback step"],
     }[arm])
 
 

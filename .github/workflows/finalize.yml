@@ -358,7 +358,8 @@ jobs:
       agent-conclusion: ${{ steps.agent-ran.outputs.conclusion }}
       agent-started: ${{ steps.agent-ran.outputs.started }}
       credential-refresh-ok: ${{ steps.credential-status.outputs.ok }}
-      failed-post-agent-step: ${{ steps.failed-step.outputs.step }}
+      # Fallback for a failed pipeline removal/re-checkout -- see clarify.yml.
+      failed-post-agent-step: ${{ steps.failed-step.outputs.step || (steps.pipeline-recheckout.conclusion == 'failure' && 'Re-checkout pipeline repository (post-agent)') || (steps.pipeline-rm.conclusion == 'failure' && 'Remove the agent-writable pipeline checkout (post-agent)') || '' }}
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
         uses: actions/checkout@v7
@@ -536,6 +537,7 @@ jobs:
           clean: false
 
       - name: Refuse a branch that tracks .wing-commander-pipeline/
+        id: pipeline-guard
         shell: bash
         if: steps.lifecycle-gate.outputs.is-open == 'true'
         env:
@@ -593,7 +595,7 @@ jobs:
 
       # Refusal note (research.md D1) — see "Report preflight refusal" above.
       - name: Report spec-artifacts refusal on lifecycle issue
-        if: always() && steps.meta.outputs.refused == 'true'
+        if: always() && steps.meta.outputs.refused == 'true' && steps.pipeline-guard.outcome == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-callout
         with:
           token: ${{ github.token }}
@@ -992,7 +994,7 @@ jobs:
       # still perform a network mint and a remote rewrite in the cancel
       # window -- see clarify.yml.
       - name: Record agent-ran signal
-        if: "!cancelled() && steps.summarize.outcome != 'skipped'"
+        if: "!cancelled() && steps.summarize.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'"
         id: agent-ran
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-ran-signal
         with:
@@ -1000,7 +1002,7 @@ jobs:
 
       - name: Re-establish Wing Commander context (post-agent)
         id: reestablish
-        if: "!cancelled() && steps.summarize.outcome != 'skipped'"
+        if: "!cancelled() && steps.summarize.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'"
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-context
         with:
@@ -1009,7 +1011,7 @@ jobs:
 
       - name: Refresh authenticated spec-branch remote (post-agent)
         id: refresh-remote
-        if: "!cancelled() && steps.summarize.outcome != 'skipped'"
+        if: "!cancelled() && steps.summarize.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'"
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-refresh-remote
         with:
@@ -1018,7 +1020,7 @@ jobs:
       # Containment (spec 114, FR-021) -- see clarify.yml.
       - name: Check agent changes stay inside the project folder
         id: containment
-        if: "!cancelled() && steps.summarize.outcome != 'skipped' && steps.project.outputs.project != ''"
+        if: "!cancelled() && steps.summarize.outcome != 'skipped' && steps.project.outputs.project != '' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'"
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-containment
         with:
           project: ${{ steps.project.outputs.project }}
@@ -1036,7 +1038,7 @@ jobs:
       # reads as a defect (PR #221 review).
       - name: Compute agent run verdict
         id: summarize-verdict
-        if: always() && steps.summarize.outcome != 'skipped'
+        if: always() && steps.summarize.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-verdict
         with:
           intended-turns: ${{ inputs.max-turns }}
@@ -1076,7 +1078,7 @@ jobs:
       # Surface this run's own metrics in the run summary (see intake stage).
       - name: Agent run metrics summary
         id: metrics-summary
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && always() && steps.summarize.outcome != 'skipped'
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && always() && steps.summarize.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'
         # Belt-and-braces for the action's own "never fail the job" contract.
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-metrics-summary
@@ -1118,7 +1120,7 @@ jobs:
 
       # over-budget is observability, not failure (FR-017) -- see clarify.yml.
       - name: Report over-budget agent run
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.summarize-verdict.outputs.verdict == 'healthy' && steps.summarize-verdict.outputs.over-budget == 'true'
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.summarize-verdict.outputs.verdict == 'healthy' && steps.summarize-verdict.outputs.over-budget == 'true' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-callout
         with:
@@ -1147,7 +1149,7 @@ jobs:
       # for the deterministic report.
       - name: Render remaining work
         id: remaining-work
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.skip != 'true' && steps.checkbox-tip-finalize.outcome == 'success' && env.WC_BUILDABLE_REFUSED != 'true'
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.skip != 'true' && steps.checkbox-tip-finalize.outcome == 'success' && env.WC_BUILDABLE_REFUSED != 'true' && (steps.summarize.outcome == 'skipped' || (steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'))
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-remaining-work
         with:
           maintainer-items: ${{ steps.checkbox-tip-finalize.outputs.maintainer-items }}
@@ -1191,7 +1193,7 @@ jobs:
       # true` edge case (spec 037 research R3) rather than re-deriving it
       # from a step outcome.
       - name: File findings from this run
-        if: ${{ !cancelled() && steps.summarize-verdict.outputs.verdict == 'healthy' }}
+        if: ${{ !cancelled() && steps.summarize-verdict.outputs.verdict == 'healthy' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success' }}
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-stage-findings
         with:
@@ -1207,7 +1209,7 @@ jobs:
           cap: ${{ inputs.findings-cap }}
 
       - name: Announce finalize failure (agent output)
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && always() && steps.verify-agent-output.outputs.failed == 'true'
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && always() && steps.verify-agent-output.outputs.failed == 'true' && (steps.summarize.outcome == 'skipped' || (steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'))
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-callout
         with:
           token: ${{ env.WC_BOT_TOKEN }}
@@ -1351,7 +1353,7 @@ jobs:
             # An existing PR predating this feature's machine-owned region:
             # preserve its whole prior body above the new region rather than
             # discarding it.
-            cp "$prior_body_file" "$before_file"
+            cp "$prior_body_file" "$RUNNER_TEMP/finalize-before-region.md"
           fi
 
           # D9a: keyed by the branch tip SHA the entry describes — skip the
@@ -1483,7 +1485,7 @@ jobs:
           echo "Final pull request #$pr opened (${SPEC_PREFIX}$SLUG -> $DB)." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Announce finalize failure (PR verification)
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && always() && steps.verify-pr.outputs.failed == 'true'
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && always() && steps.verify-pr.outputs.failed == 'true' && (steps.summarize.outcome == 'skipped' || (steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'))
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-callout
         with:
           token: ${{ env.WC_BOT_TOKEN }}
@@ -1643,7 +1645,7 @@ jobs:
 
       - name: Report re-review request failure
         id: report-re-review
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.pr-state == 'open' && steps.re-review.outputs.failed == 'true'
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.pr-state == 'open' && steps.re-review.outputs.failed == 'true' && (steps.summarize.outcome == 'skipped' || (steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'))
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-callout
         with:
           token: ${{ env.WC_BOT_TOKEN }}
@@ -1680,7 +1682,7 @@ jobs:
       # the lifecycle.
       - name: Announce the implementation PR for review
         id: announce-pr
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.skip != 'true' && env.WC_BUILDABLE_REFUSED != 'true'
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.diff.outputs.skip != 'true' && env.WC_BUILDABLE_REFUSED != 'true' && (steps.summarize.outcome == 'skipped' || (steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'))
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-callout
         with:
           token: ${{ env.WC_BOT_TOKEN }}
@@ -1750,7 +1752,7 @@ jobs:
       # candidates list below.
       - name: Announce remaining manual work on the lifecycle issue
         id: announce-remaining
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.remaining.outputs.has-remaining == 'true'
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.remaining.outputs.has-remaining == 'true' && (steps.summarize.outcome == 'skipped' || (steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'))
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-callout
         with:
           token: ${{ env.WC_BOT_TOKEN }}
@@ -1763,7 +1765,7 @@ jobs:
 
       - name: Announce no remaining manual work on the lifecycle issue
         id: announce-no-remaining
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.remaining.outputs.has-remaining == 'false'
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.remaining.outputs.has-remaining == 'false' && (steps.summarize.outcome == 'skipped' || (steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'))
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-callout
         with:
           token: ${{ env.WC_BOT_TOKEN }}
@@ -1779,7 +1781,7 @@ jobs:
       # maintainer review of PR #407).
       - name: Determine post-agent credential status
         id: credential-status
-        if: "!cancelled() && steps.summarize.outcome != 'skipped'"
+        if: "!cancelled() && steps.summarize.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'"
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-post-agent-credential-status
         with:
           mint-outcome: ${{ steps.reestablish.outcome }}
@@ -1799,7 +1801,7 @@ jobs:
       # would hide that cause.
       - name: Determine failed post-agent step
         id: failed-step
-        if: "!cancelled() && steps.summarize.outcome != 'skipped'"
+        if: "!cancelled() && steps.summarize.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'"
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-failed-post-agent-step
         with:
           candidates-json: >-

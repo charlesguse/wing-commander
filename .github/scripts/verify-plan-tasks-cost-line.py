@@ -171,7 +171,11 @@ def check_report_pr_mode(path, report, report_name, skip_ref):
     with it; this proves the latter."""
     ctx = {skip_ref: "false",
            "steps.agent-auto.outcome": "skipped",
-           "steps.agent-pr.outcome": "success"}
+           "steps.agent-pr.outcome": "success",
+           "steps.pipeline-rm-pr.outcome": "success",
+           "steps.pipeline-recheckout-pr.outcome": "success",
+           "steps.pipeline-rm-auto.outcome": "skipped",
+           "steps.pipeline-recheckout-auto.outcome": "skipped"}
     try:
         result = eval_dual_mode_if(report.get("if", ""), ctx)
     except ValueError as exc:
@@ -363,9 +367,8 @@ def mut_drop_pr_disjunct(loaded):
         step = loaded[path][report_name]
         run_if = str(step["if"])
         new_if = re.sub(
-            r"\(steps\.agent-auto\.outcome != 'skipped' \|\|\s*"
-            r"steps\.agent-pr\.outcome != 'skipped'\)",
-            "steps.agent-auto.outcome != 'skipped'", run_if)
+            r"\s*\|\|\s*\(steps\.agent-pr\.outcome != 'skipped'"
+            r"[^)]*\)", "", run_if)
         assert new_if != run_if, (path, "fixture assumption broken")
         step["if"] = new_if
 

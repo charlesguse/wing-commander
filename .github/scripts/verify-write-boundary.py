@@ -500,7 +500,11 @@ def check_prompt_and_route_wiring(stage_text=None):
         filed_none = ("(steps.route-out-of-boundary.outcome == 'success' && "
                       "steps.route-out-of-boundary.outputs.filed == '0' && "
                       "steps.route-out-of-boundary.outputs.appended == '0')")
-        for clause in ("steps.route-out-of-boundary.outcome == 'failure'",
+        # The guard is written in De Morgan form,
+        # `!(<not failed> && !<drop> && ... && !<filed none>)`, because
+        # the untrusted-checkout gate (spec 142 FR-018) refuses an `||` in a
+        # step that is gated on `steps.final.outcome == 'success'`.
+        for clause in ("steps.route-out-of-boundary.outcome != 'failure'",
                        "steps.route-out-of-boundary.outputs.dropped-api-failure != '0'",
                        "steps.route-out-of-boundary.outputs.dropped-malformed != '0'",
                        "steps.route-out-of-boundary.outputs.dropped-cap != '0'",
@@ -516,11 +520,13 @@ def check_prompt_and_route_wiring(stage_text=None):
                        r"&& steps\.route-out-of-boundary\.outputs\.\1 != '0'\)",
                        "X", flag_if)
         shape = shape.replace(filed_none, "X")
-        shape = shape.replace("steps.route-out-of-boundary.outcome == 'failure'", "X")
+        shape = shape.replace("steps.route-out-of-boundary.outcome != 'failure'", "X")
         shape = " ".join(shape.split())
-        if shape != "${{ !cancelled() && (X || X || X || X || X) }}":
+        if shape != ("${{ !cancelled() && steps.final.outcome == 'success' && "
+                     "!(X && !X && !X && !X && !X) }}"):
             failures.append(f"(k) {FLAG_ROUTE_FAILURE_STEP!r}: if: is not "
-                            f"!cancelled() && (<five clauses OR-joined>), each "
+                            f"!cancelled() && steps.final.outcome == 'success' "
+                            f"&& !(<five clauses, De Morgan>), each "
                             f"count guarded by != '' -- got {flag_if!r}.")
         if not str(flag_step.get("uses", "")).endswith("/wing-commander-callout"):
             failures.append(f"(k) {FLAG_ROUTE_FAILURE_STEP!r}: does not post "
@@ -534,7 +540,8 @@ def check_prompt_and_route_wiring(stage_text=None):
         # wing-commander-stage-findings' own fixtures (Gate 71) prove a
         # routed task reaches filed=1 with every drop count 0.
         route = "steps.route-out-of-boundary."
-        quiet = {route + "outcome": "success", route + "outputs.filed": "1",
+        quiet = {"steps.final.outcome": "success",
+                 route + "outcome": "success", route + "outputs.filed": "1",
                  route + "outputs.appended": "0",
                  route + "outputs.dropped-api-failure": "0",
                  route + "outputs.dropped-malformed": "0",
@@ -1003,6 +1010,7 @@ def check_termination_and_reason(steps, root):
         # outputs, never a hand-rolled one-off assertion.
         route_if = _find_route_if_expr()
         route_context = {
+            "steps.final.outcome": "success",
             "steps.final.outputs.ok": "true",
             "steps.final.outputs.truncated": "false",
             "steps.final.outputs.routed": outputs.get("routed", ""),
@@ -1080,6 +1088,7 @@ def check_route_fires_at_iteration_cap(steps, root, stage_text=None):
         return failures + [f"(d) scenario 6: no step named {ROUTE_STEP!r} found in {STAGE}."]
     for iteration, max_iteration, want in (("5", "5", True), ("6", "5", True), ("4", "5", False)):
         context = {
+            "steps.final.outcome": "success",
             "steps.final.outputs.ok": "true",
             "steps.final.outputs.truncated": "false",
             "steps.final.outputs.routed": outputs.get("routed", ""),
@@ -1159,7 +1168,8 @@ def check_no_filing_on_truncated(stage_text=None):
     if_expr = _find_route_if_expr(stage_text)
     if if_expr is None:
         return [f"(e) no step named {ROUTE_STEP!r} found in {STAGE}."]
-    context = {"steps.final.outputs.ok": "true",
+    context = {"steps.final.outcome": "success",
+               "steps.final.outputs.ok": "true",
                "steps.final.outputs.truncated": "true",
                "steps.final.outputs.routed": "true",
                "steps.final.outputs.handoff": "true",
@@ -2125,11 +2135,11 @@ def check_mutation_22():
     """(22) Maintenance backlog #889: the failed-routing flag step's guard
     no longer keys on the Route step's failure -- re-runs (k), must fail."""
     text = open(STAGE, encoding="utf-8").read()
-    marker = "steps.route-out-of-boundary.outcome == 'failure'"
+    marker = "steps.route-out-of-boundary.outcome != 'failure'"
     if marker not in text:
         print("::error::mutation 'unkey route failure flag' changed nothing.")
         return ["mutation inapplicable: unkey route failure flag"]
-    mutated = text.replace(marker, "steps.route-out-of-boundary.outcome == 'skipped'", 1)
+    mutated = text.replace(marker, "steps.route-out-of-boundary.outcome != 'skipped'", 1)
     if check_prompt_and_route_wiring(stage_text=mutated):
         print("Mutation OK -- unkey route failure flag: caught (k).")
         return []
@@ -2158,12 +2168,12 @@ def check_mutation_24():
     AND-joined instead of OR-joined -- the step would need a crash and
     all three drop counts at once. Re-runs (k), must fail."""
     text = open(STAGE, encoding="utf-8").read()
-    marker = ("steps.route-out-of-boundary.outcome == 'failure' || "
-              "(steps.route-out-of-boundary.outputs.dropped-api-failure")
+    marker = ("steps.route-out-of-boundary.outcome != 'failure' && "
+              "!(steps.route-out-of-boundary.outputs.dropped-api-failure")
     if marker not in text:
         print("::error::mutation 'and-join route failure flag' changed nothing.")
         return ["mutation inapplicable: and-join route failure flag"]
-    mutated = text.replace(marker, marker.replace(" || ", " && "), 1)
+    mutated = text.replace(marker, marker.replace(" && ", " || "), 1)
     if check_prompt_and_route_wiring(stage_text=mutated):
         print("Mutation OK -- and-join route failure flag: caught (k).")
         return []
@@ -2189,7 +2199,7 @@ def check_mutation_26():
     every task dropped as spec errata, reports all-zero counts and would
     flag nothing. Re-runs (k), must fail."""
     text = open(STAGE, encoding="utf-8").read()
-    marker = (" || (steps.route-out-of-boundary.outcome == 'success' && "
+    marker = (" && !(steps.route-out-of-boundary.outcome == 'success' && "
               "steps.route-out-of-boundary.outputs.filed == '0' && "
               "steps.route-out-of-boundary.outputs.appended == '0')")
     if marker not in text:
@@ -2285,10 +2295,12 @@ def _mut_drop_iteration_cap_disjunct(stage_text):
     """(19) code review of #836: the Route step's `iteration >= max`
     disjunct dropped, so the loop's last cycle never files a mixed
     remainder's out-of-boundary task."""
-    disjunct = " || fromJSON(inputs.iteration) >= fromJSON(steps.cap.outputs.max)"
+    # The guard is in De Morgan form (see (k)): the skip clause ends in
+    # `&& iteration < max`, so dropping the disjunct makes it `&& true`.
+    disjunct = "fromJSON(inputs.iteration) < fromJSON(steps.cap.outputs.max)"
     if stage_text.count(disjunct) != 1:
         return None
-    return stage_text.replace(disjunct, "", 1)
+    return stage_text.replace(disjunct, "true", 1)
 
 
 def check_mutation_19(steps, root):

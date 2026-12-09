@@ -574,7 +574,8 @@ jobs:
       agent-conclusion: ${{ steps.agent-ran.outputs.conclusion }}
       agent-started: ${{ steps.agent-ran.outputs.started }}
       credential-refresh-ok: ${{ steps.credential-status.outputs.ok }}
-      failed-post-agent-step: ${{ steps.failed-step.outputs.step }}
+      # Fallback for a failed pipeline removal/re-checkout -- see clarify.yml.
+      failed-post-agent-step: ${{ steps.failed-step.outputs.step || (steps.pipeline-recheckout.conclusion == 'failure' && 'Re-checkout pipeline repository (post-agent)') || (steps.pipeline-rm.conclusion == 'failure' && 'Remove the agent-writable pipeline checkout (post-agent)') || '' }}
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
         uses: actions/checkout@v7
@@ -1071,7 +1072,7 @@ jobs:
       # review of PR #407): a run cancelled during the agent step must not
       # still perform a network mint in the cancel window -- see clarify.yml.
       - name: Record agent-ran signal
-        if: "!cancelled() && steps.agent.outcome != 'skipped'"
+        if: "!cancelled() && steps.agent.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'"
         id: agent-ran
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-ran-signal
         with:
@@ -1079,7 +1080,7 @@ jobs:
 
       - name: Re-establish Wing Commander context (post-agent)
         id: reestablish
-        if: "!cancelled() && steps.agent.outcome != 'skipped'"
+        if: "!cancelled() && steps.agent.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'"
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-context
         with:
@@ -1091,7 +1092,7 @@ jobs:
       # see specs/037-agent-turn-budget-guard/data-model.md.
       - name: Compute agent run verdict
         id: agent-verdict
-        if: always() && steps.agent.outcome != 'skipped'
+        if: always() && steps.agent.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-verdict
         with:
           intended-turns: ${{ inputs.max-turns }}
@@ -1156,7 +1157,7 @@ jobs:
       # Surface this run's own metrics in the run summary (see intake.yml).
       - name: Classify agent run metrics summary
         id: metrics-summary-classify
-        if: needs.resolve-identity.outputs.qualifies == 'true' && steps.lifecycle-gate.outputs.is-open == 'true' && steps.actor-gate.outputs.authorized == 'true' && always() && steps.agent.outcome != 'skipped'
+        if: needs.resolve-identity.outputs.qualifies == 'true' && steps.lifecycle-gate.outputs.is-open == 'true' && steps.actor-gate.outputs.authorized == 'true' && always() && steps.agent.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'
         # Belt-and-braces for the action's own "never fail the job" contract.
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-metrics-summary
@@ -1575,7 +1576,7 @@ jobs:
       # checkout), so refresh-outcome defaults to 'success'.
       - name: Determine post-agent credential status
         id: credential-status
-        if: "!cancelled() && steps.agent.outcome != 'skipped'"
+        if: "!cancelled() && steps.agent.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'"
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-post-agent-credential-status
         with:
           mint-outcome: ${{ steps.reestablish.outcome }}
@@ -1585,7 +1586,7 @@ jobs:
       # clarify.yml for the single-homed composite.
       - name: Determine failed post-agent step
         id: failed-step
-        if: "!cancelled() && steps.agent.outcome != 'skipped'"
+        if: "!cancelled() && steps.agent.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'"
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-failed-post-agent-step
         with:
           candidates-json: >-
@@ -2544,10 +2545,12 @@ jobs:
       # Spec 114 (MF-46): replace the agent-writable pipeline checkout before
       # any step runs pipeline code -- see clarify.yml.
       - name: Remove the agent-writable pipeline checkout (post-agent)
+        id: pipeline-rm-act
         if: always() && steps.agent.outcome != 'skipped'
         run: rm -rf -- .wing-commander-pipeline
 
       - name: Re-checkout pipeline repository (post-agent)
+        id: pipeline-recheckout-act
         if: always() && steps.agent.outcome != 'skipped'
         uses: actions/checkout@v7
         with:
@@ -2562,7 +2565,7 @@ jobs:
       # still perform a network mint and a remote rewrite in the cancel
       # window -- see clarify.yml.
       - name: Record agent-ran signal
-        if: "!cancelled() && steps.agent.outcome != 'skipped'"
+        if: "!cancelled() && steps.agent.outcome != 'skipped' && steps.pipeline-rm-act.outcome == 'success' && steps.pipeline-recheckout-act.outcome == 'success'"
         id: agent-ran
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-ran-signal
         with:
@@ -2570,7 +2573,7 @@ jobs:
 
       - name: Re-establish Wing Commander context (post-agent)
         id: reestablish
-        if: "!cancelled() && steps.agent.outcome != 'skipped'"
+        if: "!cancelled() && steps.agent.outcome != 'skipped' && steps.pipeline-rm-act.outcome == 'success' && steps.pipeline-recheckout-act.outcome == 'success'"
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-context
         with:
@@ -2579,7 +2582,7 @@ jobs:
 
       - name: Refresh authenticated spec-branch remote (post-agent)
         id: refresh-remote
-        if: "!cancelled() && steps.agent.outcome != 'skipped'"
+        if: "!cancelled() && steps.agent.outcome != 'skipped' && steps.pipeline-rm-act.outcome == 'success' && steps.pipeline-recheckout-act.outcome == 'success'"
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-refresh-remote
         with:
@@ -2591,7 +2594,7 @@ jobs:
       # (`--no-verify`).
       - name: Check agent changes stay inside the project folder
         id: containment
-        if: "!cancelled() && steps.agent.outcome != 'skipped' && steps.containment-hook.outputs.pre-agent-sha != ''"
+        if: "!cancelled() && steps.agent.outcome != 'skipped' && steps.pipeline-rm-act.outcome == 'success' && steps.pipeline-recheckout-act.outcome == 'success' && steps.containment-hook.outputs.pre-agent-sha != ''"
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-containment
         with:
           project: ${{ steps.project.outputs.project }}
@@ -2607,7 +2610,7 @@ jobs:
       # anything, so it demonstrably predates this job's own checkout).
       - name: Publish stranded commits (post-agent)
         id: publish-stranded
-        if: "!cancelled() && steps.agent.outcome != 'skipped' && steps.containment.outcome != 'failure'"
+        if: "!cancelled() && steps.agent.outcome != 'skipped' && steps.pipeline-rm-act.outcome == 'success' && steps.pipeline-recheckout-act.outcome == 'success' && steps.containment.outcome != 'failure'"
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-publish-stranded-commits
         with:
@@ -2622,7 +2625,7 @@ jobs:
 
       - name: Compute agent run verdict
         id: agent-verdict
-        if: always() && steps.agent.outcome != 'skipped'
+        if: always() && steps.agent.outcome != 'skipped' && steps.pipeline-rm-act.outcome == 'success' && steps.pipeline-recheckout-act.outcome == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-verdict
         with:
           intended-turns: ${{ inputs.max-turns }}
@@ -2861,7 +2864,7 @@ jobs:
       # Surface this run's own metrics in the run summary (see intake.yml).
       - name: Act agent run metrics summary
         id: metrics-summary-act
-        if: steps.relay-gate.outputs.proceed == 'true' && steps.route.outputs.agent-needed == 'true' && always() && steps.agent.outcome != 'skipped'
+        if: steps.relay-gate.outputs.proceed == 'true' && steps.route.outputs.agent-needed == 'true' && always() && steps.agent.outcome != 'skipped' && steps.pipeline-rm-act.outcome == 'success' && steps.pipeline-recheckout-act.outcome == 'success'
         # Belt-and-braces for the action's own "never fail the job" contract.
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-metrics-summary
@@ -3239,7 +3242,7 @@ jobs:
       # maintainer review of PR #407).
       - name: Determine post-agent credential status
         id: credential-status
-        if: "!cancelled() && steps.agent.outcome != 'skipped'"
+        if: "!cancelled() && steps.agent.outcome != 'skipped' && steps.pipeline-rm-act.outcome == 'success' && steps.pipeline-recheckout-act.outcome == 'success'"
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-post-agent-credential-status
         with:
           mint-outcome: ${{ steps.reestablish.outcome }}
@@ -3298,8 +3301,24 @@ jobs:
 
       # contracts/wing-commander-fold-queue-release.md's step-placement
       # contract: MUST be if: always() and the job's LAST step.
-      - name: Release this leg's fold-queue ticket
+      - name: Remove the pipeline checkout before the ticket release
+        id: pipeline-rm-release
         if: always()
+        run: rm -rf -- .wing-commander-pipeline
+
+      - name: Re-checkout pipeline repository (ticket release)
+        id: pipeline-recheckout-release
+        if: always()
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.pipeline-repo }}
+          ref: ${{ steps.pipeline-ref.outputs.ref }}
+          token: ${{ secrets.pipeline-repo-token || github.token }}
+          path: .wing-commander-pipeline
+          persist-credentials: false
+
+      - name: Release this leg's fold-queue ticket
+        if: always() && steps.pipeline-rm-release.outcome == 'success' && steps.pipeline-recheckout-release.outcome == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-fold-queue-release
         with:
           spec-dir: ${{ needs.classify-and-announce.outputs.spec-dir }}
@@ -3535,8 +3554,24 @@ jobs:
       # dispatch-kind ticket this job enqueued/requeued. Same deterministic-
       # token + best-effort/abandon approach as fold-turn-act's matching
       # step above (the ticket may be mid-requeue, not at the queue head).
-      - name: Abandon this run's dispatch-kind ticket if this job failed or was cancelled
+      - name: Remove the pipeline checkout before the ticket abandon
+        id: pipeline-rm-abandon
         if: failure() || cancelled()
+        run: rm -rf -- .wing-commander-pipeline
+
+      - name: Re-checkout pipeline repository (ticket abandon)
+        id: pipeline-recheckout-abandon
+        if: failure() || cancelled()
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.pipeline-repo }}
+          ref: ${{ steps.pipeline-ref.outputs.ref }}
+          token: ${{ secrets.pipeline-repo-token || github.token }}
+          path: .wing-commander-pipeline
+          persist-credentials: false
+
+      - name: Abandon this run's dispatch-kind ticket if this job failed or was cancelled
+        if: (failure() || cancelled()) && steps.pipeline-rm-abandon.outcome == 'success' && steps.pipeline-recheckout-abandon.outcome == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-fold-queue-release
         with:
           spec-dir: ${{ needs.classify-and-announce.outputs.spec-dir }}
