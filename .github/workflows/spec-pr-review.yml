@@ -1039,23 +1039,41 @@ jobs:
             "$R/spec-review-check-in.json.items" > "$RUNNER_TEMP/spec-review-out-of-scope.md"
 
       # FR-015c: each owner-decision question goes on the lifecycle issue; the
-      # stage moves to clarify only after the marker push succeeded.
-      - name: Post owner-decision questions on the lifecycle issue
+      # stage moves to clarify only after the marker push succeeded. The
+      # questions are an action-needed callout (the [!IMPORTANT] box the
+      # clarify stage's questions use), posted through the one callout
+      # composite, and the label moves only once that post succeeded.
+      - name: Compose the owner-decision questions
+        id: questions-body
         if: "!cancelled() && steps.plan.outputs.move_label == 'true'"
-        env:
-          GH_TOKEN: ${{ steps.ctx.outputs.token }}
-          ISSUE: ${{ needs.select.outputs.issue }}
-          PR_NUMBER: ${{ needs.select.outputs.pr-number }}
         run: |
           set -uo pipefail
           jq -r '.[] | select(.class == "owner-decision") |
             "**\(.finding.title)**\n\n\(.question)\n\n" + ((.options // []) | to_entries | map("- Option \(.key + 1): \(.value)") | join("\n")) + "\n\nRecommendation: \(.recommendation)\n"' \
-            "$RUNNER_TEMP/round/spec-review-check-in.json.items" > "$RUNNER_TEMP/spec-review-questions.md"
-          # The label moves only once the questions are on the issue (FR-015c).
-          gh issue comment "$ISSUE" --body-file "$RUNNER_TEMP/spec-review-questions.md" || {
-            echo "::error::spec-pr-review act: could not post the questions; not moving the issue to stage:clarify."
+            "$RUNNER_TEMP/round/spec-review-check-in.json.items" > "$RUNNER_TEMP/spec-review-questions.md" || {
+            echo "::error::spec-pr-review act: could not compose the questions; the issue stays in its stage."
             exit 1
           }
+          printf 'Reply on this issue with your answers.\n' >> "$RUNNER_TEMP/spec-review-questions.md"
+
+      - name: Post owner-decision questions on the lifecycle issue
+        id: questions
+        if: "!cancelled() && steps.plan.outputs.move_label == 'true' && steps.questions-body.outcome == 'success'"
+        uses: ./.wc-pristine-repo/.github/actions/wing-commander-callout
+        with:
+          token: ${{ steps.ctx.outputs.token }}
+          issue-number: ${{ needs.select.outputs.issue }}
+          kind: action
+          summary: "Answer the spec review's follow-up questions"
+          body-file: ${{ runner.temp }}/spec-review-questions.md
+
+      - name: Move the lifecycle issue to stage:clarify
+        if: "!cancelled() && steps.plan.outputs.move_label == 'true' && steps.questions.outcome == 'success'"
+        env:
+          GH_TOKEN: ${{ steps.ctx.outputs.token }}
+          ISSUE: ${{ needs.select.outputs.issue }}
+        run: |
+          set -uo pipefail
           gh issue edit "$ISSUE" --remove-label "stage:spec" --add-label "stage:clarify"
 
       # Owner decision (2026-11-27, #890): a plan-level finding is recorded

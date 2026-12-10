@@ -198,9 +198,21 @@ def check_scope_and_stop(jobs):
     if len(record) != 1 or "wing-commander-callout" not in str(record[0].get("uses", "")) \
             or "spec-review-out-of-scope.md" not in str(record[0].get("with", {}).get("body-file", "")):
         problems.append("#890: out-of-scope findings are not recorded by one App callout gated on record_out_of_scope")
-    questions = [s for s in act_steps if "stage:clarify" in (s.get("run") or "")]
-    if questions and 'select(.class == "owner-decision")' not in questions[0]["run"]:
+    compose = [s for s in act_steps if "spec-review-questions.md" in (s.get("run") or "")]
+    if len(compose) != 1 or 'select(.class == "owner-decision")' not in compose[0]["run"]:
         problems.append("#890: the questions step does not keep to owner-decision items")
+    # The questions are an action-needed callout (the [!IMPORTANT] box the
+    # clarify stage's questions use), and the label moves only once that
+    # callout was posted.
+    posts = [s for s in act_steps if "spec-review-questions.md" in str((s.get("with") or {}).get("body-file", ""))]
+    if len(posts) != 1 or "wing-commander-callout" not in str(posts[0].get("uses", "")) \
+            or str(posts[0]["with"].get("kind", "")) != "action":
+        problems.append("FR-015c: the questions are not posted by one action-needed callout")
+    else:
+        label = [s for s in act_steps if "stage:clarify" in (s.get("run") or "")]
+        if not posts[0].get("id") or not label or \
+                "steps.%s.outcome == 'success'" % posts[0]["id"] not in str(label[0].get("if", "")):
+            problems.append("FR-015c: the label move does not wait for the questions to be posted")
     note = [s for s in act_steps if "spec-pr-review-stopped" in str(s.get("with", {}).get("body", ""))]
     if note and "steps.push.outcome == 'success' && steps.commit.outputs.sha" not in str(note[0]["with"]["body"]):
         problems.append("#890: the stop note does not name the commit the round pushed")
@@ -213,7 +225,8 @@ def self_test(text):
         "a workflow_call trigger": text.replace("  workflow_dispatch:", "  workflow_call:\n  workflow_dispatch:", 1),
         "a bare git push": text.replace("echo \"sha=$(git rev-parse HEAD)\" >> \"$GITHUB_OUTPUT\"",
                                         "git push origin HEAD", 1),
-        "an ungated label move": text.replace("steps.plan.outputs.move_label == 'true'", "always()", 1),
+        "an ungated label move": text.replace(
+            "steps.plan.outputs.move_label == 'true' && steps.questions.outcome", "always() && steps.questions.outcome", 1),
         "the other status context": text.replace('context="spec-pr-review"', 'context="lifecycle-review-gate"', 1),
         "no kill switch read": text.replace("WING_COMMANDER_SPEC_REVIEW_PAUSED", "SOMETHING_ELSE"),
         "select ignoring the stop note": text.replace("<!-- spec-pr-review-stopped head=(?<sha>",
@@ -244,6 +257,11 @@ def self_test(text):
         "a plan blind to in_scope": text.replace("{in_scope: .in_scope}", "{}", 1),
         "no out-of-scope record": text.replace("steps.plan.outputs.record_out_of_scope == 'true'", "false", 1),
         "questions posted for every item": text.replace('select(.class == "owner-decision") |', '', 1),
+        "questions posted as a plain comment": text.replace(
+            "          kind: action\n          summary: \"Answer the spec review's follow-up questions\"",
+            "          kind: info\n          summary: \"Answer the spec review's follow-up questions\"", 1),
+        "a label move that does not wait for the questions": text.replace(
+            " && steps.questions.outcome == 'success'", "", 1),
         "a stop note on the reviewed head": text.replace(
             "steps.push.outcome == 'success' && steps.commit.outputs.sha || needs.select.outputs.head-sha",
             "needs.select.outputs.head-sha", 1),
