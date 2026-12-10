@@ -1,0 +1,35 @@
+name: status-fixture
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_run:
+    workflows: ["lint · workflows"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verdicts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - uses: ./.github/actions/wing-commander-watch-guard
+      - run: python3 -I .github/scripts/wc_merge_evidence.py post-plan
+  post:
+    needs: verdicts
+    runs-on: ubuntu-latest
+    environment: merge-evidence-status
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - uses: ./.github/actions/wing-commander-watch-guard
+      - uses: actions/create-github-app-token@v3
+        with:
+          private-key: ${{ secrets.WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_PRIVATE_KEY }}
+      - run: python3 -I .github/scripts/wc_merge_evidence_post.py --plan post-plan.json

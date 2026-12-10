@@ -66,7 +66,8 @@ EXPECT = {"post-broad-permissions.yml": "permissions", "pr-checkout.yml": "pull-
           "secret-outside-post.yml": "outside the post job", "merge-call.yml": "write call",
           "no-default-branch-pin.yml": "default branch", "pull-request-target.yml": "refused trigger",
           "pull-request-trigger.yml": "unlisted trigger", "no-schedule.yml": "missing trigger",
-          "workflow-run-other.yml": "workflow_run filter"}
+          "workflow-run-other.yml": "workflow_run filter",
+          "workflow-run-branches.yml": "workflow_run filter"}
 
 failures = 0
 
@@ -109,7 +110,7 @@ def workflow_problems(text):
         problems.append("the workflow has no {0!r} trigger, which the contract requires (missing trigger)".format(
             trigger))
     run_filter = triggers.get("workflow_run") if isinstance(triggers, dict) else None
-    if "workflow_run" in (triggers or []) and {k: (run_filter or {}).get(k) for k in WORKFLOW_RUN} != WORKFLOW_RUN:
+    if "workflow_run" in (triggers or []) and run_filter != WORKFLOW_RUN:
         problems.append("the workflow_run trigger is not exactly {0} (workflow_run filter)".format(WORKFLOW_RUN))
     if PR_HEAD_RE.search(text):
         problems.append("the workflow names a pull-request head (pull-request head reference)")
