@@ -320,8 +320,11 @@ and spend, credentials, App permissions and repository variables.
 `wing-commander/merge-evidence` (state `success`, or `failure` only as an
 overwrite of its own earlier `success` on the same head when the verdict no
 longer passes or cannot be read; never `pending` or `error`) on each open pull
-request into the default branch whose fresh verdict passes. It runs every ten minutes, on `pull_request_target` (opened,
-synchronized, reopened, ready) and after the PR-time lint workflow completes.
+request into the default branch whose fresh verdict passes. It runs every ten minutes and after the PR-time lint workflow completes. It has
+no `pull_request_target` trigger: GitHub refuses that event on a public
+repository by default. A new head, a reopen or a draft marked ready is picked
+up by the next scheduled run (best effort, usually within about ten minutes),
+or sooner by the lint workflow on a pull request that touches its paths.
 Two jobs split the work: `verdicts` reads with `github.token` and writes a plan;
 `post` alone holds the posting App's credential, through the
 `merge-evidence-status` environment, and writes nothing but that status. It

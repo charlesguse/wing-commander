@@ -12,7 +12,11 @@ no job checks out a pull-request ref or names `pull_request.head`; every
 checkout is pinned to the default branch; the App's secrets appear only in the
 `post` job, whose own token reads contents only and which runs behind the
 `merge-evidence-status` environment; and no step merges, approves, labels,
-comments or pushes. The poster (wc_merge_evidence_post.py) is checked against
+comments or pushes. Its triggers are the contract's list and no other: no
+`pull_request`, which runs a pull request's own copy of the workflow, and no
+`pull_request_target`, which GitHub refuses on a public repository by default
+(every such run ended in startup_failure, #1620); the schedule picks up a new
+head instead. The poster (wc_merge_evidence_post.py) is checked against
 its post/overwrite table and its plan validation, so a passing status can only
 follow a passing verdict, and never `pending` or `error`.
 
@@ -50,9 +54,19 @@ WRITE_RE = re.compile(r"gh\s+pr\s+(merge|review|edit|comment|close|ready)|gh\s+i
 # The default-branch checkout needs contents: read on a private repository;
 # nothing else, since the App token makes the post's one write.
 POST_PERMISSIONS = {"contents": "read"}
+# contracts/merge-evidence-status.md's trigger list. Any other event can start
+# a run in a pull request's context (`pull_request` runs the PR branch's own
+# copy of this file), so the gate allows these and nothing else; and with no
+# pull_request_target the schedule is the one path that reaches every new head,
+# so the gate requires each of them too.
+TRIGGERS = {"schedule", "workflow_run", "workflow_dispatch"}
+# The contract's workflow_run is the PR-time lint workflow's completion only.
+WORKFLOW_RUN = {"workflows": ["lint · workflows"], "types": ["completed"]}
 EXPECT = {"post-broad-permissions.yml": "permissions", "pr-checkout.yml": "pull-request ref", "pull-request-head.yml": "pull-request head",
           "secret-outside-post.yml": "outside the post job", "merge-call.yml": "write call",
-          "no-default-branch-pin.yml": "default branch"}
+          "no-default-branch-pin.yml": "default branch", "pull-request-target.yml": "refused trigger",
+          "pull-request-trigger.yml": "unlisted trigger", "no-schedule.yml": "missing trigger",
+          "workflow-run-other.yml": "workflow_run filter"}
 
 failures = 0
 
@@ -81,6 +95,22 @@ def workflow_problems(text):
             problems.append("the workflow has no `{0}` job".format(name))
     if problems:
         return problems
+    triggers = doc.get("on", doc.get(True))
+    if isinstance(triggers, str):
+        triggers = [triggers]
+    for trigger in triggers or []:
+        if trigger == "pull_request_target":
+            problems.append("the workflow is triggered by pull_request_target, which GitHub refuses on a public "
+                            "repository by default, so every such run ends in startup_failure (refused trigger)")
+        elif trigger not in TRIGGERS:
+            problems.append("the workflow is triggered by {0!r}, outside the contract's {1} (unlisted trigger)".format(
+                trigger, sorted(TRIGGERS)))
+    for trigger in sorted(TRIGGERS - set(triggers or [])):
+        problems.append("the workflow has no {0!r} trigger, which the contract requires (missing trigger)".format(
+            trigger))
+    run_filter = triggers.get("workflow_run") if isinstance(triggers, dict) else None
+    if "workflow_run" in (triggers or []) and {k: (run_filter or {}).get(k) for k in WORKFLOW_RUN} != WORKFLOW_RUN:
+        problems.append("the workflow_run trigger is not exactly {0} (workflow_run filter)".format(WORKFLOW_RUN))
     if PR_HEAD_RE.search(text):
         problems.append("the workflow names a pull-request head (pull-request head reference)")
     post_job = jobs["post"]

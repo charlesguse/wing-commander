@@ -1,7 +1,11 @@
 name: status-fixture-post-broad-permissions
 on:
-  pull_request_target:
-    types: [opened]
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_run:
+    workflows: ["lint · workflows"]
+    types: [completed]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
