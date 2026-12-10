@@ -353,7 +353,7 @@ def check_g(tree):
                  for s in steps[:idx])
         if not ok:
             failures.append(f"(g) {path}: {name!r} is not preceded by the relay composite on "
-                            f"{body!r} under the same if:")
+                            f"{body!r} under the same if: (and, under a status function, waiting on its success)")
     return failures
 
 
