@@ -85,7 +85,7 @@
       "audit": "dangerous-triggers",
       "location": "workflow",
       "trigger": "workflow_run",
-      "reason": "workflow_run on lint · workflows recomputes the status once a head's lint run completes; it reads that run's metadata only. It checks out only the default branch (persist-credentials: false) and runs no pull-request code; the read-only verdicts job holds no write credential, and the post job (permissions: {}) reaches the posting App's statuses-only token through the merge-evidence-status environment confined to the default branch, reads the plan as data and makes no write but commit statuses; the watch-guard composite refuses a run off the default branch and WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED stops it.",
+      "reason": "workflow_run on lint · workflows recomputes the status once a head's lint run completes; it reads that run's metadata only. It checks out only the default branch (persist-credentials: false) and runs no pull-request code; the read-only verdicts job holds no write credential, and the post job (permissions: contents: read) reaches the posting App's statuses-only token through the merge-evidence-status environment confined to the default branch, reads the plan as data and makes no write but commit statuses; the watch-guard composite refuses a run off the default branch and WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED stops it.",
       "control": "default-branch-checkout",
       "issue": "#889",
       "decided_by": [
