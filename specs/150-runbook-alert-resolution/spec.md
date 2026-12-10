@@ -99,7 +99,7 @@ leaves the alert open on the broken fixture.
 ### User Story 3 - An agent proposes what to do about each remaining alert (Priority: P2)
 
 After the deterministic layer has run, some open alerts match no register
-entry. The agent groups them into classes (rule plus location) and, for each
+entry. Deterministic code, never the agent, groups them into classes (rule plus location; Principle IX), and the agent, for each
 class, reads the rule and location and the repository at main, applies the runbook's three diagnosis questions and the
 section for that rule, and proposes exactly one of the following, covering
 every open alert of the class:
@@ -241,3 +241,11 @@ exposes no secret in any output.
 - Turning any query off, or changing which alerts are raised.
 - The agent dismissing alerts, merging, or receiving any GitHub write scope itself.
 - Running on events from forks or outside contributors.
+
+[NEEDS CLARIFICATION: How is a remediation that edits .github/workflows/ handled, given no documented credential can push it?]
+[NEEDS CLARIFICATION: Where does a proposed register entry's precondition run, and may a proposal add a new precondition script?]
+[NEEDS CLARIFICATION: May the agent layer propose for an alert a maintainer reopened after this workflow dismissed it, and with which proposal kinds?]
+[NEEDS CLARIFICATION: How does the private runbook reach the agent, given FR-011 allows no secret but the model credential?]
+[NEEDS CLARIFICATION: Does the no-alert-number rule also cover the deterministic dismissal workflow's run summary?]
+[NEEDS CLARIFICATION: What location defines an unmatched alert's class: its file, its job, or its step?]
+[NEEDS CLARIFICATION: Is 'a manual dispatch adds at most one extra run per day' enforced by the workflow, and if so how?]
