@@ -270,3 +270,5 @@ exposes no secret in any output.
 - Running on events from forks or outside contributors.
 - Adding a credential or App permission that lets a proposal push `.github/workflows/` changes.
 - Publishing alert numbers, the open-alert work table or any per-alert runbook detail.
+
+[NEEDS CLARIFICATION: When a class's agent call fails, times out, reaches the 2.5x40 hard stop or returns malformed output, how do later runs treat it: is it retried, settled as 'needs the owner', and where does it sit in FR-012a's order?]
