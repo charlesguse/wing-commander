@@ -1059,6 +1059,7 @@ jobs:
       # The maintainer-relay note for a requester who is not a maintainer
       # -- see clarify.yml.
       - name: Add the maintainer-relay note for a requester who is not a maintainer
+        id: relay-note
         if: "!cancelled() && steps.plan.outputs.move_label == 'true' && steps.questions-body.outcome == 'success'"
         uses: ./.wc-pristine-repo/.github/actions/wing-commander-requester-relay-note
         with:
@@ -1068,7 +1069,7 @@ jobs:
 
       - name: Post owner-decision questions on the lifecycle issue
         id: questions
-        if: "!cancelled() && steps.plan.outputs.move_label == 'true' && steps.questions-body.outcome == 'success'"
+        if: "!cancelled() && steps.plan.outputs.move_label == 'true' && steps.questions-body.outcome == 'success' && steps.relay-note.outcome == 'success'"
         uses: ./.wc-pristine-repo/.github/actions/wing-commander-callout
         with:
           token: ${{ steps.ctx.outputs.token }}

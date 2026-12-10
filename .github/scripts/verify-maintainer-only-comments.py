@@ -39,7 +39,11 @@ WHAT IT CHECKS (default run, on the tree)
     owner-decision questions on the lifecycle issue" (questions clarify
     folds the answers to) are each preceded, in the same job and under the
     same `if:`, by wing-commander-requester-relay-note on the same body
-    file.
+    file. Where that `if:` carries a status function (`!cancelled()`,
+    `always()`, `failure()`), the post's `if:` must also end with
+    `&& steps.<relay id>.outcome == 'success'`: the status function
+    overrides the implicit success(), so without it a failed relay step
+    would not stop the questions going out without the paragraph.
 (h) Single home: the relay paragraph's text appears in no other file under
     .github/workflows, .github/actions or .github/scripts, nor in a live
     doc or contract (the files (i) reads), compared on letters and digits
@@ -319,6 +323,21 @@ CALLOUTS = ((INTAKE, "intake", "Announce clarification needed"),
             (SPEC_PR_REVIEW, "act", "Post owner-decision questions on the lifecycle issue"))
 
 
+STATUS_FUNCTIONS = ("cancelled()", "always()", "failure()")
+
+
+def _relay_gated_ifs(relay):
+    """The `if:` values a post may carry after this relay step: the relay
+    step's own, plus the wait on its success. Under a status function the
+    wait is required, since that function overrides the implicit
+    success() that otherwise skips the post when the relay step fails."""
+    rif = str(relay.get("if", ""))
+    waited = f"{rif} && steps.{relay.get('id')}.outcome == 'success'" if relay.get("id") else None
+    if any(f in rif for f in STATUS_FUNCTIONS):
+        return {waited} if waited else set()
+    return {rif} | ({waited} if waited else set())
+
+
 def check_g(tree):
     failures = []
     for path, job, name in CALLOUTS:
@@ -330,7 +349,7 @@ def check_g(tree):
         body = (callout.get("with") or {}).get("body-file")
         ok = any(str(s.get("uses", "")).endswith(RELAY_USES_SUFFIX)
                  and (s.get("with") or {}).get("body-file") == body
-                 and str(s.get("if", "")) == str(callout.get("if", ""))
+                 and str(callout.get("if", "")) in _relay_gated_ifs(s)
                  for s in steps[:idx])
         if not ok:
             failures.append(f"(g) {path}: {name!r} is not preceded by the relay composite on "
@@ -779,6 +798,13 @@ def _spec_review_relay_dropped_mutant(tree):
     return _yaml_edit(tree, SPEC_PR_REVIEW, edit)
 
 
+def _spec_review_relay_unwaited_mutant(tree):
+    t = dict(tree)
+    t[SPEC_PR_REVIEW] = t[SPEC_PR_REVIEW].replace(
+        " && steps.relay-note.outcome == 'success'", "", 1)
+    return t
+
+
 def _copy_mutant(tree):
     para = relay_paragraph(tree)
     t = dict(tree)
@@ -958,6 +984,8 @@ MUTANTS = (
     ("(f) clarify is granted gh issue view", _grant_mutant),
     ("(g) intake's questions lose the relay composite", _relay_dropped_mutant),
     ("(g) spec-pr-review's questions lose the relay composite", _spec_review_relay_dropped_mutant),
+    ("(g) spec-pr-review's questions do not wait for the relay composite under !cancelled()",
+     _spec_review_relay_unwaited_mutant),
     ("(h) the relay paragraph is copied into clarify.yml", _copy_mutant),
     ("(h) the relay paragraph is copied into intake.yml as 40-column comment lines",
      _wrapped_copy_mutant),
