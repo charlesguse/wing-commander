@@ -12,7 +12,7 @@
 
 ## Context
 
-The owner keeps a private alerts runbook. For each code-scanning rule this
+The owner keeps an alerts runbook. For each code-scanning rule this
 repository sees, it says how to diagnose an alert (three diagnosis questions
 plus a rule-specific section) and whether to remediate it in code or dismiss
 it with a set reason and note. Today every new alert waits for the owner to
@@ -40,6 +40,16 @@ never acts on an alert itself.
 - Q: Which of the four runbook cases become register entries in this spec, and what is each one's dismissal note? → A: All four (cache poisoning, untrusted checkout of a maintainer- or automation-written ref, untrusted-checkout TOCTOU on a step before any agent step or after a remove-and-re-checkout, code injection on a GitHub-generated number or SHA). The owner approves each entry's public dismissal note in the plan. The larger spec and longer review are accepted; do not split it for that reason.
 - Q: Where do proposals land, given the repository is public? → A: Only as draft pull requests on this repository (a code fix or a register entry), with no alert numbers in titles, bodies, logs or run summaries. "Needs the owner" shows only as a count.
 - Q: Which model tier, and what spend caps? → A: The pipeline stages' model tier (`claude-opus-5-5` today), with a structural cap instead of a dollar meter: the agent works per class (rule plus location), one proposal per class; at most 10 classes per run, one scheduled run per day, a turn budget of about 40; a manual dispatch adds at most one extra run; no metered per-day dollar cap.
+
+### Session 2026-12-10
+
+- Q: How is a remediation that edits `.github/workflows/` handled, given no documented credential can push it? → A: It is counted as "needs the owner" and held, following the board loop's hold while `WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS` is off. No credential or App permission is added.
+- Q: Where does a proposed register entry's precondition run, and may a proposal add a new precondition script? → A: New precondition scripts are allowed (owner decision). They run against the proposal's tree in a credential-free job (no token, secret, id-token or `environment:`, like spec 138's `preconditions` job), and the publishing job reads only the verdict, as data. The publisher never runs agent output.
+- Q: May the agent layer propose for an alert a maintainer reopened after this workflow dismissed it? → A: No. Reopened alerts are left out of the agent's input. They still match the entry that dismissed them, so they are not "unmatched", and spec 138 treats the reopen as the maintainer's call.
+- Q: How does the private runbook reach the agent, given FR-011 allows no secret but the model credential? → A: The runbook's generic parts are published in the repository (owner decision): the three diagnosis questions and the per-rule sections (claims, diagnosis steps, actions and dismissal notes). Alert numbers, the open-alert work table and any per-alert detail stay in the owner's private copy. No new secret.
+- Q: Does the no-alert-number rule also cover the deterministic dismissal workflow's run summary? → A: No. It covers the agent layer only, as FR-013 and SC-005 say. Spec 138's live dismissal summary is unchanged.
+- Q: What location defines an unmatched alert's class? → A: The step when the alert sits inside one, else the job, else the file.
+- Q: Is "a manual dispatch adds at most one extra run per day" enforced by the workflow? → A: No. It is a usage expectation only: dispatches are not counted, and the per-run cap of 10 classes is the bound. "Per day" is removed from FR-015's dispatch sentence.
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -153,7 +163,7 @@ exposes no secret in any output.
 
 **Acceptance Scenarios**:
 
-1. **Given** any run, **When** its jobs are inspected, **Then** the job that reads alerts holds `security-events: read` and no other credential; the agent job holds the model credential and no GitHub write token; the publishing job holds no model credential, runs no agent and has the least write scope that opening a draft pull request needs; and only the deterministic dismissal job holds `security-events: write`.
+1. **Given** any run, **When** its jobs are inspected, **Then** the job that reads alerts holds `security-events: read` and no other credential; the agent job holds the model credential and no GitHub write token; the publishing job holds no model credential, runs no agent and has the least write scope that opening a draft pull request needs; the job that runs a proposed entry's precondition holds no token, secret, id-token or `environment:`; and only the deterministic dismissal job holds `security-events: write`.
 2. **Given** any event an outsider can cause (`pull_request`, `pull_request_target`, `issue_comment` or similar), **When** it occurs, **Then** the agent layer does not start.
 3. **Given** a dispatch from a branch other than main, **When** the workflow runs, **Then** it ends in a one-line error and proposes nothing.
 
@@ -163,9 +173,10 @@ exposes no secret in any output.
 
 - The alert listing fails or is incomplete: the run fails visibly and proposes nothing, rather than reading it as "no alerts".
 - An alert is dismissed, fixed or reopened by a maintainer between the listing and the publish: the publishing job does not act on a stale proposal for an alert that is no longer open.
-- A maintainer reopened an alert this workflow dismissed: it stays open (spec 138's FR-011a) and the agent layer may propose for it like any other unmatched alert.
-- The agent proposes a register entry whose precondition does not pass on main or does not exist: the draft pull request is not opened, and the class is counted as needing the owner.
+- A maintainer reopened an alert this workflow dismissed: it stays open (spec 138's FR-011a). It still matches the entry that dismissed it, so it is not an unmatched alert, and it is left out of the agent layer's input; the reopen is the maintainer's call.
+- The agent proposes a register entry whose precondition (an existing script, or a new one the proposal adds) does not pass against the proposal's tree in the credential-free precondition job, or does not exist: the draft pull request is not opened, and the class is counted as needing the owner.
 - The agent proposes a remediation that touches files outside the alert's location or touches the rules agents run under (`CLAUDE.md`, `.claude/`, `.specify/memory/`): the draft is not opened, and the class is counted as needing the owner.
+- The agent proposes a remediation that edits a file under `.github/workflows/`: the draft is not opened and the class is counted as needing the owner, held as the board loop holds workflow pushes while `WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS` is off. No credential or App permission is added to push it.
 - The model call fails, times out, exhausts its turn budget, or the run reaches its 10-class cap: no proposal is made for the remaining classes, the run summary says how many were skipped, and the next run picks them up.
 - A burst of alerts arrives at once (the largest observed bursts brought 54 and 44, mostly one rule the deterministic layer covers): the agent sees only the classes left unmatched, at most 10 per run, and works through the rest on later days.
 - An alert's location no longer exists on main (file removed or renamed): no entry matches it, and the agent reports it as needing the owner.
@@ -192,16 +203,16 @@ exposes no secret in any output.
 
 **Agent layer (new)**
 
-- **FR-007**: The agent MUST work per class (rule plus location), not per alert. For each class of open alerts no register entry matched after the deterministic layer's latest run, an agent MUST produce exactly one proposal covering every open alert of that class: a remediation, a new decided class, or "needs the owner". It applies the runbook's three diagnosis questions and the section for the class's rule.
+- **FR-007**: The agent MUST work per class (rule plus location), not per alert. A class's location is the step when the alert sits inside one, else the job, else the file. For each class of open alerts no register entry matched after the deterministic layer's latest run, an agent MUST produce exactly one proposal covering every open alert of that class: a remediation, a new decided class, or "needs the owner". It applies the runbook's three diagnosis questions and the section for the class's rule.
 - **FR-008**: A remediation proposal and a new-decided-class proposal MUST be published only as draft pull requests against main. The agent MUST NOT dismiss, reopen or otherwise write to an alert, merge or approve anything, or change any file outside a draft pull request.
 - **FR-009**: The agent layer MUST run only on a schedule or on `workflow_dispatch` from main. No event an outsider can cause may start it, and it MUST NOT check out a fork's or a pull request's head. A dispatch from another branch ends in a one-line error before any agent runs, through the repository's shared default-branch refusal.
-- **FR-010**: The work MUST be split into jobs with separate credentials: (a) a job holding `security-events: read` and no other credential reads the alerts and hands them on as data; (b) the agent job holds the model credential and no GitHub write token; (c) a separate job that runs no agent and holds no model credential, with the least write scope a draft pull request needs, publishes the proposals, reading the agent's output strictly as data. Only spec 138's deterministic dismissal job holds `security-events: write`.
-- **FR-011**: Alert text and repository content MUST be treated as untrusted data by the agent, and no secret may be in the agent's reach beyond the model credential itself. The publishing job MUST validate the agent's output against a fixed shape and refuse anything else, including a proposal that touches the rules agents run under (`CLAUDE.md`, `.claude/`, `.specify/memory/`) or a register entry whose precondition does not pass on main.
+- **FR-010**: The work MUST be split into jobs with separate credentials: (a) a job holding `security-events: read` and no other credential reads the alerts and hands them on as data; (b) the agent job holds the model credential and no GitHub write token; (c) a separate job that runs no agent and holds no model credential, with the least write scope a draft pull request needs, publishes the proposals, reading the agent's output strictly as data; (d) a credential-free job (no token, secret, id-token or `environment:`, like spec 138's `preconditions` job) runs a proposed register entry's precondition against the proposal's tree, including a new precondition script the proposal adds, and the publishing job reads only its verdict, as data. The publishing job never runs agent output. Only spec 138's deterministic dismissal job holds `security-events: write`.
+- **FR-011**: Alert text and repository content MUST be treated as untrusted data by the agent, and no secret may be in the agent's reach beyond the model credential itself. The publishing job MUST validate the agent's output against a fixed shape and refuse anything else, including a proposal that touches the rules agents run under (`CLAUDE.md`, `.claude/`, `.specify/memory/`), a register entry whose precondition does not pass in the precondition job of FR-010(d), or a remediation that edits `.github/workflows/` (counted as "needs the owner" and held, as the board loop holds workflow pushes while `WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS` is off; no credential or App permission is added).
 - **FR-012**: The agent layer MUST keep at most one open proposal per class (rule and location): a run that finds an open draft proposal for a class publishes no second one, and does not count that class against the per-run cap.
-- **FR-013**: Proposals MUST land only as draft pull requests on this repository (a code fix, or a register entry), with no alert number in any title, body, log or run summary. A "needs the owner" outcome MUST appear only as a count in the run summary, never as a per-alert listing. No channel outside GitHub is used (owner decision, 2026-12-09).
+- **FR-013**: Proposals MUST land only as draft pull requests on this repository (a code fix, or a register entry), with no alert number in any title, body, log or run summary. A "needs the owner" outcome MUST appear only as a count in the run summary, never as a per-alert listing. No channel outside GitHub is used (owner decision, 2026-12-09). This rule covers the agent layer only; spec 138's dismissal workflow run summary is unchanged.
 - **FR-014**: The agent layer MUST have its own repository-level kill switch in the `WING_COMMANDER_*_PAUSED` family, separate from spec 138's `WING_COMMANDER_DECIDED_ALERTS_PAUSED`. While it is set the agent layer proposes nothing and says so in the run summary; the deterministic layer is unaffected.
-- **FR-015**: The agent layer MUST run on the pipeline stages' model tier (`claude-opus-5-5` today) under a structural cap, not a metered dollar cap (owner decision, 2026-12-09): at most 10 classes per run, one scheduled run per day, a turn budget of about 40, and a manual dispatch adds at most one extra run per day. No per-day dollar cap is metered. When a cap is reached the run stops proposing, reports how many classes it skipped, and the next run resumes.
-- **FR-016**: Every failure branch of the agent layer (listing failure, malformed agent output, out-of-shape proposal, rules-file proposal, failing-precondition register proposal, duplicate proposal, model failure, class cap or turn budget reached, kill switch set, non-main dispatch) MUST be exercised by a checked-in fixture (Principle VIII).
+- **FR-015**: The agent layer MUST run on the pipeline stages' model tier (`claude-opus-5-5` today) under a structural cap, not a metered dollar cap (owner decision, 2026-12-09): at most 10 classes per run, one scheduled run per day, a turn budget of about 40, and a manual dispatch adds at most one extra run. That dispatch sentence is a usage expectation only: dispatches are not counted, and the per-run cap of 10 classes is the bound. No per-day dollar cap is metered. When a cap is reached the run stops proposing, reports how many classes it skipped, and the next run resumes.
+- **FR-016**: Every failure branch of the agent layer (listing failure, malformed agent output, out-of-shape proposal, rules-file proposal, workflow-file remediation held as needing the owner, failing-precondition register proposal (existing or newly added precondition script), duplicate proposal, model failure, class cap or turn budget reached, kill switch set, non-main dispatch) MUST be exercised by a checked-in fixture (Principle VIII).
 
 **Both layers**
 
@@ -211,10 +222,10 @@ exposes no secret in any output.
 ### Key Entities
 
 - **Register entry** (extends spec 138): rule id, optional location (file, and optionally job or step), precondition, dismissal reason, dismissal note. Rule plus location is unique within the register and no two entries may overlap.
-- **Unmatched alert**: an open alert of this repository that no register entry matched in the deterministic layer's latest run; the agent layer's input, read as data.
-- **Alert class**: a rule plus a location; the agent's unit of work. One proposal covers every open unmatched alert of the class.
+- **Unmatched alert**: an open alert of this repository that no register entry matched in the deterministic layer's latest run; the agent layer's input, read as data. An alert a maintainer reopened after a dismissal still matches its entry, so it is not unmatched.
+- **Alert class**: a rule plus a location (the step when the alert sits inside one, else the job, else the file); the agent's unit of work. One proposal covers every open unmatched alert of the class.
 - **Proposal**: the agent's output for one class of unmatched alerts: its kind (remediation, new decided class, needs the owner), the rule and location it is about, and for the two draft kinds the change to publish. Read by the publishing job strictly as data.
-- **Run outcome**: per alert, the matched entry, or per class the proposal made; per run, the counts of dismissed alerts and of proposed, needing-the-owner and skipped classes, and the overall pass or fail. No alert number appears in it.
+- **Run outcome** (agent layer): per class, the proposal made; per run, the counts of proposed, needing-the-owner and skipped classes, and the overall pass or fail. No alert number appears in it. The deterministic dismissal workflow's own run summary stays as spec 138 defines it.
 
 ## Success Criteria *(mandatory)*
 
@@ -230,7 +241,7 @@ exposes no secret in any output.
 ## Assumptions
 
 - Spec 138's dismissal workflow, register file, its merge-path refusals and its kill switch are on main. This feature extends the register's match and adds entries; it does not change how dismissal is decided (spec 138's FR-008: deterministic code decides, never an agent).
-- The runbook stays private. The agent receives the parts it needs (the three questions and the per-rule sections) by a route the plan chooses that does not publish them; only facts already public under spec 138 (register entries) appear on GitHub.
+- The runbook's generic parts are published in this repository so the agent can read them with no new secret (owner decision, 2026-12-10): the three diagnosis questions and the per-rule sections (claims, diagnosis steps, actions and dismissal notes). Alert numbers, the open-alert work table and any per-alert detail stay in the owner's private copy.
 - The agent layer runs after the deterministic layer in the same scheduled cycle, or reads its latest result, so it never proposes for an alert a register entry already decided.
 - The kill switch follows the issue's proposal (a separate variable from spec 138's) unless the owner says otherwise; creating it is a repository-variable change, which the owner makes.
 - The schedule is daily unless the plan finds a reason for another value, matching spec 138.
@@ -241,11 +252,5 @@ exposes no secret in any output.
 - Turning any query off, or changing which alerts are raised.
 - The agent dismissing alerts, merging, or receiving any GitHub write scope itself.
 - Running on events from forks or outside contributors.
-
-[NEEDS CLARIFICATION: How is a remediation that edits .github/workflows/ handled, given no documented credential can push it?]
-[NEEDS CLARIFICATION: Where does a proposed register entry's precondition run, and may a proposal add a new precondition script?]
-[NEEDS CLARIFICATION: May the agent layer propose for an alert a maintainer reopened after this workflow dismissed it, and with which proposal kinds?]
-[NEEDS CLARIFICATION: How does the private runbook reach the agent, given FR-011 allows no secret but the model credential?]
-[NEEDS CLARIFICATION: Does the no-alert-number rule also cover the deterministic dismissal workflow's run summary?]
-[NEEDS CLARIFICATION: What location defines an unmatched alert's class: its file, its job, or its step?]
-[NEEDS CLARIFICATION: Is 'a manual dispatch adds at most one extra run per day' enforced by the workflow, and if so how?]
+- Adding a credential or App permission that lets a proposal push `.github/workflows/` changes.
+- Publishing alert numbers, the open-alert work table or any per-alert runbook detail.
