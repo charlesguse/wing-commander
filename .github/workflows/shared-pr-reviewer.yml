@@ -716,6 +716,10 @@ jobs:
           name: shared-review-${{ needs.prepare.outputs.head-sha }}
           path: artifact/
           retention-days: 90
+          # Load-bearing: "Re-run all jobs" keeps the run, and upload-artifact
+          # v4+ refuses a name that already exists in it, so without this the
+          # re-run dies here before posting -- see pr-conversation.yml.
+          overwrite: true
       - name: Post the record comment
         shell: bash
         env:
