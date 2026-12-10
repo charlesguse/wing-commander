@@ -192,7 +192,7 @@ gated:
 | `pull_request_review`, `pull_request_review_comment` | PR conversation | same-repo PRs; commenter gate |
 | `workflow_dispatch` | implement, finalize and the redispatch targets | repository write access |
 | `workflow_run` | watchdog, metrics persistence, fold-cycle guard, merge-evidence status | the triggering workflow's conclusion |
-| `schedule` | cleanup, rebase, spec-kit update and the report wrappers | none needed: runs on the default branch |
+| `schedule` | cleanup, rebase, spec-kit update, the report wrappers and merge-evidence status | none needed: runs on the default branch |
 | `push` | rebase, reference-image build | branch filter; bot-actor loop guard |
 
 A sample Actions event policy that includes every event the pipeline needs.
