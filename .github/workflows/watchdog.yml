@@ -2747,7 +2747,10 @@ jobs:
           # gate's key list, and the closed-issue suppression that reads
           # `🐕 · turn-budget-trend`. The enum is never free text.
           builtin_classes='["cost-line-malformed","cost-line-missing","denied-tool","lost-progress","missing-spec-metadata","narrative-drift","spec-number-collision","stage-mismatch","token-budget-warning","trusted-file-tampered","turn-budget-trend"]'
-          classes="$(gh label list --repo "$GITHUB_REPOSITORY" --limit 200 --json name \
+          # --limit 1000: gh lists the oldest labels first, and spec: labels
+          # alone number in the hundreds, so a low cap drops newer registered
+          # classes out of the enum.
+          classes="$(gh label list --repo "$GITHUB_REPOSITORY" --limit 1000 --json name \
             --jq '[.[].name | select(startswith($ENV.LABEL_PREFIX)) | sub("^" + $ENV.LABEL_PREFIX; "")
                    | ascii_downcase | gsub("[^a-z0-9-]"; "")] | map(select(length > 0)) | unique' \
             2>/dev/null)" || classes='[]'
