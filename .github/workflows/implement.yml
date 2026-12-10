@@ -3595,6 +3595,10 @@ jobs:
           # The cycle's (or, when the retry ran, the retry's) cost line —
           # via env, never inlined, because it starts `$<digit>` (#272).
           COST_LINE: ${{ (steps.retry.outcome == 'success' || steps.retry.outcome == 'failure') && steps.cost-line-retry.outputs.line || steps.cost-line-cycle.outputs.line }}
+          FINAL_CONVERGED: ${{ steps.final.outputs.converged }}
+          FINAL_PROGRESSED: ${{ steps.final.outputs.progressed }}
+          FINAL_HANDOFF: ${{ steps.final.outputs.handoff }}
+          FINAL_REASON: ${{ steps.final.outputs.reason }}
         run: |
           set -uo pipefail
           f="$RUNNER_TEMP/claude-execution-output.json"
@@ -3608,11 +3612,19 @@ jobs:
               "$f" 2>/dev/null | head -c 4000 || true)
           fi
           [ -n "$summary" ] || summary="_(No cycle summary — the reporter run produced no usable output; see the run log.)_"
+          # A cycle that ticked nothing and recorded no blocker is an
+          # ordinary non-converged cycle to the loop; flag it here so it
+          # does not repeat silently until the iteration cap.
+          flag=""
+          if [ "$FINAL_CONVERGED" != "true" ] && [ "$FINAL_PROGRESSED" != "true" ] && [ "$FINAL_HANDOFF" != "true" ]; then
+            flag="⚠️ This cycle made no progress: ${FINAL_REASON:-it checked nothing new and recorded no blocker}. The agent's final message is in the \`claude-execution-output-cycle\` artifact."
+          fi
           body=$(printf '%s\n' \
             "## Wing Commander · implement stage — cycle $ITERATION" \
             "" \
             "$summary" \
             "" \
+            ${flag:+"$flag" ""} \
             "_[Changes]($CHANGES_URL) · [run]($RUN_URL)_" \
             "" \
             "$COST_LINE")
