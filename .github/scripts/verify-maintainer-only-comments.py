@@ -39,7 +39,8 @@ WHAT IT CHECKS (default run, on the tree)
     owner-decision questions on the lifecycle issue" (questions clarify
     folds the answers to) are each preceded, in the same job and under the
     same `if:`, by wing-commander-requester-relay-note on the same body
-    file. Where that `if:` carries a status function (`!cancelled()`,
+    file and the same issue-number (the relay reads that issue's
+    requester). Where that `if:` carries a status function (`!cancelled()`,
     `always()`, `failure()`), the post's `if:` must also end with
     `&& steps.<relay id>.outcome == 'success'`: the status function
     overrides the implicit success(), so without it a failed relay step
@@ -347,13 +348,16 @@ def check_g(tree):
             failures.append(f"(g) {path}: no step {name!r}")
             continue
         body = (callout.get("with") or {}).get("body-file")
+        issue = (callout.get("with") or {}).get("issue-number")
         ok = any(str(s.get("uses", "")).endswith(RELAY_USES_SUFFIX)
                  and (s.get("with") or {}).get("body-file") == body
+                 and (s.get("with") or {}).get("issue-number") == issue
                  and str(callout.get("if", "")) in _relay_gated_ifs(s)
                  for s in steps[:idx])
         if not ok:
             failures.append(f"(g) {path}: {name!r} is not preceded by the relay composite on "
-                            f"{body!r} under the same if: (and, under a status function, waiting on its success)")
+                            f"{body!r} for the same issue-number under the same if: (and, under a status function, "
+                            f"waiting on its success)")
     return failures
 
 
@@ -805,6 +809,15 @@ def _spec_review_relay_unwaited_mutant(tree):
     return t
 
 
+def _spec_review_relay_other_issue_mutant(tree):
+    def edit(doc):
+        for s in steps_of(doc, "act"):
+            if str(s.get("uses", "")).endswith(RELAY_USES_SUFFIX):
+                s["with"]["issue-number"] = "${{ needs.select.outputs.pr-number }}"
+                return
+    return _yaml_edit(tree, SPEC_PR_REVIEW, edit)
+
+
 def _copy_mutant(tree):
     para = relay_paragraph(tree)
     t = dict(tree)
@@ -986,6 +999,8 @@ MUTANTS = (
     ("(g) spec-pr-review's questions lose the relay composite", _spec_review_relay_dropped_mutant),
     ("(g) spec-pr-review's questions do not wait for the relay composite under !cancelled()",
      _spec_review_relay_unwaited_mutant),
+    ("(g) spec-pr-review's relay composite reads the PR, not the lifecycle issue",
+     _spec_review_relay_other_issue_mutant),
     ("(h) the relay paragraph is copied into clarify.yml", _copy_mutant),
     ("(h) the relay paragraph is copied into intake.yml as 40-column comment lines",
      _wrapped_copy_mutant),

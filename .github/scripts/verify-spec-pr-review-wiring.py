@@ -227,9 +227,8 @@ def check_scope_and_stop(jobs):
     compose = [s for s in act_steps if "spec-review-questions.md" in (s.get("run") or "")]
     if len(compose) != 1 or 'select(.class == "owner-decision")' not in compose[0]["run"]:
         problems.append("#890: the questions step does not keep to owner-decision items")
-    # The questions are an action-needed callout (the [!IMPORTANT] box the
-    # clarify stage's questions use), and the label moves only once that
-    # callout was posted.
+    # The questions are one action-needed callout and the label waits on it
+    # -- see spec-pr-review.yml.
     # The maintainer-relay note (Gate 180 (g)) edits the same body file
     # before the post; it is not a post.
     posts = [s for s in act_steps if "spec-review-questions.md" in str((s.get("with") or {}).get("body-file", ""))
