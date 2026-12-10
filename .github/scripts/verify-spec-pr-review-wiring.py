@@ -175,6 +175,30 @@ def check(text):
     return problems
 
 
+def _top_level_conjuncts(cond):
+    """Split an `if:` expression on the `&&` outside any parentheses or
+    quotes, so a term inside a `!(...)` group is not a conjunct."""
+    parts, depth, quote, start, i = [], 0, None, 0, 0
+    while i < len(cond):
+        c = cond[i]
+        if quote:
+            if c == quote:
+                quote = None
+        elif c in "'\"":
+            quote = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        elif depth == 0 and cond.startswith("&&", i):
+            parts.append(cond[start:i].strip())
+            start = i + 2
+            i += 1
+        i += 1
+    parts.append(cond[start:].strip())
+    return parts
+
+
 def check_scope_and_stop(jobs):
     problems = []
     review_steps = jobs.get("review", {}).get("steps", [])
@@ -215,11 +239,13 @@ def check_scope_and_stop(jobs):
         problems.append("FR-015c: the questions are not posted by one action-needed callout")
     else:
         label = [s for s in act_steps if "stage:clarify" in (s.get("run") or "")]
-        # An `||` alternative would let the label move without the post,
-        # so the wait must be a plain conjunct of an `||`-free condition.
+        # An `||` alternative, or a `!(...)` group holding the wait, would
+        # let the label move without the post, so the wait must be one of
+        # the top-level conjuncts of an `||`-free condition.
         label_if = str(label[0].get("if", "")) if label else ""
+        wait = "steps.%s.outcome == 'success'" % posts[0].get("id")
         if not posts[0].get("id") or not label or "||" in label_if or \
-                "&& steps.%s.outcome == 'success'" % posts[0]["id"] not in label_if:
+                wait not in _top_level_conjuncts(label_if):
             problems.append("FR-015c: the label move does not wait for the questions to be posted")
     note = [s for s in act_steps if "spec-pr-review-stopped" in str(s.get("with", {}).get("body", ""))]
     if note and "steps.push.outcome == 'success' && steps.commit.outputs.sha" not in str(note[0]["with"]["body"]):
@@ -272,6 +298,9 @@ def self_test(text):
             " && steps.questions.outcome == 'success'", "", 1),
         "a label move that waits for the questions or always()": text.replace(
             "steps.questions.outcome == 'success'\"", "steps.questions.outcome == 'success' || always()\"", 1),
+        "a label move whose wait is negated inside a group": text.replace(
+            "steps.plan.outputs.move_label == 'true' && steps.questions.outcome == 'success'\"",
+            "steps.plan.outputs.move_label == 'true' && !(true && steps.questions.outcome == 'success' && true)\"", 1),
         "a stop note on the reviewed head": text.replace(
             "steps.push.outcome == 'success' && steps.commit.outputs.sha || needs.select.outputs.head-sha",
             "needs.select.outputs.head-sha", 1),
