@@ -215,8 +215,11 @@ def check_scope_and_stop(jobs):
         problems.append("FR-015c: the questions are not posted by one action-needed callout")
     else:
         label = [s for s in act_steps if "stage:clarify" in (s.get("run") or "")]
-        if not posts[0].get("id") or not label or \
-                "steps.%s.outcome == 'success'" % posts[0]["id"] not in str(label[0].get("if", "")):
+        # An `||` alternative would let the label move without the post,
+        # so the wait must be a plain conjunct of an `||`-free condition.
+        label_if = str(label[0].get("if", "")) if label else ""
+        if not posts[0].get("id") or not label or "||" in label_if or \
+                "&& steps.%s.outcome == 'success'" % posts[0]["id"] not in label_if:
             problems.append("FR-015c: the label move does not wait for the questions to be posted")
     note = [s for s in act_steps if "spec-pr-review-stopped" in str(s.get("with", {}).get("body", ""))]
     if note and "steps.push.outcome == 'success' && steps.commit.outputs.sha" not in str(note[0]["with"]["body"]):
@@ -267,6 +270,8 @@ def self_test(text):
             "          kind: info\n          summary: \"Answer the spec review's follow-up questions\"", 1),
         "a label move that does not wait for the questions": text.replace(
             " && steps.questions.outcome == 'success'", "", 1),
+        "a label move that waits for the questions or always()": text.replace(
+            "steps.questions.outcome == 'success'\"", "steps.questions.outcome == 'success' || always()\"", 1),
         "a stop note on the reviewed head": text.replace(
             "steps.push.outcome == 'success' && steps.commit.outputs.sha || needs.select.outputs.head-sha",
             "needs.select.outputs.head-sha", 1),

@@ -54,7 +54,7 @@ WHAT IT CHECKS (default run, on the tree)
     `env:` and `run:` compare no identity (FR-010 names stages too).
 (k) Single home of the relay step's comment: its key sentence appears only
     in clarify.yml, which carries Gate 47's `requester-relay-note`
-    canonical marker; intake.yml points at it.
+    canonical marker; intake.yml and spec-pr-review.yml point at it.
 (l) No workflow, composite (.yml or .sh under .github/actions) or live
     doc or contract describes the issue's author in prose as admitted next
     to the maintainer set ("... or the issue's own author", "the
@@ -446,7 +446,8 @@ RELAY_COMMENT_KEY = "the questions say up front that only a maintainer's reply i
 
 def check_k(tree):
     """The relay step's comment has one canonical copy, in clarify.yml
-    (Gate 47 marker requester-relay-note); intake.yml points at it."""
+    (Gate 47 marker requester-relay-note); intake.yml and spec-pr-review.yml
+    point at it."""
     homes = [p for p, t in tree.items() if RELAY_COMMENT_KEY in _flatten(t)]
     if homes != [CLARIFY]:
         return [f"(k) the relay step's comment must live only in {CLARIFY} (other sites "
