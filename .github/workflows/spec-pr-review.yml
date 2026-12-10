@@ -1056,6 +1056,16 @@ jobs:
           }
           printf 'Reply on this issue with your answers.\n' >> "$RUNNER_TEMP/spec-review-questions.md"
 
+      # The maintainer-relay note for a requester who is not a maintainer
+      # -- see clarify.yml.
+      - name: Add the maintainer-relay note for a requester who is not a maintainer
+        if: "!cancelled() && steps.plan.outputs.move_label == 'true' && steps.questions-body.outcome == 'success'"
+        uses: ./.wc-pristine-repo/.github/actions/wing-commander-requester-relay-note
+        with:
+          issue-number: ${{ needs.select.outputs.issue }}
+          token: ${{ steps.ctx.outputs.token }}
+          body-file: ${{ runner.temp }}/spec-review-questions.md
+
       - name: Post owner-decision questions on the lifecycle issue
         id: questions
         if: "!cancelled() && steps.plan.outputs.move_label == 'true' && steps.questions-body.outcome == 'success'"

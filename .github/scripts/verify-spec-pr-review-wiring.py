@@ -10,7 +10,9 @@ Static structure only (yaml.safe_load plus text scans). Asserts:
           bare `git push` appears in a run: block.
   FR-015c the label move step is gated on the push step's success
           (the plan's move_label, which plan-actions sets only when markers
-          were pushed) and never runs unconditionally.
+          were pushed) and never runs unconditionally; the owner-decision
+          questions are posted by exactly one action-needed (kind: action)
+          callout, and the label move waits for that post's success.
   FR-016  the commit-status context is `spec-pr-review`, which differs from
           lifecycle-review-gate's; the failure state is the default and
           success is reachable only from "ready for the owner".
@@ -204,7 +206,10 @@ def check_scope_and_stop(jobs):
     # The questions are an action-needed callout (the [!IMPORTANT] box the
     # clarify stage's questions use), and the label moves only once that
     # callout was posted.
-    posts = [s for s in act_steps if "spec-review-questions.md" in str((s.get("with") or {}).get("body-file", ""))]
+    # The maintainer-relay note (Gate 180 (g)) edits the same body file
+    # before the post; it is not a post.
+    posts = [s for s in act_steps if "spec-review-questions.md" in str((s.get("with") or {}).get("body-file", ""))
+             and "requester-relay-note" not in str(s.get("uses", ""))]
     if len(posts) != 1 or "wing-commander-callout" not in str(posts[0].get("uses", "")) \
             or str(posts[0]["with"].get("kind", "")) != "action":
         problems.append("FR-015c: the questions are not posted by one action-needed callout")

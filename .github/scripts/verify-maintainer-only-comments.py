@@ -34,10 +34,12 @@ WHAT IT CHECKS (default run, on the tree)
 (e) The auto-release e2e clarify decision script's qualifying rule
     compares no user id.
 (f) clarify's tool grant has no `gh issue view`.
-(g) intake's "Announce clarification needed" and clarify's "Announce
-    remaining clarification questions" are each preceded, in the same job
-    and under the same `if:`, by wing-commander-requester-relay-note on
-    the same body file.
+(g) intake's "Announce clarification needed", clarify's "Announce
+    remaining clarification questions" and spec-pr-review's "Post
+    owner-decision questions on the lifecycle issue" (questions clarify
+    folds the answers to) are each preceded, in the same job and under the
+    same `if:`, by wing-commander-requester-relay-note on the same body
+    file.
 (h) Single home: the relay paragraph's text appears in no other file under
     .github/workflows, .github/actions or .github/scripts, nor in a live
     doc or contract (the files (i) reads), compared on letters and digits
@@ -311,8 +313,10 @@ def check_f(tree):
     return []
 
 
+SPEC_PR_REVIEW = os.path.join(WF, "spec-pr-review.yml")
 CALLOUTS = ((INTAKE, "intake", "Announce clarification needed"),
-            (CLARIFY, "clarify", "Announce remaining clarification questions"))
+            (CLARIFY, "clarify", "Announce remaining clarification questions"),
+            (SPEC_PR_REVIEW, "act", "Post owner-decision questions on the lifecycle issue"))
 
 
 def check_g(tree):
@@ -764,6 +768,16 @@ def _relay_dropped_mutant(tree):
     return _yaml_edit(tree, INTAKE, edit)
 
 
+def _spec_review_relay_dropped_mutant(tree):
+    def edit(doc):
+        steps = steps_of(doc, "act")
+        for i, s in enumerate(steps):
+            if str(s.get("uses", "")).endswith(RELAY_USES_SUFFIX):
+                steps.pop(i)
+                return
+    return _yaml_edit(tree, SPEC_PR_REVIEW, edit)
+
+
 def _copy_mutant(tree):
     para = relay_paragraph(tree)
     t = dict(tree)
@@ -942,6 +956,7 @@ MUTANTS = (
     ("(e) the e2e decision admits the issue's author", _e2e_mutant),
     ("(f) clarify is granted gh issue view", _grant_mutant),
     ("(g) intake's questions lose the relay composite", _relay_dropped_mutant),
+    ("(g) spec-pr-review's questions lose the relay composite", _spec_review_relay_dropped_mutant),
     ("(h) the relay paragraph is copied into clarify.yml", _copy_mutant),
     ("(h) the relay paragraph is copied into intake.yml as 40-column comment lines",
      _wrapped_copy_mutant),
