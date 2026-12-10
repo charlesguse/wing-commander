@@ -6,7 +6,7 @@ Layer: consuming instrument.
 
 ## Workflow `wing-commander-merge-evidence-status.yml`
 
-- Triggers: `schedule */10`, `pull_request_target` (opened, synchronize, reopened, ready_for_review), `workflow_run` of the PR-time lint workflow, `workflow_dispatch`.
+- Triggers: `schedule */10`, `workflow_run` of the PR-time lint workflow, `workflow_dispatch`. No `pull_request_target`: GitHub refuses it on a public repository by default, and every such run ended in `startup_failure`; the schedule reaches a new head within ten minutes.
 - Both jobs check out the default branch only and run `wing-commander-watch-guard` (refuses off the default branch; kill switch `WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED`).
 - Job `verdicts`: read-only `github.token`; writes artifact `merge-evidence-post-plan`.
 - Job `post`: `environment: merge-evidence-status`; its own `github.token` is `contents: read` only (the default-branch checkout); only job naming the posting App id/key; posts via the App token; its only write is the commit status API call.
