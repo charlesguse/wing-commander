@@ -51,7 +51,9 @@ action names compared case-insensitively:
     saves one; so does an expression, which this gate cannot evaluate.
 
 The rule reads the `uses:` and `with:` of steps in this repository's own
-files. It does not read `run:` steps, or the steps inside an external
+files. It also fails a `run:` script that names type=gha, ACTIONS_CACHE_URL,
+ACTIONS_RESULTS_URL or actions/cache literally; a script that builds the
+name at run time passes. It does not read the steps inside an external
 composite action.
 
 WHY A COMMITTED TABLE, NOT A LIVE READ
@@ -94,6 +96,10 @@ CACHE_ACTION = "actions/cache"
 SETUP_CACHE_INPUTS = {"astral-sh/setup-uv": "enable-cache"}
 GHA_CACHE_BACKEND = "type=gha"
 BUILDX_CACHE_INPUTS = ("cache-from", "cache-to")
+# Literal markers of the Actions cache in a `run:` script: the backend name,
+# the runner's cache service URLs, and the cache action's path.
+RUN_CACHE_MARKERS = (GHA_CACHE_BACKEND, "actions_cache_url",
+                     "actions_results_url", CACHE_ACTION)
 
 
 def cache_problem(uses, with_):
@@ -132,6 +138,19 @@ def cache_problem(uses, with_):
     return ("leaves {0} at {1}, so it restores and saves an Actions cache; "
             "set {0}: false".format(
                 key, "its default" if value is None else repr(value)))
+
+
+def run_cache_problem(script):
+    """-> why this `run:` script reaches the Actions cache, or None. Only
+    the literal markers: a script that builds the name at run time passes."""
+    if not isinstance(script, str):
+        return None
+    text = script.lower()
+    for marker in RUN_CACHE_MARKERS:
+        if marker in text:
+            return ("has a run: script that names {0}, which reaches the "
+                    "Actions cache".format(marker))
+    return None
 
 
 def _rel(root, path):
@@ -190,6 +209,11 @@ def discover(root="."):
                             "unchecked.".format(rel, e))
             continue
         for job, step in _steps_of(doc, is_composite):
+            why = run_cache_problem(step.get("run"))
+            if why:
+                failures.append(
+                    "{0}:{1} {2}. No workflow or composite here keeps an "
+                    "Actions cache.".format(rel, job, why))
             uses = step.get("uses")
             if is_action_pin(uses):
                 found.setdefault(uses.strip(), []).append(
@@ -590,6 +614,17 @@ def self_test():
          ["actions/checkout@v5",
           with_lines(bpa, cache_from="type=registry,ref=r/c:cache")],
          bpa_pins, bpa_waiver, None)
+
+    for label, script, expect in (
+            ("a run: script naming type=gha fails",
+             "docker buildx build --cache-to type=gha .", True),
+            ("a run: script reading ACTIONS_CACHE_URL fails (any case)",
+             "curl $actions_cache_url", True),
+            ("an ordinary run: script passes", "echo hi", False),
+            ("a missing run: passes", None, False)):
+        ok = bool(run_cache_problem(script)) == expect
+        results.append(ok)
+        print("[{0}] {1}".format("ok" if ok else "FAIL", label))
 
     # --check-remote reads the actions a composite nests (stubbed reader).
     docs = {
