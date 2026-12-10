@@ -13,7 +13,7 @@
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain
+- [x] No [NEEDS CLARIFICATION] markers remain
 - [x] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
@@ -31,7 +31,8 @@
 
 ## Notes
 
-- Three [NEEDS CLARIFICATION] markers remain, all owner decisions by kind (CLAUDE.md "Ask first"): which runbook cases become register entries and their notes (FR-004), where proposals land given confidentiality (FR-013), and model tier and spend caps (FR-015). They are posted to issue #1610 for the clarify stage.
+- All three clarifications were answered by the owner on issue #1610 (2026-12-09) and folded in: all four runbook cases become register entries, with each public dismissal note approved in the plan (FR-004); proposals land only as draft pull requests with no alert numbers, "needs the owner" only as a count (FR-013); pipeline model tier with a structural cap of 10 classes per run, one daily run, a ~40-turn budget and per-class proposals (FR-007, FR-012, FR-015).
+- The owner accepted that the four-entry scope may need more than the usual four spec review rounds; the spec is not to be split for that reason.
 - The issue's fourth owner decision (kill switch) is taken as its proposed default in Assumptions; the owner still creates the variable.
 - Permission names (`security-events: read/write`) and trigger names are kept because they are the owner's stated safety boundary, not implementation choices.
 - Items marked incomplete require spec updates before `/speckit-clarify` or `/speckit-plan`

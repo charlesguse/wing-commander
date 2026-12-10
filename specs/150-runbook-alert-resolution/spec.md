@@ -33,6 +33,14 @@ repository alone. It also adds an agent that reads each remaining alert and
 proposes a remediation, a new register entry, or "needs the owner". The agent
 never acts on an alert itself.
 
+## Clarifications
+
+### Session 2026-12-09
+
+- Q: Which of the four runbook cases become register entries in this spec, and what is each one's dismissal note? → A: All four (cache poisoning, untrusted checkout of a maintainer- or automation-written ref, untrusted-checkout TOCTOU on a step before any agent step or after a remove-and-re-checkout, code injection on a GitHub-generated number or SHA). The owner approves each entry's public dismissal note in the plan. The larger spec and longer review are accepted; do not split it for that reason.
+- Q: Where do proposals land, given the repository is public? → A: Only as draft pull requests on this repository (a code fix or a register entry), with no alert numbers in titles, bodies, logs or run summaries. "Needs the owner" shows only as a count.
+- Q: Which model tier, and what spend caps? → A: The pipeline stages' model tier (`claude-opus-5-5` today), with a structural cap instead of a dollar meter: the agent works per class (rule plus location), one proposal per class; at most 10 classes per run, one scheduled run per day, a turn budget of about 40; a manual dispatch adds at most one extra run; no metered per-day dollar cap.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - A register entry decides one runbook case at one location (Priority: P1)
@@ -91,16 +99,18 @@ leaves the alert open on the broken fixture.
 ### User Story 3 - An agent proposes what to do about each remaining alert (Priority: P2)
 
 After the deterministic layer has run, some open alerts match no register
-entry. For each one, an agent reads the alert's rule and location and the
-repository at main, applies the runbook's three diagnosis questions and the
-section for that rule, and proposes exactly one of:
+entry. The agent groups them into classes (rule plus location) and, for each
+class, reads the rule and location and the repository at main, applies the runbook's three diagnosis questions and the
+section for that rule, and proposes exactly one of the following, covering
+every open alert of the class:
 
 - a **remediation**: a draft pull request with the code fix (the runbook
   remediates code injection on free text, missing permissions, unpinned
   tags, excessive secrets and real untrusted checkouts);
 - a **new decided class**: a draft pull request that adds a register entry
   (rule, location, precondition, reason, note) for the owner to approve;
-- **leave open, needs the owner**, when the runbook does not settle it.
+- **leave open, needs the owner**, when the runbook does not settle it; this
+  shows only as a count in the run summary.
 
 The owner reviews the draft pull requests instead of diagnosing each alert
 from scratch.
@@ -111,17 +121,18 @@ but the deterministic layer is useful without it and must land first.
 **Independent Test**: With one fixture alert of each kind (a remediable case,
 a case the runbook would register, and a case the runbook does not settle),
 run the agent layer. It opens one draft remediation pull request, one draft
-register pull request, and reports the third as needing the owner. It
+register pull request, and counts the third as needing the owner. It
 dismisses nothing and merges nothing, and no title, body, log or run summary
 contains an alert number.
 
 **Acceptance Scenarios**:
 
-1. **Given** an open alert no register entry matches, **When** the agent layer runs, **Then** it produces exactly one proposal for that alert: a remediation, a new decided class, or needs the owner.
-2. **Given** a proposal of either draft kind, **When** it is published, **Then** it is a draft pull request against main, opened by a job that runs no agent, from the agent's output read strictly as data.
-3. **Given** an open draft proposal already exists for an alert's rule and location, **When** the agent layer runs again, **Then** it does not open a second proposal for that rule and location.
-4. **Given** the agent's output is missing, malformed, or names an action outside the three kinds, **When** the publishing job reads it, **Then** it publishes nothing for that alert and the run is visibly unsuccessful.
-5. **Given** the agent layer's kill switch is set, **When** the workflow runs, **Then** the agent layer does nothing and says so in the run summary; the deterministic layer is unaffected.
+1. **Given** one or more open alerts of one class (rule plus location) that no register entry matches, **When** the agent layer runs, **Then** it produces exactly one proposal for that class, covering all of its alerts: a remediation, a new decided class, or needs the owner.
+2. **Given** more than 10 unmatched classes without an open proposal, **When** the agent layer runs, **Then** it proposes for at most 10, reports the number skipped, and the next run takes up the rest.
+3. **Given** a proposal of either draft kind, **When** it is published, **Then** it is a draft pull request against main, opened by a job that runs no agent, from the agent's output read strictly as data, with no alert number in its title or body.
+4. **Given** an open draft proposal already exists for a class, **When** the agent layer runs again, **Then** it does not open a second proposal for that class.
+5. **Given** the agent's output is missing, malformed, or names an action outside the three kinds, **When** the publishing job reads it, **Then** it publishes nothing for that class and the run is visibly unsuccessful.
+6. **Given** the agent layer's kill switch is set, **When** the workflow runs, **Then** the agent layer does nothing and says so in the run summary; the deterministic layer is unaffected.
 
 ---
 
@@ -153,9 +164,10 @@ exposes no secret in any output.
 - The alert listing fails or is incomplete: the run fails visibly and proposes nothing, rather than reading it as "no alerts".
 - An alert is dismissed, fixed or reopened by a maintainer between the listing and the publish: the publishing job does not act on a stale proposal for an alert that is no longer open.
 - A maintainer reopened an alert this workflow dismissed: it stays open (spec 138's FR-011a) and the agent layer may propose for it like any other unmatched alert.
-- The agent proposes a register entry whose precondition does not pass on main or does not exist: the draft pull request is not opened, and the alert is reported as needing the owner.
-- The agent proposes a remediation that touches files outside the alert's location or touches the rules agents run under (`CLAUDE.md`, `.claude/`, `.specify/memory/`): the draft is not opened, and the alert is reported as needing the owner.
-- The model call fails, times out or hits the spend cap: no proposal is made for the remaining alerts, the run summary says how many were skipped, and the next run picks them up.
+- The agent proposes a register entry whose precondition does not pass on main or does not exist: the draft pull request is not opened, and the class is counted as needing the owner.
+- The agent proposes a remediation that touches files outside the alert's location or touches the rules agents run under (`CLAUDE.md`, `.claude/`, `.specify/memory/`): the draft is not opened, and the class is counted as needing the owner.
+- The model call fails, times out, exhausts its turn budget, or the run reaches its 10-class cap: no proposal is made for the remaining classes, the run summary says how many were skipped, and the next run picks them up.
+- A burst of alerts arrives at once (the largest observed bursts brought 54 and 44, mostly one rule the deterministic layer covers): the agent sees only the classes left unmatched, at most 10 per run, and works through the rest on later days.
 - An alert's location no longer exists on main (file removed or renamed): no entry matches it, and the agent reports it as needing the owner.
 - The register is invalid (spec 138's malformed or duplicate entry rules, now including overlapping locations): nothing of that rule is dismissed, and the agent layer does not propose a new entry for that rule until the register is valid.
 
@@ -174,41 +186,42 @@ exposes no secret in any output.
   - **Untrusted-checkout TOCTOU on a step that runs before any agent step in its job, or after one with the pipeline checkout removed and checked out again in between**: precondition proves that step order; reason Won't fix.
   - **Code injection where the interpolated expression is a GitHub-generated number or SHA**: precondition proves the expression's source; reason False positive.
 
-  [NEEDS CLARIFICATION: Which of these four runbook cases become register entries in this spec, and what is each one's exact dismissal note? Each is a decided-alert-register change, which only the owner can make.]
+  All four candidates become register entries in this spec (owner decision, 2026-12-09). Each entry's exact public dismissal note is drafted in the plan and approved there by the owner, entry by entry. The owner accepts that this makes the spec larger and its review likely longer than the usual four rounds; the spec is not split for that reason.
 - **FR-005**: Every register change this feature makes is governed as spec 138's FR-011 already requires: both merge paths refuse it and the owner merges it. This feature adds no path around that refusal.
 - **FR-006**: Every new precondition and the location matcher MUST be exercised by checked-in fixtures, one per failure branch (Principle VIII): a precondition that fails, an alert outside its location, an alert moved within its location, and overlapping entries.
 
 **Agent layer (new)**
 
-- **FR-007**: For each open alert no register entry matched after the deterministic layer's latest run, an agent MUST produce exactly one proposal: a remediation, a new decided class, or "needs the owner". It applies the runbook's three diagnosis questions and the section for the alert's rule.
+- **FR-007**: The agent MUST work per class (rule plus location), not per alert. For each class of open alerts no register entry matched after the deterministic layer's latest run, an agent MUST produce exactly one proposal covering every open alert of that class: a remediation, a new decided class, or "needs the owner". It applies the runbook's three diagnosis questions and the section for the class's rule.
 - **FR-008**: A remediation proposal and a new-decided-class proposal MUST be published only as draft pull requests against main. The agent MUST NOT dismiss, reopen or otherwise write to an alert, merge or approve anything, or change any file outside a draft pull request.
 - **FR-009**: The agent layer MUST run only on a schedule or on `workflow_dispatch` from main. No event an outsider can cause may start it, and it MUST NOT check out a fork's or a pull request's head. A dispatch from another branch ends in a one-line error before any agent runs, through the repository's shared default-branch refusal.
 - **FR-010**: The work MUST be split into jobs with separate credentials: (a) a job holding `security-events: read` and no other credential reads the alerts and hands them on as data; (b) the agent job holds the model credential and no GitHub write token; (c) a separate job that runs no agent and holds no model credential, with the least write scope a draft pull request needs, publishes the proposals, reading the agent's output strictly as data. Only spec 138's deterministic dismissal job holds `security-events: write`.
 - **FR-011**: Alert text and repository content MUST be treated as untrusted data by the agent, and no secret may be in the agent's reach beyond the model credential itself. The publishing job MUST validate the agent's output against a fixed shape and refuse anything else, including a proposal that touches the rules agents run under (`CLAUDE.md`, `.claude/`, `.specify/memory/`) or a register entry whose precondition does not pass on main.
-- **FR-012**: The agent layer MUST keep at most one open proposal per rule and location: a run that finds an open draft proposal for an alert's rule and location publishes no second one.
-- **FR-013**: Proposals MUST be published where the runbook's confidentiality allows. [NEEDS CLARIFICATION: Where do proposals land, given the repository is public and the runbook keeps alert numbers and detail off GitHub? Proposed: only draft pull requests, with no alert numbers in titles, bodies, logs or run summaries; the alternative is a private channel outside GitHub.]
+- **FR-012**: The agent layer MUST keep at most one open proposal per class (rule and location): a run that finds an open draft proposal for a class publishes no second one, and does not count that class against the per-run cap.
+- **FR-013**: Proposals MUST land only as draft pull requests on this repository (a code fix, or a register entry), with no alert number in any title, body, log or run summary. A "needs the owner" outcome MUST appear only as a count in the run summary, never as a per-alert listing. No channel outside GitHub is used (owner decision, 2026-12-09).
 - **FR-014**: The agent layer MUST have its own repository-level kill switch in the `WING_COMMANDER_*_PAUSED` family, separate from spec 138's `WING_COMMANDER_DECIDED_ALERTS_PAUSED`. While it is set the agent layer proposes nothing and says so in the run summary; the deterministic layer is unaffected.
-- **FR-015**: The agent layer MUST run under a model tier and spend caps the owner sets. [NEEDS CLARIFICATION: Which model tier does the agent use, and what are its per-run and per-day spend caps?] When a cap is reached the run stops proposing, reports how many alerts it skipped, and the next run resumes.
-- **FR-016**: Every failure branch of the agent layer (listing failure, malformed agent output, out-of-shape proposal, rules-file proposal, failing-precondition register proposal, duplicate proposal, model failure or cap, kill switch set, non-main dispatch) MUST be exercised by a checked-in fixture (Principle VIII).
+- **FR-015**: The agent layer MUST run on the pipeline stages' model tier (`claude-opus-5-5` today) under a structural cap, not a metered dollar cap (owner decision, 2026-12-09): at most 10 classes per run, one scheduled run per day, a turn budget of about 40, and a manual dispatch adds at most one extra run per day. No per-day dollar cap is metered. When a cap is reached the run stops proposing, reports how many classes it skipped, and the next run resumes.
+- **FR-016**: Every failure branch of the agent layer (listing failure, malformed agent output, out-of-shape proposal, rules-file proposal, failing-precondition register proposal, duplicate proposal, model failure, class cap or turn budget reached, kill switch set, non-main dispatch) MUST be exercised by a checked-in fixture (Principle VIII).
 
 **Both layers**
 
 - **FR-017**: The feature MUST NOT turn any query off or change which alerts are raised.
-- **FR-018**: docs/reference.md MUST list the agent layer's workflow, its schedule, its kill switch, its spend caps and the register's location-match field, per that document's own update rule.
+- **FR-018**: docs/reference.md MUST list the agent layer's workflow, its schedule, its kill switch, its model tier and structural caps (classes per run, runs per day, turn budget) and the register's location-match field, per that document's own update rule.
 
 ### Key Entities
 
 - **Register entry** (extends spec 138): rule id, optional location (file, and optionally job or step), precondition, dismissal reason, dismissal note. Rule plus location is unique within the register and no two entries may overlap.
 - **Unmatched alert**: an open alert of this repository that no register entry matched in the deterministic layer's latest run; the agent layer's input, read as data.
-- **Proposal**: the agent's output for one unmatched alert: its kind (remediation, new decided class, needs the owner), the rule and location it is about, and for the two draft kinds the change to publish. Read by the publishing job strictly as data.
-- **Run outcome**: per alert, the matched entry or the proposal made; per run, the counts of dismissed, proposed, needing the owner and skipped alerts, and the overall pass or fail.
+- **Alert class**: a rule plus a location; the agent's unit of work. One proposal covers every open unmatched alert of the class.
+- **Proposal**: the agent's output for one class of unmatched alerts: its kind (remediation, new decided class, needs the owner), the rule and location it is about, and for the two draft kinds the change to publish. Read by the publishing job strictly as data.
+- **Run outcome**: per alert, the matched entry, or per class the proposal made; per run, the counts of dismissed alerts and of proposed, needing-the-owner and skipped classes, and the overall pass or fail. No alert number appears in it.
 
 ## Success Criteria *(mandatory)*
 
 ### Measurable Outcomes
 
 - **SC-001**: Every runbook case the owner confirms as a register entry is dismissed by the first dismissal run after its alert appears, with no owner action, in every observed case.
-- **SC-002**: Every open alert no entry matches has exactly one open proposal or a "needs the owner" report within one scheduled interval of its appearance.
+- **SC-002**: Every class of open alerts no entry matches has exactly one open proposal or is counted as "needs the owner" within one scheduled interval of its appearance, while the number of new unmatched classes stays within the 10-per-run cap; beyond it, within as many daily runs as the backlog needs.
 - **SC-003**: Zero alerts are dismissed, reopened or otherwise changed by the agent layer, verifiable from every alert's dismissal record.
 - **SC-004**: Zero pull requests opened by the agent layer are merged by anyone but the owner, and zero are opened from an outsider-caused event.
 - **SC-005**: No alert number appears in any title, body, log or run summary the agent layer produces, verifiable by a check over the run's outputs.
