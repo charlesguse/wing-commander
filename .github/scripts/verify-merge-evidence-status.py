@@ -12,7 +12,9 @@ no job checks out a pull-request ref or names `pull_request.head`; every
 checkout is pinned to the default branch; the App's secrets appear only in the
 `post` job, whose own token reads contents only and which runs behind the
 `merge-evidence-status` environment; and no step merges, approves, labels,
-comments or pushes. The poster (wc_merge_evidence_post.py) is checked against
+comments or pushes. No `pull_request_target` trigger: GitHub refuses it on a
+public repository by default, and every such run ended in startup_failure
+(#1620); the schedule picks up a new head instead. The poster (wc_merge_evidence_post.py) is checked against
 its post/overwrite table and its plan validation, so a passing status can only
 follow a passing verdict, and never `pending` or `error`.
 
@@ -52,7 +54,7 @@ WRITE_RE = re.compile(r"gh\s+pr\s+(merge|review|edit|comment|close|ready)|gh\s+i
 POST_PERMISSIONS = {"contents": "read"}
 EXPECT = {"post-broad-permissions.yml": "permissions", "pr-checkout.yml": "pull-request ref", "pull-request-head.yml": "pull-request head",
           "secret-outside-post.yml": "outside the post job", "merge-call.yml": "write call",
-          "no-default-branch-pin.yml": "default branch"}
+          "no-default-branch-pin.yml": "default branch", "pull-request-target.yml": "refused trigger"}
 
 failures = 0
 
@@ -81,6 +83,12 @@ def workflow_problems(text):
             problems.append("the workflow has no `{0}` job".format(name))
     if problems:
         return problems
+    triggers = doc.get("on", doc.get(True))
+    if isinstance(triggers, str):
+        triggers = [triggers]
+    if "pull_request_target" in (triggers or []):
+        problems.append("the workflow is triggered by pull_request_target, which GitHub refuses on a public "
+                        "repository by default, so every such run ends in startup_failure (refused trigger)")
     if PR_HEAD_RE.search(text):
         problems.append("the workflow names a pull-request head (pull-request head reference)")
     post_job = jobs["post"]

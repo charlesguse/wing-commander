@@ -1,7 +1,7 @@
 name: status-fixture-post-broad-permissions
 on:
-  pull_request_target:
-    types: [opened]
+  schedule:
+    - cron: "*/10 * * * *"
 permissions:
   contents: read
 jobs:
