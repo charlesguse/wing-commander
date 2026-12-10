@@ -1127,6 +1127,15 @@ LOCATOR_CASES = [
     ("a function running \"$@\" called with a message that mentions gh runs none",
      'log() { "$@"; }; log "gh failed"; w() { bash v.sh "$1"; }; w "gh x"; f() { :; }; f \'gh\'',
      [men("quoted")] * 3),
+    # A _shared script that runs its arguments (RUNNER_SCRIPTS) makes `gh ...`
+    # after it a call; any other script's arguments stay data (found by the
+    # code review of #1275).
+    ("a _shared runner script run with a gh call as its arguments",
+     'bash "$GITHUB_ACTION_PATH/../_shared/lifecycle-issue-state.sh" gh issue view "$N"',
+     [C_ST]),
+    ("a _shared runner script given a quoted gh message, or another script given gh",
+     'bash "$A/../_shared/lifecycle-issue-state.sh" \'gh e f\'; bash "$A/../_shared/x.sh" gh y',
+     [men("quoted")]),
 ]
 
 
