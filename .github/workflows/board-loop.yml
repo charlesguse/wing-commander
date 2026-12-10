@@ -1529,6 +1529,20 @@ jobs:
           verdict-reason: ${{ steps.triage-verdict.outputs.reason }}
           stage: board-loop
           spec-identity-is-own: 'false'
+          step-index: '1'
+          record-path: ${{ runner.temp }}/wing-commander-metrics-record-triage-propose.json
+
+      # Uploaded so the metrics sweep persists it; step-index 1 keeps its
+      # record_key apart from this job's outcome record (0).
+      - name: Upload metrics record (triage-propose)
+        if: always() && steps.propose.outcome != 'skipped'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: metrics-record-triage-propose
+          path: ${{ runner.temp }}/wing-commander-metrics-record-triage-propose.json
+          if-no-files-found: ignore
+          retention-days: 90
 
       # #499/Gate 23: continue-on-error: true (review-step-gating resolution
       # 4), not a hard exit -- the deterministic extract/decide/act steps
@@ -2121,6 +2135,20 @@ jobs:
           verdict-reason: ${{ steps.route-verdict.outputs.reason }}
           stage: board-loop
           spec-identity-is-own: 'false'
+          step-index: '1'
+          record-path: ${{ runner.temp }}/wing-commander-metrics-record-route-propose.json
+
+      # Uploaded so the metrics sweep persists it; step-index 1 keeps its
+      # record_key apart from this job's outcome record (0).
+      - name: Upload metrics record (route-propose)
+        if: always() && steps.propose.outcome != 'skipped'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: metrics-record-route-propose
+          path: ${{ runner.temp }}/wing-commander-metrics-record-route-propose.json
+          if-no-files-found: ignore
+          retention-days: 90
 
       # #499/Gate 23: continue-on-error: true (review-step-gating resolution
       # 4), not a hard exit -- the deterministic extract/decide/act steps
@@ -4336,6 +4364,20 @@ jobs:
           verdict-reason: ${{ steps.review-verdict.outputs.reason }}
           stage: board-loop
           spec-identity-is-own: 'false'
+          step-index: '1'
+          record-path: ${{ runner.temp }}/wing-commander-metrics-record-reviewer.json
+
+      # Uploaded so the metrics sweep persists it; step-index 1 keeps its
+      # record_key apart from review-outcome (0) and review-fixup (2).
+      - name: Upload metrics record (reviewer)
+        if: always() && steps.reviewer.outcome != 'skipped'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: metrics-record-reviewer
+          path: ${{ runner.temp }}/wing-commander-metrics-record-reviewer.json
+          if-no-files-found: ignore
+          retention-days: 90
 
       # #499/Gate 23: continue-on-error: true (review-step-gating resolution
       # 4), not a hard exit -- the extract/post-review steps below are this
