@@ -12,6 +12,7 @@ Stdlib only; git and gh I/O is `Api`. No alert number in any text.
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -27,24 +28,43 @@ LABEL = "alert-proposal"
 class Api:
     """The only place that runs git and gh."""
 
-    def _run(self, args, stdin=None):
+    def _run(self, args, stdin=None, env=None):
         proc = subprocess.run(args, input=stdin, capture_output=True,
-                              text=True, check=False, timeout=180)
+                              text=True, check=False, timeout=180, env=env)
         return proc.returncode, proc.stdout, proc.stderr
+
+    @staticmethod
+    def push_env(environ=None):
+        """Environment carrying the push credential for ONE call: git reads
+        GIT_CONFIG_* from the environment, so nothing is written to
+        .git/config and the token is not in argv."""
+        environ = os.environ if environ is None else environ
+        env = dict(environ)
+        token = environ.get("GH_TOKEN", "")
+        if token:
+            raw = "x-access-token:{0}".format(token).encode("utf-8")
+            header = "AUTHORIZATION: basic {0}".format(
+                base64.b64encode(raw).decode("ascii"))
+            env["GIT_CONFIG_COUNT"] = "1"
+            env["GIT_CONFIG_KEY_0"] = "http.https://github.com/.extraheader"
+            env["GIT_CONFIG_VALUE_0"] = header
+        return env
 
     def applies(self, patch):
         return self._run(["git", "apply", "--check", "-"], patch)[0] == 0
 
     def open_draft(self, branch, patch, title, body):
         """(ok, detail). Branch from the checked-out default branch."""
-        steps = [(["git", "checkout", "-B", branch], None),
-                 (["git", "apply", "--index", "-"], patch),
-                 (["git", "commit", "-m", title], None),
-                 (["git", "push", "--force", "origin", branch], None),
+        steps = [(["git", "checkout", "-B", branch], None, None),
+                 (["git", "apply", "--index", "-"], patch, None),
+                 (["git", "commit", "-m", title], None, None),
+                 (["git", "push", "--force", "origin", branch], None,
+                  self.push_env()),
                  (["gh", "pr", "create", "--draft", "--label", LABEL,
-                   "--head", branch, "--title", title, "--body", body], None)]
-        for args, stdin in steps:
-            rc, _, err = self._run(args, stdin)
+                   "--head", branch, "--title", title, "--body", body],
+                  None, None)]
+        for args, stdin, env in steps:
+            rc, _, err = self._run(args, stdin, env)
             if rc != 0:
                 return False, "{0} failed".format(args[0:2])
         return True, ""
