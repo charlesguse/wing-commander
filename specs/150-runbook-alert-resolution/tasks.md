@@ -1,0 +1,125 @@
+# Tasks: Resolve runbook-covered code-scanning alerts
+
+**Input**: `specs/150-runbook-alert-resolution/` (spec.md, plan.md, research.md, data-model.md, contracts/, quickstart.md)
+
+**Tests**: Required by the spec (FR-006, FR-016, Principle VIII): one checked-in fixture per failure branch, unit tests beside each script, one `verify-*.py` gate per workflow shape.
+
+**Organization**: By user story. Register-entry PRs and the register file are owner-merged (FR-005); the implement agent prepares the branch content, the owner merges.
+
+Shell paths below are relative to the repository root. Scripts live in `.github/scripts/`; fixtures in `.github/scripts/fixtures/`.
+
+## Phase 1: Setup
+
+- [ ] T001 Read `specs/150-runbook-alert-resolution/contracts/register-location.md` and `contracts/agent-layer.md`, and the existing `.github/scripts/wc_decided_alert_register.py`, `dismiss_decided_alerts.py`, `decided_alert_preconditions.py`, `verify-dismiss-decided-alerts.py`, `.github/workflows/dismiss-decided-alerts.yml`; note the gate-registry mechanism in `.github/scripts/run-local-gates.py`.
+- [ ] T002 [P] Create fixture directories `.github/scripts/fixtures/alert-location/` and `.github/scripts/fixtures/alert-agent/` with a README line each stating one fixture per failure branch.
+
+---
+
+## Phase 2: Foundational
+
+**Purpose**: Location resolver and register validation that US1, US2 and US3 all rely on.
+
+- [ ] T003 [P] Implement `.github/scripts/wc_alert_location.py`: resolve an alert's `(path, start_line)` plus the workflow file at the instance commit to `{file, job, step}` by parsing the YAML (no `ruamel`; stdlib only, research R2), null for unresolvable parts; and a `match(entry_location, resolved)` function (data-model.md "Resolved alert location").
+- [ ] T004 [P] Unit tests `.github/scripts/test_wc_alert_location.py` with fixtures under `.github/scripts/fixtures/alert-location/`: alert inside location, alert outside (other file/job/step), alert moved lines within same job/step, removed file (FR-002, FR-006).
+- [ ] T005 Extend `.github/scripts/wc_decided_alert_register.py` per data-model.md "Register entry": optional `location` (`file` required, `job?`, `step?` requires `job`, no other keys), `id` key, overlap detection (same rule and no location, equal, or prefix in file→job→step order) invalidating both entries (FR-001, FR-003).
+- [ ] T006 Unit tests in `.github/scripts/test_wc_decided_alert_register.py` for location validation, overlapping entries (fixture), and a spec 138 entry with no location staying valid (FR-006).
+
+**Checkpoint**: Resolver and register validation done.
+
+---
+
+## Phase 3: User Story 1 - A register entry decides one runbook case at one location (P1) 🎯 MVP
+
+**Goal**: Dismissal matches by location, judged per entry.
+
+**Independent Test**: Entry with location, alert inside and outside it: only the inside alert is dismissed; outside counted unmatched.
+
+- [ ] T007 [US1] Change `.github/scripts/decided_alert_preconditions.py` to emit verdicts per entry `id` (`{register_sha256, commit, verdicts:[{entry_id, verdict, detail}]}`, data-model.md "Verdicts file") (FR-003a).
+- [ ] T008 [US1] Change `.github/scripts/dismiss_decided_alerts.py` to match alerts by rule and location via `wc_alert_location.py`, judge preconditions per entry (failing entry's alerts stay open, other entries of the same rule still dismiss, run still unsuccessful), report the matched entry and a location-unmatched count in the summary, and report an overlap-invalid rule with nothing of it dismissed (FR-001, FR-003, FR-003a, FR-013 last sentence).
+- [ ] T009 [US1] Update `.github/workflows/dismiss-decided-alerts.yml` for the verdicts-by-id handoff and the location-unmatched summary count; keep credentials unchanged (only the dismissal job holds `security-events: write`).
+- [ ] T010 [P] [US1] Unit tests `.github/scripts/test_dismiss_decided_alerts.py` and `test_decided_alert_preconditions.py` with fixtures for: failing entry beside passing entry of the same rule (FR-003a), alert outside location, alert moved within location, overlapping entries, no-location entry matching every alert (FR-006).
+- [ ] T011 [US1] Extend `.github/scripts/verify-dismiss-decided-alerts.py` for the new workflow shape (per-entry verdicts, location summary) and register any new fixtures it needs.
+- [ ] T012 [US1] Run `python .github/scripts/run-local-gates.py` for the gates touching the changed files by name; fix failures.
+
+**Checkpoint**: US1 deliverable (PR 1 of the delivery order).
+
+---
+
+## Phase 4: User Story 2 - The runbook's provable cases are registered (P1)
+
+**Goal**: Four register entries, each with its own precondition script, failing fixture and owner-approved note. Each is its own owner-merged PR (spec 138 FR-011, FR-005).
+
+**Independent Test**: Each precondition passes on main and fails on its fixture.
+
+- [ ] T013 [P] [US2] Cache-poisoning case: precondition script under `.github/scripts/preconditions/` (wraps the existing no-Actions-cache gate), failing fixture under `.github/scripts/fixtures/alert-location/`, unit test, and the entry (reason false positive, note from research R6 draft, contains id) for `.github/decided-alert-classes.json`.
+- [ ] T014 [P] [US2] Untrusted-checkout-of-automation-written-ref case: precondition script proving who writes the ref under `.github/scripts/preconditions/`, failing fixture, unit test, and the entry (reason won't fix) with location.
+- [ ] T015 [P] [US2] Untrusted-checkout TOCTOU case (step before any agent step, or after remove-and-re-checkout): precondition script proving step order under `.github/scripts/preconditions/`, failing fixture, unit test, and the entry (reason won't fix) with job/step location.
+- [ ] T016 [P] [US2] Code-injection-on-GitHub-generated-number-or-SHA case: precondition script proving the expression's source under `.github/scripts/preconditions/`, failing fixture, unit test, and the entry (reason false positive) with location.
+- [ ] T017 [US2] Confirm that both merge paths still refuse a PR touching `.github/decided-alert-classes.json` (no change to that refusal, FR-005), by a unit test or by extending the existing gate that asserts it.
+- [ ] T018 [US2] Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+**Checkpoint**: Entries drafted; each must be delivered as a separate PR (see Phase 7).
+
+---
+
+## Phase 5: User Story 4 - Untrusted text cannot steer the agent into acting (P1)
+
+**Goal**: Credential split and trigger limits, built first because the agent layer must not ship without them.
+
+**Independent Test**: Gate inspects the workflow's per-job permissions, triggers and default-branch refusal.
+
+- [ ] T019 [US4] Create `.github/workflows/propose-alert-resolutions.yml` skeleton with six jobs `read`, `select`, `agent`, `precondition`, `publish`, `record`; triggers only `schedule` (daily) and `workflow_dispatch`; shared default-branch refusal for non-main dispatch; kill switch `WING_COMMANDER_ALERT_AGENT_PAUSED` and model variable `WING_COMMANDER_ALERT_AGENT_MODEL` (default `claude-sonnet-5-5`); per-job permissions per FR-010 and User Story 4 scenario 1 (read: `security-events: read` only; select: `actions: read`, `pull-requests: read`; agent: model credential only; precondition: no token, secret, id-token or `environment:`; publish: least write for a draft PR, no model credential).
+- [ ] T020 [P] [US4] Create `.github/scripts/verify-propose-alert-resolutions.py` asserting each job's credential set, the allowed triggers, no PR/fork event, no fork checkout, the turn ceiling wiring (`wing-commander-turn-ceiling`, 40 turns, 2.5× hard stop), and that `security-events: write` appears only in the dismissal workflow's job; register the gate in the gate registry (`.github/scripts/run-local-gates.py`).
+- [ ] T021 [P] [US4] Fixtures for the gate's failure branches under `.github/scripts/fixtures/alert-agent/` (agent job with a write token, publish job with a model credential, outsider event trigger, precondition job with a token) and tests in `.github/scripts/test_verify_propose_alert_resolutions.py`.
+
+---
+
+## Phase 6: User Story 3 - An agent proposes what to do about each remaining alert (P2)
+
+**Goal**: Classes, selection, one agent call per class, validated publishing, settled-class record.
+
+**Independent Test**: Fixture alerts of three kinds yield one draft remediation PR, one draft register PR, one needs-owner count; nothing dismissed or merged; no alert number in any output; the second run skips the settled class.
+
+- [ ] T022 [P] [US3] Implement `.github/scripts/alert_class.py`: class derivation (step, else job, else file), `class_key`, fingerprint (count plus newest creation time), ordering (never-seen first, then oldest oldest-alert; retry-once after never-seen), cap of 10, settled-record read/update and transitions (data-model.md "Settled-class record", research R5); no alert numbers in any value.
+- [ ] T023 [P] [US3] Implement `.github/scripts/alert_proposal.py`: proposal shape and refusals per data-model.md "Proposal" (unknown keys, kind outside three, unselected class_key, patch paths outside location or register/precondition/fixture dirs, `CLAUDE.md`/`.claude/`/`.specify/memory/`, `.github/workflows/` remediation held as needs-owner, alert numbers in text) and the PR title/body builder with no alert numbers (FR-008, FR-011, FR-013).
+- [ ] T024 [US3] Implement the job entry points `.github/scripts/alert_proposals_read.py` (list alerts with completeness check, fail visibly on incomplete listing, drop reopened-after-dismissal alerts and alerts matched by an entry, group into classes with no numbers), `alert_proposals_select.py` (open-proposal skip, owner-closed draft recorded as settled, settled skip, order, cap, skipped counts), `alert_proposals_publish.py` (validate as data, read the precondition verdict, open draft PRs only, skip stale classes, per-class failure vs shape-refusal handling per FR-012b), `alert_proposals_record.py` (update the `alert-settled-classes` artifact, compute SC-006 counts and ratio for the run summary).
+- [ ] T025 [US3] Fill in the `agent` job of `.github/workflows/propose-alert-resolutions.yml`: matrix of at most 10, one agent call per class, 40 turns, `wing-commander-turn-ceiling`, `wing-commander-metrics-summary`, `wing-commander-watch-guard`, scoped model credential only, runbook read from `docs/alerts-runbook.md`, proposal written as one JSON file per class, `claude-execution-output` uploaded; model failure or hard stop marks the run unsuccessful while the matrix continues (FR-012b, FR-015).
+- [ ] T026 [US3] Fill in `precondition` (runs a proposed entry's precondition, including a newly added script, against the proposal's tree, emitting `{class_key, verdict, detail}`), `publish`, and `record` jobs of the workflow, and the run summary (counts proposed/needs-owner/skipped by cause, ratio; no alert numbers); handle kill-switch-set (one-line summary, nothing proposed).
+- [ ] T027 [P] [US3] Unit tests `.github/scripts/test_alert_class.py` and `test_alert_proposal.py` covering ordering, cap, settle transitions and fingerprint change, plus one fixture per FR-016 branch under `.github/scripts/fixtures/alert-agent/`: listing failure, malformed output, out-of-shape proposal, rules-file proposal, workflow-file remediation held, failing-precondition register proposal (existing and new script), duplicate proposal, closed draft recorded settled, settled skip, settled re-diagnosed on fingerprint change, model failure (unsuccessful, retried once), shape refusal settled at once, second failure settled, cap reached, kill switch, non-main dispatch.
+- [ ] T028 [P] [US3] Unit tests `.github/scripts/test_alert_proposals_jobs.py` for the four entry points, including a check that no alert number appears in any handoff, summary, title, body or artifact (SC-005) and that reopened alerts are excluded.
+- [ ] T029 [US3] Extend `verify-propose-alert-resolutions.py` to cover the jobs' scripts, the artifact name `alert-settled-classes`, and that every FR-016 branch has a fixture; run the gates by name.
+
+**Checkpoint**: Agent layer complete and testable end to end by fixtures.
+
+---
+
+## Phase 7: Docs, polish and delivery
+
+- [ ] T030 [P] Write `docs/alerts-runbook.md`: the three diagnosis questions and per-rule sections (claims, diagnosis steps, actions, dismissal notes) for the rules this repository sees; no alert numbers, work table or per-alert detail (Assumptions).
+- [ ] T031 [P] Update `docs/reference.md` per FR-018: the workflow, its schedule, `WING_COMMANDER_ALERT_AGENT_PAUSED`, model tier and `WING_COMMANDER_ALERT_AGENT_MODEL`, caps (10 classes, 1 scheduled run per day, 40 turns per class, 2.5× hard stop), the `alert-settled-classes` artifact, and the register `location` field.
+- [ ] T032 Run the gates covering every changed file by name; fix failures. (The full suite runs after the agent step.)
+
+---
+
+## Phase 8: Maintainer follow-up
+
+- [ ] T033 [maintainer] Approve each of the four dismissal notes (research R6 drafts) and merge each register-entry PR separately (T013–T016); both merge paths refuse them by design.
+- [ ] T034 [maintainer] Create the repository variables `WING_COMMANDER_ALERT_AGENT_PAUSED` (kill switch, as wanted) and optionally `WING_COMMANDER_ALERT_AGENT_MODEL` (`claude-opus-5-5` opt-in).
+- [ ] T035 [maintainer] After merge, dispatch `propose-alert-resolutions.yml` from main once and record the evidence (draft PRs, counts, no alert number in outputs) on the lifecycle issue.
+
+---
+
+## Dependencies & Execution Order
+
+- Phase 1 → Phase 2 → US1 (Phase 3) → US2 (Phase 4). US4 (Phase 5) depends on Phase 2 only and precedes US3 (Phase 6), which fills the skeleton from T019.
+- Delivery order from plan.md: US1 first; entries (US2) before the agent layer; then runbook doc (T030, must exist before T025 is exercised); then US4/US3.
+- T013–T016 are independent of each other. T022/T023 are independent; T024 depends on both. T025–T026 depend on T019 and T024.
+
+## Parallel Examples
+
+- After T012: T013, T014, T015, T016 together.
+- US3: T022 and T023 together; then T027 and T028 together.
+
+## Implementation Strategy
+
+MVP is Phase 1–3 (User Story 1): location match with per-entry dismissal, deployable alone. Then US2 entries (each its own owner-merged PR), then US4 + US3 agent layer, then docs. Run only the gates for changed files by name while implementing; the full suite runs after the agent step. Maintainer-only items sit in Phase 8.
