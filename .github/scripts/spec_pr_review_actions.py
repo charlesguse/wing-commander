@@ -159,16 +159,16 @@ def prepare(findings_path, actions_path, spec_dir, out_path):
             else:
                 item["class"] = cls = "owner-decision"
         if cls == "owner-decision":
-            q = _plain(act.get("question") or f.get("what") or f.get("title") or "")
+            q = _plain_note(act.get("question") or f.get("what") or f.get("title") or "")
             item["question"] = q.replace("\n", " ").replace("]", ")")
             # Anything but a list is no options (a string would split into
             # characters, null would fail the round); the marker is then
             # blocked as question-incomplete.
             opts = act.get("options")
-            item["options"] = [_plain(o) for o in opts][:4] if isinstance(opts, list) else []
-            item["recommendation"] = _plain(act.get("recommendation") or "")
+            item["options"] = [_plain_note(o) for o in opts][:4] if isinstance(opts, list) else []
+            item["recommendation"] = _plain_note(act.get("recommendation") or "")
             if isinstance(f, dict) and "title" in f:
-                item["finding"] = dict(f, title=_plain(f.get("title")))
+                item["finding"] = dict(f, title=_plain_note(f.get("title")))
             fixes.append({"id": i, "finding": f.get("title"),
                           "options_count": len(item["options"]),
                           "has_recommendation": bool(item["recommendation"].strip()),

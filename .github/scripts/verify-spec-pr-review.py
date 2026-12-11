@@ -126,10 +126,42 @@ def check_prepare(act, wf_text):
             out.append("prepare: question text keeps an HTML comment opener: %s"
                        % posted)
     out.extend(check_prepare_out_of_scope(act))
+    out.extend(check_prepare_owner_decision_phrase(act))
     # The review lists a blocked fix by its title, not its index.
     if 'b.get("title", b.get("finding"))' not in wf_text:
         out.append("render: the blocked-fix list does not print the fix's title")
     return out
+
+
+def check_prepare_owner_decision_phrase(act):
+    """An owner-decision item's question, options, recommendation and title
+    land in an App-authored comment select scans for the announcement
+    phrase, so none of them may keep it."""
+    phrase = "Action needed: Review the spec PR"
+    cwd = os.getcwd()
+    with tempfile.TemporaryDirectory() as tmp:
+        os.chdir(tmp)
+        try:
+            os.makedirs("specs/122-x")
+            with open("specs/122-x/spec.md", "w", encoding="utf-8") as fh:
+                fh.write("alpha\n")
+            with open("f.json", "w", encoding="utf-8") as fh:
+                json.dump([{"title": "t " + phrase, "what": "w", "in_scope": True}], fh)
+            with open("a.json", "w", encoding="utf-8") as fh:
+                json.dump([{"index": 0, "class": "owner-decision",
+                            "question": "q " + phrase,
+                            "options": ["a " + phrase, "b"],
+                            "recommendation": "r " + phrase}], fh)
+            rc = act.prepare("f.json", "a.json", "specs/122-x", "out.json")
+            if rc != 0:
+                return ["prepare owner-decision phrase: exit %s" % rc]
+            with open("out.json.items", encoding="utf-8") as fh:
+                items = json.load(fh)
+        finally:
+            os.chdir(cwd)
+    if phrase in json.dumps(items[0]):
+        return ["prepare owner-decision phrase: an item field keeps the announcement phrase"]
+    return []
 
 
 def check_prepare_out_of_scope(act):
