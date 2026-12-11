@@ -137,7 +137,7 @@ MVP is Phase 1–3 (User Story 1): location match with per-entry dismissal, depl
 
 ## Maintainer Feedback (PR #1629 review, 2026-12-11)
 
-- [ ] T-MF9 Set `persist-credentials: false` on the `publish` job's "Checkout the default branch" step in `propose-alert-resolutions.yml` so the minted App token stays out of the checkout (maintainer request on PR #1629).
-- [ ] T-MF10 In `.github/scripts/alert_proposals_publish.py`, push without a stored credential: pass the token for the push call alone from `GH_TOKEN` (e.g. `git -c http.https://github.com/.extraheader="AUTHORIZATION: basic <base64 x-access-token:TOKEN>" push --force origin <branch>`). Never write it to `.git/config`, never print or log it. Reuse an existing token-push pattern in the repo if one exists.
-- [ ] T-MF11 Add a test that the publish path pushes with the per-call credential and writes nothing to the git config.
-- [ ] T-MF12 Run `verify-zizmor.py`, `verify-propose-alert-resolutions.py` and the publish script's tests by name via `python .github/scripts/run-local-gates.py <name>`. Add NO waiver to `zizmor-findings-waivers.json`.
+- [x] T-MF9 Set `persist-credentials: false` on the `publish` job's "Checkout the default branch" step in `propose-alert-resolutions.yml` so the minted App token stays out of the checkout (maintainer request on PR #1629).
+- [x] T-MF10 In `.github/scripts/alert_proposals_publish.py`, push without a stored credential: pass the token for the push call alone from `GH_TOKEN` (e.g. `git -c http.https://github.com/.extraheader="AUTHORIZATION: basic <base64 x-access-token:TOKEN>" push --force origin <branch>`). Never write it to `.git/config`, never print or log it. Reuse an existing token-push pattern in the repo if one exists.
+- [x] T-MF11 Add a test that the publish path pushes with the per-call credential and writes nothing to the git config.
+- [x] T-MF12 Run `verify-zizmor.py`, `verify-propose-alert-resolutions.py` and the publish script's tests by name via `python .github/scripts/run-local-gates.py <name>`. Add NO waiver to `zizmor-findings-waivers.json`.

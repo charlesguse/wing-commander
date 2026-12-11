@@ -223,6 +223,35 @@ class Publish(unittest.TestCase):
              "summary": "see alert 12"}
         self.assertEqual(self.run_pub(p)[0], "settle:shape")
 
+    def test_push_uses_per_call_credential_and_writes_no_config(self):
+        import base64
+        from unittest import mock
+        calls = []
+
+        class Proc:
+            returncode, stdout, stderr = 0, "", ""
+
+        def fake_run(args, **kw):
+            calls.append((args, kw))
+            return Proc()
+
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "tok123"}), \
+                mock.patch.object(pub.subprocess, "run", fake_run):
+            ok, _ = pub.Api().open_draft("b", "p", "t", "body")
+        self.assertTrue(ok)
+        header = "AUTHORIZATION: basic " + base64.b64encode(
+            b"x-access-token:tok123").decode()
+        for args, kw in calls:
+            self.assertNotIn("tok123", " ".join(args))
+            self.assertNotEqual(args[:2], ["git", "config"])
+            if args[:2] == ["git", "push"]:
+                env = kw["env"]
+                self.assertEqual(env["GIT_CONFIG_VALUE_0"], header)
+                self.assertEqual(env["GIT_CONFIG_KEY_0"],
+                                 "http.https://github.com/.extraheader")
+            else:
+                self.assertIsNone(kw.get("env"))
+
 
 class Record(unittest.TestCase):
     def test_failure_twice_settles_and_summary_has_no_number(self):
