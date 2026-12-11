@@ -175,13 +175,14 @@ def fail_loud_problems(doc):
         problems.append("`post` does not upload post-report.json as {0} (report upload)".format(REPORT_ARTIFACT))
     elif "!cancelled()" not in str(upload.get("if") or "") or "steps.post.outcome" not in str(upload.get("if") or ""):
         problems.append("the report upload is not gated !cancelled() on the post step having run, so a failed "
-                        "post would leave no report (report upload)")
+                        "post would leave no report (report upload gating)")
     for name, job in ((doc or {}).get("jobs") or {}).items():
         for step in _steps(job):
             label = step.get("name") or step.get("uses") or step.get("run")
             if step.get("continue-on-error") not in (None, False):
                 problems.append("job `{0}` step {1!r} tolerates its own failure (continue-on-error)".format(name, label))
-            if "always()" in str(step.get("if") or ""):
+            cond = str(step.get("if") or "")
+            if "always()" in cond or ("success()" in cond and "failure()" in cond):
                 problems.append("job `{0}` step {1!r} is gated always() (always)".format(name, label))
     return problems
 
@@ -201,6 +202,10 @@ def check_fail_loud(text):
             st for st in d["jobs"]["post"]["steps"] if (st.get("with") or {}).get("name") != REPORT_ARTIFACT]),
         "continue-on-error": lambda d: d["jobs"]["post"]["steps"][-1].__setitem__("continue-on-error", True),
         "always": lambda d: d["jobs"]["verdicts"]["steps"][-1].__setitem__("if", "always()"),
+        "report": lambda d: [st.__setitem__("run", st["run"].replace(" --report post-report.json", ""))
+                             for st in d["jobs"]["post"]["steps"] if "--report post-report.json" in str(st.get("run") or "")],
+        "report upload gating": lambda d: [st.pop("if") for st in d["jobs"]["post"]["steps"]
+                                           if (st.get("with") or {}).get("name") == REPORT_ARTIFACT],
     }
     for expect, mutate in sorted(mutations.items()):
         mutated = yaml.safe_load(text)

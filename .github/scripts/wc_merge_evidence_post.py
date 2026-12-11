@@ -54,6 +54,7 @@ import os
 import re
 import subprocess
 import sys
+import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from wc_merge_evidence import (  # noqa: E402
@@ -194,6 +195,8 @@ def plan_markdown(plan, entries, problems):
         for e in entries:
             lines.append("| #{0} | `{1}` | {2} | {3} |".format(e["pr"], e["head"][:12], e["outcome"],
                                                              _cell(e["first_unmet"])))
+    elif plan is None:
+        lines.append("The plan could not be read, so nothing in it can be summarized.")
     else:
         lines.append("No open pull request into the default branch.")
     if problems:
@@ -206,7 +209,10 @@ def report_markdown(report):
     results, problems = report["results"], report["problems"]
     posted = sum(1 for r in results if r["action"].startswith("posted "))
     lines = ["## Merge-evidence status", ""]
-    if problems:
+    if problems and report.get("refused"):
+        lines += ["**Failed:** {0} problem(s); see below. The poster refused to start, so nothing was "
+                  "read or posted.".format(len(problems)), ""]
+    elif problems:
         lines += ["**Failed:** {0} problem(s); see below. Every entry that could be read was still "
                   "acted on.".format(len(problems)), ""]
     lines.append("Posting identity `{0}`; plan computed {1} for `{2}`; {3} plan entries, {4} status(es) posted.".format(
@@ -261,10 +267,11 @@ def setup_markdown(problems):
     return "\n".join(lines) + "\n"
 
 
-MINT_FAILURE = ("GitHub refused the posting App's credential, so nothing was posted and no other token stood in. "
+MINT_FAILURE = ("The posting App's token could not be minted, so nothing was posted and no other token stood in. "
                 "Its client id and key are both set, so the likely causes are: the key does not belong to that "
-                "client id (a rotated or pasted-wrong key), the App is not installed on this repository, or the "
-                "App lacks Commit statuses: Read and write. The token step's log above has GitHub's own words. "
+                "client id (a rotated or pasted-wrong key), the App is not installed on this repository, the "
+                "App lacks Commit statuses: Read and write, or GitHub's API failed for a while (check "
+                "githubstatus.com; the next run retries). The token step's log above has GitHub's own words. "
                 "See " + SETUP_DOC + ".")
 
 
@@ -316,17 +323,20 @@ def main(argv=None, gh=None):
         _append_summary(setup_markdown(problems))
         return 1
     if args.command == "explain-mint-failure":
-        print("::error title=Posting App credential refused::merge-evidence-post: " + MINT_FAILURE)
-        _append_summary("## Merge-evidence status: the posting App's credential was refused\n\n" + MINT_FAILURE + "\n")
+        print("::error title=Posting App token not minted::merge-evidence-post: " + MINT_FAILURE)
+        _append_summary("## Merge-evidence status: the posting App's token could not be minted\n\n" + MINT_FAILURE + "\n")
         return 0
     if not args.plan:
         parser.error("--plan is required")
     plan, entries, problems = _load_plan(args.plan)
     if args.command == "summarize-plan":
+        # Annotates, never fails: a failed `verdicts` job skips `post` (needs:
+        # verdicts), and then not one entry is posted or revoked. The poster
+        # re-validates the same plan, acts on every whole entry and fails then.
         for line in problems:
             print("::error::merge-evidence-post: {0}".format(line))
         _append_summary(plan_markdown(plan, entries, problems))
-        return 1 if problems else 0
+        return 0
 
     report = {"schema": 1, "app_slug": args.app_slug or None, "results": [], "problems": list(problems),
               "plan_computed_at": plan.get("computed_at") if isinstance(plan, dict) else None,
@@ -339,6 +349,7 @@ def main(argv=None, gh=None):
         refusals.append("GH_TOKEN is empty: the posting App's token did not reach the step, and no other token "
                         "stands in for it")
     if plan is None or refusals:
+        report["refused"] = True
         report["problems"] += refusals
         for line in report["problems"]:
             print("::error::merge-evidence-post: {0}; nothing is posted".format(line))
@@ -350,18 +361,32 @@ def main(argv=None, gh=None):
 
     def read_head(pr):
         try:
-            return (json.loads(gh(["api", "repos/{0}/pulls/{1}".format(repo, pr)])).get("head") or {}).get("sha")
+            data = json.loads(gh(["api", "repos/{0}/pulls/{1}".format(repo, pr)]))
         except (subprocess.CalledProcessError, ValueError):
             return None
+        head = data.get("head") if isinstance(data, dict) else None
+        sha = head.get("sha") if isinstance(head, dict) else None
+        return sha if isinstance(sha, str) else None
 
     def read_statuses(sha):
-        return json.loads(gh(["api", "repos/{0}/commits/{1}/statuses?per_page=100".format(repo, sha)]))
+        data = json.loads(gh(["api", "repos/{0}/commits/{1}/statuses?per_page=100".format(repo, sha)]))
+        if not isinstance(data, list) or not all(isinstance(s, dict) for s in data):
+            raise ValueError("the statuses response is not a list of statuses")
+        return data
 
     def post_status(sha, state, description):
         gh(["api", "-X", "POST", "repos/{0}/statuses/{1}".format(repo, sha), "-f", "state=" + state,
             "-f", "context=" + STATUS_CONTEXT, "-f", "description=" + description])
 
-    report["results"] = run_post(entries, args.app_slug, read_head, read_statuses, post_status)
+    try:
+        report["results"] = run_post(entries, args.app_slug, read_head, read_statuses, post_status)
+    except Exception as exc:  # noqa: BLE001 -- the report must exist for the upload; the run still fails
+        report["problems"].append("the poster stopped at an unexpected error ({0}: {1}); entries after it were "
+                                  "not acted on".format(type(exc).__name__, exc))
+        print("::error::merge-evidence-post: {0}".format(report["problems"][-1]))
+        write_report(report, args.report)
+        traceback.print_exc()
+        return 1
     report["problems"] += ["#{0}: {1}".format(r["pr"], r["detail"]) for r in report["results"]
                            if r["action"] == "problem"]
     write_report(report, args.report)

@@ -200,6 +200,74 @@ class Main(unittest.TestCase):
             self.assertIn("1 pass", fh.read())
         self.assertEqual(calls, [])
 
+    def test_a_malformed_entry_does_not_fail_the_verdicts_job(self):
+        # Review pass 1: a failed `verdicts` job skips `post` (needs:
+        # verdicts), so one bad entry would stop every other PR's status.
+        plan = copy.deepcopy(self.PLAN)
+        plan["entries"].append({"pr": 0, "head": HEAD, "outcome": "pass", "first_unmet": None})
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch("builtins.print") as printed:
+            self.assertEqual(post.main(["summarize-plan", "--plan", self._plan(plan)], gh=self._gh({})[0]), 0)
+        self.assertTrue(any("::error::" in str(c) for c in printed.call_args_list))
+        with open(self.summary, encoding="utf-8") as fh:
+            self.assertIn("Plan problems", fh.read())
+
+    def test_an_unreadable_plan_is_not_summarized_as_no_open_pr(self):
+        path = os.path.join(self.tmp, "post-plan.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("{not json")
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch("builtins.print"):
+            post.main(["summarize-plan", "--plan", path], gh=self._gh({})[0])
+        with open(self.summary, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertNotIn("No open pull request", text)
+        self.assertIn("could not be read", text)
+
+    def test_a_refusal_does_not_claim_entries_were_acted_on(self):
+        gh, _calls = self._gh({7: HEAD})
+        self.assertEqual(self._run(self.PLAN, gh, env=dict(self.env, GH_TOKEN="")), 1)
+        with open(self.summary, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertNotIn("still acted on", text)
+        self.assertIn("nothing was read or posted", text)
+
+    def test_a_malformed_statuses_response_is_a_problem_for_that_entry_only(self):
+        plan = copy.deepcopy(self.PLAN)
+        plan["entries"].append({"pr": 8, "head": "c" * 40, "outcome": "pass", "first_unmet": None})
+        base, calls = self._gh({7: HEAD, 8: "c" * 40})
+
+        def gh(args):
+            if "/statuses" in args[1] and HEAD in args[1]:
+                calls.append(args)
+                return '{"message": "Server Error"}'
+            return base(args)
+        self.assertEqual(self._run(plan, gh), 1)
+        with open(self.report, encoding="utf-8") as fh:
+            self.assertEqual([r["action"] for r in json.load(fh)["results"]], ["problem", "posted success"])
+
+    def test_a_malformed_pull_request_response_is_a_problem(self):
+        def gh(args):
+            return "[]" if "/pulls/" in args[1] else "[]"
+        self.assertEqual(self._run(self.PLAN, gh), 1)
+        with open(self.report, encoding="utf-8") as fh:
+            self.assertEqual([r["action"] for r in json.load(fh)["results"]], ["problem"])
+
+    def test_an_unexpected_error_still_writes_the_report(self):
+        gh, _calls = self._gh({7: HEAD})
+        with mock.patch.object(post, "run_post", side_effect=RuntimeError("boom")), \
+                mock.patch("traceback.print_exc"):
+            self.assertEqual(self._run(self.PLAN, gh), 1)
+        with open(self.report, encoding="utf-8") as fh:
+            self.assertIn("RuntimeError: boom", " ".join(json.load(fh)["problems"]))
+        self.assertTrue(os.path.exists(os.path.join(self.tmp, "post-report.md")))
+
+
+class ExplainMintFailure(unittest.TestCase):
+    def test_names_a_transient_github_failure_too(self):
+        # Review pass 1: the step runs on any token-step failure, an API
+        # outage included, so it must not only blame the credential.
+        self.assertIn("GitHub's API failed", post.MINT_FAILURE)
+        self.assertNotIn("refused the posting App's credential", post.MINT_FAILURE)
+
 
 class CheckSetup(unittest.TestCase):
     def test_both_set(self):
