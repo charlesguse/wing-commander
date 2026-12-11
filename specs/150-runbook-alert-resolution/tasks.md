@@ -302,3 +302,57 @@ Owner decision (2026-12-11) on PR #1629: one more implement cycle on Opus. Befor
 
 - [x] T-MF19 Consolidate the workflow indentation scanner. Keep a single implementation in either `.github/scripts/wc_alert_location.py` or `.github/scripts/preconditions/_workflow.py`, and have the other module import it. Delete the duplicated code. Existing tests for both modules must pass. Following CLAUDE.md, add a 'single home' check to the nearest existing gate, e.g. `verify-propose-alert-resolutions.py`, that fails if the scanner is re-implemented.
 - [x] T-MF20 Run the gates for every file changed by T-MF13 to T-MF19 by name (`python .github/scripts/run-local-gates.py <name>`), then let the full suite decide convergence.
+
+## Review Gate Round 3 Findings
+
+- [ ] Review finding: Alert-number-shaped step/job/file names crash the daily read job
+
+  write_handoff runs assert_no_alert_numbers over location.step/job/file, so a step named 'Build #2' raises uncaught AlertNumberError and no classes.json is written.
+
+  - .github/scripts/alert_proposals_read.py
+
+  Detail: read_handoff in select/precondition/publish would reject the same strings.
+
+- [ ] Review finding: gh pr list --limit 200 silently truncates alert-proposal PR listing
+
+  Open or owner-closed drafts beyond the newest 200 are not seen, so classes are re-proposed as duplicates or rejected classes are re-proposed.
+
+  - .github/scripts/alert_proposals_select.py
+
+- [ ] Review finding: Infrastructure failures count toward the two-failure settle limit
+
+  Rate limits, turn ceilings and transient unevaluable verdicts are recorded as failure/settle:precondition, settling a class permanently without bad model output.
+
+  - .github/scripts/alert_class.py
+
+- [ ] Review finding: Proposal path checks do not normalise '..' components
+
+  _forbidden and the precondition/fixture prefix allow-list use raw string prefixes, so paths like preconditions/../../../CLAUDE.md pass the check.
+
+  - .github/scripts/alert_proposal.py
+
+  Detail: The rules-file refusal then rests on git rejecting the patch.
+
+- [ ] Review finding: run_dap requires rc==0 for the whole patched register
+
+  A new entry's pass is gated on every other entry's precondition and on the shared time budget, so valid proposals can settle as precondition/unevaluable.
+
+  - .github/scripts/alert_proposals_precondition.py
+
+- [ ] Review finding: not_open count for located entries includes other locations
+
+  Only open alerts are filtered by location; not-open alerts of the rule at any location are counted in row['not_open'].
+
+  - .github/scripts/dismiss_decided_alerts.py
+
+- [ ] Review finding: _DIFF_PATH matches hunk body lines starting '-- ' or '++ '
+
+  A removed line like '-- note' is read as a file header, adding a bogus path and refusing a valid patch as outside the class location.
+
+  - .github/scripts/alert_proposal.py
+
+- [ ] Review finding: Step-name matcher keeps trailing YAML comment and ignores quote escapes
+
+  'name: Build # comment' resolves with the comment, so register entries with step: Build do not match and the alert goes to the agent as new.
+
+  - .github/scripts/wc_alert_location.py
