@@ -3877,6 +3877,16 @@ jobs:
         if: "!cancelled()"
         run: python3 .github/scripts/verify-dismiss-decided-alerts.py
 
+      # The alert proposal agent layer (specs/150-runbook-alert-resolution)
+      # runs only on schedule and workflow_dispatch, in six jobs split by
+      # credential: the agent holds the model credential and no write
+      # token, publish holds the App token and no model credential, and
+      # security-events: write stays in the dismissal workflow. Not
+      # numbered: gate numbers are allocated by hand and collide (#773).
+      - name: Alert proposal agent layer keeps its credential split
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-propose-alert-resolutions.py
+
       - name: Feature health puts every feature in exactly one state, decided by code
         if: "!cancelled()"
         run: python3 .github/scripts/verify-feature-health.py

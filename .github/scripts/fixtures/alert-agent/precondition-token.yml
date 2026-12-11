@@ -1,0 +1,7 @@
+jobs:
+  precondition:
+    permissions: {}
+    steps:
+      - run: python3 .github/scripts/alert_proposals_precondition.py
+        env:
+          GH_TOKEN: ${{ github.token }}

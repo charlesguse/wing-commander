@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""Tests for the four alert_proposals_* entry points (spec 150, T028):
+selection, publishing, the record, and SC-005 (no alert number anywhere)."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import alert_class  # noqa: E402
+import alert_proposal  # noqa: E402
+import alert_proposals_publish as pub  # noqa: E402
+import alert_proposals_read as rd  # noqa: E402
+import alert_proposals_record as rec  # noqa: E402
+import alert_proposals_select as sel  # noqa: E402
+
+PATH = ".github/workflows/x.yml"
+FILE = "scripts/x.sh"
+SRC = "jobs:\n  j:\n    steps:\n      - name: s\n        run: x\n"
+
+
+def alert(n, rule="r", created="2026-01-01T00:00:00Z", state="open",
+          updated=None):
+    return {"number": n, "state": state, "rule": {"id": rule,
+            "description": "d"}, "created_at": created,
+            "updated_at": updated or created,
+            "most_recent_instance": {"commit_sha": "a", "location": {
+                "path": PATH, "start_line": 5}}}
+
+
+class FakeReadApi:
+    def __init__(self, alerts):
+        self.alerts = alerts
+
+    def list_alerts(self):
+        return self.alerts
+
+    def read_file(self, path, sha):
+        return SRC
+
+
+class FakePrs:
+    def __init__(self, prs):
+        self.prs = prs
+
+    def proposal_prs(self):
+        return self.prs
+
+
+class FakeGit:
+    def __init__(self, applies=True, ok=True):
+        self._applies, self._ok, self.opened = applies, ok, []
+
+    def applies(self, patch):
+        return self._applies
+
+    def open_draft(self, branch, patch, title, body):
+        self.opened.append((branch, title, body))
+        return self._ok, ""
+
+
+def cls(key="aaaaaaaaaaaaaaaa", fp="bbbbbbbbbbbbbbbb"):
+    return {"class_key": key, "fingerprint": fp, "rule_id": "r",
+            "location": {"file": FILE, "job": None, "step": None},
+            "count": 1, "oldest_created_at": "2026-01-01T00:00:00Z",
+            "message": ""}
+
+
+def diff(path):
+    return ("diff --git a/{0} b/{0}\n--- a/{0}\n+++ b/{0}\n@@ -1 +1 @@\n-a\n"
+            "+b\n".format(path))
+
+
+class Read(unittest.TestCase):
+    def run_read(self, alerts, entries=()):
+        with tempfile.TemporaryDirectory() as d:
+            reg = os.path.join(d, "reg.json")
+            with open(reg, "w") as fh:
+                json.dump(list(entries), fh)
+            env = {"HANDOFF_DIR": d, "REGISTER": reg}
+            rc = rd.main(env=env, api=FakeReadApi(alerts))
+            path = os.path.join(d, "classes.json")
+            data = json.load(open(path)) if os.path.exists(path) else None
+            return rc, data
+
+    def test_groups_without_numbers(self):
+        rc, data = self.run_read([alert(101), alert(202)])
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(data["classes"]), 1)
+        self.assertEqual(data["classes"][0]["count"], 2)
+        self.assertNotIn("101", json.dumps(data))
+
+    def test_reopened_excluded(self):
+        rc, data = self.run_read([alert(1, updated="2026-02-01T00:00:00Z")])
+        self.assertEqual(data["classes"], [])
+
+    def test_listing_failure_is_visible(self):
+        class Bad:
+            def list_alerts(self):
+                raise rd.dda.ListingError("x")
+        with tempfile.TemporaryDirectory() as d:
+            reg = os.path.join(d, "reg.json")
+            open(reg, "w").write("[]")
+            self.assertEqual(rd.main(env={"HANDOFF_DIR": d, "REGISTER": reg},
+                                     api=Bad()), 1)
+
+    def test_paused_writes_empty(self):
+        with tempfile.TemporaryDirectory() as d:
+            rd.main(env={"HANDOFF_DIR": d, "ALERT_AGENT_PAUSED": "true"})
+            self.assertEqual(json.load(open(os.path.join(
+                d, "classes.json")))["classes"], [])
+
+
+class Select(unittest.TestCase):
+    def test_split_prs(self):
+        m = alert_proposal.marker("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb")
+        opened, closed = sel.split_prs([
+            {"state": "OPEN", "merged": False, "body": m},
+            {"state": "CLOSED", "merged": False,
+             "body": alert_proposal.marker("c" * 16, "d" * 16)},
+            {"state": "CLOSED", "merged": True,
+             "body": alert_proposal.marker("e" * 16, "f" * 16)}])
+        self.assertEqual(opened, {"aaaaaaaaaaaaaaaa"})
+        self.assertEqual(closed, [("c" * 16, "d" * 16)])
+
+    def test_open_proposal_skipped_and_closed_settled(self):
+        with tempfile.TemporaryDirectory() as d:
+            alert_proposal.write_handoff(
+                os.path.join(d, "classes.json"),
+                {"classes": [cls(), cls("c" * 16, "d" * 16)]})
+            prs = [{"state": "OPEN", "merged": False,
+                    "body": alert_proposal.marker("aaaaaaaaaaaaaaaa",
+                                                  "bbbbbbbbbbbbbbbb")},
+                   {"state": "CLOSED", "merged": False,
+                    "body": alert_proposal.marker("c" * 16, "d" * 16)}]
+            self.assertEqual(sel.main(env={"HANDOFF_DIR": d},
+                                      api=FakePrs(prs)), 0)
+            out = json.load(open(os.path.join(d, "selection.json")))
+            self.assertEqual(out["selected"], [])
+            self.assertEqual(out["skipped"]["open_proposal"], 1)
+            self.assertEqual(out["skipped"]["settled"], 1)
+
+    def test_cap(self):
+        with tempfile.TemporaryDirectory() as d:
+            cs = [cls("{0:016x}".format(i), "f" * 16) for i in range(12)]
+            alert_proposal.write_handoff(os.path.join(d, "classes.json"),
+                                         {"classes": cs})
+            sel.main(env={"HANDOFF_DIR": d}, api=FakePrs([]))
+            out = json.load(open(os.path.join(d, "selection.json")))
+            self.assertEqual(len(out["selected"]), 10)
+            self.assertEqual(out["skipped"]["cap"], 2)
+
+
+class Publish(unittest.TestCase):
+    def run_pub(self, proposal, verdict=None, git=None, live=True):
+        git = git or FakeGit()
+        with tempfile.TemporaryDirectory() as d:
+            c = cls()
+            if proposal is not None:
+                open(os.path.join(d, c["class_key"] + ".json"), "w").write(
+                    proposal if isinstance(proposal, str)
+                    else json.dumps(proposal))
+            v = {c["class_key"]: verdict} if verdict else {}
+            out = pub.process([c], {c["class_key"]} if live else set(), d, v,
+                              git)
+            return out[0]["outcome"], git
+
+    def test_remediation_draft_has_no_number(self):
+        p = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "remediation",
+             "summary": "fix it", "patch": diff(FILE)}
+        out, git = self.run_pub(p)
+        self.assertEqual(out, "proposed-remediation")
+        branch, title, body = git.opened[0]
+        self.assertEqual(branch, "alert-proposal/aaaaaaaaaaaaaaaa")
+        self.assertFalse(alert_proposal.has_alert_number(title + body))
+
+    def test_missing_and_malformed_are_failures(self):
+        self.assertEqual(self.run_pub(None)[0], "failure")
+        self.assertEqual(self.run_pub("{not json")[0], "failure")
+        self.assertEqual(self.run_pub([1])[0], "failure")
+
+    def test_out_of_shape_settles(self):
+        p = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "merge",
+             "summary": "x"}
+        self.assertEqual(self.run_pub(p)[0], "settle:shape")
+
+    def test_workflow_remediation_held(self):
+        p = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "remediation",
+             "summary": "x", "patch": diff(PATH)}
+        self.assertEqual(self.run_pub(p)[0], "settle:workflow-held")
+
+    def test_register_needs_passing_precondition(self):
+        p = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "register_entry",
+             "summary": "x", "entry_id": "e",
+             "patch": diff(alert_proposal.REGISTER_PATH)}
+        self.assertEqual(self.run_pub(p, "fail")[0], "settle:precondition")
+        self.assertEqual(self.run_pub(p)[0], "settle:precondition")
+        out, git = self.run_pub(p, "pass")
+        self.assertEqual(out, "proposed-register")
+
+    def test_needs_owner_publishes_nothing(self):
+        p = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "needs_owner",
+             "summary": "x"}
+        out, git = self.run_pub(p)
+        self.assertEqual((out, git.opened), ("needs-owner", []))
+
+    def test_stale_class_skipped(self):
+        self.assertEqual(self.run_pub(None, live=False)[0], "stale")
+
+    def test_publish_failure_and_bad_patch(self):
+        p = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "remediation",
+             "summary": "x", "patch": diff(FILE)}
+        self.assertEqual(self.run_pub(p, git=FakeGit(ok=False))[0],
+                         "publish-failed")
+        self.assertEqual(self.run_pub(p, git=FakeGit(applies=False))[0],
+                         "settle:shape")
+
+    def test_alert_number_in_summary_settles(self):
+        p = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "needs_owner",
+             "summary": "see alert 12"}
+        self.assertEqual(self.run_pub(p)[0], "settle:shape")
+
+
+class Record(unittest.TestCase):
+    def test_failure_twice_settles_and_summary_has_no_number(self):
+        c = cls()
+        record = alert_class.empty_record()
+        o = [{"class_key": c["class_key"], "fingerprint": c["fingerprint"],
+              "outcome": "failure"}]
+        record = rec.apply(record, o, "t")
+        self.assertEqual(record["classes"][0]["state"], "failed")
+        record = rec.apply(record, o, "t")
+        self.assertEqual(record["classes"][0]["state"], "settled")
+
+    def test_needs_owner_settles_and_proposed_does_not(self):
+        o = [{"class_key": "a" * 16, "fingerprint": "b" * 16,
+              "outcome": "needs-owner"},
+             {"class_key": "c" * 16, "fingerprint": "d" * 16,
+              "outcome": "proposed-remediation"}]
+        record = rec.apply(alert_class.empty_record(), o, "t")
+        self.assertEqual([e["class_key"] for e in record["classes"]],
+                         ["a" * 16])
+
+    def test_main_writes_record_and_summary(self):
+        with tempfile.TemporaryDirectory() as d, \
+                tempfile.TemporaryDirectory() as r:
+            alert_proposal.write_handoff(os.path.join(d, "selection.json"), {
+                "selected": [], "record": alert_class.empty_record(),
+                "skipped": {"cap": 0, "settled": 1, "open_proposal": 0}})
+            alert_proposal.write_handoff(os.path.join(d, "outcomes.json"), {
+                "outcomes": [{"class_key": "a" * 16, "fingerprint": "b" * 16,
+                              "outcome": "proposed-register"}]})
+            summ = os.path.join(d, "summary.md")
+            self.assertEqual(rec.main(env={
+                "HANDOFF_DIR": d, "RECORD_DIR": r,
+                "GITHUB_STEP_SUMMARY": summ}), 0)
+            self.assertTrue(os.path.exists(os.path.join(r, rec.RECORD_FILE)))
+            self.assertIn("ratio", open(summ).read())
+
+    def test_handoff_with_number_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "x.json")
+            open(p, "w").write('{"classes": ["alert 12"]}')
+            with self.assertRaises(alert_proposal.HandoffError):
+                alert_proposal.read_handoff(p, ["classes"])
+            with self.assertRaises(alert_proposal.AlertNumberError):
+                alert_proposal.write_handoff(p, {"classes": ["see #12"]})
+
+
+if __name__ == "__main__":
+    unittest.main()
