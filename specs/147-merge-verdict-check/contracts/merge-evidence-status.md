@@ -18,7 +18,7 @@ Missing/refused credential → job fails visibly, posts nothing, no fallback tok
 
 ## Outputs
 
-Each job appends a per-PR table to its job summary. Job `post` uploads artifact `merge-evidence-status-report` (`post-report.json`, `post-report.md`, the plan it read; 7 days), also when the post step failed.
+Each job appends a per-PR table to its job summary. Job `post` uploads artifact `merge-evidence-status-report` (`post-report.json`, `post-report.md`, the plan it read; 7 days), also when the post step failed or the run stopped at the setup check or the token step (then refused, with no rows).
 
 ## Ignored statuses
 

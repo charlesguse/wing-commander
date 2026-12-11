@@ -24,7 +24,7 @@ It also holds the workflow to failing loudly: the App's settings are checked
 by name before the token step (seeing only whether the key is set, never its
 value), no job or step tolerates its own failure,
 nothing is gated always(), and the post job uploads its report even when the
-post step failed (fail_loud_problems, proven against mutations of the real workflow);
+post step failed or the run stopped at the setup check or the token step (fail_loud_problems, proven against mutations of the real workflow);
 and the poster fails the run on an unreadable head, a refused post, an empty
 App slug or an empty token.
 
@@ -180,6 +180,12 @@ def fail_loud_problems(doc):
                 "secrets." in text and not SETUP_KEY_TEST.match(text) for text in named):
             problems.append("the setup check is handed a secret's value, not only whether the App's key is set "
                             "(setup key exposure)")
+    # A run stopped at the setup check or the token step is the one the owner
+    # most needs a report for, so both write it and the upload covers both.
+    explain = next((i for i, r in enumerate(runs) if "wc_merge_evidence_post.py explain-mint-failure" in r), None)
+    for label, index in (("setup check", setup), ("token failure", explain)):
+        if index is None or "--report post-report.json" not in runs[index]:
+            problems.append("the {0} step writes no report, so that run has no artifact ({0} report)".format(label))
     poster = next((i for i, r in enumerate(runs) if "wc_merge_evidence_post.py --plan" in r), None)
     if poster is None or "--report post-report.json" not in runs[poster]:
         problems.append("the post step writes no report (report)")
@@ -194,6 +200,10 @@ def fail_loud_problems(doc):
         # them alone drops the report of every run that ended the other way.
         problems.append("the report upload is not gated !cancelled() on the post step having run, passed "
                         "or failed, so a run would leave no report (report upload gating)")
+    elif any(cond not in str(upload.get("if") or "") for cond in (
+            "steps.setup.outcome == 'failure'", "steps.app-token.outcome == 'failure'")):
+        problems.append("the report upload skips a run stopped at the setup check or the token step, so it "
+                        "leaves no report (report upload on setup)")
     for name, job in ((doc or {}).get("jobs") or {}).items():
         # The job's own keys too: a job-level continue-on-error turns the
         # poster's exit 1 green as surely as a step-level one.
@@ -236,6 +246,14 @@ def check_fail_loud(text):
         ("report", lambda d: [st.__setitem__("run", st["run"].replace(" --report post-report.json", ""))
                               for st in d["jobs"]["post"]["steps"]
                               if "--report post-report.json" in str(st.get("run") or "")]),
+        ("setup check report", lambda d: [st.__setitem__("run", st["run"].replace(" --report post-report.json", ""))
+                                          for st in d["jobs"]["post"]["steps"] if "check-setup" in str(st.get("run") or "")]),
+        ("token failure report", lambda d: [st.__setitem__("run", st["run"].replace(" --report post-report.json", ""))
+                                            for st in d["jobs"]["post"]["steps"]
+                                            if "explain-mint-failure" in str(st.get("run") or "")]),
+        ("report upload on setup", lambda d: [st.__setitem__("if", st["if"].replace(
+            " || steps.setup.outcome == 'failure'", "")) for st in d["jobs"]["post"]["steps"]
+            if (st.get("with") or {}).get("name") == REPORT_ARTIFACT]),
         ("report upload gating", lambda d: [st.pop("if") for st in d["jobs"]["post"]["steps"]
                                             if (st.get("with") or {}).get("name") == REPORT_ARTIFACT]),
     ] + [
