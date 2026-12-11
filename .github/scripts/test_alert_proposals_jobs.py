@@ -155,7 +155,7 @@ class Select(unittest.TestCase):
 
 
 class Publish(unittest.TestCase):
-    def run_pub(self, proposal, verdict=None, git=None, live=True):
+    def run_pub(self, proposal, verdict=None, git=None):
         git = git or FakeGit()
         with tempfile.TemporaryDirectory() as d:
             c = cls()
@@ -164,8 +164,7 @@ class Publish(unittest.TestCase):
                     proposal if isinstance(proposal, str)
                     else json.dumps(proposal))
             v = {c["class_key"]: verdict} if verdict else {}
-            out = pub.process([c], {c["class_key"]} if live else set(), d, v,
-                              git)
+            out = pub.process([c], d, v, git)
             return out[0]["outcome"], git
 
     def test_remediation_draft_has_no_number(self):
@@ -207,8 +206,30 @@ class Publish(unittest.TestCase):
         out, git = self.run_pub(p)
         self.assertEqual((out, git.opened), ("needs-owner", []))
 
-    def test_stale_class_skipped(self):
-        self.assertEqual(self.run_pub(None, live=False)[0], "stale")
+    def test_no_unreachable_staleness_branch(self):
+        # T-MF17: the 'class no longer live' branch read the same classes
+        # select used, so it could never fire; it is gone. main publishes
+        # from selection.json alone (no classes.json), and no outcome is
+        # "stale".
+        import inspect
+        self.assertNotIn("live_keys", inspect.signature(pub.process).parameters)
+        self.assertNotIn('"stale"', inspect.getsource(pub))
+        p = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "needs_owner",
+             "summary": "x"}
+        with tempfile.TemporaryDirectory() as d, \
+                tempfile.TemporaryDirectory() as props:
+            alert_proposal.write_handoff(os.path.join(d, "selection.json"), {
+                "selected": [cls()], "record": alert_class.empty_record(),
+                "skipped": {"cap": 0, "settled": 0, "open_proposal": 0}})
+            open(os.path.join(props, "aaaaaaaaaaaaaaaa.json"), "w").write(
+                json.dumps(p))
+            self.assertEqual(pub.main(env={
+                "HANDOFF_DIR": d, "PROPOSALS_DIR": props,
+                "GITHUB_STEP_SUMMARY": os.path.join(d, "s.md")},
+                api=FakeGit()), 0)
+            with open(os.path.join(d, "outcomes.json")) as fh:
+                self.assertEqual([o["outcome"] for o in json.load(fh)[
+                    "outcomes"]], ["needs-owner"])
 
     def test_publish_failure_and_bad_patch(self):
         p = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "remediation",
@@ -264,25 +285,68 @@ class Publish(unittest.TestCase):
 
 
 class Precondition(unittest.TestCase):
-    def test_verdict_only_for_the_entry_the_patch_adds(self):
-        import alert_proposals_precondition as pc
+    OLD = {"id": "old", "rule_id": "r1", "reason": "false positive"}
+    SIB = {"id": "sib", "rule_id": "r2", "reason": "won't fix"}
+    NEW = {"id": "new-entry", "rule_id": "r3", "reason": "false positive"}
+    ADD = ('diff --git a/r b/r\n--- a/r\n+++ b/r\n@@ -1 +1 @@\n'
+           '+  {"id": "new-entry"}\n')
+
+    def tree(self, patched):
+        """A checkout whose register is [OLD, SIB] before the patch and
+        `patched` after it."""
+        base = [self.OLD, self.SIB]
 
         class Tree:
+            applied = False
+
             def apply(self, patch):
+                self.applied = True
                 return True
 
             def restore(self):
-                pass
+                self.applied = False
 
-        add = ('diff --git a/r b/r\n--- a/r\n+++ b/r\n@@ -1 +1 @@\n'
-               '+  {"id": "new-entry"}\n')
+            def read(self, path):
+                return json.dumps(patched if self.applied else base)
+        return Tree()
+
+    def verdict(self, patched, entry_id="new-entry"):
+        import alert_proposals_precondition as pc
         ran = []
         run = lambda eid: ran.append(eid) or ("pass", "ok")  # noqa: E731
-        obj = {"kind": "register_entry", "patch": add, "entry_id": "old"}
-        self.assertEqual(pc.verdict_for(obj, Tree(), run)[0], "fail")
-        self.assertEqual(ran, [])
-        obj["entry_id"] = "new-entry"
-        self.assertEqual(pc.verdict_for(obj, Tree(), run)[0], "pass")
+        obj = {"kind": "register_entry", "patch": self.ADD,
+               "entry_id": entry_id}
+        return pc.verdict_for(obj, self.tree(patched), run), ran
+
+    def test_verdict_only_for_the_entry_the_patch_adds(self):
+        (v, _), ran = self.verdict([self.OLD, self.SIB, self.NEW], "old")
+        self.assertEqual((v, ran), ("fail", []))
+        (v, _), ran = self.verdict([self.OLD, self.SIB, self.NEW])
+        self.assertEqual((v, ran), ("pass", ["new-entry"]))
+
+    def test_sibling_modified_fails(self):
+        # T-MF18: a sibling entry changed alongside the named one.
+        sib = dict(self.SIB, reason="false positive")
+        (v, d), ran = self.verdict([self.OLD, sib, self.NEW])
+        self.assertEqual((v, ran), ("fail", []))
+        self.assertIn("other than the named", d)
+
+    def test_sibling_removed_fails(self):
+        (v, _), ran = self.verdict([self.OLD, self.NEW])
+        self.assertEqual((v, ran), ("fail", []))
+
+    def test_extra_entry_added_fails(self):
+        extra = {"id": "extra", "rule_id": "r4", "reason": "won't fix"}
+        (v, _), ran = self.verdict([self.OLD, self.SIB, self.NEW, extra])
+        self.assertEqual((v, ran), ("fail", []))
+
+    def test_named_entry_added_twice_fails(self):
+        (v, _), ran = self.verdict([self.OLD, self.SIB, self.NEW, self.NEW])
+        self.assertEqual((v, ran), ("fail", []))
+
+    def test_unreadable_register_fails(self):
+        (v, _), ran = self.verdict({"not": "a list"})
+        self.assertEqual((v, ran), ("fail", []))
 
 
 class Record(unittest.TestCase):
@@ -325,6 +389,40 @@ class Record(unittest.TestCase):
                 "GITHUB_STEP_SUMMARY": summ}), 0)
             self.assertTrue(os.path.exists(os.path.join(r, rec.RECORD_FILE)))
             self.assertIn("ratio", open(summ).read())
+
+    def _selection(self, d):
+        settled = {"class_key": "a" * 16, "fingerprint": "b" * 16,
+                   "state": "settled", "failures": 0, "settled_at": "",
+                   "reason": "closed"}
+        alert_proposal.write_handoff(os.path.join(d, "selection.json"), {
+            "selected": [], "record": {"classes": [settled]},
+            "skipped": {"cap": 0, "settled": 1, "open_proposal": 0}})
+        return settled
+
+    def test_absent_outcomes_still_writes_select_record(self):
+        # T-MF16: publish skipped (failed precondition job) leaves no
+        # outcomes.json; select's settled state must still be recorded.
+        with tempfile.TemporaryDirectory() as d, \
+                tempfile.TemporaryDirectory() as r:
+            settled = self._selection(d)
+            summ = os.path.join(d, "summary.md")
+            self.assertEqual(rec.main(env={
+                "HANDOFF_DIR": d, "RECORD_DIR": r,
+                "GITHUB_STEP_SUMMARY": summ}), 0)
+            with open(os.path.join(r, rec.RECORD_FILE)) as fh:
+                self.assertEqual(json.load(fh), {"classes": [settled]})
+            self.assertIn("outcomes: none", open(summ).read())
+
+    def test_malformed_outcomes_keeps_select_record_and_fails(self):
+        with tempfile.TemporaryDirectory() as d, \
+                tempfile.TemporaryDirectory() as r:
+            settled = self._selection(d)
+            open(os.path.join(d, "outcomes.json"), "w").write("{")
+            self.assertEqual(rec.main(env={
+                "HANDOFF_DIR": d, "RECORD_DIR": r,
+                "GITHUB_STEP_SUMMARY": os.path.join(d, "s.md")}), 1)
+            with open(os.path.join(r, rec.RECORD_FILE)) as fh:
+                self.assertEqual(json.load(fh), {"classes": [settled]})
 
     def test_handoff_with_number_is_refused(self):
         with tempfile.TemporaryDirectory() as d:

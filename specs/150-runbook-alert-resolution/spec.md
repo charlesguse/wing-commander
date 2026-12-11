@@ -190,7 +190,7 @@ exposes no secret in any output.
 ### Edge Cases
 
 - The alert listing fails or is incomplete: the run fails visibly and proposes nothing, rather than reading it as "no alerts".
-- An alert is dismissed, fixed or reopened by a maintainer between the listing and the publish: the publishing job does not act on a stale proposal for a class that no longer has an open unmatched alert.
+- An alert is dismissed, fixed or reopened by a maintainer between the listing and the publish: the publishing job does not re-read the alerts (it holds no code-scanning permission), so it may still open a draft proposal for that class; the draft is never merged or acted on without the owner, and closing it records the class as settled (owner decision on PR #1629, 2026-12-11).
 - A maintainer reopened an alert this workflow dismissed: it stays open (spec 138's FR-011a). It still matches the entry that dismissed it, so it is not an unmatched alert, and it is left out of the agent layer's input; the reopen is the maintainer's call.
 - The agent proposes a register entry whose precondition (an existing script, or a new one the proposal adds) does not pass against the proposal's tree in the credential-free precondition job, or does not exist: the draft pull request is not opened, and the class is counted as needing the owner.
 - The agent proposes a remediation that touches files outside the alert's location or touches the rules agents run under (`CLAUDE.md`, `.claude/`, `.specify/memory/`): the draft is not opened, and the class is counted as needing the owner.

@@ -1,0 +1,8 @@
+[
+  {
+    "covers_spec_sha256": "eab2ef0f76d3191abd8e747ce529c8adc1625543cdc21a124d8aa3c8f0e5e84a",
+    "text": "T-MF17 (owner feedback on PR #1629): the publish staleness check could never fire, and the owner allowed removing it along with every claim it exists. The Edge Cases line about an alert fixed between listing and publish now says what the shipped publisher does: it does not re-read alerts, may open a draft the owner closes, and closing it records the class settled.",
+    "stage": "implement",
+    "at": "2026-12-11T12:00:00Z"
+  }
+]

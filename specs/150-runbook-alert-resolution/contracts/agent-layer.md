@@ -25,7 +25,7 @@ Strict JSON read as data; unknown keys, wrong types or any alert-number-shaped s
 2. Parseable but out-of-shape, wrong class, out-of-location or rules-file patch, workflow-file remediation, failing/missing precondition verdict → class settled `needs_owner` at once.
 3. `kind=needs_owner` → counted, nothing published.
 4. Otherwise: branch `alert-proposal/<class_key>`, draft PR to main, label `alert-proposal`, body contains the marker `<!-- alert-class: KEY fingerprint: FP -->`, summary, rule id and location (file/job/step); title `Alert proposal: <rule id> in <file>`. No alert number anywhere.
-5. Before publishing re-read open alerts for the class's rule (via the read artifact's freshness check: the class must still appear in a re-run of the reader's query) — a class with no open unmatched alert is skipped as stale.
+5. No staleness check: `publish` holds no code-scanning permission and does not re-read open alerts, so a class whose alerts were fixed or dismissed after `read` may still get a draft. The draft is never merged or acted on without the owner, and closing it records the class settled (owner decision on PR #1629, 2026-12-11; the earlier check compared against the same `read` output `select` used and could never fire).
 
 ## Run summary
 Proposed (remediation / register entry), needs-owner, skipped (cap, settled, open proposal), failures, ratio proposed/(proposed+needs-owner). Counts only.
