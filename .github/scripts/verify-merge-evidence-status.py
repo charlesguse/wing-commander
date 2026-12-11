@@ -187,12 +187,13 @@ def fail_loud_problems(doc):
                    and (s.get("with") or {}).get("name") == REPORT_ARTIFACT), None)
     if upload is None or "post-report.json" not in str((upload.get("with") or {}).get("path") or ""):
         problems.append("`post` does not upload post-report.json as {0} (report upload)".format(REPORT_ARTIFACT))
-    elif "!cancelled()" not in str(upload.get("if") or "") or \
-            "steps.post.outcome == 'failure'" not in str(upload.get("if") or ""):
-        # Naming the failed outcome, not only steps.post.outcome: a gate on
-        # `== 'success'` alone would drop the report of exactly the failed run.
-        problems.append("the report upload is not gated !cancelled() on the post step having run, failed "
-                        "included, so a failed post would leave no report (report upload gating)")
+    elif "!cancelled()" not in str(upload.get("if") or "") or any(
+            "steps.post.outcome == '{0}'".format(o) not in str(upload.get("if") or "")
+            for o in ("success", "failure")):
+        # Naming both outcomes, not only steps.post.outcome: a gate on one of
+        # them alone drops the report of every run that ended the other way.
+        problems.append("the report upload is not gated !cancelled() on the post step having run, passed "
+                        "or failed, so a run would leave no report (report upload gating)")
     for name, job in ((doc or {}).get("jobs") or {}).items():
         # The job's own keys too: a job-level continue-on-error turns the
         # poster's exit 1 green as surely as a step-level one.
@@ -237,11 +238,13 @@ def check_fail_loud(text):
                               if "--report post-report.json" in str(st.get("run") or "")]),
         ("report upload gating", lambda d: [st.pop("if") for st in d["jobs"]["post"]["steps"]
                                             if (st.get("with") or {}).get("name") == REPORT_ARTIFACT]),
-        # Still names !cancelled() and steps.post.outcome, but drops the
-        # report of a failed post.
-        ("report upload gating", lambda d: [st.__setitem__("if", "${{ !cancelled() && steps.post.outcome == 'success' }}")
-                                            for st in d["jobs"]["post"]["steps"]
-                                            if (st.get("with") or {}).get("name") == REPORT_ARTIFACT]),
+    ] + [
+        # Each still names !cancelled() and steps.post.outcome, but drops
+        # the report of a post that ended the other way.
+        ("report upload gating", lambda d, o=o: [
+            st.__setitem__("if", "${{{{ !cancelled() && steps.post.outcome == '{0}' }}}}".format(o))
+            for st in d["jobs"]["post"]["steps"] if (st.get("with") or {}).get("name") == REPORT_ARTIFACT])
+        for o in ("success", "failure")
     ]
     for expect, mutate in mutations:
         mutated = yaml.safe_load(text)
