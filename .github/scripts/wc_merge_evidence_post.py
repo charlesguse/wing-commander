@@ -120,15 +120,19 @@ def prior_state(statuses, slug):
     return None
 
 
-def run_post(entries, slug, read_head, read_statuses, post_status, log=print):
+def run_post(entries, slug, read_head, read_statuses, post_status, log=print, results=None):
     """Act on each entry whose head is still current. The three reads/writes
     are passed in, so a test never reaches GitHub. Returns one result per
     entry: the entry plus `prior`, `action` (one of ACTIONS) and `detail`.
-    A result whose action is `problem` fails the run (see main)."""
-    results = []
+    A result whose action is `problem` fails the run (see main).
+
+    Results are appended to `results` (when given) as each entry starts, so a
+    caller that catches an unexpected error still has every row acted on so
+    far; the entry it stopped at reads `problem`, never `no change`."""
+    results = [] if results is None else results
     for entry in entries:
         pr, head = entry["pr"], entry["head"]
-        result = dict(entry, prior=None, action="no change", detail="")
+        result = dict(entry, prior=None, action="problem", detail=STOPPED_HERE)
         results.append(result)
         current = read_head(pr)
         if current is None:
@@ -150,6 +154,7 @@ def run_post(entries, slug, read_head, read_statuses, post_status, log=print):
         result["prior"] = prior_state(statuses, slug)
         state = action_for(result["prior"], entry["outcome"])
         if state is None:
+            result.update(action="no change", detail="")
             continue
         if state not in STATES:
             raise ValueError("refusing to post state {0!r}".format(state))
@@ -165,6 +170,7 @@ def run_post(entries, slug, read_head, read_statuses, post_status, log=print):
     return results
 
 
+STOPPED_HERE = "the poster stopped at an unexpected error on this entry"
 ACTIONS = ("posted success", "posted failure", "no change", "skipped: head moved", "problem")
 REPORT_ARTIFACT = "merge-evidence-status-report"
 SETUP_DOC = "docs/setup.md, section 6"
@@ -200,7 +206,7 @@ def plan_markdown(plan, entries, problems):
     else:
         lines.append("No open pull request into the default branch.")
     if problems:
-        lines += ["", "**Plan problems:**", ""] + ["- {0}".format(p) for p in problems]
+        lines += ["", "**Plan problems:**", ""] + ["- {0}".format(_cell(p)) for p in problems]
     return "\n".join(lines) + "\n"
 
 
@@ -227,7 +233,7 @@ def report_markdown(report):
                 r["pr"], r["head"][:12], r["outcome"], _cell(r["first_unmet"]), _cell(r["prior"]),
                 r["action"], _cell(r["detail"])))
     if problems:
-        lines += ["", "**Problems:**", ""] + ["- {0}".format(p) for p in problems]
+        lines += ["", "**Problems:**", ""] + ["- {0}".format(_cell(p)) for p in problems]
     lines += ["", "The `{0}` artifact holds this table as `post-report.md`, the same as JSON in "
               "`post-report.json`, and the plan it read.".format(REPORT_ARTIFACT)]
     return "\n".join(lines) + "\n"
@@ -335,7 +341,11 @@ def main(argv=None, gh=None):
         # re-validates the same plan, acts on every whole entry and fails then.
         for line in problems:
             print("::error::merge-evidence-post: {0}".format(line))
-        _append_summary(plan_markdown(plan, entries, problems))
+        try:
+            _append_summary(plan_markdown(plan, entries, problems))
+        except Exception as exc:  # noqa: BLE001 -- a summary must never skip `post`
+            print("::error::merge-evidence-post: the plan summary could not be written ({0}: {1})".format(
+                type(exc).__name__, exc))
         return 0
 
     report = {"schema": 1, "app_slug": args.app_slug or None, "results": [], "problems": list(problems),
@@ -378,17 +388,18 @@ def main(argv=None, gh=None):
         gh(["api", "-X", "POST", "repos/{0}/statuses/{1}".format(repo, sha), "-f", "state=" + state,
             "-f", "context=" + STATUS_CONTEXT, "-f", "description=" + description])
 
+    crash = None
     try:
-        report["results"] = run_post(entries, args.app_slug, read_head, read_statuses, post_status)
+        run_post(entries, args.app_slug, read_head, read_statuses, post_status, results=report["results"])
     except Exception as exc:  # noqa: BLE001 -- the report must exist for the upload; the run still fails
-        report["problems"].append("the poster stopped at an unexpected error ({0}: {1}); entries after it were "
-                                  "not acted on".format(type(exc).__name__, exc))
-        print("::error::merge-evidence-post: {0}".format(report["problems"][-1]))
-        write_report(report, args.report)
+        crash = "the poster stopped at an unexpected error ({0}: {1}); entries after it were not acted on".format(
+            type(exc).__name__, exc)
+        print("::error::merge-evidence-post: {0}".format(crash))
         traceback.print_exc()
-        return 1
     report["problems"] += ["#{0}: {1}".format(r["pr"], r["detail"]) for r in report["results"]
                            if r["action"] == "problem"]
+    if crash:
+        report["problems"].append(crash)
     write_report(report, args.report)
     if report["problems"]:
         print("merge-evidence-post: {0} problem(s); the run fails (the job summary and the {1} artifact "

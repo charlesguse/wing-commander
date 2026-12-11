@@ -260,6 +260,35 @@ class Main(unittest.TestCase):
             self.assertIn("RuntimeError: boom", " ".join(json.load(fh)["problems"]))
         self.assertTrue(os.path.exists(os.path.join(self.tmp, "post-report.md")))
 
+    def test_an_unexpected_error_keeps_the_rows_already_acted_on(self):
+        # Review pass 2: a crash mid-loop reported no rows and "0 posted"
+        # while earlier entries had been posted.
+        plan = copy.deepcopy(self.PLAN)
+        plan["entries"].append({"pr": 8, "head": "c" * 40, "outcome": "pass", "first_unmet": None})
+        base, _calls = self._gh({7: HEAD})
+
+        def gh(args):
+            if args[1].endswith("/pulls/8"):
+                raise RuntimeError("boom")
+            return base(args)
+        with mock.patch("traceback.print_exc"):
+            self.assertEqual(self._run(plan, gh), 1)
+        with open(self.report, encoding="utf-8") as fh:
+            report = json.load(fh)
+        self.assertEqual([(r["pr"], r["action"]) for r in report["results"]],
+                         [(7, "posted success"), (8, "problem")])
+        self.assertIn("RuntimeError: boom", " ".join(report["problems"]))
+
+    def test_a_summary_that_cannot_be_written_does_not_fail_the_verdicts_job(self):
+        # Review pass 2: any exit 1 from summarize-plan skips `post`.
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch("builtins.print"), \
+                mock.patch.object(post, "plan_markdown", side_effect=RuntimeError("boom")):
+            self.assertEqual(post.main(["summarize-plan", "--plan", self._plan(self.PLAN)], gh=self._gh({})[0]), 0)
+
+    def test_problem_lines_are_escaped_in_markdown(self):
+        report = {"results": [], "problems": ["a | b\nc"], "app_slug": "app"}
+        self.assertIn("- a \\| b c", post.report_markdown(report))
+
 
 class ExplainMintFailure(unittest.TestCase):
     def test_names_a_transient_github_failure_too(self):

@@ -21,9 +21,9 @@ its post/overwrite table and its plan validation, so a passing status can only
 follow a passing verdict, and never `pending` or `error`.
 
 It also holds the workflow to failing loudly: the App's settings are checked
-by name before the token step, no step tolerates its own failure, nothing is
-gated always(), and the post job uploads its report even when the post step
-failed (fail_loud_problems, proven against mutations of the real workflow);
+by name before the token step, no job or step tolerates its own failure,
+nothing is gated always(), and the post job uploads its report even when the
+post step failed (fail_loud_problems, proven against mutations of the real workflow);
 and the poster fails the run on an unreadable head, a refused post, an empty
 App slug or an empty token.
 
@@ -177,6 +177,14 @@ def fail_loud_problems(doc):
         problems.append("the report upload is not gated !cancelled() on the post step having run, so a failed "
                         "post would leave no report (report upload gating)")
     for name, job in ((doc or {}).get("jobs") or {}).items():
+        # The job's own keys too: a job-level continue-on-error turns the
+        # poster's exit 1 green as surely as a step-level one.
+        if isinstance(job, dict):
+            if job.get("continue-on-error") not in (None, False):
+                problems.append("job `{0}` tolerates its own failure (job continue-on-error)".format(name))
+            cond = str(job.get("if") or "")
+            if "always()" in cond or ("success()" in cond and "failure()" in cond):
+                problems.append("job `{0}` is gated always() (job always)".format(name))
         for step in _steps(job):
             label = step.get("name") or step.get("uses") or step.get("run")
             if step.get("continue-on-error") not in (None, False):
@@ -202,6 +210,8 @@ def check_fail_loud(text):
             st for st in d["jobs"]["post"]["steps"] if (st.get("with") or {}).get("name") != REPORT_ARTIFACT]),
         "continue-on-error": lambda d: d["jobs"]["post"]["steps"][-1].__setitem__("continue-on-error", True),
         "always": lambda d: d["jobs"]["verdicts"]["steps"][-1].__setitem__("if", "always()"),
+        "job continue-on-error": lambda d: d["jobs"]["post"].__setitem__("continue-on-error", True),
+        "job always": lambda d: d["jobs"]["post"].__setitem__("if", "always()"),
         "report": lambda d: [st.__setitem__("run", st["run"].replace(" --report post-report.json", ""))
                              for st in d["jobs"]["post"]["steps"] if "--report post-report.json" in str(st.get("run") or "")],
         "report upload gating": lambda d: [st.pop("if") for st in d["jobs"]["post"]["steps"]

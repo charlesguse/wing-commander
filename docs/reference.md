@@ -330,9 +330,9 @@ Two jobs split the work: `verdicts` reads with `github.token` and writes a plan;
 `merge-evidence-status` environment, and writes nothing but that status. It
 checks out the default branch only. It fails rather than passing having done
 less: a missing App client id or key fails before the token step, naming the
-setting; a refused credential, an unreadable head or status, a malformed plan
-entry or a refused post fails the run once every other pull request has been
-handled. A head that moved since the plan is not a failure. Each run's job
+setting, and a refused credential fails at the token step; either way nothing
+is read or posted. An unreadable head or status, a malformed plan entry or a
+refused post fails the run once every other pull request has been handled. A head that moved since the plan is not a failure. Each run's job
 summary has a table per pull request (verdict, prior status, action), and the
 `merge-evidence-status-report` artifact (kept 7 days) holds the same as
 `post-report.json` and `post-report.md` with the plan it read. Nothing requires the status until the owner
