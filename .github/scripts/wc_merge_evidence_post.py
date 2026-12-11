@@ -202,7 +202,7 @@ def plan_markdown(plan, entries, problems):
             lines.append("| #{0} | `{1}` | {2} | {3} |".format(e["pr"], e["head"][:12], e["outcome"],
                                                              _cell(e["first_unmet"])))
     elif plan is None:
-        lines.append("The plan could not be read, so nothing in it can be summarized.")
+        lines.append("The plan could not be read, or is not a schema 1 plan, so nothing in it can be summarized.")
     else:
         lines.append("No open pull request into the default branch.")
     if problems:
@@ -289,6 +289,10 @@ def _load_plan(path):
     except (OSError, ValueError) as exc:
         return None, [], ["the plan {0} is unreadable ({1})".format(path, exc)]
     entries, problems = validate_plan(plan)
+    if not isinstance(plan, dict) or plan.get("schema") != 1 or not isinstance(plan.get("entries"), list):
+        # Rejected whole: read like an unreadable plan, never as "no open
+        # pull request" or as a partial run.
+        return None, [], problems
     return plan, entries, problems
 
 
@@ -396,8 +400,9 @@ def main(argv=None, gh=None):
             type(exc).__name__, exc)
         print("::error::merge-evidence-post: {0}".format(crash))
         traceback.print_exc()
+    # The row a crash stopped at is the crash line itself, counted once.
     report["problems"] += ["#{0}: {1}".format(r["pr"], r["detail"]) for r in report["results"]
-                           if r["action"] == "problem"]
+                           if r["action"] == "problem" and not (crash and r["detail"] == STOPPED_HERE)]
     if crash:
         report["problems"].append(crash)
     write_report(report, args.report)

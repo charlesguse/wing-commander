@@ -4,6 +4,7 @@ pending/error, a head that moved is dropped."""
 import copy
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -117,6 +118,7 @@ class FailsLoudly(unittest.TestCase):
 class Main(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.summary = os.path.join(self.tmp, "summary.md")
         self.report = os.path.join(self.tmp, "post-report.json")
         self.env = {"GH_TOKEN": "t", "GITHUB_STEP_SUMMARY": self.summary, "GITHUB_REPOSITORY": "o/r"}
@@ -246,7 +248,7 @@ class Main(unittest.TestCase):
 
     def test_a_malformed_pull_request_response_is_a_problem(self):
         def gh(args):
-            return "[]" if "/pulls/" in args[1] else "[]"
+            return "[]"
         self.assertEqual(self._run(self.PLAN, gh), 1)
         with open(self.report, encoding="utf-8") as fh:
             self.assertEqual([r["action"] for r in json.load(fh)["results"]], ["problem"])
@@ -284,6 +286,44 @@ class Main(unittest.TestCase):
         with mock.patch.dict(os.environ, self.env, clear=True), mock.patch("builtins.print"), \
                 mock.patch.object(post, "plan_markdown", side_effect=RuntimeError("boom")):
             self.assertEqual(post.main(["summarize-plan", "--plan", self._plan(self.PLAN)], gh=self._gh({})[0]), 0)
+
+    def test_a_rejected_plan_is_not_summarized_as_no_open_pr(self):
+        # Review pass 3: a plan that parses but is not schema 1 read as
+        # "0 open pull request(s) ... No open pull request".
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch("builtins.print"):
+            post.main(["summarize-plan", "--plan", self._plan({"schema": 2, "entries": []})], gh=self._gh({})[0])
+        with open(self.summary, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertNotIn("No open pull request", text)
+        self.assertIn("not a schema 1 plan", text)
+
+    def test_a_rejected_plan_does_not_claim_entries_were_acted_on(self):
+        # Review pass 3: the post summary said "Every entry that could be
+        # read was still acted on" for a plan rejected whole.
+        gh, calls = self._gh({7: HEAD})
+        self.assertEqual(self._run({"schema": 2, "entries": []}, gh), 1)
+        with open(self.summary, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertNotIn("still acted on", text)
+        self.assertIn("nothing was read or posted", text)
+        self.assertEqual(calls, [])
+
+    def test_an_unexpected_error_is_counted_once(self):
+        # Review pass 3: the row a crash stopped at and the crash line were
+        # both listed, so one fault read "2 problem(s)".
+        base, _calls = self._gh({7: HEAD})
+
+        def gh(args):
+            if args[1].endswith("/pulls/7"):
+                raise RuntimeError("boom")
+            return base(args)
+        with mock.patch("traceback.print_exc"):
+            self.assertEqual(self._run(self.PLAN, gh), 1)
+        with open(self.report, encoding="utf-8") as fh:
+            report = json.load(fh)
+        self.assertEqual(len(report["problems"]), 1, report["problems"])
+        self.assertIn("RuntimeError: boom", report["problems"][0])
+        self.assertEqual([r["action"] for r in report["results"]], ["problem"])
 
     def test_problem_lines_are_escaped_in_markdown(self):
         report = {"results": [], "problems": ["a | b\nc"], "app_slug": "app"}
