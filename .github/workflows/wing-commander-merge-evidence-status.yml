@@ -38,12 +38,14 @@ run-name: >-
 #
 # Outputs, for review: each job writes its table to the job summary, and
 # `post` uploads the `merge-evidence-status-report` artifact (post-report.json,
-# post-report.md and the plan it read), kept 7 days.
+# post-report.md and the plan it read), kept 7 days, also when the run
+# stopped at the setup check or the token step.
 #
 # Step gating: the pause output gates every later step under the default
 # success(), with two exceptions and no always(): "Explain a refused
 # credential" runs on failure() of the token step only, and "Upload the
-# report" runs under !cancelled() whenever "Post the statuses" ran, so a run
+# report" runs under !cancelled() whenever "Post the statuses" ran or the
+# setup check or the token step failed (both write the report too), so a run
 # that failed still leaves its report.
 on:
   schedule:
@@ -151,12 +153,13 @@ jobs:
       # with the action's generic "input must be set". The key's value never
       # reaches the step: only whether it is set.
       - name: Check the posting App is set up
+        id: setup
         if: steps.pause.outputs.paused != 'true'
         shell: bash
         env:
           APP_CLIENT_ID: ${{ vars.WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_CLIENT_ID }}
           APP_PRIVATE_KEY_SET: ${{ secrets.WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_PRIVATE_KEY != '' }}
-        run: python3 -I .github/scripts/wc_merge_evidence_post.py check-setup
+        run: python3 -I .github/scripts/wc_merge_evidence_post.py check-setup --plan post-plan.json --report post-report.json
 
       - name: Mint the posting App's token, limited to commit statuses
         id: app-token
@@ -167,11 +170,12 @@ jobs:
           private-key: ${{ secrets.WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_PRIVATE_KEY }}
           permission-statuses: write
 
-      # The job already failed at the token step; this only says why.
+      # The job already failed at the token step; this only says why, and
+      # writes the report so the run still has its artifact.
       - name: Explain a refused credential
         if: failure() && steps.app-token.outcome == 'failure'
         shell: bash
-        run: python3 -I .github/scripts/wc_merge_evidence_post.py explain-mint-failure
+        run: python3 -I .github/scripts/wc_merge_evidence_post.py explain-mint-failure --plan post-plan.json --report post-report.json
 
       - name: Post the statuses
         id: post
@@ -186,7 +190,7 @@ jobs:
       # `overwrite: true` -- see wing-commander-proof-list.yml: a re-run keeps
       # the run id, and upload-artifact refuses a name that already exists in it.
       - name: Upload the report
-        if: ${{ !cancelled() && (steps.post.outcome == 'success' || steps.post.outcome == 'failure') }}
+        if: ${{ !cancelled() && (steps.post.outcome == 'success' || steps.post.outcome == 'failure' || steps.setup.outcome == 'failure' || steps.app-token.outcome == 'failure') }}
         uses: actions/upload-artifact@v7
         with:
           name: merge-evidence-status-report

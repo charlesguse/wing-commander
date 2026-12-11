@@ -325,6 +325,43 @@ class Main(unittest.TestCase):
         self.assertIn("RuntimeError: boom", report["problems"][0])
         self.assertEqual([r["action"] for r in report["results"]], ["problem"])
 
+    def _stopped_early(self, command, env):
+        # Review pass 3: a run stopped at the setup check or the token step
+        # left no report, so no artifact, though Charlie asked for one on runs.
+        plan = self._plan(self.PLAN)
+        with mock.patch.dict(os.environ, dict(env, GITHUB_STEP_SUMMARY=self.summary), clear=True), \
+                mock.patch("builtins.print"):
+            code = post.main([command, "--plan", plan, "--report", self.report])
+        with open(self.report, encoding="utf-8") as fh:
+            report = json.load(fh)
+        with open(os.path.join(self.tmp, "post-report.md"), encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertTrue(report["refused"])
+        self.assertEqual(report["results"], [])
+        self.assertEqual(report["plan_computed_at"], self.PLAN["computed_at"])
+        self.assertIn("nothing was read or posted", text)
+        with open(self.summary, encoding="utf-8") as fh:
+            self.assertEqual(fh.read().count("## Merge-evidence status"), 1)
+        return code, report, text
+
+    def test_a_failed_setup_check_writes_the_report(self):
+        code, report, text = self._stopped_early("check-setup", {"APP_PRIVATE_KEY_SET": "true"})
+        self.assertEqual(code, 1)
+        self.assertIn("APP_CLIENT_ID", report["problems"][0])
+        self.assertIn(post.SETUP_DOC, text)
+
+    def test_a_token_that_was_not_minted_writes_the_report(self):
+        code, report, text = self._stopped_early("explain-mint-failure", {})
+        self.assertEqual(code, 0)
+        self.assertIn("could not be minted", report["problems"][0])
+        self.assertIn("GitHub's API failed", text)
+
+    def test_a_passing_setup_check_writes_no_report(self):
+        with mock.patch.dict(os.environ, {"APP_CLIENT_ID": "Iv23", "APP_PRIVATE_KEY_SET": "true"}, clear=True), \
+                mock.patch("builtins.print"):
+            self.assertEqual(post.main(["check-setup", "--plan", self._plan(self.PLAN), "--report", self.report]), 0)
+        self.assertFalse(os.path.exists(self.report))
+
     def test_problem_lines_are_escaped_in_markdown(self):
         report = {"results": [], "problems": ["a | b\nc"], "app_slug": "app"}
         self.assertIn("- a \\| b c", post.report_markdown(report))

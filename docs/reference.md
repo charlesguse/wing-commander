@@ -335,7 +335,8 @@ is read or posted. An unreadable head or status, a malformed plan entry or a
 refused post fails the run once every other pull request has been handled. A head that moved since the plan is not a failure. Each run's job
 summary has a table per pull request (verdict, prior status, action), and the
 `merge-evidence-status-report` artifact (kept 7 days) holds the same as
-`post-report.json` and `post-report.md` with the plan it read. Nothing requires the status until the owner
+`post-report.json` and `post-report.md` with the plan it read, also for a run
+that stopped at the setup check or the token step. Nothing requires the status until the owner
 applies `.github/rulesets/main-merge-evidence.json`
 ([docs/setup.md](setup.md#6-optional-enforce-the-merge-evidence-verdict-spec-147));
 nothing in this repository applies it.

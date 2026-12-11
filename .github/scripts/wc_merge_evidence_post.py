@@ -45,8 +45,12 @@ when Actions sets it. The workflow uploads both, with the plan, as the
 
     python3 -I wc_merge_evidence_post.py --plan post-plan.json --app-slug SLUG --report post-report.json
     python3 -I wc_merge_evidence_post.py summarize-plan --plan post-plan.json
-    python3 -I wc_merge_evidence_post.py check-setup          # APP_CLIENT_ID, APP_PRIVATE_KEY_SET
-    python3 -I wc_merge_evidence_post.py explain-mint-failure
+    python3 -I wc_merge_evidence_post.py check-setup --plan post-plan.json --report post-report.json
+    python3 -I wc_merge_evidence_post.py explain-mint-failure --plan post-plan.json --report post-report.json
+
+check-setup reads APP_CLIENT_ID and APP_PRIVATE_KEY_SET. When it fails, and
+when the token could not be minted, the same report is written (refused,
+no rows) so the artifact exists for those runs too.
 """
 import argparse
 import json
@@ -216,8 +220,8 @@ def report_markdown(report):
     posted = sum(1 for r in results if r["action"].startswith("posted "))
     lines = ["## Merge-evidence status", ""]
     if problems and report.get("refused"):
-        lines += ["**Failed:** {0} problem(s); see below. The poster refused to start, so nothing was "
-                  "read or posted.".format(len(problems)), ""]
+        lines += ["**Failed:** {0} problem(s); see below. The run stopped before acting on any entry, so "
+                  "nothing was read or posted.".format(len(problems)), ""]
     elif problems:
         lines += ["**Failed:** {0} problem(s); see below. Every entry that could be read was still "
                   "acted on.".format(len(problems)), ""]
@@ -234,6 +238,8 @@ def report_markdown(report):
                 r["action"], _cell(r["detail"])))
     if problems:
         lines += ["", "**Problems:**", ""] + ["- {0}".format(_cell(p)) for p in problems]
+    if report.get("note"):
+        lines += ["", report["note"]]
     lines += ["", "The `{0}` artifact holds this table as `post-report.md`, the same as JSON in "
               "`post-report.json`, and the plan it read.".format(REPORT_ARTIFACT)]
     return "\n".join(lines) + "\n"
@@ -266,11 +272,14 @@ def setup_markdown(problems):
     lines = ["## Merge-evidence status: the posting App is not set up", "",
              "Nothing was posted, and no other token stands in for the App's. Fix:", ""]
     lines += ["- {0}".format(p) for p in problems]
-    lines += ["", "Create the App (Commit statuses: Read and write, nothing else), install it on this repository, "
-              "and store its client id and private key in the `{0}` environment ({1}). To stop these runs "
-              "meanwhile, set the repository variable {2} to `true`.".format(
-                  STATUS_ENVIRONMENT, SETUP_DOC, STATUS_KILL_SWITCH)]
+    lines += ["", SETUP_FIX]
     return "\n".join(lines) + "\n"
+
+
+SETUP_FIX = ("Create the App (Commit statuses: Read and write, nothing else), install it on this repository, "
+             "and store its client id and private key in the `{0}` environment ({1}). To stop these runs "
+             "meanwhile, set the repository variable {2} to `true`.".format(
+                 STATUS_ENVIRONMENT, SETUP_DOC, STATUS_KILL_SWITCH))
 
 
 MINT_FAILURE = ("The posting App's token could not be minted, so nothing was posted and no other token stood in. "
@@ -296,8 +305,9 @@ def _load_plan(path):
     return plan, entries, problems
 
 
-def write_report(report, path):
-    """`path` (JSON) and its .md sibling, then the job summary."""
+def write_report(report, path, summary=True):
+    """`path` (JSON) and its .md sibling, then (unless `summary` is false)
+    the job summary."""
     text = report_markdown(report)
     if path:
         with open(path, "w", encoding="utf-8") as fh:
@@ -305,7 +315,29 @@ def write_report(report, path):
             fh.write("\n")
         with open(os.path.splitext(path)[0] + ".md", "w", encoding="utf-8") as fh:
             fh.write(text)
-    _append_summary(text)
+    if summary:
+        _append_summary(text)
+
+
+def _base_report(plan, slug):
+    return {"schema": 1, "app_slug": slug or None, "results": [], "problems": [],
+            "plan_computed_at": plan.get("computed_at") if isinstance(plan, dict) else None,
+            "default_branch": plan.get("default_branch") if isinstance(plan, dict) else None}
+
+
+def write_refusal_report(plan_path, report_path, problems, note):
+    """The report for a run stopped before the post step (setup or token):
+    refused, no rows, so the artifact exists for that run too. Its own
+    failure is annotated, never raised: the step already says why it failed."""
+    if not report_path:
+        return
+    try:
+        plan = _load_plan(plan_path)[0] if plan_path else None
+        report = dict(_base_report(plan, None), refused=True, problems=list(problems), note=note)
+        write_report(report, report_path, summary=False)
+    except Exception as exc:  # noqa: BLE001
+        print("::error::merge-evidence-post: the report could not be written ({0}: {1})".format(
+            type(exc).__name__, exc))
 
 
 def _gh(args):
@@ -331,10 +363,12 @@ def main(argv=None, gh=None):
         for line in problems:
             print("::error title=Posting App not set up::merge-evidence-post: {0} ({1})".format(line, SETUP_DOC))
         _append_summary(setup_markdown(problems))
+        write_refusal_report(args.plan, args.report, problems, SETUP_FIX)
         return 1
     if args.command == "explain-mint-failure":
         print("::error title=Posting App token not minted::merge-evidence-post: " + MINT_FAILURE)
         _append_summary("## Merge-evidence status: the posting App's token could not be minted\n\n" + MINT_FAILURE + "\n")
+        write_refusal_report(args.plan, args.report, ["the posting App's token could not be minted"], MINT_FAILURE)
         return 0
     if not args.plan:
         parser.error("--plan is required")
@@ -352,9 +386,7 @@ def main(argv=None, gh=None):
                 type(exc).__name__, exc))
         return 0
 
-    report = {"schema": 1, "app_slug": args.app_slug or None, "results": [], "problems": list(problems),
-              "plan_computed_at": plan.get("computed_at") if isinstance(plan, dict) else None,
-              "default_branch": plan.get("default_branch") if isinstance(plan, dict) else None}
+    report = dict(_base_report(plan, args.app_slug), problems=list(problems))
     refusals = []
     if not (args.app_slug or "").strip():
         refusals.append("no --app-slug: without the posting App's slug the poster cannot tell its own earlier "
