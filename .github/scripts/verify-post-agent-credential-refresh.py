@@ -599,6 +599,20 @@ EXEMPT_JOBS = {
         decided_by=(1350,),
         condition=_credential_free_ok,
     ),
+    # Spec 150, FR-010: the alert agent holds the model credential only.
+    (".github/workflows/propose-alert-resolutions.yml", "agent"): ExemptionEntry(
+        reason=(
+            "credential-free agent job (permissions: contents: read, no App "
+            "token minted) -- nothing to re-mint or refresh after the agent "
+            "(spec 150, FR-010)"),
+        issue=(),
+        permanent=True,
+        permanent_reason=(
+            "The alert proposal agent holds no write credential by design; "
+            "a credential-free job has no stale credential."),
+        decided_by=(1610,),
+        condition=_credential_free_ok,
+    ),
     (".github/workflows/cleanup.yml", "teardown-done"): ExemptionEntry(
         reason=(
             "wall-clock bound (timeout-minutes: 10) instead of the full "

@@ -38,7 +38,7 @@ PERMS = {
     "read": {"security-events": "read", "contents": "read"},
     "select": {"actions": "read", "pull-requests": "read",
                "contents": "read"},
-    "agent": {}, "precondition": {}, "publish": {}, "record": {}}
+    "agent": {"contents": "read"}, "precondition": {}, "publish": {}, "record": {}}
 SCRIPTS = {"read": "alert_proposals_read.py",
            "select": "alert_proposals_select.py",
            "precondition": "alert_proposals_precondition.py",

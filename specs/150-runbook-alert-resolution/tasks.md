@@ -126,11 +126,11 @@ MVP is Phase 1–3 (User Story 1): location match with per-entry dismissal, depl
 
 ## Maintainer Feedback
 
-- [ ] T-MF1 Gate 23 (`verify-gate-23.py`): set `continue-on-error: true` on the `agent` job's agent step in `propose-alert-resolutions.yml` and add a `wing-commander-agent-verdict` step after it in the same job.
-- [ ] T-MF2 Gate 68: after the agent step "Diagnose the class", add the `wing-commander-context` re-mint, the `wing-commander-refresh-remote` call and the `wing-commander-agent-ran-signal` call, matching the other agent jobs.
-- [ ] T-MF3 Gate 181: compose the agent step's tool arguments with `wing-commander-tool-args` so `--disallowedTools` carries `Read(//proc/**)` and `Bash(*proc/*)`.
-- [ ] T-MF4 `verify-transcript-retention-declared.py`: set `retention-days: 90` on the "Upload the execution output" step.
-- [ ] T-MF5 `verify-zizmor.py` (artipacked, job `publish`, step "Checkout the default branch", ~line 352): set `persist-credentials: false`. Add a waiver only if the publisher needs the persisted credential, and name the control if so.
-- [ ] T-MF6 `verify-setup-variable-rows.py`: add rows for `WING_COMMANDER_ALERT_AGENT_PAUSED` and `WING_COMMANDER_ALERT_AGENT_MODEL` to `docs/setup.md` section 3 (and update docs/reference.md if required).
-- [ ] T-MF7 `verify-board-status.py`: bring the raw relay of `WING_COMMANDER_ALERT_AGENT_MODEL` under the one switch rule, or register it in `PENDING_SHELL_READERS`, whichever matches how the other `*_MODEL` variables are read.
-- [ ] T-MF8 Run the named gates (23, 68, 181, verify-transcript-retention-declared, verify-zizmor, verify-setup-variable-rows, verify-board-status) with `python .github/scripts/run-local-gates.py <name>`. Apply the `review-step-gating` skill, since `if:` and `continue-on-error:` change.
+- [x] T-MF1 Gate 23 (`verify-gate-23.py`): set `continue-on-error: true` on the `agent` job's agent step in `propose-alert-resolutions.yml` and add a `wing-commander-agent-verdict` step after it in the same job.
+- [x] T-MF2 Gate 68: after the agent step "Diagnose the class", add the `wing-commander-context` re-mint, the `wing-commander-refresh-remote` call and the `wing-commander-agent-ran-signal` call, matching the other agent jobs.
+- [x] T-MF3 Gate 181: compose the agent step's tool arguments with `wing-commander-tool-args` so `--disallowedTools` carries `Read(//proc/**)` and `Bash(*proc/*)`.
+- [x] T-MF4 `verify-transcript-retention-declared.py`: set `retention-days: 90` on the "Upload the execution output" step.
+- [x] T-MF5 `verify-zizmor.py` (artipacked, job `publish`, step "Checkout the default branch", ~line 352): set `persist-credentials: false`. Add a waiver only if the publisher needs the persisted credential, and name the control if so.
+- [x] T-MF6 `verify-setup-variable-rows.py`: add rows for `WING_COMMANDER_ALERT_AGENT_PAUSED` and `WING_COMMANDER_ALERT_AGENT_MODEL` to `docs/setup.md` section 3 (and update docs/reference.md if required).
+- [x] T-MF7 `verify-board-status.py`: bring the raw relay of `WING_COMMANDER_ALERT_AGENT_MODEL` under the one switch rule, or register it in `PENDING_SHELL_READERS`, whichever matches how the other `*_MODEL` variables are read.
+- [x] T-MF8 Run the named gates (23, 68, 181, verify-transcript-retention-declared, verify-zizmor, verify-setup-variable-rows, verify-board-status) with `python .github/scripts/run-local-gates.py <name>`. Apply the `review-step-gating` skill, since `if:` and `continue-on-error:` change.

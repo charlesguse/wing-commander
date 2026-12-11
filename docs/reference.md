@@ -375,7 +375,10 @@ unless the step reads it through `wc_board_status._switch_on`.
 | `WING_COMMANDER_METRICS_PAUSED` | metrics records |
 | `WING_COMMANDER_DECIDED_ALERTS_PAUSED` | the decided-alert dismissal; the run summary then says "paused" |
 | `WING_COMMANDER_ALERT_AGENT_PAUSED` | the alert proposal agent (`propose-alert-resolutions.yml`); the run summary then says "paused" and nothing is proposed |
-| `WING_COMMANDER_ALERT_AGENT_MODEL` | model for the alert proposal agent: `claude-sonnet-5-5` by default, `claude-opus-5-5` as the opt-in (any other value means the default) |
+
+The alert proposal agent's model is `claude-sonnet-5-5` by default;
+`WING_COMMANDER_ALERT_AGENT_MODEL` set to `claude-opus-5-5` opts in to Opus
+(any other value means the default). It is a model choice, not a switch.
 
 The alert proposal agent (`propose-alert-resolutions.yml`, spec 150) runs on a
 daily schedule (one scheduled run a day) and on `workflow_dispatch` from the

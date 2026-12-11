@@ -176,6 +176,8 @@ create them now so the stubs' documentation stays true):
 | `WING_COMMANDER_SHARED_REVIEW_FIND_MAX_TURNS` | `40` | Max turns for the shared PR reviewer's find step |
 | `WING_COMMANDER_SHARED_REVIEW_CHECK_MAX_TURNS` | `40` | Max turns for the shared PR reviewer's check step |
 | `WING_COMMANDER_SHARED_REVIEW_ROUND_BUDGET` | `5` | Confirmed review rounds per pull request before the shared PR reviewer posts a hand-off record listing the open findings and no verdict |
+| `WING_COMMANDER_ALERT_AGENT_PAUSED` | unset (not paused) | `true` stops `propose-alert-resolutions.yml`, the daily agent that proposes what to do about each remaining open code-scanning alert, at its watch-guard step: nothing is grouped, diagnosed or proposed, and the run summary says "paused". Takes effect on the next run, not one already in flight |
+| `WING_COMMANDER_ALERT_AGENT_MODEL` | `claude-sonnet-5-5` | Model for `propose-alert-resolutions.yml`'s agent. `claude-opus-5-5` opts in to Opus; any other value means the default |
 
 `spec-pr-review.yml` posts a commit status under the context `spec-pr-review` on the spec pull request's head (`success` only for "ready for the owner"). It is distinct from `lifecycle-review-gate`'s status and is **not** a required check; do not add it to branch protection.
 
