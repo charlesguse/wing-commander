@@ -97,8 +97,11 @@ def select(classes, record, open_proposals=(), closed_drafts=(), cap=CAP):
     drafts, recorded settled (reason `closed`). Order: never-seen first, then
     classes with one recorded failure, each by oldest alert ascending."""
     record = {"classes": [dict(e) for e in record["classes"]]}
+    live = {(c["class_key"], c["fingerprint"]) for c in classes}
     for key, fp in closed_drafts:
-        if _entry(record, key, fp) is None:
+        # A draft closed under an older fingerprint no longer applies: the
+        # class changed, and its newer entry must stay.
+        if (key, fp) in live and _entry(record, key, fp) is None:
             record["classes"] = [e for e in record["classes"]
                                  if e["class_key"] != key]
             record["classes"].append({

@@ -201,7 +201,7 @@ jobs:
         id: tool-args
         uses: ./.github/actions/wing-commander-tool-args
         with:
-          default-allowed-tools: "Read,Grep,Glob,Write(${{ runner.temp }}/proposals/${{ matrix.cls.key }}.json)"
+          default-allowed-tools: "Read,Grep,Glob,Write(/${{ runner.temp }}/proposals/${{ matrix.cls.key }}.json)"
           default-disallowed-tools: "WebSearch,WebFetch,ScheduleWakeup,Monitor,SendMessage,Bash,Edit"
           step-label: "propose-alert-resolutions.agent"
 

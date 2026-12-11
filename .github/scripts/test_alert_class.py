@@ -50,6 +50,15 @@ class Select(unittest.TestCase):
                                 "2026-01-{0:02d}".format(30 - i))
                          for i in range(n)])
 
+    def test_closed_draft_under_old_fingerprint_keeps_newer_entry(self):
+        c = self._classes(1)[0]
+        rec = {"classes": [{"class_key": c["class_key"],
+                            "fingerprint": c["fingerprint"], "state": "failed",
+                            "failures": 1, "settled_at": "", "reason": ""}]}
+        _, _, out = ac.select([c], rec, closed_drafts=[
+            (c["class_key"], "0" * 16)])
+        self.assertEqual(out["classes"], rec["classes"])
+
     def test_cap_of_ten(self):
         sel, skipped, _ = ac.select(self._classes(12), ac.empty_record())
         self.assertEqual(len(sel), 10)

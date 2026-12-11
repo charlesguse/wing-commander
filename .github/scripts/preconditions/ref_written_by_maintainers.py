@@ -3,8 +3,7 @@
 
 Proves who can write the ref a workflow checks out: the workflow runs only on
 events that outsiders cannot fire with content of their own (`schedule`,
-`workflow_dispatch`, `push`, `workflow_call`, `workflow_run`, `issues`,
-`release`), so the ref it checks out is written by repository automation or
+`workflow_dispatch`, `push`, `issues`, `release`), so the ref it checks out is written by repository automation or
 a maintainer. A workflow with any other trigger (`pull_request`,
 `pull_request_target`, `issue_comment`, `fork`, review events, ...) fails.
 
@@ -22,8 +21,9 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _workflow  # noqa: E402
 
-SAFE_EVENTS = {"schedule", "workflow_dispatch", "push", "workflow_call",
-               "workflow_run", "issues", "release"}
+# `workflow_run` exposes a fork PR's head_sha and `workflow_call` inherits its
+# caller's event, so neither proves who wrote the ref.
+SAFE_EVENTS = {"schedule", "workflow_dispatch", "push", "issues", "release"}
 
 
 def verdict(text):
