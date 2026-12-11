@@ -179,7 +179,7 @@ MVP is Phase 1–3 (User Story 1): location match with per-entry dismissal, depl
 
   - .github/scripts/alert_proposals_precondition.py
 
-- [ ] Review finding: Stale-class check can never fire because live_keys comes from the same run's selection
+- [x] Review finding: Stale-class check can never fire because live_keys comes from the same run's selection (settled by T-MF17: dead branch removed)
 
   live_keys is read from the alert-selection artifact that select already used, and nothing re-reads open alerts before publish.
 
@@ -240,7 +240,7 @@ MVP is Phase 1–3 (User Story 1): location match with per-entry dismissal, depl
 
   Detail: Pattern \balerts?\b[^\n]{0,20}?\b\d{1,9}\b.
 
-- [ ] Review finding: record job skipped when precondition/publish fails or outcomes.json is absent, so failures go unrecorded
+- [x] Review finding: record job skipped when precondition/publish fails or outcomes.json is absent, so failures go unrecorded (settled by T-MF16)
 
   record runs only when publish succeeded or failed; a skipped publish yields no alert-settled-classes artifact and failure counts do not advance.
 
@@ -248,7 +248,7 @@ MVP is Phase 1–3 (User Story 1): location match with per-entry dismissal, depl
 
   Detail: Next run's Fetch previous record falls back to an older record.
 
-- [ ] Review finding: Publish staleness check can never fire
+- [x] Review finding: Publish staleness check can never fire (settled by T-MF17)
 
   live_keys comes from the same classes.json that select already used and nothing re-reads open alerts before publishing, so the stale outcome is unreachable.
 
@@ -256,7 +256,7 @@ MVP is Phase 1–3 (User Story 1): location match with per-entry dismissal, depl
 
   Detail: Unchecked 'Stale-class check' item in tasks.md.
 
-- [ ] Review finding: Precondition verdict covers only the named entry; other register changes ride along
+- [x] Review finding: Precondition verdict covers only the named entry; other register changes ride along (settled by T-MF18)
 
   A patch adding one passing entry can also modify existing entries, and only the named entry_id is verified.
 
@@ -264,7 +264,7 @@ MVP is Phase 1–3 (User Story 1): location match with per-entry dismissal, depl
 
   Detail: _adds_entry only checks an added line names the id.
 
-- [ ] Review finding: preconditions/_workflow.py duplicates the indentation scanner in wc_alert_location.py
+- [x] Review finding: preconditions/_workflow.py duplicates the indentation scanner in wc_alert_location.py (settled by T-MF19)
 
   Job/step/name/id scanning helpers are re-implemented, violating the one-home rule so fixes can diverge.
 
@@ -274,29 +274,31 @@ MVP is Phase 1–3 (User Story 1): location match with per-entry dismissal, depl
 
 Owner decision (2026-12-11) on PR #1629: one more implement cycle on Opus. Before changing anything, check each item against head 5136bc4. Skip any item that is already fixed and record that it was skipped. Every fix needs a test that fails without it. Run the gates for changed files by name.
 
-- [ ] T-MF13 Gate 27 (lint-shard-2): in `specs/010-reusable-pipeline/contracts/stage-interfaces.md` (line ~368), change the documented `Write(${{ runner.temp }}/proposals/...)` to the shipped string `Write(/${{ runner.temp }}/proposals/${{ matrix.cls.key }}.json)`. Do NOT change `propose-alert-resolutions.yml`. Run gate 27 by name.
+- [x] T-MF13 Gate 27 (lint-shard-2): in `specs/010-reusable-pipeline/contracts/stage-interfaces.md` (line ~368), change the documented `Write(${{ runner.temp }}/proposals/...)` to the shipped string `Write(/${{ runner.temp }}/proposals/${{ matrix.cls.key }}.json)`. Do NOT change `propose-alert-resolutions.yml`. Run gate 27 by name.
 
 ## Maintainer Feedback (PR #1629, closed-draft fingerprint, 2026-12-11)
 
-- [ ] T-MF14 `.github/scripts/alert_class.py` `select()`: in the closed-draft loop, keep the entry with the newest fingerprint and its failure count. Do not drop it in favour of an entry with an older fingerprint. Add a test that fails on head 5136bc4: two consecutive closed drafts for the same class with the same newest fingerprint must reach count 2 and settle, which is FR-016 'retry once, then settle'.
+- [x] T-MF14 `.github/scripts/alert_class.py` `select()`: in the closed-draft loop, keep the entry with the newest fingerprint and its failure count. Do not drop it in favour of an entry with an older fingerprint. Add a test that fails on head 5136bc4: two consecutive closed drafts for the same class with the same newest fingerprint must reach count 2 and settle, which is FR-016 'retry once, then settle'.
+  - Cycle 11 note: the older-fingerprint drop was already fixed at 5136bc4 (live-fingerprint guard; test_closed_draft_under_old_fingerprint_keeps_newer_entry). One gap remained and is fixed: a draft closed under the live fingerprint was ignored when the class already had a failed entry. It now settles the class and keeps the failure count (test_closed_retry_draft_settles_keeping_failure_count fails on 5136bc4). A closed draft still settles at once rather than counting toward 2, as the spec's clarification (owner-closed → settled) requires. test_old_closed_draft_lets_newest_fingerprint_reach_two_and_settle pins 'retry once, then settle' beside an old closed draft.
 
 ## Maintainer Feedback (PR #1629, precondition safe events, 2026-12-11)
 
-- [ ] T-MF15 `.github/scripts/preconditions/ref_written_by_maintainers.py`: check whether `workflow_run` and `workflow_call` are in `SAFE_EVENTS`, and remove them if they are. Add a test asserting that both events are excluded and that a ref written by either is judged not maintainer-written. Run the gates for the changed files by name.
+- [x] T-MF15 `.github/scripts/preconditions/ref_written_by_maintainers.py`: check whether `workflow_run` and `workflow_call` are in `SAFE_EVENTS`, and remove them if they are. Add a test asserting that both events are excluded and that a ref written by either is judged not maintainer-written. Run the gates for the changed files by name.
+  - Cycle 11 note: both were already excluded at 5136bc4, so the code is unchanged. test_workflow_run_and_call_are_not_safe_events pins the exclusion.
 
 ## Maintainer Feedback (PR #1629, record job gating, 2026-12-11)
 
-- [ ] T-MF16 `.github/workflows/propose-alert-resolutions.yml` `record` job: gate it so it runs whenever `select` succeeded, even when the `precondition` or `publish` jobs failed or were skipped, using `!cancelled()` together with `needs.select.result == 'success'`. Make the recording step (`.github/scripts/alert_proposals_record.py`) handle an absent `outcomes.json`: the settled state from `select` must still be written, and the step must not crash. Add a fixture or test for the absent-`outcomes.json` case that fails without the fix, and extend `verify-propose-alert-resolutions.py` if it checks the job graph. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`) and apply the `review-step-gating` skill, since an `if:` changes. This settles the unchecked Round 2 finding "record job skipped when precondition/publish fails or outcomes.json is absent".
+- [x] T-MF16 `.github/workflows/propose-alert-resolutions.yml` `record` job: gate it so it runs whenever `select` succeeded, even when the `precondition` or `publish` jobs failed or were skipped, using `!cancelled()` together with `needs.select.result == 'success'`. Make the recording step (`.github/scripts/alert_proposals_record.py`) handle an absent `outcomes.json`: the settled state from `select` must still be written, and the step must not crash. Add a fixture or test for the absent-`outcomes.json` case that fails without the fix, and extend `verify-propose-alert-resolutions.py` if it checks the job graph. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`) and apply the `review-step-gating` skill, since an `if:` changes. This settles the unchecked Round 2 finding "record job skipped when precondition/publish fails or outcomes.json is absent".
 
 ## Maintainer Feedback (PR #1629, publish staleness check, 2026-12-11)
 
-- [ ] T-MF17 `.github/scripts/alert_proposals_publish.py` staleness check: `live_keys` are derived from the same classes.json that selection used, so the 'class no longer live' branch is unreachable. Do one of two things. Either re-derive live keys from a fresh read of open alerts at publish time, with a test where a class disappears between select and publish and is not published, or remove the dead branch and every comment, doc or summary claim that it exists. Add a test that fails on head 5136bc4 for whichever option is chosen. This settles the unchecked Round 1 finding "Stale-class check can never fire because live_keys comes from the same run's selection" and the Round 2 finding "Publish staleness check can never fire".
+- [x] T-MF17 `.github/scripts/alert_proposals_publish.py` staleness check: `live_keys` are derived from the same classes.json that selection used, so the 'class no longer live' branch is unreachable. Do one of two things. Either re-derive live keys from a fresh read of open alerts at publish time, with a test where a class disappears between select and publish and is not published, or remove the dead branch and every comment, doc or summary claim that it exists. Add a test that fails on head 5136bc4 for whichever option is chosen. This settles the unchecked Round 1 finding "Stale-class check can never fire because live_keys comes from the same run's selection" and the Round 2 finding "Publish staleness check can never fire".
 
 ## Maintainer Feedback (PR #1629, register patch scope, 2026-12-11)
 
-- [ ] T-MF18 `.github/scripts/alert_proposals_precondition.py`: compare the patched `.github/decided-alert-classes.json` with the base. Refuse the patch, which fails the precondition, if it adds, removes or modifies any entry other than the one named for this class. Add tests for each case: a sibling entry modified, a sibling removed, an extra entry added, and only the named entry changed, which still passes. This settles the unchecked Round 2 finding "Precondition verdict covers only the named entry; other register changes ride along". Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+- [x] T-MF18 `.github/scripts/alert_proposals_precondition.py`: compare the patched `.github/decided-alert-classes.json` with the base. Refuse the patch, which fails the precondition, if it adds, removes or modifies any entry other than the one named for this class. Add tests for each case: a sibling entry modified, a sibling removed, an extra entry added, and only the named entry changed, which still passes. This settles the unchecked Round 2 finding "Precondition verdict covers only the named entry; other register changes ride along". Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
 
 ## Maintainer Feedback (PR #1629, indentation scanner single home, 2026-12-11)
 
-- [ ] T-MF19 Consolidate the workflow indentation scanner. Keep a single implementation in either `.github/scripts/wc_alert_location.py` or `.github/scripts/preconditions/_workflow.py`, and have the other module import it. Delete the duplicated code. Existing tests for both modules must pass. Following CLAUDE.md, add a 'single home' check to the nearest existing gate, e.g. `verify-propose-alert-resolutions.py`, that fails if the scanner is re-implemented.
-- [ ] T-MF20 Run the gates for every file changed by T-MF13 to T-MF19 by name (`python .github/scripts/run-local-gates.py <name>`), then let the full suite decide convergence.
+- [x] T-MF19 Consolidate the workflow indentation scanner. Keep a single implementation in either `.github/scripts/wc_alert_location.py` or `.github/scripts/preconditions/_workflow.py`, and have the other module import it. Delete the duplicated code. Existing tests for both modules must pass. Following CLAUDE.md, add a 'single home' check to the nearest existing gate, e.g. `verify-propose-alert-resolutions.py`, that fails if the scanner is re-implemented.
+- [x] T-MF20 Run the gates for every file changed by T-MF13 to T-MF19 by name (`python .github/scripts/run-local-gates.py <name>`), then let the full suite decide convergence.

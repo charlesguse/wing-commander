@@ -76,18 +76,33 @@ def main(argv=None, env=None):
         sel = alert_proposal.read_handoff(
             os.path.join(out_dir, "selection.json"),
             ["selected", "skipped", "record"])
-        outcomes = alert_proposal.read_handoff(
-            os.path.join(out_dir, "outcomes.json"), ["outcomes"])["outcomes"]
     except alert_proposal.HandoffError as exc:
         emit("**FAILED**: {0}\n".format(exc), env)
         return 1
+    record = alert_class.read_record(sel["record"])
+    outcomes_path = os.path.join(out_dir, "outcomes.json")
+    note, status = "", 0
+    if not os.path.exists(outcomes_path):
+        # publish failed early or was skipped (a failed precondition job):
+        # select's settled state is still written, with no outcome applied.
+        outcomes = []
+        note = ("- outcomes: none (publish did not run or wrote none); the "
+                "settled-class record from select is kept\n")
+    else:
+        try:
+            outcomes = alert_proposal.read_handoff(
+                outcomes_path, ["outcomes"])["outcomes"]
+        except alert_proposal.HandoffError as exc:
+            outcomes, status = [], 1
+            note = "**FAILED**: outcomes {0}; select's record is kept\n".format(
+                exc)
     now = datetime.datetime.now(datetime.timezone.utc).strftime(
         "%Y-%m-%dT%H:%M:%SZ")
-    record = apply(alert_class.read_record(sel["record"]), outcomes, now)
+    record = apply(record, outcomes, now)
     alert_proposal.write_handoff(os.path.join(rec_dir, RECORD_FILE), record)
     emit(alert_proposal.assert_no_alert_numbers(
-        render(counts(sel["skipped"], outcomes), sel["skipped"])), env)
-    return 0
+        render(counts(sel["skipped"], outcomes), sel["skipped"]) + note), env)
+    return status
 
 
 if __name__ == "__main__":

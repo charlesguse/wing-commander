@@ -110,17 +110,16 @@ def load_verdicts(path):
         return {}
 
 
-def process(selected, live_keys, proposals_dir, verdicts, api):
-    """(outcomes, counts). `live_keys`: class keys still in the read
-    artifact (the staleness check, contract rule 5)."""
+def process(selected, proposals_dir, verdicts, api):
+    """Outcomes, one per selected class. There is no staleness check: this
+    job holds no code-scanning permission and does not re-read open alerts
+    (T-MF17), so a class fixed after `read` can still get a draft, which
+    the owner closes (recorded settled)."""
     outcomes = []
     for cls in selected:
         key, fp = cls["class_key"], cls["fingerprint"]
         out = {"class_key": key, "fingerprint": fp}
         outcomes.append(out)
-        if key not in live_keys:
-            out["outcome"] = "stale"
-            continue
         obj, why = load_proposal(proposals_dir, key)
         if obj is None:
             out["outcome"] = "failure"
@@ -167,13 +166,11 @@ def main(argv=None, env=None, api=None):
         sel = alert_proposal.read_handoff(
             os.path.join(out_dir, "selection.json"),
             ["selected", "skipped", "record"])
-        classes = alert_proposal.read_handoff(
-            os.path.join(out_dir, "classes.json"), ["classes"])["classes"]
     except alert_proposal.HandoffError as exc:
         emit("**FAILED**: {0}\n".format(exc), env)
         return 1
     outcomes = process(
-        sel["selected"], {c["class_key"] for c in classes}, proposals,
+        sel["selected"], proposals,
         load_verdicts(os.path.join(out_dir, "precondition-verdicts.json")),
         api or Api())
     alert_proposal.write_handoff(os.path.join(out_dir, "outcomes.json"),

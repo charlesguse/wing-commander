@@ -419,9 +419,12 @@ jobs:
 
   record:
     needs: [select, publish]
-    # A publish-failed class makes publish fail, but its other outcomes
-    # still have to reach the record (outcomes.json is uploaded regardless).
-    if: ${{ !cancelled() && (needs.publish.result == 'success' || needs.publish.result == 'failure') }}
+    # Runs whenever select succeeded: a publish-failed class makes publish
+    # fail, and a failed precondition job skips publish, but select's
+    # settled state (and any outcomes publish did upload) must still reach
+    # the record. With no outcomes.json the record step writes select's
+    # record unchanged.
+    if: ${{ !cancelled() && needs.select.result == 'success' }}
     permissions: {}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -455,7 +458,11 @@ jobs:
           mkdir -p "$RECORD_DIR"
           python3 .github/scripts/alert_proposals_record.py
 
+      # The record step writes the record before it fails on unreadable
+      # outcomes, so the upload still runs; with no record written the
+      # upload errors (if-no-files-found).
       - name: Upload the settled-class record
+        if: "!cancelled()"
         uses: actions/upload-artifact@v7
         with:
           name: alert-settled-classes

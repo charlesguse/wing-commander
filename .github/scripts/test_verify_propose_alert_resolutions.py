@@ -47,6 +47,25 @@ class Gate(unittest.TestCase):
             {"a": {"test": "nofile.py::t"}}, wf), ["a"])
         self.assertEqual(gate.branch_gaps({"a": {}}, wf), ["a"])
 
+    def test_record_gating(self):
+        job = {"permissions": {}, "run": "alert_proposals_record.py"}
+        ok = "${{ !cancelled() && needs.select.result == 'success' }}"
+        self.assertNotIn("record-gating",
+                         gate.check_job("record", dict(job, **{"if": ok})))
+        for bad in ("${{ !cancelled() && needs.publish.result == 'success' }}",
+                    "${{ needs.select.result == 'success' }}",
+                    ok.replace("}}", "&& needs.precondition.result == "
+                               "'success' }}"), ""):
+            self.assertIn("record-gating",
+                          gate.check_job("record", dict(job, **{"if": bad})),
+                          bad)
+        up = {"uses": "actions/upload-artifact@v7",
+              "with": {"name": "alert-settled-classes"}}
+        self.assertIn("record-gating", gate.check_job("record", dict(
+            job, **{"if": ok, "steps": [up]})))
+        self.assertNotIn("record-gating", gate.check_job("record", dict(
+            job, **{"if": ok, "steps": [dict(up, **{"if": "!cancelled()"})]})))
+
     def test_scanner_single_home(self):
         # T-MF19: the real precondition modules carry no scanner copy...
         self.assertEqual(gate.scanner_copies(gate._precondition_sources()), [])

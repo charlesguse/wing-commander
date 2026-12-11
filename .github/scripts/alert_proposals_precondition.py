@@ -35,6 +35,44 @@ class Tree:
         self._git(["checkout", "--", "."])
         self._git(["clean", "-fdq"])
 
+    def read(self, path):
+        """The file's text in the checkout, or None when unreadable."""
+        try:
+            with open(path, encoding="utf-8") as fh:
+                return fh.read()
+        except (OSError, UnicodeDecodeError):
+            return None
+
+
+def _entries(text):
+    """The register as a list, or None when it is not a JSON array."""
+    if text is None:
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    return data if isinstance(data, list) else None
+
+
+def register_scope(base, patched, entry_id):
+    """None when `patched` is `base` plus exactly one new entry named
+    `entry_id`, every other entry unchanged and in place; else the reason
+    (T-MF18: no sibling entry may ride along on the named entry's verdict)."""
+    if base is None or patched is None:
+        return "register unreadable"
+    ids = lambda es: [e.get("id") if isinstance(e, dict) else None  # noqa
+                      for e in es]
+    if entry_id in ids(base):
+        return "the named entry already exists"
+    if ids(patched).count(entry_id) != 1:
+        return "patch does not add the named entry once"
+    rest = [e for e in patched
+            if not (isinstance(e, dict) and e.get("id") == entry_id)]
+    if rest != base:
+        return "patch changes register entries other than the named one"
+    return None
+
 
 def _adds_entry(patch, entry_id):
     """The patch must ADD the entry it names, so a verdict for an existing
@@ -52,12 +90,18 @@ def verdict_for(obj, tree, run_preconditions):
     patch = obj.get("patch") if isinstance(obj, dict) else None
     if obj.get("kind") != "register_entry" or not isinstance(patch, str):
         return "unevaluable", "not a register entry"
-    if not _adds_entry(patch, obj.get("entry_id")):
+    entry_id = obj.get("entry_id")
+    if not _adds_entry(patch, entry_id):
         return "fail", "patch does not add the named entry"
+    base = _entries(tree.read(alert_proposal.REGISTER_PATH))
     if not tree.apply(patch):
         return "fail", "patch does not apply"
     try:
-        return run_preconditions(obj.get("entry_id"))
+        why = register_scope(
+            base, _entries(tree.read(alert_proposal.REGISTER_PATH)), entry_id)
+        if why:
+            return "fail", why
+        return run_preconditions(entry_id)
     finally:
         tree.restore()
 

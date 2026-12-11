@@ -101,6 +101,23 @@ def check_job(name, job, wf_text=""):
         if any(s in text for s in MODEL_SECRETS) \
                 or "claude-code-action" in text:
             out.append("publish-no-model-credential")
+    if name == "record":
+        # T-MF16: record runs whenever select succeeded, even when
+        # precondition or publish failed or was skipped.
+        cond = re.sub(r"\s+", " ", str(job.get("if", "")))
+        if "!cancelled()" not in cond \
+                or "needs.select.result == 'success'" not in cond \
+                or "needs.publish.result" in cond \
+                or "needs.precondition.result" in cond:
+            out.append("record-gating")
+        # The record step fails after writing the record when outcomes are
+        # unreadable; its upload must still run.
+        uploads = [s for s in job.get("steps") or []
+                   if isinstance(s, dict) and (s.get("with") or {}).get(
+                       "name") == "alert-settled-classes"]
+        if uploads and not all("!cancelled()" in str(s.get("if", ""))
+                               for s in uploads):
+            out.append("record-gating")
     if name in SCRIPTS and SCRIPTS[name] not in text:
         out.append("script-" + name)
     return out
