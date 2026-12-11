@@ -100,6 +100,22 @@ class Text(unittest.TestCase):
     def test_patch_paths(self):
         self.assertEqual(ap.patch_paths(diff("a/b.py")), ["a/b.py"])
 
+    def test_rename_and_copy_targets_are_paths(self):
+        forbidden = ap.FORBIDDEN[0]
+        for verb in ("rename", "copy"):
+            patch = ("diff --git a/x.py b/x.py\n{0} from x.py\n{0} to {1}\n"
+                     .format(verb, forbidden))
+            self.assertIn(forbidden, ap.patch_paths(patch))
+            r = ap.check(prop(kind="remediation", entry_id=None, patch=patch),
+                         SEL, LOC)
+            self.assertEqual(r["settle"], "shape")
+
+    def test_quoted_header_path_is_unquoted(self):
+        forbidden = ap.FORBIDDEN[0]
+        patch = ('diff --git "a/{0}" "b/{0}"\n--- "a/{0}"\n+++ "b/{0}"\n'
+                 .format(forbidden))
+        self.assertEqual(ap.patch_paths(patch), [forbidden])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -28,6 +28,8 @@ LABEL = "alert-proposal"
 class Api:
     """The only place that runs git and gh."""
 
+    _base = None
+
     def _run(self, args, stdin=None, env=None):
         proc = subprocess.run(args, input=stdin, capture_output=True,
                               text=True, check=False, timeout=180, env=env)
@@ -54,8 +56,26 @@ class Api:
         return self._run(["git", "apply", "--check", "-"], patch)[0] == 0
 
     def open_draft(self, branch, patch, title, body):
-        """(ok, detail). Branch from the checked-out default branch."""
-        steps = [(["git", "checkout", "-B", branch], None, None),
+        """(ok, detail). Branch from the default branch's commit captured at
+        the first call, and leave the tree clean for the next class."""
+        if self._base is None:
+            rc, out, _ = self._run(["git", "rev-parse", "HEAD"])
+            self._base = out.strip() if rc == 0 else None
+        if not self._base:
+            return False, "no base commit"
+        try:
+            return self._open(branch, patch, title, body)
+        finally:
+            self._run(["git", "reset", "--hard", "-q", self._base])
+            self._run(["git", "clean", "-fdq"])
+            self._run(["git", "checkout", "-q", "--detach", self._base])
+
+    def _open(self, branch, patch, title, body):
+        # The label is created here: nothing else creates it, and a missing
+        # label would fail the PR after the branch is pushed.
+        self._run(["gh", "label", "create", LABEL, "--force", "--description",
+                   "Draft proposal from the alert agent"])
+        steps = [(["git", "checkout", "-B", branch, self._base], None, None),
                  (["git", "apply", "--index", "-"], patch, None),
                  (["git", "commit", "-m", title], None, None),
                  (["git", "push", "--force", "origin", branch], None,
