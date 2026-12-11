@@ -38,8 +38,8 @@ Shell paths below are relative to the repository root. Scripts live in `.github/
 - [x] T008 [US1] Change `.github/scripts/dismiss_decided_alerts.py` to match alerts by rule and location via `wc_alert_location.py`, judge preconditions per entry (failing entry's alerts stay open, other entries of the same rule still dismiss, run still unsuccessful), report the matched entry and a location-unmatched count in the summary, and report an overlap-invalid rule with nothing of it dismissed (FR-001, FR-003, FR-003a, FR-013 last sentence).
 - [x] T009 [US1] Update `.github/workflows/dismiss-decided-alerts.yml` for the verdicts-by-id handoff and the location-unmatched summary count; keep credentials unchanged (only the dismissal job holds `security-events: write`).
 - [x] T010 [P] [US1] Unit tests `.github/scripts/test_dismiss_decided_alerts.py` and `test_decided_alert_preconditions.py` with fixtures for: failing entry beside passing entry of the same rule (FR-003a), alert outside location, alert moved within location, overlapping entries, no-location entry matching every alert (FR-006).
-- [ ] T011 [US1] Extend `.github/scripts/verify-dismiss-decided-alerts.py` for the new workflow shape (per-entry verdicts, location summary) and register any new fixtures it needs.
-- [ ] T012 [US1] Run `python .github/scripts/run-local-gates.py` for the gates touching the changed files by name; fix failures.
+- [x] T011 [US1] Extend `.github/scripts/verify-dismiss-decided-alerts.py` for the new workflow shape (per-entry verdicts, location summary) and register any new fixtures it needs.
+- [x] T012 [US1] Run `python .github/scripts/run-local-gates.py` for the gates touching the changed files by name; fix failures.
 
 **Checkpoint**: US1 deliverable (PR 1 of the delivery order).
 

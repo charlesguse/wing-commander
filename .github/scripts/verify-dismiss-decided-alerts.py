@@ -105,6 +105,9 @@ REGISTER_READERS = {"read_register", "load_register", "validate_register",
                     "_entry_problems", "read_verdicts", "emit", "is_paused"}
 HEAD_REF = re.compile(r"workflow_run\.head_|pull_request\.head|github\.head_ref|refs/pull/")
 
+TEST_MODULES = ["test_dismiss_decided_alerts"]
+LOCATION_LINE = "left unmatched by"
+
 failures = []
 
 
@@ -374,6 +377,17 @@ def dismiss_script_problems(source):
     return out
 
 
+def shape_problems(source):
+    """The dismissal half matches by location and says how many alerts of a
+    registered rule matched no entry's location (spec 150)."""
+    out = []
+    if LOCATION_LINE not in source:
+        out.append("summary has no location-unmatched count line")
+    if "wc_alert_location" not in source:
+        out.append("dismissal half does not use wc_alert_location")
+    return out
+
+
 def register_home_problems(sources):
     """Neither half defines its own register reader or validator."""
     out = []
@@ -632,7 +646,7 @@ def workflow_mutations(wf_text):
 
 
 def main():
-    suite = unittest.defaultTestLoader.loadTestsFromName("test_dismiss_decided_alerts")
+    suite = unittest.defaultTestLoader.loadTestsFromNames(TEST_MODULES)
     result = unittest.TextTestRunner(verbosity=0).run(suite)
     check("fixture tests pass", result.wasSuccessful(),
           "{0} failures, {1} errors".format(len(result.failures), len(result.errors)))
@@ -644,6 +658,15 @@ def main():
     check("the dismissal half runs no register command",
           not dismiss_script_problems(dismiss_text),
           "; ".join(dismiss_script_problems(dismiss_text)))
+    check("dismissal summary reports the location-unmatched count and "
+          "matches through the location resolver",
+          not shape_problems(dismiss_text), "; ".join(shape_problems(dismiss_text)))
+    check("shape check fails on: the location-unmatched line removed",
+          any("location-unmatched" in p for p in shape_problems(
+              dismiss_text.replace(LOCATION_LINE, "unmatched"))))
+    check("shape check fails on: the location resolver not used",
+          any("wc_alert_location" in p for p in shape_problems(
+              dismiss_text.replace("wc_alert_location", "wc_alert_loc"))))
     sources = {"dismiss_decided_alerts.py": dismiss_text,
                "decided_alert_preconditions.py": read(PRECONDITIONS_SCRIPT)}
     check("neither half has its own register reader",
