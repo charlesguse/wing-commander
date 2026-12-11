@@ -246,6 +246,24 @@ class Main(unittest.TestCase):
         with open(self.report, encoding="utf-8") as fh:
             self.assertEqual([r["action"] for r in json.load(fh)["results"]], ["problem", "posted success"])
 
+    def test_a_posted_row_does_not_read_as_a_crash(self):
+        gh, _calls = self._gh({7: HEAD})
+        self.assertEqual(self._run(self.PLAN, gh), 0)
+        with open(self.report, encoding="utf-8") as fh:
+            row = json.load(fh)["results"][0]
+        self.assertEqual((row["action"], row["detail"]), ("posted success", ""))
+        with open(self.summary, encoding="utf-8") as fh:
+            self.assertNotIn(post.STOPPED_HERE, fh.read())
+
+    def test_a_head_that_is_not_a_sha_is_a_problem_not_a_moved_head(self):
+        for sha in ("", "B" * 40, "b" * 39):
+            with self.subTest(sha=sha):
+                def gh(args, sha=sha):
+                    return json.dumps({"head": {"sha": sha}})
+                self.assertEqual(self._run(self.PLAN, gh), 1)
+                with open(self.report, encoding="utf-8") as fh:
+                    self.assertEqual([r["action"] for r in json.load(fh)["results"]], ["problem"])
+
     def test_a_malformed_pull_request_response_is_a_problem(self):
         def gh(args):
             return "[]"

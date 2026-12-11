@@ -165,7 +165,8 @@ def run_post(entries, slug, read_head, read_statuses, post_status, log=print, re
             log("::error::merge-evidence-post: #{0}: posting {1} on {2} was refused ({3})".format(
                 pr, state, head[:12], _why(exc)))
             continue
-        result["action"] = "posted " + state
+        # Clears STOPPED_HERE, which stands only for a row a crash cut short.
+        result.update(action="posted " + state, detail="")
         log("merge-evidence-post: #{0}: posted {1} on {2}".format(pr, state, head[:12]))
     return results
 
@@ -393,7 +394,9 @@ def main(argv=None, gh=None):
             return None
         head = data.get("head") if isinstance(data, dict) else None
         sha = head.get("sha") if isinstance(head, dict) else None
-        return sha if isinstance(sha, str) else None
+        # Anything but a full sha is unreadable, never a "moved" head, which
+        # would be skipped without failing the run.
+        return sha if isinstance(sha, str) and _HEAD_RE.match(sha) else None
 
     def read_statuses(sha):
         data = json.loads(gh(["api", "repos/{0}/commits/{1}/statuses?per_page=100".format(repo, sha)]))
