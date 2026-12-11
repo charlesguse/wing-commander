@@ -20,16 +20,27 @@ head instead. The poster (wc_merge_evidence_post.py) is checked against
 its post/overwrite table and its plan validation, so a passing status can only
 follow a passing verdict, and never `pending` or `error`.
 
+It also holds the workflow to failing loudly: the App's settings are checked
+by name before the token step (seeing only whether the key is set, never its
+value), no job or step tolerates its own failure,
+nothing is gated always(), and the post job uploads its report even when the
+post step failed or the run stopped at the setup check or the token step (fail_loud_problems, proven against mutations of the real workflow);
+and the poster fails the run on an unreadable head, a refused post, an empty
+App slug or an empty token.
+
 Each violation has a failing fixture under
 fixtures/merge-evidence/status-workflow/, so a check cannot pass by checking
 nothing; good.yml must pass.
 
     python3 .github/scripts/verify-merge-evidence-status.py
 """
+import contextlib
+import io
 import json
 import os
 import re
 import sys
+import tempfile
 
 import yaml
 
@@ -47,6 +58,8 @@ POST_FIXTURES = os.path.join(FIXTURES, "post-plan")
 DEFAULT_BRANCH_REF = "${{ github.event.repository.default_branch }}"
 GUARD = "./.github/actions/wing-commander-watch-guard"
 SECRET_RE = re.compile(r"secrets\.WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP\w*")
+# The one way the setup check may name the App's key: whether it is set.
+SETUP_KEY_TEST = re.compile(r"\A\$\{\{\s*secrets\.WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_PRIVATE_KEY\s*!=\s*''\s*\}\}\Z")
 PR_HEAD_RE = re.compile(r"pull_request\.head|github\.head_ref|refs/pull/|pull_request_target\.head")
 WRITE_RE = re.compile(r"gh\s+pr\s+(merge|review|edit|comment|close|ready)|gh\s+issue\s+(comment|edit|close|create)|"
                       r"gh\s+label|git\s+push|gh\s+workflow\s+run|gh\s+release|"
@@ -146,6 +159,118 @@ def workflow_problems(text):
     return problems
 
 
+REPORT_ARTIFACT = post.REPORT_ARTIFACT
+
+
+def fail_loud_problems(doc):
+    """Every way the status workflow (parsed) could fail quietly."""
+    problems = []
+    steps = _steps(((doc or {}).get("jobs") or {}).get("post"))
+    runs = [str(s.get("run") or "") for s in steps]
+    uses = [str(s.get("uses") or "") for s in steps]
+    mint = next((i for i, u in enumerate(uses) if u.startswith("actions/create-github-app-token")), None)
+    setup = next((i for i, r in enumerate(runs) if "wc_merge_evidence_post.py check-setup" in r), None)
+    if setup is None or mint is None or setup > mint:
+        problems.append("`post` does not check the App's settings by name before minting its token (setup check)")
+    else:
+        # The check needs only whether the key is set; its value must never
+        # reach a run step (the token step is the one place it goes).
+        named = [str(v) for v in (steps[setup].get("env") or {}).values()] + [runs[setup]]
+        if not SETUP_KEY_TEST.match(str((steps[setup].get("env") or {}).get("APP_PRIVATE_KEY_SET") or "")) or any(
+                "secrets." in text and not SETUP_KEY_TEST.match(text) for text in named):
+            problems.append("the setup check is handed a secret's value, not only whether the App's key is set "
+                            "(setup key exposure)")
+    # A run stopped at the setup check or the token step is the one the owner
+    # most needs a report for, so both write it and the upload covers both.
+    explain = next((i for i, r in enumerate(runs) if "wc_merge_evidence_post.py explain-mint-failure" in r), None)
+    for label, index in (("setup check", setup), ("token failure", explain)):
+        if index is None or "--report post-report.json" not in runs[index]:
+            problems.append("the {0} step writes no report, so that run has no artifact ({0} report)".format(label))
+    poster = next((i for i, r in enumerate(runs) if "wc_merge_evidence_post.py --plan" in r), None)
+    if poster is None or "--report post-report.json" not in runs[poster]:
+        problems.append("the post step writes no report (report)")
+    upload = next((s for s in steps if str(s.get("uses") or "").startswith("actions/upload-artifact")
+                   and (s.get("with") or {}).get("name") == REPORT_ARTIFACT), None)
+    if upload is None or "post-report.json" not in str((upload.get("with") or {}).get("path") or ""):
+        problems.append("`post` does not upload post-report.json as {0} (report upload)".format(REPORT_ARTIFACT))
+    elif "!cancelled()" not in str(upload.get("if") or "") or any(
+            "steps.post.outcome == '{0}'".format(o) not in str(upload.get("if") or "")
+            for o in ("success", "failure")):
+        # Naming both outcomes, not only steps.post.outcome: a gate on one of
+        # them alone drops the report of every run that ended the other way.
+        problems.append("the report upload is not gated !cancelled() on the post step having run, passed "
+                        "or failed, so a run would leave no report (report upload gating)")
+    elif any(cond not in str(upload.get("if") or "") for cond in (
+            "steps.setup.outcome == 'failure'", "steps.app-token.outcome == 'failure'")):
+        problems.append("the report upload skips a run stopped at the setup check or the token step, so it "
+                        "leaves no report (report upload on setup)")
+    for name, job in ((doc or {}).get("jobs") or {}).items():
+        # The job's own keys too: a job-level continue-on-error turns the
+        # poster's exit 1 green as surely as a step-level one.
+        if isinstance(job, dict):
+            if job.get("continue-on-error") not in (None, False):
+                problems.append("job `{0}` tolerates its own failure (job continue-on-error)".format(name))
+            cond = str(job.get("if") or "")
+            if "always()" in cond or ("success()" in cond and "failure()" in cond):
+                problems.append("job `{0}` is gated always() (job always)".format(name))
+        for step in _steps(job):
+            label = step.get("name") or step.get("uses") or step.get("run")
+            if step.get("continue-on-error") not in (None, False):
+                problems.append("job `{0}` step {1!r} tolerates its own failure (continue-on-error)".format(name, label))
+            cond = str(step.get("if") or "")
+            if "always()" in cond or ("success()" in cond and "failure()" in cond):
+                problems.append("job `{0}` step {1!r} is gated always() (always)".format(name, label))
+    return problems
+
+
+def check_fail_loud(text):
+    doc = yaml.safe_load(text)
+    found = fail_loud_problems(doc)
+    for line in found:
+        fail(line)
+    if not found:
+        ok("the status workflow checks the App's settings first, tolerates no failure and uploads its report")
+    # Each check must catch its mutation, so none passes by checking nothing.
+    mutations = [
+        ("setup check", lambda d: d["jobs"]["post"]["steps"].__setitem__(slice(None), [
+            st for st in d["jobs"]["post"]["steps"] if "check-setup" not in str(st.get("run") or "")])),
+        ("setup key exposure", lambda d: [st["env"].__setitem__(
+            "APP_PRIVATE_KEY_SET", "${{ secrets.WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_PRIVATE_KEY }}")
+            for st in d["jobs"]["post"]["steps"] if "check-setup" in str(st.get("run") or "")]),
+        ("report upload", lambda d: d["jobs"]["post"]["steps"].__setitem__(slice(None), [
+            st for st in d["jobs"]["post"]["steps"] if (st.get("with") or {}).get("name") != REPORT_ARTIFACT])),
+        ("continue-on-error", lambda d: d["jobs"]["post"]["steps"][-1].__setitem__("continue-on-error", True)),
+        ("always", lambda d: d["jobs"]["verdicts"]["steps"][-1].__setitem__("if", "always()")),
+        ("job continue-on-error", lambda d: d["jobs"]["post"].__setitem__("continue-on-error", True)),
+        ("job always", lambda d: d["jobs"]["post"].__setitem__("if", "always()")),
+        ("report", lambda d: [st.__setitem__("run", st["run"].replace(" --report post-report.json", ""))
+                              for st in d["jobs"]["post"]["steps"]
+                              if "--report post-report.json" in str(st.get("run") or "")]),
+        ("setup check report", lambda d: [st.__setitem__("run", st["run"].replace(" --report post-report.json", ""))
+                                          for st in d["jobs"]["post"]["steps"] if "check-setup" in str(st.get("run") or "")]),
+        ("token failure report", lambda d: [st.__setitem__("run", st["run"].replace(" --report post-report.json", ""))
+                                            for st in d["jobs"]["post"]["steps"]
+                                            if "explain-mint-failure" in str(st.get("run") or "")]),
+        ("report upload on setup", lambda d: [st.__setitem__("if", st["if"].replace(
+            " || steps.setup.outcome == 'failure'", "")) for st in d["jobs"]["post"]["steps"]
+            if (st.get("with") or {}).get("name") == REPORT_ARTIFACT]),
+        ("report upload gating", lambda d: [st.pop("if") for st in d["jobs"]["post"]["steps"]
+                                            if (st.get("with") or {}).get("name") == REPORT_ARTIFACT]),
+    ] + [
+        # Each still names !cancelled() and steps.post.outcome, but drops
+        # the report of a post that ended the other way.
+        ("report upload gating", lambda d, o=o: [
+            st.__setitem__("if", "${{{{ !cancelled() && steps.post.outcome == '{0}' }}}}".format(o))
+            for st in d["jobs"]["post"]["steps"] if (st.get("with") or {}).get("name") == REPORT_ARTIFACT])
+        for o in ("success", "failure")
+    ]
+    for expect, mutate in mutations:
+        mutated = yaml.safe_load(text)
+        mutate(mutated)
+        if not any("({0})".format(expect) in line for line in fail_loud_problems(mutated)):
+            fail("fail-loud check {0!r} does not catch its own mutation".format(expect))
+
+
 def check_real_workflow():
     with open(WORKFLOW, encoding="utf-8") as fh:
         text = fh.read()
@@ -165,6 +290,7 @@ def check_real_workflow():
         ok("the posting App's token is limited to commit statuses")
     if wme.STATUS_KILL_SWITCH not in text:
         fail("the workflow does not read the kill switch {0}".format(wme.STATUS_KILL_SWITCH))
+    check_fail_loud(text)
 
 
 def check_fixtures():
@@ -181,6 +307,29 @@ def check_fixtures():
             fail("fixture {0}: wanted a problem naming {1!r}, got {2}".format(name, expect, found))
         else:
             ok("fixture {0}: caught".format(name))
+
+
+def _run_poster(entry, slug, token):
+    """(exit code, gh calls) of the poster's main on a one-entry plan."""
+    calls = []
+    saved = {k: os.environ.get(k) for k in ("GH_TOKEN", "GITHUB_STEP_SUMMARY")}
+    with tempfile.TemporaryDirectory() as tmp:
+        plan = os.path.join(tmp, "post-plan.json")
+        with open(plan, "w", encoding="utf-8") as fh:
+            json.dump({"schema": 1, "entries": [entry]}, fh)
+        os.environ["GH_TOKEN"] = token
+        os.environ.pop("GITHUB_STEP_SUMMARY", None)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = post.main(["--plan", plan, "--app-slug", slug, "--repo", "o/r"],
+                                 gh=lambda args: calls.append(args) or "[]")
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+    return code, calls
 
 
 def check_poster():
@@ -204,8 +353,24 @@ def check_poster():
         if (len(entries), len(problems)) != (case["kept"], case["skipped"]):
             fail("plan case {0}: kept {1} skipped {2}, expected {3}/{4}".format(
                 case["name"], len(entries), len(problems), case["kept"], case["skipped"]))
+    # An unreadable head or a refused post is a problem that fails the run;
+    # a moved head is not.
+    entry = {"pr": 7, "head": table["head"], "outcome": "pass", "first_unmet": None}
+
+    def refuse(*_a):
+        raise post.subprocess.CalledProcessError(1, "gh")
+    actions = [post.run_post([entry], table["slug"], read, lambda _sha: [], send, log=lambda *_a: None)[0]["action"]
+               for read, send in ((lambda _pr: None, lambda *a: None), (lambda _pr: "b" * 40, lambda *a: None),
+                                  (lambda _pr: table["head"], refuse))]
+    if actions != ["problem", "skipped: head moved", "problem"]:
+        fail("the poster does not fail on an unreadable head or a refused post: {0}".format(actions))
+    # With no App slug or no token the poster refuses before any call.
+    for label, slug, token in (("an empty App slug", "", "t"), ("an empty token", table["slug"], "")):
+        exit_code, calls = _run_poster(entry, slug, token)
+        if exit_code != 1 or calls:
+            fail("the poster does not refuse {0}: exit {1}, {2} gh call(s)".format(label, exit_code, len(calls)))
     if not failures:
-        ok("the poster follows its table and validates the plan")
+        ok("the poster follows its table, validates the plan and fails on what it could not do")
 
 
 def main():

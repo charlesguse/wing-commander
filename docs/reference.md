@@ -328,7 +328,15 @@ or sooner by the lint workflow on a pull request that touches its paths.
 Two jobs split the work: `verdicts` reads with `github.token` and writes a plan;
 `post` alone holds the posting App's credential, through the
 `merge-evidence-status` environment, and writes nothing but that status. It
-checks out the default branch only. Nothing requires the status until the owner
+checks out the default branch only. It fails rather than passing having done
+less: a missing App client id or key fails before the token step, naming the
+setting, and a refused credential fails at the token step; either way nothing
+is read or posted. An unreadable head or status, a malformed plan entry or a
+refused post fails the run once every other pull request has been handled. A head that moved since the plan is not a failure. Each run's job
+summary has a table per pull request (verdict, prior status, action), and the
+`merge-evidence-status-report` artifact (kept 7 days) holds the same as
+`post-report.json` and `post-report.md` with the plan it read, also for a run
+that stopped at the setup check or the token step. Nothing requires the status until the owner
 applies `.github/rulesets/main-merge-evidence.json`
 ([docs/setup.md](setup.md#6-optional-enforce-the-merge-evidence-verdict-spec-147));
 nothing in this repository applies it.

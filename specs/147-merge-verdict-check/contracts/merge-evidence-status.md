@@ -14,7 +14,11 @@ Layer: consuming instrument.
 
 ## Refusals
 
-Missing/refused credential → job fails visibly, posts nothing, no fallback token. Unreadable plan or head moved → entry skipped, reason logged.
+Missing/refused credential → job fails visibly, posts nothing, no fallback token; a missing client id or key is named by a check before the token step. No App slug or no token reaching the post step → posts nothing, job fails. Unreadable plan → posts nothing, job fails. A malformed entry, an unreadable head or statuses, or a refused post → that entry skipped with its reason logged, every other entry acted on, then the job fails. Head moved → entry skipped, reason logged; not a failure.
+
+## Outputs
+
+Each job appends a per-PR table to its job summary. Job `post` uploads artifact `merge-evidence-status-report` (`post-report.json`, `post-report.md`, the plan it read; 7 days), also when the post step failed or the run stopped at the setup check or the token step (then refused, with no rows).
 
 ## Ignored statuses
 

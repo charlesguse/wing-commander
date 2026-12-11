@@ -29,10 +29,24 @@ run-name: >-
 # the default branch and reads the kill switch
 # WING_COMMANDER_MERGE_VERDICT_STATUS_PAUSED). A missing or refused App
 # credential fails the `post` job visibly and posts nothing; no other token
-# stands in for it.
+# stands in for it. A missing client id or key fails at "Check the posting
+# App is set up", naming the setting; a refused one fails at the token step,
+# and "Explain a refused credential" says what to check. A head or status
+# that cannot be read, a malformed plan entry or a refused post fails the run
+# after every other entry is acted on (wc_merge_evidence_post.py, "FAILING
+# LOUDLY"); only a head that moved since the plan is skipped quietly.
+#
+# Outputs, for review: each job writes its table to the job summary, and
+# `post` uploads the `merge-evidence-status-report` artifact (post-report.json,
+# post-report.md and the plan it read), kept 7 days, also when the run
+# stopped at the setup check or the token step.
 #
 # Step gating: the pause output gates every later step under the default
-# success(); no always-style or cancellation-negating condition anywhere.
+# success(), with two exceptions and no always(): "Explain a refused
+# credential" runs on failure() of the token step only, and "Upload the
+# report" runs under !cancelled() whenever "Post the statuses" ran or the
+# setup check or the token step failed (both write the report too), so a run
+# that failed still leaves its report.
 on:
   schedule:
     - cron: "*/10 * * * *"
@@ -100,6 +114,11 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+      - name: Summarize the post plan
+        if: steps.pause.outputs.paused != 'true'
+        shell: bash
+        run: python3 -I .github/scripts/wc_merge_evidence_post.py summarize-plan --plan post-plan.json
+
   post:
     needs: verdicts
     if: needs.verdicts.outputs.paused != 'true'
@@ -130,6 +149,18 @@ jobs:
         with:
           name: merge-evidence-post-plan
 
+      # Fails, naming the missing setting, before the token step would fail
+      # with the action's generic "input must be set". The key's value never
+      # reaches the step: only whether it is set.
+      - name: Check the posting App is set up
+        id: setup
+        if: steps.pause.outputs.paused != 'true'
+        shell: bash
+        env:
+          APP_CLIENT_ID: ${{ vars.WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_CLIENT_ID }}
+          APP_PRIVATE_KEY_SET: ${{ secrets.WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_PRIVATE_KEY != '' }}
+        run: python3 -I .github/scripts/wc_merge_evidence_post.py check-setup --plan post-plan.json --report post-report.json
+
       - name: Mint the posting App's token, limited to commit statuses
         id: app-token
         if: steps.pause.outputs.paused != 'true'
@@ -139,11 +170,34 @@ jobs:
           private-key: ${{ secrets.WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_PRIVATE_KEY }}
           permission-statuses: write
 
+      # The job already failed at the token step; this only says why, and
+      # writes the report so the run still has its artifact.
+      - name: Explain a refused credential
+        if: failure() && steps.app-token.outcome == 'failure'
+        shell: bash
+        run: python3 -I .github/scripts/wc_merge_evidence_post.py explain-mint-failure --plan post-plan.json --report post-report.json
+
       - name: Post the statuses
+        id: post
         if: steps.pause.outputs.paused != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
-        run: python3 -I .github/scripts/wc_merge_evidence_post.py --plan post-plan.json --app-slug "$APP_SLUG"
+        run: python3 -I .github/scripts/wc_merge_evidence_post.py --plan post-plan.json --app-slug "$APP_SLUG" --report post-report.json
+
+      # `overwrite: true` -- see pr-conversation.yml: a re-run keeps
+      # the run id, and upload-artifact refuses a name that already exists in it.
+      - name: Upload the report
+        if: ${{ !cancelled() && (steps.post.outcome == 'success' || steps.post.outcome == 'failure' || steps.setup.outcome == 'failure' || steps.app-token.outcome == 'failure') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: merge-evidence-status-report
+          path: |
+            post-report.json
+            post-report.md
+            post-plan.json
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
