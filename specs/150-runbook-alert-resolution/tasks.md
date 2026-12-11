@@ -269,3 +269,9 @@ MVP is Phase 1–3 (User Story 1): location match with per-entry dismissal, depl
   Job/step/name/id scanning helpers are re-implemented, violating the one-home rule so fixes can diverge.
 
   - .github/scripts/preconditions/_workflow.py
+
+## Maintainer Feedback (PR #1629, Opus implement cycle, 2026-12-11)
+
+Owner decision (2026-12-11) on PR #1629: one more implement cycle on Opus. Before changing anything, check each item against head 5136bc4. Skip any item that is already fixed and record that it was skipped. Every fix needs a test that fails without it. Run the gates for changed files by name.
+
+- [ ] T-MF13 Gate 27 (lint-shard-2): in `specs/010-reusable-pipeline/contracts/stage-interfaces.md` (line ~368), change the documented `Write(${{ runner.temp }}/proposals/...)` to the shipped string `Write(/${{ runner.temp }}/proposals/${{ matrix.cls.key }}.json)`. Do NOT change `propose-alert-resolutions.yml`. Run gate 27 by name.
