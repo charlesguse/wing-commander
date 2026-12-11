@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""The `publish` job's entry point (spec 150, FR-008, FR-011, FR-012b,
+FR-013). Holds the App token and no model credential.
+
+For each selected class it reads the agent's proposal as data
+(alert_proposal.check), the precondition verdict for a register entry, and
+opens a DRAFT pull request only. It never merges, approves or dismisses.
+Writes `outcomes.json` into $HANDOFF_DIR: one outcome per selected class:
+  proposed-remediation | proposed-register | needs-owner |
+  failure | settle:<reason> | publish-failed (changes no record).
+Stdlib only; git and gh I/O is `Api`. No alert number in any text.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import alert_proposal  # noqa: E402
+from wc_decided_alert_register import emit  # noqa: E402
+
+LABEL = "alert-proposal"
+
+
+class Api:
+    """The only place that runs git and gh."""
+
+    def _run(self, args, stdin=None):
+        proc = subprocess.run(args, input=stdin, capture_output=True,
+                              text=True, check=False, timeout=180)
+        return proc.returncode, proc.stdout, proc.stderr
+
+    def applies(self, patch):
+        return self._run(["git", "apply", "--check", "-"], patch)[0] == 0
+
+    def open_draft(self, branch, patch, title, body):
+        """(ok, detail). Branch from the checked-out default branch."""
+        steps = [(["git", "checkout", "-B", branch], None),
+                 (["git", "apply", "--index", "-"], patch),
+                 (["git", "commit", "-m", title], None),
+                 (["git", "push", "--force", "origin", branch], None),
+                 (["gh", "pr", "create", "--draft", "--label", LABEL,
+                   "--head", branch, "--title", title, "--body", body], None)]
+        for args, stdin in steps:
+            rc, _, err = self._run(args, stdin)
+            if rc != 0:
+                return False, "{0} failed".format(args[0:2])
+        return True, ""
+
+
+def load_proposal(proposals_dir, key):
+    """(object, None) or (None, reason): a missing or unparseable file is a
+    failure (FR-012b), not a shape refusal."""
+    path = os.path.join(proposals_dir, key + ".json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh), None
+    except (OSError, ValueError) as exc:
+        return None, "output unreadable: {0}".format(type(exc).__name__)
+
+
+def load_verdicts(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return {v["class_key"]: v["verdict"] for v in data}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def process(selected, live_keys, proposals_dir, verdicts, api):
+    """(outcomes, counts). `live_keys`: class keys still in the read
+    artifact (the staleness check, contract rule 5)."""
+    outcomes = []
+    for cls in selected:
+        key, fp = cls["class_key"], cls["fingerprint"]
+        out = {"class_key": key, "fingerprint": fp}
+        outcomes.append(out)
+        if key not in live_keys:
+            out["outcome"] = "stale"
+            continue
+        obj, why = load_proposal(proposals_dir, key)
+        if obj is None:
+            out["outcome"] = "failure"
+            continue
+        verdict = alert_proposal.check(
+            obj, {c["class_key"] for c in selected},
+            {c["class_key"]: c["location"] for c in selected})
+        if not verdict["ok"]:
+            out["outcome"] = ("failure" if verdict["settle"] is None
+                              else "settle:" + verdict["settle"])
+            continue
+        kind = verdict["kind"]
+        if kind == "needs_owner":
+            out["outcome"] = "needs-owner"
+            continue
+        if kind == "register_entry" and verdicts.get(key) != "pass":
+            out["outcome"] = "settle:precondition"
+            continue
+        if not api.applies(obj["patch"]):
+            out["outcome"] = "settle:shape"
+            continue
+        try:
+            title = alert_proposal.title(cls["rule_id"],
+                                         cls["location"].get("file"))
+            body = alert_proposal.body(cls, obj)
+        except alert_proposal.AlertNumberError:
+            out["outcome"] = "settle:shape"
+            continue
+        ok, _ = api.open_draft("alert-proposal/" + key, obj["patch"], title,
+                               body)
+        out["outcome"] = ("proposed-remediation" if kind == "remediation"
+                          else "proposed-register") if ok else "publish-failed"
+    return outcomes
+
+
+def main(argv=None, env=None, api=None):
+    env = os.environ if env is None else env
+    out_dir = env.get("HANDOFF_DIR", "")
+    proposals = env.get("PROPOSALS_DIR", "")
+    if not out_dir or not proposals:
+        emit("**FAILED**: HANDOFF_DIR or PROPOSALS_DIR is empty\n", env)
+        return 1
+    try:
+        sel = alert_proposal.read_handoff(
+            os.path.join(out_dir, "selection.json"),
+            ["selected", "skipped", "record"])
+        classes = alert_proposal.read_handoff(
+            os.path.join(out_dir, "classes.json"), ["classes"])["classes"]
+    except alert_proposal.HandoffError as exc:
+        emit("**FAILED**: {0}\n".format(exc), env)
+        return 1
+    outcomes = process(
+        sel["selected"], {c["class_key"] for c in classes}, proposals,
+        load_verdicts(os.path.join(out_dir, "precondition-verdicts.json")),
+        api or Api())
+    alert_proposal.write_handoff(os.path.join(out_dir, "outcomes.json"),
+                                 {"outcomes": outcomes})
+    return 1 if any(o["outcome"] == "publish-failed" for o in outcomes) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""Tests for verify-propose-alert-resolutions.py (spec 150, T021)."""
+from __future__ import annotations
+
+import importlib.util
+import os
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+_spec = importlib.util.spec_from_file_location(
+    "verify_par", os.path.join(HERE, "verify-propose-alert-resolutions.py"))
+gate = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(gate)
+
+
+class Gate(unittest.TestCase):
+    def test_real_workflow_is_clean(self):
+        self.assertEqual(gate.check_workflow(gate.load(gate.WORKFLOW)), [])
+
+    def test_each_fixture_trips_its_check(self):
+        for fname, want in gate.EXPECT.items():
+            got = gate.fixture_problems(os.path.join(gate.FIXTURES, fname))
+            self.assertIn(want, got, fname)
+
+    def test_job_checks(self):
+        self.assertIn("permissions-agent",
+                      gate.check_job("agent", {"permissions": {
+                          "contents": "write"}}))
+        self.assertIn("security-events-write", gate.check_job(
+            "publish", {"permissions": {"security-events": "write"}}))
+        self.assertIn("precondition-no-credential", gate.check_job(
+            "precondition", {"permissions": {}, "environment": "x"}))
+        self.assertIn("no-fork-checkout", gate.check_job(
+            "record", {"permissions": {}, "with": {
+                "ref": "${{ github.event.pull_request.head.repo.full_name }}"
+            }}))
+
+    def test_triggers(self):
+        self.assertEqual(gate.check_triggers(
+            {"on": {"schedule": [], "workflow_dispatch": {}}}), [])
+        self.assertIn("triggers", gate.check_triggers(
+            {"on": {"schedule": [], "issues": {}}}))
+
+
+if __name__ == "__main__":
+    unittest.main()

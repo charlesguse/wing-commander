@@ -374,6 +374,21 @@ unless the step reads it through `wc_board_status._switch_on`.
 | `WING_COMMANDER_FEATURE_HEALTH_PAUSED` | the daily feature-health build; the section then shows "paused" |
 | `WING_COMMANDER_METRICS_PAUSED` | metrics records |
 | `WING_COMMANDER_DECIDED_ALERTS_PAUSED` | the decided-alert dismissal; the run summary then says "paused" |
+| `WING_COMMANDER_ALERT_AGENT_PAUSED` | the alert proposal agent (`propose-alert-resolutions.yml`); the run summary then says "paused" and nothing is proposed |
+| `WING_COMMANDER_ALERT_AGENT_MODEL` | model for the alert proposal agent: `claude-sonnet-5-5` by default, `claude-opus-5-5` as the opt-in (any other value means the default) |
+
+The alert proposal agent (`propose-alert-resolutions.yml`, spec 150) runs on a
+daily schedule (one scheduled run a day) and on `workflow_dispatch` from the
+default branch only. It groups open code-scanning alerts into classes (rule
+plus file, job and step), diagnoses at most 10 classes per run with one agent
+call each (40 turns per class; hard stop at 2.5× through
+`wing-commander-turn-ceiling`), and opens draft pull requests only: a
+remediation, or a register entry. It never dismisses, merges or approves, and
+no alert number appears in any output. The `alert-settled-classes` artifact
+carries the settled-class record from run to run (90 days). A register entry
+may carry a `location` (`file`, optionally `job`, `step`) that narrows the
+alerts it covers; without one it covers every alert of its rule. The runbook
+the agent reads is `docs/alerts-runbook.md`.
 
 The feature lifecycle has no pause variable. To stop one lifecycle, close its
 issue or its PR; to stop new ones, do not apply `spec-request`.

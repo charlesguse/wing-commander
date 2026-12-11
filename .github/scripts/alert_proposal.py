@@ -44,6 +44,36 @@ def assert_no_alert_numbers(text):
     return text
 
 
+class HandoffError(ValueError):
+    pass
+
+
+def read_handoff(path, top_keys):
+    """A handoff file read as data: JSON object with exactly `top_keys`, and
+    no alert-number-shaped string anywhere. Raises HandoffError."""
+    import json
+    try:
+        with open(path, encoding="utf-8") as fh:
+            raw = fh.read()
+        data = json.loads(raw)
+    except (OSError, ValueError) as exc:
+        raise HandoffError("handoff unreadable: {0}".format(exc))
+    if not isinstance(data, dict) or set(data) != set(top_keys):
+        raise HandoffError("handoff has unexpected keys")
+    if has_alert_number(raw):
+        raise HandoffError("handoff carries an alert-number-shaped string")
+    return data
+
+
+def write_handoff(path, data):
+    """Write a handoff after refusing alert-number-shaped text in it."""
+    import json
+    text = json.dumps(data, indent=2, sort_keys=True) + "\n"
+    assert_no_alert_numbers(text)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
 def patch_paths(patch):
     """Sorted set of the repository paths a unified diff touches."""
     paths = set()
