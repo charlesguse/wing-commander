@@ -275,3 +275,7 @@ MVP is Phase 1–3 (User Story 1): location match with per-entry dismissal, depl
 Owner decision (2026-12-11) on PR #1629: one more implement cycle on Opus. Before changing anything, check each item against head 5136bc4. Skip any item that is already fixed and record that it was skipped. Every fix needs a test that fails without it. Run the gates for changed files by name.
 
 - [ ] T-MF13 Gate 27 (lint-shard-2): in `specs/010-reusable-pipeline/contracts/stage-interfaces.md` (line ~368), change the documented `Write(${{ runner.temp }}/proposals/...)` to the shipped string `Write(/${{ runner.temp }}/proposals/${{ matrix.cls.key }}.json)`. Do NOT change `propose-alert-resolutions.yml`. Run gate 27 by name.
+
+## Maintainer Feedback (PR #1629, closed-draft fingerprint, 2026-12-11)
+
+- [ ] T-MF14 `.github/scripts/alert_class.py` `select()`: in the closed-draft loop, keep the entry with the newest fingerprint and its failure count. Do not drop it in favour of an entry with an older fingerprint. Add a test that fails on head 5136bc4: two consecutive closed drafts for the same class with the same newest fingerprint must reach count 2 and settle, which is FR-016 'retry once, then settle'.
