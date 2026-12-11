@@ -105,7 +105,8 @@ REGISTER_READERS = {"read_register", "load_register", "validate_register",
                     "_entry_problems", "read_verdicts", "emit", "is_paused"}
 HEAD_REF = re.compile(r"workflow_run\.head_|pull_request\.head|github\.head_ref|refs/pull/")
 
-TEST_MODULES = ["test_dismiss_decided_alerts", "test_preconditions"]
+TEST_MODULES = ["test_dismiss_decided_alerts", "test_preconditions",
+                "test_alert_class", "test_alert_proposal"]
 LOCATION_LINE = "left unmatched by"
 
 failures = []
