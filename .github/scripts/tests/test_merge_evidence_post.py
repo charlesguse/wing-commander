@@ -4,8 +4,11 @@ pending/error, a head that moved is dropped."""
 import copy
 import json
 import os
+import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
@@ -67,6 +70,154 @@ class Table(unittest.TestCase):
         post.run_post([entry], "app", lambda _pr: None, lambda _sha: [], lambda *a: calls.append(a),
                       log=lambda *_a: None)
         self.assertEqual(calls, [])
+
+
+HEAD = "a" * 40
+
+
+def _refuse(*_a):
+    raise subprocess.CalledProcessError(1, "gh", stderr="HTTP 403: Resource not accessible by integration\n")
+
+
+class FailsLoudly(unittest.TestCase):
+    """Charlie's ask (2026-12-11): what the poster could not do fails the run."""
+
+    def _one(self, read_head, read_statuses=lambda _sha: [], post_status=lambda *a: None, outcome="pass"):
+        entry = {"pr": 7, "head": HEAD, "outcome": outcome, "first_unmet": None}
+        return post.run_post([entry], "app", read_head, read_statuses, post_status, log=lambda *_a: None)[0]
+
+    def test_unreadable_head_is_a_problem(self):
+        self.assertEqual(self._one(lambda _pr: None)["action"], "problem")
+
+    def test_moved_head_is_skipped_not_a_problem(self):
+        self.assertEqual(self._one(lambda _pr: "b" * 40)["action"], "skipped: head moved")
+
+    def test_unreadable_statuses_is_a_problem(self):
+        self.assertEqual(self._one(lambda _pr: HEAD, read_statuses=_refuse)["action"], "problem")
+
+    def test_refused_post_is_a_problem_and_the_next_entry_still_posts(self):
+        calls = []
+
+        def send(sha, state, text):
+            calls.append(sha)
+            if len(calls) == 1:
+                _refuse()
+        entries = [{"pr": 7, "head": HEAD, "outcome": "pass", "first_unmet": None},
+                   {"pr": 8, "head": "c" * 40, "outcome": "pass", "first_unmet": None}]
+        heads = {7: HEAD, 8: "c" * 40}
+        results = post.run_post(entries, "app", heads.get, lambda _sha: [], send, log=lambda *_a: None)
+        self.assertEqual([r["action"] for r in results], ["problem", "posted success"])
+
+    def test_no_change_is_recorded(self):
+        statuses = [{"context": wme.STATUS_CONTEXT, "state": "success", "creator": {"login": "app[bot]"}}]
+        result = self._one(lambda _pr: HEAD, read_statuses=lambda _sha: statuses)
+        self.assertEqual((result["prior"], result["action"]), ("success", "no change"))
+
+
+class Main(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.summary = os.path.join(self.tmp, "summary.md")
+        self.report = os.path.join(self.tmp, "post-report.json")
+        self.env = {"GH_TOKEN": "t", "GITHUB_STEP_SUMMARY": self.summary, "GITHUB_REPOSITORY": "o/r"}
+
+    def _plan(self, plan):
+        path = os.path.join(self.tmp, "post-plan.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(plan, fh)
+        return path
+
+    def _run(self, plan, gh, slug="app", env=None, command=()):
+        args = list(command) + ["--plan", self._plan(plan), "--app-slug", slug, "--report", self.report]
+        with mock.patch.dict(os.environ, env if env is not None else self.env, clear=True), \
+                mock.patch("builtins.print"):
+            return post.main(args, gh=gh)
+
+    def _gh(self, heads, refuse_post=False):
+        calls = []
+
+        def gh(args):
+            calls.append(args)
+            if "-X" in args:
+                if refuse_post:
+                    _refuse()
+                return "{}"
+            if "/statuses" in args[1]:
+                return "[]"
+            return json.dumps({"head": {"sha": heads.get(int(args[1].rsplit("/", 1)[1]))}})
+        return gh, calls
+
+    PLAN = {"schema": 1, "computed_at": "2026-12-11T00:00:00Z", "default_branch": "main",
+            "entries": [{"pr": 7, "head": HEAD, "outcome": "pass", "first_unmet": None}]}
+
+    def test_clean_run_exits_0_and_writes_the_report_and_summary(self):
+        gh, calls = self._gh({7: HEAD})
+        self.assertEqual(self._run(self.PLAN, gh), 0)
+        with open(self.report, encoding="utf-8") as fh:
+            report = json.load(fh)
+        self.assertEqual([r["action"] for r in report["results"]], ["posted success"])
+        self.assertEqual(report["problems"], [])
+        self.assertTrue(os.path.exists(os.path.join(self.tmp, "post-report.md")))
+        with open(self.summary, encoding="utf-8") as fh:
+            self.assertIn("| #7 |", fh.read())
+
+    def test_a_refused_post_fails_the_run(self):
+        gh, _calls = self._gh({7: HEAD}, refuse_post=True)
+        self.assertEqual(self._run(self.PLAN, gh), 1)
+        with open(self.summary, encoding="utf-8") as fh:
+            self.assertIn("**Failed:**", fh.read())
+
+    def test_a_moved_head_does_not_fail_the_run(self):
+        gh, _calls = self._gh({7: "b" * 40})
+        self.assertEqual(self._run(self.PLAN, gh), 0)
+
+    def test_a_malformed_plan_fails_the_run(self):
+        gh, calls = self._gh({})
+        self.assertEqual(self._run({"schema": 2, "entries": []}, gh), 1)
+
+    def test_a_malformed_entry_fails_the_run_after_posting_the_rest(self):
+        plan = copy.deepcopy(self.PLAN)
+        plan["entries"].append({"pr": 0, "head": HEAD, "outcome": "pass", "first_unmet": None})
+        gh, calls = self._gh({7: HEAD})
+        self.assertEqual(self._run(plan, gh), 1)
+        self.assertTrue(any("-X" in c for c in calls))
+
+    def test_an_empty_slug_refuses_before_any_call(self):
+        gh, calls = self._gh({7: HEAD})
+        self.assertEqual(self._run(self.PLAN, gh, slug=""), 1)
+        self.assertEqual(calls, [])
+
+    def test_an_empty_token_refuses_before_any_call(self):
+        gh, calls = self._gh({7: HEAD})
+        self.assertEqual(self._run(self.PLAN, gh, env=dict(self.env, GH_TOKEN="")), 1)
+        self.assertEqual(calls, [])
+
+    def test_summarize_plan(self):
+        gh, calls = self._gh({})
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch("builtins.print"):
+            self.assertEqual(post.main(["summarize-plan", "--plan", self._plan(self.PLAN)], gh=gh), 0)
+        with open(self.summary, encoding="utf-8") as fh:
+            self.assertIn("1 pass", fh.read())
+        self.assertEqual(calls, [])
+
+
+class CheckSetup(unittest.TestCase):
+    def test_both_set(self):
+        self.assertEqual(post.check_setup({"APP_CLIENT_ID": "Iv23", "APP_PRIVATE_KEY_SET": "true"}), [])
+
+    def test_each_missing_setting_is_named(self):
+        problems = post.check_setup({"APP_CLIENT_ID": " ", "APP_PRIVATE_KEY_SET": "false"})
+        self.assertEqual(len(problems), 2)
+        self.assertIn("APP_CLIENT_ID", problems[0])
+        self.assertIn("APP_PRIVATE_KEY", problems[1])
+
+    def test_the_command_fails(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": os.path.join(tmp, "s")}, clear=True), \
+                mock.patch("builtins.print"):
+            self.assertEqual(post.main(["check-setup"]), 1)
+            with open(os.path.join(tmp, "s"), encoding="utf-8") as fh:
+                self.assertIn("not set up", fh.read())
 
 
 class Validation(unittest.TestCase):
