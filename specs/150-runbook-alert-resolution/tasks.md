@@ -279,3 +279,7 @@ Owner decision (2026-12-11) on PR #1629: one more implement cycle on Opus. Befor
 ## Maintainer Feedback (PR #1629, closed-draft fingerprint, 2026-12-11)
 
 - [ ] T-MF14 `.github/scripts/alert_class.py` `select()`: in the closed-draft loop, keep the entry with the newest fingerprint and its failure count. Do not drop it in favour of an entry with an older fingerprint. Add a test that fails on head 5136bc4: two consecutive closed drafts for the same class with the same newest fingerprint must reach count 2 and settle, which is FR-016 'retry once, then settle'.
+
+## Maintainer Feedback (PR #1629, precondition safe events, 2026-12-11)
+
+- [ ] T-MF15 `.github/scripts/preconditions/ref_written_by_maintainers.py`: check whether `workflow_run` and `workflow_call` are in `SAFE_EVENTS`, and remove them if they are. Add a test asserting that both events are excluded and that a ref written by either is judged not maintainer-written. Run the gates for the changed files by name.
