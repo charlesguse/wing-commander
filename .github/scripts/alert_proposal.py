@@ -28,6 +28,7 @@ _NUMBER_RES = (re.compile(r"#\d+"), re.compile(r"alerts?\s*/\s*\d+", re.I),
 _DIFF_PATH = re.compile(r'^(?:---|\+\+\+) ("[^"]*"|\S+)')
 _GIT_HEADER = re.compile(r'^diff --git ("[^"]*"|\S+) ("[^"]*"|\S+)\s*$')
 _MOVE_HEADER = re.compile(r'^(?:rename|copy) (?:from|to) (.+?)\s*$')
+_HUNK = re.compile(r'^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@')
 
 
 class AlertNumberError(ValueError):
@@ -77,9 +78,34 @@ def write_handoff(path, data):
 
 
 def patch_paths(patch):
-    """Sorted set of the repository paths a unified diff touches."""
+    """Sorted set of the repository paths a unified diff touches. Hunk body
+    lines are counted off by each `@@` header, as git reads them, so a
+    removed `-- note` or added `++ x` line is never taken for a file
+    header."""
     paths = set()
+    old = new = 0  # body lines still owed by the current hunk
     for line in patch.splitlines():
+        if old > 0 or new > 0:
+            tag = line[:1]
+            if tag in (" ", ""):
+                old, new = old - 1, new - 1
+                continue
+            if tag == "-":
+                old -= 1
+                continue
+            if tag == "+":
+                new -= 1
+                continue
+            if tag == "\\":
+                continue
+            old = new = 0  # anything else ends the hunk
+        m = _HUNK.match(line)
+        if m:
+            old = int(m.group(1)) if m.group(1) is not None else 1
+            new = int(m.group(2)) if m.group(2) is not None else 1
+            continue
+        if line.startswith("\\"):
+            continue
         m = _GIT_HEADER.match(line)
         if m:
             paths.update(_norm(m.group(1)) + _norm(m.group(2)))
@@ -104,6 +130,15 @@ def _norm(raw):
     if quoted or "\\" in p:
         out.append(out[0].replace("\\", ""))
     return out
+
+
+def _unnormal(path):
+    """True when `path` is not a plain repository-relative path: absolute,
+    or carrying an empty, `.` or `..` component. The prefix checks below
+    compare raw strings, so `preconditions/../../../CLAUDE.md` must be
+    refused here rather than left to git."""
+    return path.startswith("/") or any(
+        seg in ("", ".", "..") for seg in path.split("/"))
 
 
 def _forbidden(path):
@@ -147,6 +182,8 @@ def check(obj, selected, locations):
     paths = patch_paths(patch)
     if not paths:
         return _no("patch touches no file", "shape")
+    if any(_unnormal(p) for p in paths):
+        return _no("patch path is not a plain repository path", "shape")
     if any(_forbidden(p) for p in paths):
         return _no("patch touches a rules file", "shape")
     loc = locations.get(key) or {}

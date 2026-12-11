@@ -93,6 +93,19 @@ class Read(unittest.TestCase):
         self.assertEqual(data["classes"][0]["count"], 2)
         self.assertNotIn("101", json.dumps(data))
 
+    def test_number_shaped_step_name_is_dropped_not_a_crash(self):
+        # Round 3: a step named `Build #2` raised AlertNumberError from
+        # write_handoff and no classes.json was written.
+        global SRC
+        saved = SRC
+        SRC = "jobs:\n  j:\n    steps:\n      - name: 'Build #2'\n        run: x\n"
+        try:
+            rc, data = self.run_read([alert(1), alert(2, rule="q")])
+        finally:
+            SRC = saved
+        self.assertEqual(rc, 0)
+        self.assertEqual(data, {"classes": []})
+
     def test_reopened_excluded(self):
         rc, data = self.run_read([alert(1, updated="2026-02-01T00:00:00Z")])
         self.assertEqual(data["classes"], [])
@@ -142,6 +155,33 @@ class Select(unittest.TestCase):
             self.assertEqual(out["selected"], [])
             self.assertEqual(out["skipped"]["open_proposal"], 1)
             self.assertEqual(out["skipped"]["settled"], 1)
+
+    def test_full_pr_listing_fails_as_possibly_truncated(self):
+        # Round 3: a listing that fills --limit may hide open or
+        # owner-closed drafts; it must fail, not pass silently.
+        class Proc:
+            def __init__(self, n):
+                self.returncode = 0
+                self.stdout = json.dumps([{"state": "OPEN", "body": ""}] * n)
+        calls = []
+
+        def run(n):
+            def _run(argv, **kw):
+                calls.append(argv)
+                return Proc(n)
+            return _run
+        api = sel.Api("o/r", run=run(3), limit=3)
+        with self.assertRaises(RuntimeError):
+            api.proposal_prs()
+        self.assertEqual(calls[-1][calls[-1].index("--limit") + 1], "3")
+        self.assertEqual(len(sel.Api("o/r", run=run(2), limit=3)
+                             .proposal_prs()), 2)
+        with tempfile.TemporaryDirectory() as d:
+            alert_proposal.write_handoff(os.path.join(d, "classes.json"),
+                                         {"classes": [cls()]})
+            self.assertEqual(sel.main(env={"HANDOFF_DIR": d}, api=sel.Api(
+                "o/r", run=run(3), limit=3)), 1)
+            self.assertFalse(os.path.exists(os.path.join(d, "selection.json")))
 
     def test_cap(self):
         with tempfile.TemporaryDirectory() as d:
@@ -196,9 +236,23 @@ class Publish(unittest.TestCase):
              "summary": "x", "entry_id": "e",
              "patch": diff(alert_proposal.REGISTER_PATH)}
         self.assertEqual(self.run_pub(p, "fail")[0], "settle:precondition")
-        self.assertEqual(self.run_pub(p)[0], "settle:precondition")
         out, git = self.run_pub(p, "pass")
         self.assertEqual(out, "proposed-register")
+
+    def test_unevaluated_precondition_is_a_retryable_failure(self):
+        # Round 3: a timed-out precondition or a missing verdict is
+        # infrastructure, not a refusal: it counts once under FR-012b and
+        # the class is retried, instead of settling on the first run.
+        p = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "register_entry",
+             "summary": "x", "entry_id": "e",
+             "patch": diff(alert_proposal.REGISTER_PATH)}
+        for v in ("unevaluable", None):
+            self.assertEqual(self.run_pub(p, v)[0], "failure", v)
+        c = cls()
+        o = [{"class_key": c["class_key"], "fingerprint": c["fingerprint"],
+              "outcome": self.run_pub(p, "unevaluable")[0]}]
+        record = rec.apply(alert_class.empty_record(), o, "t")
+        self.assertEqual(record["classes"][0]["state"], "failed")
 
     def test_needs_owner_publishes_nothing(self):
         p = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "needs_owner",
@@ -347,6 +401,32 @@ class Precondition(unittest.TestCase):
     def test_unreadable_register_fails(self):
         (v, _), ran = self.verdict({"not": "a list"})
         self.assertEqual((v, ran), ("fail", []))
+
+    def test_run_dap_judges_only_the_named_entry(self):
+        # Round 3: a failing sibling (or the shared time budget spent on
+        # one) must not decide the new entry's verdict.
+        import alert_proposals_precondition as pc
+
+        def entry(i, cmd):
+            return {"id": i, "rule_id": "py/" + i, "precondition": [cmd],
+                    "reason": "false positive", "note": i + ": decided"}
+        seen = []
+
+        def evaluate(entries, deadline=None):
+            seen.append([e["id"] for e in entries])
+            return [(e["id"], "pass" if e["precondition"] == ["true"]
+                     else "fail", "") for e in entries]
+        with tempfile.TemporaryDirectory() as d:
+            reg = os.path.join(d, "r.json")
+            with open(reg, "w") as fh:
+                json.dump([entry("sib", "false"), entry("new", "true")], fh)
+            self.assertEqual(pc.run_dap("new", reg, evaluate)[0], "pass")
+            self.assertEqual(seen, [["new"]])
+            self.assertEqual(pc.run_dap("sib", reg, evaluate)[0], "fail")
+            self.assertEqual(pc.run_dap("gone", reg, evaluate)[0], "fail")
+            unev = lambda es, deadline=None: [  # noqa: E731
+                (es[0]["id"], "unevaluable", "")]
+            self.assertEqual(pc.run_dap("new", reg, unev)[0], "unevaluable")
 
 
 class Record(unittest.TestCase):

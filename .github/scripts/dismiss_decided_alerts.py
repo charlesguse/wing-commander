@@ -274,6 +274,18 @@ def resolved_location(alert, api, cache):
         path, line, lambda _p, text=cache[key]: text)
 
 
+def _in_location(location, alert, api, cache):
+    """True when the alert sits inside `location`. The instance path is
+    compared first (the resolved file is that path), so an alert in another
+    file costs no read."""
+    inst = alert.get("most_recent_instance") or {}
+    path = (inst.get("location") or {}).get("path")
+    if path != location.get("file"):
+        return False
+    return wc_alert_location.match(location,
+                                   resolved_location(alert, api, cache))
+
+
 def process(entries, problems, alerts, api, dry_run, verdicts,
             verdicts_error=None):
     """Return the run result dict (no I/O besides api). `verdicts` is
@@ -306,10 +318,11 @@ def process(entries, problems, alerts, api, dry_run, verdicts,
     for entry in entries:
         mine = [a for a in alerts if _rule(a) == entry["rule_id"]]
         if entry.get("location") is not None:
-            # not-open alerts are only counted: no location read for them
-            mine = [a for a in mine if not _is_open(a) or
-                    wc_alert_location.match(
-                        entry["location"], resolved_location(a, api, cache))]
+            # Every alert, open or not, is judged by location, so the row's
+            # not-open count is this entry's own; an alert in another file
+            # is ruled out without reading it.
+            mine = [a for a in mine if _in_location(entry["location"], a,
+                                                    api, cache)]
         opened = [a for a in mine if _is_open(a)]
         claimed.update(a["number"] for a in opened)
         outcome, detail = entry_verdict(entry, verdicts, verdicts_error)

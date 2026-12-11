@@ -254,6 +254,23 @@ class RegisterLocation(unittest.TestCase):
         self.assertEqual(loc.resolve(WF_TEXT, 999),
                          {"job": None, "step": None})
 
+    def test_step_name_scalar_drops_comment_and_resolves_escapes(self):
+        # Round 3: a trailing YAML comment is not part of the name, and a
+        # quoted name's escapes are resolved, as YAML reads them.
+        import wc_alert_location as loc
+        text = ("jobs:\n  build:\n    steps:\n"
+                "      - name: Build # pinned\n        run: a\n"
+                "      - name: \"Say \\\"hi\\\"\"  # c\n        run: b\n"
+                "      - name: 'It''s'\n        run: c\n"
+                "      - name: a#b\n        run: d\n")
+        self.assertEqual(loc.resolve(text, 5)["step"], "Build")
+        self.assertEqual(loc.resolve(text, 7)["step"], 'Say "hi"')
+        self.assertEqual(loc.resolve(text, 9)["step"], "It's")
+        self.assertEqual(loc.resolve(text, 11)["step"], "a#b")
+        self.assertTrue(loc.match(
+            {"file": "f", "job": "build", "step": "Build"},
+            {"file": "f", "job": "build", "step": loc.resolve(text, 5)["step"]}))
+
 
 class LocationDismissal(Base):
     """Spec 150 US1: an entry decides one location, judged per entry."""
@@ -276,6 +293,19 @@ class LocationDismissal(Base):
         reg = [entry(location={"file": WF, "job": "build", "step": "Second"})]
         self.run_main(reg, api)
         self.assertEqual([p[0] for p in api.patches], [2])
+
+    def test_not_open_count_is_scoped_to_the_location(self):
+        # Round 3: not-open alerts elsewhere (another job, another file)
+        # must not be counted in the located entry's row.
+        api = FakeApi([alert(1, path=WF, line=8),
+                       alert(2, path=WF, line=15, state="dismissed"),
+                       alert(3, path="other.yml", line=1, state="fixed"),
+                       alert(4, path=WF, line=10, state="fixed")],
+                      files=self.files())
+        rc, text = self.run_main(
+            [entry(location={"file": WF, "job": "build"})], api)
+        self.assertEqual([p[0] for p in api.patches], [1])
+        self.assertIn("- 1 non-open alert(s) of this rule", text)
 
     def test_unreadable_file_falls_back_to_file_level(self):
         api = FakeApi([alert(1, path=WF, line=8)], files={})
