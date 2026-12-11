@@ -43,6 +43,7 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import wc_alert_location  # noqa: E402
 # The register path, its format and the verdicts file have one home
 # (CLAUDE.md "Shared logic has exactly one home"; Gate 112 refuses a second
 # copy of the path).
@@ -128,6 +129,15 @@ class Api:
                 kept = alerts.setdefault(a["number"], a)
                 kept.setdefault("_pr_refs", []).append(ref)
         return list(alerts.values())
+
+    def read_file(self, path, sha):
+        """The file's text at the alert instance's commit, or None when it
+        cannot be read (the location then falls back to the file level).
+        Read-only."""
+        rc, out, _ = self._gh([
+            "api", "-H", "Accept: application/vnd.github.raw+json",
+            f"repos/{self.repo}/contents/{path}?ref={sha}"])
+        return out if rc == 0 else None
 
     def get_alert(self, number):
         if self._fixture is not None:
@@ -244,9 +254,24 @@ def entry_verdict(entry, verdicts, verdicts_error):
     A rejected file or a missing record is unevaluable."""
     if verdicts_error:
         return "unevaluable", "verdicts file rejected"
-    if entry["rule_id"] not in verdicts:
+    if entry["id"] not in verdicts:
         return "unevaluable", "no verdict for this entry"
-    return verdicts[entry["rule_id"]]
+    return verdicts[entry["id"]]
+
+
+def resolved_location(alert, api, cache):
+    """The alert's resolved {file, job, step} (wc_alert_location), read once
+    per (path, commit). An alert with no instance location resolves to
+    nothing (null file), so it matches no entry that has a location."""
+    inst = alert.get("most_recent_instance") or {}
+    loc = inst.get("location") or {}
+    path, line, sha = loc.get("path"), loc.get("start_line"), inst.get(
+        "commit_sha")
+    key = (path, sha)
+    if key not in cache:
+        cache[key] = api.read_file(path, sha) if path and sha else None
+    return wc_alert_location.resolve_alert(
+        path, line, lambda _p, text=cache[key]: text)
 
 
 def process(entries, problems, alerts, api, dry_run, verdicts,
@@ -256,8 +281,11 @@ def process(entries, problems, alerts, api, dry_run, verdicts,
     rejected (then every entry is unevaluable). No register command runs
     here: a precondition's outcome is only ever read from `verdicts`."""
     result = {"rules": [], "problems": problems, "unregistered": 0,
+              "location_unmatched": 0,
               "failed": bool(problems) or bool(verdicts_error),
               "verdicts_error": verdicts_error, "check_notes": []}
+    cache = {}
+    claimed = set()  # numbers of open alerts some valid entry matched
     registered = {e["rule_id"] for e in entries}
     malformed_rules = {p["rule_id"] for p in problems if p["rule_id"]}
     dismissed_alerts = []
@@ -277,7 +305,13 @@ def process(entries, problems, alerts, api, dry_run, verdicts,
                            for a in opened]})
     for entry in entries:
         mine = [a for a in alerts if _rule(a) == entry["rule_id"]]
+        if entry.get("location") is not None:
+            # not-open alerts are only counted: no location read for them
+            mine = [a for a in mine if not _is_open(a) or
+                    wc_alert_location.match(
+                        entry["location"], resolved_location(a, api, cache))]
         opened = [a for a in mine if _is_open(a)]
+        claimed.update(a["number"] for a in opened)
         outcome, detail = entry_verdict(entry, verdicts, verdicts_error)
         if not opened:
             if outcome != "pass":
@@ -328,6 +362,11 @@ def process(entries, problems, alerts, api, dry_run, verdicts,
                             (n, f"left-open:dismissal-refused ({detail})"))
                         result["failed"] = True
         row["not_open"] = sum(1 for a in mine if not _is_open(a))
+    for alert in alerts:
+        if _is_open(alert) and _rule(alert) in registered \
+                and _rule(alert) not in malformed_rules \
+                and alert["number"] not in claimed:
+            result["location_unmatched"] += 1
     if dismissed_alerts:
         check_report_step(api, dismissed_alerts, result["check_notes"])
     return result
@@ -374,6 +413,8 @@ def render(result, paused=False, error=None):
     else:
         lines.append(f"Unregistered open alerts left untouched: "
                      f"{result['unregistered']}")
+    lines.append("Open alerts of a registered rule left unmatched by "
+                 f"location: {result.get('location_unmatched', 0)}")
     lines.append(f"Outcome: {'failed' if result['failed'] else 'ok'}")
     return "\n".join(lines) + "\n"
 
@@ -390,6 +431,7 @@ def load_verdicts(path, digest, commit, entries):
 
 def empty_result(verdicts_error=None):
     return {"rules": [], "problems": [], "unregistered": None,
+            "location_unmatched": 0,
             "failed": bool(verdicts_error), "verdicts_error": verdicts_error,
             "check_notes": []}
 

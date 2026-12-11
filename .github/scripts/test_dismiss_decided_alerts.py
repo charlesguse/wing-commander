@@ -33,11 +33,14 @@ def entry(**kw):
 
 
 def alert(n, rule=RULE, state="open", created=OLD, updated=OLD,
-          dismissed_at=None, ref="refs/heads/main"):
+          dismissed_at=None, ref="refs/heads/main", path=None, line=None):
+    inst = {"ref": ref, "commit_sha": "a" * 40}
+    if path:
+        inst["location"] = {"path": path, "start_line": line}
     return {"number": n, "state": state, "rule": {"id": rule},
             "created_at": created, "updated_at": updated,
             "dismissed_at": dismissed_at,
-            "most_recent_instance": {"ref": ref}}
+            "most_recent_instance": inst}
 
 
 class FakeApi:
@@ -45,7 +48,8 @@ class FakeApi:
     (a re-run, any other write) raises AttributeError and fails the test."""
 
     def __init__(self, alerts=None, list_error=None, refuse=(),
-                 check="success"):
+                 check="success", files=None):
+        self.files = files or {}
         self.alerts = alerts or []
         self.list_error = list_error
         self.refuse = set(refuse)
@@ -60,6 +64,9 @@ class FakeApi:
         if self.list_error:
             raise d.ListingError(self.list_error)
         return self.alerts
+
+    def read_file(self, path, sha):
+        return self.files.get(path)
 
     def get_alert(self, n):
         if n in self.current:
@@ -108,7 +115,7 @@ class Base(unittest.TestCase):
                 valid = reg_mod.validate_register(register)[0] \
                     if isinstance(register, list) else []
                 given = verdicts or {}
-                records = [{"rule_id": e["rule_id"],
+                records = [{"entry_id": e["id"],
                             "verdict": given.get(e["rule_id"], "pass"),
                             "detail": "exit status 0"}
                            for e in valid if given.get(e["rule_id"]) != "-"]
@@ -174,6 +181,131 @@ class RegisterValidation(unittest.TestCase):
 
     def test_not_an_object(self):
         self.assertEqual(self.check(["x"])[0], [])
+
+
+WF = ".github/workflows/w.yml"
+WF_TEXT = """name: w
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: First
+        run: echo one
+      - name: Second
+        run: echo two
+  other:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Third
+        run: echo three
+"""
+
+
+class RegisterLocation(unittest.TestCase):
+    """Spec 150 FR-001, FR-003: the register's `location`."""
+
+    def check(self, data):
+        return reg_mod.validate_register(data)
+
+    def test_valid_locations(self):
+        for loc in ({"file": WF}, {"file": WF, "job": "build"},
+                    {"file": WF, "job": "build", "step": "First"}):
+            valid, problems = self.check([entry(location=loc)])
+            self.assertEqual((len(valid), problems), (1, []), loc)
+
+    def test_invalid_locations(self):
+        for loc in ("x", {}, {"file": ""}, {"file": WF, "step": "First"},
+                    {"file": WF, "extra": "x"}, {"file": WF, "job": 1}):
+            valid, _ = self.check([entry(location=loc)])
+            self.assertEqual(valid, [], loc)
+
+    def test_overlapping_entries_both_invalid(self):
+        valid, problems = self.check([
+            entry(location={"file": WF}),
+            entry(id="b", note="b ok",
+                  location={"file": WF, "job": "build"})])
+        self.assertEqual(valid, [])
+        self.assertEqual(len(problems), 2)
+
+    def test_disjoint_entries_of_one_rule_are_valid(self):
+        valid, problems = self.check([
+            entry(location={"file": WF, "job": "build"}),
+            entry(id="b", note="b ok", location={"file": WF, "job": "other"})])
+        self.assertEqual((len(valid), problems), (2, []))
+
+    def test_located_entry_beside_unlocated_one_overlaps(self):
+        valid, _ = self.check([
+            entry(), entry(id="b", note="b ok", location={"file": WF})])
+        self.assertEqual(valid, [])
+
+    def test_resolver(self):
+        import wc_alert_location as loc
+        self.assertEqual(loc.resolve(WF_TEXT, 8),
+                         {"job": "build", "step": "First"})
+        self.assertEqual(loc.resolve(WF_TEXT, 10),
+                         {"job": "build", "step": "Second"})
+        self.assertEqual(loc.resolve(WF_TEXT, 15),
+                         {"job": "other", "step": "Third"})
+        self.assertEqual(loc.resolve(WF_TEXT, 5),
+                         {"job": "build", "step": None})
+        self.assertEqual(loc.resolve(WF_TEXT, 1),
+                         {"job": None, "step": None})
+        self.assertEqual(loc.resolve(WF_TEXT, 999),
+                         {"job": None, "step": None})
+
+
+class LocationDismissal(Base):
+    """Spec 150 US1: an entry decides one location, judged per entry."""
+
+    def files(self):
+        return {WF: WF_TEXT}
+
+    def test_only_the_alert_inside_the_location_is_dismissed(self):
+        api = FakeApi([alert(1, path=WF, line=8), alert(2, path=WF, line=15)],
+                      files=self.files())
+        reg = [entry(location={"file": WF, "job": "build"})]
+        rc, text = self.run_main(reg, api)
+        self.assertEqual([p[0] for p in api.patches], [1])
+        self.assertIn("unmatched by location: 1", text)
+        self.assertEqual(rc, 0)
+
+    def test_step_location(self):
+        api = FakeApi([alert(1, path=WF, line=8), alert(2, path=WF, line=10)],
+                      files=self.files())
+        reg = [entry(location={"file": WF, "job": "build", "step": "Second"})]
+        self.run_main(reg, api)
+        self.assertEqual([p[0] for p in api.patches], [2])
+
+    def test_unreadable_file_falls_back_to_file_level(self):
+        api = FakeApi([alert(1, path=WF, line=8)], files={})
+        self.run_main([entry(location={"file": WF})], api)
+        self.assertEqual([p[0] for p in api.patches], [1])
+        api = FakeApi([alert(1, path=WF, line=8)], files={})
+        self.run_main([entry(location={"file": WF, "job": "build"})], api)
+        self.assertEqual(api.patches, [])
+
+    def test_failing_entry_does_not_block_its_sibling(self):
+        api = FakeApi([alert(1, path=WF, line=8), alert(2, path=WF, line=15)],
+                      files=self.files())
+        reg = [entry(location={"file": WF, "job": "build"}),
+               entry(id="b", note="b ok",
+                     location={"file": WF, "job": "other"})]
+        rc, text = self.run_main(reg, api, verdicts=[
+            {"entry_id": "ex", "verdict": "fail", "detail": "exit status 1"},
+            {"entry_id": "b", "verdict": "pass", "detail": "exit status 0"}])
+        self.assertEqual([p[0] for p in api.patches], [2])
+        self.assertIn("left-open:precondition-failed", text)
+        self.assertEqual(rc, 1)
+
+    def test_overlap_invalid_rule_dismisses_nothing(self):
+        api = FakeApi([alert(1, path=WF, line=8)], files=self.files())
+        reg = [entry(location={"file": WF}),
+               entry(id="b", note="b ok", location={"file": WF, "job": "build"})]
+        rc, text = self.run_main(reg, api)
+        self.assertEqual(api.patches, [])
+        self.assertIn("left-open:malformed-entry", text)
+        self.assertEqual(rc, 1)
 
 
 class Foundations(Base):
@@ -373,7 +505,7 @@ class Failures(Base):
 
     def test_verdict_unevaluable(self):
         text = self.assert_left_open("left-open:precondition-unevaluable",
-                                     verdicts=[{"rule_id": RULE,
+                                     verdicts=[{"entry_id": "ex",
                                                 "verdict": "unevaluable",
                                                 "detail": "timed out"}])
         self.assertIn("precondition unevaluable (timed out)", text)
@@ -383,7 +515,7 @@ class Failures(Base):
         # run after, not only once an alert of its rule appears.
         for verdicts, shown in (
                 ({RULE: "fail"}, "precondition fail (exit status 0)"),
-                ([{"rule_id": RULE, "verdict": "unevaluable",
+                ([{"entry_id": "ex", "verdict": "unevaluable",
                    "detail": "could not start"}],
                  "precondition unevaluable (could not start)"),
                 ({RULE: "-"},
@@ -674,7 +806,7 @@ class TamperedVerdicts(Base):
         self.assertIn("Outcome: failed", text)
 
     def record(self, **kw):
-        base = {"rule_id": RULE, "verdict": "pass", "detail": "exit status 0"}
+        base = {"entry_id": "ex", "verdict": "pass", "detail": "exit status 0"}
         base.update(kw)
         return base
 
@@ -706,7 +838,7 @@ class TamperedVerdicts(Base):
 
     def test_unknown_rule(self):
         self.assert_rejected("names no valid register entry", verdicts=[
-            self.record(), self.record(rule_id="py/not-registered")])
+            self.record(), self.record(entry_id="not-registered")])
 
     def test_record_for_a_malformed_entry_is_unknown(self):
         # Valid only in the dismissal half's own read counts.
@@ -714,7 +846,7 @@ class TamperedVerdicts(Base):
                               reason="nope")]
         self.assert_rejected("names no valid register entry", register=reg,
                              verdicts=[self.record(),
-                                       self.record(rule_id="py/b")])
+                                       self.record(entry_id="b")])
 
     def test_extra_top_level_field(self):
         reg = self.write_register([entry()])
@@ -724,16 +856,16 @@ class TamperedVerdicts(Base):
             "verdicts": [self.record()], "dismiss": [1]})
 
     def test_extra_record_field(self):
-        self.assert_rejected("exactly `rule_id`", verdicts=[
+        self.assert_rejected("exactly `entry_id`", verdicts=[
             self.record(reason="won't fix")])
 
     def test_wrong_types(self):
         for rec, why in ((self.record(verdict=True), "verdict is not one of"),
                          (self.record(verdict="PASS"), "verdict is not one of"),
-                         (self.record(rule_id=5), "names no valid register entry"),
+                         (self.record(entry_id=5), "names no valid register entry"),
                          (self.record(detail=0), "detail is not one"),
                          (self.record(detail="`rm -rf /`"), "detail is not one"),
-                         ("pass", "exactly `rule_id`")):
+                         ("pass", "exactly `entry_id`")):
             with self.subTest(rec=rec):
                 self.assert_rejected(why, verdicts=[rec])
 
@@ -773,7 +905,7 @@ class TamperedVerdicts(Base):
                                      env={"CHECKOUT_COMMIT": own})
 
     def test_duplicate_record(self):
-        self.assert_rejected("repeats a rule",
+        self.assert_rejected("repeats an entry",
                              verdicts=[self.record(), self.record()])
 
     def test_rejected_file_fails_the_run_with_no_registered_alert_open(self):
@@ -859,16 +991,16 @@ class Preconditions(unittest.TestCase):
         self.assertEqual(doc["register_sha256"], digest_of(reg))
         self.assertEqual(doc["commit"], COMMIT)
         self.assertEqual(doc["verdicts"], [
-            {"rule_id": RULE, "verdict": "pass", "detail": "exit status 0"},
-            {"rule_id": "py/b", "verdict": "fail", "detail": "exit status 1"},
-            {"rule_id": "py/c", "verdict": "unevaluable",
+            {"entry_id": "ex", "verdict": "pass", "detail": "exit status 0"},
+            {"entry_id": "b", "verdict": "fail", "detail": "exit status 1"},
+            {"entry_id": "c", "verdict": "unevaluable",
              "detail": "exit status 70"},
-            {"rule_id": "py/e", "verdict": "unevaluable",
+            {"entry_id": "e", "verdict": "unevaluable",
              "detail": "could not start"}])
         # what it writes, the dismissal half accepts
         got = reg_mod.read_verdicts(str(self.out), digest_of(reg), COMMIT,
                                     reg_mod.validate_register(register)[0])
-        self.assertEqual(got[RULE], ("pass", "exit status 0"))
+        self.assertEqual(got["ex"], ("pass", "exit status 0"))
 
     def test_timeout_is_unevaluable(self):
         slow = [sys.executable, "-c", "import time; time.sleep(30)"]

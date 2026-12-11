@@ -112,7 +112,7 @@ def run_precondition(argv, timeout=PRECONDITION_TIMEOUT):
 
 
 def evaluate(entries, timeout=PRECONDITION_TIMEOUT, deadline=None):
-    """[(rule_id, verdict, detail)] for every valid entry, in order.
+    """[(entry_id, verdict, detail)] for every valid entry, in order.
     `deadline` (time.monotonic()) bounds all precondition time together."""
     records = []
     for entry in entries:
@@ -122,7 +122,7 @@ def evaluate(entries, timeout=PRECONDITION_TIMEOUT, deadline=None):
             verdict, detail = "unevaluable", BUDGET_SPENT
         else:
             verdict, detail = run_precondition(entry["precondition"], left)
-        records.append((entry["rule_id"], verdict, detail))
+        records.append((entry["id"], verdict, detail))
     return records
 
 
@@ -149,7 +149,7 @@ def render(records=None, problems=(), paused=False, error=None):
     if not records:
         lines.append("No valid register entry: no precondition run.")
     for rule, verdict, detail in records or []:
-        lines.append("- rule `{0}`: {1} ({2})".format(rule, verdict, detail))
+        lines.append("- entry `{0}`: {1} ({2})".format(rule, verdict, detail))
     return "\n".join(lines) + "\n"
 
 
