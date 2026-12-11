@@ -1048,9 +1048,12 @@ jobs:
         if: "!cancelled() && steps.plan.outputs.move_label == 'true'"
         run: |
           set -uo pipefail
-          jq -r '.[] | select(.class == "owner-decision") |
+          # Only an item check-fixes left pushable got its marker written
+          # (apply skips the blocked ones), so only those are asked.
+          jq -r --slurpfile c "$RUNNER_TEMP/round/spec-review-checked.json" \
+            'to_entries[] | select(.key as $i | $c[0].pushable | index($i)) | .value | select(.class == "owner-decision") |
             "**\(.finding.title)**\n\n\(.question)\n\n" + ((.options // []) | to_entries | map("- Option \(.key + 1): \(.value)") | join("\n")) + "\n\nRecommendation: \(.recommendation)\n"' \
-            "$RUNNER_TEMP/round/spec-review-check-in.json.items" > "$RUNNER_TEMP/spec-review-questions.md" || {
+            "$RUNNER_TEMP/round/spec-review-check-in.json.items" >"$RUNNER_TEMP/spec-review-questions.md" || {
             echo "::error::spec-pr-review act: could not compose the questions; the issue stays in its stage."
             exit 1
           }
