@@ -116,10 +116,13 @@ jobs:
           PREVIOUS_DIR: ${{ runner.temp }}/previous
         run: |
           mkdir -p "$PREVIOUS_DIR"
-          prev="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow propose-alert-resolutions.yml --status completed --limit 1 --json databaseId --jq '.[0].databaseId // empty' || true)"
-          if [ -n "$prev" ]; then
-            gh run download "$prev" --repo "$GITHUB_REPOSITORY" --name alert-settled-classes --dir "$PREVIOUS_DIR" || true
-          fi
+          # The latest completed run may be failed or cancelled and carry no
+          # record, so walk back to the newest run that has the artifact.
+          for prev in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow propose-alert-resolutions.yml --status completed --limit 20 --json databaseId --jq '.[].databaseId' || true); do
+            if gh run download "$prev" --repo "$GITHUB_REPOSITORY" --name alert-settled-classes --dir "$PREVIOUS_DIR"; then
+              break
+            fi
+          done
 
       - name: Select the classes to diagnose
         shell: bash
@@ -416,7 +419,9 @@ jobs:
 
   record:
     needs: [select, publish]
-    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    # A publish-failed class makes publish fail, but its other outcomes
+    # still have to reach the record (outcomes.json is uploaded regardless).
+    if: ${{ !cancelled() && (needs.publish.result == 'success' || needs.publish.result == 'failure') }}
     permissions: {}
     runs-on: ubuntu-latest
     timeout-minutes: 10

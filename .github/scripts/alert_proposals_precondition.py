@@ -36,11 +36,24 @@ class Tree:
         self._git(["clean", "-fdq"])
 
 
+def _adds_entry(patch, entry_id):
+    """The patch must ADD the entry it names, so a verdict for an existing
+    entry cannot be borrowed by a patch that adds a different one."""
+    if not isinstance(entry_id, str) or not entry_id:
+        return False
+    needle = json.dumps(entry_id)
+    return any(line.startswith("+") and not line.startswith("+++")
+               and '"id"' in line and needle in line
+               for line in patch.splitlines())
+
+
 def verdict_for(obj, tree, run_preconditions):
     """(verdict, detail) for one proposal object."""
     patch = obj.get("patch") if isinstance(obj, dict) else None
     if obj.get("kind") != "register_entry" or not isinstance(patch, str):
         return "unevaluable", "not a register entry"
+    if not _adds_entry(patch, obj.get("entry_id")):
+        return "fail", "patch does not add the named entry"
     if not tree.apply(patch):
         return "fail", "patch does not apply"
     try:

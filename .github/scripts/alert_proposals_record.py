@@ -48,7 +48,7 @@ def counts(skipped, outcomes):
         elif out.startswith("settle:"):
             n["settled_by_shape"] += 1
     proposed = n["remediation"] + n["register"]
-    total = proposed + n["needs_owner"]
+    total = proposed + n["needs_owner"] + n["settled_by_shape"]
     n["ratio"] = "{0}/{1}".format(proposed, total)
     return n
 
@@ -61,7 +61,7 @@ def render(n, skipped):
             "- settled by refusal: {settled_by_shape}\n"
             "- failures: {failures}\n"
             "- skipped: cap {cap}, settled {settled}, open proposal {op}\n"
-            "- ratio proposed/(proposed+needs owner): {ratio}\n").format(
+            "- ratio proposed/(proposed+needs owner+refused): {ratio}\n").format(
                 cap=skipped["cap"], settled=skipped["settled"],
                 op=skipped["open_proposal"], **n)
 

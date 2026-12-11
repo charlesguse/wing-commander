@@ -24,8 +24,9 @@ SUMMARY_MAX = 200
 # number is refused too, since no proposal text needs one).
 _NUMBER_RES = (re.compile(r"#\d+"), re.compile(r"alerts?\s*/\s*\d+", re.I),
                re.compile(r"\balerts?\b[^\n]{0,20}?\b\d{1,9}\b", re.I))
-_DIFF_PATH = re.compile(r"^(?:---|\+\+\+) (?:[ab]/)?(\S+)", re.M)
-_GIT_PATHS = re.compile(r"^diff --git a/(\S+) b/(\S+)", re.M)
+_DIFF_PATH = re.compile(r'^(?:---|\+\+\+) ("[^"]*"|\S+)')
+_GIT_HEADER = re.compile(r'^diff --git ("[^"]*"|\S+) ("[^"]*"|\S+)\s*$')
+_MOVE_HEADER = re.compile(r'^(?:rename|copy) (?:from|to) (.+?)\s*$')
 
 
 class AlertNumberError(ValueError):
@@ -77,12 +78,31 @@ def write_handoff(path, data):
 def patch_paths(patch):
     """Sorted set of the repository paths a unified diff touches."""
     paths = set()
-    for a, b in _GIT_PATHS.findall(patch):
-        paths.update((a, b))
-    for p in _DIFF_PATH.findall(patch):
-        if p != "/dev/null":
-            paths.add(p)
+    for line in patch.splitlines():
+        m = _GIT_HEADER.match(line)
+        if m:
+            paths.update(_norm(m.group(1)) + _norm(m.group(2)))
+            continue
+        m = _MOVE_HEADER.match(line) or _DIFF_PATH.match(line)
+        if m:
+            paths.update(_norm(m.group(1)))
+    paths.discard("/dev/null")
+    paths.discard("")
     return sorted(paths)
+
+
+def _norm(raw):
+    """[path] with quotes and the a/ b/ prefix stripped; a quoted or escaped
+    name is also returned in its raw form so no spelling hides a path."""
+    raw = raw.strip()
+    quoted = raw.startswith('"')
+    p = raw.strip('"')
+    if p == "/dev/null":
+        return [p]
+    out = [p[2:] if p[:2] in ("a/", "b/") else p]
+    if quoted or "\\" in p:
+        out.append(out[0].replace("\\", ""))
+    return out
 
 
 def _forbidden(path):

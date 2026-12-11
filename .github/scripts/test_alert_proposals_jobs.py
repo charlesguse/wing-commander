@@ -229,7 +229,7 @@ class Publish(unittest.TestCase):
         calls = []
 
         class Proc:
-            returncode, stdout, stderr = 0, "", ""
+            returncode, stdout, stderr = 0, "base123\n", ""
 
         def fake_run(args, **kw):
             calls.append((args, kw))
@@ -237,8 +237,18 @@ class Publish(unittest.TestCase):
 
         with mock.patch.dict(os.environ, {"GH_TOKEN": "tok123"}), \
                 mock.patch.object(pub.subprocess, "run", fake_run):
-            ok, _ = pub.Api().open_draft("b", "p", "t", "body")
+            api = pub.Api()
+            ok, _ = api.open_draft("b", "p", "t", "body")
+            api.open_draft("c", "p", "t", "body")
         self.assertTrue(ok)
+        # Every branch starts at the captured default-branch commit, the
+        # label is created, and the tree is reset after each class.
+        checkouts = [a for a, _ in calls if a[:3] == ["git", "checkout", "-B"]]
+        self.assertEqual([a[-1] for a in checkouts], ["base123", "base123"])
+        self.assertIn(["gh", "label", "create", pub.LABEL],
+                      [a[:4] for a, _ in calls])
+        self.assertIn(["git", "reset", "--hard", "-q", "base123"],
+                      [a for a, _ in calls])
         header = "AUTHORIZATION: basic " + base64.b64encode(
             b"x-access-token:tok123").decode()
         for args, kw in calls:
@@ -251,6 +261,28 @@ class Publish(unittest.TestCase):
                                  "http.https://github.com/.extraheader")
             else:
                 self.assertIsNone(kw.get("env"))
+
+
+class Precondition(unittest.TestCase):
+    def test_verdict_only_for_the_entry_the_patch_adds(self):
+        import alert_proposals_precondition as pc
+
+        class Tree:
+            def apply(self, patch):
+                return True
+
+            def restore(self):
+                pass
+
+        add = ('diff --git a/r b/r\n--- a/r\n+++ b/r\n@@ -1 +1 @@\n'
+               '+  {"id": "new-entry"}\n')
+        ran = []
+        run = lambda eid: ran.append(eid) or ("pass", "ok")  # noqa: E731
+        obj = {"kind": "register_entry", "patch": add, "entry_id": "old"}
+        self.assertEqual(pc.verdict_for(obj, Tree(), run)[0], "fail")
+        self.assertEqual(ran, [])
+        obj["entry_id"] = "new-entry"
+        self.assertEqual(pc.verdict_for(obj, Tree(), run)[0], "pass")
 
 
 class Record(unittest.TestCase):
@@ -272,6 +304,11 @@ class Record(unittest.TestCase):
         record = rec.apply(alert_class.empty_record(), o, "t")
         self.assertEqual([e["class_key"] for e in record["classes"]],
                          ["a" * 16])
+
+    def test_ratio_counts_refusals_in_the_denominator(self):
+        o = [{"outcome": "proposed-register"}, {"outcome": "needs-owner"},
+             {"outcome": "settle:shape"}, {"outcome": "settle:precondition"}]
+        self.assertEqual(rec.counts({}, o)["ratio"], "1/4")
 
     def test_main_writes_record_and_summary(self):
         with tempfile.TemporaryDirectory() as d, \
