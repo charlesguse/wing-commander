@@ -225,7 +225,7 @@ def check_scope_and_stop(jobs):
             or "spec-review-out-of-scope.md" not in str(record[0].get("with", {}).get("body-file", "")):
         problems.append("#890: out-of-scope findings are not recorded by one App callout gated on record_out_of_scope")
     compose = [s for s in act_steps if "spec-review-questions.md" in (s.get("run") or "")]
-    if len(compose) != 1 or 'select(.class == "owner-decision")' not in compose[0]["run"]:
+    if len(compose) != 1 or 'select(.class == "owner-decision" and .in_scope != false)' not in compose[0]["run"]:
         problems.append("#890: the questions step does not keep to owner-decision items")
     # The questions are one action-needed callout and the label waits on it
     # -- see spec-pr-review.yml.
@@ -289,7 +289,8 @@ def self_test(text):
         "a plan blind to the stop": text.replace("stopped: $stopped}", "stopped: false}", 1),
         "a plan blind to in_scope": text.replace("{in_scope: .in_scope}", "{}", 1),
         "no out-of-scope record": text.replace("steps.plan.outputs.record_out_of_scope == 'true'", "false", 1),
-        "questions posted for every item": text.replace('select(.class == "owner-decision") |', '', 1),
+        "questions posted for every item": text.replace('select(.class == "owner-decision" and .in_scope != false) |', '', 1),
+        "questions posted for an out-of-scope item": text.replace(' and .in_scope != false)', ')', 1),
         "questions posted as a plain comment": text.replace(
             "          kind: action\n          summary: \"Answer the spec review's follow-up questions\"",
             "          kind: info\n          summary: \"Answer the spec review's follow-up questions\"", 1),
