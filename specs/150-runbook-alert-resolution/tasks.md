@@ -51,12 +51,12 @@ Shell paths below are relative to the repository root. Scripts live in `.github/
 
 **Independent Test**: Each precondition passes on main and fails on its fixture.
 
-- [ ] T013 [P] [US2] Cache-poisoning case: precondition script under `.github/scripts/preconditions/` (wraps the existing no-Actions-cache gate), failing fixture under `.github/scripts/fixtures/alert-location/`, unit test, and the entry (reason false positive, note from research R6 draft, contains id) for `.github/decided-alert-classes.json`.
-- [ ] T014 [P] [US2] Untrusted-checkout-of-automation-written-ref case: precondition script proving who writes the ref under `.github/scripts/preconditions/`, failing fixture, unit test, and the entry (reason won't fix) with location.
-- [ ] T015 [P] [US2] Untrusted-checkout TOCTOU case (step before any agent step, or after remove-and-re-checkout): precondition script proving step order under `.github/scripts/preconditions/`, failing fixture, unit test, and the entry (reason won't fix) with job/step location.
-- [ ] T016 [P] [US2] Code-injection-on-GitHub-generated-number-or-SHA case: precondition script proving the expression's source under `.github/scripts/preconditions/`, failing fixture, unit test, and the entry (reason false positive) with location.
-- [ ] T017 [US2] Confirm that both merge paths still refuse a PR touching `.github/decided-alert-classes.json` (no change to that refusal, FR-005), by a unit test or by extending the existing gate that asserts it.
-- [ ] T018 [US2] Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+- [x] T013 [P] [US2] Cache-poisoning case: precondition script under `.github/scripts/preconditions/` (wraps the existing no-Actions-cache gate), failing fixture under `.github/scripts/fixtures/alert-location/`, unit test, and the entry (reason false positive, note from research R6 draft, contains id) for `.github/decided-alert-classes.json`.
+- [x] T014 [P] [US2] Untrusted-checkout-of-automation-written-ref case: precondition script proving who writes the ref under `.github/scripts/preconditions/`, failing fixture, unit test, and the entry (reason won't fix) with location.
+- [x] T015 [P] [US2] Untrusted-checkout TOCTOU case (step before any agent step, or after remove-and-re-checkout): precondition script proving step order under `.github/scripts/preconditions/`, failing fixture, unit test, and the entry (reason won't fix) with job/step location.
+- [x] T016 [P] [US2] Code-injection-on-GitHub-generated-number-or-SHA case: precondition script proving the expression's source under `.github/scripts/preconditions/`, failing fixture, unit test, and the entry (reason false positive) with location.
+- [x] T017 [US2] Confirm that both merge paths still refuse a PR touching `.github/decided-alert-classes.json` (no change to that refusal, FR-005), by a unit test or by extending the existing gate that asserts it.
+- [x] T018 [US2] Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
 
 **Checkpoint**: Entries drafted; each must be delivered as a separate PR (see Phase 7).
 
