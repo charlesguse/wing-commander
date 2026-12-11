@@ -2,7 +2,7 @@
   "issue": 1610,
   "spec_dir": "specs/150-runbook-alert-resolution",
   "feature_num": "150",
-  "stage": "implement",
+  "stage": "review",
   "iteration": 6,
   "layout": "series",
   "spec_branch": "spec/150-runbook-alert-resolution",
@@ -15,5 +15,6 @@
   },
   "truncated_count": 0,
   "truncated_tier": null,
-  "gate_suite_ready": true
+  "gate_suite_ready": true,
+  "pending_re_review_from": []
 }
