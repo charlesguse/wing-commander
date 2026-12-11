@@ -154,6 +154,34 @@ def branch_gaps(branches, wf_text, read=None):
     return gaps
 
 
+# The workflow indentation scanner's one home is wc_alert_location.py
+# (CLAUDE.md "Shared logic has exactly one home"; T-MF19). A definition of
+# any of these names, or of the step-item pattern, anywhere else in the
+# precondition modules is a pasted copy.
+SCANNER_HOME = "wc_alert_location.py"
+SCANNER_DEFS = re.compile(
+    r"^\s*def\s+(job_steps|find_step|resolve|_job_body|_step_starts|"
+    r"_step_ident|_jobs_at)\s*\(|"
+    r"re\.compile\(\s*r?[\"']\^\(\\s\*\)-\\s[\"']", re.M)
+
+
+def scanner_copies(sources):
+    """Paths in `{path: text}` that re-implement the scanner."""
+    return sorted(p for p, text in sources.items()
+                  if os.path.basename(p) != SCANNER_HOME
+                  and SCANNER_DEFS.search(text))
+
+
+def _precondition_sources():
+    base = os.path.join(HERE, "preconditions")
+    out = {}
+    for name in sorted(os.listdir(base)):
+        if name.endswith(".py"):
+            with open(os.path.join(base, name), encoding="utf-8") as fh:
+                out[os.path.join("preconditions", name)] = fh.read()
+    return out
+
+
 def check_branches(check):
     path = os.path.join(FIXTURES, "fr016-branches.json")
     with open(path, encoding="utf-8") as fh:
@@ -197,6 +225,9 @@ def main():
         check("fixture {0} trips {1}".format(fname, want), want in got,
               "got {0}".format(got))
     check_branches(check)
+    copies = scanner_copies(_precondition_sources())
+    check("the workflow scanner has one home ({0})".format(SCANNER_HOME),
+          not copies, "re-implemented in: {0}".format(", ".join(copies)))
     sys.path.insert(0, HERE)
     suite = unittest.TestSuite()
     for mod in TESTS:

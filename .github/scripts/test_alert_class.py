@@ -59,6 +59,41 @@ class Select(unittest.TestCase):
             (c["class_key"], "0" * 16)])
         self.assertEqual(out["classes"], rec["classes"])
 
+    def test_closed_retry_draft_settles_keeping_failure_count(self):
+        # T-MF14: a failed entry under the newest fingerprint whose retry
+        # draft the owner closed is settled (count kept), not retried again.
+        c = self._classes(1)[0]
+        rec = {"classes": [{"class_key": c["class_key"],
+                            "fingerprint": c["fingerprint"], "state": "failed",
+                            "failures": 1, "settled_at": "", "reason": ""}]}
+        sel, skipped, out = ac.select([c], rec, closed_drafts=[
+            (c["class_key"], c["fingerprint"])])
+        self.assertEqual(sel, [])
+        self.assertEqual(skipped["settled"], 1)
+        self.assertEqual(len(out["classes"]), 1)
+        self.assertEqual(out["classes"][0]["state"], "settled")
+        self.assertEqual(out["classes"][0]["failures"], 1)
+        self.assertEqual(out["classes"][0]["reason"], "closed")
+
+    def test_old_closed_draft_lets_newest_fingerprint_reach_two_and_settle(self):
+        # T-MF14: across runs, a closed draft under an older fingerprint
+        # never resets the newest fingerprint's failure count.
+        c = self._classes(1)[0]
+        key, fp = c["class_key"], c["fingerprint"]
+        rec = ac.empty_record()
+        for _ in range(2):
+            rec = ac.prune(rec, [c])
+            sel, _, rec = ac.select([c], rec, closed_drafts=[(key, "0" * 16)])
+            self.assertEqual([s["class_key"] for s in sel], [key])
+            rec = ac.apply_outcome(rec, key, fp, "failure")
+        self.assertEqual(rec["classes"], [{
+            "class_key": key, "fingerprint": fp, "state": "settled",
+            "failures": 2, "settled_at": "", "reason": "failures"}])
+        sel, skipped, _ = ac.select([c], ac.prune(rec, [c]),
+                                    closed_drafts=[(key, "0" * 16)])
+        self.assertEqual(sel, [])
+        self.assertEqual(skipped["settled"], 1)
+
     def test_cap_of_ten(self):
         sel, skipped, _ = ac.select(self._classes(12), ac.empty_record())
         self.assertEqual(len(sel), 10)

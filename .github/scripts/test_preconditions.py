@@ -44,6 +44,19 @@ class RefWrittenByMaintainers(unittest.TestCase):
     def test_no_triggers_unevaluable(self):
         self.assertEqual(refs.verdict("jobs: {}\n"), 2)
 
+    def test_workflow_run_and_call_are_not_safe_events(self):
+        # T-MF15: workflow_run carries a fork PR's head_sha and workflow_call
+        # inherits its caller's event; neither proves who wrote the ref.
+        self.assertNotIn("workflow_run", refs.SAFE_EVENTS)
+        self.assertNotIn("workflow_call", refs.SAFE_EVENTS)
+        for event in ("workflow_run", "workflow_call"):
+            text = ("on:\n  {0}:\n  workflow_dispatch:\njobs:\n  run:\n"
+                    "    runs-on: ubuntu-latest\n    steps: []\n").format(event)
+            self.assertEqual(refs.verdict(text), 1, event)
+            text = ("on: [{0}]\njobs:\n  run:\n    runs-on: ubuntu-latest\n"
+                    "    steps: []\n").format(event)
+            self.assertEqual(refs.verdict(text), 1, event)
+
 
 class StepBeforeAgent(unittest.TestCase):
     def test_fails_when_agent_follows_checkout(self):
