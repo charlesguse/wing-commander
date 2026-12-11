@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""The agent's proposal: its shape, the refusals, and the PR text (spec 150,
+FR-008, FR-011, FR-013; data-model.md "Proposal"; research R12). Stdlib only.
+The proposal is read as data and never executed or interpreted as an
+instruction. No function here lets an alert number into any text.
+"""
+from __future__ import annotations
+
+import re
+
+REGISTER_PATH = ".github/decided-alert-classes.json"
+PRECONDITION_DIR = ".github/scripts/preconditions/"
+FIXTURE_DIR = ".github/scripts/fixtures/alert-location/"
+FORBIDDEN = ("CLAUDE.md", ".claude/", ".specify/memory/")
+WORKFLOWS = ".github/workflows/"
+KINDS = ("remediation", "register_entry", "needs_owner")
+KEYS = {"class_key", "kind", "summary", "patch", "entry_id"}
+SUMMARY_MAX = 200
+# Any `#123`, `alerts/123`, or `alert 123` shape (conservative: a bare PR
+# number is refused too, since no proposal text needs one).
+_NUMBER_RES = (re.compile(r"#\d+"), re.compile(r"alerts?\s*/\s*\d+", re.I),
+               re.compile(r"\balerts?\b[^\n]{0,20}?\b\d{1,9}\b", re.I))
+_DIFF_PATH = re.compile(r"^(?:---|\+\+\+) (?:[ab]/)?(\S+)", re.M)
+_GIT_PATHS = re.compile(r"^diff --git a/(\S+) b/(\S+)", re.M)
+
+
+class AlertNumberError(ValueError):
+    pass
+
+
+def has_alert_number(text):
+    return any(r.search(text or "") for r in _NUMBER_RES)
+
+
+def assert_no_alert_numbers(text):
+    """Raise AlertNumberError when `text` carries an alert-number shape;
+    every script calls this before writing summary, handoff or PR text."""
+    if has_alert_number(text):
+        raise AlertNumberError("text carries an alert-number-shaped string")
+    return text
+
+
+def patch_paths(patch):
+    """Sorted set of the repository paths a unified diff touches."""
+    paths = set()
+    for a, b in _GIT_PATHS.findall(patch):
+        paths.update((a, b))
+    for p in _DIFF_PATH.findall(patch):
+        if p != "/dev/null":
+            paths.add(p)
+    return sorted(paths)
+
+
+def _forbidden(path):
+    return any(path == f or path.startswith(f) for f in FORBIDDEN)
+
+
+def check(obj, selected, locations):
+    """Judge one proposal. `selected` is the set of selected class keys;
+    `locations` maps class_key -> {file, job, step}. Returns
+    `{"ok": True, "kind": k}` or `{"ok": False, "settle": reason, "detail":
+    fixed text}` where `settle` is one of alert_class.REASONS (the class is
+    settled at once) -- or None for unusable output (a failure, FR-012b)."""
+    if not isinstance(obj, dict):
+        return _no("malformed output", None)
+    if not set(obj) <= KEYS or not {"class_key", "kind", "summary"} <= set(obj):
+        return _no("unknown or missing keys", "shape")
+    if obj["kind"] not in KINDS:
+        return _no("kind outside the allowed three", "shape")
+    key = obj["class_key"]
+    if not isinstance(key, str) or key not in selected:
+        return _no("class not selected", "shape")
+    summ = obj["summary"]
+    if not isinstance(summ, str) or len(summ) > SUMMARY_MAX:
+        return _no("summary missing or too long", "shape")
+    if has_alert_number(summ) or any(
+            isinstance(obj.get(k), str) and has_alert_number(obj[k])
+            for k in ("patch", "entry_id")):
+        return _no("alert number in text", "shape")
+    kind = obj["kind"]
+    if kind == "needs_owner":
+        if "patch" in obj or "entry_id" in obj:
+            return _no("needs_owner carries a patch", "shape")
+        return {"ok": True, "kind": kind}
+    patch = obj.get("patch")
+    if not isinstance(patch, str) or not patch.strip():
+        return _no("patch missing", "shape")
+    if kind == "register_entry" and not isinstance(obj.get("entry_id"), str):
+        return _no("entry_id missing", "shape")
+    if kind == "remediation" and "entry_id" in obj:
+        return _no("entry_id on a remediation", "shape")
+    paths = patch_paths(patch)
+    if not paths:
+        return _no("patch touches no file", "shape")
+    if any(_forbidden(p) for p in paths):
+        return _no("patch touches a rules file", "shape")
+    loc = locations.get(key) or {}
+    if kind == "remediation":
+        if any(p.startswith(WORKFLOWS) for p in paths):
+            return _no("workflow-file remediation held for the owner",
+                       "workflow-held")
+        if any(p != loc.get("file") for p in paths):
+            return _no("patch outside the class location", "shape")
+    else:
+        if any(not (p == REGISTER_PATH or p.startswith(PRECONDITION_DIR)
+                    or p.startswith(FIXTURE_DIR)) for p in paths):
+            return _no("patch outside register, precondition and fixtures",
+                       "shape")
+    return {"ok": True, "kind": kind}
+
+
+def _no(detail, settle):
+    return {"ok": False, "settle": settle, "detail": detail}
+
+
+def marker(class_key, fp):
+    return "<!-- alert-class: {0} fingerprint: {1} -->".format(class_key, fp)
+
+
+def title(rule_id, file_):
+    return assert_no_alert_numbers(
+        "Alert proposal: {0} in {1}".format(rule_id, file_))
+
+
+def body(cls, proposal):
+    """PR body: marker, summary, rule and location. Raises AlertNumberError
+    when any part would carry an alert number."""
+    loc = cls["location"]
+    lines = [proposal["summary"], "",
+             "- rule: `{0}`".format(cls["rule_id"]),
+             "- file: `{0}`".format(loc.get("file")),
+             "- job: `{0}`".format(loc.get("job") or "(none)"),
+             "- step: `{0}`".format(loc.get("step") or "(none)"),
+             "- kind: {0}".format(proposal["kind"]), "",
+             "Draft proposal: a human decides. Nothing is merged or dismissed "
+             "by the agent."]
+    text = assert_no_alert_numbers("\n".join(lines) + "\n")
+    # The marker is checked apart: its hex key is not an alert number.
+    return marker(cls["class_key"], cls["fingerprint"]) + "\n\n" + text
