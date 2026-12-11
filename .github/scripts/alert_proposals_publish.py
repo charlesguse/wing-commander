@@ -136,7 +136,12 @@ def process(selected, proposals_dir, verdicts, api):
             out["outcome"] = "needs-owner"
             continue
         if kind == "register_entry" and verdicts.get(key) != "pass":
-            out["outcome"] = "settle:precondition"
+            # Only a precondition that ran and failed settles the class
+            # (FR-012a). One that could not be evaluated (timed out, or no
+            # verdict because the precondition job never wrote one) is a
+            # transient failure: retried once under FR-012b, not settled.
+            out["outcome"] = ("settle:precondition"
+                              if verdicts.get(key) == "fail" else "failure")
             continue
         if not api.applies(obj["patch"]):
             out["outcome"] = "settle:shape"

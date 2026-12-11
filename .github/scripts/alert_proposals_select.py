@@ -24,21 +24,31 @@ MARKER_RE = re.compile(
     r"<!-- alert-class: ([0-9a-f]{16}) fingerprint: ([0-9a-f]{16}) -->")
 
 
+LIST_LIMIT = 1000
+
+
 class Api:
-    def __init__(self, repo):
-        self.repo = repo
+    def __init__(self, repo, run=subprocess.run, limit=LIST_LIMIT):
+        self.repo, self._run, self.limit = repo, run, limit
 
     def proposal_prs(self):
-        """[{state, merged, body}] of every alert-proposal PR."""
-        proc = subprocess.run(
+        """[{state, merged, body}] of every alert-proposal PR. A listing
+        that fills the limit may have been cut short, so it fails the run
+        (an unseen open or owner-closed draft would be proposed again)."""
+        proc = self._run(
             ["gh", "pr", "list", "--repo", self.repo, "--label",
-             "alert-proposal", "--state", "all", "--limit", "200", "--json",
-             "state,mergedAt,body"], capture_output=True, text=True,
+             "alert-proposal", "--state", "all", "--limit", str(self.limit),
+             "--json", "state,mergedAt,body"], capture_output=True, text=True,
             check=False, timeout=120)
         if proc.returncode != 0:
             raise RuntimeError("pr listing failed")
+        prs = json.loads(proc.stdout)
+        if not isinstance(prs, list):
+            raise ValueError("pr listing is not a list")
+        if len(prs) >= self.limit:
+            raise RuntimeError("pr listing may be truncated")
         return [{"state": p.get("state"), "merged": bool(p.get("mergedAt")),
-                 "body": p.get("body") or ""} for p in json.loads(proc.stdout)]
+                 "body": p.get("body") or ""} for p in prs]
 
 
 def split_prs(prs):
@@ -81,7 +91,8 @@ def main(argv=None, env=None, api=None):
     try:
         opened, closed = split_prs(api.proposal_prs())
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError):
-        emit("**FAILED**: proposal PR listing failed\n", env)
+        emit("**FAILED**: proposal PR listing failed or may be truncated\n",
+             env)
         return 1
     record = load_record(env.get("PREVIOUS_RECORD", ""))
     if classes:

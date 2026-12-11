@@ -31,7 +31,7 @@ def build_classes(alerts, entries, api):
     """(classes, counts). Open alerts only; matched and possibly-reopened
     alerts are dropped; no number in the result."""
     cache = {}
-    rows, matched, reopened = [], 0, 0
+    rows, matched, reopened, unnamable = [], 0, 0, 0
     for a in alerts:
         if not dda._is_open(a):
             continue
@@ -47,11 +47,20 @@ def build_classes(alerts, entries, api):
         msg = ((a.get("rule") or {}).get("description") or "")[:200]
         if alert_proposal.has_alert_number(msg):
             msg = ""
+        if any(alert_proposal.has_alert_number(v) for v in (
+                rule, res.get("file"), res.get("job"), res.get("step"))
+                if isinstance(v, str)):
+            # A class named by a number-shaped string (a step `Build #2`)
+            # cannot reach the handoff without carrying that shape: it is
+            # counted and left for a human, not allowed to crash the run.
+            unnamable += 1
+            continue
         rows.append({"rule_id": rule, "location": res,
                      "created_at": a.get("created_at") or "",
                      "message": msg})
     return alert_class.group(rows), {"matched": matched,
-                                     "reopened": reopened}
+                                     "reopened": reopened,
+                                     "unnamable": unnamable}
 
 
 def main(argv=None, env=None, api=None):
@@ -90,8 +99,10 @@ def main(argv=None, env=None, api=None):
     alert_proposal.write_handoff(os.path.join(out_dir, "classes.json"),
                                  {"classes": classes})
     emit("## Alert proposals: read\n\n- classes: {0}\n- matched by a register "
-         "entry: {1}\n- possibly reopened (dropped): {2}\n".format(
-             len(classes), counts["matched"], counts["reopened"]), env)
+         "entry: {1}\n- possibly reopened (dropped): {2}\n- location or rule "
+         "carries a number-shaped name (dropped, left for a human): {3}\n"
+         .format(len(classes), counts["matched"], counts["reopened"],
+                 counts["unnamable"]), env)
     return 0
 
 

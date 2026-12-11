@@ -305,7 +305,7 @@ Owner decision (2026-12-11) on PR #1629: one more implement cycle on Opus. Befor
 
 ## Review Gate Round 3 Findings
 
-- [ ] Review finding: Alert-number-shaped step/job/file names crash the daily read job
+- [x] Review finding: Alert-number-shaped step/job/file names crash the daily read job
 
   write_handoff runs assert_no_alert_numbers over location.step/job/file, so a step named 'Build #2' raises uncaught AlertNumberError and no classes.json is written.
 
@@ -313,19 +313,25 @@ Owner decision (2026-12-11) on PR #1629: one more implement cycle on Opus. Befor
 
   Detail: read_handoff in select/precondition/publish would reject the same strings.
 
-- [ ] Review finding: gh pr list --limit 200 silently truncates alert-proposal PR listing
+  - Cycle 12: build_classes drops an alert whose rule, file, job or step carries a number shape and counts it in the summary ("left for a human"); test_number_shaped_step_name_is_dropped_not_a_crash.
+
+- [x] Review finding: gh pr list --limit 200 silently truncates alert-proposal PR listing
 
   Open or owner-closed drafts beyond the newest 200 are not seen, so classes are re-proposed as duplicates or rejected classes are re-proposed.
 
   - .github/scripts/alert_proposals_select.py
 
-- [ ] Review finding: Infrastructure failures count toward the two-failure settle limit
+  - Cycle 12: limit raised to 1000 and a listing that fills the limit fails the select job visibly; test_full_pr_listing_fails_as_possibly_truncated.
+
+- [x] Review finding: Infrastructure failures count toward the two-failure settle limit
 
   Rate limits, turn ceilings and transient unevaluable verdicts are recorded as failure/settle:precondition, settling a class permanently without bad model output.
 
   - .github/scripts/alert_class.py
 
-- [ ] Review finding: Proposal path checks do not normalise '..' components
+  - Cycle 12: a precondition verdict of `unevaluable` or a missing verdict is now a `failure` (retried once, FR-012b) instead of `settle:precondition`; only `fail` settles at once (test_unevaluated_precondition_is_a_retryable_failure). Agent-call failures (rate limit, timeout, hard stop) still count once each, as FR-012b and User Story 3 scenario 5a require ("retry once, then escalate, so one transient failure such as an API 429 does not park a class").
+
+- [x] Review finding: Proposal path checks do not normalise '..' components
 
   _forbidden and the precondition/fixture prefix allow-list use raw string prefixes, so paths like preconditions/../../../CLAUDE.md pass the check.
 
@@ -333,26 +339,36 @@ Owner decision (2026-12-11) on PR #1629: one more implement cycle on Opus. Befor
 
   Detail: The rules-file refusal then rests on git rejecting the patch.
 
-- [ ] Review finding: run_dap requires rc==0 for the whole patched register
+  - Cycle 12: check() refuses (shape) any absolute path or one with an empty, `.` or `..` component; test_dot_dot_path_refused.
+
+- [x] Review finding: run_dap requires rc==0 for the whole patched register
 
   A new entry's pass is gated on every other entry's precondition and on the shared time budget, so valid proposals can settle as precondition/unevaluable.
 
   - .github/scripts/alert_proposals_precondition.py
 
-- [ ] Review finding: not_open count for located entries includes other locations
+  - Cycle 12: run_dap evaluates only the named entry under its own full budget; an invalid named entry is `fail`; test_run_dap_judges_only_the_named_entry.
+
+- [x] Review finding: not_open count for located entries includes other locations
 
   Only open alerts are filtered by location; not-open alerts of the rule at any location are counted in row['not_open'].
 
   - .github/scripts/dismiss_decided_alerts.py
 
-- [ ] Review finding: _DIFF_PATH matches hunk body lines starting '-- ' or '++ '
+  - Cycle 12: every alert of a located entry is judged by location (another file is ruled out without a read); test_not_open_count_is_scoped_to_the_location.
+
+- [x] Review finding: _DIFF_PATH matches hunk body lines starting '-- ' or '++ '
 
   A removed line like '-- note' is read as a file header, adding a bogus path and refusing a valid patch as outside the class location.
 
   - .github/scripts/alert_proposal.py
 
-- [ ] Review finding: Step-name matcher keeps trailing YAML comment and ignores quote escapes
+  - Cycle 12: patch_paths counts hunk body lines off each `@@` header as git does; test_hunk_body_lines_are_not_headers.
+
+- [x] Review finding: Step-name matcher keeps trailing YAML comment and ignores quote escapes
 
   'name: Build # comment' resolves with the comment, so register entries with step: Build do not match and the alert goes to the agent as new.
 
   - .github/scripts/wc_alert_location.py
+
+  - Cycle 12: _unquote reads the YAML scalar: a plain scalar stops at ` #`, quoted scalars resolve `\"` and `''` escapes; test_step_name_scalar_drops_comment_and_resolves_escapes.

@@ -76,6 +76,30 @@ class Check(unittest.TestCase):
         r = ap.check(prop(patch=diff("README.md")), SEL, LOC)
         self.assertEqual(r["settle"], "shape")
 
+    def test_dot_dot_path_refused(self):
+        # Round 3: a raw prefix check let a '..' path climb out of the
+        # precondition directory to a rules file.
+        sneaky = ap.PRECONDITION_DIR + "../../../" + ap.FORBIDDEN[0]
+        r = ap.check(prop(patch=diff(sneaky)), SEL, LOC)
+        self.assertEqual(r["settle"], "shape")
+        for path in (ap.FIXTURE_DIR + "./f.yml", "/" + ap.REGISTER_PATH,
+                     ap.PRECONDITION_DIR + "/x.py"):
+            r = ap.check(prop(patch=diff(path)), SEL, LOC)
+            self.assertEqual(r["settle"], "shape", path)
+
+    def test_hunk_body_lines_are_not_headers(self):
+        # Round 3: a removed '-- note' or added '++ x' body line is not a
+        # file header, so a valid patch is not refused for a bogus path.
+        reg = ap.REGISTER_PATH
+        patch = ("diff --git a/{0} b/{0}\n--- a/{0}\n+++ b/{0}\n"
+                 "@@ -1,3 +1,3 @@\n ctx\n-- note\n-x\n+++ y\n+z\n"
+                 "\\ No newline at end of file\n".format(reg))
+        self.assertEqual(ap.patch_paths(patch), [reg])
+        self.assertTrue(ap.check(prop(patch=patch), SEL, LOC)["ok"])
+        # After the hunk's counts are spent, a header is a header again.
+        second = patch + diff("README.md")
+        self.assertIn("README.md", ap.patch_paths(second))
+
     def test_alert_number_refused(self):
         self.assertFalse(ap.check(prop(summary="see alert 12"), SEL, LOC)["ok"])
         self.assertFalse(ap.check(prop(summary="see #12"), SEL, LOC)["ok"])

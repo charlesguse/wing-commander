@@ -13,11 +13,13 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import alert_proposal  # noqa: E402
 import decided_alert_preconditions as dap  # noqa: E402
-from wc_decided_alert_register import emit  # noqa: E402
+from wc_decided_alert_register import (  # noqa: E402
+    RegisterError, emit, read_register, validate_register)
 
 
 class Tree:
@@ -106,19 +108,28 @@ def verdict_for(obj, tree, run_preconditions):
         tree.restore()
 
 
-def run_dap(entry_id, out_path, env):
-    rc = dap.main(["--out", out_path], env=env)
+def run_dap(entry_id, register_path=None, evaluate=None):
+    """(verdict, detail) for the named entry's precondition alone, under
+    its own full time budget. Other entries are neither run nor consulted:
+    the scope check already proved them unchanged, and their outcomes (or
+    the time they take) must not decide this entry's verdict."""
+    evaluate = evaluate or dap.evaluate
     try:
-        with open(out_path, encoding="utf-8") as fh:
-            records = json.load(fh)["verdicts"]
-    except (OSError, ValueError, KeyError):
-        return "unevaluable", "verdicts unreadable"
-    mine = [r for r in records if r.get("entry_id") == entry_id]
-    if not mine:
-        return "unevaluable", "no verdict for the entry"
-    if all(r["verdict"] == "pass" for r in mine) and rc == 0:
+        data, _ = read_register(register_path or dap.DEFAULT_REGISTER)
+    except RegisterError:
+        return "fail", "register unreadable"
+    entries, _ = validate_register(data)
+    mine = [e for e in entries if e["id"] == entry_id]
+    if len(mine) != 1:
+        return "fail", "the named entry is not a valid register entry"
+    records = evaluate(mine, deadline=time.monotonic()
+                       + dap.PRECONDITION_BUDGET)
+    verdict = records[0][1] if records else "unevaluable"
+    if verdict == "pass":
         return "pass", "ok"
-    return "fail", "precondition did not pass"
+    if verdict == "fail":
+        return "fail", "precondition did not pass"
+    return "unevaluable", "precondition could not be evaluated"
 
 
 def main(argv=None, env=None, tree=None, runner=None):
@@ -136,7 +147,6 @@ def main(argv=None, env=None, tree=None, runner=None):
         emit("**FAILED**: {0}\n".format(exc), env)
         return 1
     tree = tree or Tree()
-    tmp = os.path.join(out_dir, "dap-verdicts.json")
     out = []
     for c in selected:
         key = c["class_key"]
@@ -148,8 +158,7 @@ def main(argv=None, env=None, tree=None, runner=None):
             continue
         if not isinstance(obj, dict) or obj.get("kind") != "register_entry":
             continue
-        v, d = verdict_for(obj, tree, runner or (
-            lambda eid: run_dap(eid, tmp, env)))
+        v, d = verdict_for(obj, tree, runner or run_dap)
         out.append({"class_key": key, "verdict": v, "detail": d})
     path = os.path.join(out_dir, "precondition-verdicts.json")
     alert_proposal.assert_no_alert_numbers(json.dumps(out))

@@ -22,11 +22,45 @@ def _indent(line):
     return len(line) - len(line.lstrip(" "))
 
 
+_DQ_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "n": "\n", "t": "\t",
+               "r": "\r", "0": "\0", " ": " "}
+
+
 def _unquote(value):
+    """The YAML scalar `value` (a mapping value on one line): a quoted
+    scalar is read up to its closing quote with its escapes resolved
+    (`\\"` in double quotes, `''` in single quotes), and a plain scalar
+    stops at a ` #` comment. Whatever follows a closing quote is ignored."""
     value = value.strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-        return value[1:-1]
-    return value
+    if value[:1] == "'":
+        out, i = [], 1
+        while i < len(value):
+            if value[i] == "'":
+                if value[i + 1:i + 2] == "'":
+                    out.append("'")
+                    i += 2
+                    continue
+                return "".join(out)
+            out.append(value[i])
+            i += 1
+        return value  # unterminated: taken as written
+    if value[:1] == '"':
+        out, i = [], 1
+        while i < len(value):
+            ch = value[i]
+            if ch == "\\" and i + 1 < len(value):
+                out.append(_DQ_ESCAPES.get(value[i + 1], "\\" + value[i + 1]))
+                i += 2
+                continue
+            if ch == '"':
+                return "".join(out)
+            out.append(ch)
+            i += 1
+        return value
+    if value.startswith("#"):
+        return ""  # `name: # note` has no value
+    m = re.search(r"\s#", value)
+    return (value[:m.start()] if m else value).rstrip()
 
 
 def _blank(line):
