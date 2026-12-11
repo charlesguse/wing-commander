@@ -169,6 +169,8 @@ def prepare(findings_path, actions_path, spec_dir, out_path):
             item["recommendation"] = _plain_note(act.get("recommendation") or "")
             if isinstance(f, dict) and "title" in f:
                 item["finding"] = dict(f, title=_plain_note(f.get("title")))
+                if "what" in f:
+                    item["finding"]["what"] = _plain_note(f.get("what") or "")
             fixes.append({"id": i, "finding": f.get("title"),
                           "options_count": len(item["options"]),
                           "has_recommendation": bool(item["recommendation"].strip()),

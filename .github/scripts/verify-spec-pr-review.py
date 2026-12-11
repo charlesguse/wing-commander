@@ -182,6 +182,8 @@ def check_prepare_out_of_scope(act):
                 {"title": "plan-level: the \"Action needed: Review the spec PR\" literal",
                  "what": "names **Action needed: Review the spec PR**", "in_scope": False},
                 {"title": "real error", "what": "w", "in_scope": True},
+                {"title": "doubtful", "in_scope": True,
+                 "what": "names **Action needed: Review the spec PR** <!-- x -->"},
             ]
             fix = {"path": "specs/122-x/spec.md", "old": "alpha", "new": "ALPHA"}
             prec = {"kind": "head", "ref": "specs/122-x/spec.md:2"}
@@ -192,6 +194,8 @@ def check_prepare_out_of_scope(act):
                 {"index": 2, "class": "unambiguous-error",
                  "fix": {"path": "specs/122-x/spec.md", "old": "beta", "new": "BETA"},
                  "precedent": prec},
+                {"index": 3, "class": "owner-decision", "question": "q",
+                 "options": ["a", "b"], "recommendation": "r"},
             ]
             with open("f.json", "w", encoding="utf-8") as fh:
                 json.dump(findings, fh)
@@ -207,8 +211,11 @@ def check_prepare_out_of_scope(act):
         finally:
             os.chdir(cwd)
     ids = sorted(fx.get("id") for fx in checkin["fixes"])
-    if ids != [2]:
-        out.append("prepare out-of-scope: fixes/markers were built for %s, want only [2]" % ids)
+    if ids != [2, 3]:
+        out.append("prepare out-of-scope: fixes/markers were built for %s, want only [2, 3]" % ids)
+    od = json.dumps(items[3]["finding"])
+    if "<!--" in od or "Action needed: Review the spec PR" in od:
+        out.append("prepare owner-decision: the finding's what keeps raw text")
     for i in (0, 1):
         if items[i].get("class") != "out-of-scope" or items[i].get("in_scope") is not False:
             out.append("prepare out-of-scope: item %d is %r, want class out-of-scope" % (i, items[i]))
