@@ -295,3 +295,8 @@ Owner decision (2026-12-11) on PR #1629: one more implement cycle on Opus. Befor
 ## Maintainer Feedback (PR #1629, register patch scope, 2026-12-11)
 
 - [ ] T-MF18 `.github/scripts/alert_proposals_precondition.py`: compare the patched `.github/decided-alert-classes.json` with the base. Refuse the patch, which fails the precondition, if it adds, removes or modifies any entry other than the one named for this class. Add tests for each case: a sibling entry modified, a sibling removed, an extra entry added, and only the named entry changed, which still passes. This settles the unchecked Round 2 finding "Precondition verdict covers only the named entry; other register changes ride along". Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+## Maintainer Feedback (PR #1629, indentation scanner single home, 2026-12-11)
+
+- [ ] T-MF19 Consolidate the workflow indentation scanner. Keep a single implementation in either `.github/scripts/wc_alert_location.py` or `.github/scripts/preconditions/_workflow.py`, and have the other module import it. Delete the duplicated code. Existing tests for both modules must pass. Following CLAUDE.md, add a 'single home' check to the nearest existing gate, e.g. `verify-propose-alert-resolutions.py`, that fails if the scanner is re-implemented.
+- [ ] T-MF20 Run the gates for every file changed by T-MF13 to T-MF19 by name (`python .github/scripts/run-local-gates.py <name>`), then let the full suite decide convergence.
