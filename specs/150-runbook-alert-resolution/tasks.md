@@ -95,7 +95,7 @@ Shell paths below are relative to the repository root. Scripts live in `.github/
 
 ## Phase 7: Docs, polish and delivery
 
-- [ ] T030 [P] Write `docs/alerts-runbook.md`: the three diagnosis questions and per-rule sections (claims, diagnosis steps, actions, dismissal notes) for the rules this repository sees; no alert numbers, work table or per-alert detail (Assumptions).
+- [x] T030 [P] Write `docs/alerts-runbook.md`: the three diagnosis questions and per-rule sections (claims, diagnosis steps, actions, dismissal notes) for the rules this repository sees; no alert numbers, work table or per-alert detail (Assumptions).
 - [ ] T031 [P] Update `docs/reference.md` per FR-018: the workflow, its schedule, `WING_COMMANDER_ALERT_AGENT_PAUSED`, model tier and `WING_COMMANDER_ALERT_AGENT_MODEL`, caps (10 classes, 1 scheduled run per day, 40 turns per class, 2.5× hard stop), the `alert-settled-classes` artifact, and the register `location` field.
 - [ ] T032 Run the gates covering every changed file by name; fix failures. (The full suite runs after the agent step.)
 
