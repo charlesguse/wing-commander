@@ -195,6 +195,7 @@ jobs:
 
       - name: Diagnose the class
         id: agent
+        continue-on-error: true
         uses: anthropics/claude-code-action@v1
         env:
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'
@@ -231,6 +232,23 @@ jobs:
             step: ${{ matrix.cls.step }}
             message: ${{ matrix.cls.message }}
 
+      - name: Compute agent run verdict
+        id: agent-verdict
+        if: always() && steps.agent.outcome != 'skipped'
+        uses: ./.github/actions/wing-commander-agent-verdict
+        with:
+          intended-turns: '40'
+
+      - name: Fail loud on non-healthy agent verdict
+        id: verdict-fail
+        if: always() && steps.agent.outcome != 'skipped' && steps.agent-verdict.outputs.verdict != 'healthy'
+        env:
+          VERDICT: ${{ steps.agent-verdict.outputs.verdict }}
+          REASON: ${{ steps.agent-verdict.outputs.reason }}
+        run: |
+          echo "::error::propose-alert-resolutions agent step rejected -- verdict=$VERDICT: $REASON"
+          exit 1
+
       - name: Summarise the agent run
         if: "!cancelled()"
         uses: ./.github/actions/wing-commander-metrics-summary
@@ -238,6 +256,8 @@ jobs:
           model: ${{ steps.model.outputs.model }}
           max-turns: '40'
           ceiling: ${{ steps.ceiling.outputs.ceiling }}
+          verdict: ${{ steps.agent-verdict.outputs.verdict }}
+          verdict-reason: ${{ steps.agent-verdict.outputs.reason }}
           stage: propose-alert-resolutions
           spec-identity-is-own: 'false'
           step-index: ${{ strategy.job-index }}
