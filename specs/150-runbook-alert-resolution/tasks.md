@@ -200,7 +200,7 @@ MVP is Phase 1–3 (User Story 1): location match with per-entry dismissal, depl
 
 ## Review Gate Round 2 Findings
 
-- [ ] Review finding: Closed-draft loop in alert_class.select deletes newer-fingerprint entries and re-fires every run
+- [x] Review finding: Closed-draft loop in alert_class.select deletes newer-fingerprint entries and re-fires every run
 
   For owner-closed drafts whose (class_key, fingerprint) is absent after prune(), select() removes all entries for the class_key and adds a settled entry under the old fingerprint, so the class looks never-seen and failure counts never reach 2.
 
@@ -208,7 +208,7 @@ MVP is Phase 1–3 (User Story 1): location match with per-entry dismissal, depl
 
   Detail: Class K closed draft fp1; alerts change to fp2 and K is recorded under fp2; next run removes fp2 entry and appends settled(fp1).
 
-- [ ] Review finding: Settled-class record is wiped when read emits no classes (kill switch / pause)
+- [x] Review finding: Settled-class record is wiped when read emits no classes (kill switch / pause)
 
   prune(record, classes) drops every entry when classes is empty, and record uploads the empty record as alert-settled-classes, so all settled classes are re-diagnosed once the switch is lifted.
 
@@ -216,7 +216,7 @@ MVP is Phase 1–3 (User Story 1): location match with per-entry dismissal, depl
 
   Detail: WING_COMMANDER_ALERT_AGENT_PAUSED yields classes [], select prunes all, record uploads empty.
 
-- [ ] Review finding: Agent Write permission uses single-slash runner.temp path unlike repo's /${{ runner.temp }} convention
+- [x] Review finding: Agent Write permission uses single-slash runner.temp path unlike repo's /${{ runner.temp }} convention
 
   Write(${{ runner.temp }}/proposals/KEY.json) may not match the absolute path, so writes are denied and every class reads as failure.
 
@@ -224,7 +224,7 @@ MVP is Phase 1–3 (User Story 1): location match with per-entry dismissal, depl
 
   Detail: shared-pr-reviewer.yml:415 uses Read(/${{ runner.temp }}/...).
 
-- [ ] Review finding: ref_written_by_maintainers treats workflow_run/workflow_call as safe events
+- [x] Review finding: ref_written_by_maintainers treats workflow_run/workflow_call as safe events
 
   workflow_run exposes attacker-controlled head_sha for fork PRs and workflow_call inherits its caller's event, and the script never checks the checkout ref, so a real untrusted-checkout alert could be dismissed.
 
@@ -232,7 +232,7 @@ MVP is Phase 1–3 (User Story 1): location match with per-entry dismissal, depl
 
   Detail: SAFE_EVENTS set at line 34.
 
-- [ ] Review finding: has_alert_number regex false-positives on step/job names in handoff files
+- [x] Review finding: has_alert_number regex false-positives on step/job names in handoff files
 
   The regex runs over whole handoff files including step names and paths, so a step named 'Upload alerts (7 days)' raises AlertNumberError or HandoffError and fails the daily run or settles as shape.
 

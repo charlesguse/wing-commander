@@ -83,8 +83,10 @@ def main(argv=None, env=None, api=None):
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError):
         emit("**FAILED**: proposal PR listing failed\n", env)
         return 1
-    record = alert_class.prune(
-        load_record(env.get("PREVIOUS_RECORD", "")), classes)
+    record = load_record(env.get("PREVIOUS_RECORD", ""))
+    if classes:
+        # No classes (kill switch, or nothing open) must not wipe the record.
+        record = alert_class.prune(record, classes)
     selected, skipped, record = alert_class.select(
         classes, record, opened, closed)
     alert_proposal.write_handoff(os.path.join(out_dir, "selection.json"), {

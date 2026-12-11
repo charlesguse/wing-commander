@@ -23,7 +23,8 @@ SUMMARY_MAX = 200
 # Any `#123`, `alerts/123`, or `alert 123` shape (conservative: a bare PR
 # number is refused too, since no proposal text needs one).
 _NUMBER_RES = (re.compile(r"#\d+"), re.compile(r"alerts?\s*/\s*\d+", re.I),
-               re.compile(r"\balerts?\b[^\n]{0,20}?\b\d{1,9}\b", re.I))
+               re.compile(r"\balerts?[ \t]+(?:(?:no\.?|number|id)[ \t]*)?\d{1,9}\b",
+                          re.I))
 _DIFF_PATH = re.compile(r'^(?:---|\+\+\+) ("[^"]*"|\S+)')
 _GIT_HEADER = re.compile(r'^diff --git ("[^"]*"|\S+) ("[^"]*"|\S+)\s*$')
 _MOVE_HEADER = re.compile(r'^(?:rename|copy) (?:from|to) (.+?)\s*$')
