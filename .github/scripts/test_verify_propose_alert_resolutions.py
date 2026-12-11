@@ -35,6 +35,18 @@ class Gate(unittest.TestCase):
                 "ref": "${{ github.event.pull_request.head.repo.full_name }}"
             }}))
 
+    def test_branch_gaps(self):
+        wf = "Refuse a run off the default branch"
+        self.assertEqual(gate.branch_gaps(
+            {"a": {"workflow": "Refuse a run"}}, wf), [])
+        self.assertEqual(gate.branch_gaps(
+            {"a": {"workflow": "absent"}}, wf), ["a"])
+        self.assertEqual(gate.branch_gaps(
+            {"a": {"test": "test_alert_class.py::no_such"}}, wf), ["a"])
+        self.assertEqual(gate.branch_gaps(
+            {"a": {"test": "nofile.py::t"}}, wf), ["a"])
+        self.assertEqual(gate.branch_gaps({"a": {}}, wf), ["a"])
+
     def test_triggers(self):
         self.assertEqual(gate.check_triggers(
             {"on": {"schedule": [], "workflow_dispatch": {}}}), [])

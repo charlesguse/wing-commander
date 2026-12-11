@@ -131,6 +131,45 @@ def fixture_problems(path):
     return problems
 
 
+def branch_gaps(branches, wf_text, read=None):
+    """FR-016 branches with no exercising test or workflow step."""
+    read = read or (lambda p: open(p, encoding="utf-8").read())
+    gaps = []
+    for branch, ref in sorted(branches.items()):
+        if not ref:
+            gaps.append(branch)
+            continue
+        if "test" in ref:
+            fname, _, tname = ref["test"].partition("::")
+            try:
+                src = read(os.path.join(HERE, fname))
+            except OSError:
+                gaps.append(branch)
+                continue
+            if "def {0}(".format(tname) not in src:
+                gaps.append(branch)
+                continue
+        if "workflow" in ref and ref["workflow"] not in wf_text:
+            gaps.append(branch)
+    return gaps
+
+
+def check_branches(check):
+    path = os.path.join(FIXTURES, "fr016-branches.json")
+    with open(path, encoding="utf-8") as fh:
+        branches = json.load(fh)
+    wf_text = open(WORKFLOW, encoding="utf-8").read()
+    gaps = branch_gaps(branches, wf_text)
+    check("every FR-016 branch has a fixture", len(branches) >= 16 and not gaps,
+          "missing: {0}".format(gaps))
+    check("alert-settled-classes artifact is named in the workflow",
+          "alert-settled-classes" in wf_text)
+    scripts = [s for s in SCRIPTS.values()]
+    missing = [s for s in scripts
+               if not os.path.exists(os.path.join(HERE, s))]
+    check("every job script exists", not missing, ", ".join(missing))
+
+
 def main():
     failures = []
 
@@ -157,6 +196,7 @@ def main():
         got = fixture_problems(path) if os.path.exists(path) else []
         check("fixture {0} trips {1}".format(fname, want), want in got,
               "got {0}".format(got))
+    check_branches(check)
     sys.path.insert(0, HERE)
     suite = unittest.TestSuite()
     for mod in TESTS:
