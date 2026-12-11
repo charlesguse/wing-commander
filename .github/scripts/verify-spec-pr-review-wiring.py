@@ -10,7 +10,9 @@ Static structure only (yaml.safe_load plus text scans). Asserts:
           bare `git push` appears in a run: block.
   FR-015c the label move step is gated on the push step's success
           (the plan's move_label, which plan-actions sets only when markers
-          were pushed) and never runs unconditionally.
+          were pushed) and never runs unconditionally; the owner-decision
+          questions are posted by exactly one action-needed (kind: action)
+          callout, and the label move waits for that post's success.
   FR-016  the commit-status context is `spec-pr-review`, which differs from
           lifecycle-review-gate's; the failure state is the default and
           success is reachable only from "ready for the owner".
@@ -173,6 +175,30 @@ def check(text):
     return problems
 
 
+def _top_level_conjuncts(cond):
+    """Split an `if:` expression on the `&&` outside any parentheses or
+    quotes, so a term inside a `!(...)` group is not a conjunct."""
+    parts, depth, quote, start, i = [], 0, None, 0, 0
+    while i < len(cond):
+        c = cond[i]
+        if quote:
+            if c == quote:
+                quote = None
+        elif c in "'\"":
+            quote = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        elif depth == 0 and cond.startswith("&&", i):
+            parts.append(cond[start:i].strip())
+            start = i + 2
+            i += 1
+        i += 1
+    parts.append(cond[start:].strip())
+    return parts
+
+
 def check_scope_and_stop(jobs):
     problems = []
     review_steps = jobs.get("review", {}).get("steps", [])
@@ -198,9 +224,28 @@ def check_scope_and_stop(jobs):
     if len(record) != 1 or "wing-commander-callout" not in str(record[0].get("uses", "")) \
             or "spec-review-out-of-scope.md" not in str(record[0].get("with", {}).get("body-file", "")):
         problems.append("#890: out-of-scope findings are not recorded by one App callout gated on record_out_of_scope")
-    questions = [s for s in act_steps if "stage:clarify" in (s.get("run") or "")]
-    if questions and 'select(.class == "owner-decision")' not in questions[0]["run"]:
+    compose = [s for s in act_steps if "spec-review-questions.md" in (s.get("run") or "")]
+    if len(compose) != 1 or 'select(.class == "owner-decision")' not in compose[0]["run"]:
         problems.append("#890: the questions step does not keep to owner-decision items")
+    # The questions are one action-needed callout and the label waits on it
+    # -- see spec-pr-review.yml.
+    # The maintainer-relay note (Gate 180 (g)) edits the same body file
+    # before the post; it is not a post.
+    posts = [s for s in act_steps if "spec-review-questions.md" in str((s.get("with") or {}).get("body-file", ""))
+             and "requester-relay-note" not in str(s.get("uses", ""))]
+    if len(posts) != 1 or "wing-commander-callout" not in str(posts[0].get("uses", "")) \
+            or str(posts[0]["with"].get("kind", "")) != "action":
+        problems.append("FR-015c: the questions are not posted by one action-needed callout")
+    else:
+        label = [s for s in act_steps if "stage:clarify" in (s.get("run") or "")]
+        # An `||` alternative, or a `!(...)` group holding the wait, would
+        # let the label move without the post, so the wait must be one of
+        # the top-level conjuncts of an `||`-free condition.
+        label_if = str(label[0].get("if", "")) if label else ""
+        wait = "steps.%s.outcome == 'success'" % posts[0].get("id")
+        if not posts[0].get("id") or not label or "||" in label_if or \
+                wait not in _top_level_conjuncts(label_if):
+            problems.append("FR-015c: the label move does not wait for the questions to be posted")
     note = [s for s in act_steps if "spec-pr-review-stopped" in str(s.get("with", {}).get("body", ""))]
     if note and "steps.push.outcome == 'success' && steps.commit.outputs.sha" not in str(note[0]["with"]["body"]):
         problems.append("#890: the stop note does not name the commit the round pushed")
@@ -213,7 +258,8 @@ def self_test(text):
         "a workflow_call trigger": text.replace("  workflow_dispatch:", "  workflow_call:\n  workflow_dispatch:", 1),
         "a bare git push": text.replace("echo \"sha=$(git rev-parse HEAD)\" >> \"$GITHUB_OUTPUT\"",
                                         "git push origin HEAD", 1),
-        "an ungated label move": text.replace("steps.plan.outputs.move_label == 'true'", "always()", 1),
+        "an ungated label move": text.replace(
+            "steps.plan.outputs.move_label == 'true' && steps.questions.outcome", "always() && steps.questions.outcome", 1),
         "the other status context": text.replace('context="spec-pr-review"', 'context="lifecycle-review-gate"', 1),
         "no kill switch read": text.replace("WING_COMMANDER_SPEC_REVIEW_PAUSED", "SOMETHING_ELSE"),
         "select ignoring the stop note": text.replace("<!-- spec-pr-review-stopped head=(?<sha>",
@@ -244,6 +290,16 @@ def self_test(text):
         "a plan blind to in_scope": text.replace("{in_scope: .in_scope}", "{}", 1),
         "no out-of-scope record": text.replace("steps.plan.outputs.record_out_of_scope == 'true'", "false", 1),
         "questions posted for every item": text.replace('select(.class == "owner-decision") |', '', 1),
+        "questions posted as a plain comment": text.replace(
+            "          kind: action\n          summary: \"Answer the spec review's follow-up questions\"",
+            "          kind: info\n          summary: \"Answer the spec review's follow-up questions\"", 1),
+        "a label move that does not wait for the questions": text.replace(
+            " && steps.questions.outcome == 'success'", "", 1),
+        "a label move that waits for the questions or always()": text.replace(
+            "steps.questions.outcome == 'success'\"", "steps.questions.outcome == 'success' || always()\"", 1),
+        "a label move whose wait is negated inside a group": text.replace(
+            "steps.plan.outputs.move_label == 'true' && steps.questions.outcome == 'success'\"",
+            "steps.plan.outputs.move_label == 'true' && !(true && steps.questions.outcome == 'success' && true)\"", 1),
         "a stop note on the reviewed head": text.replace(
             "steps.push.outcome == 'success' && steps.commit.outputs.sha || needs.select.outputs.head-sha",
             "needs.select.outputs.head-sha", 1),
