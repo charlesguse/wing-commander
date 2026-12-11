@@ -183,7 +183,7 @@ jobs:
           APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
         run: python3 -I .github/scripts/wc_merge_evidence_post.py --plan post-plan.json --app-slug "$APP_SLUG" --report post-report.json
 
-      # `overwrite: true` -- see wing-commander-proof-list.yml: a re-run keeps
+      # `overwrite: true` -- see pr-conversation.yml: a re-run keeps
       # the run id, and upload-artifact refuses a name that already exists in it.
       - name: Upload the report
         if: ${{ !cancelled() && (steps.post.outcome == 'success' || steps.post.outcome == 'failure') }}

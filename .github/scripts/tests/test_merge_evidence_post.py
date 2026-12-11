@@ -325,6 +325,47 @@ class Main(unittest.TestCase):
         self.assertIn("RuntimeError: boom", report["problems"][0])
         self.assertEqual([r["action"] for r in report["results"]], ["problem"])
 
+    def test_a_crash_does_not_claim_every_entry_was_acted_on(self):
+        # Review pass 4: after a crash the headline said "Every entry that
+        # could be read was still acted on" though later entries never were.
+        plan = copy.deepcopy(self.PLAN)
+        plan["entries"] += [{"pr": 8, "head": "c" * 40, "outcome": "pass", "first_unmet": None},
+                            {"pr": 9, "head": "d" * 40, "outcome": "pass", "first_unmet": None}]
+        base, _calls = self._gh({7: HEAD, 9: "d" * 40})
+
+        def gh(args):
+            if args[1].endswith("/pulls/8"):
+                raise RuntimeError("boom")
+            return base(args)
+        with mock.patch("traceback.print_exc"):
+            self.assertEqual(self._run(plan, gh), 1)
+        with open(self.summary, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertNotIn("still acted on", text)
+        self.assertIn("were not acted on", text)
+
+    def test_the_post_summary_counts_the_plan_entries_not_the_rows(self):
+        # Review pass 4: "N plan entries" was the rows acted on, so a
+        # refusal read "0 plan entries" for a plan that had some.
+        plan = copy.deepcopy(self.PLAN)
+        plan["entries"].append({"pr": 0, "head": HEAD, "outcome": "pass", "first_unmet": None})
+        gh, _calls = self._gh({7: HEAD})
+        self.assertEqual(self._run(plan, gh, env=dict(self.env, GH_TOKEN="")), 1)
+        with open(self.summary, encoding="utf-8") as fh:
+            self.assertIn("; 2 plan entries, 0 status(es) posted", fh.read())
+
+    def test_an_all_malformed_plan_is_not_summarized_as_no_open_pr(self):
+        # Review pass 4: a schema 1 plan whose every entry is malformed read
+        # "0 open pull request(s) ... No open pull request".
+        plan = dict(self.PLAN, entries=[{"pr": 0, "head": HEAD, "outcome": "pass", "first_unmet": None}])
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch("builtins.print"):
+            self.assertEqual(post.main(["summarize-plan", "--plan", self._plan(plan)], gh=self._gh({})[0]), 0)
+        with open(self.summary, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertNotIn("No open pull request", text)
+        self.assertIn("1 open pull request(s)", text)
+        self.assertIn("1 malformed", text)
+
     def test_problem_lines_are_escaped_in_markdown(self):
         report = {"results": [], "problems": ["a | b\nc"], "app_slug": "app"}
         self.assertIn("- a \\| b c", post.report_markdown(report))

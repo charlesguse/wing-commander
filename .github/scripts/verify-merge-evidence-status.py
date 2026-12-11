@@ -21,7 +21,8 @@ its post/overwrite table and its plan validation, so a passing status can only
 follow a passing verdict, and never `pending` or `error`.
 
 It also holds the workflow to failing loudly: the App's settings are checked
-by name before the token step, no job or step tolerates its own failure,
+by name before the token step (seeing only whether the key is set, never its
+value), no job or step tolerates its own failure,
 nothing is gated always(), and the post job uploads its report even when the
 post step failed (fail_loud_problems, proven against mutations of the real workflow);
 and the poster fails the run on an unreadable head, a refused post, an empty
@@ -33,10 +34,13 @@ nothing; good.yml must pass.
 
     python3 .github/scripts/verify-merge-evidence-status.py
 """
+import contextlib
+import io
 import json
 import os
 import re
 import sys
+import tempfile
 
 import yaml
 
@@ -54,6 +58,8 @@ POST_FIXTURES = os.path.join(FIXTURES, "post-plan")
 DEFAULT_BRANCH_REF = "${{ github.event.repository.default_branch }}"
 GUARD = "./.github/actions/wing-commander-watch-guard"
 SECRET_RE = re.compile(r"secrets\.WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP\w*")
+# The one way the setup check may name the App's key: whether it is set.
+SETUP_KEY_TEST = re.compile(r"\A\$\{\{\s*secrets\.WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_PRIVATE_KEY\s*!=\s*''\s*\}\}\Z")
 PR_HEAD_RE = re.compile(r"pull_request\.head|github\.head_ref|refs/pull/|pull_request_target\.head")
 WRITE_RE = re.compile(r"gh\s+pr\s+(merge|review|edit|comment|close|ready)|gh\s+issue\s+(comment|edit|close|create)|"
                       r"gh\s+label|git\s+push|gh\s+workflow\s+run|gh\s+release|"
@@ -166,6 +172,14 @@ def fail_loud_problems(doc):
     setup = next((i for i, r in enumerate(runs) if "wc_merge_evidence_post.py check-setup" in r), None)
     if setup is None or mint is None or setup > mint:
         problems.append("`post` does not check the App's settings by name before minting its token (setup check)")
+    else:
+        # The check needs only whether the key is set; its value must never
+        # reach a run step (the token step is the one place it goes).
+        named = [str(v) for v in (steps[setup].get("env") or {}).values()] + [runs[setup]]
+        if not SETUP_KEY_TEST.match(str((steps[setup].get("env") or {}).get("APP_PRIVATE_KEY_SET") or "")) or any(
+                "secrets." in text and not SETUP_KEY_TEST.match(text) for text in named):
+            problems.append("the setup check is handed a secret's value, not only whether the App's key is set "
+                            "(setup key exposure)")
     poster = next((i for i, r in enumerate(runs) if "wc_merge_evidence_post.py --plan" in r), None)
     if poster is None or "--report post-report.json" not in runs[poster]:
         problems.append("the post step writes no report (report)")
@@ -206,6 +220,9 @@ def check_fail_loud(text):
     mutations = {
         "setup check": lambda d: d["jobs"]["post"]["steps"].__setitem__(slice(None), [
             st for st in d["jobs"]["post"]["steps"] if "check-setup" not in str(st.get("run") or "")]),
+        "setup key exposure": lambda d: [st["env"].__setitem__(
+            "APP_PRIVATE_KEY_SET", "${{ secrets.WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_PRIVATE_KEY }}")
+            for st in d["jobs"]["post"]["steps"] if "check-setup" in str(st.get("run") or "")],
         "report upload": lambda d: d["jobs"]["post"]["steps"].__setitem__(slice(None), [
             st for st in d["jobs"]["post"]["steps"] if (st.get("with") or {}).get("name") != REPORT_ARTIFACT]),
         "continue-on-error": lambda d: d["jobs"]["post"]["steps"][-1].__setitem__("continue-on-error", True),
@@ -262,6 +279,29 @@ def check_fixtures():
             ok("fixture {0}: caught".format(name))
 
 
+def _run_poster(entry, slug, token):
+    """(exit code, gh calls) of the poster's main on a one-entry plan."""
+    calls = []
+    saved = {k: os.environ.get(k) for k in ("GH_TOKEN", "GITHUB_STEP_SUMMARY")}
+    with tempfile.TemporaryDirectory() as tmp:
+        plan = os.path.join(tmp, "post-plan.json")
+        with open(plan, "w", encoding="utf-8") as fh:
+            json.dump({"schema": 1, "entries": [entry]}, fh)
+        os.environ["GH_TOKEN"] = token
+        os.environ.pop("GITHUB_STEP_SUMMARY", None)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = post.main(["--plan", plan, "--app-slug", slug, "--repo", "o/r"],
+                                 gh=lambda args: calls.append(args) or "[]")
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+    return code, calls
+
+
 def check_poster():
     with open(os.path.join(POST_FIXTURES, "table.json"), encoding="utf-8") as fh:
         table = json.load(fh)
@@ -294,6 +334,11 @@ def check_poster():
                                   (lambda _pr: table["head"], refuse))]
     if actions != ["problem", "skipped: head moved", "problem"]:
         fail("the poster does not fail on an unreadable head or a refused post: {0}".format(actions))
+    # With no App slug or no token the poster refuses before any call.
+    for label, slug, token in (("an empty App slug", "", "t"), ("an empty token", table["slug"], "")):
+        exit_code, calls = _run_poster(entry, slug, token)
+        if exit_code != 1 or calls:
+            fail("the poster does not refuse {0}: exit {1}, {2} gh call(s)".format(label, exit_code, len(calls)))
     if not failures:
         ok("the poster follows its table, validates the plan and fails on what it could not do")
 

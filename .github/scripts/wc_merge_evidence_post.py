@@ -190,11 +190,15 @@ def _cell(value):
 def plan_markdown(plan, entries, problems):
     """The verdicts job's summary: what the plan says for each open PR."""
     counts = {outcome: sum(1 for e in entries if e["outcome"] == outcome) for outcome in POST_PLAN_OUTCOMES}
+    listed = len(plan["entries"]) if isinstance(plan, dict) else 0
     lines = ["## Merge-evidence verdicts", ""]
     if isinstance(plan, dict):
-        lines.append("Computed {0} for `{1}`: {2} open pull request(s); {3} pass, {4} unmet, {5} no verdict.".format(
-            plan.get("computed_at") or "at an unknown time", plan.get("default_branch") or "?", len(entries),
-            counts["pass"], counts["unmet"], counts["no-verdict"]))
+        # Counted from the plan's own list, so a malformed entry is still an
+        # open pull request here, never "no open pull request".
+        lines.append("Computed {0} for `{1}`: {2} open pull request(s); {3} pass, {4} unmet, {5} no verdict, "
+                     "{6} malformed.".format(
+                         plan.get("computed_at") or "at an unknown time", plan.get("default_branch") or "?", listed,
+                         counts["pass"], counts["unmet"], counts["no-verdict"], listed - len(entries)))
     lines.append("")
     if entries:
         lines += ["| PR | Head | Verdict | First unmet |", "|---|---|---|---|"]
@@ -203,6 +207,8 @@ def plan_markdown(plan, entries, problems):
                                                              _cell(e["first_unmet"])))
     elif plan is None:
         lines.append("The plan could not be read, or is not a schema 1 plan, so nothing in it can be summarized.")
+    elif listed:
+        lines.append("No entry in the plan could be read; see the plan problems below.")
     else:
         lines.append("No open pull request into the default branch.")
     if problems:
@@ -218,12 +224,16 @@ def report_markdown(report):
     if problems and report.get("refused"):
         lines += ["**Failed:** {0} problem(s); see below. The poster refused to start, so nothing was "
                   "read or posted.".format(len(problems)), ""]
+    elif problems and report.get("crashed"):
+        lines += ["**Failed:** {0} problem(s); see below. The poster stopped at an unexpected error, so the "
+                  "plan entries after the last row below were not acted on.".format(len(problems)), ""]
     elif problems:
         lines += ["**Failed:** {0} problem(s); see below. Every entry that could be read was still "
                   "acted on.".format(len(problems)), ""]
+    listed = report.get("plan_entries")
     lines.append("Posting identity `{0}`; plan computed {1} for `{2}`; {3} plan entries, {4} status(es) posted.".format(
         report.get("app_slug") or "?", report.get("plan_computed_at") or "at an unknown time",
-        report.get("default_branch") or "?", len(results), posted))
+        report.get("default_branch") or "?", "?" if listed is None else listed, posted))
     lines.append("")
     if results:
         lines += ["| PR | Head | Verdict | First unmet | Prior status (this App) | Action | Detail |",
@@ -354,7 +364,10 @@ def main(argv=None, gh=None):
 
     report = {"schema": 1, "app_slug": args.app_slug or None, "results": [], "problems": list(problems),
               "plan_computed_at": plan.get("computed_at") if isinstance(plan, dict) else None,
-              "default_branch": plan.get("default_branch") if isinstance(plan, dict) else None}
+              "default_branch": plan.get("default_branch") if isinstance(plan, dict) else None,
+              # The plan's own count, malformed entries included: never the
+              # rows acted on, which a refusal or a crash cuts short.
+              "plan_entries": len(plan["entries"]) if isinstance(plan, dict) else None}
     refusals = []
     if not (args.app_slug or "").strip():
         refusals.append("no --app-slug: without the posting App's slug the poster cannot tell its own earlier "
@@ -404,6 +417,7 @@ def main(argv=None, gh=None):
     report["problems"] += ["#{0}: {1}".format(r["pr"], r["detail"]) for r in report["results"]
                            if r["action"] == "problem" and not (crash and r["detail"] == STOPPED_HERE)]
     if crash:
+        report["crashed"] = True
         report["problems"].append(crash)
     write_report(report, args.report)
     if report["problems"]:
