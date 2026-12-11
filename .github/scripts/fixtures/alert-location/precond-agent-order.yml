@@ -1,0 +1,13 @@
+name: fixture-agent-order
+on: workflow_dispatch
+permissions: {}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out head
+        uses: actions/checkout@v5
+        with:
+          ref: some-branch
+      - name: Agent after
+        uses: anthropics/claude-code-action@v1
