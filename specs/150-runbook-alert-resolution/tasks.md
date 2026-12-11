@@ -197,3 +197,75 @@ MVP is Phase 1–3 (User Story 1): location match with per-entry dismissal, depl
 
   - .github/scripts/alert_proposals_publish.py
   - .github/workflows/propose-alert-resolutions.yml
+
+## Review Gate Round 2 Findings
+
+- [ ] Review finding: Closed-draft loop in alert_class.select deletes newer-fingerprint entries and re-fires every run
+
+  For owner-closed drafts whose (class_key, fingerprint) is absent after prune(), select() removes all entries for the class_key and adds a settled entry under the old fingerprint, so the class looks never-seen and failure counts never reach 2.
+
+  - .github/scripts/alert_class.py
+
+  Detail: Class K closed draft fp1; alerts change to fp2 and K is recorded under fp2; next run removes fp2 entry and appends settled(fp1).
+
+- [ ] Review finding: Settled-class record is wiped when read emits no classes (kill switch / pause)
+
+  prune(record, classes) drops every entry when classes is empty, and record uploads the empty record as alert-settled-classes, so all settled classes are re-diagnosed once the switch is lifted.
+
+  - .github/scripts/alert_proposals_select.py
+
+  Detail: WING_COMMANDER_ALERT_AGENT_PAUSED yields classes [], select prunes all, record uploads empty.
+
+- [ ] Review finding: Agent Write permission uses single-slash runner.temp path unlike repo's /${{ runner.temp }} convention
+
+  Write(${{ runner.temp }}/proposals/KEY.json) may not match the absolute path, so writes are denied and every class reads as failure.
+
+  - .github/workflows/propose-alert-resolutions.yml
+
+  Detail: shared-pr-reviewer.yml:415 uses Read(/${{ runner.temp }}/...).
+
+- [ ] Review finding: ref_written_by_maintainers treats workflow_run/workflow_call as safe events
+
+  workflow_run exposes attacker-controlled head_sha for fork PRs and workflow_call inherits its caller's event, and the script never checks the checkout ref, so a real untrusted-checkout alert could be dismissed.
+
+  - .github/scripts/preconditions/ref_written_by_maintainers.py
+
+  Detail: SAFE_EVENTS set at line 34.
+
+- [ ] Review finding: has_alert_number regex false-positives on step/job names in handoff files
+
+  The regex runs over whole handoff files including step names and paths, so a step named 'Upload alerts (7 days)' raises AlertNumberError or HandoffError and fails the daily run or settles as shape.
+
+  - .github/scripts/alert_proposal.py
+
+  Detail: Pattern \balerts?\b[^\n]{0,20}?\b\d{1,9}\b.
+
+- [ ] Review finding: record job skipped when precondition/publish fails or outcomes.json is absent, so failures go unrecorded
+
+  record runs only when publish succeeded or failed; a skipped publish yields no alert-settled-classes artifact and failure counts do not advance.
+
+  - .github/workflows/propose-alert-resolutions.yml
+
+  Detail: Next run's Fetch previous record falls back to an older record.
+
+- [ ] Review finding: Publish staleness check can never fire
+
+  live_keys comes from the same classes.json that select already used and nothing re-reads open alerts before publishing, so the stale outcome is unreachable.
+
+  - .github/scripts/alert_proposals_publish.py
+
+  Detail: Unchecked 'Stale-class check' item in tasks.md.
+
+- [ ] Review finding: Precondition verdict covers only the named entry; other register changes ride along
+
+  A patch adding one passing entry can also modify existing entries, and only the named entry_id is verified.
+
+  - .github/scripts/alert_proposals_precondition.py
+
+  Detail: _adds_entry only checks an added line names the id.
+
+- [ ] Review finding: preconditions/_workflow.py duplicates the indentation scanner in wc_alert_location.py
+
+  Job/step/name/id scanning helpers are re-implemented, violating the one-home rule so fixes can diverge.
+
+  - .github/scripts/preconditions/_workflow.py
