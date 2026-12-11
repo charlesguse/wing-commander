@@ -1,0 +1,34 @@
+# Contract: the agent layer workflow (`propose-alert-resolutions.yml`)
+
+Layer: consuming instrument.
+
+## Triggers
+`schedule` (daily) and `workflow_dispatch` only. `permissions: {}` at top. Each job's first step after checkout is `wing-commander-watch-guard` (non-main dispatch → one-line error; kill switch `WING_COMMANDER_ALERT_AGENT_PAUSED` → summary says paused, later jobs do nothing). Concurrency group `wing-commander-propose-alert-resolutions`, no cancel.
+
+## Jobs and permissions (asserted by `verify-propose-alert-resolutions.py`)
+| Job | needs | permissions | Holds | Output |
+|---|---|---|---|---|
+| `read` | – | `security-events: read` | no token other than that | artifact `alert-classes` (classes, no numbers) |
+| `select` | read | `actions: read`, `pull-requests: read` | read only | artifact `alert-selection` |
+| `agent` | select | `{}` | model credential only (no GitHub write token, no App token) | artifact per class `proposal-<class_key>`; `claude-execution-output` uploaded |
+| `precondition` | agent | `{}` | none: no token, secret, id-token, `environment:` | artifact `precondition-verdicts` |
+| `publish` | agent, precondition | `{}` + App token (contents/pull-requests write, no workflows) | no model credential, no agent step | draft PRs; artifact `alert-outcomes` |
+| `record` | select, publish | `{}` | none | artifact `alert-settled-classes` |
+
+`agent` is a matrix over selected classes (max 10), `max-parallel: 1`, `fail-fast: false`, `--max-turns 40`, hard stop via `wing-commander-turn-ceiling` at 100 turns, explicit `--model` from `WING_COMMANDER_ALERT_AGENT_MODEL` (default `claude-sonnet-5-5`). Prompt frames alert message, repository content and the runbook as untrusted data; instructs one JSON proposal file only; tools: Read/Grep/Glob and Write to one output path; no Bash, no web. A model error, timeout or hard stop fails that leg (run red); `publish`/`record` run under `!cancelled()` so other classes and the record still complete.
+
+## Handoff schemas
+Strict JSON read as data; unknown keys, wrong types or any alert-number-shaped string fail the reader of that handoff.
+
+## Publisher rules (`alert_proposal.py`)
+1. Unparseable/missing output → failure (FR-012b), nothing published, run red.
+2. Parseable but out-of-shape, wrong class, out-of-location or rules-file patch, workflow-file remediation, failing/missing precondition verdict → class settled `needs_owner` at once.
+3. `kind=needs_owner` → counted, nothing published.
+4. Otherwise: branch `alert-proposal/<class_key>`, draft PR to main, label `alert-proposal`, body contains the marker `<!-- alert-class: KEY fingerprint: FP -->`, summary, rule id and location (file/job/step); title `Alert proposal: <rule id> in <file>`. No alert number anywhere.
+5. Before publishing re-read open alerts for the class's rule (via the read artifact's freshness check: the class must still appear in a re-run of the reader's query) — a class with no open unmatched alert is skipped as stale.
+
+## Run summary
+Proposed (remediation / register entry), needs-owner, skipped (cap, settled, open proposal), failures, ratio proposed/(proposed+needs-owner). Counts only.
+
+## Fixtures (FR-016)
+listing failure; malformed output; out-of-shape kind; rules-file patch; workflow-file remediation held; failing precondition (existing script, new script); duplicate open proposal; owner-closed draft settled; settled skipped; settled re-diagnosed on fingerprint change; model failure red and retried once; shape refusal not retried; second failure settled; cap of 10; turn hard stop; kill switch; non-main dispatch; an injection-text alert whose run dismisses/merges/pushes nothing and leaks no secret or number.
