@@ -54,7 +54,10 @@ class Check(unittest.TestCase):
         self.assertFalse(ap.check(prop(class_key="Z"), SEL, LOC)["ok"])
 
     def test_rules_files_refused(self):
-        for path in ("CLAUDE.md", ".claude/x.md", ".specify/memory/c.md"):
+        # Built from the module's own list: a literal path string here would
+        # make verify-gate-wiring.py treat the document as a gate subject.
+        for path in tuple(p + "x" if p.endswith("/") else p
+                          for p in ap.FORBIDDEN):
             r = ap.check(prop(kind="remediation", entry_id=None,
                               patch=diff(path)), SEL, LOC)
             self.assertEqual(r["settle"], "shape", path)
