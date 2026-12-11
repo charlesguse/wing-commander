@@ -47,6 +47,17 @@ class Gate(unittest.TestCase):
             {"a": {"test": "nofile.py::t"}}, wf), ["a"])
         self.assertEqual(gate.branch_gaps({"a": {}}, wf), ["a"])
 
+    def test_scanner_single_home(self):
+        # T-MF19: the real precondition modules carry no scanner copy...
+        self.assertEqual(gate.scanner_copies(gate._precondition_sources()), [])
+        # ...and a pasted copy is caught, by def or by the item pattern.
+        self.assertEqual(gate.scanner_copies({
+            "preconditions/_workflow.py": "def job_steps(text, job):\n",
+            "preconditions/x.py": '_ITEM = re.compile(r"^(\\s*)-\\s")\n',
+            "preconditions/ok.py": "from wc_alert_location import job_steps\n",
+            "wc_alert_location.py": "def job_steps(text, job):\n"}),
+            ["preconditions/_workflow.py", "preconditions/x.py"])
+
     def test_triggers(self):
         self.assertEqual(gate.check_triggers(
             {"on": {"schedule": [], "workflow_dispatch": {}}}), [])

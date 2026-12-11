@@ -100,13 +100,20 @@ def select(classes, record, open_proposals=(), closed_drafts=(), cap=CAP):
     live = {(c["class_key"], c["fingerprint"]) for c in classes}
     for key, fp in closed_drafts:
         # A draft closed under an older fingerprint no longer applies: the
-        # class changed, and its newer entry must stay.
-        if (key, fp) in live and _entry(record, key, fp) is None:
-            record["classes"] = [e for e in record["classes"]
-                                 if e["class_key"] != key]
-            record["classes"].append({
-                "class_key": key, "fingerprint": fp, "state": "settled",
-                "failures": 0, "settled_at": "", "reason": "closed"})
+        # class changed, and its newer entry must stay. Under the live
+        # fingerprint the close settles the class, keeping the entry's
+        # failure count (a retry draft closed after one failure still
+        # settles); only entries of this class under this fingerprint go.
+        if (key, fp) not in live:
+            continue
+        cur = _entry(record, key, fp)
+        if cur is not None and cur["state"] == "settled":
+            continue
+        record["classes"] = [e for e in record["classes"] if e is not cur]
+        record["classes"].append({
+            "class_key": key, "fingerprint": fp, "state": "settled",
+            "failures": cur["failures"] if cur else 0, "settled_at": "",
+            "reason": "closed"})
     skipped = {"cap": 0, "settled": 0, "open_proposal": 0}
     fresh, retry = [], []
     for c in classes:

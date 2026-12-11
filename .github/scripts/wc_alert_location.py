@@ -34,6 +34,123 @@ def _blank(line):
     return not s or s.startswith("#")
 
 
+# The workflow indentation scanner has exactly one home: this module. The
+# register preconditions (preconditions/_workflow.py) import job_steps and
+# find_step from here; verify-propose-alert-resolutions.py fails if the
+# scanner is re-implemented there.
+
+
+def _jobs_at(lines):
+    """Index of the top-level `jobs:` line, or None."""
+    for i, raw in enumerate(lines):
+        if raw.startswith("jobs:"):
+            return i
+    return None
+
+
+def _job_body(lines, job_start, job_indent):
+    """(steps_at, steps_indent, end) for the job whose key is at
+    `job_start`: its shallowest `steps:` key (None when absent) and the
+    index of the first line after the job."""
+    steps_at = steps_indent = None
+    end = len(lines)
+    for i in range(job_start + 1, len(lines)):
+        raw = lines[i]
+        if _blank(raw):
+            continue
+        ind = _indent(raw)
+        if ind <= job_indent:
+            end = i
+            break
+        m = _KEY_RE.match(raw)
+        if m and m.group(2) == "steps" and not raw.lstrip().startswith("-") \
+                and (steps_indent is None or ind <= steps_indent):
+            steps_at, steps_indent = i, ind
+    return steps_at, steps_indent, end
+
+
+def _step_starts(lines, steps_at, steps_indent, end):
+    """(item_indent, starts, steps_end): the list items at the first
+    indentation seen after `steps:`, and the index where the list ends."""
+    item_indent = None
+    starts = []
+    steps_end = end
+    for i in range(steps_at + 1, end):
+        raw = lines[i]
+        if _blank(raw):
+            continue
+        ind = _indent(raw)
+        if ind <= steps_indent and not (ind == steps_indent
+                                        and raw.lstrip().startswith("-")):
+            steps_end = i
+            break
+        if _ITEM_RE.match(raw):
+            if item_indent is None:
+                item_indent = ind
+            if ind == item_indent:
+                starts.append(i)
+    return item_indent, starts, steps_end
+
+
+def _step_ident(lines, start, stop, item_indent):
+    """(name, id) of the step item spanning lines[start:stop]."""
+    name = ident = None
+    for i in range(start, stop):
+        if _indent(lines[i]) not in (item_indent, item_indent + 2):
+            continue
+        m = _NAME_RE.match(lines[i])
+        if m and name is None:
+            name = _unquote(m.group(1)) or None
+        m = _ID_RE.match(lines[i])
+        if m and ident is None:
+            ident = _unquote(m.group(1)) or None
+    return name, ident
+
+
+def job_steps(text, job):
+    """[{"name","id","text"}] for the steps of `job`, in order, or None when
+    the job or its `steps:` cannot be found."""
+    lines = text.splitlines()
+    jobs_at = _jobs_at(lines)
+    if jobs_at is None:
+        return None
+    job_indent = job_start = None
+    for i in range(jobs_at + 1, len(lines)):
+        raw = lines[i]
+        if _blank(raw):
+            continue
+        ind = _indent(raw)
+        if ind == 0:
+            break
+        job_indent = ind if job_indent is None else job_indent
+        m = _KEY_RE.match(raw)
+        if ind == job_indent and m and m.group(2) == job:
+            job_start = i
+            break
+    if job_start is None:
+        return None
+    steps_at, steps_indent, end = _job_body(lines, job_start, job_indent)
+    if steps_at is None:
+        return None
+    item_indent, starts, steps_end = _step_starts(lines, steps_at,
+                                                  steps_indent, end)
+    out = []
+    for n, s in enumerate(starts):
+        stop = starts[n + 1] if n + 1 < len(starts) else steps_end
+        name, ident = _step_ident(lines, s, stop, item_indent)
+        out.append({"name": name, "id": ident,
+                    "text": "\n".join(lines[s:stop])})
+    return out
+
+
+def find_step(steps, ident):
+    """Index of the step whose name or id is `ident`, or None."""
+    for i, s in enumerate(steps):
+        if ident in (s["name"], s["id"]):
+            return i
+    return None
+
+
 def resolve(text, line):
     """{file-independent job, step} for 1-based `line` of workflow `text`:
     `{"job": str|None, "step": str|None}`. A step is named by its `name`,
@@ -41,12 +158,7 @@ def resolve(text, line):
     lines = text.splitlines()
     if not isinstance(line, int) or line < 1 or line > len(lines):
         return {"job": None, "step": None}
-    # locate the top-level `jobs:` block
-    jobs_at = None
-    for i, raw in enumerate(lines):
-        if raw.startswith("jobs:"):
-            jobs_at = i
-            break
+    jobs_at = _jobs_at(lines)
     if jobs_at is None or line - 1 <= jobs_at:
         return {"job": None, "step": None}
     job = None
@@ -69,39 +181,10 @@ def resolve(text, line):
     if job is None:
         return {"job": None, "step": None}
     # steps inside that job
-    steps_at = steps_indent = None
-    end = len(lines)
-    for i in range(job_start + 1, len(lines)):
-        raw = lines[i]
-        if _blank(raw):
-            continue
-        ind = _indent(raw)
-        if ind <= job_indent:
-            end = i
-            break
-        m = _KEY_RE.match(raw)
-        if m and m.group(2) == "steps" and not raw.lstrip().startswith("-") \
-                and (steps_indent is None or ind <= steps_indent):
-            steps_at, steps_indent = i, ind
+    steps_at, steps_indent, end = _job_body(lines, job_start, job_indent)
     if steps_at is None or steps_at >= line - 1 or steps_at >= end:
         return {"job": job, "step": None}
-    # step items: list items at the first indentation seen after `steps:`
-    item_indent = None
-    starts = []
-    for i in range(steps_at + 1, min(end, len(lines))):
-        raw = lines[i]
-        if _blank(raw):
-            continue
-        ind = _indent(raw)
-        if ind <= steps_indent and not (ind == steps_indent
-                                        and raw.lstrip().startswith("-")):
-            break
-        m = _ITEM_RE.match(raw)
-        if m:
-            if item_indent is None:
-                item_indent = ind
-            if ind == item_indent:
-                starts.append(i)
+    item_indent, starts, _ = _step_starts(lines, steps_at, steps_indent, end)
     current = None
     for s in starts:
         if s <= line - 1:
@@ -109,17 +192,8 @@ def resolve(text, line):
     if current is None:
         return {"job": job, "step": None}
     nxt = [s for s in starts if s > current]
-    stop = nxt[0] if nxt else min(end, len(lines))
-    name = ident = None
-    for i in range(current, stop):
-        if _indent(lines[i]) not in (item_indent, item_indent + 2):
-            continue
-        m = _NAME_RE.match(lines[i])
-        if m and name is None:
-            name = _unquote(m.group(1)) or None
-        m = _ID_RE.match(lines[i])
-        if m and ident is None:
-            ident = _unquote(m.group(1)) or None
+    stop = nxt[0] if nxt else end
+    name, ident = _step_ident(lines, current, stop, item_indent)
     return {"job": job, "step": name or ident}
 
 
