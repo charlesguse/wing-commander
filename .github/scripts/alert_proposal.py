@@ -6,9 +6,13 @@ instruction. No function here lets an alert number into any text.
 """
 from __future__ import annotations
 
+import os
 import re
+import sys
 
-REGISTER_PATH = ".github/decided-alert-classes.json"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from wc_decided_alert_register import REGISTER_PATH  # noqa: E402
+
 PRECONDITION_DIR = ".github/scripts/preconditions/"
 FIXTURE_DIR = ".github/scripts/fixtures/alert-location/"
 FORBIDDEN = ("CLAUDE.md", ".claude/", ".specify/memory/")
