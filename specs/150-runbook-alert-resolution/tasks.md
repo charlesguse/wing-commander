@@ -283,3 +283,7 @@ Owner decision (2026-12-11) on PR #1629: one more implement cycle on Opus. Befor
 ## Maintainer Feedback (PR #1629, precondition safe events, 2026-12-11)
 
 - [ ] T-MF15 `.github/scripts/preconditions/ref_written_by_maintainers.py`: check whether `workflow_run` and `workflow_call` are in `SAFE_EVENTS`, and remove them if they are. Add a test asserting that both events are excluded and that a ref written by either is judged not maintainer-written. Run the gates for the changed files by name.
+
+## Maintainer Feedback (PR #1629, record job gating, 2026-12-11)
+
+- [ ] T-MF16 `.github/workflows/propose-alert-resolutions.yml` `record` job: gate it so it runs whenever `select` succeeded, even when the `precondition` or `publish` jobs failed or were skipped, using `!cancelled()` together with `needs.select.result == 'success'`. Make the recording step (`.github/scripts/alert_proposals_record.py`) handle an absent `outcomes.json`: the settled state from `select` must still be written, and the step must not crash. Add a fixture or test for the absent-`outcomes.json` case that fails without the fix, and extend `verify-propose-alert-resolutions.py` if it checks the job graph. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`) and apply the `review-step-gating` skill, since an `if:` changes. This settles the unchecked Round 2 finding "record job skipped when precondition/publish fails or outcomes.json is absent".
