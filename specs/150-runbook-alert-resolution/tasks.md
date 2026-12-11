@@ -141,3 +141,59 @@ MVP is Phase 1–3 (User Story 1): location match with per-entry dismissal, depl
 - [x] T-MF10 In `.github/scripts/alert_proposals_publish.py`, push without a stored credential: pass the token for the push call alone from `GH_TOKEN` (e.g. `git -c http.https://github.com/.extraheader="AUTHORIZATION: basic <base64 x-access-token:TOKEN>" push --force origin <branch>`). Never write it to `.git/config`, never print or log it. Reuse an existing token-push pattern in the repo if one exists.
 - [x] T-MF11 Add a test that the publish path pushes with the per-call credential and writes nothing to the git config.
 - [x] T-MF12 Run `verify-zizmor.py`, `verify-propose-alert-resolutions.py` and the publish script's tests by name via `python .github/scripts/run-local-gates.py <name>`. Add NO waiver to `zizmor-findings-waivers.json`.
+
+## Review Gate Round 1 Findings
+
+- [ ] Review finding: patch_paths ignores rename/copy headers so a patch can write to a forbidden path
+
+  patch_paths reads only diff --git and ---/+++ lines, so rename to or copy to targets such as CLAUDE.md bypass the allowlist and forbidden-prefix checks.
+
+  - .github/scripts/alert_proposal.py
+
+  Detail: Quoted-path headers also yield a leading quote that defeats the FORBIDDEN prefix check.
+
+- [ ] Review finding: open_draft branches each proposal from the previous one's HEAD, not the default branch
+
+  git checkout -B branch has no start point, so later draft PRs carry earlier patches, and a failed apply leaves the tree dirty for the next class.
+
+  - .github/scripts/alert_proposals_publish.py
+
+- [ ] Review finding: gh pr create --label alert-proposal needs a label that nothing creates
+
+  The alert-proposal label is never created, so PR creation fails after the branch is pushed and every publish ends as publish-failed.
+
+  - .github/scripts/alert_proposals_publish.py
+  - .github/scripts/alert_proposals_select.py
+
+- [ ] Review finding: Settled-class record is lost when the latest completed run lacks the artifact
+
+  select downloads alert-settled-classes from the latest completed run, which may be failed or cancelled, and swallows download errors with || true.
+
+  - .github/workflows/propose-alert-resolutions.yml
+
+  Detail: record runs only when publish succeeded.
+
+- [ ] Review finding: Precondition verdict is looked up by agent-supplied entry_id, not the entry the patch adds
+
+  run_dap judges whatever entry_id the agent names, so a patch adding a different entry can ride on an existing entry's passing verdict.
+
+  - .github/scripts/alert_proposals_precondition.py
+
+- [ ] Review finding: Stale-class check can never fire because live_keys comes from the same run's selection
+
+  live_keys is read from the alert-selection artifact that select already used, and nothing re-reads open alerts before publish.
+
+  - .github/scripts/alert_proposals_publish.py
+
+- [ ] Review finding: Reported ratio excludes settle:* refusals, overstating SC-006
+
+  The denominator is proposed plus needs_owner only, so classes refused for shape, workflow-held or precondition reasons are left out.
+
+  - .github/scripts/alert_proposals_record.py
+
+- [ ] Review finding: One publish-failed class skips the record job and drops every other outcome
+
+  publish exits 1 on any publish-failed class, and record requires publish success, so the run's other outcomes are not applied.
+
+  - .github/scripts/alert_proposals_publish.py
+  - .github/workflows/propose-alert-resolutions.yml
