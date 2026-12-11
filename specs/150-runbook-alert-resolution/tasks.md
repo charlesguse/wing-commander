@@ -134,3 +134,10 @@ MVP is Phase 1–3 (User Story 1): location match with per-entry dismissal, depl
 - [x] T-MF6 `verify-setup-variable-rows.py`: add rows for `WING_COMMANDER_ALERT_AGENT_PAUSED` and `WING_COMMANDER_ALERT_AGENT_MODEL` to `docs/setup.md` section 3 (and update docs/reference.md if required).
 - [x] T-MF7 `verify-board-status.py`: bring the raw relay of `WING_COMMANDER_ALERT_AGENT_MODEL` under the one switch rule, or register it in `PENDING_SHELL_READERS`, whichever matches how the other `*_MODEL` variables are read.
 - [x] T-MF8 Run the named gates (23, 68, 181, verify-transcript-retention-declared, verify-zizmor, verify-setup-variable-rows, verify-board-status) with `python .github/scripts/run-local-gates.py <name>`. Apply the `review-step-gating` skill, since `if:` and `continue-on-error:` change.
+
+## Maintainer Feedback (PR #1629 review, 2026-12-11)
+
+- [ ] T-MF9 Set `persist-credentials: false` on the `publish` job's "Checkout the default branch" step in `propose-alert-resolutions.yml` so the minted App token stays out of the checkout (maintainer request on PR #1629).
+- [ ] T-MF10 In `.github/scripts/alert_proposals_publish.py`, push without a stored credential: pass the token for the push call alone from `GH_TOKEN` (e.g. `git -c http.https://github.com/.extraheader="AUTHORIZATION: basic <base64 x-access-token:TOKEN>" push --force origin <branch>`). Never write it to `.git/config`, never print or log it. Reuse an existing token-push pattern in the repo if one exists.
+- [ ] T-MF11 Add a test that the publish path pushes with the per-call credential and writes nothing to the git config.
+- [ ] T-MF12 Run `verify-zizmor.py`, `verify-propose-alert-resolutions.py` and the publish script's tests by name via `python .github/scripts/run-local-gates.py <name>`. Add NO waiver to `zizmor-findings-waivers.json`.
