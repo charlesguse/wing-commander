@@ -1,0 +1,6 @@
+jobs:
+  precondition:
+    permissions: {}
+    timeout-minutes: 15
+    steps:
+      - run: python3 .github/scripts/alert_proposals_precondition.py

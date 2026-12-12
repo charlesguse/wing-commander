@@ -2,10 +2,16 @@
 """Precondition of register entry `toctou-before-agent` (spec 150).
 
 Proves the step order that makes an untrusted-checkout TOCTOU alert
-harmless: in the named job, the named step comes before every agent step
-(a step that uses an `anthropics/` action or a `claude-code` action), or a
-step after it removes the checkout (`rm -rf`) and a later checkout redoes it
-before the first agent step.
+harmless: in the named job, the named step comes before every agent step,
+or a step after it removes that checkout (`rm -rf` of the workspace, or of
+the checkout's own `path:`) and a later checkout redoes it before the first
+agent step.
+
+A step is read only through its real keys (T-MF23): comment lines are
+dropped first, and only a `uses:` key at the step's own key column counts,
+so `uses:` inside a string, a `run:` block or a comment is not a step. An
+agent step is one that uses an `anthropics/` or `claude-code` action, or a
+local composite action (`uses: ./...`), which can wrap one.
 
     step_before_agent.py --workflow F --job J --step S [--root DIR]
 
@@ -16,16 +22,139 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _workflow  # noqa: E402
 
-AGENT = re.compile(r"uses\s*:\s*['\"]?[^\s'\"]*(?:anthropics/|claude-code)",
+AGENT = re.compile(r"^['\"]?(?:\./|[^\s'\"]*(?:anthropics/|claude-code))",
                    re.I)
-CHECKOUT = re.compile(r"uses\s*:\s*['\"]?actions/checkout@", re.I)
-REMOVE = re.compile(r"\brm\s+-[a-zA-Z]*r[a-zA-Z]*f?\b|\brm\s+-[a-zA-Z]*f[a-zA-Z]*r")
+CHECKOUT = re.compile(r"^['\"]?actions/checkout@", re.I)
+WORKSPACE = "$GITHUB_WORKSPACE"
+_WS_SPELLINGS = re.compile(
+    r"\$\{\{\s*github\.workspace\s*\}\}|\$\{GITHUB_WORKSPACE\}")
+_SEPARATORS = re.compile(r"&&|\|\||;|\|")
+
+
+def _lines(step_text):
+    """The step's lines with whole-line comments dropped (T-MF23 a)."""
+    return [ln for ln in step_text.splitlines()
+            if not ln.lstrip().startswith("#")]
+
+
+def _key_column(first):
+    """Column where the step's keys start: after `- ` on its first line."""
+    body = first.lstrip()
+    if not body.startswith("-"):
+        return len(first) - len(body)
+    after = body[1:]
+    return (len(first) - len(body)) + 1 + (len(after) - len(after.lstrip()))
+
+
+def _key(lines, name):
+    """Value of the step's own `name:` key, or None (T-MF23 c)."""
+    if not lines:
+        return None
+    col = _key_column(lines[0])
+    pat = re.compile(r"^{0}\s*:\s*(.*?)\s*$".format(re.escape(name)))
+    for n, line in enumerate(lines):
+        if n == 0:
+            text = line[col:] if len(line) > col else ""
+        elif len(line) - len(line.lstrip()) == col:
+            text = line[col:]
+        else:
+            continue
+        m = pat.match(text)
+        if m:
+            return re.sub(r"\s+#.*$", "", m.group(1))
+    return None
+
+
+def _with_value(lines, name):
+    """Value of `name` in the step's own `with:` map, or None."""
+    if not lines:
+        return None
+    col = _key_column(lines[0])
+    inside = None  # "pending" after `with:`, then its keys' indent
+    pat = re.compile(r"^{0}\s*:\s*(.*?)\s*$".format(re.escape(name)))
+    for n, line in enumerate(lines):
+        if n == 0:
+            ind, body = col, line[col:]
+        else:
+            ind, body = len(line) - len(line.lstrip()), line.lstrip()
+        if not body.strip():
+            continue
+        if ind <= col:
+            inside = "pending" if re.match(r"^with\s*:\s*$", body) else None
+            continue
+        if inside == "pending":
+            inside = ind
+        if inside == ind:
+            m = pat.match(body)
+            if m:
+                return re.sub(r"\s+#.*$", "", m.group(1))
+    return None
+
+
+def _uses(step_text):
+    return _key(_lines(step_text), "uses")
+
+
+def is_agent(step_text):
+    value = _uses(step_text)
+    return bool(value) and bool(AGENT.match(value))
+
+
+def is_checkout(step_text):
+    value = _uses(step_text)
+    return bool(value) and bool(CHECKOUT.match(value))
+
+
+def _norm_target(arg):
+    arg = arg.rstrip("/") or "/"
+    while arg.startswith("./"):
+        arg = arg[2:]
+    return arg
+
+
+def targets(checkout_text):
+    """Removal targets that clear the checkout (T-MF23 b): the workspace,
+    or the checkout's own `path:` (bare or under the workspace)."""
+    out = {WORKSPACE}
+    path = _with_value(_lines(checkout_text), "path")
+    if path:
+        path = _norm_target(path.strip("'\""))
+        if path and path not in (".", "/"):
+            out.update({path, WORKSPACE + "/" + path})
+    return out
+
+
+def removes(step_text, wanted):
+    """True when an `rm` with -r and -f in the step removes one of
+    `wanted` (comment lines dropped first)."""
+    for line in _lines(step_text):
+        line = _WS_SPELLINGS.sub(WORKSPACE, line)
+        for seg in _SEPARATORS.split(line):
+            try:
+                toks = shlex.split(seg, comments=True)
+            except ValueError:
+                continue
+            if "rm" not in toks:
+                continue
+            args = toks[toks.index("rm") + 1:]
+            flags = "".join(a[1:] for a in args
+                            if a.startswith("-") and not a.startswith("--"))
+            longs = {a for a in args if a.startswith("--")}
+            recursive = "r" in flags.lower() or "--recursive" in longs
+            force = "f" in flags or "--force" in longs
+            if not (recursive and force):
+                continue
+            if any(_norm_target(a) in wanted for a in args
+                   if not a.startswith("-")):
+                return True
+    return False
 
 
 def verdict(text, job, step):
@@ -35,15 +164,16 @@ def verdict(text, job, step):
     at = _workflow.find_step(steps, step)
     if at is None:
         return 2
-    agents = [i for i, s in enumerate(steps) if AGENT.search(s["text"])]
+    agents = [i for i, s in enumerate(steps) if is_agent(s["text"])]
     after = [i for i in agents if i > at]
     if not after:
         return 0  # no agent step follows the checkout
     first = after[0]
+    wanted = targets(steps[at]["text"])
     # remove-and-redo between the step and the first agent step
     for i in range(at + 1, first):
-        if REMOVE.search(steps[i]["text"]):
-            if any(CHECKOUT.search(steps[j]["text"])
+        if removes(steps[i]["text"], wanted):
+            if any(is_checkout(steps[j]["text"])
                    for j in range(i + 1, first)):
                 return 0
     return 1

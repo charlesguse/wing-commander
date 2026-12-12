@@ -234,6 +234,22 @@ class RegisterLocation(unittest.TestCase):
             entry(id="b", note="b ok", location={"file": WF, "job": "other"})])
         self.assertEqual((len(valid), problems), (2, []))
 
+    def test_overlap_check_skips_entries_already_invalid(self):
+        # T-MF28: a non-dict entry neither crashes the check nor touches
+        # the valid ones, and an entry already invalid (here a duplicate
+        # `id`) is not counted against a sibling it overlaps.
+        good = entry(location={"file": WF, "job": "build"})
+        valid, _ = self.check(["junk", good, 7])
+        self.assertEqual(valid, [good])
+        b = entry(id="b", note="b ok", location={"file": WF})
+        valid, problems = self.check([
+            entry(id="dup", note="dup ok",
+                  location={"file": WF, "job": "build"}),
+            entry(id="dup", note="dup ok",
+                  location={"file": WF, "job": "other"}), b])
+        self.assertEqual(valid, [b])
+        self.assertFalse([p for p in problems if p["entry"] == "b"])
+
     def test_located_entry_beside_unlocated_one_overlaps(self):
         valid, _ = self.check([
             entry(), entry(id="b", note="b ok", location={"file": WF})])

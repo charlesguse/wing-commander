@@ -77,6 +77,27 @@ class Gate(unittest.TestCase):
             "wc_alert_location.py": "def job_steps(text, job):\n"}),
             ["preconditions/_workflow.py", "preconditions/x.py"])
 
+    def test_precondition_timeout_covers_shared_budget(self):
+        # T-MF26: the job's timeout covers the shared deadline, the git
+        # calls that may outlast it, and the margin.
+        need = gate.precondition_worst_case() + gate.TIMEOUT_MARGIN
+        minutes = -(-need // 60)
+        job = {"permissions": {}, "run": "alert_proposals_precondition.py"}
+        self.assertNotIn("precondition-timeout", gate.check_job(
+            "precondition", dict(job, **{"timeout-minutes": minutes})))
+        for bad in (minutes - 1, None, "20"):
+            self.assertIn("precondition-timeout", gate.check_job(
+                "precondition", dict(job, **{"timeout-minutes": bad})), bad)
+
+    def test_suite_registered_in_both_gates_is_caught(self):
+        # T-MF29: a suite runs under one gate only.
+        sibling = open(gate.SIBLING_GATE, encoding="utf-8").read()
+        self.assertEqual(gate.shared_suites(gate.TESTS, sibling), [])
+        self.assertEqual(gate.shared_suites(
+            gate.TESTS, 'TEST_MODULES = ["x", "test_alert_proposal"]\n'),
+            ["test_alert_proposal"])
+        self.assertIsNone(gate.shared_suites(gate.TESTS, "OTHER = []\n"))
+
     def test_triggers(self):
         self.assertEqual(gate.check_triggers(
             {"on": {"schedule": [], "workflow_dispatch": {}}}), [])

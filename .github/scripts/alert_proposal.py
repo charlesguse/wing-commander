@@ -25,8 +25,10 @@ SUMMARY_MAX = 200
 _NUMBER_RES = (re.compile(r"#\d+"), re.compile(r"alerts?\s*/\s*\d+", re.I),
                re.compile(r"\balerts?[ \t]+(?:(?:no\.?|number|id)[ \t]*)?\d{1,9}\b",
                           re.I))
-_DIFF_PATH = re.compile(r'^(?:---|\+\+\+) ("[^"]*"|\S+)')
-_GIT_HEADER = re.compile(r'^diff --git ("[^"]*"|\S+) ("[^"]*"|\S+)\s*$')
+_QUOTED = r'"(?:[^"\\]|\\.)*"'
+_DIFF_PATH = re.compile(r'^(?:---|\+\+\+) ({0}|\S+)'.format(_QUOTED))
+_GIT_HEADER = re.compile(r'^diff --git ({0}|\S+) ({0}|\S+)\s*$'.format(
+    _QUOTED))
 _MOVE_HEADER = re.compile(r'^(?:rename|copy) (?:from|to) (.+?)\s*$')
 _HUNK = re.compile(r'^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@')
 
@@ -77,12 +79,11 @@ def write_handoff(path, data):
         fh.write(text)
 
 
-def patch_paths(patch):
-    """Sorted set of the repository paths a unified diff touches. Hunk body
-    lines are counted off by each `@@` header, as git reads them, so a
-    removed `-- note` or added `++ x` line is never taken for a file
-    header."""
-    paths = set()
+def _walk(patch):
+    """Yield ("path", p) for each header path and ("add", text) for each
+    added hunk line. Hunk body lines are counted off by each `@@` header,
+    as git reads them, so a removed `-- note` or added `++ x` line is never
+    taken for a file header."""
     old = new = 0  # body lines still owed by the current hunk
     for line in patch.splitlines():
         if old > 0 or new > 0:
@@ -95,6 +96,7 @@ def patch_paths(patch):
                 continue
             if tag == "+":
                 new -= 1
+                yield "add", line[1:]
                 continue
             if tag == "\\":
                 continue
@@ -108,27 +110,72 @@ def patch_paths(patch):
             continue
         m = _GIT_HEADER.match(line)
         if m:
-            paths.update(_norm(m.group(1)) + _norm(m.group(2)))
+            for p in _norm(m.group(1)) + _norm(m.group(2)):
+                yield "path", p
             continue
         m = _MOVE_HEADER.match(line) or _DIFF_PATH.match(line)
         if m:
-            paths.update(_norm(m.group(1)))
+            for p in _norm(m.group(1)):
+                yield "path", p
+
+
+def patch_paths(patch):
+    """Sorted set of the repository paths a unified diff touches."""
+    paths = {v for k, v in _walk(patch) if k == "path"}
     paths.discard("/dev/null")
     paths.discard("")
     return sorted(paths)
 
 
+def added_lines(patch):
+    """The text of every added (`+`) hunk line, in order."""
+    return [v for k, v in _walk(patch) if k == "add"]
+
+
+_C_ESCAPES = {"a": "\a", "b": "\b", "t": "\t", "n": "\n", "v": "\v",
+              "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
+
+
+def _c_unquote(inner):
+    """A git C-quoted name (without its quotes) decoded as git does:
+    `\\NNN` octal bytes (UTF-8) and the `\\n \\t \\\\ \\"` family."""
+    out = bytearray()
+    i = 0
+    while i < len(inner):
+        c = inner[i]
+        if c == "\\" and i + 1 < len(inner):
+            octal = re.match(r"[0-7]{3}", inner[i + 1:i + 4])
+            if octal:
+                out.append(int(octal.group(0), 8) & 0xFF)
+                i += 4
+                continue
+            out += _C_ESCAPES.get(inner[i + 1], inner[i + 1]).encode("utf-8")
+            i += 2
+            continue
+        out += c.encode("utf-8")
+        i += 1
+    return out.decode("utf-8", "replace")
+
+
 def _norm(raw):
-    """[path] with quotes and the a/ b/ prefix stripped; a quoted or escaped
-    name is also returned in its raw form so no spelling hides a path."""
+    """[path] with quotes and the a/ b/ prefix stripped. A quoted name is
+    decoded as git decodes it (T-MF27), and is also returned as spelled
+    and with its backslashes dropped, so no spelling hides a path."""
     raw = raw.strip()
-    quoted = raw.startswith('"')
-    p = raw.strip('"')
-    if p == "/dev/null":
-        return [p]
-    out = [p[2:] if p[:2] in ("a/", "b/") else p]
-    if quoted or "\\" in p:
-        out.append(out[0].replace("\\", ""))
+    quoted = len(raw) >= 2 and raw.startswith('"') and raw.endswith('"')
+    inner = raw[1:-1] if quoted else raw.strip('"')
+    if inner == "/dev/null":
+        return [inner]
+    forms = [inner]
+    if quoted:
+        forms.append(_c_unquote(inner))
+    if "\\" in inner:
+        forms.append(inner.replace("\\", ""))
+    out = []
+    for p in forms:
+        p = p[2:] if p[:2] in ("a/", "b/") else p
+        if p not in out:
+            out.append(p)
     return out
 
 
@@ -163,9 +210,15 @@ def check(obj, selected, locations):
     summ = obj["summary"]
     if not isinstance(summ, str) or len(summ) > SUMMARY_MAX:
         return _no("summary missing or too long", "shape")
-    if has_alert_number(summ) or any(
-            isinstance(obj.get(k), str) and has_alert_number(obj[k])
-            for k in ("patch", "entry_id")):
+    # Only text the proposal adds is scanned (T-MF24): a patch's context
+    # and removed lines are the repository as it already is. The paths it
+    # names are scanned too, since a new file's name lands in the tree.
+    patch = obj.get("patch")
+    added = (added_lines(patch) + patch_paths(patch)
+             if isinstance(patch, str) else [])
+    if has_alert_number(summ) or any(has_alert_number(t) for t in added) \
+            or (isinstance(obj.get("entry_id"), str)
+                and has_alert_number(obj["entry_id"])):
         return _no("alert number in text", "shape")
     kind = obj["kind"]
     if kind == "needs_owner":

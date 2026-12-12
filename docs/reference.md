@@ -390,8 +390,11 @@ remediation, or a register entry. It never dismisses, merges or approves, and
 no alert number appears in any output. The `alert-settled-classes` artifact
 carries the settled-class record from run to run (90 days). A register entry
 may carry a `location` (`file`, optionally `job`, `step`) that narrows the
-alerts it covers; without one it covers every alert of its rule. The runbook
-the agent reads is `docs/alerts-runbook.md`.
+alerts it covers; without one it covers every alert of its rule. The
+proposed register entries' preconditions share one 12-minute budget per run
+(`JOB_BUDGET` in `alert_proposals_precondition.py`); a proposal it does not
+reach is unevaluable, a failure retried on the next run. The runbook the agent reads
+is `docs/alerts-runbook.md`.
 
 The feature lifecycle has no pause variable. To stop one lifecycle, close its
 issue or its PR; to stop new ones, do not apply `spec-request`.

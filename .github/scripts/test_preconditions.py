@@ -33,6 +33,27 @@ class NoActionsCache(unittest.TestCase):
     def test_unreadable_root_is_unevaluable(self):
         self.assertEqual(cache.main(["--root", str(FIX / "missing")]), 2)
 
+    def test_setup_action_cache_input_fails(self):
+        # T-MF22: actions/setup-python with `cache: pip` saves an Actions
+        # cache without naming actions/cache.
+        self.assertEqual(cache.main(["--root", str(FIX / "cache-setup-root")]),
+                         1)
+
+    def test_cache_keys_fail_closed(self):
+        for line in ("          cache: pip", "          cache: ''",
+                     "          cache-dependency-path: req.txt",
+                     "      - cache: npm",
+                     "          enable-cache: true",
+                     "          enable-cache: auto"):
+            self.assertTrue(cache._hit(line), line)
+        for line in ("          enable-cache: false",
+                     "          enable-cache: 'false'  # off",
+                     "          cached: 1", "          no-cache: true"):
+            self.assertFalse(cache._hit(line), line)
+
+    def test_setup_uv_enable_cache_fails(self):
+        self.assertEqual(cache.main(["--root", str(FIX / "cache-uv-root")]), 1)
+
 
 class RefWrittenByMaintainers(unittest.TestCase):
     def test_fails_on_outsider_trigger(self):
@@ -73,6 +94,45 @@ class StepBeforeAgent(unittest.TestCase):
         self.assertEqual(
             order.verdict(_text("precond-agent-ok.yml"), "redo",
                           "Check out head"), 0)
+
+    def test_passes_after_workspace_remove_and_redo(self):
+        self.assertEqual(
+            order.verdict(_text("precond-agent-ok.yml"), "redo-workspace",
+                          "Check out head"), 0)
+
+    def _evasion(self, job):
+        return order.verdict(_text("precond-agent-evasions.yml"), job,
+                             "Check out head")
+
+    def test_commented_removal_does_not_count(self):
+        # T-MF23 (a): comment lines are dropped before matching.
+        self.assertEqual(self._evasion("commented"), 1)
+
+    def test_removal_of_another_path_does_not_count(self):
+        # T-MF23 (b): the removal must target the checkout.
+        self.assertEqual(self._evasion("other-path"), 1)
+        wanted = order.targets("- uses: actions/checkout@v5\n  with:\n"
+                               "    path: ./work/  # here")
+        self.assertEqual(wanted, {"$GITHUB_WORKSPACE", "work",
+                                  "$GITHUB_WORKSPACE/work"})
+        self.assertFalse(order.removes("- run: rm -rf work-old", wanted))
+        self.assertFalse(order.removes("- run: rm -r work", wanted))
+        self.assertTrue(order.removes("- run: rm -rf ./work", wanted))
+        self.assertTrue(order.removes(
+            '- run: |\n    rm -fr "${GITHUB_WORKSPACE}/work"', wanted))
+
+    def test_uses_text_in_a_string_is_not_a_checkout(self):
+        # T-MF23 (c): only a real `uses:` key at the step's key column.
+        self.assertEqual(self._evasion("string-uses"), 1)
+        self.assertFalse(order.is_checkout(
+            "- name: x\n  run: |\n    uses: actions/checkout@v5"))
+        self.assertTrue(order.is_checkout(
+            "- name: x\n  uses: actions/checkout@v5 # pinned"))
+
+    def test_local_composite_is_a_possible_agent(self):
+        # T-MF23 (d): `uses: ./...` can wrap an agent.
+        self.assertEqual(self._evasion("local-agent"), 1)
+        self.assertTrue(order.is_agent("- uses: ./.github/actions/x"))
 
     def test_missing_step_unevaluable(self):
         self.assertEqual(

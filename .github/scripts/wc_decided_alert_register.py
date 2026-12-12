@@ -264,10 +264,11 @@ def validate_register(data):
     # (the spec 138 duplicate `rule_id` rule).
     by_rule = {}
     for i, entry in enumerate(data):
-        if i in bad and not isinstance(entry, dict):
+        # An entry already invalid (its own problems or a duplicate `id`)
+        # is neither checked nor counted against its siblings (T-MF28).
+        if i in bad or not isinstance(entry, dict):
             continue
-        if isinstance(entry, dict) and isinstance(entry.get("rule_id"), str) \
-                and entry["rule_id"] and not _entry_problems(entry):
+        if isinstance(entry.get("rule_id"), str) and entry["rule_id"]:
             by_rule.setdefault(entry["rule_id"], []).append(i)
     for rule, idxs in by_rule.items():
         for pos, i in enumerate(idxs):

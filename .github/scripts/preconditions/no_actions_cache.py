@@ -4,7 +4,8 @@
 Proves that no workflow or composite action in this checkout restores or
 saves an Actions cache: no `uses: actions/cache` (or its restore/save
 sub-action), no `type=gha` cache backend, no ACTIONS_CACHE_URL or
-ACTIONS_RESULTS_URL. Exit 0 when none is found, 1 when one is, 2 when the
+ACTIONS_RESULTS_URL, no `cache:` or `cache-dependency-path:` key (a setup-*
+action's cache input), and no `enable-cache:` other than false. Exit 0 when none is found, 1 when one is, 2 when the
 workflow directory cannot be read. `--root DIR` (default: the repository
 root) lets a fixture tree stand in. Companion to verify-action-runtime-pins.py,
 which holds the same rule over external pins.
@@ -21,7 +22,24 @@ PATTERNS = [
                re.I),
     re.compile(r"type\s*=\s*gha", re.I),
     re.compile(r"ACTIONS_(?:CACHE|RESULTS)_URL"),
+    # A setup-* action's own cache input (T-MF22): `cache: pip` on
+    # actions/setup-python restores and saves an Actions cache. Any such
+    # key fails closed, whatever its value, since a value can be an
+    # expression this scan cannot evaluate.
+    re.compile(r"^\s*(?:-\s+)?['\"]?(?:cache|cache-dependency-path)['\"]?"
+               r"\s*:", re.I),
 ]
+# setup-uv's `enable-cache` defaults to caching: only an explicit false
+# keeps it off, so any other value is a hit.
+ENABLE_CACHE = re.compile(
+    r"^\s*(?:-\s+)?['\"]?enable-cache['\"]?\s*:\s*(.*?)\s*(?:#.*)?$", re.I)
+
+
+def _hit(line):
+    if any(p.search(line) for p in PATTERNS):
+        return True
+    m = ENABLE_CACHE.match(line)
+    return bool(m) and m.group(1).strip("'\"").lower() != "false"
 
 
 def scan(root):
@@ -39,7 +57,7 @@ def scan(root):
                     path.read_text(encoding="utf-8").splitlines(), 1):
                 if line.lstrip().startswith("#"):
                     continue
-                if any(p.search(line) for p in PATTERNS):
+                if _hit(line):
                     hits.append("{0}:{1}".format(path.relative_to(root), n))
     return hits
 
