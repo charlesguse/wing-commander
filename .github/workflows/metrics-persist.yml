@@ -57,7 +57,8 @@ on:
           own board-loop.yml, which a consumer does not have). Empty (the default)
           applies no restriction, so a caller that has not yet adopted this
           input keeps today's unfiltered sweep. An unfiltered sweep makes two
-          API calls (list jobs, list artifacts) for every run it discovers, so
+          API calls (list jobs, list artifacts) for every completed,
+          non-skipped run in the window, on top of the run-listing pages, so
           a busy window can pass GITHUB_TOKEN's hourly rate limit; set this
           filter to keep the sweep bounded. Ignored outside sweep mode.
         type: string
