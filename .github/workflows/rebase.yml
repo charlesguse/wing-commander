@@ -109,6 +109,10 @@ on:
           Replaces this stage's default allowed tools entirely when set to
           any value other than the sentinel default (including ""), which
           means "replace with nothing" (specs/026-configurable-tool-lists).
+          One value feeds both sync methods: with sync-method merge it
+          replaces the merge agent's list too, so an override written for
+          rebase must also grant `git merge --continue` and
+          `git merge --abort`, or every merge conflict escalates.
         type: string
         required: false
         default: "__unset__"

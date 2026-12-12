@@ -56,7 +56,10 @@ on:
           workflows plus wing-commander-8-watchdog.yml (and this repository's
           own board-loop.yml, which a consumer does not have). Empty (the default)
           applies no restriction, so a caller that has not yet adopted this
-          input keeps today's unfiltered sweep. Ignored outside sweep mode.
+          input keeps today's unfiltered sweep. An unfiltered sweep makes two
+          API calls (list jobs, list artifacts) for every run it discovers, so
+          a busy window can pass GITHUB_TOKEN's hourly rate limit; set this
+          filter to keep the sweep bounded. Ignored outside sweep mode.
         type: string
         required: false
         default: ""
