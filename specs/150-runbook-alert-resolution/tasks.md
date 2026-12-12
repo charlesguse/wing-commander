@@ -394,44 +394,46 @@ Owner decision (2026-12-12) on PR #1629: one more implement cycle on Opus for al
 
 Owner decision (2026-12-12), lifecycle review round 5 at head 4797bd8, finding 1. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
 
-- [ ] T-MF31 `.github/scripts/preconditions/step_before_agent.py`: require `rm` to be the command word of the matched command, not an argument to `echo`/`printf` or text inside a string, so `echo rm -rf "$GITHUB_WORKSPACE"` does not satisfy the precondition.
-- [ ] T-MF32 `.github/scripts/preconditions/step_before_agent.py`: treat any step carrying an `if:` (including `if: false`) as unproven for the workspace-wipe precondition.
-- [ ] T-MF33 Add tests that fail without T-MF31 and T-MF32: an echoed `rm -rf "$GITHUB_WORKSPACE"` step is not accepted; an `rm` step under `if: false`, and under any other `if:`, is not accepted; an unguarded real `rm -rf "$GITHUB_WORKSPACE"` step still passes. Run the gates for the changed files by name.
+- [X] T-MF31 `.github/scripts/preconditions/step_before_agent.py`: require `rm` to be the command word of the matched command, not an argument to `echo`/`printf` or text inside a string, so `echo rm -rf "$GITHUB_WORKSPACE"` does not satisfy the precondition.
+- [X] T-MF32 `.github/scripts/preconditions/step_before_agent.py`: treat any step carrying an `if:` (including `if: false`) as unproven for the workspace-wipe precondition.
+- [X] T-MF33 Add tests that fail without T-MF31 and T-MF32: an echoed `rm -rf "$GITHUB_WORKSPACE"` step is not accepted; an `rm` step under `if: false`, and under any other `if:`, is not accepted; an unguarded real `rm -rf "$GITHUB_WORKSPACE"` step still passes. Run the gates for the changed files by name.
 
 ## Maintainer Feedback (PR #1629, review round 5 finding 2, 2026-12-12)
 
 Owner decision (2026-12-12), lifecycle review round 5 at head 4797bd8, finding 2. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
 
-- [ ] T-MF34 `.github/scripts/wc_alert_location.py` `find_step`: return None when more than one step in the job matches the name, and have the CLI exit 2 on that ambiguity.
-- [ ] T-MF35 Add tests that fail without T-MF34: a job with two steps of the same name yields None from `find_step` and exit 2 from the CLI; a unique name still resolves to its step. Run the gates for the changed files by name.
+- [X] T-MF34 `.github/scripts/wc_alert_location.py` `find_step`: return None when more than one step in the job matches the name, and have the CLI exit 2 on that ambiguity.
+- [X] T-MF35 Add tests that fail without T-MF34: a job with two steps of the same name yields None from `find_step` and exit 2 from the CLI; a unique name still resolves to its step. Run the gates for the changed files by name.
 
 ## Maintainer Feedback (PR #1629, review round 5 finding 3, 2026-12-12)
 
 Owner decision (2026-12-12), lifecycle review round 5 at head 4797bd8, finding 3. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
 
-- [ ] T-MF36 `.github/scripts/preconditions/no_actions_cache.py`: flag `setup-*` actions whose caching is on by default unless the step explicitly disables the cache.
-- [ ] T-MF37 `.github/scripts/preconditions/no_actions_cache.py`: match cache inputs by the `*-cache` key pattern (e.g. `package-manager-cache`), not only an exact `cache` key.
-- [ ] T-MF38 Add tests that fail without T-MF36 and T-MF37: a default-caching `setup-*` step with no cache input is flagged; one with the cache explicitly disabled is not; a `*-cache` key enabling caching is flagged. Run the gates for the changed files by name.
+- [X] T-MF36 `.github/scripts/preconditions/no_actions_cache.py`: flag `setup-*` actions whose caching is on by default unless the step explicitly disables the cache.
+- [X] T-MF37 `.github/scripts/preconditions/no_actions_cache.py`: match cache inputs by the `*-cache` key pattern (e.g. `package-manager-cache`), not only an exact `cache` key.
+- [X] T-MF38 Add tests that fail without T-MF36 and T-MF37: a default-caching `setup-*` step with no cache input is flagged; one with the cache explicitly disabled is not; a `*-cache` key enabling caching is flagged. Run the gates for the changed files by name.
 
 ## Maintainer Feedback (PR #1629, review round 5 finding 4, 2026-12-12)
 
 Owner decision (2026-12-12), lifecycle review round 5 at head 4797bd8, finding 4. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
 
-- [ ] T-MF39 `.github/scripts/dismiss_decided_alerts.py` `Api.read_file`: percent-encode the file path in the contents API URL.
-- [ ] T-MF40 `.github/scripts/dismiss_decided_alerts.py` `Api.read_file`: distinguish a 404 (file absent) from any other read failure; only a 404 may take the absent-file path.
-- [ ] T-MF41 `.github/scripts/dismiss_decided_alerts.py`: on a non-404 read failure, fail visibly (non-zero exit or explicit error) instead of silently falling back to a file-level location.
-- [ ] T-MF42 Add tests that fail without T-MF39 to T-MF41: a path with characters needing encoding is requested encoded; a 404 is handled as absent; a 5xx or other read error fails visibly and dismisses nothing at file level. Run the gates for the changed files by name.
+- [X] T-MF39 `.github/scripts/dismiss_decided_alerts.py` `Api.read_file`: percent-encode the file path in the contents API URL.
+- [X] T-MF40 `.github/scripts/dismiss_decided_alerts.py` `Api.read_file`: distinguish a 404 (file absent) from any other read failure; only a 404 may take the absent-file path.
+- [X] T-MF41 `.github/scripts/dismiss_decided_alerts.py`: on a non-404 read failure, fail visibly (non-zero exit or explicit error) instead of silently falling back to a file-level location.
+- [X] T-MF42 Add tests that fail without T-MF39 to T-MF41: a path with characters needing encoding is requested encoded; a 404 is handled as absent; a 5xx or other read error fails visibly and dismisses nothing at file level. Run the gates for the changed files by name.
 
 ## Maintainer Feedback (PR #1629, review round 5 finding 5, 2026-12-12)
 
 Owner decision (2026-12-12), lifecycle review round 5 at head 4797bd8, finding 5. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
 
-- [ ] T-MF43 `.github/scripts/alert_proposal.py` `check()`: restrict the alert-number scan to the proposal's prose fields, or make the resulting refusal retryable so it does not settle the class for good.
-- [ ] T-MF44 Add tests that fail without T-MF43: an alert number appearing in a non-prose added line (e.g. a key, path or code value) does not permanently settle the class; a genuine prose violation is still refused. Run the gates for the changed files by name.
+- [X] T-MF43 `.github/scripts/alert_proposal.py` `check()`: restrict the alert-number scan to the proposal's prose fields, or make the resulting refusal retryable so it does not settle the class for good.
+- [X] T-MF44 Add tests that fail without T-MF43: an alert number appearing in a non-prose added line (e.g. a key, path or code value) does not permanently settle the class; a genuine prose violation is still refused. Run the gates for the changed files by name.
 
 ## Maintainer Feedback (PR #1629, review round 5 finding 6, 2026-12-12)
 
 Owner decision (2026-12-12), lifecycle review round 5 at head 4797bd8, finding 6. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
 
-- [ ] T-MF45 `.github/scripts/alert_proposals_select.py` `proposal_prs`: replace the single `--state all --limit 1000` listing with full pagination, or with an open-PR listing plus a filtered closed listing, so the read stays complete past 1,000 proposal PRs.
-- [ ] T-MF46 Add tests that fail without T-MF45: with more than 1,000 proposal PRs (stubbed), the selection still reads completely and does not fail. Run the gates for the changed files by name.
+- [X] T-MF45 `.github/scripts/alert_proposals_select.py` `proposal_prs`: replace the single `--state all --limit 1000` listing with full pagination, or with an open-PR listing plus a filtered closed listing, so the read stays complete past 1,000 proposal PRs.
+- [X] T-MF46 Add tests that fail without T-MF45: with more than 1,000 proposal PRs (stubbed), the selection still reads completely and does not fail. Run the gates for the changed files by name.
+
+  - Cycle 14: all sixteen built. T-MF31/32: `removes` tokenises each line with quote-aware operators and accepts `rm` only as the command word (past `VAR=` assignments and `sudo`); a removal step with any `if:` proves nothing. T-MF34: an ambiguous step name makes both precondition CLIs exit 2. T-MF36: DEFAULT_ON names setup-go, setup-node, setup-uv, setup-bun and setup-gradle with the input/value that turns caching off. T-MF37: any `cache`/`*-cache` key is a hit unless its value turns caching off (`true` on `no-`/`disable-`/`skip-` keys). T-MF41: an alert whose file read fails other than 404 is left open as `location-unreadable` and fails the run. T-MF43: the retryable option — a number shape in the patch is refused with settle None (a failure); summary/entry_id still settle as shape. T-MF45: `gh api --paginate` over the pulls endpoint (the select job holds `pull-requests: read`), label filtered locally. Gates run by name: verify-propose-alert-resolutions, verify-dismiss-decided-alerts, verify-gate-wiring, verify-script-unit-tests, verify-single-home-idioms, verify-action-runtime-pins, verify-zizmor, verify-untrusted-checkout-local-uses (13/13 pass).

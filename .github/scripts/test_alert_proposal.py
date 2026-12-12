@@ -112,11 +112,30 @@ class Check(unittest.TestCase):
         ok = head + "@@ -1,2 +1,2 @@\n ctx see #12\n-old alert 7\n+new\n"
         self.assertTrue(ap.check(prop(patch=ok), SEL, LOC)["ok"])
         bad = head + "@@ -1,2 +1,2 @@\n ctx\n-old\n+new see #12\n"
-        self.assertEqual(ap.check(prop(patch=bad), SEL, LOC)["settle"],
-                         "shape")
+        r = ap.check(prop(patch=bad), SEL, LOC)
+        self.assertFalse(r["ok"])
+        self.assertIsNone(r["settle"])  # T-MF43: refused, but retryable
         self.assertEqual(ap.check(prop(entry_id="alert 9"), SEL, LOC)[
             "settle"], "shape")
         self.assertEqual(ap.added_lines(bad), ["new see #12"])
+
+    def test_patch_number_shape_does_not_settle_the_class(self):
+        # T-MF43: a number shape in a non-prose added line (a colour, a key,
+        # a path) is refused as a retryable failure, never a settle; one in
+        # the summary or entry_id still settles the class as shape.
+        reg = ap.REGISTER_PATH
+        head = "diff --git a/{0} b/{0}\n--- a/{0}\n+++ b/{0}\n".format(reg)
+        for added in ('+  "color": "#123456"', "+  key_#7: 1",
+                      "+  path: alerts/3/x"):
+            r = ap.check(prop(patch=head + "@@ -1 +1 @@\n-a\n" + added + "\n"),
+                         SEL, LOC)
+            self.assertEqual((r["ok"], r["settle"]), (False, None), added)
+        r = ap.check(prop(patch=diff(ap.FIXTURE_DIR + "case-#4.yml")), SEL, LOC)
+        self.assertEqual((r["ok"], r["settle"]), (False, None))
+        for p in (prop(summary="fixes alert 12"), prop(summary="see #3"),
+                  prop(entry_id="e-#5")):
+            r = ap.check(p, SEL, LOC)
+            self.assertEqual((r["ok"], r["settle"]), (False, "shape"), p)
 
     def test_quoted_escaped_paths_are_decoded(self):
         # T-MF27: git C-quotes a name with octal or \n \t \\ \" escapes;

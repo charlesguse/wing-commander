@@ -39,6 +39,41 @@ jobs:
         run: 'echo "uses: actions/checkout@v5"'
       - name: Agent
         uses: anthropics/claude-code-action@v1
+  echoed:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out head
+        uses: actions/checkout@v5
+      - name: Clean
+        run: echo rm -rf "$GITHUB_WORKSPACE"
+      - name: Check out again
+        uses: actions/checkout@v5
+      - name: Agent
+        uses: anthropics/claude-code-action@v1
+  if-false:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out head
+        uses: actions/checkout@v5
+      - name: Clean
+        if: false
+        run: rm -rf "$GITHUB_WORKSPACE"
+      - name: Check out again
+        uses: actions/checkout@v5
+      - name: Agent
+        uses: anthropics/claude-code-action@v1
+  if-guarded:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out head
+        uses: actions/checkout@v5
+      - name: Clean
+        if: github.event_name == 'push'
+        run: rm -rf "$GITHUB_WORKSPACE"
+      - name: Check out again
+        uses: actions/checkout@v5
+      - name: Agent
+        uses: anthropics/claude-code-action@v1
   local-agent:
     runs-on: ubuntu-latest
     steps:

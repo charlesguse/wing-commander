@@ -24,31 +24,43 @@ MARKER_RE = re.compile(
     r"<!-- alert-class: ([0-9a-f]{16}) fingerprint: ([0-9a-f]{16}) -->")
 
 
-LIST_LIMIT = 1000
+LABEL = "alert-proposal"
+LIST_TIMEOUT = 300  # every page of the listing, under the job's 15 minutes
 
 
 class Api:
-    def __init__(self, repo, run=subprocess.run, limit=LIST_LIMIT):
-        self.repo, self._run, self.limit = repo, run, limit
+    def __init__(self, repo, run=subprocess.run):
+        self.repo, self._run = repo, run
 
     def proposal_prs(self):
-        """[{state, merged, body}] of every alert-proposal PR. A listing
-        that fills the limit may have been cut short, so it fails the run
-        (an unseen open or owner-closed draft would be proposed again)."""
+        """[{state, merged, body}] of every alert-proposal PR. The listing
+        follows every page (T-MF45): a fixed `--limit` cut it short past
+        its size, and an unseen open or owner-closed draft would be
+        proposed again. The pulls endpoint needs only `pull-requests:
+        read`; the label is filtered here. Any failure fails the run."""
         proc = self._run(
-            ["gh", "pr", "list", "--repo", self.repo, "--label",
-             "alert-proposal", "--state", "all", "--limit", str(self.limit),
-             "--json", "state,mergedAt,body"], capture_output=True, text=True,
-            check=False, timeout=120)
+            ["gh", "api", "--paginate", "--slurp",
+             "repos/{0}/pulls?state=all&per_page=100".format(self.repo)],
+            capture_output=True, text=True, check=False,
+            timeout=LIST_TIMEOUT)
         if proc.returncode != 0:
             raise RuntimeError("pr listing failed")
-        prs = json.loads(proc.stdout)
-        if not isinstance(prs, list):
-            raise ValueError("pr listing is not a list")
-        if len(prs) >= self.limit:
-            raise RuntimeError("pr listing may be truncated")
-        return [{"state": p.get("state"), "merged": bool(p.get("mergedAt")),
-                 "body": p.get("body") or ""} for p in prs]
+        pages = json.loads(proc.stdout)
+        if not isinstance(pages, list) or not all(
+                isinstance(page, list) for page in pages):
+            raise ValueError("pr listing is not a list of pages")
+        out = []
+        for p in (p for page in pages for p in page):
+            if not isinstance(p, dict):
+                raise ValueError("pr listing holds a non-object")
+            labels = {(lb or {}).get("name") for lb in p.get("labels") or []
+                      if isinstance(lb, dict)}
+            if LABEL not in labels:
+                continue
+            out.append({"state": str(p.get("state") or "").upper(),
+                        "merged": bool(p.get("merged_at")),
+                        "body": p.get("body") or ""})
+        return out
 
 
 def split_prs(prs):
@@ -91,7 +103,7 @@ def main(argv=None, env=None, api=None):
     try:
         opened, closed = split_prs(api.proposal_prs())
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError):
-        emit("**FAILED**: proposal PR listing failed or may be truncated\n",
+        emit("**FAILED**: proposal PR listing failed\n",
              env)
         return 1
     record = load_record(env.get("PREVIOUS_RECORD", ""))

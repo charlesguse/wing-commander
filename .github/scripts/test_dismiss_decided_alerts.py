@@ -331,6 +331,47 @@ class LocationDismissal(Base):
         self.run_main([entry(location={"file": WF, "job": "build"})], api)
         self.assertEqual(api.patches, [])
 
+    def test_read_file_encodes_the_path(self):
+        # T-MF39: the contents path is percent-encoded.
+        seen = []
+
+        class Gh(d.Api):
+            def _gh(self, args):
+                seen.append(args[-1])
+                return 0, "text", ""
+        Gh("o/r").read_file(".github/workflows/a b#c?d.yml", "a" * 40)
+        self.assertEqual(seen, [
+            "repos/o/r/contents/.github/workflows/a%20b%23c%3Fd.yml?ref="
+            + "a" * 40])
+
+    def test_read_file_404_is_absent_other_failure_raises(self):
+        # T-MF40: only gh's HTTP 404 marker means the file is absent.
+        def api(rc, err):
+            class Gh(d.Api):
+                def _gh(self, args):
+                    return rc, "", err
+            return Gh("o/r")
+        self.assertIsNone(api(1, "gh: Not Found (HTTP 404)").read_file(
+            WF, "a" * 40))
+        for err in ("gh: Server Error (HTTP 502)", "timed out after 120",
+                    "not called: the run's time budget is spent"):
+            with self.assertRaises(d.ReadError, msg=err):
+                api(1, err).read_file(WF, "a" * 40)
+
+    def test_failed_read_dismisses_nothing_at_file_level(self):
+        # T-MF41: a non-404 read failure fails the run visibly and never
+        # takes the file-level fallback.
+        class Failing(FakeApi):
+            def read_file(self, path, sha):
+                raise d.ReadError("HTTP 502")
+        for loc in ({"file": WF}, {"file": WF, "job": "build"}):
+            api = Failing([alert(1, path=WF, line=8)])
+            rc, text = self.run_main([entry(location=loc)], api)
+            self.assertEqual(api.patches, [], loc)
+            self.assertEqual(rc, 1, loc)
+            self.assertIn("left-open:location-unreadable", text)
+            self.assertIn("unmatched by location: 0", text)
+
     def test_failing_entry_does_not_block_its_sibling(self):
         api = FakeApi([alert(1, path=WF, line=8), alert(2, path=WF, line=15)],
                       files=self.files())

@@ -35,7 +35,11 @@ CHECKOUT = re.compile(r"^['\"]?actions/checkout@", re.I)
 WORKSPACE = "$GITHUB_WORKSPACE"
 _WS_SPELLINGS = re.compile(
     r"\$\{\{\s*github\.workspace\s*\}\}|\$\{GITHUB_WORKSPACE\}")
-_SEPARATORS = re.compile(r"&&|\|\||;|\|")
+_PUNCT = set("();<>|&")
+_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# A step's own `run:` key (and its list dash) on the line it starts, with
+# any block-scalar indicator, so the command after it is read as a command.
+_RUN_PREFIX = re.compile(r"^\s*(?:-\s+)?run\s*:\s*(?:[|>][-+0-9]*\s*)?")
 
 
 def _lines(step_text):
@@ -131,19 +135,53 @@ def targets(checkout_text):
     return out
 
 
+def _commands(line):
+    """The simple commands of one shell line, each a token list. Quotes are
+    honoured, so an operator inside a string does not split it (T-MF31)."""
+    lex = shlex.shlex(line, posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    try:
+        toks = list(lex)
+    except ValueError:
+        return []
+    out, cur = [], []
+    for tok in toks:
+        if tok and all(c in _PUNCT for c in tok):
+            out.append(cur)
+            cur = []
+        else:
+            cur.append(tok)
+    out.append(cur)
+    return [c for c in out if c]
+
+
+def _command_word(toks):
+    """Index of the command word: past `VAR=value` assignments and a
+    leading `sudo`, or None when nothing is left."""
+    i = 0
+    while i < len(toks) and _ASSIGN.match(toks[i]):
+        i += 1
+    if i < len(toks) and toks[i] == "sudo":
+        i += 1
+    return i if i < len(toks) else None
+
+
 def removes(step_text, wanted):
     """True when an `rm` with -r and -f in the step removes one of
-    `wanted` (comment lines dropped first)."""
-    for line in _lines(step_text):
-        line = _WS_SPELLINGS.sub(WORKSPACE, line)
-        for seg in _SEPARATORS.split(line):
-            try:
-                toks = shlex.split(seg, comments=True)
-            except ValueError:
+    `wanted` (comment lines dropped first). `rm` must be the command word
+    of its command (T-MF31): `echo rm -rf ...` or `rm` inside a string is
+    not a removal. A step carrying an `if:` key, whatever its value, may
+    not run and so proves nothing (T-MF32)."""
+    lines = _lines(step_text)
+    if _key(lines, "if") is not None:
+        return False
+    for line in lines:
+        line = _WS_SPELLINGS.sub(WORKSPACE, _RUN_PREFIX.sub("", line))
+        for toks in _commands(line):
+            at = _command_word(toks)
+            if at is None or os.path.basename(toks[at]) != "rm":
                 continue
-            if "rm" not in toks:
-                continue
-            args = toks[toks.index("rm") + 1:]
+            args = toks[at + 1:]
             flags = "".join(a[1:] for a in args
                             if a.startswith("-") and not a.startswith("--"))
             longs = {a for a in args if a.startswith("--")}
