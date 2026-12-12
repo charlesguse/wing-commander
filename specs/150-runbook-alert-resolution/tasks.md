@@ -421,3 +421,10 @@ Owner decision (2026-12-12), lifecycle review round 5 at head 4797bd8, finding 4
 - [ ] T-MF40 `.github/scripts/dismiss_decided_alerts.py` `Api.read_file`: distinguish a 404 (file absent) from any other read failure; only a 404 may take the absent-file path.
 - [ ] T-MF41 `.github/scripts/dismiss_decided_alerts.py`: on a non-404 read failure, fail visibly (non-zero exit or explicit error) instead of silently falling back to a file-level location.
 - [ ] T-MF42 Add tests that fail without T-MF39 to T-MF41: a path with characters needing encoding is requested encoded; a 404 is handled as absent; a 5xx or other read error fails visibly and dismisses nothing at file level. Run the gates for the changed files by name.
+
+## Maintainer Feedback (PR #1629, review round 5 finding 5, 2026-12-12)
+
+Owner decision (2026-12-12), lifecycle review round 5 at head 4797bd8, finding 5. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [ ] T-MF43 `.github/scripts/alert_proposal.py` `check()`: restrict the alert-number scan to the proposal's prose fields, or make the resulting refusal retryable so it does not settle the class for good.
+- [ ] T-MF44 Add tests that fail without T-MF43: an alert number appearing in a non-prose added line (e.g. a key, path or code value) does not permanently settle the class; a genuine prose violation is still refused. Run the gates for the changed files by name.
