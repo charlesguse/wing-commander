@@ -428,3 +428,10 @@ Owner decision (2026-12-12), lifecycle review round 5 at head 4797bd8, finding 5
 
 - [ ] T-MF43 `.github/scripts/alert_proposal.py` `check()`: restrict the alert-number scan to the proposal's prose fields, or make the resulting refusal retryable so it does not settle the class for good.
 - [ ] T-MF44 Add tests that fail without T-MF43: an alert number appearing in a non-prose added line (e.g. a key, path or code value) does not permanently settle the class; a genuine prose violation is still refused. Run the gates for the changed files by name.
+
+## Maintainer Feedback (PR #1629, review round 5 finding 6, 2026-12-12)
+
+Owner decision (2026-12-12), lifecycle review round 5 at head 4797bd8, finding 6. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [ ] T-MF45 `.github/scripts/alert_proposals_select.py` `proposal_prs`: replace the single `--state all --limit 1000` listing with full pagination, or with an open-PR listing plus a filtered closed listing, so the read stays complete past 1,000 proposal PRs.
+- [ ] T-MF46 Add tests that fail without T-MF45: with more than 1,000 proposal PRs (stubbed), the selection still reads completely and does not fail. Run the gates for the changed files by name.
