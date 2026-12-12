@@ -412,3 +412,12 @@ Owner decision (2026-12-12), lifecycle review round 5 at head 4797bd8, finding 3
 - [ ] T-MF36 `.github/scripts/preconditions/no_actions_cache.py`: flag `setup-*` actions whose caching is on by default unless the step explicitly disables the cache.
 - [ ] T-MF37 `.github/scripts/preconditions/no_actions_cache.py`: match cache inputs by the `*-cache` key pattern (e.g. `package-manager-cache`), not only an exact `cache` key.
 - [ ] T-MF38 Add tests that fail without T-MF36 and T-MF37: a default-caching `setup-*` step with no cache input is flagged; one with the cache explicitly disabled is not; a `*-cache` key enabling caching is flagged. Run the gates for the changed files by name.
+
+## Maintainer Feedback (PR #1629, review round 5 finding 4, 2026-12-12)
+
+Owner decision (2026-12-12), lifecycle review round 5 at head 4797bd8, finding 4. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [ ] T-MF39 `.github/scripts/dismiss_decided_alerts.py` `Api.read_file`: percent-encode the file path in the contents API URL.
+- [ ] T-MF40 `.github/scripts/dismiss_decided_alerts.py` `Api.read_file`: distinguish a 404 (file absent) from any other read failure; only a 404 may take the absent-file path.
+- [ ] T-MF41 `.github/scripts/dismiss_decided_alerts.py`: on a non-404 read failure, fail visibly (non-zero exit or explicit error) instead of silently falling back to a file-level location.
+- [ ] T-MF42 Add tests that fail without T-MF39 to T-MF41: a path with characters needing encoding is requested encoded; a 404 is handled as absent; a 5xx or other read error fails visibly and dismisses nothing at file level. Run the gates for the changed files by name.
