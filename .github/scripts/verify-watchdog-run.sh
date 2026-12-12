@@ -462,11 +462,19 @@ if [ "${CREATE_ISSUE:-false}" = "true" ]; then
   # same shape (#169). On search failure, skip filing - the verification
   # failure above still turns the caller red, and a skipped filing is
   # recoverable while a duplicate issue is noise someone must triage.
-  # A found issue is only a duplicate when it carries this failure's
-  # marker AND the board loop will still read it: board_eligibility.
-  # is_excluded() is the one home for "the board loop will not act on this
-  # issue" (board:stalled, disposition:*, lifecycle labels), so a comment
-  # never lands where nothing reads it. It is imported from this script's
+  # A found issue is a duplicate when it carries this failure's marker AND
+  # either the board loop will still read it or it is held under
+  # board:stalled. board_eligibility.is_excluded() is the one home for
+  # "the board loop will not act on this issue"; an issue it excludes for
+  # any other reason (disposition:*, lifecycle labels) is somebody else's
+  # and gets no comment. A stalled issue is the exception (owner decision,
+  # 2026-12-12, reversing #962's "file anew"): it waits on the owner, the
+  # Board status report lists it, and filing anew each time the loop
+  # stalled the last one turned one two-day registry outage into ten
+  # issues (#1583 to #1605). The exception is taken by asking is_excluded()
+  # about the issue without that one label, never by reading its reason:
+  # it names board:stalled first, so the reason alone would also admit an
+  # issue that is stalled AND settled. It is imported from this script's
   # own directory, never the caller's cwd. The marker must be a whole body
   # line, so log text quoted into a body can never pass for one. A
   # classifier that cannot run is reported as itself and, like a failed
@@ -478,12 +486,14 @@ if [ "${CREATE_ISSUE:-false}" = "true" ]; then
   elif ! existing="$(python3 -I -c '
 import json, sys
 sys.path.insert(0, sys.argv[3])
-from board_eligibility import is_excluded
+from board_eligibility import STALLED_LABEL, is_excluded
 title_base, marker = sys.argv[1], sys.argv[2]
 for issue in sorted(json.loads(sys.stdin.read().strip() or "[]"), key=lambda i: i["number"]):
+    kept = [l for l in (issue.get("labels") or [])
+            if (l.get("name") if isinstance(l, dict) else l) != STALLED_LABEL]
     if (issue.get("title") or "").startswith(title_base) \
        and marker in (issue.get("body") or "").splitlines() \
-       and not is_excluded(issue)[0]:
+       and not is_excluded(dict(issue, labels=kept))[0]:
         print(issue["number"])
         break
 ' "$title_base" "$fp_marker" "$scripts_dir" <<<"$candidates")"; then
