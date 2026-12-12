@@ -397,3 +397,10 @@ Owner decision (2026-12-12), lifecycle review round 5 at head 4797bd8, finding 1
 - [ ] T-MF31 `.github/scripts/preconditions/step_before_agent.py`: require `rm` to be the command word of the matched command, not an argument to `echo`/`printf` or text inside a string, so `echo rm -rf "$GITHUB_WORKSPACE"` does not satisfy the precondition.
 - [ ] T-MF32 `.github/scripts/preconditions/step_before_agent.py`: treat any step carrying an `if:` (including `if: false`) as unproven for the workspace-wipe precondition.
 - [ ] T-MF33 Add tests that fail without T-MF31 and T-MF32: an echoed `rm -rf "$GITHUB_WORKSPACE"` step is not accepted; an `rm` step under `if: false`, and under any other `if:`, is not accepted; an unguarded real `rm -rf "$GITHUB_WORKSPACE"` step still passes. Run the gates for the changed files by name.
+
+## Maintainer Feedback (PR #1629, review round 5 finding 2, 2026-12-12)
+
+Owner decision (2026-12-12), lifecycle review round 5 at head 4797bd8, finding 2. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [ ] T-MF34 `.github/scripts/wc_alert_location.py` `find_step`: return None when more than one step in the job matches the name, and have the CLI exit 2 on that ambiguity.
+- [ ] T-MF35 Add tests that fail without T-MF34: a job with two steps of the same name yields None from `find_step` and exit 2 from the CLI; a unique name still resolves to its step. Run the gates for the changed files by name.
