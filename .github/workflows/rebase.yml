@@ -109,13 +109,19 @@ on:
           Replaces this stage's default allowed tools entirely when set to
           any value other than the sentinel default (including ""), which
           means "replace with nothing" (specs/026-configurable-tool-lists).
+          One value feeds both sync methods: with sync-method merge it
+          replaces the merge agent's list too, so an override written for
+          rebase must also grant `git merge --continue`, or every merge
+          conflict escalates, and should grant `git merge --abort`, the
+          merge agent's only way to give up cleanly.
         type: string
         required: false
         default: "__unset__"
       disallowed-tools-override:
         description: >
           Same semantics as allowed-tools-override, for the disallowed
-          list (specs/026-configurable-tool-lists).
+          list (specs/026-configurable-tool-lists). It too feeds both sync
+          methods, so a deny written for rebase also binds the merge agent.
         type: string
         required: false
         default: "__unset__"
