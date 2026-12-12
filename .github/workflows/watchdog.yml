@@ -2260,9 +2260,14 @@ jobs:
                                else "main-directory:" + (.dir // "") end) | sort)}}
                elif ($src | startswith("gate-suite"))
                # data-model.md: two runs whose most recent cycle broke on the
-               # same first-failing check produce the same id.
+               # same first-failing check produce the same id. The suite
+               # prints that check as "FAIL <seconds>s <check>", and the
+               # seconds differ on every run, so the status word and the
+               # duration are dropped before hashing: #1571, #1575 and #1582
+               # were one check at 30.2s, 31.4s and 44.2s, filed three times.
                then {kind: "gate-suite-failure",
-                     ident: {"first-failure": ($fx["first-failure"] // "" | ascii_downcase)}}
+                     ident: {"first-failure": ($fx["first-failure"] // "" | ascii_downcase
+                                               | sub("^\\s*fail\\s+[0-9.]+s\\s+"; ""))}}
                else {kind: ($src | split(" ") | .[0]),
                      ident: ($fx | with_entries(select(.value | type == "string")) | map_values(ascii_downcase)),
                      unmapped: true}

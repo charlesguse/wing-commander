@@ -485,6 +485,59 @@ def scenario_stage_tool_separation(scripts, tmproot):
 
 
 # --------------------------------------------------------------------------
+# The gate-suite signal id names the failing check, not how long it ran:
+# the suite prints "FAIL <seconds>s <check>", and one check at two
+# durations must stamp ONE id (#1571/#1575/#1582 were filed three times
+# for one check), while two different checks must still stamp two.
+# --------------------------------------------------------------------------
+def stamp_gate_suite(scripts, first_failure, tmproot):
+    """Stamp signal ids over one real gate-suite signal, shaped as
+    `Collect: cycle outcome` pushes it. Returns (id, error)."""
+    workdir = tempfile.mkdtemp(dir=tmproot)
+    runner_temp = tempfile.mkdtemp(dir=tmproot)
+    try:
+        with open(os.path.join(runner_temp, "signals.json"), "w", encoding="utf-8") as fh:
+            json.dump([{"source": "gate-suite", "class-hint": None,
+                        "facts": {"first-failure": first_failure}}], fh)
+        rc, out, _, _ = run_step(BASH, scripts[STAMP_STEP], workdir, {}, runner_temp)
+        if rc != 0:
+            return None, f"Stamp signal ids exited {rc}: {out.strip()}"
+        with open(os.path.join(runner_temp, "signals.json"), encoding="utf-8") as fh:
+            signals = json.load(fh)
+        if len(signals) != 1 or signals[0].get("signal-kind") != "gate-suite-failure":
+            return None, f"expected one gate-suite-failure signal, got {signals}"
+        return signals[0]["id"], None
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+        shutil.rmtree(runner_temp, ignore_errors=True)
+
+
+def scenario_gate_suite_identity(scripts, tmproot):
+    failures = []
+    lines = ["FAIL    30.2s  verify-subfolder-containment.py",
+             "FAIL    44.2s  verify-subfolder-containment.py",
+             "FAIL     4.5s  verify-gate-23.py",
+             "FAIL     0.7s  verify-plan-tasks-cost-line.py --self-test",
+             "FAIL     9.9s  verify-plan-tasks-cost-line.py"]
+    ids = []
+    for line in lines:
+        id_, err = stamp_gate_suite(scripts, line, tmproot)
+        if err:
+            failures.append(f"[gate-suite identity] {line!r}: {err}")
+        ids.append(id_)
+    if any(i is None for i in ids):
+        return failures
+    if ids[0] != ids[1]:
+        failures.append("[gate-suite identity] one check at two durations stamped two ids "
+                         f"({ids[0]} vs {ids[1]}) -- the duration must not reach the id, or "
+                         "every recurrence files a new issue")
+    if len(set(ids[1:])) != 4:
+        failures.append("[gate-suite identity] four different checks (a --self-test run is "
+                         f"its own check) must stamp four ids, got {ids[1:]}")
+    return failures
+
+
+# --------------------------------------------------------------------------
 # FR-009/FR-010: the gate-suite filing condition, and Dedup search's own
 # skip when it fires.
 # --------------------------------------------------------------------------
@@ -545,6 +598,7 @@ def all_scenarios(scripts, dedup_if_expr, tmproot):
     failures += scenario_cap(scripts, tmproot)
     failures += scenario_comment_truncation(scripts, tmproot)
     failures += scenario_stage_tool_separation(scripts, tmproot)
+    failures += scenario_gate_suite_identity(scripts, tmproot)
     failures += scenario_gate_suite_condition(scripts, dedup_if_expr, tmproot)
     return failures
 
@@ -607,12 +661,26 @@ def mut_tool_denial_coarser_key(scripts):
     return mutated
 
 
+def mut_gate_suite_duration_in_id(scripts):
+    old = '| sub("^\\\\s*fail\\\\s+[0-9.]+s\\\\s+"; "")'
+    text = scripts[STAMP_STEP]
+    if text.count(old) != 1:
+        sys.exit(f"::error file={WATCHDOG}::verify-watchdog-overlap-fanout: could not find "
+                 f"the gate-suite duration strip in {STAMP_STEP!r} to mutate -- the step "
+                 f"text changed shape; update this gate alongside it.")
+    mutated = dict(scripts)
+    mutated[STAMP_STEP] = text.replace(old, "", 1)
+    return mutated
+
+
 MUTATIONS = [
     ("overlap matching reverted to exact-set equality", mut_overlap_to_exact_equality),
     ("the 100-comment truncation guard disabled", mut_comment_truncation_guard_removed),
     ("the FR-009 gate-suite filing condition reverted to \"always file\"", mut_fr009_always_file),
     ("the tool-denial id projection reverted to a shared, coarser key (drops #266's stage)",
      mut_tool_denial_coarser_key),
+    ("the gate-suite signal id hashing the check's duration again",
+     mut_gate_suite_duration_in_id),
 ]
 
 
