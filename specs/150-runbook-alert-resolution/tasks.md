@@ -1,0 +1,439 @@
+# Tasks: Resolve runbook-covered code-scanning alerts
+
+**Input**: `specs/150-runbook-alert-resolution/` (spec.md, plan.md, research.md, data-model.md, contracts/, quickstart.md)
+
+**Tests**: Required by the spec (FR-006, FR-016, Principle VIII): one checked-in fixture per failure branch, unit tests beside each script, one `verify-*.py` gate per workflow shape.
+
+**Organization**: By user story. Register-entry PRs and the register file are owner-merged (FR-005); the implement agent prepares the branch content, the owner merges.
+
+Shell paths below are relative to the repository root. Scripts live in `.github/scripts/`; fixtures in `.github/scripts/fixtures/`.
+
+## Phase 1: Setup
+
+- [x] T001 Read `specs/150-runbook-alert-resolution/contracts/register-location.md` and `contracts/agent-layer.md`, and the existing `.github/scripts/wc_decided_alert_register.py`, `dismiss_decided_alerts.py`, `decided_alert_preconditions.py`, `verify-dismiss-decided-alerts.py`, `.github/workflows/dismiss-decided-alerts.yml`; note the gate-registry mechanism in `.github/scripts/run-local-gates.py`.
+- [x] T002 [P] Create fixture directories `.github/scripts/fixtures/alert-location/` and `.github/scripts/fixtures/alert-agent/` with a README line each stating one fixture per failure branch.
+
+---
+
+## Phase 2: Foundational
+
+**Purpose**: Location resolver and register validation that US1, US2 and US3 all rely on.
+
+- [x] T003 [P] Implement `.github/scripts/wc_alert_location.py`: resolve an alert's `(path, start_line)` plus the workflow file at the instance commit to `{file, job, step}` by parsing the YAML (no `ruamel`; stdlib only, research R2), null for unresolvable parts; and a `match(entry_location, resolved)` function (data-model.md "Resolved alert location").
+- [x] T004 [P] Unit tests `.github/scripts/test_wc_alert_location.py` with fixtures under `.github/scripts/fixtures/alert-location/`: alert inside location, alert outside (other file/job/step), alert moved lines within same job/step, removed file (FR-002, FR-006).
+- [x] T005 Extend `.github/scripts/wc_decided_alert_register.py` per data-model.md "Register entry": optional `location` (`file` required, `job?`, `step?` requires `job`, no other keys), `id` key, overlap detection (same rule and no location, equal, or prefix in file→job→step order) invalidating both entries (FR-001, FR-003).
+- [x] T006 Unit tests in `.github/scripts/test_wc_decided_alert_register.py` for location validation, overlapping entries (fixture), and a spec 138 entry with no location staying valid (FR-006).
+
+**Checkpoint**: Resolver and register validation done.
+
+---
+
+## Phase 3: User Story 1 - A register entry decides one runbook case at one location (P1) 🎯 MVP
+
+**Goal**: Dismissal matches by location, judged per entry.
+
+**Independent Test**: Entry with location, alert inside and outside it: only the inside alert is dismissed; outside counted unmatched.
+
+- [x] T007 [US1] Change `.github/scripts/decided_alert_preconditions.py` to emit verdicts per entry `id` (`{register_sha256, commit, verdicts:[{entry_id, verdict, detail}]}`, data-model.md "Verdicts file") (FR-003a).
+- [x] T008 [US1] Change `.github/scripts/dismiss_decided_alerts.py` to match alerts by rule and location via `wc_alert_location.py`, judge preconditions per entry (failing entry's alerts stay open, other entries of the same rule still dismiss, run still unsuccessful), report the matched entry and a location-unmatched count in the summary, and report an overlap-invalid rule with nothing of it dismissed (FR-001, FR-003, FR-003a, FR-013 last sentence).
+- [x] T009 [US1] Update `.github/workflows/dismiss-decided-alerts.yml` for the verdicts-by-id handoff and the location-unmatched summary count; keep credentials unchanged (only the dismissal job holds `security-events: write`).
+- [x] T010 [P] [US1] Unit tests `.github/scripts/test_dismiss_decided_alerts.py` and `test_decided_alert_preconditions.py` with fixtures for: failing entry beside passing entry of the same rule (FR-003a), alert outside location, alert moved within location, overlapping entries, no-location entry matching every alert (FR-006).
+- [x] T011 [US1] Extend `.github/scripts/verify-dismiss-decided-alerts.py` for the new workflow shape (per-entry verdicts, location summary) and register any new fixtures it needs.
+- [x] T012 [US1] Run `python .github/scripts/run-local-gates.py` for the gates touching the changed files by name; fix failures.
+
+**Checkpoint**: US1 deliverable (PR 1 of the delivery order).
+
+---
+
+## Phase 4: User Story 2 - The runbook's provable cases are registered (P1)
+
+**Goal**: Four register entries, each with its own precondition script, failing fixture and owner-approved note. Each is its own owner-merged PR (spec 138 FR-011, FR-005).
+
+**Independent Test**: Each precondition passes on main and fails on its fixture.
+
+- [x] T013 [P] [US2] Cache-poisoning case: precondition script under `.github/scripts/preconditions/` (wraps the existing no-Actions-cache gate), failing fixture under `.github/scripts/fixtures/alert-location/`, unit test, and the entry (reason false positive, note from research R6 draft, contains id) for `.github/decided-alert-classes.json`.
+- [x] T014 [P] [US2] Untrusted-checkout-of-automation-written-ref case: precondition script proving who writes the ref under `.github/scripts/preconditions/`, failing fixture, unit test, and the entry (reason won't fix) with location.
+- [x] T015 [P] [US2] Untrusted-checkout TOCTOU case (step before any agent step, or after remove-and-re-checkout): precondition script proving step order under `.github/scripts/preconditions/`, failing fixture, unit test, and the entry (reason won't fix) with job/step location.
+- [x] T016 [P] [US2] Code-injection-on-GitHub-generated-number-or-SHA case: precondition script proving the expression's source under `.github/scripts/preconditions/`, failing fixture, unit test, and the entry (reason false positive) with location.
+- [x] T017 [US2] Confirm that both merge paths still refuse a PR touching `.github/decided-alert-classes.json` (no change to that refusal, FR-005), by a unit test or by extending the existing gate that asserts it.
+- [x] T018 [US2] Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+**Checkpoint**: Entries drafted; each must be delivered as a separate PR (see Phase 7).
+
+---
+
+## Phase 5: User Story 4 - Untrusted text cannot steer the agent into acting (P1)
+
+**Goal**: Credential split and trigger limits, built first because the agent layer must not ship without them.
+
+**Independent Test**: Gate inspects the workflow's per-job permissions, triggers and default-branch refusal.
+
+- [x] T019 [US4] Create `.github/workflows/propose-alert-resolutions.yml` skeleton with six jobs `read`, `select`, `agent`, `precondition`, `publish`, `record`; triggers only `schedule` (daily) and `workflow_dispatch`; shared default-branch refusal for non-main dispatch; kill switch `WING_COMMANDER_ALERT_AGENT_PAUSED` and model variable `WING_COMMANDER_ALERT_AGENT_MODEL` (default `claude-sonnet-5-5`); per-job permissions per FR-010 and User Story 4 scenario 1 (read: `security-events: read` only; select: `actions: read`, `pull-requests: read`; agent: model credential only; precondition: no token, secret, id-token or `environment:`; publish: least write for a draft PR, no model credential).
+- [x] T020 [P] [US4] Create `.github/scripts/verify-propose-alert-resolutions.py` asserting each job's credential set, the allowed triggers, no PR/fork event, no fork checkout, the turn ceiling wiring (`wing-commander-turn-ceiling`, 40 turns, 2.5× hard stop), and that `security-events: write` appears only in the dismissal workflow's job; register the gate in the gate registry (`.github/scripts/run-local-gates.py`).
+- [x] T021 [P] [US4] Fixtures for the gate's failure branches under `.github/scripts/fixtures/alert-agent/` (agent job with a write token, publish job with a model credential, outsider event trigger, precondition job with a token) and tests in `.github/scripts/test_verify_propose_alert_resolutions.py`.
+
+---
+
+## Phase 6: User Story 3 - An agent proposes what to do about each remaining alert (P2)
+
+**Goal**: Classes, selection, one agent call per class, validated publishing, settled-class record.
+
+**Independent Test**: Fixture alerts of three kinds yield one draft remediation PR, one draft register PR, one needs-owner count; nothing dismissed or merged; no alert number in any output; the second run skips the settled class.
+
+- [x] T022 [P] [US3] Implement `.github/scripts/alert_class.py`: class derivation (step, else job, else file), `class_key`, fingerprint (count plus newest creation time), ordering (never-seen first, then oldest oldest-alert; retry-once after never-seen), cap of 10, settled-record read/update and transitions (data-model.md "Settled-class record", research R5); no alert numbers in any value.
+- [x] T023 [P] [US3] Implement `.github/scripts/alert_proposal.py`: proposal shape and refusals per data-model.md "Proposal" (unknown keys, kind outside three, unselected class_key, patch paths outside location or register/precondition/fixture dirs, `CLAUDE.md`/`.claude/`/`.specify/memory/`, `.github/workflows/` remediation held as needs-owner, alert numbers in text) and the PR title/body builder with no alert numbers (FR-008, FR-011, FR-013).
+- [x] T024 [US3] Implement the job entry points `.github/scripts/alert_proposals_read.py` (list alerts with completeness check, fail visibly on incomplete listing, drop reopened-after-dismissal alerts and alerts matched by an entry, group into classes with no numbers), `alert_proposals_select.py` (open-proposal skip, owner-closed draft recorded as settled, settled skip, order, cap, skipped counts), `alert_proposals_publish.py` (validate as data, read the precondition verdict, open draft PRs only, skip stale classes, per-class failure vs shape-refusal handling per FR-012b), `alert_proposals_record.py` (update the `alert-settled-classes` artifact, compute SC-006 counts and ratio for the run summary).
+- [x] T025 [US3] Fill in the `agent` job of `.github/workflows/propose-alert-resolutions.yml`: matrix of at most 10, one agent call per class, 40 turns, `wing-commander-turn-ceiling`, `wing-commander-metrics-summary`, `wing-commander-watch-guard`, scoped model credential only, runbook read from `docs/alerts-runbook.md`, proposal written as one JSON file per class, `claude-execution-output` uploaded; model failure or hard stop marks the run unsuccessful while the matrix continues (FR-012b, FR-015).
+- [x] T026 [US3] Fill in `precondition` (runs a proposed entry's precondition, including a newly added script, against the proposal's tree, emitting `{class_key, verdict, detail}`), `publish`, and `record` jobs of the workflow, and the run summary (counts proposed/needs-owner/skipped by cause, ratio; no alert numbers); handle kill-switch-set (one-line summary, nothing proposed).
+- [x] T027 [P] [US3] Unit tests `.github/scripts/test_alert_class.py` and `test_alert_proposal.py` covering ordering, cap, settle transitions and fingerprint change, plus one fixture per FR-016 branch under `.github/scripts/fixtures/alert-agent/`: listing failure, malformed output, out-of-shape proposal, rules-file proposal, workflow-file remediation held, failing-precondition register proposal (existing and new script), duplicate proposal, closed draft recorded settled, settled skip, settled re-diagnosed on fingerprint change, model failure (unsuccessful, retried once), shape refusal settled at once, second failure settled, cap reached, kill switch, non-main dispatch.
+- [x] T028 [P] [US3] Unit tests `.github/scripts/test_alert_proposals_jobs.py` for the four entry points, including a check that no alert number appears in any handoff, summary, title, body or artifact (SC-005) and that reopened alerts are excluded.
+- [x] T029 [US3] Extend `verify-propose-alert-resolutions.py` to cover the jobs' scripts, the artifact name `alert-settled-classes`, and that every FR-016 branch has a fixture; run the gates by name.
+
+**Checkpoint**: Agent layer complete and testable end to end by fixtures.
+
+---
+
+## Phase 7: Docs, polish and delivery
+
+- [x] T030 [P] Write `docs/alerts-runbook.md`: the three diagnosis questions and per-rule sections (claims, diagnosis steps, actions, dismissal notes) for the rules this repository sees; no alert numbers, work table or per-alert detail (Assumptions).
+- [x] T031 [P] Update `docs/reference.md` per FR-018: the workflow, its schedule, `WING_COMMANDER_ALERT_AGENT_PAUSED`, model tier and `WING_COMMANDER_ALERT_AGENT_MODEL`, caps (10 classes, 1 scheduled run per day, 40 turns per class, 2.5× hard stop), the `alert-settled-classes` artifact, and the register `location` field.
+- [x] T032 Run the gates covering every changed file by name; fix failures. (The full suite runs after the agent step.)
+
+---
+
+## Phase 8: Maintainer follow-up
+
+- [ ] T033 [maintainer] Approve each of the four dismissal notes (research R6 drafts) and merge each register-entry PR separately (T013–T016); both merge paths refuse them by design.
+- [ ] T034 [maintainer] Create the repository variables `WING_COMMANDER_ALERT_AGENT_PAUSED` (kill switch, as wanted) and optionally `WING_COMMANDER_ALERT_AGENT_MODEL` (`claude-opus-5-5` opt-in).
+- [ ] T035 [maintainer] After merge, dispatch `propose-alert-resolutions.yml` from main once and record the evidence (draft PRs, counts, no alert number in outputs) on the lifecycle issue.
+
+---
+
+## Dependencies & Execution Order
+
+- Phase 1 → Phase 2 → US1 (Phase 3) → US2 (Phase 4). US4 (Phase 5) depends on Phase 2 only and precedes US3 (Phase 6), which fills the skeleton from T019.
+- Delivery order from plan.md: US1 first; entries (US2) before the agent layer; then runbook doc (T030, must exist before T025 is exercised); then US4/US3.
+- T013–T016 are independent of each other. T022/T023 are independent; T024 depends on both. T025–T026 depend on T019 and T024.
+
+## Parallel Examples
+
+- After T012: T013, T014, T015, T016 together.
+- US3: T022 and T023 together; then T027 and T028 together.
+
+## Implementation Strategy
+
+MVP is Phase 1–3 (User Story 1): location match with per-entry dismissal, deployable alone. Then US2 entries (each its own owner-merged PR), then US4 + US3 agent layer, then docs. Run only the gates for changed files by name while implementing; the full suite runs after the agent step. Maintainer-only items sit in Phase 8.
+
+## Maintainer Feedback
+
+- [x] T-MF1 Gate 23 (`verify-gate-23.py`): set `continue-on-error: true` on the `agent` job's agent step in `propose-alert-resolutions.yml` and add a `wing-commander-agent-verdict` step after it in the same job.
+- [x] T-MF2 Gate 68: after the agent step "Diagnose the class", add the `wing-commander-context` re-mint, the `wing-commander-refresh-remote` call and the `wing-commander-agent-ran-signal` call, matching the other agent jobs.
+- [x] T-MF3 Gate 181: compose the agent step's tool arguments with `wing-commander-tool-args` so `--disallowedTools` carries `Read(//proc/**)` and `Bash(*proc/*)`.
+- [x] T-MF4 `verify-transcript-retention-declared.py`: set `retention-days: 90` on the "Upload the execution output" step.
+- [x] T-MF5 `verify-zizmor.py` (artipacked, job `publish`, step "Checkout the default branch", ~line 352): set `persist-credentials: false`. Add a waiver only if the publisher needs the persisted credential, and name the control if so.
+- [x] T-MF6 `verify-setup-variable-rows.py`: add rows for `WING_COMMANDER_ALERT_AGENT_PAUSED` and `WING_COMMANDER_ALERT_AGENT_MODEL` to `docs/setup.md` section 3 (and update docs/reference.md if required).
+- [x] T-MF7 `verify-board-status.py`: bring the raw relay of `WING_COMMANDER_ALERT_AGENT_MODEL` under the one switch rule, or register it in `PENDING_SHELL_READERS`, whichever matches how the other `*_MODEL` variables are read.
+- [x] T-MF8 Run the named gates (23, 68, 181, verify-transcript-retention-declared, verify-zizmor, verify-setup-variable-rows, verify-board-status) with `python .github/scripts/run-local-gates.py <name>`. Apply the `review-step-gating` skill, since `if:` and `continue-on-error:` change.
+
+## Maintainer Feedback (PR #1629 review, 2026-12-11)
+
+- [x] T-MF9 Set `persist-credentials: false` on the `publish` job's "Checkout the default branch" step in `propose-alert-resolutions.yml` so the minted App token stays out of the checkout (maintainer request on PR #1629).
+- [x] T-MF10 In `.github/scripts/alert_proposals_publish.py`, push without a stored credential: pass the token for the push call alone from `GH_TOKEN` (e.g. `git -c http.https://github.com/.extraheader="AUTHORIZATION: basic <base64 x-access-token:TOKEN>" push --force origin <branch>`). Never write it to `.git/config`, never print or log it. Reuse an existing token-push pattern in the repo if one exists.
+- [x] T-MF11 Add a test that the publish path pushes with the per-call credential and writes nothing to the git config.
+- [x] T-MF12 Run `verify-zizmor.py`, `verify-propose-alert-resolutions.py` and the publish script's tests by name via `python .github/scripts/run-local-gates.py <name>`. Add NO waiver to `zizmor-findings-waivers.json`.
+
+## Review Gate Round 1 Findings
+
+- [x] Review finding: patch_paths ignores rename/copy headers so a patch can write to a forbidden path
+
+  patch_paths reads only diff --git and ---/+++ lines, so rename to or copy to targets such as CLAUDE.md bypass the allowlist and forbidden-prefix checks.
+
+  - .github/scripts/alert_proposal.py
+
+  Detail: Quoted-path headers also yield a leading quote that defeats the FORBIDDEN prefix check.
+
+- [x] Review finding: open_draft branches each proposal from the previous one's HEAD, not the default branch
+
+  git checkout -B branch has no start point, so later draft PRs carry earlier patches, and a failed apply leaves the tree dirty for the next class.
+
+  - .github/scripts/alert_proposals_publish.py
+
+- [x] Review finding: gh pr create --label alert-proposal needs a label that nothing creates
+
+  The alert-proposal label is never created, so PR creation fails after the branch is pushed and every publish ends as publish-failed.
+
+  - .github/scripts/alert_proposals_publish.py
+  - .github/scripts/alert_proposals_select.py
+
+- [x] Review finding: Settled-class record is lost when the latest completed run lacks the artifact
+
+  select downloads alert-settled-classes from the latest completed run, which may be failed or cancelled, and swallows download errors with || true.
+
+  - .github/workflows/propose-alert-resolutions.yml
+
+  Detail: record runs only when publish succeeded.
+
+- [x] Review finding: Precondition verdict is looked up by agent-supplied entry_id, not the entry the patch adds
+
+  run_dap judges whatever entry_id the agent names, so a patch adding a different entry can ride on an existing entry's passing verdict.
+
+  - .github/scripts/alert_proposals_precondition.py
+
+- [x] Review finding: Stale-class check can never fire because live_keys comes from the same run's selection (settled by T-MF17: dead branch removed)
+
+  live_keys is read from the alert-selection artifact that select already used, and nothing re-reads open alerts before publish.
+
+  - .github/scripts/alert_proposals_publish.py
+
+- [x] Review finding: Reported ratio excludes settle:* refusals, overstating SC-006
+
+  The denominator is proposed plus needs_owner only, so classes refused for shape, workflow-held or precondition reasons are left out.
+
+  - .github/scripts/alert_proposals_record.py
+
+- [x] Review finding: One publish-failed class skips the record job and drops every other outcome
+
+  publish exits 1 on any publish-failed class, and record requires publish success, so the run's other outcomes are not applied.
+
+  - .github/scripts/alert_proposals_publish.py
+  - .github/workflows/propose-alert-resolutions.yml
+
+## Review Gate Round 2 Findings
+
+- [x] Review finding: Closed-draft loop in alert_class.select deletes newer-fingerprint entries and re-fires every run
+
+  For owner-closed drafts whose (class_key, fingerprint) is absent after prune(), select() removes all entries for the class_key and adds a settled entry under the old fingerprint, so the class looks never-seen and failure counts never reach 2.
+
+  - .github/scripts/alert_class.py
+
+  Detail: Class K closed draft fp1; alerts change to fp2 and K is recorded under fp2; next run removes fp2 entry and appends settled(fp1).
+
+- [x] Review finding: Settled-class record is wiped when read emits no classes (kill switch / pause)
+
+  prune(record, classes) drops every entry when classes is empty, and record uploads the empty record as alert-settled-classes, so all settled classes are re-diagnosed once the switch is lifted.
+
+  - .github/scripts/alert_proposals_select.py
+
+  Detail: WING_COMMANDER_ALERT_AGENT_PAUSED yields classes [], select prunes all, record uploads empty.
+
+- [x] Review finding: Agent Write permission uses single-slash runner.temp path unlike repo's /${{ runner.temp }} convention
+
+  Write(${{ runner.temp }}/proposals/KEY.json) may not match the absolute path, so writes are denied and every class reads as failure.
+
+  - .github/workflows/propose-alert-resolutions.yml
+
+  Detail: shared-pr-reviewer.yml:415 uses Read(/${{ runner.temp }}/...).
+
+- [x] Review finding: ref_written_by_maintainers treats workflow_run/workflow_call as safe events
+
+  workflow_run exposes attacker-controlled head_sha for fork PRs and workflow_call inherits its caller's event, and the script never checks the checkout ref, so a real untrusted-checkout alert could be dismissed.
+
+  - .github/scripts/preconditions/ref_written_by_maintainers.py
+
+  Detail: SAFE_EVENTS set at line 34.
+
+- [x] Review finding: has_alert_number regex false-positives on step/job names in handoff files
+
+  The regex runs over whole handoff files including step names and paths, so a step named 'Upload alerts (7 days)' raises AlertNumberError or HandoffError and fails the daily run or settles as shape.
+
+  - .github/scripts/alert_proposal.py
+
+  Detail: Pattern \balerts?\b[^\n]{0,20}?\b\d{1,9}\b.
+
+- [x] Review finding: record job skipped when precondition/publish fails or outcomes.json is absent, so failures go unrecorded (settled by T-MF16)
+
+  record runs only when publish succeeded or failed; a skipped publish yields no alert-settled-classes artifact and failure counts do not advance.
+
+  - .github/workflows/propose-alert-resolutions.yml
+
+  Detail: Next run's Fetch previous record falls back to an older record.
+
+- [x] Review finding: Publish staleness check can never fire (settled by T-MF17)
+
+  live_keys comes from the same classes.json that select already used and nothing re-reads open alerts before publishing, so the stale outcome is unreachable.
+
+  - .github/scripts/alert_proposals_publish.py
+
+  Detail: Unchecked 'Stale-class check' item in tasks.md.
+
+- [x] Review finding: Precondition verdict covers only the named entry; other register changes ride along (settled by T-MF18)
+
+  A patch adding one passing entry can also modify existing entries, and only the named entry_id is verified.
+
+  - .github/scripts/alert_proposals_precondition.py
+
+  Detail: _adds_entry only checks an added line names the id.
+
+- [x] Review finding: preconditions/_workflow.py duplicates the indentation scanner in wc_alert_location.py (settled by T-MF19)
+
+  Job/step/name/id scanning helpers are re-implemented, violating the one-home rule so fixes can diverge.
+
+  - .github/scripts/preconditions/_workflow.py
+
+## Maintainer Feedback (PR #1629, Opus implement cycle, 2026-12-11)
+
+Owner decision (2026-12-11) on PR #1629: one more implement cycle on Opus. Before changing anything, check each item against head 5136bc4. Skip any item that is already fixed and record that it was skipped. Every fix needs a test that fails without it. Run the gates for changed files by name.
+
+- [x] T-MF13 Gate 27 (lint-shard-2): in `specs/010-reusable-pipeline/contracts/stage-interfaces.md` (line ~368), change the documented `Write(${{ runner.temp }}/proposals/...)` to the shipped string `Write(/${{ runner.temp }}/proposals/${{ matrix.cls.key }}.json)`. Do NOT change `propose-alert-resolutions.yml`. Run gate 27 by name.
+
+## Maintainer Feedback (PR #1629, closed-draft fingerprint, 2026-12-11)
+
+- [x] T-MF14 `.github/scripts/alert_class.py` `select()`: in the closed-draft loop, keep the entry with the newest fingerprint and its failure count. Do not drop it in favour of an entry with an older fingerprint. Add a test that fails on head 5136bc4: two consecutive closed drafts for the same class with the same newest fingerprint must reach count 2 and settle, which is FR-016 'retry once, then settle'.
+  - Cycle 11 note: the older-fingerprint drop was already fixed at 5136bc4 (live-fingerprint guard; test_closed_draft_under_old_fingerprint_keeps_newer_entry). One gap remained and is fixed: a draft closed under the live fingerprint was ignored when the class already had a failed entry. It now settles the class and keeps the failure count (test_closed_retry_draft_settles_keeping_failure_count fails on 5136bc4). A closed draft still settles at once rather than counting toward 2, as the spec's clarification (owner-closed → settled) requires. test_old_closed_draft_lets_newest_fingerprint_reach_two_and_settle pins 'retry once, then settle' beside an old closed draft.
+
+## Maintainer Feedback (PR #1629, precondition safe events, 2026-12-11)
+
+- [x] T-MF15 `.github/scripts/preconditions/ref_written_by_maintainers.py`: check whether `workflow_run` and `workflow_call` are in `SAFE_EVENTS`, and remove them if they are. Add a test asserting that both events are excluded and that a ref written by either is judged not maintainer-written. Run the gates for the changed files by name.
+  - Cycle 11 note: both were already excluded at 5136bc4, so the code is unchanged. test_workflow_run_and_call_are_not_safe_events pins the exclusion.
+
+## Maintainer Feedback (PR #1629, record job gating, 2026-12-11)
+
+- [x] T-MF16 `.github/workflows/propose-alert-resolutions.yml` `record` job: gate it so it runs whenever `select` succeeded, even when the `precondition` or `publish` jobs failed or were skipped, using `!cancelled()` together with `needs.select.result == 'success'`. Make the recording step (`.github/scripts/alert_proposals_record.py`) handle an absent `outcomes.json`: the settled state from `select` must still be written, and the step must not crash. Add a fixture or test for the absent-`outcomes.json` case that fails without the fix, and extend `verify-propose-alert-resolutions.py` if it checks the job graph. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`) and apply the `review-step-gating` skill, since an `if:` changes. This settles the unchecked Round 2 finding "record job skipped when precondition/publish fails or outcomes.json is absent".
+
+## Maintainer Feedback (PR #1629, publish staleness check, 2026-12-11)
+
+- [x] T-MF17 `.github/scripts/alert_proposals_publish.py` staleness check: `live_keys` are derived from the same classes.json that selection used, so the 'class no longer live' branch is unreachable. Do one of two things. Either re-derive live keys from a fresh read of open alerts at publish time, with a test where a class disappears between select and publish and is not published, or remove the dead branch and every comment, doc or summary claim that it exists. Add a test that fails on head 5136bc4 for whichever option is chosen. This settles the unchecked Round 1 finding "Stale-class check can never fire because live_keys comes from the same run's selection" and the Round 2 finding "Publish staleness check can never fire".
+
+## Maintainer Feedback (PR #1629, register patch scope, 2026-12-11)
+
+- [x] T-MF18 `.github/scripts/alert_proposals_precondition.py`: compare the patched `.github/decided-alert-classes.json` with the base. Refuse the patch, which fails the precondition, if it adds, removes or modifies any entry other than the one named for this class. Add tests for each case: a sibling entry modified, a sibling removed, an extra entry added, and only the named entry changed, which still passes. This settles the unchecked Round 2 finding "Precondition verdict covers only the named entry; other register changes ride along". Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+## Maintainer Feedback (PR #1629, indentation scanner single home, 2026-12-11)
+
+- [x] T-MF19 Consolidate the workflow indentation scanner. Keep a single implementation in either `.github/scripts/wc_alert_location.py` or `.github/scripts/preconditions/_workflow.py`, and have the other module import it. Delete the duplicated code. Existing tests for both modules must pass. Following CLAUDE.md, add a 'single home' check to the nearest existing gate, e.g. `verify-propose-alert-resolutions.py`, that fails if the scanner is re-implemented.
+- [x] T-MF20 Run the gates for every file changed by T-MF13 to T-MF19 by name (`python .github/scripts/run-local-gates.py <name>`), then let the full suite decide convergence.
+
+## Review Gate Round 3 Findings
+
+- [x] Review finding: Alert-number-shaped step/job/file names crash the daily read job
+
+  write_handoff runs assert_no_alert_numbers over location.step/job/file, so a step named 'Build #2' raises uncaught AlertNumberError and no classes.json is written.
+
+  - .github/scripts/alert_proposals_read.py
+
+  Detail: read_handoff in select/precondition/publish would reject the same strings.
+
+  - Cycle 12: build_classes drops an alert whose rule, file, job or step carries a number shape and counts it in the summary ("left for a human"); test_number_shaped_step_name_is_dropped_not_a_crash.
+
+- [x] Review finding: gh pr list --limit 200 silently truncates alert-proposal PR listing
+
+  Open or owner-closed drafts beyond the newest 200 are not seen, so classes are re-proposed as duplicates or rejected classes are re-proposed.
+
+  - .github/scripts/alert_proposals_select.py
+
+  - Cycle 12: limit raised to 1000 and a listing that fills the limit fails the select job visibly; test_full_pr_listing_fails_as_possibly_truncated.
+
+- [x] Review finding: Infrastructure failures count toward the two-failure settle limit
+
+  Rate limits, turn ceilings and transient unevaluable verdicts are recorded as failure/settle:precondition, settling a class permanently without bad model output.
+
+  - .github/scripts/alert_class.py
+
+  - Cycle 12: a precondition verdict of `unevaluable` or a missing verdict is now a `failure` (retried once, FR-012b) instead of `settle:precondition`; only `fail` settles at once (test_unevaluated_precondition_is_a_retryable_failure). Agent-call failures (rate limit, timeout, hard stop) still count once each, as FR-012b and User Story 3 scenario 5a require ("retry once, then escalate, so one transient failure such as an API 429 does not park a class").
+
+- [x] Review finding: Proposal path checks do not normalise '..' components
+
+  _forbidden and the precondition/fixture prefix allow-list use raw string prefixes, so paths like preconditions/../../../CLAUDE.md pass the check.
+
+  - .github/scripts/alert_proposal.py
+
+  Detail: The rules-file refusal then rests on git rejecting the patch.
+
+  - Cycle 12: check() refuses (shape) any absolute path or one with an empty, `.` or `..` component; test_dot_dot_path_refused.
+
+- [x] Review finding: run_dap requires rc==0 for the whole patched register
+
+  A new entry's pass is gated on every other entry's precondition and on the shared time budget, so valid proposals can settle as precondition/unevaluable.
+
+  - .github/scripts/alert_proposals_precondition.py
+
+  - Cycle 12: run_dap evaluates only the named entry under its own full budget; an invalid named entry is `fail`; test_run_dap_judges_only_the_named_entry.
+
+- [x] Review finding: not_open count for located entries includes other locations
+
+  Only open alerts are filtered by location; not-open alerts of the rule at any location are counted in row['not_open'].
+
+  - .github/scripts/dismiss_decided_alerts.py
+
+  - Cycle 12: every alert of a located entry is judged by location (another file is ruled out without a read); test_not_open_count_is_scoped_to_the_location.
+
+- [x] Review finding: _DIFF_PATH matches hunk body lines starting '-- ' or '++ '
+
+  A removed line like '-- note' is read as a file header, adding a bogus path and refusing a valid patch as outside the class location.
+
+  - .github/scripts/alert_proposal.py
+
+  - Cycle 12: patch_paths counts hunk body lines off each `@@` header as git does; test_hunk_body_lines_are_not_headers.
+
+- [x] Review finding: Step-name matcher keeps trailing YAML comment and ignores quote escapes
+
+  'name: Build # comment' resolves with the comment, so register entries with step: Build do not match and the alert goes to the agent as new.
+
+  - .github/scripts/wc_alert_location.py
+
+  - Cycle 12: _unquote reads the YAML scalar: a plain scalar stops at ` #`, quoted scalars resolve `\"` and `''` escapes; test_step_name_scalar_drops_comment_and_resolves_escapes.
+
+## Maintainer Feedback (PR #1629, review round 4 findings, 2026-12-12)
+
+Owner decision (2026-12-12) on PR #1629: one more implement cycle on Opus for all 9 findings of lifecycle review round 4 (head 757dcab). Before changing anything, check each item against head 757dcab. If an item is already fixed, skip it and record that it was skipped. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [X] T-MF21 `.github/scripts/alert_proposals_publish.py` `process()`: require the proposal's `class_key` to equal the selection key the proposal file was written for. Otherwise refuse it as `shape`. Test: a proposal file for class A whose body names class B is refused as `shape` and not published.
+- [X] T-MF22 No-Actions-cache precondition (`.github/scripts/preconditions/`): it currently matches only `actions/cache`, `type=gha` and `ACTIONS_*_URL`. Also flag a `cache:` or `cache-dependency-path:` input on any `setup-*` action, or fail closed on any such key. Test: a fixture with `actions/setup-python` carrying `cache: pip` fails the precondition.
+- [X] T-MF23 Step-before-agent precondition (`.github/scripts/preconditions/`): (a) strip comment lines before matching; (b) require that the removal targets the workspace checkout, so not just any `rm -rf` counts; (c) require a real `uses:` key, not the text `uses:` inside a string or comment; (d) treat local composite actions (`uses: ./...`) as possible agents. Add one failing fixture and test per sub-item.
+- [X] T-MF24 Alert-number check on proposals (`.github/scripts/alert_proposal.py`): it scans patch context lines, so a valid patch is refused as `shape` and settled. Scan only added (`+`) lines, plus `summary` and `entry_id`. Tests: a context line with a number shape still passes, and an added line with one is still refused.
+- [X] T-MF25 Subprocess timeouts in publish `Api._run` and `Tree._git` (`.github/scripts/alert_proposals_publish.py`) are not caught and abort the whole run. Catch `subprocess.SubprocessError` and `OSError`, and fail only the affected class. Test: a timeout on one class leaves the other classes published and the failed class recorded as failed.
+- [X] T-MF26 `.github/workflows/propose-alert-resolutions.yml` precondition job: its 20-minute `timeout-minutes` is shorter than up to 10 × the 15-minute `PRECONDITION_BUDGET`. Either share one deadline across all proposals in the job, or raise the timeout to cover the worst case. Extend `verify-propose-alert-resolutions.py` to assert that the timeout and the budget are consistent, with a fixture that fails when they are not. Apply the `review-step-gating` skill if any `if:` or failing step changes.
+- [X] T-MF27 Quoted patch paths (`.github/scripts/alert_proposal.py`): paths with octal escapes or `\n \t \\ \"` escapes are checked as spelled. Decode them as git does before the FORBIDDEN-prefix and `..` checks. Test: a quoted octal-escaped path that decodes to `CLAUDE.md` or `.claude/...`, and one that decodes to a `..` component, are both refused.
+- [X] T-MF28 Decided-alert register overlap check (`.github/scripts/wc_decided_alert_register.py`): replace the guard that does nothing with `if i in bad or not isinstance(entry, dict): continue`. Test: a non-dict entry beside valid entries does not crash the check or wrongly invalidate the valid entries, and an entry already marked bad is skipped.
+- [X] T-MF29 Single home for test suites: `test_alert_class` and `test_alert_proposal` run under both `verify-propose-alert-resolutions.py` and `verify-dismiss-decided-alerts.py`. Keep each suite in exactly one gate and remove it from the other. Add a check to the nearest gate that fails if a suite is registered under both.
+- [X] T-MF30 Run the gates for every file changed by T-MF21 to T-MF29 by name, then let the full suite decide convergence.
+
+  - Cycle 13: none of the nine was already fixed at head 757dcab; all nine built, none skipped. T-MF25's `Tree._git` lives in `alert_proposals_precondition.py` (a timeout there makes that class `unevaluable`, retried); publish's `Api._run` raises `ApiError`, making only that class `publish-failed`. T-MF26: one shared deadline (`JOB_BUDGET` 12 min + 3 git calls of 60 s + 5 min margin = the existing 20-minute timeout), so the workflow is unchanged and no `if:` moved. T-MF29: the alert-agent suites now run only under verify-propose-alert-resolutions.py, which fails if one is also listed in verify-dismiss-decided-alerts.py's `TEST_MODULES`. Gates run by name: verify-propose-alert-resolutions, verify-dismiss-decided-alerts, verify-gate-wiring, verify-script-unit-tests, verify-action-runtime-pins, verify-single-home-idioms, verify-zizmor, verify-untrusted-checkout-local-uses (13/13 pass).
+
+## Maintainer Feedback (PR #1629, review round 5 finding 1, 2026-12-12)
+
+Owner decision (2026-12-12), lifecycle review round 5 at head 4797bd8, finding 1. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [X] T-MF31 `.github/scripts/preconditions/step_before_agent.py`: require `rm` to be the command word of the matched command, not an argument to `echo`/`printf` or text inside a string, so `echo rm -rf "$GITHUB_WORKSPACE"` does not satisfy the precondition.
+- [X] T-MF32 `.github/scripts/preconditions/step_before_agent.py`: treat any step carrying an `if:` (including `if: false`) as unproven for the workspace-wipe precondition.
+- [X] T-MF33 Add tests that fail without T-MF31 and T-MF32: an echoed `rm -rf "$GITHUB_WORKSPACE"` step is not accepted; an `rm` step under `if: false`, and under any other `if:`, is not accepted; an unguarded real `rm -rf "$GITHUB_WORKSPACE"` step still passes. Run the gates for the changed files by name.
+
+## Maintainer Feedback (PR #1629, review round 5 finding 2, 2026-12-12)
+
+Owner decision (2026-12-12), lifecycle review round 5 at head 4797bd8, finding 2. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [X] T-MF34 `.github/scripts/wc_alert_location.py` `find_step`: return None when more than one step in the job matches the name, and have the CLI exit 2 on that ambiguity.
+- [X] T-MF35 Add tests that fail without T-MF34: a job with two steps of the same name yields None from `find_step` and exit 2 from the CLI; a unique name still resolves to its step. Run the gates for the changed files by name.
+
+## Maintainer Feedback (PR #1629, review round 5 finding 3, 2026-12-12)
+
+Owner decision (2026-12-12), lifecycle review round 5 at head 4797bd8, finding 3. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [X] T-MF36 `.github/scripts/preconditions/no_actions_cache.py`: flag `setup-*` actions whose caching is on by default unless the step explicitly disables the cache.
+- [X] T-MF37 `.github/scripts/preconditions/no_actions_cache.py`: match cache inputs by the `*-cache` key pattern (e.g. `package-manager-cache`), not only an exact `cache` key.
+- [X] T-MF38 Add tests that fail without T-MF36 and T-MF37: a default-caching `setup-*` step with no cache input is flagged; one with the cache explicitly disabled is not; a `*-cache` key enabling caching is flagged. Run the gates for the changed files by name.
+
+## Maintainer Feedback (PR #1629, review round 5 finding 4, 2026-12-12)
+
+Owner decision (2026-12-12), lifecycle review round 5 at head 4797bd8, finding 4. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [X] T-MF39 `.github/scripts/dismiss_decided_alerts.py` `Api.read_file`: percent-encode the file path in the contents API URL.
+- [X] T-MF40 `.github/scripts/dismiss_decided_alerts.py` `Api.read_file`: distinguish a 404 (file absent) from any other read failure; only a 404 may take the absent-file path.
+- [X] T-MF41 `.github/scripts/dismiss_decided_alerts.py`: on a non-404 read failure, fail visibly (non-zero exit or explicit error) instead of silently falling back to a file-level location.
+- [X] T-MF42 Add tests that fail without T-MF39 to T-MF41: a path with characters needing encoding is requested encoded; a 404 is handled as absent; a 5xx or other read error fails visibly and dismisses nothing at file level. Run the gates for the changed files by name.
+
+## Maintainer Feedback (PR #1629, review round 5 finding 5, 2026-12-12)
+
+Owner decision (2026-12-12), lifecycle review round 5 at head 4797bd8, finding 5. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [X] T-MF43 `.github/scripts/alert_proposal.py` `check()`: restrict the alert-number scan to the proposal's prose fields, or make the resulting refusal retryable so it does not settle the class for good.
+- [X] T-MF44 Add tests that fail without T-MF43: an alert number appearing in a non-prose added line (e.g. a key, path or code value) does not permanently settle the class; a genuine prose violation is still refused. Run the gates for the changed files by name.
+
+## Maintainer Feedback (PR #1629, review round 5 finding 6, 2026-12-12)
+
+Owner decision (2026-12-12), lifecycle review round 5 at head 4797bd8, finding 6. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [X] T-MF45 `.github/scripts/alert_proposals_select.py` `proposal_prs`: replace the single `--state all --limit 1000` listing with full pagination, or with an open-PR listing plus a filtered closed listing, so the read stays complete past 1,000 proposal PRs.
+- [X] T-MF46 Add tests that fail without T-MF45: with more than 1,000 proposal PRs (stubbed), the selection still reads completely and does not fail. Run the gates for the changed files by name.
+
+  - Cycle 14: all sixteen built. T-MF31/32: `removes` tokenises each line with quote-aware operators and accepts `rm` only as the command word (past `VAR=` assignments and `sudo`); a removal step with any `if:` proves nothing. T-MF34: an ambiguous step name makes both precondition CLIs exit 2. T-MF36: DEFAULT_ON names setup-go, setup-node, setup-uv, setup-bun and setup-gradle with the input/value that turns caching off. T-MF37: any `cache`/`*-cache` key is a hit unless its value turns caching off (`true` on `no-`/`disable-`/`skip-` keys). T-MF41: an alert whose file read fails other than 404 is left open as `location-unreadable` and fails the run. T-MF43: the retryable option — a number shape in the patch is refused with settle None (a failure); summary/entry_id still settle as shape. T-MF45: `gh api --paginate` over the pulls endpoint (the select job holds `pull-requests: read`), label filtered locally. Gates run by name: verify-propose-alert-resolutions, verify-dismiss-decided-alerts, verify-gate-wiring, verify-script-unit-tests, verify-single-home-idioms, verify-action-runtime-pins, verify-zizmor, verify-untrusted-checkout-local-uses (13/13 pass).

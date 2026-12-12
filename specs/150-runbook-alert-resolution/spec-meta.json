@@ -1,0 +1,20 @@
+{
+  "issue": 1610,
+  "spec_dir": "specs/150-runbook-alert-resolution",
+  "feature_num": "150",
+  "stage": "review",
+  "iteration": 14,
+  "layout": "series",
+  "spec_branch": "spec/150-runbook-alert-resolution",
+  "approval": {
+    "spec_sha256": "158618a64cfbcec8974ad3a1e1651829db96ac6b9a1f11b00dc360d023d76d22",
+    "pr": 1611,
+    "merge_commit": "4f7ceac1c5a7ee13a6619f797717ae098a38024e",
+    "merged_by": "charlesguse",
+    "merged_at": "2026-12-11T00:21:47Z"
+  },
+  "truncated_count": 0,
+  "truncated_tier": null,
+  "gate_suite_ready": true,
+  "pending_re_review_from": []
+}

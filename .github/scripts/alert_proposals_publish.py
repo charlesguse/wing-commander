@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""The `publish` job's entry point (spec 150, FR-008, FR-011, FR-012b,
+FR-013). Holds the App token and no model credential.
+
+For each selected class it reads the agent's proposal as data
+(alert_proposal.check), the precondition verdict for a register entry, and
+opens a DRAFT pull request only. It never merges, approves or dismisses.
+Writes `outcomes.json` into $HANDOFF_DIR: one outcome per selected class:
+  proposed-remediation | proposed-register | needs-owner |
+  failure | settle:<reason> | publish-failed (changes no record).
+Stdlib only; git and gh I/O is `Api`. No alert number in any text.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import alert_proposal  # noqa: E402
+from wc_decided_alert_register import emit  # noqa: E402
+
+LABEL = "alert-proposal"
+
+
+class ApiError(RuntimeError):
+    """A git or gh call that could not run or finish (timeout, no binary):
+    the affected class is `publish-failed`, the run goes on (T-MF25)."""
+
+
+class Api:
+    """The only place that runs git and gh."""
+
+    _base = None
+
+    def _run(self, args, stdin=None, env=None):
+        try:
+            proc = subprocess.run(args, input=stdin, capture_output=True,
+                                  text=True, check=False, timeout=180,
+                                  env=env)
+        except (subprocess.SubprocessError, OSError) as exc:
+            raise ApiError("{0} did not finish: {1}".format(
+                args[0:2], type(exc).__name__))
+        return proc.returncode, proc.stdout, proc.stderr
+
+    def _cleanup(self, args):
+        try:
+            self._run(args)
+        except ApiError:
+            pass  # the next class's `checkout -B` starts from the base
+
+    @staticmethod
+    def push_env(environ=None):
+        """Environment carrying the push credential for ONE call: git reads
+        GIT_CONFIG_* from the environment, so nothing is written to
+        .git/config and the token is not in argv."""
+        environ = os.environ if environ is None else environ
+        env = dict(environ)
+        token = environ.get("GH_TOKEN", "")
+        if token:
+            raw = "x-access-token:{0}".format(token).encode("utf-8")
+            header = "AUTHORIZATION: basic {0}".format(
+                base64.b64encode(raw).decode("ascii"))
+            env["GIT_CONFIG_COUNT"] = "1"
+            env["GIT_CONFIG_KEY_0"] = "http.https://github.com/.extraheader"
+            env["GIT_CONFIG_VALUE_0"] = header
+        return env
+
+    def applies(self, patch):
+        return self._run(["git", "apply", "--check", "-"], patch)[0] == 0
+
+    def open_draft(self, branch, patch, title, body):
+        """(ok, detail). Branch from the default branch's commit captured at
+        the first call, and leave the tree clean for the next class."""
+        if self._base is None:
+            rc, out, _ = self._run(["git", "rev-parse", "HEAD"])
+            self._base = out.strip() if rc == 0 else None
+        if not self._base:
+            return False, "no base commit"
+        try:
+            return self._open(branch, patch, title, body)
+        finally:
+            self._cleanup(["git", "reset", "--hard", "-q", self._base])
+            self._cleanup(["git", "clean", "-fdq"])
+            self._cleanup(["git", "checkout", "-q", "--detach", self._base])
+
+    def _open(self, branch, patch, title, body):
+        # The label is created here: nothing else creates it, and a missing
+        # label would fail the PR after the branch is pushed.
+        self._run(["gh", "label", "create", LABEL, "--force", "--description",
+                   "Draft proposal from the alert agent"])
+        steps = [(["git", "checkout", "-B", branch, self._base], None, None),
+                 (["git", "apply", "--index", "-"], patch, None),
+                 (["git", "commit", "-m", title], None, None),
+                 (["git", "push", "--force", "origin", branch], None,
+                  self.push_env()),
+                 (["gh", "pr", "create", "--draft", "--label", LABEL,
+                   "--head", branch, "--title", title, "--body", body],
+                  None, None)]
+        for args, stdin, env in steps:
+            rc, _, err = self._run(args, stdin, env)
+            if rc != 0:
+                return False, "{0} failed".format(args[0:2])
+        return True, ""
+
+
+def load_proposal(proposals_dir, key):
+    """(object, None) or (None, reason): a missing or unparseable file is a
+    failure (FR-012b), not a shape refusal."""
+    path = os.path.join(proposals_dir, key + ".json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh), None
+    except (OSError, ValueError) as exc:
+        return None, "output unreadable: {0}".format(type(exc).__name__)
+
+
+def load_verdicts(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return {v["class_key"]: v["verdict"] for v in data}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def process(selected, proposals_dir, verdicts, api):
+    """Outcomes, one per selected class. There is no staleness check: this
+    job holds no code-scanning permission and does not re-read open alerts
+    (T-MF17), so a class fixed after `read` can still get a draft, which
+    the owner closes (recorded settled)."""
+    outcomes = []
+    for cls in selected:
+        key, fp = cls["class_key"], cls["fingerprint"]
+        out = {"class_key": key, "fingerprint": fp}
+        outcomes.append(out)
+        obj, why = load_proposal(proposals_dir, key)
+        if obj is None:
+            out["outcome"] = "failure"
+            continue
+        # The proposal must name the class its file was written for
+        # (T-MF21): a file for class A naming class B is refused as shape.
+        verdict = alert_proposal.check(obj, {key}, {key: cls["location"]})
+        if not verdict["ok"]:
+            out["outcome"] = ("failure" if verdict["settle"] is None
+                              else "settle:" + verdict["settle"])
+            continue
+        kind = verdict["kind"]
+        if kind == "needs_owner":
+            out["outcome"] = "needs-owner"
+            continue
+        if kind == "register_entry" and verdicts.get(key) != "pass":
+            # Only a precondition that ran and failed settles the class
+            # (FR-012a). One that could not be evaluated (timed out, or no
+            # verdict because the precondition job never wrote one) is a
+            # transient failure: retried once under FR-012b, not settled.
+            out["outcome"] = ("settle:precondition"
+                              if verdicts.get(key) == "fail" else "failure")
+            continue
+        try:
+            applies = api.applies(obj["patch"])
+        except ApiError:
+            out["outcome"] = "publish-failed"
+            continue
+        if not applies:
+            out["outcome"] = "settle:shape"
+            continue
+        try:
+            title = alert_proposal.title(cls["rule_id"],
+                                         cls["location"].get("file"))
+            body = alert_proposal.body(cls, obj)
+        except alert_proposal.AlertNumberError:
+            out["outcome"] = "settle:shape"
+            continue
+        try:
+            ok, _ = api.open_draft("alert-proposal/" + key, obj["patch"],
+                                   title, body)
+        except ApiError:
+            ok = False
+        out["outcome"] = ("proposed-remediation" if kind == "remediation"
+                          else "proposed-register") if ok else "publish-failed"
+    return outcomes
+
+
+def main(argv=None, env=None, api=None):
+    env = os.environ if env is None else env
+    out_dir = env.get("HANDOFF_DIR", "")
+    proposals = env.get("PROPOSALS_DIR", "")
+    if not out_dir or not proposals:
+        emit("**FAILED**: HANDOFF_DIR or PROPOSALS_DIR is empty\n", env)
+        return 1
+    try:
+        sel = alert_proposal.read_handoff(
+            os.path.join(out_dir, "selection.json"),
+            ["selected", "skipped", "record"])
+    except alert_proposal.HandoffError as exc:
+        emit("**FAILED**: {0}\n".format(exc), env)
+        return 1
+    outcomes = process(
+        sel["selected"], proposals,
+        load_verdicts(os.path.join(out_dir, "precondition-verdicts.json")),
+        api or Api())
+    alert_proposal.write_handoff(os.path.join(out_dir, "outcomes.json"),
+                                 {"outcomes": outcomes})
+    return 1 if any(o["outcome"] == "publish-failed" for o in outcomes) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

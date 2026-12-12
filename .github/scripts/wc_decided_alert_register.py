@@ -50,6 +50,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import wc_alert_location  # noqa: E402
 import wc_constitution  # noqa: E402
 from wc_constitution import CONSTITUTION_PATH  # noqa: E402,F401
 
@@ -155,6 +156,7 @@ def fetch_constitution(repo):
 REASONS = ("false positive", "won't fix", "used in tests")
 NOTE_MAX = 280
 ID_RE = re.compile(r"^[a-z0-9-]+$")
+LOCATION_KEYS = ("file", "job", "step")
 
 
 class RegisterError(Exception):
@@ -201,6 +203,27 @@ def _entry_problems(entry):
         out.append("`note` does not contain `id`")
     if len(entry["note"]) > NOTE_MAX:
         out.append("`note` is longer than {0} characters".format(NOTE_MAX))
+    if "location" in entry:
+        out.extend(_location_problems(entry["location"]))
+    return out
+
+
+def _location_problems(loc):
+    """Spec 150 FR-001: `file` required, `job` and `step` optional strings,
+    `step` needs `job`, no other keys, no empty strings."""
+    if not isinstance(loc, dict):
+        return ["`location` is not an object"]
+    out = []
+    extra = sorted(set(loc) - set(LOCATION_KEYS))
+    if extra:
+        out.append("`location` has keys outside file, job, step")
+    for key in LOCATION_KEYS:
+        if key in loc and (not isinstance(loc[key], str) or not loc[key]):
+            out.append("`location.{0}` must be a non-empty string".format(key))
+    if "file" not in loc:
+        out.append("`location.file` is required")
+    if "step" in loc and "job" not in loc:
+        out.append("`location.step` requires `location.job`")
     return out
 
 
@@ -226,17 +249,41 @@ def validate_register(data):
             problems.append(_problem(i, entry, m))
         if msgs:
             bad.add(i)
-    for field in ("id", "rule_id"):
-        seen = {}
-        for i, entry in enumerate(data):
-            if isinstance(entry, dict) and isinstance(entry.get(field), str):
-                seen.setdefault(entry[field], []).append(i)
-        for value, idxs in seen.items():
-            if len(idxs) > 1:
-                for i in idxs:
-                    bad.add(i)
-                    problems.append(_problem(
-                        i, data[i], "duplicate `{0}` {1!r}".format(field, value)))
+    seen = {}
+    for i, entry in enumerate(data):
+        if isinstance(entry, dict) and isinstance(entry.get("id"), str):
+            seen.setdefault(entry["id"], []).append(i)
+    for value, idxs in seen.items():
+        if len(idxs) > 1:
+            for i in idxs:
+                bad.add(i)
+                problems.append(_problem(
+                    i, data[i], "duplicate `id` {0!r}".format(value)))
+    # Entries of one rule must not overlap (spec 150 FR-003): both entries of
+    # an overlapping pair are invalid. Two entries with no location overlap
+    # (the spec 138 duplicate `rule_id` rule).
+    by_rule = {}
+    for i, entry in enumerate(data):
+        # An entry already invalid (its own problems or a duplicate `id`)
+        # is neither checked nor counted against its siblings (T-MF28).
+        if i in bad or not isinstance(entry, dict):
+            continue
+        if isinstance(entry.get("rule_id"), str) and entry["rule_id"]:
+            by_rule.setdefault(entry["rule_id"], []).append(i)
+    for rule, idxs in by_rule.items():
+        for pos, i in enumerate(idxs):
+            for j in idxs[pos + 1:]:
+                if wc_alert_location.overlaps(data[i].get("location"),
+                                              data[j].get("location")):
+                    plain = data[i].get("location") is None \
+                        and data[j].get("location") is None
+                    for k, other in ((i, j), (j, i)):
+                        bad.add(k)
+                        problems.append(_problem(
+                            k, data[k],
+                            "duplicate `rule_id` {0!r}".format(rule) if plain
+                            else "location overlaps entry {0!r} of rule "
+                            "{1!r}".format(data[other]["id"], rule)))
     valid = [e for i, e in enumerate(data) if i not in bad]
     return valid, problems
 
@@ -244,7 +291,7 @@ def validate_register(data):
 # --- the verdicts file (preconditions job -> dismiss job) -------------------
 #
 # {"register_sha256": "<64 hex>", "commit": "<40 hex>",
-#  "verdicts": [{"rule_id": str, "verdict": "pass"|"fail"|"unevaluable",
+#  "verdicts": [{"entry_id": str, "verdict": "pass"|"fail"|"unevaluable",
 #                "detail": one of DETAIL_RE's forms}, ...]}
 #
 # The dismiss job reads it strictly as data: every key and type is checked,
@@ -289,9 +336,9 @@ class VerdictsError(Exception):
 
 
 def verdicts_document(digest, commit, records):
-    """The verdicts file's content. records: (rule_id, verdict, detail)."""
+    """The verdicts file's content. records: (entry_id, verdict, detail)."""
     return {"register_sha256": digest, "commit": commit,
-            "verdicts": [{"rule_id": r, "verdict": v, "detail": d}
+            "verdicts": [{"entry_id": r, "verdict": v, "detail": d}
                          for r, v, d in records]}
 
 
@@ -334,13 +381,13 @@ def read_verdicts(path, digest, commit, valid_entries):
     records = doc["verdicts"]
     if not isinstance(records, list):
         raise VerdictsError("`verdicts` is not an array")
-    known = {e["rule_id"] for e in valid_entries}
+    known = {e["id"] for e in valid_entries}
     out = {}
     for i, rec in enumerate(records):
-        if not isinstance(rec, dict) or set(rec) != {"rule_id", "verdict", "detail"}:
-            raise VerdictsError("record #{0} does not have exactly `rule_id`, "
+        if not isinstance(rec, dict) or set(rec) != {"entry_id", "verdict", "detail"}:
+            raise VerdictsError("record #{0} does not have exactly `entry_id`, "
                                 "`verdict` and `detail`".format(i))
-        rule, verdict, detail = rec["rule_id"], rec["verdict"], rec["detail"]
+        rule, verdict, detail = rec["entry_id"], rec["verdict"], rec["detail"]
         if not isinstance(rule, str) or rule not in known:
             raise VerdictsError("record #{0} names no valid register "
                                 "entry".format(i))
@@ -351,6 +398,6 @@ def read_verdicts(path, digest, commit, valid_entries):
             raise VerdictsError("record #{0} detail is not one the "
                                 "preconditions job writes".format(i))
         if rule in out:
-            raise VerdictsError("record #{0} repeats a rule".format(i))
+            raise VerdictsError("record #{0} repeats an entry".format(i))
         out[rule] = (verdict, detail)
     return out

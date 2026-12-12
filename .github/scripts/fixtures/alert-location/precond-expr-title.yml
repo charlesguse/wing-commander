@@ -1,0 +1,11 @@
+name: fixture-expression
+on: workflow_dispatch
+permissions: {}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generated
+        run: echo "${{ github.run_id }} ${{ github.sha }}"
+      - name: Title
+        run: echo "${{ github.event.issue.title }}"

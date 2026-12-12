@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Tests for verify-propose-alert-resolutions.py (spec 150, T021)."""
+from __future__ import annotations
+
+import importlib.util
+import os
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+_spec = importlib.util.spec_from_file_location(
+    "verify_par", os.path.join(HERE, "verify-propose-alert-resolutions.py"))
+gate = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(gate)
+
+
+class Gate(unittest.TestCase):
+    def test_real_workflow_is_clean(self):
+        self.assertEqual(gate.check_workflow(gate.load(gate.WORKFLOW)), [])
+
+    def test_each_fixture_trips_its_check(self):
+        for fname, want in gate.EXPECT.items():
+            got = gate.fixture_problems(os.path.join(gate.FIXTURES, fname))
+            self.assertIn(want, got, fname)
+
+    def test_job_checks(self):
+        self.assertIn("permissions-agent",
+                      gate.check_job("agent", {"permissions": {
+                          "contents": "write"}}))
+        self.assertIn("security-events-write", gate.check_job(
+            "publish", {"permissions": {"security-events": "write"}}))
+        self.assertIn("precondition-no-credential", gate.check_job(
+            "precondition", {"permissions": {}, "environment": "x"}))
+        self.assertIn("no-fork-checkout", gate.check_job(
+            "record", {"permissions": {}, "with": {
+                "ref": "${{ github.event.pull_request.head.repo.full_name }}"
+            }}))
+
+    def test_branch_gaps(self):
+        wf = "Refuse a run off the default branch"
+        self.assertEqual(gate.branch_gaps(
+            {"a": {"workflow": "Refuse a run"}}, wf), [])
+        self.assertEqual(gate.branch_gaps(
+            {"a": {"workflow": "absent"}}, wf), ["a"])
+        self.assertEqual(gate.branch_gaps(
+            {"a": {"test": "test_alert_class.py::no_such"}}, wf), ["a"])
+        self.assertEqual(gate.branch_gaps(
+            {"a": {"test": "nofile.py::t"}}, wf), ["a"])
+        self.assertEqual(gate.branch_gaps({"a": {}}, wf), ["a"])
+
+    def test_record_gating(self):
+        job = {"permissions": {}, "run": "alert_proposals_record.py"}
+        ok = "${{ !cancelled() && needs.select.result == 'success' }}"
+        self.assertNotIn("record-gating",
+                         gate.check_job("record", dict(job, **{"if": ok})))
+        for bad in ("${{ !cancelled() && needs.publish.result == 'success' }}",
+                    "${{ needs.select.result == 'success' }}",
+                    ok.replace("}}", "&& needs.precondition.result == "
+                               "'success' }}"), ""):
+            self.assertIn("record-gating",
+                          gate.check_job("record", dict(job, **{"if": bad})),
+                          bad)
+        up = {"uses": "actions/upload-artifact@v7",
+              "with": {"name": "alert-settled-classes"}}
+        self.assertIn("record-gating", gate.check_job("record", dict(
+            job, **{"if": ok, "steps": [up]})))
+        self.assertNotIn("record-gating", gate.check_job("record", dict(
+            job, **{"if": ok, "steps": [dict(up, **{"if": "!cancelled()"})]})))
+
+    def test_scanner_single_home(self):
+        # T-MF19: the real precondition modules carry no scanner copy...
+        self.assertEqual(gate.scanner_copies(gate._precondition_sources()), [])
+        # ...and a pasted copy is caught, by def or by the item pattern.
+        self.assertEqual(gate.scanner_copies({
+            "preconditions/_workflow.py": "def job_steps(text, job):\n",
+            "preconditions/x.py": '_ITEM = re.compile(r"^(\\s*)-\\s")\n',
+            "preconditions/ok.py": "from wc_alert_location import job_steps\n",
+            "wc_alert_location.py": "def job_steps(text, job):\n"}),
+            ["preconditions/_workflow.py", "preconditions/x.py"])
+
+    def test_precondition_timeout_covers_shared_budget(self):
+        # T-MF26: the job's timeout covers the shared deadline, the git
+        # calls that may outlast it, and the margin.
+        need = gate.precondition_worst_case() + gate.TIMEOUT_MARGIN
+        minutes = -(-need // 60)
+        job = {"permissions": {}, "run": "alert_proposals_precondition.py"}
+        self.assertNotIn("precondition-timeout", gate.check_job(
+            "precondition", dict(job, **{"timeout-minutes": minutes})))
+        for bad in (minutes - 1, None, "20"):
+            self.assertIn("precondition-timeout", gate.check_job(
+                "precondition", dict(job, **{"timeout-minutes": bad})), bad)
+
+    def test_suite_registered_in_both_gates_is_caught(self):
+        # T-MF29: a suite runs under one gate only.
+        sibling = open(gate.SIBLING_GATE, encoding="utf-8").read()
+        self.assertEqual(gate.shared_suites(gate.TESTS, sibling), [])
+        self.assertEqual(gate.shared_suites(
+            gate.TESTS, 'TEST_MODULES = ["x", "test_alert_proposal"]\n'),
+            ["test_alert_proposal"])
+        self.assertIsNone(gate.shared_suites(gate.TESTS, "OTHER = []\n"))
+
+    def test_triggers(self):
+        self.assertEqual(gate.check_triggers(
+            {"on": {"schedule": [], "workflow_dispatch": {}}}), [])
+        self.assertIn("triggers", gate.check_triggers(
+            {"on": {"schedule": [], "issues": {}}}))
+
+
+if __name__ == "__main__":
+    unittest.main()

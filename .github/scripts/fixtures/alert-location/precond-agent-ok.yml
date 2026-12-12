@@ -1,0 +1,37 @@
+name: fixture-agent-ok
+on: workflow_dispatch
+permissions: {}
+jobs:
+  late:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Agent first
+        uses: anthropics/claude-code-action@v1
+      - name: Check out head
+        uses: actions/checkout@v5
+        with:
+          ref: some-branch
+  redo:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out head
+        uses: actions/checkout@v5
+        with:
+          path: work
+      - name: Clean
+        run: rm -rf work
+      - name: Check out again
+        uses: actions/checkout@v5
+      - name: Agent
+        uses: anthropics/claude-code-action@v1
+  redo-workspace:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out head
+        uses: actions/checkout@v5
+      - name: Clean
+        run: rm -rf "${{ github.workspace }}"
+      - name: Check out again
+        uses: actions/checkout@v5
+      - name: Agent
+        uses: anthropics/claude-code-action@v1
