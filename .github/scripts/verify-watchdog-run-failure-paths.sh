@@ -299,6 +299,18 @@ scenarios() {
   else
     fail "$tag s35: expected zero comments and one create; got comment=$commented create=$created rc=$rc"
   fi
+  # ... and board:stalled beside that other reason changes nothing:
+  # is_excluded() names board:stalled first, so a check on its reason
+  # alone would comment on an issue that is stalled AND settled.
+  issue_fixture '[{"name": "pipeline-defect"}, {"name": "board:stalled"}, {"name": "disposition:wontfix"}]' "$fp"
+  run_scenario "$script" '' true
+  commented="$(grep -c '^issue comment' "$work/calls.log" || true)"
+  created="$(grep -c '^issue create' "$work/calls.log" || true)"
+  if [ "$rc" = "1" ] && [ "$commented" = "0" ] && [ "$created" = "1" ]; then
+    ok "$tag s35: a stalled match that is also excluded for another reason is not appended to"
+  else
+    fail "$tag s35: stalled and settled: expected zero comments and one create; got comment=$commented create=$created rc=$rc"
+  fi
 
   # s17 (#962): an open, eligible issue under the same title base but with
   # a different fingerprint is a different failure -> a new issue.
@@ -949,16 +961,23 @@ run_mutation "$mut" "m4" "s13" "a skipped agent that recorded nothing must not r
 # m5: the dedup arm loses the board:stalled exception, so a repeat of a
 # failure whose issue the board loop stalled files a new issue every time.
 # s16 must catch it.
-sed 's/       and (not excluded or why == STALLED_LABEL):$/       and not excluded:/' \
+sed 's/       and not is_excluded(dict(issue, labels=kept))\[0\]:$/       and not is_excluded(issue)[0]:/' \
   "$SCRIPT" > "$mut"
 run_mutation "$mut" "m5" "s16" "filing anew beside a board:stalled issue is caught"
 
 # m22 (#962): the dedup arm stops asking board_eligibility.is_excluded(),
 # so a same-fingerprint issue the board excludes for another reason is
 # appended to, where nothing reads it. s35 must catch it.
-sed 's/       and (not excluded or why == STALLED_LABEL):$/       and True:/' \
+sed 's/       and not is_excluded(dict(issue, labels=kept))\[0\]:$/       and True:/' \
   "$SCRIPT" > "$mut"
 run_mutation "$mut" "m22" "s35" "appending to an otherwise-excluded issue is caught"
+
+# m23: the board:stalled exception is read off is_excluded()'s reason,
+# which names board:stalled ahead of every other exclusion, so an issue
+# that is stalled AND settled takes the comment. s35 must catch it.
+sed 's/       and not is_excluded(dict(issue, labels=kept))\[0\]:$/       and is_excluded(issue)[1] in (None, STALLED_LABEL):/' \
+  "$SCRIPT" > "$mut"
+run_mutation "$mut" "m23" "s35" "a stalled reason masking another exclusion is caught"
 
 # m6 (#962): the dedup arm stops requiring the fingerprint marker, so any
 # open issue under the title base absorbs every later failure. s17 must
@@ -1077,5 +1096,5 @@ else
   fail "single home: bare fromdateiso8601 outside JQ_EPOCH; use epoch: $bare"
 fi
 
-echo "Gate 36: 35 scenario(s) x 22 runs + 21 mutation(s) + 1 single-home check; $bad failure(s)."
+echo "Gate 36: 35 scenario(s) x 23 runs + 22 mutation(s) + 1 single-home check; $bad failure(s)."
 exit $([ "$bad" -eq 0 ] && echo 0 || echo 1)
