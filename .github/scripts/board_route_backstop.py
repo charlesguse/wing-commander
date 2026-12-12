@@ -843,12 +843,38 @@ def route_final_diff(route_decision, final_diff, board_max_files, board_max_line
     return re_evaluated
 
 
-def main():
-    """No runtime entry point of its own -- board-loop.yml's route job
-    calls route()/route_final_diff() via a small inline Python snippet that
-    supplies measure_backstop() (shelling out to the composite) and the
-    checkout's own file contents. This stub exists only so the module is
-    importable and lints cleanly as a script."""
+# #1490: the record a refused spec leaves where the owner looks. Without
+# it the only trace was a GITHUB_STEP_SUMMARY line: the fix PR and the
+# issue's marker comment read like any fix, so a wrongly refused spec
+# merged with no sign an override happened.
+REFUSED_SPEC_NOTE = (
+    "Route note: the route agent proposed a spec for this item but named no "
+    "trade-off, stages or clarify questions, so the backstop refused the spec "
+    "(reason `spec_ungrounded`) and routed the item as this fix. If it needs "
+    "a design decision, close this PR and file a spec-proposal.")
+
+
+def refused_spec_note(route_reason):
+    """REFUSED_SPEC_NOTE when route() refused the agent's own spec
+    (`spec_ungrounded`), else "". Fixed text: no agent output reaches it."""
+    return REFUSED_SPEC_NOTE if route_reason == "spec_ungrounded" else ""
+
+
+def main(argv=None):
+    """board-loop.yml's route job calls route()/route_final_diff() via a
+    small inline Python snippet that supplies measure_backstop() (shelling
+    out to the composite) and the checkout's own file contents. The one
+    command-line entry is `--refused-spec-note REASON`, which the fix job's
+    "Open the PR" step uses to print refused_spec_note() (#1490)."""
+    argv = sys.argv[1:] if argv is None else argv
+    if len(argv) == 2 and argv[0] == "--refused-spec-note":
+        note = refused_spec_note(argv[1])
+        if note:
+            print(note)
+        sys.exit(0)
+    if argv:
+        print("usage: board_route_backstop.py [--refused-spec-note REASON]", file=sys.stderr)
+        sys.exit(2)
     sys.exit(0)
 
 

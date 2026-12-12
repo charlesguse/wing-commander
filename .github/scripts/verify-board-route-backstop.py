@@ -43,6 +43,11 @@ pins the two prompts' agreement (blocked_work_problems()): the fixer
 never rebuilds the blocker and commits nothing instead, and the fix job
 holds an unchanged branch under board:stalled before any push.
 
+#1490: when route() refuses the agent's own spec (`spec_ungrounded`), the
+only record was a run-summary line, so the fix PR read like any other.
+This gate pins refused_spec_note() and the fix job's push-pr step, which
+puts that note in the PR body and the issue's marker comment.
+
 Fixtures (FR-064 bullet 3), each a checked-in case.json under
 .github/scripts/tests/board-route-backstop/<case>/. Fails loudly, not
 vacuously, if any fixture file is missing.
@@ -64,8 +69,8 @@ from wc_workflow_step_scripts import STEP_SCRIPT_DIR, read_workflow_text  # noqa
 from board_route_backstop import (  # noqa: E402
     PIPELINE_STAGES, RATIONALE_MAX_CHARS, changed_line_count, contract_widened, diff_name_list,
     drafted_contract_widened, grounds_line, normalize_category, normalize_repo_path,
-    one_decision_usable, one_line_rationale, read_base_contents, read_worktree_contents, route,
-    route_final_diff, spec_grounds, workflow_push_blocked_paths)
+    one_decision_usable, one_line_rationale, read_base_contents, read_worktree_contents,
+    refused_spec_note, route, route_final_diff, spec_grounds, workflow_push_blocked_paths)
 
 FIXTURES_DIR = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "tests", "board-route-backstop")
@@ -393,6 +398,43 @@ NO_CHANGE_BRANCHES = (('if [ "$rc" -eq 1 ]; then', 'echo "held=false" >> "$GITHU
                       ('elif [ "$rc" -ne 0 ]; then', None))
 # A held run's outcome record must not read as a pushed fix.
 NO_CHANGE_RUN_LABEL = "steps.no-change-hold.outputs.held == 'true' && 'fix: no change (held)'"
+
+
+REFUSED_NOTE_CALL = 'board_route_backstop.py" --refused-spec-note "${ROUTE_REASON:-}"'
+REFUSED_NOTE_REASON_ENV = "ROUTE_REASON: ${{ needs.route.outputs.reason }}"
+REFUSED_NOTE_BODY = "pr_body=\"$(printf '%s\\n\\n%s' \"$pr_body\" \"$refused_note\")\""
+REFUSED_NOTE_MARKER = "printf '%s\\n\\n%s\\n' \"$refused_note\" \"$marker\" > \"$RUNNER_TEMP/board-fix-marker.txt\""
+
+
+def refused_spec_note_problems(workflow_text):
+    """#1490: when route() refused the agent's own spec (`spec_ungrounded`)
+    the fix job's "Open the PR" step (id push-pr) reads route's reason,
+    asks refused_spec_note() for the note, and puts it in the PR body and
+    the issue's marker comment. Without this, a wrongly refused spec opened
+    an ordinary-looking fix PR. Fails closed when the step is not found."""
+    try:
+        doc = yaml.safe_load(workflow_text)
+        steps = {st.get("id"): st for st in doc["jobs"]["fix"]["steps"]
+                 if isinstance(st, dict) and st.get("id")}
+    except (yaml.YAMLError, KeyError, TypeError, AttributeError) as exc:
+        return ["board-loop.yml: cannot read jobs.fix.steps ({0})".format(exc)]
+    step = steps.get("push-pr")
+    if not step:
+        return ["board-loop.yml fix job: no push-pr step (#1490)"]
+    env = step.get("env") or {}
+    run_text = step.get("run") or ""
+    code = "\n".join(ln for ln in run_text.splitlines() if not ln.lstrip().startswith("#"))
+    problems = []
+    if "ROUTE_REASON: " + str(env.get("ROUTE_REASON")) != REFUSED_NOTE_REASON_ENV:
+        problems.append("board-loop.yml fix push-pr: env ROUTE_REASON is not route's reason (#1490)")
+    for needle, what in ((REFUSED_NOTE_CALL, "does not ask refused_spec_note() for the note"),
+                         (REFUSED_NOTE_BODY, "does not add the note to the PR body"),
+                         (REFUSED_NOTE_MARKER, "does not put the note in the issue's marker comment")):
+        if needle not in code:
+            problems.append("board-loop.yml fix push-pr: {0} (#1490)".format(what))
+    if code.find(REFUSED_NOTE_BODY) > code.find("gh pr create") >= 0:
+        problems.append("board-loop.yml fix push-pr: the note is added after the PR is opened (#1490)")
+    return problems
 
 
 def blocked_work_problems(workflow_text):
@@ -1230,8 +1272,32 @@ def run():
         failures += 1
         print("::error::verify-board-route-backstop: grounds_line() did not truncate long "
               "grounds (got {0} chars).".format(len(long_grounds)))
+    for reason, want in (("spec_ungrounded", True), ("under_threshold", False),
+                         ("agent_proposed_spec", False), ("", False), (None, False)):
+        if bool(refused_spec_note(reason)) != want:
+            failures += 1
+            print("::error::verify-board-route-backstop: refused_spec_note({0!r}) "
+                  "{1} a note (#1490).".format(reason, "gave no" if want else "gave"))
+    workflow_text = board_loop_text()
+    for label, old, new in (
+            ("push-pr reads no route reason",
+             "explain-parts }}\n          " + REFUSED_NOTE_REASON_ENV,
+             "explain-parts }}\n          ROUTE_REASON: ''"),
+            ("push-pr never asks for the note", REFUSED_NOTE_CALL, 'board_route_backstop.py" --refused-spec-note ""'),
+            ("the PR body drops the note", REFUSED_NOTE_BODY, "true"),
+            ("the marker comment drops the note", REFUSED_NOTE_MARKER, "true")):
+        if workflow_text.count(old) != 1:
+            failures += 1
+            print("::error::verify-board-route-backstop: mutation {0!r} no longer applies -- "
+                  "update it.".format(label))
+        elif not refused_spec_note_problems(workflow_text.replace(old, new)):
+            failures += 1
+            print("::error::verify-board-route-backstop: mutation {0!r} was NOT caught.".format(label))
+        else:
+            print("[ok] mutation caught ({0})".format(label))
     for problem in (route_grounds_wiring_problems(board_loop_text())
-                    + blocked_work_problems(board_loop_text())):
+                    + blocked_work_problems(board_loop_text())
+                    + refused_spec_note_problems(board_loop_text())):
         failures += 1
         print("::error::verify-board-route-backstop: {0}".format(problem))
 
