@@ -156,32 +156,47 @@ class Select(unittest.TestCase):
             self.assertEqual(out["skipped"]["open_proposal"], 1)
             self.assertEqual(out["skipped"]["settled"], 1)
 
-    def test_full_pr_listing_fails_as_possibly_truncated(self):
-        # Round 3: a listing that fills --limit may hide open or
-        # owner-closed drafts; it must fail, not pass silently.
+    def test_pr_listing_reads_every_page(self):
+        # T-MF45: past 1,000 proposal PRs the read stays complete: every
+        # page is followed (no --limit), the label is filtered locally,
+        # and the listing does not fail for its size.
         class Proc:
-            def __init__(self, n):
-                self.returncode = 0
-                self.stdout = json.dumps([{"state": "OPEN", "body": ""}] * n)
+            def __init__(self, stdout, rc=0):
+                self.returncode, self.stdout = rc, stdout
         calls = []
+        marker = alert_proposal.marker("a" * 16, "b" * 16)
+        late = alert_proposal.marker("c" * 16, "d" * 16)
+        lab = [{"name": "alert-proposal"}]
+        pages = [[{"state": "closed", "merged_at": None, "labels": lab,
+                   "body": ""} for _ in range(100)] for _ in range(12)]
+        pages[0][0] = {"state": "open", "labels": lab, "body": marker}
+        pages[11][99] = {"state": "closed", "merged_at": None, "labels": lab,
+                         "body": late}
+        pages.append([{"state": "open", "labels": [{"name": "other"}],
+                       "body": marker}])
 
-        def run(n):
+        def run(stdout, rc=0):
             def _run(argv, **kw):
                 calls.append(argv)
-                return Proc(n)
+                return Proc(stdout, rc)
             return _run
-        api = sel.Api("o/r", run=run(3), limit=3)
-        with self.assertRaises(RuntimeError):
-            api.proposal_prs()
-        self.assertEqual(calls[-1][calls[-1].index("--limit") + 1], "3")
-        self.assertEqual(len(sel.Api("o/r", run=run(2), limit=3)
-                             .proposal_prs()), 2)
+        prs = sel.Api("o/r", run=run(json.dumps(pages))).proposal_prs()
+        self.assertEqual(len(prs), 1200)
+        self.assertNotIn("--limit", calls[-1])
+        self.assertIn("--paginate", calls[-1])
+        opened, closed = sel.split_prs(prs)
+        self.assertEqual(opened, {"a" * 16})
+        self.assertIn(("c" * 16, "d" * 16), closed)
+        for bad in (run("[]", rc=1), run('{"x": 1}'), run("[[1]]")):
+            with self.assertRaises((RuntimeError, ValueError)):
+                sel.Api("o/r", run=bad).proposal_prs()
         with tempfile.TemporaryDirectory() as d:
             alert_proposal.write_handoff(os.path.join(d, "classes.json"),
                                          {"classes": [cls()]})
             self.assertEqual(sel.main(env={"HANDOFF_DIR": d}, api=sel.Api(
-                "o/r", run=run(3), limit=3)), 1)
-            self.assertFalse(os.path.exists(os.path.join(d, "selection.json")))
+                "o/r", run=run(json.dumps(pages)))), 0)
+            self.assertEqual(sel.main(env={"HANDOFF_DIR": d}, api=sel.Api(
+                "o/r", run=run("[]", rc=1))), 1)
 
     def test_cap(self):
         with tempfile.TemporaryDirectory() as d:

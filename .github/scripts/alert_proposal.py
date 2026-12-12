@@ -216,10 +216,16 @@ def check(obj, selected, locations):
     patch = obj.get("patch")
     added = (added_lines(patch) + patch_paths(patch)
              if isinstance(patch, str) else [])
-    if has_alert_number(summ) or any(has_alert_number(t) for t in added) \
-            or (isinstance(obj.get("entry_id"), str)
-                and has_alert_number(obj["entry_id"])):
+    # A number in the proposal's prose fields settles the class (shape). One
+    # in the patch is refused too, since the patch lands in the PR, but as
+    # a retryable failure (T-MF43): `#123` can be a colour, a key or a code
+    # value the agent may spell otherwise next run, so it must not settle
+    # the class for good.
+    if has_alert_number(summ) or (isinstance(obj.get("entry_id"), str)
+                                  and has_alert_number(obj["entry_id"])):
         return _no("alert number in text", "shape")
+    if any(has_alert_number(t) for t in added):
+        return _no("alert-number-shaped string in the patch", None)
     kind = obj["kind"]
     if kind == "needs_owner":
         if "patch" in obj or "entry_id" in obj:

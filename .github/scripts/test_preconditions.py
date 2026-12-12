@@ -54,6 +54,62 @@ class NoActionsCache(unittest.TestCase):
     def test_setup_uv_enable_cache_fails(self):
         self.assertEqual(cache.main(["--root", str(FIX / "cache-uv-root")]), 1)
 
+    def _tree(self, steps):
+        import tempfile
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, tmp)
+        wf = Path(tmp) / ".github" / "workflows"
+        wf.mkdir(parents=True)
+        (wf / "w.yml").write_text(
+            "on: workflow_dispatch\njobs:\n  run:\n"
+            "    runs-on: ubuntu-latest\n    steps:\n" + steps,
+            encoding="utf-8")
+        return cache.main(["--root", tmp])
+
+    def test_default_caching_setup_action_fails(self):
+        # T-MF36: setup-go and setup-node cache with no cache input at all.
+        for action in ("actions/setup-go@v5", "actions/setup-node@v5",
+                       "astral-sh/setup-uv@v6", "oven-sh/setup-bun@v2"):
+            self.assertEqual(self._tree(
+                "      - uses: {0}\n".format(action)), 1, action)
+            self.assertEqual(self._tree(
+                "      - name: Set up\n        uses: {0}\n"
+                "        with:\n          version: 1\n".format(action)),
+                1, action)
+
+    def test_default_caching_setup_action_disabled_passes(self):
+        # T-MF36: the same steps with caching explicitly off are not hits.
+        for action, key, off in (
+                ("actions/setup-go@v5", "cache", "false"),
+                ("actions/setup-node@v5", "package-manager-cache", "false"),
+                ("astral-sh/setup-uv@v6", "enable-cache", "'false'"),
+                ("oven-sh/setup-bun@v2", "no-cache", "true")):
+            self.assertEqual(self._tree(
+                "      - name: Set up\n        uses: {0}\n        with:\n"
+                "          {1}: {2}  # off\n".format(action, key, off)),
+                0, action)
+        self.assertEqual(self._tree(
+            "      - uses: actions/setup-python@v5\n"), 0)
+        # off in another step does not cover this one
+        self.assertEqual(self._tree(
+            "      - uses: actions/setup-go@v5\n"
+            "      - uses: actions/setup-go@v5\n        with:\n"
+            "          cache: false\n"), 1)
+
+    def test_star_cache_key_fails(self):
+        # T-MF37: any `*-cache` key turning caching on is a hit.
+        for line in ("          package-manager-cache: true",
+                     "          package-manager-cache: ${{ inputs.c }}",
+                     "          no-cache: false",
+                     "          cache: true"):
+            self.assertTrue(cache._hit(line), line)
+        for line in ("          package-manager-cache: false",
+                     "          cache: false", "          cache-hit: x"):
+            self.assertFalse(cache._hit(line), line)
+        self.assertEqual(self._tree(
+            "      - uses: actions/setup-python@v5\n        with:\n"
+            "          package-manager-cache: true\n"), 1)
+
 
 class RefWrittenByMaintainers(unittest.TestCase):
     def test_fails_on_outsider_trigger(self):
@@ -134,9 +190,56 @@ class StepBeforeAgent(unittest.TestCase):
         self.assertEqual(self._evasion("local-agent"), 1)
         self.assertTrue(order.is_agent("- uses: ./.github/actions/x"))
 
+    def test_echoed_removal_does_not_count(self):
+        # T-MF31: `rm` must be the command word, not an echo argument or
+        # text inside a string.
+        self.assertEqual(self._evasion("echoed"), 1)
+        wanted = {"$GITHUB_WORKSPACE"}
+        for text in ('- run: echo rm -rf "$GITHUB_WORKSPACE"',
+                     '- run: printf "%s" rm -rf "$GITHUB_WORKSPACE"',
+                     '- run: echo "x; rm -rf $GITHUB_WORKSPACE"',
+                     "- name: rm -rf $GITHUB_WORKSPACE\n  run: true"):
+            self.assertFalse(order.removes(text, wanted), text)
+        for text in ('- run: rm -rf "$GITHUB_WORKSPACE"',
+                     '- run: |\n    set -e\n    rm -rf "$GITHUB_WORKSPACE"',
+                     '- run: cd /tmp && sudo rm -rf "$GITHUB_WORKSPACE"',
+                     '- run: X=1 rm -rf "$GITHUB_WORKSPACE"'):
+            self.assertTrue(order.removes(text, wanted), text)
+
+    def test_guarded_removal_does_not_count(self):
+        # T-MF32: a removal step carrying any `if:` is unproven.
+        self.assertEqual(self._evasion("if-false"), 1)
+        self.assertEqual(self._evasion("if-guarded"), 1)
+        self.assertFalse(order.removes(
+            '- name: Clean\n  if: always()\n  run: rm -rf "$GITHUB_WORKSPACE"',
+            {"$GITHUB_WORKSPACE"}))
+
     def test_missing_step_unevaluable(self):
         self.assertEqual(
             order.verdict(_text("precond-agent-ok.yml"), "late", "nope"), 2)
+
+    def test_ambiguous_step_name_unevaluable(self):
+        # T-MF34: two steps of the same name resolve to neither, and the
+        # precondition CLI exits 2; a unique name still resolves.
+        text = ("on: workflow_dispatch\njobs:\n  run:\n"
+                "    runs-on: ubuntu-latest\n    steps:\n"
+                "      - name: Check out head\n"
+                "        uses: actions/checkout@v5\n"
+                "      - name: Check out head\n"
+                "        uses: actions/checkout@v5\n"
+                "      - name: Solo\n        run: true\n")
+        steps = order._workflow.job_steps(text, "run")
+        self.assertIsNone(order._workflow.find_step(steps, "Check out head"))
+        self.assertEqual(order._workflow.find_step(steps, "Solo"), 2)
+        self.assertEqual(order.verdict(text, "run", "Check out head"), 2)
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "w.yml").write_text(text, encoding="utf-8")
+            self.assertEqual(order.main(["--workflow", "w.yml", "--job", "run",
+                                         "--step", "Check out head",
+                                         "--root", tmp]), 2)
+            self.assertEqual(order.main(["--workflow", "w.yml", "--job", "run",
+                                         "--step", "Solo", "--root", tmp]), 0)
 
 
 class ExpressionIsGenerated(unittest.TestCase):

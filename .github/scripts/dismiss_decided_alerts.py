@@ -41,6 +41,7 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wc_alert_location  # noqa: E402
@@ -132,12 +133,20 @@ class Api:
 
     def read_file(self, path, sha):
         """The file's text at the alert instance's commit, or None when it
-        cannot be read (the location then falls back to the file level).
-        Read-only."""
-        rc, out, _ = self._gh([
+        is absent there (a 404: the location then falls back to the file
+        level). Any other failure raises ReadError (T-MF40): a timeout or a
+        5xx is not an absent file, and must not let a file-level entry
+        match. The path is percent-encoded (T-MF39). Read-only."""
+        rc, out, err = self._gh([
             "api", "-H", "Accept: application/vnd.github.raw+json",
-            f"repos/{self.repo}/contents/{path}?ref={sha}"])
-        return out if rc == 0 else None
+            "repos/{0}/contents/{1}?ref={2}".format(
+                self.repo, quote(path, safe="/"), quote(sha, safe=""))])
+        if rc == 0:
+            return out
+        # gh's own status marker, as in _pages
+        if "HTTP 404" in err:
+            return None
+        raise ReadError(f"{path} unreadable at {sha}: {err.strip()[:300]}")
 
     def get_alert(self, number):
         if self._fixture is not None:
@@ -262,14 +271,20 @@ def entry_verdict(entry, verdicts, verdicts_error):
 def resolved_location(alert, api, cache):
     """The alert's resolved {file, job, step} (wc_alert_location), read once
     per (path, commit). An alert with no instance location resolves to
-    nothing (null file), so it matches no entry that has a location."""
+    nothing (null file), so it matches no entry that has a location. A read
+    that failed for any reason but absence raises ReadError (T-MF41)."""
     inst = alert.get("most_recent_instance") or {}
     loc = inst.get("location") or {}
     path, line, sha = loc.get("path"), loc.get("start_line"), inst.get(
         "commit_sha")
     key = (path, sha)
     if key not in cache:
-        cache[key] = api.read_file(path, sha) if path and sha else None
+        try:
+            cache[key] = api.read_file(path, sha) if path and sha else None
+        except ReadError as exc:
+            cache[key] = exc
+    if isinstance(cache[key], ReadError):
+        raise cache[key]
     return wc_alert_location.resolve_alert(
         path, line, lambda _p, text=cache[key]: text)
 
@@ -317,16 +332,28 @@ def process(entries, problems, alerts, api, dry_run, verdicts,
                            for a in opened]})
     for entry in entries:
         mine = [a for a in alerts if _rule(a) == entry["rule_id"]]
+        unreadable = []  # alerts whose file read failed other than a 404
         if entry.get("location") is not None:
             # Every alert, open or not, is judged by location, so the row's
             # not-open count is this entry's own; an alert in another file
             # is ruled out without reading it.
-            mine = [a for a in mine if _in_location(entry["location"], a,
-                                                    api, cache)]
+            kept = []
+            for a in mine:
+                try:
+                    if _in_location(entry["location"], a, api, cache):
+                        kept.append(a)
+                except ReadError:
+                    # T-MF41: never a file-level match on a failed read;
+                    # the alert is left as it is and the run fails.
+                    unreadable.append(a)
+            mine = kept
         opened = [a for a in mine if _is_open(a)]
         claimed.update(a["number"] for a in opened)
+        claimed.update(a["number"] for a in unreadable if _is_open(a))
         outcome, detail = entry_verdict(entry, verdicts, verdicts_error)
-        if not opened:
+        if unreadable:
+            result["failed"] = True
+        if not opened and not unreadable:
             if outcome != "pass":
                 # Nothing to leave open, but the decided fact no longer
                 # holds (or cannot be shown): the run says so (FR-005,
@@ -341,6 +368,12 @@ def process(entries, problems, alerts, api, dry_run, verdicts,
                "precondition": outcome if outcome == "pass"
                else f"{outcome} ({detail})", "alerts": []}
         result["rules"].append(row)
+        for alert in unreadable:
+            row["alerts"].append((alert["number"], "left-open:location-unreadable"
+                                  if _is_open(alert)
+                                  else "untouched:location-unreadable"))
+        if outcome != "pass" and not opened:
+            result["failed"] = True
         for alert in opened:
             n = alert["number"]
             if outcome == "fail":

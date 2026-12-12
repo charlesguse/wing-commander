@@ -4,8 +4,10 @@
 Proves that no workflow or composite action in this checkout restores or
 saves an Actions cache: no `uses: actions/cache` (or its restore/save
 sub-action), no `type=gha` cache backend, no ACTIONS_CACHE_URL or
-ACTIONS_RESULTS_URL, no `cache:` or `cache-dependency-path:` key (a setup-*
-action's cache input), and no `enable-cache:` other than false. Exit 0 when none is found, 1 when one is, 2 when the
+ACTIONS_RESULTS_URL, no `cache-dependency-path:` key, no `cache` or `*-cache`
+key (a setup-* action's cache input) unless it explicitly turns caching off,
+and no step of a setup-* action that caches by default (DEFAULT_ON) without
+that explicit off. Exit 0 when none is found, 1 when one is, 2 when the
 workflow directory cannot be read. `--root DIR` (default: the repository
 root) lets a fixture tree stand in. Companion to verify-action-runtime-pins.py,
 which holds the same rule over external pins.
@@ -22,24 +24,98 @@ PATTERNS = [
                re.I),
     re.compile(r"type\s*=\s*gha", re.I),
     re.compile(r"ACTIONS_(?:CACHE|RESULTS)_URL"),
-    # A setup-* action's own cache input (T-MF22): `cache: pip` on
-    # actions/setup-python restores and saves an Actions cache. Any such
-    # key fails closed, whatever its value, since a value can be an
-    # expression this scan cannot evaluate.
-    re.compile(r"^\s*(?:-\s+)?['\"]?(?:cache|cache-dependency-path)['\"]?"
-               r"\s*:", re.I),
+    # `cache-dependency-path:` only exists beside a cache input: a hit
+    # whatever its value.
+    re.compile(r"^\s*(?:-\s+)?['\"]?cache-dependency-path['\"]?\s*:", re.I),
 ]
-# setup-uv's `enable-cache` defaults to caching: only an explicit false
-# keeps it off, so any other value is a hit.
-ENABLE_CACHE = re.compile(
-    r"^\s*(?:-\s+)?['\"]?enable-cache['\"]?\s*:\s*(.*?)\s*(?:#.*)?$", re.I)
+# A setup-* action's own cache input (T-MF22, T-MF37): `cache: pip` on
+# actions/setup-python, `package-manager-cache:` on actions/setup-node,
+# `enable-cache:` on setup-uv. Any `cache` or `*-cache` key is a hit unless
+# its value explicitly turns caching off (`false`, or `true` on a negated
+# key such as `no-cache`); any other value, an expression included, fails
+# closed since this scan cannot evaluate it.
+CACHE_KEY = re.compile(
+    r"^\s*(?:-\s+)?['\"]?((?:[A-Za-z0-9_]+-)*cache)['\"]?\s*:\s*(.*?)\s*"
+    r"(?:#.*)?$", re.I)
+_NEGATED = ("no-", "disable-", "skip-")
+# setup-* actions that cache by default (T-MF36): a step using one is a hit
+# unless it sets the named input to the value that turns caching off.
+DEFAULT_ON = {
+    "actions/setup-go": ("cache", "false"),
+    "actions/setup-node": ("package-manager-cache", "false"),
+    "astral-sh/setup-uv": ("enable-cache", "false"),
+    "oven-sh/setup-bun": ("no-cache", "true"),
+    "gradle/actions/setup-gradle": ("cache-disabled", "true"),
+}
+USES = re.compile(r"^(\s*)(?:-\s+)?uses\s*:\s*['\"]?([^\s'\"@#]+)@", re.I)
+
+
+def _value(raw):
+    return raw.strip().strip("'\"").strip().lower()
 
 
 def _hit(line):
     if any(p.search(line) for p in PATTERNS):
         return True
-    m = ENABLE_CACHE.match(line)
-    return bool(m) and m.group(1).strip("'\"").lower() != "false"
+    m = CACHE_KEY.match(line)
+    if not m:
+        return False
+    key, value = m.group(1).lower(), _value(m.group(2))
+    off = "true" if key.startswith(_NEGATED) else "false"
+    return value != off
+
+
+def _key_column(line):
+    body = line.lstrip()
+    col = len(line) - len(body)
+    if body.startswith("-"):
+        after = body[1:]
+        col += 1 + len(after) - len(after.lstrip())
+    return col
+
+
+def _default_on_hits(lines):
+    """1-based numbers of `uses:` lines naming a DEFAULT_ON action whose
+    step does not explicitly turn its cache off (T-MF36)."""
+    out = []
+    for n, line in enumerate(lines):
+        m = USES.match(line)
+        if not m or line.lstrip().startswith("#"):
+            continue
+        rule = DEFAULT_ON.get(m.group(2).lower())
+        if rule is None:
+            continue
+        col = _key_column(line)
+        # the step's other lines: back to its list item, on to its end
+        start = n
+        if not line.lstrip().startswith("-"):
+            for i in range(n - 1, -1, -1):
+                s = lines[i]
+                if not s.strip() or s.lstrip().startswith("#"):
+                    continue
+                if s.lstrip().startswith("-") and _key_column(s) == col:
+                    start = i
+                    break
+                if len(s) - len(s.lstrip()) < col:
+                    break
+        end = len(lines)
+        for i in range(n + 1, len(lines)):
+            s = lines[i]
+            if s.strip() and not s.lstrip().startswith("#") \
+                    and len(s) - len(s.lstrip()) < col:
+                end = i
+                break
+        key, off = rule
+        pat = re.compile(r"^\s*['\"]?{0}['\"]?\s*:\s*(.*?)\s*(?:#.*)?$"
+                         .format(re.escape(key)), re.I)
+        disabled = False
+        for i in range(start, end):
+            k = pat.match(lines[i])
+            if k and len(lines[i]) - len(lines[i].lstrip()) > col:
+                disabled = _value(k.group(1)) == off
+        if not disabled:
+            out.append(n + 1)
+    return out
 
 
 def scan(root):
@@ -53,12 +129,15 @@ def scan(root):
                 else []:
             if path.suffix not in (".yml", ".yaml"):
                 continue
-            for n, line in enumerate(
-                    path.read_text(encoding="utf-8").splitlines(), 1):
+            lines = path.read_text(encoding="utf-8").splitlines()
+            found = set(_default_on_hits(lines))
+            for n, line in enumerate(lines, 1):
                 if line.lstrip().startswith("#"):
                     continue
                 if _hit(line):
-                    hits.append("{0}:{1}".format(path.relative_to(root), n))
+                    found.add(n)
+            hits.extend("{0}:{1}".format(path.relative_to(root), n)
+                        for n in sorted(found))
     return hits
 
 

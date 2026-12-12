@@ -178,11 +178,11 @@ def job_steps(text, job):
 
 
 def find_step(steps, ident):
-    """Index of the step whose name or id is `ident`, or None."""
-    for i, s in enumerate(steps):
-        if ident in (s["name"], s["id"]):
-            return i
-    return None
+    """Index of the one step whose name or id is `ident`, or None when no
+    step matches or more than one does (T-MF34): an ambiguous name proves
+    nothing about which step a precondition reads, so its CLI exits 2."""
+    hits = [i for i, s in enumerate(steps) if ident in (s["name"], s["id"])]
+    return hits[0] if len(hits) == 1 else None
 
 
 def resolve(text, line):
