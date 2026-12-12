@@ -25,15 +25,31 @@ from wc_decided_alert_register import emit  # noqa: E402
 LABEL = "alert-proposal"
 
 
+class ApiError(RuntimeError):
+    """A git or gh call that could not run or finish (timeout, no binary):
+    the affected class is `publish-failed`, the run goes on (T-MF25)."""
+
+
 class Api:
     """The only place that runs git and gh."""
 
     _base = None
 
     def _run(self, args, stdin=None, env=None):
-        proc = subprocess.run(args, input=stdin, capture_output=True,
-                              text=True, check=False, timeout=180, env=env)
+        try:
+            proc = subprocess.run(args, input=stdin, capture_output=True,
+                                  text=True, check=False, timeout=180,
+                                  env=env)
+        except (subprocess.SubprocessError, OSError) as exc:
+            raise ApiError("{0} did not finish: {1}".format(
+                args[0:2], type(exc).__name__))
         return proc.returncode, proc.stdout, proc.stderr
+
+    def _cleanup(self, args):
+        try:
+            self._run(args)
+        except ApiError:
+            pass  # the next class's `checkout -B` starts from the base
 
     @staticmethod
     def push_env(environ=None):
@@ -66,9 +82,9 @@ class Api:
         try:
             return self._open(branch, patch, title, body)
         finally:
-            self._run(["git", "reset", "--hard", "-q", self._base])
-            self._run(["git", "clean", "-fdq"])
-            self._run(["git", "checkout", "-q", "--detach", self._base])
+            self._cleanup(["git", "reset", "--hard", "-q", self._base])
+            self._cleanup(["git", "clean", "-fdq"])
+            self._cleanup(["git", "checkout", "-q", "--detach", self._base])
 
     def _open(self, branch, patch, title, body):
         # The label is created here: nothing else creates it, and a missing
@@ -124,9 +140,9 @@ def process(selected, proposals_dir, verdicts, api):
         if obj is None:
             out["outcome"] = "failure"
             continue
-        verdict = alert_proposal.check(
-            obj, {c["class_key"] for c in selected},
-            {c["class_key"]: c["location"] for c in selected})
+        # The proposal must name the class its file was written for
+        # (T-MF21): a file for class A naming class B is refused as shape.
+        verdict = alert_proposal.check(obj, {key}, {key: cls["location"]})
         if not verdict["ok"]:
             out["outcome"] = ("failure" if verdict["settle"] is None
                               else "settle:" + verdict["settle"])
@@ -143,7 +159,12 @@ def process(selected, proposals_dir, verdicts, api):
             out["outcome"] = ("settle:precondition"
                               if verdicts.get(key) == "fail" else "failure")
             continue
-        if not api.applies(obj["patch"]):
+        try:
+            applies = api.applies(obj["patch"])
+        except ApiError:
+            out["outcome"] = "publish-failed"
+            continue
+        if not applies:
             out["outcome"] = "settle:shape"
             continue
         try:
@@ -153,8 +174,11 @@ def process(selected, proposals_dir, verdicts, api):
         except alert_proposal.AlertNumberError:
             out["outcome"] = "settle:shape"
             continue
-        ok, _ = api.open_draft("alert-proposal/" + key, obj["patch"], title,
-                               body)
+        try:
+            ok, _ = api.open_draft("alert-proposal/" + key, obj["patch"],
+                                   title, body)
+        except ApiError:
+            ok = False
         out["outcome"] = ("proposed-remediation" if kind == "remediation"
                           else "proposed-register") if ok else "publish-failed"
     return outcomes

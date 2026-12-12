@@ -55,6 +55,7 @@ EXPECT = {
     "publish-model-credential.yml": "publish-no-model-credential",
     "outsider-trigger.yml": "triggers",
     "precondition-token.yml": "precondition-no-credential",
+    "precondition-timeout.yml": "precondition-timeout",
 }
 
 
@@ -70,6 +71,25 @@ def check_triggers(wf):
     if "permissions" in wf and wf["permissions"] != {}:
         problems.append("top-permissions")
     return problems
+
+
+# Room the precondition job needs after its shared time budget and the git
+# calls that may run past it: startup, the checkout and the artifacts.
+TIMEOUT_MARGIN = 5 * 60
+
+
+def precondition_worst_case():
+    """Seconds the precondition job's script can take: one shared deadline
+    for every proposal (T-MF26), plus the git calls that may outlast it."""
+    sys.path.insert(0, HERE)
+    import alert_proposals_precondition as pc
+    return pc.JOB_BUDGET + pc.GIT_CALLS * pc.GIT_TIMEOUT
+
+
+def timeout_problem(minutes):
+    """True when `minutes` does not cover the worst case plus the margin."""
+    return not isinstance(minutes, int) or isinstance(minutes, bool) or \
+        minutes * 60 < precondition_worst_case() + TIMEOUT_MARGIN
 
 
 def check_job(name, job, wf_text=""):
@@ -93,6 +113,8 @@ def check_job(name, job, wf_text=""):
                 or "outputs.ceiling" not in text or "--max-turns" not in text:
             out.append("turn-ceiling")
     if name == "precondition":
+        if timeout_problem(job.get("timeout-minutes")):
+            out.append("precondition-timeout")
         if "secrets." in text or "id-token" in text \
                 or "environment" in job or "github.token" in text \
                 or "create-github-app-token" in text or "GH_TOKEN" in text:
@@ -199,6 +221,34 @@ def _precondition_sources():
     return out
 
 
+# A test suite runs under exactly one gate (T-MF29): this gate and the
+# decided-alert dismissal gate both load suites by module name.
+SIBLING_GATE = os.path.join(HERE, "verify-dismiss-decided-alerts.py")
+SIBLING_LIST = "TEST_MODULES"
+
+
+def listed_suites(source, name):
+    """The string list assigned to `name` at module level in `source`."""
+    import ast
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == name
+                for t in node.targets):
+            return [e.value for e in getattr(node.value, "elts", [])
+                    if isinstance(e, ast.Constant)
+                    and isinstance(e.value, str)]
+    return None
+
+
+def shared_suites(mine, sibling_source):
+    """Suites registered both here and in the sibling gate; None when the
+    sibling's list cannot be read (a failure, not a pass)."""
+    theirs = listed_suites(sibling_source, SIBLING_LIST)
+    if theirs is None:
+        return None
+    return sorted(set(mine) & set(theirs))
+
+
 def check_branches(check):
     path = os.path.join(FIXTURES, "fr016-branches.json")
     with open(path, encoding="utf-8") as fh:
@@ -245,6 +295,18 @@ def main():
     copies = scanner_copies(_precondition_sources())
     check("the workflow scanner has one home ({0})".format(SCANNER_HOME),
           not copies, "re-implemented in: {0}".format(", ".join(copies)))
+    sibling = open(SIBLING_GATE, encoding="utf-8").read()
+    shared = shared_suites(TESTS, sibling)
+    check("each test suite runs under one gate", shared == [],
+          "unreadable {0} in {1}".format(SIBLING_LIST, SIBLING_GATE)
+          if shared is None else "also in {0}: {1}".format(
+              os.path.basename(SIBLING_GATE), ", ".join(shared)))
+    mutated = sibling.replace('TEST_MODULES = ["test_dismiss_decided_alerts",',
+                              'TEST_MODULES = ["test_dismiss_decided_alerts", '
+                              '"test_alert_class",', 1)
+    check("one-gate check fails on: a suite listed in both gates",
+          mutated != sibling
+          and shared_suites(TESTS, mutated) == ["test_alert_class"])
     sys.path.insert(0, HERE)
     suite = unittest.TestSuite()
     for mod in TESTS:

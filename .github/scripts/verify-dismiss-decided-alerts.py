@@ -105,8 +105,10 @@ REGISTER_READERS = {"read_register", "load_register", "validate_register",
                     "_entry_problems", "read_verdicts", "emit", "is_paused"}
 HEAD_REF = re.compile(r"workflow_run\.head_|pull_request\.head|github\.head_ref|refs/pull/")
 
-TEST_MODULES = ["test_dismiss_decided_alerts", "test_preconditions",
-                "test_alert_class", "test_alert_proposal"]
+# Each suite runs under one gate only (T-MF29): the spec 150 alert-agent
+# suites belong to verify-propose-alert-resolutions.py, which fails if a
+# suite is listed here and there.
+TEST_MODULES = ["test_dismiss_decided_alerts", "test_preconditions"]
 LOCATION_LINE = "left unmatched by"
 
 failures = []

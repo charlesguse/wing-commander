@@ -104,6 +104,50 @@ class Check(unittest.TestCase):
         self.assertFalse(ap.check(prop(summary="see alert 12"), SEL, LOC)["ok"])
         self.assertFalse(ap.check(prop(summary="see #12"), SEL, LOC)["ok"])
 
+    def test_alert_number_scan_reads_added_lines_only(self):
+        # T-MF24: context and removed lines are the repository as it is; a
+        # number shape there must not refuse a valid patch.
+        reg = ap.REGISTER_PATH
+        head = "diff --git a/{0} b/{0}\n--- a/{0}\n+++ b/{0}\n".format(reg)
+        ok = head + "@@ -1,2 +1,2 @@\n ctx see #12\n-old alert 7\n+new\n"
+        self.assertTrue(ap.check(prop(patch=ok), SEL, LOC)["ok"])
+        bad = head + "@@ -1,2 +1,2 @@\n ctx\n-old\n+new see #12\n"
+        self.assertEqual(ap.check(prop(patch=bad), SEL, LOC)["settle"],
+                         "shape")
+        self.assertEqual(ap.check(prop(entry_id="alert 9"), SEL, LOC)[
+            "settle"], "shape")
+        self.assertEqual(ap.added_lines(bad), ["new see #12"])
+
+    def test_quoted_escaped_paths_are_decoded(self):
+        # T-MF27: git C-quotes a name with octal or \n \t \\ \" escapes;
+        # the checks must see the name git writes, not its spelling.
+        def octal(s):
+            return "".join("\\{0:03o}".format(ord(c)) for c in s)
+
+        def quoted_diff(spelled):
+            return ('diff --git "a/{0}" "b/{0}"\n--- "a/{0}"\n+++ "b/{0}"\n'
+                    "@@ -1 +1 @@\n-a\n+b\n".format(spelled))
+        rules = ap.FORBIDDEN[0]
+        claude_dir = ap.FORBIDDEN[1] + "x"
+        cases = [octal(rules),
+                 octal(claude_dir[:7]) + claude_dir[7:],
+                 ap.PRECONDITION_DIR + octal("..") + "/" + octal("..")
+                 + "/x.py"]
+        want = ["patch touches a rules file", "patch touches a rules file",
+                "patch path is not a plain repository path"]
+        for spelled, detail in zip(cases, want):
+            r = ap.check(prop(patch=quoted_diff(spelled)), SEL, LOC)
+            self.assertEqual(r["settle"], "shape", spelled)
+            r = ap.check(prop(kind="remediation", entry_id=None,
+                              patch=quoted_diff(spelled)), SEL, LOC)
+            self.assertEqual((r["settle"], r["detail"]), ("shape", detail),
+                             spelled)
+        self.assertIn(rules, ap.patch_paths(quoted_diff(octal(rules))))
+        self.assertEqual(ap._c_unquote('a\\tb\\\\c\\"d\\303\\251'),
+                         'a\tb\\c"dé')
+        # An escaped quote inside a quoted header still parses as one path.
+        self.assertIn('x"y.py', ap.patch_paths(quoted_diff('x\\"y.py')))
+
 
 class Text(unittest.TestCase):
     CLS = {"class_key": "abcd", "fingerprint": "ef01", "rule_id": "r/x",

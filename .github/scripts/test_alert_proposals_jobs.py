@@ -293,6 +293,65 @@ class Publish(unittest.TestCase):
         self.assertEqual(self.run_pub(p, git=FakeGit(applies=False))[0],
                          "settle:shape")
 
+    def test_proposal_for_another_selected_class_is_refused(self):
+        # T-MF21: the file for class A names class B (also selected); it
+        # is refused as shape and nothing is published.
+        a, b = cls("a" * 16), cls("b" * 16, "c" * 16)
+        git = FakeGit()
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, a["class_key"] + ".json"), "w").write(
+                json.dumps({"class_key": b["class_key"], "kind": "remediation",
+                            "summary": "x", "patch": diff(FILE)}))
+            out = pub.process([a, b], d, {}, git)
+        self.assertEqual(out[0]["outcome"], "settle:shape")
+        self.assertEqual(out[1]["outcome"], "failure")  # B has no file
+        self.assertEqual(git.opened, [])
+
+    def test_git_timeout_fails_only_that_class(self):
+        # T-MF25: a subprocess timeout in Api._run fails the affected class
+        # (publish-failed, no record change) and the run publishes the rest.
+        import subprocess
+        from unittest import mock
+        a, b = cls("a" * 16), cls("d" * 16, "e" * 16)
+        opened = []
+
+        class Proc:
+            returncode, stdout, stderr = 0, "base123\n", ""
+
+        def fake_run(args, **kw):
+            if args[:3] == ["git", "apply", "--check"] \
+                    and "slow.txt" in kw.get("input", ""):
+                raise subprocess.TimeoutExpired(args, 180)
+            if args[:3] == ["gh", "pr", "create"]:
+                opened.append(args)
+            return Proc()
+        with tempfile.TemporaryDirectory() as d:
+            for c, extra in ((a, "slow.txt"), (b, "")):
+                patch = diff(FILE) + ("+" + extra + "\n" if extra else "")
+                open(os.path.join(d, c["class_key"] + ".json"), "w").write(
+                    json.dumps({"class_key": c["class_key"],
+                                "kind": "remediation", "summary": "x",
+                                "patch": patch}))
+            with mock.patch.object(pub.subprocess, "run", fake_run):
+                out = pub.process([a, b], d, {}, pub.Api())
+        self.assertEqual([o["outcome"] for o in out],
+                         ["publish-failed", "proposed-remediation"])
+        self.assertEqual(len(opened), 1)
+        record = rec.apply(alert_class.empty_record(), out, "t")
+        self.assertEqual(record, alert_class.empty_record())
+
+        def push_times_out(args, **kw):
+            if args[:2] == ["git", "push"]:
+                raise OSError("no git")
+            return Proc()
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, a["class_key"] + ".json"), "w").write(
+                json.dumps({"class_key": a["class_key"], "kind": "remediation",
+                            "summary": "x", "patch": diff(FILE)}))
+            with mock.patch.object(pub.subprocess, "run", push_times_out):
+                out = pub.process([a], d, {}, pub.Api())
+        self.assertEqual(out[0]["outcome"], "publish-failed")
+
     def test_alert_number_in_summary_settles(self):
         p = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "needs_owner",
              "summary": "see alert 12"}
@@ -401,6 +460,90 @@ class Precondition(unittest.TestCase):
     def test_unreadable_register_fails(self):
         (v, _), ran = self.verdict({"not": "a list"})
         self.assertEqual((v, ran), ("fail", []))
+
+    def test_git_timeout_is_unevaluable_and_the_run_goes_on(self):
+        # T-MF25: Tree._git timing out on one proposal leaves that class
+        # unevaluable (a retried failure) and still judges the next one.
+        import subprocess
+        from unittest import mock
+        import alert_proposals_precondition as pc
+
+        class Proc:
+            returncode = 0
+
+        def fake_run(args, **kw):
+            if args[:2] == ["git", "apply"] and "slow" in kw.get("input", ""):
+                raise subprocess.TimeoutExpired(args, 120)
+            return Proc()
+        keys = ("a" * 16, "b" * 16)
+        with tempfile.TemporaryDirectory() as d, \
+                tempfile.TemporaryDirectory() as props:
+            alert_proposal.write_handoff(os.path.join(d, "selection.json"), {
+                "selected": [cls(k) for k in keys],
+                "record": alert_class.empty_record(),
+                "skipped": {"cap": 0, "settled": 0, "open_proposal": 0}})
+            for k, extra in zip(keys, ("slow", "")):
+                open(os.path.join(props, k + ".json"), "w").write(json.dumps({
+                    "class_key": k, "kind": "register_entry",
+                    "entry_id": "new-entry", "summary": "x",
+                    "patch": self.ADD + extra}))
+            tree = pc.Tree()
+            tree.read = lambda path: "[]"
+            with mock.patch.object(pc.subprocess, "run", fake_run):
+                rc = pc.main(env={"HANDOFF_DIR": d, "PROPOSALS_DIR": props,
+                                  "GITHUB_STEP_SUMMARY":
+                                      os.path.join(d, "s.md")},
+                             tree=tree, runner=lambda eid: ("pass", "ok"))
+            with open(os.path.join(d, "precondition-verdicts.json")) as fh:
+                got = {v["class_key"]: v["verdict"] for v in json.load(fh)}
+        self.assertEqual(rc, 0)
+        self.assertEqual(got, {keys[0]: "unevaluable", keys[1]: "fail"})
+
+    def test_one_deadline_is_shared_by_every_proposal(self):
+        # T-MF26: once the job's budget is spent, later proposals are
+        # unevaluable without running, and run_dap is cut at the deadline.
+        import alert_proposals_precondition as pc
+        keys = ("a" * 16, "b" * 16)
+        now = [0.0]
+        ran = []
+
+        def runner(eid):
+            ran.append(eid)
+            now[0] += pc.JOB_BUDGET  # the first proposal spends it all
+            return "pass", "ok"
+        with tempfile.TemporaryDirectory() as d, \
+                tempfile.TemporaryDirectory() as props:
+            alert_proposal.write_handoff(os.path.join(d, "selection.json"), {
+                "selected": [cls(k) for k in keys],
+                "record": alert_class.empty_record(),
+                "skipped": {"cap": 0, "settled": 0, "open_proposal": 0}})
+            for k in keys:
+                open(os.path.join(props, k + ".json"), "w").write(json.dumps({
+                    "class_key": k, "kind": "register_entry",
+                    "entry_id": "new-entry", "summary": "x",
+                    "patch": self.ADD}))
+            pc.main(env={"HANDOFF_DIR": d, "PROPOSALS_DIR": props,
+                         "GITHUB_STEP_SUMMARY": os.path.join(d, "s.md")},
+                    tree=self.tree([self.OLD, self.SIB, self.NEW]),
+                    runner=runner, clock=lambda: now[0])
+            with open(os.path.join(d, "precondition-verdicts.json")) as fh:
+                got = {v["class_key"]: v["verdict"] for v in json.load(fh)}
+        self.assertEqual(ran, ["new-entry"])
+        self.assertEqual(got, {keys[0]: "pass", keys[1]: "unevaluable"})
+        seen = []
+
+        def evaluate(entries, deadline=None):
+            seen.append(deadline)
+            return [(entries[0]["id"], "pass", "")]
+        with tempfile.TemporaryDirectory() as d:
+            reg = os.path.join(d, "r.json")
+            with open(reg, "w") as fh:
+                json.dump([{"id": "new", "rule_id": "py/new",
+                            "precondition": ["true"],
+                            "reason": "false positive",
+                            "note": "new: decided"}], fh)
+            pc.run_dap("new", reg, evaluate, deadline=5.0)
+        self.assertEqual(seen, [5.0])
 
     def test_run_dap_judges_only_the_named_entry(self):
         # Round 3: a failing sibling (or the shared time budget spent on
