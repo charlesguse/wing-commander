@@ -60,18 +60,22 @@ NO_DIGEST = "0" * 64
 NO_COMMIT = "0" * 40
 
 
-def run_precondition(argv, timeout=PRECONDITION_TIMEOUT):
+def run_precondition(argv, timeout=PRECONDITION_TIMEOUT, cwd=None, env=None,
+                     preexec_fn=None):
     """Return (verdict, detail): ('pass', 'exit status 0'), ('fail',
     'exit status 1'), or 'unevaluable' when it cannot start, times out,
-    loses its exit status or exits with any other status. Never raises."""
+    loses its exit status or exits with any other status. Never raises.
+    `cwd` (default the repository root), `env` and `preexec_fn` let a
+    caller confine the child (alert_proposals_precondition.py, T-MF47)."""
     try:
         # Output goes to DEVNULL and the child leads its own process group,
         # so a timeout kills grandchildren too and no pipe can keep us waiting.
-        proc = subprocess.Popen(argv, cwd=REPO_ROOT, shell=False,
+        proc = subprocess.Popen(argv, cwd=REPO_ROOT if cwd is None else cwd,
+                                env=env, preexec_fn=preexec_fn, shell=False,
                                 stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL,
                                 start_new_session=True)
-    except (OSError, ValueError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return "unevaluable", "could not start"
     # Wait for the leader to exit WITHOUT reaping it (WNOWAIT), so its pid
     # cannot be reused before the group kill below.
@@ -111,9 +115,11 @@ def run_precondition(argv, timeout=PRECONDITION_TIMEOUT):
     return "unevaluable", detail
 
 
-def evaluate(entries, timeout=PRECONDITION_TIMEOUT, deadline=None):
+def evaluate(entries, timeout=PRECONDITION_TIMEOUT, deadline=None, run=None):
     """[(entry_id, verdict, detail)] for every valid entry, in order.
-    `deadline` (time.monotonic()) bounds all precondition time together."""
+    `deadline` (time.monotonic()) bounds all precondition time together.
+    `run(argv, timeout)` replaces run_precondition when given."""
+    run = run or run_precondition
     records = []
     for entry in entries:
         left = timeout if deadline is None else min(
@@ -121,7 +127,7 @@ def evaluate(entries, timeout=PRECONDITION_TIMEOUT, deadline=None):
         if left <= 0:
             verdict, detail = "unevaluable", BUDGET_SPENT
         else:
-            verdict, detail = run_precondition(entry["precondition"], left)
+            verdict, detail = run(entry["precondition"], left)
         records.append((entry["id"], verdict, detail))
     return records
 

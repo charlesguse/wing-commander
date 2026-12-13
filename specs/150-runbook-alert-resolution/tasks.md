@@ -442,8 +442,8 @@ Owner decision (2026-12-12), lifecycle review round 5 at head 4797bd8, finding 6
 
 Owner decision (2026-12-13), lifecycle review round 6 at head d4968e1, finding 1 (security). Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
 
-- [ ] T-MF47 `.github/scripts/alert_proposals_precondition.py`: stop a proposed `preconditions/*.py` from forging a pass. Run the child with a scrubbed environment and a private temporary cwd, and write `precondition-verdicts.json` somewhere the child cannot reach. It must not be able to touch `selection.json` or the proposals directory either. As an alternative, have the publisher re-derive the pass itself instead of trusting the written verdict.
-- [ ] T-MF48 Add tests that fail without T-MF47. A precondition script that tries to write or overwrite the verdicts file, `selection.json` or a proposal file must not change the recorded verdict or those inputs. A script that reads a secret-shaped env var must not see it. An honest pass and an honest fail are still recorded correctly. Run the gates for the changed files by name.
+- [X] T-MF47 `.github/scripts/alert_proposals_precondition.py`: stop a proposed `preconditions/*.py` from forging a pass. Run the child with a scrubbed environment and a private temporary cwd, and write `precondition-verdicts.json` somewhere the child cannot reach. It must not be able to touch `selection.json` or the proposals directory either. As an alternative, have the publisher re-derive the pass itself instead of trusting the written verdict.
+- [X] T-MF48 Add tests that fail without T-MF47. A precondition script that tries to write or overwrite the verdicts file, `selection.json` or a proposal file must not change the recorded verdict or those inputs. A script that reads a secret-shaped env var must not see it. An honest pass and an honest fail are still recorded correctly. Run the gates for the changed files by name.
 
 ## Maintainer Feedback (PR #1629, review round 6 finding 2, 2026-12-13)
 

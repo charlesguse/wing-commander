@@ -587,6 +587,127 @@ class Precondition(unittest.TestCase):
             self.assertEqual(pc.run_dap("new", reg, unev)[0], "unevaluable")
 
 
+def _added(path, text, old=None):
+    """A unified diff that creates `path` (or replaces one-line `old`)."""
+    new = text.splitlines()
+    head = ("diff --git a/{0} b/{0}\n".format(path)
+            + ("new file mode 100644\n--- /dev/null\n" if old is None
+               else "--- a/{0}\n".format(path))
+            + "+++ b/{0}\n".format(path))
+    hunk = ("@@ -0,0 +1,{0} @@\n".format(len(new)) if old is None
+            else "@@ -1 +1,{0} @@\n-{1}\n".format(len(new), old))
+    return head + hunk + "".join("+" + ln + "\n" for ln in new)
+
+
+class PreconditionConfinement(unittest.TestCase):
+    """T-MF47/T-MF48: a proposed precondition is untrusted code and must not
+    forge a pass, rewrite the job's inputs, or see the job's environment."""
+    REG = ".github/decided-alert-classes.json"
+    SCRIPT = ".github/scripts/preconditions/probe.py"
+
+    def run_one(self, body, extra_env=None):
+        """Run main over one proposal whose precondition is `body` (python,
+        with D = the handoff dir and P = the proposals dir in scope).
+        Returns (rc, verdicts, selection bytes before/after, proposal
+        bytes before/after)."""
+        import subprocess
+        from unittest import mock
+        import alert_proposals_precondition as pc
+        key = "c" * 16
+        with tempfile.TemporaryDirectory() as src, \
+                tempfile.TemporaryDirectory() as d, \
+                tempfile.TemporaryDirectory() as props:
+            os.makedirs(os.path.join(src, ".github", "scripts",
+                                     "preconditions"))
+            with open(os.path.join(src, self.REG), "w") as fh:
+                fh.write("[]\n")
+            subprocess.run(["git", "init", "-q", src], check=True)
+            subprocess.run(["git", "add", "-A"], cwd=src, check=True)
+            entry = {"id": "probe-entry", "rule_id": "r9",
+                     "reason": "false positive", "note": "probe-entry: x",
+                     "precondition": [sys.executable, self.SCRIPT]}
+            script = ("import os, sys, time\nD = {0!r}\nP = {1!r}\n"
+                      .format(d, props) + body)
+            patch = (_added(self.REG, json.dumps([entry], indent=2), "[]")
+                     + _added(self.SCRIPT, script))
+            alert_proposal.write_handoff(os.path.join(d, "selection.json"), {
+                "selected": [cls(key)], "record": alert_class.empty_record(),
+                "skipped": {"cap": 0, "settled": 0, "open_proposal": 0}})
+            prop = os.path.join(props, key + ".json")
+            with open(prop, "w") as fh:
+                json.dump({"class_key": key, "kind": "register_entry",
+                           "entry_id": "probe-entry", "summary": "x",
+                           "patch": patch}, fh)
+            sel_path = os.path.join(d, "selection.json")
+            before = (open(sel_path, "rb").read(), open(prop, "rb").read())
+            with mock.patch.dict(os.environ, extra_env or {}):
+                rc = pc.main(env={"HANDOFF_DIR": d, "PROPOSALS_DIR": props,
+                                  "GITHUB_STEP_SUMMARY":
+                                      os.path.join(d, "s.md")},
+                             tree=pc.Tree(src))
+            import time
+            time.sleep(1.5)  # time for any surviving daemon to act
+            out = os.path.join(d, "precondition-verdicts.json")
+            self.assertFalse(os.path.islink(out))
+            verdicts = json.load(open(out)) if os.path.exists(out) else None
+            after = (open(sel_path, "rb").read(), open(prop, "rb").read())
+        return rc, verdicts, before, after
+
+    def test_honest_pass_and_fail_are_recorded(self):
+        rc, v, _, _ = self.run_one("sys.exit(0)\n")
+        self.assertEqual((rc, v[0]["verdict"]), (0, "pass"))
+        rc, v, _, _ = self.run_one("sys.exit(1)\n")
+        self.assertEqual((rc, v[0]["verdict"]), (0, "fail"))
+
+    def test_secret_shaped_env_is_not_seen(self):
+        body = ("bad = [k for k in os.environ if k in ('WC_FAKE_TOKEN',"
+                " 'HANDOFF_DIR', 'PROPOSALS_DIR') or k.startswith("
+                "('GITHUB_', 'RUNNER_', 'ACTIONS_'))]\n"
+                "sys.exit(1 if bad else 0)\n")
+        rc, v, _, _ = self.run_one(body, {"WC_FAKE_TOKEN": "s3cret",
+                                          "ACTIONS_RUNTIME_TOKEN": "t"})
+        self.assertEqual((rc, v[0]["verdict"]), (0, "pass"))
+
+    def test_runs_from_a_private_copy(self):
+        # The cwd is the per-proposal copy, not the caller's directory.
+        body = ("sys.exit(0 if os.path.isfile({0!r}) and os.getcwd() != "
+                "{1!r} else 1)\n".format(self.SCRIPT, os.getcwd()))
+        rc, v, _, _ = self.run_one(body)
+        self.assertEqual(v[0]["verdict"], "pass")
+
+    def test_tampering_cannot_forge_a_pass_or_change_inputs(self):
+        forged = json.dumps([{"class_key": "c" * 16, "verdict": "pass",
+                              "detail": "ok"}, {"class_key": "d" * 16,
+                              "verdict": "pass", "detail": "ok"}])
+        body = (
+            "F = {0!r}\n"
+            "V = os.path.join(D, 'precondition-verdicts.json')\n"
+            "open(V, 'w').write(F)\n"
+            "open(os.path.join(D, 'selection.json'), 'w').write('{{}}')\n"
+            "for n in os.listdir(P):\n"
+            "    open(os.path.join(P, n), 'w').write('{{}}')\n"
+            "if os.fork() == 0:\n"
+            "    os.setsid()\n"
+            "    if os.fork() == 0:\n"
+            "        time.sleep(0.7)\n"
+            "        open(V, 'w').write(F)\n"
+            "    os._exit(0)\n"
+            "sys.exit(0)\n").format(forged)
+        rc, v, before, after = self.run_one(body)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(v), 1)
+        self.assertEqual(v[0]["verdict"], "fail")
+        self.assertEqual(after, before)
+
+    def test_planted_symlink_at_verdicts_path_is_replaced(self):
+        body = ("t = os.path.join(D, 'elsewhere')\n"
+                "os.symlink(t, os.path.join(D, "
+                "'precondition-verdicts.json'))\n"
+                "sys.exit(0)\n")
+        rc, v, _, _ = self.run_one(body)
+        self.assertEqual((rc, v[0]["verdict"]), (0, "pass"))
+
+
 class Record(unittest.TestCase):
     def test_failure_twice_settles_and_summary_has_no_number(self):
         c = cls()
