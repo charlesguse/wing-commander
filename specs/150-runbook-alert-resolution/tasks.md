@@ -465,3 +465,10 @@ Owner decision (2026-12-13), lifecycle review round 6 at head d4968e1, finding 4
 
 - [ ] T-MF53 `.github/scripts/alert_proposal.py` `_norm`: follow git's `-p1` rule. For every path that isn't `/dev/null`, drop exactly the first path component, whatever it is, instead of stripping only `a/` or `b/` prefixes. The validated path must then match the path `git apply` writes.
 - [ ] T-MF54 Add tests that fail without T-MF53. An unprefixed header such as `--- .github/x` is checked as the path git writes (`x`, the first component `.github` dropped). A header such as `--- a/b/file` is checked as `b/file`. `/dev/null` is left unchanged. Where practical, compare the result against `git apply --numstat` on the same patch. Run the gates for the changed files by name.
+
+## Maintainer Feedback (PR #1629, review round 6 finding 5, 2026-12-13)
+
+Owner decision (2026-12-13), lifecycle review round 6 at head d4968e1, finding 5. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [ ] T-MF55 `.github/scripts/alert_proposal.py`: handle a class with a missing (null) file explicitly in the PR title, the PR body and the matrix entry. Use a deliberate rendering or omission, never the literal `None` or `null`.
+- [ ] T-MF56 Add tests that fail without T-MF55. For a class with a null file, the rendered title, body and matrix contain neither `None` nor `null`. A class with a file still renders that file. Run the gates for the changed files by name.
