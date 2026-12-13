@@ -38,7 +38,7 @@ import board_merge  # noqa: E402
 import board_readiness  # noqa: E402
 import wc_board_status  # noqa: E402
 import lifecycle_merge_preconditions as lmp  # noqa: E402
-from wc_decided_alert_register import file_entry, touches_register  # noqa: E402
+from wc_decided_alert_register import file_entry, touches_register, whole_file_list  # noqa: E402
 import lifecycle_readiness  # noqa: E402
 import wc_lifecycle_review_marker  # noqa: E402
 import wc_shared_review  # noqa: E402
@@ -386,7 +386,12 @@ def _review_round_conditions(snap, bot_login, base_branch=None):
         return [_cond(name, "unmet", "the newest shared-reviewer round at this head (round {0}) is not "
                                      "confirmed by the run it names".format(record.get("round")))]
     if record.get("verdict") != "clean":
-        if text_only_exempt_round(record):
+        # The exemption's answers and open set are read from the confirmed
+        # artifact, never the comment: confirm_record compares only the
+        # verdict, and an edited comment keeps it.
+        artifact = (runs[run_id].get("artifact_purposes") or {}).get(
+            wc_shared_review.ARTIFACT_PREFIX + str(record.get("head_sha")))
+        if text_only_exempt_round(record) and text_only_exempt_round(artifact):
             proof = snap.get("text_only")
             if isinstance(proof, dict) and proof.get("ok") is True:
                 # Owner decision 2026-12-13 (#1635): see text_only_exempt_round().
@@ -404,13 +409,18 @@ def text_only_exempt_round(record):
     """Owner decision 2026-12-13 (the thread on #1635): a round that reads
     `undetermined` stands in for `clean` only when its one gap is the check
     that fails without the fix -- the problem is real and the change fixes
-    it, both upheld positively, and nothing is open -- and the snapshot's
-    `text_only` proof (wc_text_only_change) shows the change is description
-    text alone, which no check can fail without. The reviewer itself still
-    reads `undetermined` (spec 127 FR-014 is unchanged)."""
-    if record.get("verdict") != "undetermined" or record.get("open_set"):
+    it, both upheld positively against a purpose the round had, and nothing
+    is open -- and the snapshot's `text_only` proof (wc_text_only_change)
+    shows the change is description text alone, which no check can fail
+    without. The reviewer itself still reads `undetermined` (spec 127
+    FR-014 is unchanged). `record` is a round record or the artifact's
+    wc_shared_review.artifact_purpose(); None is never exempt."""
+    if not isinstance(record, dict) or record.get("verdict") != "undetermined" or record.get("open_set"):
         return False
-    answers = (record.get("purpose") or {}).get("answers") or {}
+    purpose = record.get("purpose") or {}
+    if not purpose.get("source"):
+        return False
+    answers = purpose.get("answers") or {}
     return (answers.get("problem_real") == wc_shared_review.POSITIVE
             and answers.get("change_fixes") == wc_shared_review.POSITIVE
             and answers.get("check_fails_without_fix") == wc_shared_review.UNDETERMINABLE)
@@ -1228,9 +1238,14 @@ def _read_text_only_proof(repo, snap, bot_login, as_of=None, read_text=None, mer
     record = wc_shared_review.deciding_round(wc_shared_review.parse_records(comments, bot_login), head)
     if record is None or not text_only_exempt_round(record):
         return snap
-    paths = wc_text_only_change.eligible_paths(snap.get("files"))
+    files = whole_file_list(snap)
+    if files is None:
+        snap["text_only"] = {"ok": False, "reason": "the changed-file list was not read whole at the head"}
+        return snap
+    paths = wc_text_only_change.eligible_paths(files)
     if paths is None:
-        snap["text_only"] = {"ok": False, "reason": "a changed file is not a modified workflow or action YAML file"}
+        snap["text_only"] = {"ok": False, "reason": "a changed file is not a workflow or action YAML file "
+                                                    "kept under its own name"}
         return snap
     read_text = read_text or (lambda path, ref: _gh_ok(
         ["api", "-H", "Accept: application/vnd.github.raw",

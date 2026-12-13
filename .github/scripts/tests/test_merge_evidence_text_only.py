@@ -146,10 +146,23 @@ class DescriptionOnlyChange(unittest.TestCase):
 
 
 def record(verdict="undetermined", check=wc_shared_review.UNDETERMINABLE, open_set=None,
-           problem=wc_shared_review.POSITIVE, fixes=wc_shared_review.POSITIVE):
+           problem=wc_shared_review.POSITIVE, fixes=wc_shared_review.POSITIVE, source=True):
     return {"verdict": verdict, "open_set": open_set or [], "round": 1, "head_sha": HEAD,
-            "purpose": {"answers": {"problem_real": problem, "change_fixes": fixes,
+            "purpose": {"source": {"kind": "issue"} if source else None,
+                        "answers": {"problem_real": problem, "change_fixes": fixes,
                                     "check_fails_without_fix": check}}}
+
+
+def artifact_of(rec):
+    """What fetch_run_facts keeps from the run's artifact for `rec`, built by
+    the real reader from a zip holding the record."""
+    import io
+    import zipfile
+    payload = dict(rec, reviewer=wc_shared_review.REVIEWER)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("record-{0}.md".format(HEAD), wc_shared_review._marker(payload))
+    return wc_shared_review.artifact_purpose(buf.getvalue(), wc_shared_review.ARTIFACT_PREFIX + HEAD)
 
 
 class ExemptRound(unittest.TestCase):
@@ -160,6 +173,8 @@ class ExemptRound(unittest.TestCase):
                     record(problem=wc_shared_review.UNDETERMINABLE),
                     record(fixes=wc_shared_review.UNDETERMINABLE),
                     record(open_set=[{"id": "F1-1"}]),
+                    record(source=False),
+                    None,
                     {"verdict": "undetermined", "open_set": []}):
             self.assertFalse(wme.text_only_exempt_round(rec), rec)
 
@@ -168,8 +183,10 @@ class ReviewRoundCondition(unittest.TestCase):
     """_review_round_conditions with its record, run and confirmation reads
     stubbed, so only the verdict and the proof decide."""
 
-    def condition(self, rec, proof):
-        snap = {"comments": [], "headRefOid": HEAD, "shared_review_runs": {"7": {}}, "text_only": proof}
+    def condition(self, rec, proof, artifact_rec=None):
+        artifact = artifact_of(artifact_rec or rec)
+        snap = {"comments": [], "headRefOid": HEAD, "text_only": proof,
+                "shared_review_runs": {"7": {"artifact_purposes": {wc_shared_review.ARTIFACT_PREFIX + HEAD: artifact}}}}
         rec = dict(rec, run_id="7")
         saved = (wc_shared_review.parse_records, wc_shared_review.deciding_round, wc_shared_review.confirm_record)
         wc_shared_review.parse_records = lambda comments, bot: [rec]
@@ -190,6 +207,20 @@ class ReviewRoundCondition(unittest.TestCase):
             self.assertEqual(cond["result"], "unmet", proof)
             self.assertIn("not proven to be description text only", cond["reason"])
 
+    def test_an_edited_comment_does_not_make_a_round_exempt(self):
+        # confirm_record compares only the verdict, so a comment whose
+        # answers or open set were edited still confirms: the exemption
+        # reads them from the artifact.
+        for artifact_rec in (record(problem=wc_shared_review.UNDETERMINABLE),
+                             record(open_set=[{"id": "F1-1"}]),
+                             record(source=False)):
+            cond = self.condition(record(), {"ok": True, "reason": ""}, artifact_rec=artifact_rec)
+            self.assertEqual(cond["result"], "unmet", artifact_rec)
+
+    def test_a_round_with_no_purpose_is_not_exempt(self):
+        cond = self.condition(record(source=False), {"ok": True, "reason": ""})
+        self.assertEqual(cond["result"], "unmet")
+
     def test_other_undetermined_rounds_stay_unmet_even_with_proof(self):
         cond = self.condition(record(problem=wc_shared_review.UNDETERMINABLE), {"ok": True, "reason": ""})
         self.assertEqual(cond["result"], "unmet")
@@ -203,8 +234,9 @@ class ReadProof(unittest.TestCase):
     """_read_text_only_proof reads nothing for a PR the exemption cannot
     help, and fails closed on a read that fails."""
 
-    def run_read(self, rec, files, texts, merge_base="b" * 40, merge_commit=None):
-        snap = {"comments": [], "headRefOid": HEAD, "baseRefName": "main", "files": files}
+    def run_read(self, rec, files, texts, merge_base="b" * 40, merge_commit=None, counts=None):
+        snap = {"comments": [], "headRefOid": HEAD, "baseRefName": "main", "files": files,
+                "counts": counts if counts is not None else {"files": len(files), "head_sha": HEAD}}
         reads, calls = [], []
         self.calls = calls
 
@@ -269,6 +301,23 @@ class ReadProof(unittest.TestCase):
         proof, reads = self.run_read(record(), [{"path": path}], {}, merge_commit="")
         self.assertEqual(proof["reason"], "the merge base was not read")
         self.assertEqual(reads, [])
+
+    def test_an_added_file_is_refused_by_its_missing_base(self):
+        # Snapshot file entries carry no status: the base read, which 404s
+        # for an added file, is what refuses it.
+        path = ".github/workflows/new.yml"
+        proof, reads = self.run_read(record(), [{"path": path}], {(path, HEAD): DESCRIPTION_EDIT})
+        self.assertFalse(proof["ok"])
+        self.assertIn("not read", proof["reason"])
+        self.assertIn((path, "b" * 40), reads)
+
+    def test_a_file_list_read_at_another_head_is_not_proven(self):
+        path = ".github/workflows/x.yml"
+        texts = {(path, "b" * 40): BASE_YAML, (path, HEAD): DESCRIPTION_EDIT}
+        for counts in ({"files": 1, "head_sha": "c" * 40}, {"files": 2, "head_sha": HEAD}, {}):
+            proof, reads = self.run_read(record(), [{"path": path}], texts, counts=counts)
+            self.assertFalse(proof["ok"], counts)
+            self.assertEqual(reads, [])
 
     def test_a_non_yaml_file_is_not_read(self):
         proof, reads = self.run_read(record(), [{"path": "README.md"}], {})

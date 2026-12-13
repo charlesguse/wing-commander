@@ -63,14 +63,15 @@ def file_kind(path):
 
 def eligible_paths(files):
     """The changed paths when every one is a workflow or action metadata
-    file and none was renamed (at most MAX_FILES), else None. An added or
-    removed file passes here and fails at its read on the missing side.
-    `files` are snapshot file entries ({path, previousPath?, status?})."""
+    file and none was renamed (at most MAX_FILES), else None. `files` are
+    snapshot file entries ({path, previousPath?}: wc_decided_alert_register
+    .file_entry keeps no status), so an added or removed file passes here;
+    what refuses it is the read of both sides, whose missing side is None
+    and fails file_problem()."""
     paths = []
     for entry in files or []:
         path = (entry or {}).get("path")
-        if (file_kind(path) is None or entry.get("previousPath")
-                or entry.get("status", "modified") != "modified"):
+        if file_kind(path) is None or entry.get("previousPath"):
             return None
         paths.append(path)
     if not paths or len(paths) > MAX_FILES:
