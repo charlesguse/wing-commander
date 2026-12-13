@@ -420,6 +420,13 @@ scenarios() {
   else
     fail "$tag s38: ceiling with a match: expected one comment on 42 and zero creates; got comment=$commented create=$created rc=$rc"
   fi
+  # The search itself is narrowed to this failure's fingerprint, so closed
+  # issues for OTHER failures can never fill the window and block filing.
+  if grep -E '^issue list ' "$work/calls.log" | grep -q -- "--search .* $fp in:title"; then
+    ok "$tag s38: the duplicate search is narrowed to this fingerprint"
+  else
+    fail "$tag s38: the duplicate search does not name fingerprint $fp: $(grep -E '^issue list ' "$work/calls.log" | head -1)"
+  fi
 
   # s17 (#962): an open, eligible issue under the same title base but with
   # a different fingerprint is a different failure -> a new issue.
@@ -1106,6 +1113,13 @@ sed 's/|| echo 100)" -ge 100 \]; then$/|| echo 100)" -ge 999999999 ]; then/' \
   "$SCRIPT" > "$mut"
 run_mutation "$mut" "m26" "s38" "filing at the search ceiling is caught"
 
+# m28: the duplicate search is no longer narrowed to the fingerprint, so
+# closed issues for other failures fill its window and, at the ceiling,
+# block every new filing. s38 must catch it.
+sed 's/ --search "\\"\$title_base\\" \$fingerprint in:title" / --search "\\"$title_base\\" in:title" /' \
+  "$SCRIPT" > "$mut"
+run_mutation "$mut" "m28" "s38" "an un-narrowed duplicate search is caught"
+
 # m27: close_recovered reads a CRLF marker line as not its own, so a
 # hand-edited issue is never closed on recovery. s37 must catch it.
 sed 's/ | map(rtrimstr("\\r")) | any(test(/ | any(test(/' \
@@ -1229,5 +1243,5 @@ else
   fail "single home: bare fromdateiso8601 outside JQ_EPOCH; use epoch: $bare"
 fi
 
-echo "Gate 36: 38 scenario(s) x 27 runs + 26 mutation(s) + 1 single-home check; $bad failure(s)."
+echo "Gate 36: 38 scenario(s) x 28 runs + 27 mutation(s) + 1 single-home check; $bad failure(s)."
 exit $([ "$bad" -eq 0 ] && echo 0 || echo 1)

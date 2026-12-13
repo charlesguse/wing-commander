@@ -520,7 +520,7 @@ if [ "${CREATE_ISSUE:-false}" = "true" ]; then
   # search, files nothing.
   scripts_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   if ! candidates="$(gh issue list -R "$REPO" --state all --label pipeline-defect --limit 100 \
-       --search "\"$title_base\" in:title" --json number,title,state,labels,body)"; then
+       --search "\"$title_base\" $fingerprint in:title" --json number,title,state,labels,body)"; then
     echo "::error::verify-watchdog: the pipeline-defect issue search FAILED - not filing, to avoid creating a duplicate of an issue the search could not see (#167). The verification failure above still stands."
   elif ! existing="$(python3 -I -c '
 import json, sys
@@ -558,6 +558,10 @@ else:
     # --limit 100 ceiling with no match: an older issue carrying this
     # fingerprint may sit outside the window, so "no match" is not known.
     # Same bias as a failed search - file nothing rather than a duplicate.
+    # The search is narrowed to THIS fingerprint (it is in every title this
+    # script writes), so closed issues for other failures never fill the
+    # window: reaching the ceiling takes 100 issues titled with this one
+    # fingerprint, which the reopen above keeps from accumulating.
     echo "::error::verify-watchdog: the pipeline-defect issue search returned its 100-issue ceiling with no match for fingerprint $fingerprint - not filing, since an older issue with it may lie outside the window. The verification failure above still stands."
   else
     gh issue create -R "$REPO" --title "$title" --label pipeline-defect --body "$body" \
