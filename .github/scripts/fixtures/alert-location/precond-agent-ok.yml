@@ -2,15 +2,6 @@ name: fixture-agent-ok
 on: workflow_dispatch
 permissions: {}
 jobs:
-  late:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Agent first
-        uses: anthropics/claude-code-action@v1
-      - name: Check out head
-        uses: actions/checkout@v5
-        with:
-          ref: some-branch
   redo:
     runs-on: ubuntu-latest
     steps:

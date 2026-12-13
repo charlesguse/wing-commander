@@ -107,8 +107,42 @@ class Read(unittest.TestCase):
         self.assertEqual(data, {"classes": []})
 
     def test_reopened_excluded(self):
-        rc, data = self.run_read([alert(1, updated="2026-02-01T00:00:00Z")])
+        # A dismissal on record and a change after it: reopened, dropped.
+        a = alert(1, updated="2026-02-01T00:00:00Z")
+        a["dismissed_at"] = "2026-01-15T00:00:00Z"
+        rc, data = self.run_read([a])
+        self.assertEqual((rc, data["classes"]), (0, []))
+        a["dismissed_at"] = "not a time"  # cannot tell: dropped
+        rc, data = self.run_read([a])
         self.assertEqual(data["classes"], [])
+
+    def test_never_dismissed_updated_alert_is_kept(self):
+        # T-MF51/52: updated_at > created_at alone (a new instance) is not a
+        # reopening when the alert was never dismissed.
+        rc, data = self.run_read([alert(1, updated="2026-02-01T00:00:00Z")])
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(data["classes"]), 1)
+
+    def test_file_read_error_fails_with_a_summary(self):
+        # T-MF49/50: a ReadError (5xx, timeout) from resolved_location is
+        # a visible failure, not a traceback.
+        for why in ("HTTP 502", "timed out"):
+            class Api(FakeReadApi):
+                def read_file(self, path, sha, why=why):
+                    raise rd.dda.ReadError(why)
+            with tempfile.TemporaryDirectory() as d:
+                reg = os.path.join(d, "reg.json")
+                open(reg, "w").write("[]")
+                summary = os.path.join(d, "s.md")
+                rc = rd.main(env={"HANDOFF_DIR": d, "REGISTER": reg,
+                                  "GITHUB_STEP_SUMMARY": summary},
+                             api=Api([alert(1)]))
+                self.assertEqual(rc, 1)
+                text = open(summary).read()
+                self.assertIn("**FAILED**", text)
+                self.assertIn("could not be read", text)
+                self.assertFalse(os.path.exists(
+                    os.path.join(d, "classes.json")))
 
     def test_listing_failure_is_visible(self):
         class Bad:

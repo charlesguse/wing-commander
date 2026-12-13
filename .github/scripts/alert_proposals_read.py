@@ -27,6 +27,21 @@ def paused(env):
     return env.get(PAUSED_VAR, "") == "true"
 
 
+def reopened_after_dismissal(alert):
+    """True only for an alert with a dismissal on record (a non-null
+    `dismissed_at`) that changed after it, or whose times cannot be read
+    (T-MF51). An open alert never dismissed is kept, however recently it
+    was updated: a new instance alone moves `updated_at`."""
+    dismissed = alert.get("dismissed_at")
+    if not dismissed:
+        return False
+    at, updated = dda._parse_ts(dismissed), dda._parse_ts(
+        alert.get("updated_at"))
+    if at is None or updated is None:
+        return True  # cannot tell: leave it to a human
+    return updated > at
+
+
 def build_classes(alerts, entries, api):
     """(classes, counts). Open alerts only; matched and possibly-reopened
     alerts are dropped; no number in the result."""
@@ -41,7 +56,7 @@ def build_classes(alerts, entries, api):
                 e.get("location"), res) for e in entries):
             matched += 1
             continue
-        if dda.possibly_reopened(a):
+        if reopened_after_dismissal(a):
             reopened += 1
             continue
         msg = ((a.get("rule") or {}).get("description") or "")[:200]
@@ -95,7 +110,14 @@ def main(argv=None, env=None, api=None):
         emit("**FAILED**: alert listing failed: {0}\n".format(
             str(exc)[:200]), env)
         return 1
-    classes, counts = build_classes(alerts, entries, api)
+    try:
+        classes, counts = build_classes(alerts, entries, api)
+    except dda.ReadError:
+        # T-MF49: a file read that failed other than by absence (5xx,
+        # timeout). The detail can name a path or commit, so it stays out.
+        emit("**FAILED**: an alert's workflow file could not be read at "
+             "its commit; no classes were written\n", env)
+        return 1
     alert_proposal.write_handoff(os.path.join(out_dir, "classes.json"),
                                  {"classes": classes})
     emit("## Alert proposals: read\n\n- classes: {0}\n- matched by a register "

@@ -135,16 +135,40 @@ class RefWrittenByMaintainers(unittest.TestCase):
             self.assertEqual(refs.verdict(text), 1, event)
 
 
+    def test_issue_events_are_not_safe(self):
+        # T-MF57/58: anyone who can open an issue or comment fires these.
+        for event in ("issues", "issue_comment"):
+            self.assertNotIn(event, refs.SAFE_EVENTS)
+            for text in (
+                    "on:\n  {0}:\n  push:\njobs: {{}}\n".format(event),
+                    "on: [{0}]\njobs: {{}}\n".format(event),
+                    "on: {0}\njobs: {{}}\n".format(event)):
+                self.assertEqual(refs.verdict(text), 1, text)
+        self.assertEqual(refs.verdict(
+            "on:\n  schedule:\n    - cron: '0 0 * * *'\n  push:\n"
+            "  release:\n  workflow_dispatch:\njobs: {}\n"), 0)
+
+
 class StepBeforeAgent(unittest.TestCase):
     def test_fails_when_agent_follows_checkout(self):
         self.assertEqual(
             order.verdict(_text("precond-agent-order.yml"), "run",
                           "Check out head"), 1)
 
-    def test_passes_when_agent_precedes(self):
+    def test_step_order_direction(self):
+        # T-MF59/60: exit 0 only when the step precedes every agent step.
+        # Before all agent steps (with the checkout redone): passes.
         self.assertEqual(
-            order.verdict(_text("precond-agent-ok.yml"), "late",
+            order.verdict(_text("precond-agent-ok.yml"), "redo-workspace",
                           "Check out head"), 0)
+        # After an agent step, between two, and with no agent step after
+        # it: the proof does not hold, as the docstring states.
+        for job in ("late", "between", "no-agent"):
+            self.assertEqual(
+                order.verdict(_text("precond-agent-order.yml"), job,
+                              "Check out head"), 1, job)
+        self.assertIn("does not hold", order.__doc__)
+        self.assertIn("no agent step comes after", order.__doc__)
 
     def test_passes_after_remove_and_redo(self):
         self.assertEqual(
@@ -216,7 +240,7 @@ class StepBeforeAgent(unittest.TestCase):
 
     def test_missing_step_unevaluable(self):
         self.assertEqual(
-            order.verdict(_text("precond-agent-ok.yml"), "late", "nope"), 2)
+            order.verdict(_text("precond-agent-ok.yml"), "redo", "nope"), 2)
 
     def test_ambiguous_step_name_unevaluable(self):
         # T-MF34: two steps of the same name resolve to neither, and the
@@ -239,7 +263,8 @@ class StepBeforeAgent(unittest.TestCase):
                                          "--step", "Check out head",
                                          "--root", tmp]), 2)
             self.assertEqual(order.main(["--workflow", "w.yml", "--job", "run",
-                                         "--step", "Solo", "--root", tmp]), 0)
+                                         "--step", "Solo", "--root", tmp]), 1)
+            # (resolved, so not 2; no agent step follows it, so 1: T-MF59)
 
 
 class ExpressionIsGenerated(unittest.TestCase):

@@ -2,10 +2,14 @@
 """Precondition of register entry `toctou-before-agent` (spec 150).
 
 Proves the step order that makes an untrusted-checkout TOCTOU alert
-harmless: in the named job, the named step comes before every agent step,
-or a step after it removes that checkout (`rm -rf` of the workspace, or of
-the checkout's own `path:`) and a later checkout redoes it before the first
-agent step.
+harmless. Direction (T-MF59): in the named job, the named step comes
+before every agent step, AND a step after it removes that checkout (`rm
+-rf` of the workspace, or of the checkout's own `path:`) and a later
+checkout redoes it before the first agent step. The proof does not hold
+when no agent step comes after the named step (the job has none, or every
+one runs before it), nor when any agent step runs before it (the step after
+an agent step, or between two): exit 0 only when the step precedes every
+agent step and the checkout is redone before the first.
 
 A step is read only through its real keys (T-MF23): comment lines are
 dropped first, and only a `uses:` key at the step's own key column counts,
@@ -203,10 +207,12 @@ def verdict(text, job, step):
     if at is None:
         return 2
     agents = [i for i, s in enumerate(steps) if is_agent(s["text"])]
-    after = [i for i in agents if i > at]
-    if not after:
-        return 0  # no agent step follows the checkout
-    first = after[0]
+    # T-MF59: the step must precede every agent step. No agent step after
+    # it (none at all, or all before it) and any agent step before it
+    # (after one, or between two) are both unproven.
+    if not agents or any(i < at for i in agents):
+        return 1
+    first = agents[0]
     wanted = targets(steps[at]["text"])
     # remove-and-redo between the step and the first agent step
     for i in range(at + 1, first):

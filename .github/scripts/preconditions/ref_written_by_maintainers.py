@@ -2,10 +2,12 @@
 """Precondition of register entry `ref-written-by-automation` (spec 150).
 
 Proves who can write the ref a workflow checks out: the workflow runs only on
-events that outsiders cannot fire with content of their own (`schedule`,
-`workflow_dispatch`, `push`, `issues`, `release`), so the ref it checks out is written by repository automation or
-a maintainer. A workflow with any other trigger (`pull_request`,
-`pull_request_target`, `issue_comment`, `fork`, review events, ...) fails.
+events an outsider cannot fire at all (`schedule`, `workflow_dispatch`,
+`push`, `release`), so the ref it checks out is written by repository
+automation or a maintainer. A workflow with any other trigger fails,
+including `issues` and `issue_comment`, which anyone who can open an issue
+or comment can fire (T-MF57), and `pull_request`, `pull_request_target`,
+`fork` and review events.
 
     ref_written_by_maintainers.py --workflow .github/workflows/x.yml [--root DIR]
 
@@ -22,8 +24,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _workflow  # noqa: E402
 
 # `workflow_run` exposes a fork PR's head_sha and `workflow_call` inherits its
-# caller's event, so neither proves who wrote the ref.
-SAFE_EVENTS = {"schedule", "workflow_dispatch", "push", "issues", "release"}
+# caller's event, so neither proves who wrote the ref; `issues` and
+# `issue_comment` are fired by outsiders, so they stay out too (T-MF57).
+SAFE_EVENTS = {"schedule", "workflow_dispatch", "push", "release"}
 
 
 def verdict(text):

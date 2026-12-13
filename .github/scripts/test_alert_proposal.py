@@ -184,6 +184,70 @@ class Text(unittest.TestCase):
         self.assertEqual(ap.title("r/x", "f.yml"),
                          "Alert proposal: r/x in f.yml")
 
+    def test_null_file_renders_no_none_or_null(self):
+        # T-MF55/56: a class with no file renders a deliberate omission in
+        # the title, the body and the agent matrix.
+        cls = {"class_key": "abcd", "fingerprint": "ef01", "rule_id": "r/x",
+               "location": {"file": None, "job": None, "step": None}}
+        t = ap.title("r/x", None)
+        b = ap.body(cls, {"summary": "fix it", "kind": "register_entry"})
+        self.assertEqual(t, "Alert proposal: r/x")
+        self.assertIn("- file: `(none)`", b)
+        for text in (t, b, self.matrix(cls)):
+            self.assertNotIn("None", text)
+            self.assertNotIn("null", text)
+        b = ap.body(self.CLS, {"summary": "fix it", "kind": "register_entry"})
+        self.assertIn("- file: `f.yml`", b)
+        self.assertIn('"file":"f.yml"', self.matrix(self.CLS))
+
+    @staticmethod
+    def matrix(cls):
+        """The agent matrix the workflow's own jq program builds."""
+        import json
+        import re
+        import subprocess
+        wf = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
+                          "workflows", "propose-alert-resolutions.yml")
+        with open(wf) as fh:
+            prog = re.search(r"jq -c '([^']*)' \"\$SELECTION\"",
+                             fh.read()).group(1)
+        sel = dict(cls, message="m")
+        return subprocess.run(["jq", "-c", prog], input=json.dumps(
+            {"selected": [sel]}), text=True, capture_output=True,
+            check=True).stdout
+
+    def test_p1_strips_exactly_the_first_component(self):
+        # T-MF53/54: git -p1 drops the first component whatever it is.
+        def hdr(old, new):
+            return "--- {0}\n+++ {1}\n@@ -1 +1 @@\n-a\n+b\n".format(old, new)
+        self.assertEqual(ap.patch_paths(hdr(".github/x", ".github/x")),
+                         ["x"])
+        self.assertEqual(ap.patch_paths(hdr("a/b/file", "b/b/file")),
+                         ["b/file"])
+        self.assertEqual(ap._norm("/dev/null"), ["/dev/null"])
+        self.assertEqual(ap.patch_paths(hdr("/dev/null", "b/new.py")),
+                         ["new.py"])
+        # An unprefixed register path is NOT the register git writes, so a
+        # register_entry patch spelled that way is refused.
+        reg = ap.REGISTER_PATH
+        r = ap.check(prop(patch=hdr(reg, reg)), SEL, LOC)
+        self.assertEqual(r["settle"], "shape")
+        # Matches what git apply itself reports.
+        import subprocess
+        import tempfile
+        for patch in (hdr(".github/x", ".github/x"),
+                      hdr("a/b/file", "b/b/file"),
+                      diff(ap.REGISTER_PATH)):
+            with tempfile.TemporaryDirectory() as d:
+                out = subprocess.run(
+                    ["git", "apply", "--numstat", "-"], input=patch,
+                    text=True, capture_output=True, cwd=d, check=True,
+                    env={"PATH": os.environ.get("PATH", os.defpath),
+                         "GIT_CEILING_DIRECTORIES": os.path.dirname(d)})
+            git_paths = sorted(ln.split("\t")[2]
+                               for ln in out.stdout.splitlines())
+            self.assertEqual(ap.patch_paths(patch), git_paths, patch)
+
     def test_patch_paths(self):
         self.assertEqual(ap.patch_paths(diff("a/b.py")), ["a/b.py"])
 

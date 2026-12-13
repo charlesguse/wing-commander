@@ -113,7 +113,12 @@ def _walk(patch):
             for p in _norm(m.group(1)) + _norm(m.group(2)):
                 yield "path", p
             continue
-        m = _MOVE_HEADER.match(line) or _DIFF_PATH.match(line)
+        m = _MOVE_HEADER.match(line)
+        if m:  # rename/copy names carry no prefix: git takes them whole
+            for p in _norm(m.group(1), strip=False):
+                yield "path", p
+            continue
+        m = _DIFF_PATH.match(line)
         if m:
             for p in _norm(m.group(1)):
                 yield "path", p
@@ -157,10 +162,14 @@ def _c_unquote(inner):
     return out.decode("utf-8", "replace")
 
 
-def _norm(raw):
-    """[path] with quotes and the a/ b/ prefix stripped. A quoted name is
-    decoded as git decodes it (T-MF27), and is also returned as spelled
-    and with its backslashes dropped, so no spelling hides a path."""
+def _norm(raw, strip=True):
+    """[path] with quotes stripped and, by git's `-p1` rule (T-MF53),
+    exactly the first path component dropped, whatever it is (`a/`, `b/`,
+    `.github/`, or the empty one before a leading `/`), so the path checked
+    is the path `git apply` writes. A quoted name is decoded as git decodes
+    it (T-MF27), and is also returned as spelled and with its backslashes
+    dropped, so no spelling hides a path. `/dev/null` is left as is, and
+    with `strip` false (a rename/copy line) nothing is dropped."""
     raw = raw.strip()
     quoted = len(raw) >= 2 and raw.startswith('"') and raw.endswith('"')
     inner = raw[1:-1] if quoted else raw.strip('"')
@@ -173,7 +182,8 @@ def _norm(raw):
         forms.append(inner.replace("\\", ""))
     out = []
     for p in forms:
-        p = p[2:] if p[:2] in ("a/", "b/") else p
+        if strip and "/" in p:
+            p = p.split("/", 1)[1]
         if p not in out:
             out.append(p)
     return out
@@ -269,8 +279,12 @@ def marker(class_key, fp):
 
 
 def title(rule_id, file_):
-    return assert_no_alert_numbers(
-        "Alert proposal: {0} in {1}".format(rule_id, file_))
+    """A class with no file (null location) omits the ` in ...` part
+    (T-MF55), never rendering `None`."""
+    text = "Alert proposal: {0}".format(rule_id)
+    if file_:
+        text += " in {0}".format(file_)
+    return assert_no_alert_numbers(text)
 
 
 def body(cls, proposal):
@@ -279,7 +293,7 @@ def body(cls, proposal):
     loc = cls["location"]
     lines = [proposal["summary"], "",
              "- rule: `{0}`".format(cls["rule_id"]),
-             "- file: `{0}`".format(loc.get("file")),
+             "- file: `{0}`".format(loc.get("file") or "(none)"),
              "- job: `{0}`".format(loc.get("job") or "(none)"),
              "- step: `{0}`".format(loc.get("step") or "(none)"),
              "- kind: {0}".format(proposal["kind"]), "",

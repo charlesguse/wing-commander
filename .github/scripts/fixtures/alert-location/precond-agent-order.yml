@@ -1,6 +1,8 @@
 name: fixture-agent-order
 on: workflow_dispatch
 permissions: {}
+# step_before_agent.py must answer 1 for every job here (T-MF59): the named
+# step is not before every agent step, or no agent step follows it.
 jobs:
   run:
     runs-on: ubuntu-latest
@@ -11,3 +13,32 @@ jobs:
           ref: some-branch
       - name: Agent after
         uses: anthropics/claude-code-action@v1
+  late:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Agent first
+        uses: anthropics/claude-code-action@v1
+      - name: Check out head
+        uses: actions/checkout@v5
+        with:
+          ref: some-branch
+  between:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Agent first
+        uses: anthropics/claude-code-action@v1
+      - name: Check out head
+        uses: actions/checkout@v5
+      - name: Clean
+        run: rm -rf "$GITHUB_WORKSPACE"
+      - name: Check out again
+        uses: actions/checkout@v5
+      - name: Agent second
+        uses: anthropics/claude-code-action@v1
+  no-agent:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out head
+        uses: actions/checkout@v5
+      - name: Build
+        run: make

@@ -139,7 +139,7 @@ jobs:
         env:
           SELECTION: ${{ runner.temp }}/handoff/selection.json
         run: |
-          matrix="$(jq -c '[.selected[] | {key: .class_key, rule: .rule_id, file: .location.file, job: (.location.job // ""), step: (.location.step // ""), message: .message}]' "$SELECTION")"
+          matrix="$(jq -c '[.selected[] | {key: .class_key, rule: .rule_id, file: (.location.file // ""), job: (.location.job // ""), step: (.location.step // ""), message: .message}]' "$SELECTION")"
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
       - name: Upload the selection

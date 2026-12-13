@@ -449,40 +449,42 @@ Owner decision (2026-12-13), lifecycle review round 6 at head d4968e1, finding 1
 
 Owner decision (2026-12-13), lifecycle review round 6 at head d4968e1, finding 2. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
 
-- [ ] T-MF49 `.github/scripts/alert_proposals_read.py` `main`: catch `dda.ReadError` raised from `resolved_location`, as well as `ListingError`. Fail with a non-zero exit and a step-summary line saying what could not be read, not a bare traceback.
-- [ ] T-MF50 Add tests that fail without T-MF49. A stubbed `resolved_location` that raises `dda.ReadError` (5xx or timeout) makes `main` exit non-zero, writes the failure summary and raises no traceback. Run the gates for the changed files by name.
+- [X] T-MF49 `.github/scripts/alert_proposals_read.py` `main`: catch `dda.ReadError` raised from `resolved_location`, as well as `ListingError`. Fail with a non-zero exit and a step-summary line saying what could not be read, not a bare traceback.
+- [X] T-MF50 Add tests that fail without T-MF49. A stubbed `resolved_location` that raises `dda.ReadError` (5xx or timeout) makes `main` exit non-zero, writes the failure summary and raises no traceback. Run the gates for the changed files by name.
 
 ## Maintainer Feedback (PR #1629, review round 6 finding 3, 2026-12-13)
 
 Owner decision (2026-12-13), lifecycle review round 6 at head d4968e1, finding 3. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
 
-- [ ] T-MF51 `.github/scripts/alert_proposals_read.py`: apply the `possibly_reopened` filter only to alerts that have a dismissal history (a non-null `dismissed_at`). An open alert that was never dismissed is not dropped just because `updated_at > created_at`.
-- [ ] T-MF52 Add tests that fail without T-MF51. An open alert with no `dismissed_at` and `updated_at > created_at` is kept. An alert that was dismissed and then reopened is still handled the way the existing filter intends. Run the gates for the changed files by name.
+- [X] T-MF51 `.github/scripts/alert_proposals_read.py`: apply the `possibly_reopened` filter only to alerts that have a dismissal history (a non-null `dismissed_at`). An open alert that was never dismissed is not dropped just because `updated_at > created_at`.
+- [X] T-MF52 Add tests that fail without T-MF51. An open alert with no `dismissed_at` and `updated_at > created_at` is kept. An alert that was dismissed and then reopened is still handled the way the existing filter intends. Run the gates for the changed files by name.
 
 ## Maintainer Feedback (PR #1629, review round 6 finding 4, 2026-12-13)
 
 Owner decision (2026-12-13), lifecycle review round 6 at head d4968e1, finding 4 (security). Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
 
-- [ ] T-MF53 `.github/scripts/alert_proposal.py` `_norm`: follow git's `-p1` rule. For every path that isn't `/dev/null`, drop exactly the first path component, whatever it is, instead of stripping only `a/` or `b/` prefixes. The validated path must then match the path `git apply` writes.
-- [ ] T-MF54 Add tests that fail without T-MF53. An unprefixed header such as `--- .github/x` is checked as the path git writes (`x`, the first component `.github` dropped). A header such as `--- a/b/file` is checked as `b/file`. `/dev/null` is left unchanged. Where practical, compare the result against `git apply --numstat` on the same patch. Run the gates for the changed files by name.
+- [X] T-MF53 `.github/scripts/alert_proposal.py` `_norm`: follow git's `-p1` rule. For every path that isn't `/dev/null`, drop exactly the first path component, whatever it is, instead of stripping only `a/` or `b/` prefixes. The validated path must then match the path `git apply` writes.
+- [X] T-MF54 Add tests that fail without T-MF53. An unprefixed header such as `--- .github/x` is checked as the path git writes (`x`, the first component `.github` dropped). A header such as `--- a/b/file` is checked as `b/file`. `/dev/null` is left unchanged. Where practical, compare the result against `git apply --numstat` on the same patch. Run the gates for the changed files by name.
 
 ## Maintainer Feedback (PR #1629, review round 6 finding 5, 2026-12-13)
 
 Owner decision (2026-12-13), lifecycle review round 6 at head d4968e1, finding 5. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
 
-- [ ] T-MF55 `.github/scripts/alert_proposal.py`: handle a class with a missing (null) file explicitly in the PR title, the PR body and the matrix entry. Use a deliberate rendering or omission, never the literal `None` or `null`.
-- [ ] T-MF56 Add tests that fail without T-MF55. For a class with a null file, the rendered title, body and matrix contain neither `None` nor `null`. A class with a file still renders that file. Run the gates for the changed files by name.
+- [X] T-MF55 `.github/scripts/alert_proposal.py`: handle a class with a missing (null) file explicitly in the PR title, the PR body and the matrix entry. Use a deliberate rendering or omission, never the literal `None` or `null`.
+- [X] T-MF56 Add tests that fail without T-MF55. For a class with a null file, the rendered title, body and matrix contain neither `None` nor `null`. A class with a file still renders that file. Run the gates for the changed files by name.
 
 ## Maintainer Feedback (PR #1629, review round 6 finding 6, 2026-12-13)
 
 Owner decision (2026-12-13), lifecycle review round 6 at head d4968e1, finding 6 (security). Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
 
-- [ ] T-MF57 `.github/scripts/preconditions/ref_written_by_maintainers.py`: remove `issues` from `SAFE_EVENTS` and keep `issue_comment` out. Make the docstring match: safe events are only those an outsider cannot fire.
-- [ ] T-MF58 Add tests that fail without T-MF57. A workflow triggered by `issues` does not pass the precondition, and neither does one triggered by `issue_comment`. A workflow triggered only by events in the safe list still passes. Run the gates for the changed files by name.
+- [X] T-MF57 `.github/scripts/preconditions/ref_written_by_maintainers.py`: remove `issues` from `SAFE_EVENTS` and keep `issue_comment` out. Make the docstring match: safe events are only those an outsider cannot fire.
+- [X] T-MF58 Add tests that fail without T-MF57. A workflow triggered by `issues` does not pass the precondition, and neither does one triggered by `issue_comment`. A workflow triggered only by events in the safe list still passes. Run the gates for the changed files by name.
 
 ## Maintainer Feedback (PR #1629, review round 6 finding 7, 2026-12-13)
 
 Owner decision (2026-12-13), lifecycle review round 6 at head d4968e1, finding 7. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
 
-- [ ] T-MF59 `.github/scripts/preconditions/step_before_agent.py`: state the intended direction in the docstring. The step must come before every agent step in the job, and the proof does not hold when there is no agent step after it. Make `verdict` match: it returns 0 only when the step precedes every agent step.
-- [ ] T-MF60 Add a test for each order, each failing without T-MF59: the step before all agent steps passes; the step after an agent step fails; the step between two agent steps fails; and the no-agent-step-follows case gives the result the docstring states. Run the gates for the changed files by name.
+- [X] T-MF59 `.github/scripts/preconditions/step_before_agent.py`: state the intended direction in the docstring. The step must come before every agent step in the job, and the proof does not hold when there is no agent step after it. Make `verdict` match: it returns 0 only when the step precedes every agent step.
+- [X] T-MF60 Add a test for each order, each failing without T-MF59: the step before all agent steps passes; the step after an agent step fails; the step between two agent steps fails; and the no-agent-step-follows case gives the result the docstring states. Run the gates for the changed files by name.
+
+  - Cycle 15: all fourteen built. T-MF47: the selection, every proposal and the checkout (tracked files, into memory) are read before any precondition runs; each proposal gets a fresh temp copy written from that snapshot, `git apply` runs there with no repository or git config above it, and the child runs from the copy with a scrubbed environment (PATH, HOME/TMPDIR = the copy) and no_new_privs; the job is a child subreaper and kills every descendant after each proposal; a precondition that rewrites the selection or a proposal file has them put back and its proposal fails; the verdicts file is written last, replacing any planted file or symlink. T-MF51: dropped only with a non-null `dismissed_at` and `updated_at` after it (unreadable times: dropped). T-MF55: title omits ` in <file>`, body shows `(none)`, the matrix jq defaults `file` to "". T-MF59: kept the remove-and-redo requirement (the T-MF23/31/32 evasion fixtures) and made "precedes every agent step" necessary: no agent step after it, or any before it, is 1; the `late` job moved from precond-agent-ok.yml to precond-agent-order.yml. Gates run by name: verify-propose-alert-resolutions, verify-dismiss-decided-alerts, verify-gate-wiring, verify-script-unit-tests, verify-single-home-idioms, verify-zizmor, verify-untrusted-checkout-local-uses, verify-comment-canonical-pointers, verify-workflow-size, verify-actionlint (15/15 pass).
