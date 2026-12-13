@@ -417,10 +417,12 @@ def text_only_exempt_round(record):
     wc_shared_review.artifact_purpose(); None is never exempt."""
     if not isinstance(record, dict) or record.get("verdict") != "undetermined" or record.get("open_set"):
         return False
-    purpose = record.get("purpose") or {}
+    # A comment record is shape-checked only on round, verdict and head
+    # (parse_records), so its purpose and answers may be any JSON value.
+    purpose = record.get("purpose") if isinstance(record.get("purpose"), dict) else {}
     if not purpose.get("source"):
         return False
-    answers = purpose.get("answers") or {}
+    answers = purpose.get("answers") if isinstance(purpose.get("answers"), dict) else {}
     return (answers.get("problem_real") == wc_shared_review.POSITIVE
             and answers.get("change_fixes") == wc_shared_review.POSITIVE
             and answers.get("check_fails_without_fix") == wc_shared_review.UNDETERMINABLE)

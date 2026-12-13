@@ -119,6 +119,14 @@ def description_spans(kind, text):
                     start, end = val.start_mark.index, val.end_mark.index
                     while end > start and text[end - 1] in "\r\n":
                         end -= 1
+                    # A block scalar's header line can carry a comment
+                    # (`description: | # note`) inside the parser's span;
+                    # such a header stays in the skeleton, byte-compared.
+                    if val.style in ("|", ">"):
+                        header_end = text.find("\n", start, end)
+                        header_end = end if header_end < 0 else header_end
+                        if "#" in text[start:header_end]:
+                            start = min(header_end + 1, end)
                     spans.append((start, end))
                 stack.append((val, sub))
         elif isinstance(node, yaml.SequenceNode):

@@ -76,6 +76,15 @@ class DescriptionOnlyChange(unittest.TestCase):
         self.assertFalse(ok, reason)
         self.assertTrue(self.proof(edit("Workflow paths.", "Paths.", base), base=base)[0])
 
+    def test_a_comment_on_a_block_scalar_header_is_not_proven(self):
+        # `description: > # note`: the header's comment sits inside the
+        # scalar's parser span, so it must stay in the byte-compared skeleton.
+        base = edit("description: >\n", "description: > # see clarify.yml\n")
+        ok, reason = self.proof(edit("see clarify.yml", "see plan.yml", base), base=base)
+        self.assertFalse(ok, reason)
+        self.assertIn("more than description text", reason)
+        self.assertTrue(self.proof(edit("Empty applies", "Nothing applies", base), base=base)[0])
+
     def test_a_description_key_outside_a_documentation_position_is_behaviour(self):
         # A step's `with: description:` or a job's `env: description:` is an
         # input the action or script reads, not documentation.
@@ -177,6 +186,12 @@ class ExemptRound(unittest.TestCase):
                     None,
                     {"verdict": "undetermined", "open_set": []}):
             self.assertFalse(wme.text_only_exempt_round(rec), rec)
+
+    def test_a_malformed_purpose_is_not_exempt_and_never_crashes(self):
+        # parse_records shape-checks only round, verdict and head_sha.
+        for purpose in ("n/a", [], 3, {"source": "#1635", "answers": []}, {"source": "#1635", "answers": "x"}):
+            rec = dict(record(), purpose=purpose)
+            self.assertFalse(wme.text_only_exempt_round(rec), purpose)
 
 
 class ReviewRoundCondition(unittest.TestCase):
