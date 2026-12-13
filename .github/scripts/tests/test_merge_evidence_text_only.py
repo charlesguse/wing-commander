@@ -138,6 +138,14 @@ class DescriptionOnlyChange(unittest.TestCase):
     def test_unparseable_yaml_is_not_proven(self):
         self.assertFalse(self.proof("on: [unclosed\n")[0])
 
+    def test_a_value_yaml_cannot_build_is_not_proven_and_never_crashes(self):
+        # safe_load raises ValueError, not YAMLError, on an impossible date.
+        for scalar in ("2026-02-30", "2026-13-01"):
+            base = BASE_YAML + "env:\n  D: {0}\n".format(scalar)
+            ok, reason = self.proof(edit("Empty applies", "None applies", base), base=base)
+            self.assertFalse(ok, scalar)
+            self.assertIn("does not parse as YAML", reason)
+
     def test_no_changes_is_not_proven(self):
         self.assertFalse(wtc.description_only_change([])[0])
 

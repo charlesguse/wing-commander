@@ -165,7 +165,9 @@ def file_problem(path, base, head):
         if (_without_descriptions(kind, yaml.safe_load(base))
                 != _without_descriptions(kind, yaml.safe_load(head))):
             return "{0}: changes more than description text".format(path)
-    except (yaml.YAMLError, RecursionError):
+    # safe_load raises a plain ValueError (or TypeError) while building a
+    # value, such as an impossible implicit timestamp (`2026-02-30`).
+    except (yaml.YAMLError, RecursionError, ValueError, TypeError):
         return "{0}: does not parse as YAML on both sides".format(path)
     return None
 
