@@ -293,7 +293,10 @@ the verdict as of the merge, marked recorded or reconstructed. A bump PR
 needs its confirmed verification record, a board loop fix PR the App's
 converged review verdict at the head, a final PR the review gate's clean
 round at the head, a maintainer PR the shared reviewer's newest round at
-the head, clean and confirmed by its run; a spec PR has no round record
+the head, clean and confirmed by its run (or `undetermined` only for want
+of a check that fails without the fix, when code proves the change is
+workflow or action `description` text alone, in at most 20 files; owner
+decision on #1635, 2026-12-13); a spec PR has no round record
 counted, so it reads unmet. A pass report or decision record (a
 session's or the owner's) posted under a maintainer's account is listed, never
 counted; the audit links a decision record on the merge entry. Every kind also needs

@@ -30,6 +30,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -1207,13 +1208,18 @@ def _read_shared_review_runs(repo, snap, bot_login, actions_token, not_read, as_
     return snap
 
 
-def _read_text_only_proof(repo, snap, bot_login, as_of=None, read_text=None):
+def _read_text_only_proof(repo, snap, bot_login, as_of=None, read_text=None, merge_commit=None):
     """For a session fix PR whose deciding round is exempt-shaped
     (text_only_exempt_round()): read each changed file at the merge base and
     at the head and record wc_text_only_change's proof as `text_only`
     ({ok, reason}). Any other PR gets no reads and `text_only` None. A read
     that fails leaves that side None, so the proof fails closed; it never
-    makes the whole verdict not-read, since only this exemption uses it."""
+    makes the whole verdict not-read, since only this exemption uses it.
+    `merge_commit`, for a merged PR, is its merge commit ("" when unknown,
+    which proves nothing): the base side is then the merge base of its
+    first parent and the head, because once a merge commit lands the head
+    is an ancestor of the base branch, whose own merge base with it is the
+    head itself. A merge base equal to the head is never a proof."""
     snap["text_only"] = None
     comments = snap.get("comments")
     if as_of and comments is not None:
@@ -1227,14 +1233,22 @@ def _read_text_only_proof(repo, snap, bot_login, as_of=None, read_text=None):
         snap["text_only"] = {"ok": False, "reason": "a changed file is not a modified workflow or action YAML file"}
         return snap
     read_text = read_text or (lambda path, ref: _gh_ok(
-        ["api", "-H", "Accept: application/vnd.github.raw", "repos/{0}/contents/{1}?ref={2}".format(repo, path, ref)]))
+        ["api", "-H", "Accept: application/vnd.github.raw",
+         "repos/{0}/contents/{1}?ref={2}".format(repo, urllib.parse.quote(path), ref)]))
     try:
-        merge_base = json.loads(_gh_ok(["api", "repos/{0}/compare/{1}...{2}".format(
-            repo, snap.get("baseRefName"), head)])).get("merge_base_commit", {}).get("sha")
-    except (subprocess.CalledProcessError, ValueError, AttributeError):
+        base_ref = snap.get("baseRefName")
+        if merge_commit is not None:
+            base_ref = (json.loads(_gh_ok(["api", "repos/{0}/commits/{1}".format(repo, merge_commit)]))
+                        .get("parents") or [{}])[0].get("sha") if merge_commit else None
+        merge_base = json.loads(_gh_ok(["api", "repos/{0}/compare/{1}...{2}?per_page=1".format(
+            repo, base_ref, head)])).get("merge_base_commit", {}).get("sha") if base_ref else None
+    except (subprocess.CalledProcessError, ValueError, AttributeError, TypeError):
         merge_base = None
     if not merge_base:
         snap["text_only"] = {"ok": False, "reason": "the merge base was not read"}
+        return snap
+    if merge_base == head:
+        snap["text_only"] = {"ok": False, "reason": "the merge base is the head itself"}
         return snap
     changes = []
     for path in paths:
@@ -1572,7 +1586,8 @@ def _merged_snapshot(repo, pull, bot_login, actions_token, final_prefix="spec/",
     kind = _assign_once(snap, bot_login, final_prefix, spec_prefix, base_branch)
     if kind == "maintainer":
         _read_shared_review_runs(repo, snap, bot_login, actions_token, not_read, as_of=pull.get("merged_at"))
-        _read_text_only_proof(repo, snap, bot_login, as_of=pull.get("merged_at"))
+        _read_text_only_proof(repo, snap, bot_login, as_of=pull.get("merged_at"),
+                              merge_commit=pull.get("merge_commit_sha") or "")
     issue = linked_issue(kind, snap, repo)
     snap["issue_comments"] = snap["labels"] = snap["label_events"] = None
     if issue is not None:
