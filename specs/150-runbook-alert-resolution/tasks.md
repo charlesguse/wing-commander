@@ -444,3 +444,10 @@ Owner decision (2026-12-13), lifecycle review round 6 at head d4968e1, finding 1
 
 - [ ] T-MF47 `.github/scripts/alert_proposals_precondition.py`: stop a proposed `preconditions/*.py` from forging a pass. Run the child with a scrubbed environment and a private temporary cwd, and write `precondition-verdicts.json` somewhere the child cannot reach. It must not be able to touch `selection.json` or the proposals directory either. As an alternative, have the publisher re-derive the pass itself instead of trusting the written verdict.
 - [ ] T-MF48 Add tests that fail without T-MF47. A precondition script that tries to write or overwrite the verdicts file, `selection.json` or a proposal file must not change the recorded verdict or those inputs. A script that reads a secret-shaped env var must not see it. An honest pass and an honest fail are still recorded correctly. Run the gates for the changed files by name.
+
+## Maintainer Feedback (PR #1629, review round 6 finding 2, 2026-12-13)
+
+Owner decision (2026-12-13), lifecycle review round 6 at head d4968e1, finding 2. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [ ] T-MF49 `.github/scripts/alert_proposals_read.py` `main`: catch `dda.ReadError` raised from `resolved_location`, as well as `ListingError`. Fail with a non-zero exit and a step-summary line saying what could not be read, not a bare traceback.
+- [ ] T-MF50 Add tests that fail without T-MF49. A stubbed `resolved_location` that raises `dda.ReadError` (5xx or timeout) makes `main` exit non-zero, writes the failure summary and raises no traceback. Run the gates for the changed files by name.
