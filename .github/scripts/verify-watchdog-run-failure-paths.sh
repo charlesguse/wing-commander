@@ -362,6 +362,20 @@ scenarios() {
   else
     fail "$tag s37: expected rc 0 and exactly one close, of 42; got rc=$rc close42=$closed42 close=$closed: $(tail -2 <<<"$out")"
   fi
+  # A marker line a person re-saved with CRLF endings is still the
+  # verifier's own, as it is to the filing arm.
+  jq -n --arg fp "$fp" \
+    '[{number: 42, state: "OPEN", labels: [{name: "pipeline-defect"}],
+       title: ("watchdog-verify: stage 8 run failed deterministic verification [" + $fp + "]"),
+       body: ("earlier failure\r\n<!-- watchdog-verify-fingerprint: " + $fp + " -->\r\nedited by hand\r\n")}]' \
+    > "$work/fixtures/issue-search.json"
+  run_scenario "$script" '' true
+  closed42="$(grep -c '^issue close 42' "$work/calls.log" || true)"
+  if [ "$rc" = "0" ] && [ "$closed42" = "1" ]; then
+    ok "$tag s37: a marker line with a CRLF ending still closes on recovery"
+  else
+    fail "$tag s37: CRLF body: expected rc 0 and one close of 42; got rc=$rc close42=$closed42"
+  fi
   run_scenario "$script" '' false
   touched="$(grep -c '^issue ' "$work/calls.log" || true)"
   if [ "$rc" = "0" ] && [ "$touched" = "0" ]; then
@@ -377,6 +391,35 @@ scenarios() {
     fail "$tag s37: failed list: expected rc 0, zero closes and a 'stay open' warning; got rc=$rc close=$closed"
   fi
   sed -i 's/"conclusion": "success"/"conclusion": "failure"/' "$work/fixtures/run.json"
+
+  # s38: the search comes back at its 100-issue ceiling with no match for
+  # this fingerprint -> an older issue carrying it may lie outside the
+  # window, so nothing is filed (a new issue there could be a duplicate).
+  # At the ceiling WITH a match in the window, the match takes the comment.
+  jq -n '[range(100) | {number: (. + 100), state: "CLOSED", labels: [{name: "pipeline-defect"}],
+       title: "notes on watchdog-verify: stage 8 run failed deterministic verification",
+       body: "the title search matches this, the title base does not"}]' \
+    > "$work/fixtures/issue-search.json"
+  run_scenario "$script" '' true
+  created="$(grep -c '^issue create' "$work/calls.log" || true)"
+  if [ "$rc" = "1" ] && [ "$created" = "0" ] && grep -q "100-issue ceiling" <<<"$out"; then
+    ok "$tag s38: a search at its ceiling with no match files nothing"
+  else
+    fail "$tag s38: expected rc 1, zero creates and a ceiling notice; got rc=$rc create=$created"
+  fi
+  jq --arg fp "$fp" '.[0] |= (.number = 42 | .state = "OPEN"
+       | .title = ("watchdog-verify: stage 8 run failed deterministic verification [" + $fp + "]")
+       | .body = ("earlier failure\n<!-- watchdog-verify-fingerprint: " + $fp + " -->"))' \
+    "$work/fixtures/issue-search.json" > "$work/fixtures/issue-search.json.tmp" \
+    && mv "$work/fixtures/issue-search.json.tmp" "$work/fixtures/issue-search.json"
+  run_scenario "$script" '' true
+  commented="$(grep -c '^issue comment 42' "$work/calls.log" || true)"
+  created="$(grep -c '^issue create' "$work/calls.log" || true)"
+  if [ "$rc" = "1" ] && [ "$commented" = "1" ] && [ "$created" = "0" ]; then
+    ok "$tag s38: at the ceiling, a match inside the window still takes the comment"
+  else
+    fail "$tag s38: ceiling with a match: expected one comment on 42 and zero creates; got comment=$commented create=$created rc=$rc"
+  fi
 
   # s17 (#962): an open, eligible issue under the same title base but with
   # a different fingerprint is a different failure -> a new issue.
@@ -1057,6 +1100,18 @@ sed 's/^  \[ "\${CREATE_ISSUE:-false}" != "true" \] || close_recovered$/  :/' \
   "$SCRIPT" > "$mut"
 run_mutation "$mut" "m25" "s37" "leaving recovered issues open is caught"
 
+# m26: the ceiling guard is gone, so a search that may have missed an older
+# same-fingerprint issue files a duplicate. s38 must catch it.
+sed 's/|| echo 100)" -ge 100 \]; then$/|| echo 100)" -ge 999999999 ]; then/' \
+  "$SCRIPT" > "$mut"
+run_mutation "$mut" "m26" "s38" "filing at the search ceiling is caught"
+
+# m27: close_recovered reads a CRLF marker line as not its own, so a
+# hand-edited issue is never closed on recovery. s37 must catch it.
+sed 's/ | map(rtrimstr("\\r")) | any(test(/ | any(test(/' \
+  "$SCRIPT" > "$mut"
+run_mutation "$mut" "m27" "s37" "a CRLF marker line left open on recovery is caught"
+
 # m6 (#962): the dedup arm stops requiring the fingerprint marker, so any
 # open issue under the title base absorbs every later failure. s17 must
 # catch it, and so must s22, whose candidate also lacks a marker line.
@@ -1174,5 +1229,5 @@ else
   fail "single home: bare fromdateiso8601 outside JQ_EPOCH; use epoch: $bare"
 fi
 
-echo "Gate 36: 37 scenario(s) x 25 runs + 24 mutation(s) + 1 single-home check; $bad failure(s)."
+echo "Gate 36: 38 scenario(s) x 27 runs + 26 mutation(s) + 1 single-home check; $bad failure(s)."
 exit $([ "$bad" -eq 0 ] && echo 0 || echo 1)

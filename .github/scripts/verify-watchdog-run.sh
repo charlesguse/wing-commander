@@ -386,7 +386,8 @@ title_base="watchdog-verify: stage 8 run failed deterministic verification"
 # for days after it cleared). A failure that comes back reopens its issue
 # through the filing arm below, so the history stays on one issue. Only an
 # issue carrying a fingerprint marker as a whole body line is this
-# script's own. Best effort: a list or close that fails is a warning,
+# script's own; a line a person re-saved with CRLF endings still counts,
+# as it does to the filing arm's splitlines(). Best effort: a list or close that fails is a warning,
 # never a red verdict on a healthy run.
 close_recovered() {
   local open n
@@ -397,7 +398,7 @@ close_recovered() {
   fi
   for n in $(jq -r --arg t "$title_base" '.[]
       | select((.title // "") | startswith($t))
-      | select((.body // "") | split("\n") | any(test("^<!-- watchdog-verify-fingerprint: [0-9a-f]{12} -->$")))
+      | select((.body // "") | split("\n") | map(rtrimstr("\r")) | any(test("^<!-- watchdog-verify-fingerprint: [0-9a-f]{12} -->$")))
       | .number' <<<"$open" 2>/dev/null); do
     if gh issue close "$n" -R "$REPO" --reason completed \
          --comment "🐕‍🦺 **Watchdog verifier** — run [$RUN_ID]($run_url) verified healthy, so this is closed as recovered. It reopens if the same failure comes back."; then
@@ -552,6 +553,12 @@ else:
     fi
     gh issue comment "$existing" -R "$REPO" --body "$body" \
       && note "appended to existing issue #$existing (same fingerprint $fingerprint)"
+  elif [ "$(jq 'length' <<<"$candidates" 2>/dev/null || echo 100)" -ge 100 ]; then
+    # The search read open and closed issues together and came back at its
+    # --limit 100 ceiling with no match: an older issue carrying this
+    # fingerprint may sit outside the window, so "no match" is not known.
+    # Same bias as a failed search - file nothing rather than a duplicate.
+    echo "::error::verify-watchdog: the pipeline-defect issue search returned its 100-issue ceiling with no match for fingerprint $fingerprint - not filing, since an older issue with it may lie outside the window. The verification failure above still stands."
   else
     gh issue create -R "$REPO" --title "$title" --label pipeline-defect --body "$body" \
       && note "created pipeline-defect issue (fingerprint $fingerprint)"
