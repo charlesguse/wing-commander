@@ -472,3 +472,10 @@ Owner decision (2026-12-13), lifecycle review round 6 at head d4968e1, finding 5
 
 - [ ] T-MF55 `.github/scripts/alert_proposal.py`: handle a class with a missing (null) file explicitly in the PR title, the PR body and the matrix entry. Use a deliberate rendering or omission, never the literal `None` or `null`.
 - [ ] T-MF56 Add tests that fail without T-MF55. For a class with a null file, the rendered title, body and matrix contain neither `None` nor `null`. A class with a file still renders that file. Run the gates for the changed files by name.
+
+## Maintainer Feedback (PR #1629, review round 6 finding 6, 2026-12-13)
+
+Owner decision (2026-12-13), lifecycle review round 6 at head d4968e1, finding 6 (security). Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [ ] T-MF57 `.github/scripts/preconditions/ref_written_by_maintainers.py`: remove `issues` from `SAFE_EVENTS` and keep `issue_comment` out. Make the docstring match: safe events are only those an outsider cannot fire.
+- [ ] T-MF58 Add tests that fail without T-MF57. A workflow triggered by `issues` does not pass the precondition, and neither does one triggered by `issue_comment`. A workflow triggered only by events in the safe list still passes. Run the gates for the changed files by name.
