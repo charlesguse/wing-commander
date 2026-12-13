@@ -636,7 +636,7 @@ def _added(path, text, old=None):
 class PreconditionConfinement(unittest.TestCase):
     """T-MF47/T-MF48: a proposed precondition is untrusted code and must not
     forge a pass, rewrite the job's inputs, or see the job's environment."""
-    REG = ".github/decided-alert-classes.json"
+    REG = alert_proposal.REGISTER_PATH
     SCRIPT = ".github/scripts/preconditions/probe.py"
 
     def run_one(self, body, extra_env=None):

@@ -493,5 +493,5 @@ Owner decision (2026-12-13), lifecycle review round 6 at head d4968e1, finding 7
 
 Owner request (2026-12-13) on PR #1629: lint-shard-1 Gate 112 self-test case `register-one-home-shipped-clean` was red on head 947417f. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
 
-- [ ] T-MF61 `.github/scripts/test_alert_proposals_jobs.py`: replace the hard-coded `REG = ".github/decided-alert-classes.json"` (line 639) with the register's single home, `alert_proposal.REGISTER_PATH` (as lines 286 and 297 already use) or `wc_decided_alert_register.REGISTER_PATH`, and update its uses (lines 656, 665) to match.
-- [ ] T-MF62 Run the gates for the changed files by name, including Gate 112 and its self-test, and confirm the `register-one-home-shipped-clean` case passes.
+- [X] T-MF61 `.github/scripts/test_alert_proposals_jobs.py`: replace the hard-coded `REG = ".github/decided-alert-classes.json"` (line 639) with the register's single home, `alert_proposal.REGISTER_PATH` (as lines 286 and 297 already use) or `wc_decided_alert_register.REGISTER_PATH`, and update its uses (lines 656, 665) to match.
+- [X] T-MF62 Run the gates for the changed files by name, including Gate 112 and its self-test, and confirm the `register-one-home-shipped-clean` case passes.
