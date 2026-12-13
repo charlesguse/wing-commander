@@ -2751,7 +2751,7 @@ jobs:
           # exact match (a signal class filed as a defect), the evidence
           # gate's key list, and the closed-issue suppression that reads
           # `🐕 · turn-budget-trend`. The enum is never free text.
-          builtin_classes='["cost-line-malformed","cost-line-missing","denied-tool","lost-progress","missing-spec-metadata","narrative-drift","spec-number-collision","stage-mismatch","token-budget-warning","trusted-file-tampered","turn-budget-trend"]'
+          builtin_classes='["cost-line-malformed","cost-line-missing","denied-tool","gate-self-test-failure","gate-suite-failure","lost-progress","missing-spec-metadata","narrative-drift","spec-number-collision","stage-mismatch","token-budget-warning","trusted-file-tampered","turn-budget-trend"]'
           # --limit 1000: gh lists the oldest labels first, and spec: labels
           # alone number in the hundreds, so a low cap drops newer registered
           # classes out of the enum.
@@ -3930,6 +3930,15 @@ jobs:
       #                      `git push -u`, #1167); the pipeline's own push
       #                      names its destination, so the restore is a
       #                      recovery, not a defect.
+      #   gate-suite-failure, gate-self-test-failure  a red gate suite on
+      #                      a spec branch is that lifecycle's unfinished
+      #                      work, and its stall is already reported on the
+      #                      lifecycle issue. The board loop's fixer branches
+      #                      from main, where the suite is green, so all 17
+      #                      such issues open on 2026-12-12 ended
+      #                      board:stalled with nothing to fix (owner
+      #                      decision, 2026-12-13). A suite red on main is
+      #                      red-main-handoff.yml's to file.
       # turn-budget-trend is deliberately NOT exempt: closing its issue is
       # how a maintainer acknowledges a trend (collect-turn-budget's
       # suppression pre-check reads closed issues by fingerprint), so an
@@ -3944,7 +3953,7 @@ jobs:
         run: |
           set -uo pipefail
           case "$FINDING_CLASS" in
-            narrative-drift|denied-tool|trusted-file-tampered)
+            narrative-drift|denied-tool|trusted-file-tampered|gate-suite-failure|gate-self-test-failure)
               echo "issueless=true" >> "$GITHUB_OUTPUT" ;;
             *)
               echo "issueless=false" >> "$GITHUB_OUTPUT" ;;
