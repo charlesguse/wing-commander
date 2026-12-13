@@ -479,3 +479,10 @@ Owner decision (2026-12-13), lifecycle review round 6 at head d4968e1, finding 6
 
 - [ ] T-MF57 `.github/scripts/preconditions/ref_written_by_maintainers.py`: remove `issues` from `SAFE_EVENTS` and keep `issue_comment` out. Make the docstring match: safe events are only those an outsider cannot fire.
 - [ ] T-MF58 Add tests that fail without T-MF57. A workflow triggered by `issues` does not pass the precondition, and neither does one triggered by `issue_comment`. A workflow triggered only by events in the safe list still passes. Run the gates for the changed files by name.
+
+## Maintainer Feedback (PR #1629, review round 6 finding 7, 2026-12-13)
+
+Owner decision (2026-12-13), lifecycle review round 6 at head d4968e1, finding 7. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [ ] T-MF59 `.github/scripts/preconditions/step_before_agent.py`: state the intended direction in the docstring. The step must come before every agent step in the job, and the proof does not hold when there is no agent step after it. Make `verdict` match: it returns 0 only when the step precedes every agent step.
+- [ ] T-MF60 Add a test for each order, each failing without T-MF59: the step before all agent steps passes; the step after an agent step fails; the step between two agent steps fails; and the no-agent-step-follows case gives the result the docstring states. Run the gates for the changed files by name.
