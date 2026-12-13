@@ -451,3 +451,10 @@ Owner decision (2026-12-13), lifecycle review round 6 at head d4968e1, finding 2
 
 - [ ] T-MF49 `.github/scripts/alert_proposals_read.py` `main`: catch `dda.ReadError` raised from `resolved_location`, as well as `ListingError`. Fail with a non-zero exit and a step-summary line saying what could not be read, not a bare traceback.
 - [ ] T-MF50 Add tests that fail without T-MF49. A stubbed `resolved_location` that raises `dda.ReadError` (5xx or timeout) makes `main` exit non-zero, writes the failure summary and raises no traceback. Run the gates for the changed files by name.
+
+## Maintainer Feedback (PR #1629, review round 6 finding 3, 2026-12-13)
+
+Owner decision (2026-12-13), lifecycle review round 6 at head d4968e1, finding 3. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [ ] T-MF51 `.github/scripts/alert_proposals_read.py`: apply the `possibly_reopened` filter only to alerts that have a dismissal history (a non-null `dismissed_at`). An open alert that was never dismissed is not dropped just because `updated_at > created_at`.
+- [ ] T-MF52 Add tests that fail without T-MF51. An open alert with no `dismissed_at` and `updated_at > created_at` is kept. An alert that was dismissed and then reopened is still handled the way the existing filter intends. Run the gates for the changed files by name.
