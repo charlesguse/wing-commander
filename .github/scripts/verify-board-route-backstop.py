@@ -43,6 +43,13 @@ pins the two prompts' agreement (blocked_work_problems()): the fixer
 never rebuilds the blocker and commits nothing instead, and the fix job
 holds an unchanged branch under board:stalled before any push.
 
+#1490: when route() refuses the agent's own spec (`spec_ungrounded`), the
+only record was a run-summary line, so the fix PR read like any other.
+This gate pins refused_spec_note() and the fix job's push-pr step, which
+puts that note in the PR body and the issue's marker comment, and the
+stall comments and route-reason step that carry it to a fix resumed in a
+later run (refused_spec_on_record()).
+
 Fixtures (FR-064 bullet 3), each a checked-in case.json under
 .github/scripts/tests/board-route-backstop/<case>/. Fails loudly, not
 vacuously, if any fixture file is missing.
@@ -64,8 +71,9 @@ from wc_workflow_step_scripts import STEP_SCRIPT_DIR, read_workflow_text  # noqa
 from board_route_backstop import (  # noqa: E402
     PIPELINE_STAGES, RATIONALE_MAX_CHARS, changed_line_count, contract_widened, diff_name_list,
     drafted_contract_widened, grounds_line, normalize_category, normalize_repo_path,
-    one_decision_usable, one_line_rationale, read_base_contents, read_worktree_contents, route,
-    route_final_diff, spec_grounds, workflow_push_blocked_paths)
+    one_decision_usable, one_line_rationale, read_base_contents, read_worktree_contents,
+    REFUSED_SPEC_LEAD, refused_spec_note, refused_spec_on_record, route, route_final_diff,
+    spec_grounds, workflow_push_blocked_paths)
 
 FIXTURES_DIR = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "tests", "board-route-backstop")
@@ -393,6 +401,215 @@ NO_CHANGE_BRANCHES = (('if [ "$rc" -eq 1 ]; then', 'echo "held=false" >> "$GITHU
                       ('elif [ "$rc" -ne 0 ]; then', None))
 # A held run's outcome record must not read as a pushed fix.
 NO_CHANGE_RUN_LABEL = "steps.no-change-hold.outputs.held == 'true' && 'fix: no change (held)'"
+
+
+REFUSED_NOTE_CALL = 'board_route_backstop.py" --refused-spec-note "${ROUTE_REASON:-}")"'
+REFUSED_NOTE_REASON_ENV = "ROUTE_REASON: ${{ steps.route-reason.outputs.reason }}"
+REFUSED_NOTE_BODY = "pr_body=\"$(printf '%s\\n\\n%s' \"$pr_body\" \"$refused_note\")\""
+REFUSED_NOTE_MARKER = "printf '%s\\n\\n%s\\n' \"$issue_note\" \"$marker\" > \"$RUNNER_TEMP/board-fix-marker.txt\""
+# Code review of #1641, pass 1: the issue's copy names the PR and the
+# backlog line; a render failure warns; a final-diff breach (which files
+# its own spec-proposal) gets no note asking for one.
+REFUSED_NOTE_ISSUE_CALL = ('board_route_backstop.py" --refused-spec-note "${ROUTE_REASON:-}" '
+                           '"$pr_url" "${BOARD_LINE_ID:-}")"')
+REFUSED_NOTE_WARNING = "::warning::board-loop fix: the refused-spec note could not be rendered"
+REFUSED_NOTE_BREACH_ENV = "FINAL_DIFF_BREACH: ${{ steps.final-diff-backstop.outputs.breach }}"
+REFUSED_NOTE_BREACH_GUARD = 'if [ "${FINAL_DIFF_BREACH:-}" != "true" ]; then'
+# Code review of #1641, pass 2: a fix resumed in a later run skips route,
+# so the fix job reads the reason in one step (route-reason): route's own
+# when route ran, else the stall comment's record. Both stall comments
+# open with the note, so the record exists to read back.
+ROUTE_REASON_STEP = "route-reason"
+ROUTE_REASON_ENV = {"ROUTE_RESULT": "${{ needs.route.result }}",
+                    "ROUTE_REASON": "${{ needs.route.outputs.reason }}",
+                    "BRANCH": "${{ steps.base.outputs.branch }}"}
+ROUTE_REASON_SAME_RUN = 'if [ "${ROUTE_RESULT:-}" = "success" ]; then'
+ROUTE_REASON_RECORD_CALL = ('board_route_backstop.py" --refused-spec-on-record '
+                            '"$RUNNER_TEMP/board-fix-route-comments.json" "$BOT_LOGIN" "$BRANCH")"')
+# Code review of #1641, pass 3: the comments are fetched to the file the
+# record call reads, and every step that reads the reason (the PR's note
+# and the final-diff backstop's answered_option check) reads route-reason's
+# output, after it -- route's raw output is empty on a resumed fix.
+ROUTE_REASON_FETCH = '| jq -s \'.\' > "$RUNNER_TEMP/board-fix-route-comments.json"'
+ROUTE_REASON_READERS = ("push-pr", "final-diff-backstop")
+STALL_STEPS = ("Comment the failing gate on the issue (fixer, gate suite red)",
+               "Hold a fix the fixer made no change for (fix)")
+STALL_NOTE_CALL = ('board_route_backstop.py" --refused-spec-note-stalled "${ROUTE_REASON:-}" '
+                   '"${BOARD_LINE_ID:-}")"')
+STALL_NOTE_PREPEND = '[ -z "$stall_note" ] || body="$(printf \'%s\\n\\n%s\' "$stall_note" "$body")"'
+STALL_NOTE_POST = 'gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --body "$body"'
+
+
+def refused_spec_note_problems(workflow_text):
+    """#1490: when route() refused the agent's own spec (`spec_ungrounded`)
+    the fix job's "Open the PR" step (id push-pr) reads route's reason,
+    asks refused_spec_note() for the note, and puts it in the PR body and
+    the issue's marker comment. Without this, a wrongly refused spec opened
+    an ordinary-looking fix PR. Fails closed when the step is not found."""
+    try:
+        doc = yaml.safe_load(workflow_text)
+        steps = {st.get("id"): st for st in doc["jobs"]["fix"]["steps"]
+                 if isinstance(st, dict) and st.get("id")}
+    except (yaml.YAMLError, KeyError, TypeError, AttributeError) as exc:
+        return ["board-loop.yml: cannot read jobs.fix.steps ({0})".format(exc)]
+    step = steps.get("push-pr")
+    if not step:
+        return ["board-loop.yml fix job: no push-pr step (#1490)"]
+    env = step.get("env") or {}
+    run_text = step.get("run") or ""
+    code = "\n".join(ln for ln in run_text.splitlines() if not ln.lstrip().startswith("#"))
+    problems = []
+    if "ROUTE_REASON: " + str(env.get("ROUTE_REASON")) != REFUSED_NOTE_REASON_ENV:
+        problems.append("board-loop.yml fix push-pr: env ROUTE_REASON is not route's reason (#1490)")
+    if "FINAL_DIFF_BREACH: " + str(env.get("FINAL_DIFF_BREACH")) != REFUSED_NOTE_BREACH_ENV:
+        problems.append("board-loop.yml fix push-pr: env FINAL_DIFF_BREACH is not the final-diff "
+                        "backstop's breach (#1490)")
+    for needle, what in ((REFUSED_NOTE_CALL, "does not ask refused_spec_note() for the note"),
+                         (REFUSED_NOTE_BODY, "does not add the note to the PR body"),
+                         (REFUSED_NOTE_ISSUE_CALL, "does not name the PR and line in the issue's note"),
+                         (REFUSED_NOTE_MARKER, "does not put the note in the issue's marker comment"),
+                         (REFUSED_NOTE_WARNING, "drops a note that failed to render without a warning"),
+                         (REFUSED_NOTE_BREACH_GUARD,
+                          "adds the note on a final-diff breach, which files its own spec-proposal")):
+        if needle not in code:
+            problems.append("board-loop.yml fix push-pr: {0} (#1490)".format(what))
+    if code.find(REFUSED_NOTE_BODY) > code.find("gh pr create") >= 0:
+        problems.append("board-loop.yml fix push-pr: the note is added after the PR is opened (#1490)")
+    return problems + route_reason_problems(doc)
+
+
+def _code(step):
+    return "\n".join(ln for ln in (step.get("run") or "").splitlines()
+                     if not ln.lstrip().startswith("#"))
+
+
+def route_reason_problems(doc):
+    """Code review of #1641, pass 2: the reason push-pr reads survives a
+    resumed fix. Step route-reason passes route's reason through when route
+    ran and otherwise asks refused_spec_on_record() about the issue's
+    comments; both stall comments open with the stalled note, and the step
+    precedes them. Fails closed when a step is not found."""
+    steps = [st for st in doc["jobs"]["fix"]["steps"] if isinstance(st, dict)]
+    ids = [st.get("id") for st in steps]
+    names = [st.get("name") for st in steps]
+    if ROUTE_REASON_STEP not in ids:
+        return ["board-loop.yml fix: no route-reason step -- a resumed fix loses a refused "
+                "spec's note (#1490)"]
+    step = steps[ids.index(ROUTE_REASON_STEP)]
+    problems = []
+    env = step.get("env") or {}
+    for key, want in ROUTE_REASON_ENV.items():
+        if str(env.get(key)) != want:
+            problems.append("board-loop.yml fix route-reason: env {0} is not {1} (#1490)".format(key, want))
+    code = _code(step)
+    if ROUTE_REASON_SAME_RUN not in code:
+        problems.append("board-loop.yml fix route-reason: does not pass route's reason through "
+                        "when route ran (#1490)")
+    if ROUTE_REASON_RECORD_CALL not in code:
+        problems.append("board-loop.yml fix route-reason: does not read a resumed fix's reason "
+                        "back from the issue (#1490)")
+    if ROUTE_REASON_FETCH not in code:
+        problems.append("board-loop.yml fix route-reason: does not fetch the comments to the file "
+                        "it reads (#1490)")
+    for reader in ROUTE_REASON_READERS:
+        if reader not in ids:
+            problems.append("board-loop.yml fix: no {0} step (#1490)".format(reader))
+            continue
+        if ids.index(reader) < ids.index(ROUTE_REASON_STEP):
+            problems.append("board-loop.yml fix {0}: runs before route-reason (#1490)".format(reader))
+        if ("ROUTE_REASON: " + str((steps[ids.index(reader)].get("env") or {}).get("ROUTE_REASON"))
+                != REFUSED_NOTE_REASON_ENV):
+            problems.append("board-loop.yml fix {0}: env ROUTE_REASON is not route-reason's -- "
+                            "route's own is empty on a resumed fix (#1490)".format(reader))
+    for name in STALL_STEPS:
+        if name not in names:
+            problems.append("board-loop.yml fix: no step {0!r} (#1490)".format(name))
+            continue
+        stall = steps[names.index(name)]
+        if names.index(name) < ids.index(ROUTE_REASON_STEP):
+            problems.append("board-loop.yml fix {0!r}: runs before route-reason (#1490)".format(name))
+        if "ROUTE_REASON: " + str((stall.get("env") or {}).get("ROUTE_REASON")) != REFUSED_NOTE_REASON_ENV:
+            problems.append("board-loop.yml fix {0!r}: env ROUTE_REASON is not route-reason's "
+                            "(#1490)".format(name))
+        code = _code(stall)
+        for needle, what in ((STALL_NOTE_CALL, "does not ask for the stalled note"),
+                             (STALL_NOTE_PREPEND, "does not open the comment with the note"),
+                             (STALL_NOTE_POST, "does not post the body carrying the note")):
+            if needle not in code:
+                problems.append("board-loop.yml fix {0!r}: {1} (#1490)".format(name, what))
+    return problems
+
+
+def refused_spec_record_failures():
+    """Code review of #1641, pass 2: refused_spec_on_record() reads a
+    resumed fix's refusal back from the newest loop-authored comment whose
+    marker names the branch, and the CLI forms the fix job runs agree."""
+    failures = 0
+    bot = "wc[bot]"
+    stalled = refused_spec_note("spec_ungrounded", stalled=True)
+
+    def comment(body, branch, at, login=bot, kind="Bot"):
+        marker = '<!-- wing-commander-board-item: {0} -->'.format(
+            json.dumps({"step": "stalled", "branch": branch}))
+        return {"body": "{0}\n\n{1}".format(body, marker) if body else marker,
+                "created_at": at, "user": {"login": login, "type": kind}}
+
+    cases = (
+        ("stall comment opens with the note", [comment(stalled, "fix/9-a", "2")], True),
+        ("stall comment has no note", [comment("The fixer made no change", "fix/9-a", "2")], False),
+        ("an older attempt's note on the same branch",
+         [comment(stalled, "fix/9-a", "1"), comment("The fixer made no change", "fix/9-a", "2")], False),
+        ("a newer stall still carries it",
+         [comment("x", "fix/9-a", "1"), comment(stalled, "fix/9-a", "3")], True),
+        ("another branch's note", [comment(stalled, "fix/9-b", "2")], False),
+        ("a newer comment on another branch does not hide it",
+         [comment(stalled, "fix/9-a", "2"), comment("x", "fix/9-b", "3")], True),
+        ("not the loop's author", [comment(stalled, "fix/9-a", "2", login="someone")], False),
+        ("the note only quoted inside the body",
+         [comment("The fixer made no change:\n\n" + stalled, "fix/9-a", "2")], False),
+        ("no comments", [], False),
+    )
+    for label, comments, want in cases:
+        if refused_spec_on_record(comments, bot, "fix/9-a") != want:
+            failures += 1
+            print("::error::verify-board-route-backstop: refused_spec_on_record ({0}) is not "
+                  "{1} (#1490).".format(label, want))
+    if refused_spec_on_record([comment(stalled, "", "2")], bot, ""):
+        failures += 1
+        print("::error::verify-board-route-backstop: refused_spec_on_record() matched an empty branch.")
+    if not (stalled.startswith(REFUSED_SPEC_LEAD) and "close this PR" not in stalled
+            and refused_spec_note("under_threshold", stalled=True) == ""):
+        failures += 1
+        print("::error::verify-board-route-backstop: the stalled note is not the lead without a PR "
+              "(#1490).")
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "board_route_backstop.py")
+    tmp = tempfile.mkdtemp()
+    try:
+        good = os.path.join(tmp, "comments.json")
+        with open(good, "w", encoding="utf-8") as fh:
+            json.dump([comment(stalled, "fix/9-a", "2")], fh)
+        bad = os.path.join(tmp, "bad.json")
+        with open(bad, "w", encoding="utf-8") as fh:
+            fh.write("{not json")
+        for args, want_rc, want_out in (
+                (["--refused-spec-on-record", good, bot, "fix/9-a"], 0, "spec_ungrounded"),
+                (["--refused-spec-on-record", good, bot, "fix/9-b"], 0, ""),
+                (["--refused-spec-on-record", bad, bot, "fix/9-a"], 2, ""),
+                (["--refused-spec-on-record", os.path.join(tmp, "missing.json"), bot, "fix/9-a"], 2, ""),
+                (["--refused-spec-note-stalled", "spec_ungrounded", ""], 0, stalled),
+                (["--refused-spec-note-stalled", "spec_ungrounded", "L-3"], 0,
+                 refused_spec_note("spec_ungrounded", line_id="L-3", stalled=True)),
+                (["--refused-spec-note-stalled", "under_threshold", ""], 0, "")):
+            proc = subprocess.run([sys.executable, "-I", script] + args,
+                                  capture_output=True, text=True, check=False)
+            if proc.returncode != want_rc or proc.stdout.strip() != want_out:
+                failures += 1
+                print("::error::verify-board-route-backstop: board_route_backstop.py {0!r} exited "
+                      "{1} with {2!r}, want {3} with {4!r} (#1490).".format(
+                          args, proc.returncode, proc.stdout.strip(), want_rc, want_out))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return failures
 
 
 def blocked_work_problems(workflow_text):
@@ -1230,8 +1447,80 @@ def run():
         failures += 1
         print("::error::verify-board-route-backstop: grounds_line() did not truncate long "
               "grounds (got {0} chars).".format(len(long_grounds)))
+    for args, want_rc, want_out in (
+            (["spec_ungrounded"], 0, refused_spec_note("spec_ungrounded")),
+            (["spec_ungrounded", "https://github.com/o/r/pull/7", "L-3"], 0,
+             REFUSED_SPEC_LEAD + "fix PR https://github.com/o/r/pull/7 (backlog line L-3). If it "
+             "needs a design decision, close that PR and file a spec-proposal."),
+            (["spec_ungrounded", "https://github.com/o/r/pull/7", ""], 0,
+             REFUSED_SPEC_LEAD + "fix PR https://github.com/o/r/pull/7. If it needs a design "
+             "decision, close that PR and file a spec-proposal."),
+            (["under_threshold", "https://github.com/o/r/pull/7"], 0, ""),
+            ([""], 0, ""),
+            ([], 2, "")):
+        proc = subprocess.run(
+            [sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                 "board_route_backstop.py"),
+             "--refused-spec-note"] + args, capture_output=True, text=True, check=False)
+        if proc.returncode != want_rc or proc.stdout.strip() != want_out:
+            failures += 1
+            print("::error::verify-board-route-backstop: board_route_backstop.py --refused-spec-note "
+                  "{0!r} exited {1} with {2!r}, want {3} with {4!r} (#1490).".format(
+                      args, proc.returncode, proc.stdout.strip(), want_rc, want_out))
+    failures += refused_spec_record_failures()
+    for reason, want in (("spec_ungrounded", True), ("under_threshold", False),
+                         ("agent_proposed_spec", False), ("", False), (None, False)):
+        if bool(refused_spec_note(reason)) != want:
+            failures += 1
+            print("::error::verify-board-route-backstop: refused_spec_note({0!r}) "
+                  "{1} a note (#1490).".format(reason, "gave no" if want else "gave"))
+    workflow_text = board_loop_text()
+    for label, old, new in (
+            ("push-pr reads no route reason",
+             "explain-parts }}\n          " + REFUSED_NOTE_REASON_ENV,
+             "explain-parts }}\n          ROUTE_REASON: ''"),
+            ("push-pr never asks for the note", REFUSED_NOTE_CALL, 'board_route_backstop.py" --refused-spec-note ""'),
+            ("the PR body drops the note", REFUSED_NOTE_BODY, "true"),
+            ("the marker comment drops the note", REFUSED_NOTE_MARKER, "true"),
+            ("the issue's note names no PR", REFUSED_NOTE_ISSUE_CALL,
+             'board_route_backstop.py" --refused-spec-note "${ROUTE_REASON:-}")"'),
+            ("a failed render is dropped silently", REFUSED_NOTE_WARNING, "::debug::x"),
+            ("push-pr reads no breach", REFUSED_NOTE_BREACH_ENV, "FINAL_DIFF_BREACH: ''"),
+            ("the note is added on a breach", REFUSED_NOTE_BREACH_GUARD, "if true; then"),
+            ("a resumed fix reads no recorded refusal", ROUTE_REASON_RECORD_CALL, "true)\""),
+            ("route-reason ignores this run's route", ROUTE_REASON_SAME_RUN, "if false; then"),
+            ("push-pr reads route's raw reason",
+             "explain-parts }}\n          " + REFUSED_NOTE_REASON_ENV,
+             "explain-parts }}\n          ROUTE_REASON: ${{ needs.route.outputs.reason }}"),
+            ("the final-diff backstop reads route's raw reason",
+             "decision }}\n          " + REFUSED_NOTE_REASON_ENV,
+             "decision }}\n          ROUTE_REASON: ${{ needs.route.outputs.reason }}"),
+            ("route-reason fetches to another file than it reads", ROUTE_REASON_FETCH,
+             '| jq -s \'.\' > "$RUNNER_TEMP/board-fix-comments.json"'),
+            ("a stall comment drops the note", STALL_NOTE_PREPEND, "true"),
+            ("a stall never asks for the note", STALL_NOTE_CALL,
+             'board_route_backstop.py" --refused-spec-note-stalled "")"')):
+        # The stall-note lines sit in both stall steps: each copy is
+        # mutated on its own.
+        want = len(STALL_STEPS) if old in (STALL_NOTE_PREPEND, STALL_NOTE_CALL) else 1
+        if workflow_text.count(old) != want:
+            failures += 1
+            print("::error::verify-board-route-backstop: mutation {0!r} no longer applies -- "
+                  "update it.".format(label))
+            continue
+        at = -1
+        for nth in range(want):
+            at = workflow_text.index(old, at + 1)
+            mutated = workflow_text[:at] + new + workflow_text[at + len(old):]
+            if not refused_spec_note_problems(mutated):
+                failures += 1
+                print("::error::verify-board-route-backstop: mutation {0!r} (copy {1}) was NOT "
+                      "caught.".format(label, nth + 1))
+            else:
+                print("[ok] mutation caught ({0}, copy {1})".format(label, nth + 1))
     for problem in (route_grounds_wiring_problems(board_loop_text())
-                    + blocked_work_problems(board_loop_text())):
+                    + blocked_work_problems(board_loop_text())
+                    + refused_spec_note_problems(board_loop_text())):
         failures += 1
         print("::error::verify-board-route-backstop: {0}".format(problem))
 
