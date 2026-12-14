@@ -30,6 +30,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -37,10 +38,11 @@ import board_merge  # noqa: E402
 import board_readiness  # noqa: E402
 import wc_board_status  # noqa: E402
 import lifecycle_merge_preconditions as lmp  # noqa: E402
-from wc_decided_alert_register import file_entry, touches_register  # noqa: E402
+from wc_decided_alert_register import file_entry, touches_register, whole_file_list  # noqa: E402
 import lifecycle_readiness  # noqa: E402
 import wc_lifecycle_review_marker  # noqa: E402
 import wc_shared_review  # noqa: E402
+import wc_text_only_change  # noqa: E402
 from board_item_marker import last_converged_review_head  # noqa: E402
 from board_triage import any_run_url_pattern  # noqa: E402
 from wc_session_record import DECISION_RECORD_PREFIXES  # noqa: E402
@@ -384,9 +386,46 @@ def _review_round_conditions(snap, bot_login, base_branch=None):
         return [_cond(name, "unmet", "the newest shared-reviewer round at this head (round {0}) is not "
                                      "confirmed by the run it names".format(record.get("round")))]
     if record.get("verdict") != "clean":
+        # The exemption's answers and open set are read from the confirmed
+        # artifact, never the comment: confirm_record compares only the
+        # verdict, and an edited comment keeps it.
+        artifact = (runs[run_id].get("artifact_purposes") or {}).get(
+            wc_shared_review.ARTIFACT_PREFIX + str(record.get("head_sha")))
+        if text_only_exempt_round(record) and text_only_exempt_round(artifact):
+            proof = snap.get("text_only")
+            if isinstance(proof, dict) and proof.get("ok") is True:
+                # Owner decision 2026-12-13 (#1635): see text_only_exempt_round().
+                return [_cond(name, "met")]
+            return [_cond(name, "unmet", "the shared reviewer's round {0} at this head reads undetermined, and "
+                                         "the change is not proven to be description text only ({1})".format(
+                                             record.get("round"),
+                                             (proof or {}).get("reason") or "not read"))]
         return [_cond(name, "unmet", "the shared reviewer's round {0} at this head reads {1}".format(
             record.get("round"), record.get("verdict")))]
     return [_cond(name, "met")]
+
+
+def text_only_exempt_round(record):
+    """Owner decision 2026-12-13 (the thread on #1635): a round that reads
+    `undetermined` stands in for `clean` only when its one gap is the check
+    that fails without the fix -- the problem is real and the change fixes
+    it, both upheld positively against a purpose the round had, and nothing
+    is open -- and the snapshot's `text_only` proof (wc_text_only_change)
+    shows the change is description text alone, which no check can fail
+    without. The reviewer itself still reads `undetermined` (spec 127
+    FR-014 is unchanged). `record` is a round record or the artifact's
+    wc_shared_review.artifact_purpose(); None is never exempt."""
+    if not isinstance(record, dict) or record.get("verdict") != "undetermined" or record.get("open_set"):
+        return False
+    # A comment record is shape-checked only on round, verdict and head
+    # (parse_records), so its purpose and answers may be any JSON value.
+    purpose = record.get("purpose") if isinstance(record.get("purpose"), dict) else {}
+    if not purpose.get("source"):
+        return False
+    answers = purpose.get("answers") if isinstance(purpose.get("answers"), dict) else {}
+    return (answers.get("problem_real") == wc_shared_review.POSITIVE
+            and answers.get("change_fixes") == wc_shared_review.POSITIVE
+            and answers.get("check_fails_without_fix") == wc_shared_review.UNDETERMINABLE)
 
 
 def _ci_definition_condition(snap):
@@ -1181,6 +1220,67 @@ def _read_shared_review_runs(repo, snap, bot_login, actions_token, not_read, as_
     return snap
 
 
+def _read_text_only_proof(repo, snap, bot_login, as_of=None, read_text=None, merge_commit=None):
+    """For a session fix PR whose deciding round is exempt-shaped
+    (text_only_exempt_round()): read each changed file at the merge base and
+    at the head and record wc_text_only_change's proof as `text_only`
+    ({ok, reason}). Any other PR gets no reads and `text_only` None. A read
+    that fails leaves that side None, so the proof fails closed; it never
+    makes the whole verdict not-read, since only this exemption uses it.
+    `merge_commit`, for a merged PR, is its merge commit ("" when unknown,
+    which proves nothing): the base side is then the merge base of its
+    first parent and the head, because once a merge commit lands the head
+    is an ancestor of the base branch, whose own merge base with it is the
+    head itself. A merge base equal to the head is never a proof."""
+    snap["text_only"] = None
+    comments = snap.get("comments")
+    if as_of and comments is not None:
+        comments = [c for c in comments if not _after((c or {}).get("created_at"), as_of)]
+    head = snap.get("headRefOid")
+    record = wc_shared_review.deciding_round(wc_shared_review.parse_records(comments, bot_login), head)
+    if record is None or not text_only_exempt_round(record):
+        return snap
+    files = whole_file_list(snap)
+    if files is None:
+        snap["text_only"] = {"ok": False, "reason": "the changed-file list was not read whole at the head"}
+        return snap
+    paths = wc_text_only_change.eligible_paths(files)
+    if paths is None:
+        snap["text_only"] = {"ok": False, "reason": "a changed file is not a workflow or action YAML file "
+                                                    "kept under its own name"}
+        return snap
+    read_text = read_text or (lambda path, ref: _gh_ok(
+        ["api", "-H", "Accept: application/vnd.github.raw",
+         "repos/{0}/contents/{1}?ref={2}".format(repo, urllib.parse.quote(path), ref)]))
+    try:
+        base_ref = snap.get("baseRefName")
+        if merge_commit is not None:
+            base_ref = (json.loads(_gh_ok(["api", "repos/{0}/commits/{1}".format(repo, merge_commit)]))
+                        .get("parents") or [{}])[0].get("sha") if merge_commit else None
+        merge_base = json.loads(_gh_ok(["api", "repos/{0}/compare/{1}...{2}?per_page=1".format(
+            repo, base_ref, head)])).get("merge_base_commit", {}).get("sha") if base_ref else None
+    except (subprocess.CalledProcessError, ValueError, AttributeError, TypeError):
+        merge_base = None
+    if not merge_base:
+        snap["text_only"] = {"ok": False, "reason": "the merge base was not read"}
+        return snap
+    if merge_base == head:
+        snap["text_only"] = {"ok": False, "reason": "the merge base is the head itself"}
+        return snap
+    changes = []
+    for path in paths:
+        sides = {}
+        for side, ref in (("base", merge_base), ("head", head)):
+            try:
+                sides[side] = read_text(path, ref)
+            except (subprocess.CalledProcessError, ValueError):
+                sides[side] = None
+        changes.append({"path": path, "base": sides["base"], "head": sides["head"]})
+    ok, reason = wc_text_only_change.description_only_change(changes)
+    snap["text_only"] = {"ok": ok, "reason": reason}
+    return snap
+
+
 def _extend_with_evidence(repo, snap, bot_login, not_read, base_branch=None, final_prefix="spec/",
                           spec_prefix="spec-draft/", actions_token=None):
     """Reviews, labels and the kind's evidence issue; each part that cannot be
@@ -1192,6 +1292,7 @@ def _extend_with_evidence(repo, snap, bot_login, not_read, base_branch=None, fin
     kind = _assign_once(snap, bot_login, final_prefix, spec_prefix, base_branch)
     if kind == "maintainer":
         _read_shared_review_runs(repo, snap, bot_login, actions_token, not_read)
+        _read_text_only_proof(repo, snap, bot_login)
     if kind == "final":
         try:
             snap["mergeable"] = json.loads(_gh_ok(["pr", "view", str(snap["number"]), "-R", repo, "--json",
@@ -1502,6 +1603,8 @@ def _merged_snapshot(repo, pull, bot_login, actions_token, final_prefix="spec/",
     kind = _assign_once(snap, bot_login, final_prefix, spec_prefix, base_branch)
     if kind == "maintainer":
         _read_shared_review_runs(repo, snap, bot_login, actions_token, not_read, as_of=pull.get("merged_at"))
+        _read_text_only_proof(repo, snap, bot_login, as_of=pull.get("merged_at"),
+                              merge_commit=pull.get("merge_commit_sha") or "")
     issue = linked_issue(kind, snap, repo)
     snap["issue_comments"] = snap["labels"] = snap["label_events"] = None
     if issue is not None:

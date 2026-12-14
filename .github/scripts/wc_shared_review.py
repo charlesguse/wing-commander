@@ -168,6 +168,14 @@ def artifact_verdict(zip_bytes, artifact_name):
     or None when it cannot be read. The record job writes the artifact's
     `record-<head>.md` from the same file it posts as the comment, so the
     two verdicts agree unless the comment was edited afterwards."""
+    return (artifact_purpose(zip_bytes, artifact_name) or {}).get("verdict")
+
+
+def artifact_purpose(zip_bytes, artifact_name):
+    """The parts of the artifact's round record a reader may decide on
+    beyond the verdict, read from the artifact and never from the comment
+    (which can be edited): {verdict, purpose: {source (bool), answers},
+    open_set (finding ids)}, or None when the record cannot be read."""
     head = str(artifact_name or "")[len(ARTIFACT_PREFIX):]
     try:
         with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
@@ -180,7 +188,13 @@ def artifact_verdict(zip_bytes, artifact_name):
     rec = _last_payload(body)
     if rec is None or rec.get("reviewer") != REVIEWER or rec.get("kind") == "handoff" or rec.get("head_sha") != head:
         return None
-    return rec.get("verdict") if rec.get("verdict") in VERDICTS else None
+    if rec.get("verdict") not in VERDICTS:
+        return None
+    purpose = rec.get("purpose") if isinstance(rec.get("purpose"), dict) else {}
+    answers = purpose.get("answers") if isinstance(purpose.get("answers"), dict) else {}
+    opened = rec.get("open_set") if isinstance(rec.get("open_set"), list) else [None]
+    return {"verdict": rec["verdict"], "purpose": {"source": bool(purpose.get("source")), "answers": dict(answers)},
+            "open_set": [str((f or {}).get("id") if isinstance(f, dict) else f) for f in opened]}
 
 
 def confirm_record(record, run, default_branch, repository=None):
@@ -1272,7 +1286,8 @@ def fetch_run_facts(repository, run_id, gh_runs, gh_zip=None):
     too.
 
     `artifact_verdicts` maps each `shared-review-<head>` artifact to the
-    verdict of the record inside it, which `gh_zip(args)` (the artifact's
+    verdict of the record inside it (`artifact_purposes` to its
+    artifact_purpose()), which `gh_zip(args)` (the artifact's
     zip as bytes) downloads. The verdict is None when the artifact is gone:
     listed as expired, a 404 or 410 on download, no zip reader given, or a
     zip with no well-formed record. A record whose artifact verdict is None
@@ -1293,15 +1308,17 @@ def fetch_run_facts(repository, run_id, gh_runs, gh_zip=None):
     # latest_round prefers.
     heads = sorted((a for a in listed if HEAD_ARTIFACT_RE.match(str(a.get("name") or ""))),
                    key=lambda a: (str(a.get("created_at") or ""), int(a["id"]) if str(a.get("id")).isdigit() else 0))
-    run["artifact_verdicts"] = {}
+    run["artifact_verdicts"], run["artifact_purposes"] = {}, {}
     for art in heads:
-        run["artifact_verdicts"][art["name"]] = _read_artifact_verdict(repository, art, gh_zip)
+        read = _read_artifact_purpose(repository, art, gh_zip)
+        run["artifact_verdicts"][art["name"]] = (read or {}).get("verdict")
+        run["artifact_purposes"][art["name"]] = read
     run["referenced_workflows"] = [w.get("path") for w in run.get("referenced_workflows") or []]
     return run
 
 
-def _read_artifact_verdict(repository, artifact, gh_zip):
-    """artifact_verdict() of one listed confirmation artifact; None when it
+def _read_artifact_purpose(repository, artifact, gh_zip):
+    """artifact_purpose() of one listed confirmation artifact; None when it
     is gone, GhReadError when the download failed for any other reason."""
     art_id = str(artifact.get("id") or "")
     if artifact.get("expired") or gh_zip is None or not art_id.isdigit():
@@ -1313,7 +1330,7 @@ def _read_artifact_verdict(repository, artifact, gh_zip):
         return None
     if not isinstance(data, (bytes, bytearray)):
         raise GhReadError("artifact download failed for " + str(artifact.get("name")))
-    return artifact_verdict(bytes(data), artifact.get("name"))
+    return artifact_purpose(bytes(data), artifact.get("name"))
 
 
 class GhReadError(RuntimeError):
