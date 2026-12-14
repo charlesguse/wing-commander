@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import unittest
 
@@ -175,6 +176,48 @@ class Text(unittest.TestCase):
     def test_body_has_marker_and_no_number(self):
         b = ap.body(self.CLS, {"summary": "fix it", "kind": "register_entry"})
         self.assertIn("<!-- alert-class: abcd fingerprint: ef01 -->", b)
+
+    @staticmethod
+    def fenced_region(body, needle):
+        """(fence, inner lines) of the code block holding `needle`, asserting
+        no inner line could close it (CommonMark: a closing fence is a line
+        of at least as many backticks, up to three spaces of indent)."""
+        lines = body.split("\n")
+        for i, line in enumerate(lines):
+            m = re.match(r"^(`{3,})text$", line)
+            if not m:
+                continue
+            fence = m.group(1)
+            j = lines.index(fence, i + 1)
+            inner = lines[i + 1:j]
+            for ln in inner:
+                closer = re.match(r"^ {0,3}(`+)\s*$", ln)
+                assert not (closer and len(closer.group(1)) >= len(fence)), ln
+            if needle in "\n".join(inner):
+                return fence, inner
+        return None, None
+
+    def test_summary_is_inert(self):
+        # T-MF65/66: a hostile summary renders inside a code block it cannot
+        # close, so no mention, link, HTML or markdown in it is live.
+        hostile = ("@someone see [x](https://example.invalid) <img src=x>\n"
+                   "```\n@after-fence ```` [y](https://example.invalid)\n"
+                   "   `````\n<b>bold</b>")
+        b = ap.body(self.CLS, {"summary": hostile, "kind": "remediation"})
+        fence, inner = self.fenced_region(b, "@someone")
+        self.assertIsNotNone(fence)
+        self.assertGreater(len(fence), 5)
+        self.assertEqual("\n".join(inner), hostile)
+        # Nothing hostile appears outside the block.
+        outside = b.replace("\n".join([fence + "text"] + inner + [fence]), "")
+        for bad in ("@", "](", "<img", "<b>", "@after-fence"):
+            self.assertNotIn(bad, outside, bad)
+        # An ordinary summary is still readable, in a plain three-backtick
+        # block, ahead of the rule and location.
+        b = ap.body(self.CLS, {"summary": "pin the action to a SHA",
+                               "kind": "remediation"})
+        self.assertIn("```text\npin the action to a SHA\n```\n", b)
+        self.assertLess(b.index("pin the action"), b.index("- rule:"))
 
     def test_body_with_number_raises(self):
         with self.assertRaises(ap.AlertNumberError):

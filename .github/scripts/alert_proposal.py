@@ -287,11 +287,21 @@ def title(rule_id, file_):
     return assert_no_alert_numbers(text)
 
 
+def inert_summary(summary):
+    """The agent-written summary as a fenced code block it cannot close
+    (T-MF65): the fence is one backtick longer than any backtick run in the
+    summary, so no mention, link, HTML or markdown in it renders live."""
+    text = str(summary)
+    runs = re.findall(r"`+", text)
+    fence = "`" * max(3, 1 + max((len(r) for r in runs), default=0))
+    return "{0}text\n{1}\n{0}".format(fence, text)
+
+
 def body(cls, proposal):
     """PR body: marker, summary, rule and location. Raises AlertNumberError
     when any part would carry an alert number."""
     loc = cls["location"]
-    lines = [proposal["summary"], "",
+    lines = [inert_summary(proposal["summary"]), "",
              "- rule: `{0}`".format(cls["rule_id"]),
              "- file: `{0}`".format(loc.get("file") or "(none)"),
              "- job: `{0}`".format(loc.get("job") or "(none)"),

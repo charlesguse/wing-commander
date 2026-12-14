@@ -98,6 +98,38 @@ class Gate(unittest.TestCase):
             ["test_alert_proposal"])
         self.assertIsNone(gate.shared_suites(gate.TESTS, "OTHER = []\n"))
 
+    def test_agent_tool_scope(self):
+        # T-MF63: the shipped agent job is scoped; each way of unscoping it
+        # is caught.
+        real = gate.load(gate.WORKFLOW)["jobs"]["agent"]
+        self.assertTrue(gate.agent_tool_scope_ok(real))
+
+        def job(allowed="Read(./**),Write(/t/p.json)",
+                denied="Bash,Read(//proc/**),Read(//sys/**),Read(//dev/**)",
+                args="--model m --permission-mode default --max-turns 3"):
+            return {"steps": [
+                {"uses": "./.github/actions/wing-commander-tool-args",
+                 "with": {"default-allowed-tools": allowed,
+                          "default-disallowed-tools": denied}},
+                {"uses": "anthropics/claude-code-action@v1",
+                 "with": {"claude_args": args}}]}
+        self.assertTrue(gate.agent_tool_scope_ok(job()))
+        for allowed in ("Read,Write(/t/p.json)", "Read(./**),Grep",
+                        "Read(./**),Glob", "Read(//**)", "Grep(./**)"):
+            self.assertFalse(gate.agent_tool_scope_ok(job(allowed=allowed)),
+                             allowed)
+        for gone in gate.DENIED_READS:
+            denied = "Bash,Read(//proc/**),Read(//sys/**),Read(//dev/**)"
+            self.assertFalse(gate.agent_tool_scope_ok(
+                job(denied=denied.replace("," + gone, ""))), gone)
+        for args in ("--model m --max-turns 3",
+                     "--permission-mode auto --max-turns 3",
+                     "--permission-mode defaultx"):
+            self.assertFalse(gate.agent_tool_scope_ok(job(args=args)), args)
+        self.assertFalse(gate.agent_tool_scope_ok({"steps": []}))
+        self.assertIn("agent-tool-scope", gate.check_job("agent", job(
+            allowed="Read,Grep,Glob")))
+
     def test_triggers(self):
         self.assertEqual(gate.check_triggers(
             {"on": {"schedule": [], "workflow_dispatch": {}}}), [])

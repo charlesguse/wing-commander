@@ -597,6 +597,15 @@ class Failures(Base):
                                                 "detail": "timed out"}])
         self.assertIn("precondition unevaluable (timed out)", text)
 
+    def test_verdict_unproven_is_never_dismissed(self):
+        # spec 150 T-MF69/70: an unproven verdict dismisses nothing; its
+        # alerts are left open for the owner and the run fails.
+        text = self.assert_left_open("left-open:precondition-unproven",
+                                     verdicts=[{"entry_id": "ex",
+                                                "verdict": "unproven",
+                                                "detail": "exit status 3"}])
+        self.assertIn("precondition unproven (exit status 3)", text)
+
     def test_failing_verdict_fails_the_run_with_no_open_alert(self):
         # SC-004: a precondition that stops passing is seen on the first
         # run after, not only once an alert of its rule appears.
@@ -793,6 +802,15 @@ class Untouched(Base):
                 side_effect=subprocess.TimeoutExpired("gh", 1)):
             rc, _, _ = d.Api("o/r")._gh(["api", "x"])
         self.assertEqual(rc, 1)
+
+    def test_unproven_exit_is_its_own_verdict(self):
+        # spec 150 T-MF69/70: exit 3 is "unproven", neither pass nor fail,
+        # and the verdicts file accepts it.
+        self.assertEqual(pc.run_precondition(
+            [sys.executable, "-c", "import sys; sys.exit(3)"]),
+            ("unproven", "exit status 3"))
+        self.assertIn("unproven", reg_mod.VERDICTS)
+        self.assertEqual(reg_mod.UNPROVEN_EXIT, 3)
 
     def test_normal_exit_reaps_leftover_grandchild(self):
         import os

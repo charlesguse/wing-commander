@@ -303,6 +303,14 @@ class Publish(unittest.TestCase):
         record = rec.apply(alert_class.empty_record(), o, "t")
         self.assertEqual(record["classes"][0]["state"], "failed")
 
+    def test_unproven_precondition_needs_the_owner(self):
+        # T-MF69/70: never a register-entry PR, never a settled refusal.
+        p = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "register_entry",
+             "summary": "x", "entry_id": "e",
+             "patch": diff(alert_proposal.REGISTER_PATH)}
+        out, git = self.run_pub(p, "unproven")
+        self.assertEqual((out, git.opened), ("needs-owner", []))
+
     def test_needs_owner_publishes_nothing(self):
         p = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "needs_owner",
              "summary": "x"}
@@ -619,6 +627,9 @@ class Precondition(unittest.TestCase):
             unev = lambda es, deadline=None: [  # noqa: E731
                 (es[0]["id"], "unevaluable", "")]
             self.assertEqual(pc.run_dap("new", reg, unev)[0], "unevaluable")
+            unproven = lambda es, deadline=None: [  # noqa: E731
+                (es[0]["id"], "unproven", "exit status 3")]
+            self.assertEqual(pc.run_dap("new", reg, unproven)[0], "unproven")
 
 
 def _added(path, text, old=None):
@@ -692,6 +703,30 @@ class PreconditionConfinement(unittest.TestCase):
         self.assertEqual((rc, v[0]["verdict"]), (0, "pass"))
         rc, v, _, _ = self.run_one("sys.exit(1)\n")
         self.assertEqual((rc, v[0]["verdict"]), (0, "fail"))
+
+    def test_unproven_ends_as_needs_owner_end_to_end(self):
+        # T-MF69/70: a precondition that exits UNPROVEN_EXIT is recorded as
+        # its own verdict; publish opens no register-entry PR for it and
+        # reports needs the owner, which holds the class.
+        rc, v, _, _ = self.run_one("sys.exit(3)\n")
+        self.assertEqual((rc, v[0]["verdict"]), (0, "unproven"))
+        c = cls("c" * 16)
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, c["class_key"] + ".json"), "w") as fh:
+                json.dump({"class_key": c["class_key"],
+                           "kind": "register_entry", "summary": "x",
+                           "entry_id": "e",
+                           "patch": diff(alert_proposal.REGISTER_PATH)}, fh)
+            vpath = os.path.join(d, "v.json")
+            with open(vpath, "w") as fh:
+                json.dump(v, fh)
+            git = FakeGit()
+            out = pub.process([c], d, pub.load_verdicts(vpath), git)
+        self.assertEqual(out[0]["outcome"], "needs-owner")
+        self.assertEqual(git.opened, [])
+        record = rec.apply(alert_class.empty_record(), out, "t")
+        self.assertEqual([e["class_key"] for e in record["classes"]],
+                         [c["class_key"]])
 
     def test_secret_shaped_env_is_not_seen(self):
         body = ("bad = [k for k in os.environ if k in ('WC_FAKE_TOKEN',"

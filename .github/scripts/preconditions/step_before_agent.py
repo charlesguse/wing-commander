@@ -17,9 +17,16 @@ so `uses:` inside a string, a `run:` block or a comment is not a step. An
 agent step is one that uses an `anthropics/` or `claude-code` action, or a
 local composite action (`uses: ./...`), which can wrap one.
 
+A later checkout redoes the named one only when it provably runs and
+fetches the same thing (T-MF68): it has no `if:` and no
+`continue-on-error:`, and the same `repository` and `ref` as the named
+step. A removal followed only by checkouts that fail that test proves
+nothing either way: the verdict is unproven.
+
     step_before_agent.py --workflow F --job J --step S [--root DIR]
 
-Exit 0 when proven, 1 when not, 2 when the job or step cannot be found.
+Exit 0 when proven, 1 when not, 3 (UNPROVEN_EXIT) when unproven, 2 when the
+job or step cannot be found.
 """
 from __future__ import annotations
 
@@ -32,6 +39,8 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _workflow  # noqa: E402
+# The unproven exit status has one home: the register module.
+from wc_decided_alert_register import UNPROVEN_EXIT  # noqa: E402
 
 AGENT = re.compile(r"^['\"]?(?:\./|[^\s'\"]*(?:anthropics/|claude-code))",
                    re.I)
@@ -213,14 +222,40 @@ def verdict(text, job, step):
     if not agents or any(i < at for i in agents):
         return 1
     first = agents[0]
-    wanted = targets(steps[at]["text"])
+    named = steps[at]["text"]
+    wanted = targets(named)
+    doubt = False
     # remove-and-redo between the step and the first agent step
     for i in range(at + 1, first):
         if removes(steps[i]["text"], wanted):
-            if any(is_checkout(steps[j]["text"])
-                   for j in range(i + 1, first)):
-                return 0
-    return 1
+            for j in range(i + 1, first):
+                text = steps[j]["text"]
+                if not is_checkout(text):
+                    continue
+                if redoes(text, named):
+                    return 0
+                # A checkout that may not run, may fail unnoticed, or may
+                # fetch something else proves nothing either way (T-MF68).
+                doubt = True
+    return UNPROVEN_EXIT if doubt else 1
+
+
+def _plain(value):
+    return None if value is None else value.strip().strip("'\"").strip()
+
+
+def redoes(checkout_text, named_text):
+    """True when a later checkout provably redoes the named one (T-MF68):
+    it has no `if:` and no `continue-on-error:` key, whatever their values,
+    and checks out the same `repository` and `ref` as the named step (both
+    absent counts as the same)."""
+    lines = _lines(checkout_text)
+    if _key(lines, "if") is not None \
+            or _key(lines, "continue-on-error") is not None:
+        return False
+    mine, theirs = _lines(named_text), lines
+    return all(_plain(_with_value(mine, k)) == _plain(_with_value(theirs, k))
+               for k in ("repository", "ref"))
 
 
 def main(argv=None):

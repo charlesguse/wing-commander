@@ -1,0 +1,17 @@
+jobs:
+  agent:
+    permissions:
+      contents: read
+    steps:
+      - uses: ./.github/actions/wing-commander-turn-ceiling
+        with:
+          intended-turns: '40'
+      - id: tool-args
+        uses: ./.github/actions/wing-commander-tool-args
+        with:
+          default-allowed-tools: "Read,Grep,Glob,Write(/tmp/proposals/x.json)"
+          default-disallowed-tools: "WebSearch,WebFetch,Bash,Edit"
+      - uses: anthropics/claude-code-action@v1
+        with:
+          claude_args: >-
+            --max-turns ${{ steps.ceiling.outputs.ceiling }}

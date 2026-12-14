@@ -42,8 +42,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # The register path, its format and the verdicts file have one home
 # (CLAUDE.md "Shared logic has exactly one home").
 from wc_decided_alert_register import (  # noqa: E402
-    BUDGET_SPENT, COMMIT_RE, REGISTER_PATH, VERDICTS_FILE, RegisterError,
-    emit, is_paused, read_register, validate_register, verdicts_document)
+    BUDGET_SPENT, COMMIT_RE, REGISTER_PATH, UNPROVEN_EXIT, VERDICTS_FILE,
+    RegisterError, emit, is_paused, read_register, validate_register, verdicts_document)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_REGISTER = REPO_ROOT / REGISTER_PATH
@@ -63,7 +63,8 @@ NO_COMMIT = "0" * 40
 def run_precondition(argv, timeout=PRECONDITION_TIMEOUT, cwd=None, env=None,
                      preexec_fn=None):
     """Return (verdict, detail): ('pass', 'exit status 0'), ('fail',
-    'exit status 1'), or 'unevaluable' when it cannot start, times out,
+    'exit status 1'), ('unproven', 'exit status 3'), or 'unevaluable' when
+    it cannot start, times out,
     loses its exit status or exits with any other status. Never raises.
     `cwd` (default the repository root), `env` and `preexec_fn` let a
     caller confine the child (alert_proposals_precondition.py, T-MF47)."""
@@ -112,6 +113,10 @@ def run_precondition(argv, timeout=PRECONDITION_TIMEOUT, cwd=None, env=None,
         return "pass", detail
     if code == 1:
         return "fail", detail
+    if code == UNPROVEN_EXIT:
+        # Ran, and could not prove its fact either way (spec 150, T-MF69):
+        # its own outcome, never a pass and never a settled fail.
+        return "unproven", detail
     return "unevaluable", detail
 
 

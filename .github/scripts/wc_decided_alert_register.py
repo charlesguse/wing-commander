@@ -291,8 +291,13 @@ def validate_register(data):
 # --- the verdicts file (preconditions job -> dismiss job) -------------------
 #
 # {"register_sha256": "<64 hex>", "commit": "<40 hex>",
-#  "verdicts": [{"entry_id": str, "verdict": "pass"|"fail"|"unevaluable",
+#  "verdicts": [{"entry_id": str,
+#                "verdict": "pass"|"fail"|"unproven"|"unevaluable",
 #                "detail": one of DETAIL_RE's forms}, ...]}
+#
+# "unproven" (exit UNPROVEN_EXIT, spec 150 T-MF69) is a precondition that
+# ran and could not prove its fact either way: never a pass, never a
+# settled fail; it holds the class for the owner.
 #
 # The dismiss job reads it strictly as data: every key and type is checked,
 # nothing in it is executed, and `detail` is limited to the fixed forms
@@ -305,7 +310,9 @@ def validate_register(data):
 # unmoved accepts them: they are that commit's).
 
 VERDICTS_FILE = "verdicts.json"
-VERDICTS = ("pass", "fail", "unevaluable")
+VERDICTS = ("pass", "fail", "unproven", "unevaluable")
+# A precondition script's exit status for "unproven" (0 pass, 1 fail).
+UNPROVEN_EXIT = 3
 BUDGET_SPENT = "not run: the run's time budget is spent"
 DETAIL_RE = re.compile(
     r"^(?:exit status -?[0-9]{1,3}|timed out|could not start|"

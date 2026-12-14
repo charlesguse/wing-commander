@@ -318,6 +318,10 @@ def run_dap(entry_id, register_path=None, evaluate=None, deadline=None,
         return "pass", "ok"
     if verdict == "fail":
         return "fail", "precondition did not pass"
+    if verdict == "unproven":
+        # T-MF69: its own outcome, never a pass; publish holds the class
+        # for the owner.
+        return "unproven", "precondition could not prove its fact"
     return "unevaluable", "precondition could not be evaluated"
 
 

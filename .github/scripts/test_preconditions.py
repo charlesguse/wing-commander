@@ -23,9 +23,60 @@ def _text(name):
     return (FIX / name).read_text(encoding="utf-8")
 
 
+UNPROVEN = 3
+
+
 class NoActionsCache(unittest.TestCase):
-    def test_passes_on_this_repository(self):
-        self.assertEqual(cache.main(["--root", str(REPO)]), 0)
+    def test_this_repository_is_unproven(self):
+        # T-MF67: this repository uses actions off the allowlist (local
+        # composites, claude-code-action) and no caching: unproven, never a
+        # pass.
+        self.assertEqual(cache.main(["--root", str(REPO)]), UNPROVEN)
+        self.assertEqual(cache.UNPROVEN_EXIT, UNPROVEN)
+
+    def test_allowlist_only_passes(self):
+        # T-MF67/70: only allowlisted actions and no cache input: pass.
+        self.assertEqual(self._tree(
+            "      - uses: actions/checkout@v7\n"
+            "        with:\n          persist-credentials: false\n"
+            "      - name: Up\n        uses: 'actions/upload-artifact@v7'\n"
+            "      - uses: actions/download-artifact@v8  # pinned\n"
+            "      - uses: actions/setup-python@v6\n"
+            "      - run: echo uses-nothing\n"), 0)
+
+    def test_allowlisted_action_with_cache_input_does_not_pass(self):
+        # T-MF67/70: a cache or *-cache input on an allowlisted action.
+        for key, value, want in (("cache", "pip", 1),
+                                 ("package-manager-cache", "true", 1),
+                                 ("cache", "false", UNPROVEN),
+                                 ("no-cache", "true", UNPROVEN)):
+            got = self._tree(
+                "      - uses: actions/setup-python@v6\n        with:\n"
+                "          {0}: {1}\n".format(key, value))
+            self.assertEqual(got, want, (key, value))
+            self.assertNotEqual(got, 0)
+
+    def test_unknown_action_is_unproven(self):
+        # T-MF67/70: any action off the allowlist is unproven, whatever it
+        # is: third-party, local, docker, a reusable workflow, a lookalike.
+        for uses in ("some-org/some-action@v1", "./.github/actions/x",
+                     "docker://alpine:3", "actions/github-script@v8",
+                     "actions/checkout-evil@v1", "evil/actions/checkout@v1",
+                     "actions/checkout", "${{ inputs.action }}",
+                     "anthropics/claude-code-action@v1"):
+            self.assertEqual(self._tree(
+                "      - uses: actions/checkout@v7\n"
+                "      - uses: {0}\n".format(uses)), UNPROVEN, uses)
+        tmp = self._root(
+            "on: workflow_dispatch\njobs:\n  call:\n"
+            "    uses: ./.github/workflows/other.yml\n")
+        self.assertEqual(cache.main(["--root", tmp]), UNPROVEN)
+
+    def test_caching_found_beats_unproven(self):
+        # A definite cache hit is a fail even beside an unknown action.
+        self.assertEqual(self._tree(
+            "      - uses: some-org/x@v1\n"
+            "      - uses: actions/cache@v4\n"), 1)
 
     def test_fails_on_fixture(self):
         self.assertEqual(cache.main(["--root", str(FIX / "cache-root")]), 1)
@@ -54,17 +105,19 @@ class NoActionsCache(unittest.TestCase):
     def test_setup_uv_enable_cache_fails(self):
         self.assertEqual(cache.main(["--root", str(FIX / "cache-uv-root")]), 1)
 
-    def _tree(self, steps):
+    def _root(self, text):
         import tempfile
         tmp = tempfile.mkdtemp()
         self.addCleanup(__import__("shutil").rmtree, tmp)
         wf = Path(tmp) / ".github" / "workflows"
         wf.mkdir(parents=True)
-        (wf / "w.yml").write_text(
+        (wf / "w.yml").write_text(text, encoding="utf-8")
+        return tmp
+
+    def _tree(self, steps):
+        return cache.main(["--root", self._root(
             "on: workflow_dispatch\njobs:\n  run:\n"
-            "    runs-on: ubuntu-latest\n    steps:\n" + steps,
-            encoding="utf-8")
-        return cache.main(["--root", tmp])
+            "    runs-on: ubuntu-latest\n    steps:\n" + steps)])
 
     def test_default_caching_setup_action_fails(self):
         # T-MF36: setup-go and setup-node cache with no cache input at all.
@@ -77,8 +130,9 @@ class NoActionsCache(unittest.TestCase):
                 "        with:\n          version: 1\n".format(action)),
                 1, action)
 
-    def test_default_caching_setup_action_disabled_passes(self):
-        # T-MF36: the same steps with caching explicitly off are not hits.
+    def test_default_caching_setup_action_disabled_is_not_a_hit(self):
+        # T-MF36: the same steps with caching explicitly off are not hits;
+        # since T-MF67 they are off the allowlist, so unproven, not a pass.
         for action, key, off in (
                 ("actions/setup-go@v5", "cache", "false"),
                 ("actions/setup-node@v5", "package-manager-cache", "false"),
@@ -87,7 +141,7 @@ class NoActionsCache(unittest.TestCase):
             self.assertEqual(self._tree(
                 "      - name: Set up\n        uses: {0}\n        with:\n"
                 "          {1}: {2}  # off\n".format(action, key, off)),
-                0, action)
+                UNPROVEN, action)
         self.assertEqual(self._tree(
             "      - uses: actions/setup-python@v5\n"), 0)
         # off in another step does not cover this one
@@ -237,6 +291,58 @@ class StepBeforeAgent(unittest.TestCase):
         self.assertFalse(order.removes(
             '- name: Clean\n  if: always()\n  run: rm -rf "$GITHUB_WORKSPACE"',
             {"$GITHUB_WORKSPACE"}))
+
+    @staticmethod
+    def _redo_job(first_with="", redo_keys="", redo_with=""):
+        return ("on: workflow_dispatch\njobs:\n  run:\n"
+                "    runs-on: ubuntu-latest\n    steps:\n"
+                "      - name: Check out head\n"
+                "        uses: actions/checkout@v5\n" + first_with +
+                "      - name: Clean\n"
+                "        run: rm -rf \"$GITHUB_WORKSPACE\"\n"
+                "      - name: Check out again\n" + redo_keys +
+                "        uses: actions/checkout@v5\n" + redo_with +
+                "      - name: Agent\n"
+                "        uses: anthropics/claude-code-action@v1\n")
+
+    def test_later_checkout_counts_only_when_provable(self):
+        # T-MF68/70: a redo with an `if:`, with `continue-on-error`, or of
+        # another repository or ref is not counted; the shape is unproven.
+        self.assertEqual(order.UNPROVEN_EXIT, UNPROVEN)
+        self.assertEqual(order.verdict(self._redo_job(), "run",
+                                       "Check out head"), 0)
+        same = ("        with:\n          repository: o/r\n"
+                "          ref: main  # pinned\n")
+        self.assertEqual(order.verdict(self._redo_job(
+            same, "", same.replace("main  # pinned", "'main'")), "run",
+            "Check out head"), 0)
+        for keys, redo_with, first_with in (
+                ("        if: always()\n", "", ""),
+                ("        if: false\n", "", ""),
+                ("        continue-on-error: true\n", "", ""),
+                ("        continue-on-error: false\n", "", ""),
+                ("", "        with:\n          repository: other/repo\n", ""),
+                ("", "        with:\n          ref: other\n", ""),
+                ("", "", "        with:\n          ref: ${{ github.head_ref }}\n"),
+                ("", "        with:\n          ref: a\n",
+                 "        with:\n          ref: b\n")):
+            text = self._redo_job(first_with, keys, redo_with)
+            self.assertEqual(order.verdict(text, "run", "Check out head"),
+                             UNPROVEN, (keys, redo_with, first_with))
+        self.assertFalse(order.redoes(
+            "- uses: actions/checkout@v5\n  if: always()",
+            "- uses: actions/checkout@v5"))
+        self.assertTrue(order.redoes("- uses: actions/checkout@v5",
+                                     "- uses: actions/checkout@v5"))
+
+    def test_main_reports_unproven(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "w.yml").write_text(self._redo_job(
+                "", "        if: always()\n"), encoding="utf-8")
+            self.assertEqual(order.main(["--workflow", "w.yml", "--job", "run",
+                                         "--step", "Check out head",
+                                         "--root", tmp]), UNPROVEN)
 
     def test_missing_step_unevaluable(self):
         self.assertEqual(

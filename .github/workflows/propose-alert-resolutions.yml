@@ -201,8 +201,12 @@ jobs:
         id: tool-args
         uses: ./.github/actions/wing-commander-tool-args
         with:
-          default-allowed-tools: "Read,Grep,Glob,Write(/${{ runner.temp }}/proposals/${{ matrix.cls.key }}.json)"
-          default-disallowed-tools: "WebSearch,WebFetch,ScheduleWakeup,Monitor,SendMessage,Bash,Edit"
+          # Read is scoped to the workspace and Grep and Glob get no allow
+          # rule, the way shared-review's find step does it -- see
+          # shared-pr-reviewer.yml. The agent step pins
+          # --permission-mode default for the same reason.
+          default-allowed-tools: "Read(./**),Write(/${{ runner.temp }}/proposals/${{ matrix.cls.key }}.json)"
+          default-disallowed-tools: "WebSearch,WebFetch,ScheduleWakeup,Monitor,SendMessage,Bash,Edit,Read(//proc/**),Read(//sys/**),Read(//dev/**)"
           step-label: "propose-alert-resolutions.agent"
 
       - name: Diagnose the class
@@ -217,6 +221,7 @@ jobs:
           github_token: ${{ github.token }}
           claude_args: >-
             --model ${{ steps.model.outputs.model }}
+            --permission-mode default
             --max-turns ${{ steps.ceiling.outputs.ceiling }}
             --allowedTools "${{ steps.tool-args.outputs.allowed-tools }}"
             --disallowedTools "${{ steps.tool-args.outputs.disallowed-tools }}"

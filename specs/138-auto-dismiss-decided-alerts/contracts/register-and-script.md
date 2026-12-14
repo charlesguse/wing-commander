@@ -26,8 +26,11 @@ Flags (test-only): `--register PATH`, `--out PATH` (replaces
 
 Runs every valid entry's precondition (argv, no shell, from the repository
 root, output discarded, its process group killed when it ends): exit 0 is
-`pass`, exit 1 is `fail`, and a program that cannot start, a timeout, a lost
-exit status or any other status is `unevaluable`. Each runs for at most
+`pass`, exit 1 is `fail`, exit 3 (`UNPROVEN_EXIT`) is `unproven` -- the
+precondition ran and could not prove its fact either way, which is never a
+pass and holds the class for the owner (spec 150, T-MF69) -- and a program
+that cannot start, a timeout, a lost exit status or any other status is
+`unevaluable`. Each runs for at most
 600 s, and all of them together for at most 15 minutes
 (`PRECONDITION_BUDGET`); one reached after that is not run and is
 `unevaluable`, so the verdicts file and the summary are written before the
@@ -66,7 +69,9 @@ verdicts file with `read_verdicts`. An open alert is dismissed only when its
 entry is valid in this read, the file's `register_sha256` matches this
 read's register, its `commit` matches this job's own checkout, and the
 entry's record says `pass`. A valid entry with no record is `unevaluable`.
-A `fail` or `unevaluable` entry fails the run whether or not its rule has
+An `unproven` entry's open alerts are left open as
+`left-open:precondition-unproven`, for the owner.
+A `fail`, `unproven` or `unevaluable` entry fails the run whether or not its rule has
 an open alert (FR-005, SC-004). A missing, unreadable or malformed file, a record
 naming no valid entry, an extra key, a wrong type, a duplicate record, a
 hash mismatch or a commit mismatch (`main` moved between the jobs, or

@@ -151,6 +151,12 @@ def process(selected, proposals_dir, verdicts, api):
         if kind == "needs_owner":
             out["outcome"] = "needs-owner"
             continue
+        if kind == "register_entry" and verdicts.get(key) == "unproven":
+            # T-MF69: a precondition that could not prove its fact opens no
+            # register-entry PR and settles nothing: the class is the
+            # owner's.
+            out["outcome"] = "needs-owner"
+            continue
         if kind == "register_entry" and verdicts.get(key) != "pass":
             # Only a precondition that ran and failed settles the class
             # (FR-012a). One that could not be evaluated (timed out, or no

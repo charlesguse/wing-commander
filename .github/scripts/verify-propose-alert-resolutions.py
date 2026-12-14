@@ -6,7 +6,9 @@ FR-010, FR-015, US4). Asserts, on the parsed workflow:
   - exactly the six jobs, each with its exact permissions;
   - `agent` holds the model credential and no App/write token, runs under
     wing-commander-turn-ceiling at 40 turns and hands `--max-turns` the
-    ceiling output;
+    ceiling output; its Read is scoped to the workspace, Grep and Glob have
+    no allow rule, /proc, /sys and /dev are denied and the agent step pins
+    `--permission-mode default` (T-MF63);
   - `precondition` has no token, secret, id-token or `environment:`;
   - `publish` has no model credential and no agent step;
   - no fork checkout; `security-events: write` appears in no job here (it
@@ -52,6 +54,7 @@ TESTS = ["test_alert_class", "test_alert_proposal", "test_alert_proposals_jobs",
 # fixture file -> the check name it must trip
 EXPECT = {
     "agent-write-token.yml": "agent-no-write-token",
+    "agent-unscoped-read.yml": "agent-tool-scope",
     "publish-model-credential.yml": "publish-no-model-credential",
     "outsider-trigger.yml": "triggers",
     "precondition-token.yml": "precondition-no-credential",
@@ -92,6 +95,50 @@ def timeout_problem(minutes):
         minutes * 60 < precondition_worst_case() + TIMEOUT_MARGIN
 
 
+def _rules(spec):
+    """Split a comma-separated tool list, keeping commas inside parens."""
+    out, depth, cur = [], 0, ""
+    for ch in str(spec or ""):
+        if ch == "," and depth == 0:
+            out.append(cur.strip())
+            cur = ""
+            continue
+        depth += {"(": 1, ")": -1}.get(ch, 0)
+        cur += ch
+    if cur.strip():
+        out.append(cur.strip())
+    return out
+
+
+# T-MF63: the agent's Read is scoped to the workspace, Grep and Glob get no
+# allow rule, /proc, /sys and /dev are denied, and the agent step pins
+# --permission-mode default -- as shared-review's find step does.
+DENIED_READS = ("Read(//proc/**)", "Read(//sys/**)", "Read(//dev/**)")
+
+
+def agent_tool_scope_ok(job):
+    """True when the agent job's tool args and permission mode are scoped."""
+    steps = [s for s in job.get("steps") or [] if isinstance(s, dict)]
+    args = [s.get("with") or {} for s in steps
+            if str(s.get("uses", "")).endswith("wing-commander-tool-args")]
+    agents = [s.get("with") or {} for s in steps
+              if "claude-code-action" in str(s.get("uses", ""))]
+    if len(args) != 1 or not agents:
+        return False
+    allowed = _rules(args[0].get("default-allowed-tools"))
+    denied = _rules(args[0].get("default-disallowed-tools"))
+    for rule in allowed:
+        tool = rule.split("(", 1)[0]
+        if tool in ("Grep", "Glob"):
+            return False
+        if tool == "Read" and not rule.startswith("Read(./"):
+            return False
+    if any(d not in denied for d in DENIED_READS):
+        return False
+    return all(re.search(r"--permission-mode\s+default(\s|$)",
+                         str(a.get("claude_args", ""))) for a in agents)
+
+
 def check_job(name, job, wf_text=""):
     """Problems (check names) for one job dict."""
     out, text = [], _text(job)
@@ -112,6 +159,8 @@ def check_job(name, job, wf_text=""):
                 or "'40'" not in text.replace('"40"', "'40'") \
                 or "outputs.ceiling" not in text or "--max-turns" not in text:
             out.append("turn-ceiling")
+        if not agent_tool_scope_ok(job):
+            out.append("agent-tool-scope")
     if name == "precondition":
         if timeout_problem(job.get("timeout-minutes")):
             out.append("precondition-timeout")

@@ -379,6 +379,10 @@ def process(entries, problems, alerts, api, dry_run, verdicts,
             if outcome == "fail":
                 row["alerts"].append((n, "left-open:precondition-failed"))
                 result["failed"] = True
+            elif outcome == "unproven":
+                # T-MF69: never dismissed; held for the owner.
+                row["alerts"].append((n, "left-open:precondition-unproven"))
+                result["failed"] = True
             elif outcome != "pass":
                 row["alerts"].append((n, "left-open:precondition-unevaluable"))
                 result["failed"] = True
