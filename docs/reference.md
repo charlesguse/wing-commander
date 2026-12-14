@@ -199,7 +199,7 @@ A comment on a lifecycle *issue* is not handled here: it starts clarify.
 | Reported but not filed | `denied-tool`, `narrative-drift`, `trusted-file-tampered`, and a spec branch's red gate suite (`gate-suite-failure`, `gate-self-test-failure`): the lifecycle issue carries it, and a suite red on `main` is the red-main handoff's |
 | Usage window exhausted | one `usage-limit` issue instead of a finding per stalled run |
 | Turn-budget trend | flags a stage whose runs keep reaching their turn budget. It looks at the stage's last 10 runs and raises a trend finding: `watch` at 3 runs in a row at or over budget, `elevated` when any run in that window used 0.6 or more of the hard stop, `critical` when both hold (`WING_COMMANDER_TURN_BUDGET_*`) |
-| Watching itself | `wing-commander-8b-watchdog-self.yml` checks each watchdog run with no agent; a chain of the watchdog inspecting itself stops writing after 3 (`WING_COMMANDER_WATCHDOG_SELF_DISPATCH_CAP`) |
+| Watching itself | `wing-commander-8b-watchdog-self.yml` checks each watchdog run with no agent. A failed check files one `pipeline-defect` issue per distinct failure, comments on it when the failure repeats (also while it is `board:stalled`, and reopening it if it had closed), and closes it when a later run checks out healthy. A chain of the watchdog inspecting itself stops writing after 3 (`WING_COMMANDER_WATCHDOG_SELF_DISPATCH_CAP`) |
 | Haiku shadow trial | off. Setting `WING_COMMANDER_DIAGNOSE_SHADOW_SINCE` runs `claude-haiku-5-5` beside diagnose (turn budget 8) for 102 days from that date or 300 compared runs. It is recorded and acts on nothing. Its summary gives a verdict from 50 compared runs |
 | Kill switch | `WING_COMMANDER_WATCHDOG_PAUSED` |
 
