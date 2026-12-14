@@ -1106,6 +1106,16 @@ def hold_helper_failures():
        rc == 0 and out == "held" and "for `.github/workflows/y.yml` to main" in body
        and "unchecked" in body and "route (workflow-scope hold)" in summary,
        "rc={0} calls={1!r}".format(rc, calls))
+    for refused in (True, False):
+        rc, out, calls, summary, _ = _run_hold(
+            ["--site", "route", "--can-push-workflows", "false"] + base,
+            decision={"spec_refused": refused,
+                      "measured": {"workflow_paths": [".github/workflows/x.yml"]}})
+        body = calls[-1][-1] if calls else ""
+        ck("route's hold comment {0} the refused-spec note when spec_refused is {1}".format(
+               "carries" if refused else "omits", refused),
+           rc == 0 and out == "held" and ("spec_ungrounded" in body) == refused,
+           "rc={0} calls={1!r}".format(rc, calls))
     rc, out, calls, summary, _ = _run_hold(["--site", "fix", "--can-push-workflows", "false"] + base,
                                            wf, fail_on="edit")
     ck("a failed label add posts nothing and fails (#604)",

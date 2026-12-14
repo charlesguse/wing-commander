@@ -2458,6 +2458,9 @@ jobs:
           if [ "$verdict" != "spec" ]; then
             if [ "$verdict" = "hold" ]; then
               echo "board-loop: route verdict is hold (reason: $reason) -- no spec proposal is filed; the next step holds the issue for a maintainer." >> "$GITHUB_STEP_SUMMARY"
+              if [ "$(jq -r '.decision.spec_refused // false' "$RUNNER_TEMP/board-route-decision.json")" = "true" ]; then
+                echo "board-loop: the route agent proposed a spec but named no trade-off, stages or clarify questions (spec_ungrounded); the hold reason above is the one that won -- whoever releases the hold should know a spec was asked for." >> "$GITHUB_STEP_SUMMARY"
+              fi
             elif [ "$verdict" = "fix-one-decision" ]; then
               echo "board-loop: route verdict is fix-one-decision (reason: $reason) -- the question is asked on the backlog issue; no spec proposal is filed and the line is not worked until it is answered (specs/149)." >> "$GITHUB_STEP_SUMMARY"
             elif [ "$verdict" = "defer" ]; then
