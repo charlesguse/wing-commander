@@ -426,6 +426,12 @@ ROUTE_REASON_ENV = {"ROUTE_RESULT": "${{ needs.route.result }}",
 ROUTE_REASON_SAME_RUN = 'if [ "${ROUTE_RESULT:-}" = "success" ]; then'
 ROUTE_REASON_RECORD_CALL = ('board_route_backstop.py" --refused-spec-on-record '
                             '"$RUNNER_TEMP/board-fix-route-comments.json" "$BOT_LOGIN" "$BRANCH")"')
+# Code review of #1641, pass 3: the comments are fetched to the file the
+# record call reads, and every step that reads the reason (the PR's note
+# and the final-diff backstop's answered_option check) reads route-reason's
+# output, after it -- route's raw output is empty on a resumed fix.
+ROUTE_REASON_FETCH = '| jq -s \'.\' > "$RUNNER_TEMP/board-fix-route-comments.json"'
+ROUTE_REASON_READERS = ("push-pr", "final-diff-backstop")
 STALL_STEPS = ("Comment the failing gate on the issue (fixer, gate suite red)",
                "Hold a fix the fixer made no change for (fix)")
 STALL_NOTE_CALL = ('board_route_backstop.py" --refused-spec-note-stalled "${ROUTE_REASON:-}" '
@@ -502,6 +508,19 @@ def route_reason_problems(doc):
     if ROUTE_REASON_RECORD_CALL not in code:
         problems.append("board-loop.yml fix route-reason: does not read a resumed fix's reason "
                         "back from the issue (#1490)")
+    if ROUTE_REASON_FETCH not in code:
+        problems.append("board-loop.yml fix route-reason: does not fetch the comments to the file "
+                        "it reads (#1490)")
+    for reader in ROUTE_REASON_READERS:
+        if reader not in ids:
+            problems.append("board-loop.yml fix: no {0} step (#1490)".format(reader))
+            continue
+        if ids.index(reader) < ids.index(ROUTE_REASON_STEP):
+            problems.append("board-loop.yml fix {0}: runs before route-reason (#1490)".format(reader))
+        if ("ROUTE_REASON: " + str((steps[ids.index(reader)].get("env") or {}).get("ROUTE_REASON"))
+                != REFUSED_NOTE_REASON_ENV):
+            problems.append("board-loop.yml fix {0}: env ROUTE_REASON is not route-reason's -- "
+                            "route's own is empty on a resumed fix (#1490)".format(reader))
     for name in STALL_STEPS:
         if name not in names:
             problems.append("board-loop.yml fix: no step {0!r} (#1490)".format(name))
@@ -1473,6 +1492,11 @@ def run():
             ("push-pr reads route's raw reason",
              "explain-parts }}\n          " + REFUSED_NOTE_REASON_ENV,
              "explain-parts }}\n          ROUTE_REASON: ${{ needs.route.outputs.reason }}"),
+            ("the final-diff backstop reads route's raw reason",
+             "decision }}\n          " + REFUSED_NOTE_REASON_ENV,
+             "decision }}\n          ROUTE_REASON: ${{ needs.route.outputs.reason }}"),
+            ("route-reason fetches to another file than it reads", ROUTE_REASON_FETCH,
+             '| jq -s \'.\' > "$RUNNER_TEMP/board-fix-comments.json"'),
             ("a stall comment drops the note", STALL_NOTE_PREPEND, "true"),
             ("a stall never asks for the note", STALL_NOTE_CALL,
              'board_route_backstop.py" --refused-spec-note-stalled "")"')):

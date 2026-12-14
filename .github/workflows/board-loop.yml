@@ -3552,7 +3552,7 @@ jobs:
         env:
           BASE_SHA: ${{ steps.base.outputs.base-sha }}
           ROUTE_VERDICT: ${{ needs.route.outputs.decision }}
-          ROUTE_REASON: ${{ needs.route.outputs.reason }}
+          ROUTE_REASON: ${{ steps.route-reason.outputs.reason }}
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
           ISSUE_NUMBER: ${{ needs.select.outputs.issue-number }}
           BOT_LOGIN: ${{ steps.ctx.outputs.bot-slug }}[bot]
