@@ -3646,6 +3646,7 @@ jobs:
           BASE_SHA: ${{ steps.base.outputs.base-sha }}
           EXPLAIN_JSON: ${{ needs.fix-agent.outputs.explain-parts }}
           ROUTE_REASON: ${{ needs.route.outputs.reason }}
+          FINAL_DIFF_BREACH: ${{ steps.final-diff-backstop.outputs.breach }}
         run: |
           set -euo pipefail
           # specs/130: fix-agent's explanation parts; one-line fallback for
@@ -3676,7 +3677,14 @@ jobs:
           # #1490: a spec the backstop refused (spec_ungrounded) says so on
           # the PR and on the issue's marker comment, not only in the run
           # summary. board_route_backstop.refused_spec_note() is the one home.
-          refused_note="$(python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_route_backstop.py" --refused-spec-note "${ROUTE_REASON:-}")" || refused_note=""
+          # Not on a final-diff breach: the post-push-breach step files the
+          # spec-proposal itself, so the note's "file a spec-proposal" would
+          # ask for a duplicate. A render failure warns, never drops silently.
+          refused_note=""
+          if [ "${FINAL_DIFF_BREACH:-}" != "true" ]; then
+            refused_note="$(python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_route_backstop.py" --refused-spec-note "${ROUTE_REASON:-}")" \
+              || { echo "::warning::board-loop fix: the refused-spec note could not be rendered (route reason '${ROUTE_REASON:-}') -- the PR and the issue open without it (#1490)."; refused_note=""; }
+          fi
           [ -z "$refused_note" ] || pr_body="$(printf '%s\n\n%s' "$pr_body" "$refused_note")"
           # specs/130 FR-004: the body's short summary of the explanation.
           # wc_message_parts.py is the one home; its exit 2 is the
@@ -3725,7 +3733,11 @@ jobs:
           marker="$(python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_item_marker.py" --step review --pr "$pr_number" --branch "$BRANCH" --base-sha "$BASE_SHA")" \
             || { echo "::error::board-loop fix: PR #$pr_number is open but its review marker could not be rendered -- nothing is posted on issue #$ISSUE_NUMBER (#786)."; exit 1; }
           if [ -n "$refused_note" ]; then
-            printf '%s\n\n%s\n' "$refused_note" "$marker" > "$RUNNER_TEMP/board-fix-marker.txt"
+            # The issue's copy names the PR (and the backlog line): there,
+            # "this PR" alone points at nothing.
+            issue_note="$(python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_route_backstop.py" --refused-spec-note "${ROUTE_REASON:-}" "$pr_url" "${BOARD_LINE_ID:-}")" \
+              || { echo "::warning::board-loop fix: the issue's refused-spec note could not be rendered -- posting the PR body's copy (#1490)."; issue_note="$refused_note"; }
+            printf '%s\n\n%s\n' "$issue_note" "$marker" > "$RUNNER_TEMP/board-fix-marker.txt"
           else
             echo "$marker" > "$RUNNER_TEMP/board-fix-marker.txt"
           fi

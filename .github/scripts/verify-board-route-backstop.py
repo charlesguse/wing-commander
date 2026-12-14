@@ -400,10 +400,18 @@ NO_CHANGE_BRANCHES = (('if [ "$rc" -eq 1 ]; then', 'echo "held=false" >> "$GITHU
 NO_CHANGE_RUN_LABEL = "steps.no-change-hold.outputs.held == 'true' && 'fix: no change (held)'"
 
 
-REFUSED_NOTE_CALL = 'board_route_backstop.py" --refused-spec-note "${ROUTE_REASON:-}"'
+REFUSED_NOTE_CALL = 'board_route_backstop.py" --refused-spec-note "${ROUTE_REASON:-}")"'
 REFUSED_NOTE_REASON_ENV = "ROUTE_REASON: ${{ needs.route.outputs.reason }}"
 REFUSED_NOTE_BODY = "pr_body=\"$(printf '%s\\n\\n%s' \"$pr_body\" \"$refused_note\")\""
-REFUSED_NOTE_MARKER = "printf '%s\\n\\n%s\\n' \"$refused_note\" \"$marker\" > \"$RUNNER_TEMP/board-fix-marker.txt\""
+REFUSED_NOTE_MARKER = "printf '%s\\n\\n%s\\n' \"$issue_note\" \"$marker\" > \"$RUNNER_TEMP/board-fix-marker.txt\""
+# Code review of #1641, pass 1: the issue's copy names the PR and the
+# backlog line; a render failure warns; a final-diff breach (which files
+# its own spec-proposal) gets no note asking for one.
+REFUSED_NOTE_ISSUE_CALL = ('board_route_backstop.py" --refused-spec-note "${ROUTE_REASON:-}" '
+                           '"$pr_url" "${BOARD_LINE_ID:-}")"')
+REFUSED_NOTE_WARNING = "::warning::board-loop fix: the refused-spec note could not be rendered"
+REFUSED_NOTE_BREACH_ENV = "FINAL_DIFF_BREACH: ${{ steps.final-diff-backstop.outputs.breach }}"
+REFUSED_NOTE_BREACH_GUARD = 'if [ "${FINAL_DIFF_BREACH:-}" != "true" ]; then'
 
 
 def refused_spec_note_problems(workflow_text):
@@ -427,9 +435,16 @@ def refused_spec_note_problems(workflow_text):
     problems = []
     if "ROUTE_REASON: " + str(env.get("ROUTE_REASON")) != REFUSED_NOTE_REASON_ENV:
         problems.append("board-loop.yml fix push-pr: env ROUTE_REASON is not route's reason (#1490)")
+    if "FINAL_DIFF_BREACH: " + str(env.get("FINAL_DIFF_BREACH")) != REFUSED_NOTE_BREACH_ENV:
+        problems.append("board-loop.yml fix push-pr: env FINAL_DIFF_BREACH is not the final-diff "
+                        "backstop's breach (#1490)")
     for needle, what in ((REFUSED_NOTE_CALL, "does not ask refused_spec_note() for the note"),
                          (REFUSED_NOTE_BODY, "does not add the note to the PR body"),
-                         (REFUSED_NOTE_MARKER, "does not put the note in the issue's marker comment")):
+                         (REFUSED_NOTE_ISSUE_CALL, "does not name the PR and line in the issue's note"),
+                         (REFUSED_NOTE_MARKER, "does not put the note in the issue's marker comment"),
+                         (REFUSED_NOTE_WARNING, "drops a note that failed to render without a warning"),
+                         (REFUSED_NOTE_BREACH_GUARD,
+                          "adds the note on a final-diff breach, which files its own spec-proposal")):
         if needle not in code:
             problems.append("board-loop.yml fix push-pr: {0} (#1490)".format(what))
     if code.find(REFUSED_NOTE_BODY) > code.find("gh pr create") >= 0:
@@ -1272,6 +1287,25 @@ def run():
         failures += 1
         print("::error::verify-board-route-backstop: grounds_line() did not truncate long "
               "grounds (got {0} chars).".format(len(long_grounds)))
+    for args, want_rc, want_out in (
+            (["spec_ungrounded"], 0, refused_spec_note("spec_ungrounded")),
+            (["spec_ungrounded", "https://github.com/o/r/pull/7", "L-3"], 0,
+             refused_spec_note("spec_ungrounded") + " Fix PR for backlog line L-3: "
+             "https://github.com/o/r/pull/7"),
+            (["spec_ungrounded", "https://github.com/o/r/pull/7", ""], 0,
+             refused_spec_note("spec_ungrounded") + " Fix PR: https://github.com/o/r/pull/7"),
+            (["under_threshold", "https://github.com/o/r/pull/7"], 0, ""),
+            ([""], 0, ""),
+            ([], 2, "")):
+        proc = subprocess.run(
+            [sys.executable, "-I", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                 "board_route_backstop.py"),
+             "--refused-spec-note"] + args, capture_output=True, text=True, check=False)
+        if proc.returncode != want_rc or proc.stdout.strip() != want_out:
+            failures += 1
+            print("::error::verify-board-route-backstop: board_route_backstop.py --refused-spec-note "
+                  "{0!r} exited {1} with {2!r}, want {3} with {4!r} (#1490).".format(
+                      args, proc.returncode, proc.stdout.strip(), want_rc, want_out))
     for reason, want in (("spec_ungrounded", True), ("under_threshold", False),
                          ("agent_proposed_spec", False), ("", False), (None, False)):
         if bool(refused_spec_note(reason)) != want:
@@ -1285,7 +1319,12 @@ def run():
              "explain-parts }}\n          ROUTE_REASON: ''"),
             ("push-pr never asks for the note", REFUSED_NOTE_CALL, 'board_route_backstop.py" --refused-spec-note ""'),
             ("the PR body drops the note", REFUSED_NOTE_BODY, "true"),
-            ("the marker comment drops the note", REFUSED_NOTE_MARKER, "true")):
+            ("the marker comment drops the note", REFUSED_NOTE_MARKER, "true"),
+            ("the issue's note names no PR", REFUSED_NOTE_ISSUE_CALL,
+             'board_route_backstop.py" --refused-spec-note "${ROUTE_REASON:-}")"'),
+            ("a failed render is dropped silently", REFUSED_NOTE_WARNING, "::debug::x"),
+            ("push-pr reads no breach", REFUSED_NOTE_BREACH_ENV, "FINAL_DIFF_BREACH: ''"),
+            ("the note is added on a breach", REFUSED_NOTE_BREACH_GUARD, "if true; then")):
         if workflow_text.count(old) != 1:
             failures += 1
             print("::error::verify-board-route-backstop: mutation {0!r} no longer applies -- "

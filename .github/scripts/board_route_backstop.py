@@ -854,26 +854,36 @@ REFUSED_SPEC_NOTE = (
     "a design decision, close this PR and file a spec-proposal.")
 
 
-def refused_spec_note(route_reason):
+def refused_spec_note(route_reason, pr_url="", line_id=""):
     """REFUSED_SPEC_NOTE when route() refused the agent's own spec
-    (`spec_ungrounded`), else "". Fixed text: no agent output reaches it."""
-    return REFUSED_SPEC_NOTE if route_reason == "spec_ungrounded" else ""
+    (`spec_ungrounded`), else "". Fixed text: no agent output reaches it.
+    The issue's copy passes `pr_url` (and a backlog line's `line_id`): on
+    the issue, "this PR" names nothing, and the Maintenance backlog issue
+    carries many lines (code review of #1641, pass 1)."""
+    if route_reason != "spec_ungrounded":
+        return ""
+    if not pr_url:
+        return REFUSED_SPEC_NOTE
+    where = " for backlog line {0}".format(line_id) if line_id else ""
+    return "{0} Fix PR{1}: {2}".format(REFUSED_SPEC_NOTE, where, pr_url)
 
 
 def main(argv=None):
     """board-loop.yml's route job calls route()/route_final_diff() via a
     small inline Python snippet that supplies measure_backstop() (shelling
     out to the composite) and the checkout's own file contents. The one
-    command-line entry is `--refused-spec-note REASON`, which the fix job's
-    "Open the PR" step uses to print refused_spec_note() (#1490)."""
+    command-line entry is `--refused-spec-note REASON [PR_URL [LINE_ID]]`,
+    which the fix job's "Open the PR" step uses to print
+    refused_spec_note() (#1490)."""
     argv = sys.argv[1:] if argv is None else argv
-    if len(argv) == 2 and argv[0] == "--refused-spec-note":
-        note = refused_spec_note(argv[1])
+    if 2 <= len(argv) <= 4 and argv[0] == "--refused-spec-note":
+        note = refused_spec_note(*argv[1:])
         if note:
             print(note)
         sys.exit(0)
     if argv:
-        print("usage: board_route_backstop.py [--refused-spec-note REASON]", file=sys.stderr)
+        print("usage: board_route_backstop.py [--refused-spec-note REASON [PR_URL [LINE_ID]]]",
+              file=sys.stderr)
         sys.exit(2)
     sys.exit(0)
 
