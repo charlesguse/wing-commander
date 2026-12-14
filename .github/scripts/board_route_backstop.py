@@ -26,6 +26,8 @@ literal "inputs:/outputs:" wording, chosen because `secrets:` sits in the
 same block and is just as much a deliberate-act boundary -- Principle VII)
 or a `wing-commander-*` composite's top-level `inputs:`/`outputs:` keys.
 """
+import json
+import os
 import re
 import sys
 import unicodedata
@@ -847,44 +849,98 @@ def route_final_diff(route_decision, final_diff, board_max_files, board_max_line
 # it the only trace was a GITHUB_STEP_SUMMARY line: the fix PR and the
 # issue's marker comment read like any fix, so a wrongly refused spec
 # merged with no sign an override happened.
-REFUSED_SPEC_NOTE = (
+REFUSED_SPEC_LEAD = (
     "Route note: the route agent proposed a spec for this item but named no "
     "trade-off, stages or clarify questions, so the backstop refused the spec "
-    "(reason `spec_ungrounded`) and routed the item as this fix. If it needs "
-    "a design decision, close this PR and file a spec-proposal.")
+    "(reason `spec_ungrounded`) and routed the item as ")
+REFUSED_SPEC_NOTE = (REFUSED_SPEC_LEAD + "this fix. If it needs a design decision, "
+                     "close this PR and file a spec-proposal.")
 
 
-def refused_spec_note(route_reason, pr_url="", line_id=""):
-    """REFUSED_SPEC_NOTE when route() refused the agent's own spec
+def refused_spec_note(route_reason, pr_url="", line_id="", stalled=False):
+    """The note when route() refused the agent's own spec
     (`spec_ungrounded`), else "". Fixed text: no agent output reaches it.
-    The issue's copy passes `pr_url` (and a backlog line's `line_id`): on
+    The PR body's copy is REFUSED_SPEC_NOTE. The issue's copy names the PR
+    (`pr_url`) and a backlog line's `line_id` in the sentence itself: on
     the issue, "this PR" names nothing, and the Maintenance backlog issue
-    carries many lines (code review of #1641, pass 1)."""
+    carries many lines (code review of #1641, passes 1 and 2). A stall
+    comment (`stalled`, no PR yet) carries it too, so a resumed fix, whose
+    run has no route reason, can read it back (refused_spec_on_record())."""
     if route_reason != "spec_ungrounded":
         return ""
+    where = " (backlog line {0})".format(line_id) if line_id else ""
+    if stalled:
+        return ("{0}a fix{1}. If it needs a design decision, file a spec-proposal "
+                "rather than letting this fix resume.".format(REFUSED_SPEC_LEAD, where))
     if not pr_url:
         return REFUSED_SPEC_NOTE
-    where = " for backlog line {0}".format(line_id) if line_id else ""
-    return "{0} Fix PR{1}: {2}".format(REFUSED_SPEC_NOTE, where, pr_url)
+    return ("{0}fix PR {1}{2}. If it needs a design decision, close that PR and file a "
+            "spec-proposal.".format(REFUSED_SPEC_LEAD, pr_url, where))
+
+
+def refused_spec_on_record(issue_comments, bot_login, branch):
+    """True when the newest loop-authored comment whose board-item marker
+    names `branch` opens with the refused-spec note. A fix resumed in a
+    later run (select's step=fix off a stalled marker) skips route, so
+    route's reason is empty there; the stall comment that marker sits in
+    is where the refusal was recorded (code review of #1641, pass 2).
+    Only the newest such comment counts: an earlier attempt on the same
+    branch name says nothing about this one."""
+    from board_item_marker import is_loop_marker_author, read_marker_payload
+    if not branch:
+        return False
+    newest = None
+    for comment in issue_comments or []:
+        if not is_loop_marker_author(comment, bot_login):
+            continue
+        body = comment.get("body") or ""
+        marker = read_marker_payload(body)
+        if not marker or marker.get("branch") != branch:
+            continue
+        created = comment.get("created_at") or ""
+        if newest is None or created >= newest[0]:
+            newest = (created, body)
+    return newest is not None and newest[1].startswith(REFUSED_SPEC_LEAD)
+
+
+USAGE = ("usage: board_route_backstop.py [--refused-spec-note REASON [PR_URL [LINE_ID]] | "
+         "--refused-spec-note-stalled REASON [LINE_ID] | "
+         "--refused-spec-on-record COMMENTS_JSON BOT_LOGIN BRANCH]")
 
 
 def main(argv=None):
     """board-loop.yml's route job calls route()/route_final_diff() via a
     small inline Python snippet that supplies measure_backstop() (shelling
-    out to the composite) and the checkout's own file contents. The one
-    command-line entry is `--refused-spec-note REASON [PR_URL [LINE_ID]]`,
-    which the fix job's "Open the PR" step uses to print
-    refused_spec_note() (#1490)."""
+    out to the composite) and the checkout's own file contents. The
+    command-line entries serve the fix job (#1490):
+    `--refused-spec-note REASON [PR_URL [LINE_ID]]` and
+    `--refused-spec-note-stalled REASON [LINE_ID]` print
+    refused_spec_note(); `--refused-spec-on-record COMMENTS_JSON BOT_LOGIN
+    BRANCH` prints `spec_ungrounded` when refused_spec_on_record() holds
+    (exit 2 when the comments file cannot be read)."""
     argv = sys.argv[1:] if argv is None else argv
+    note = None
     if 2 <= len(argv) <= 4 and argv[0] == "--refused-spec-note":
         note = refused_spec_note(*argv[1:])
-        if note:
-            print(note)
-        sys.exit(0)
-    if argv:
-        print("usage: board_route_backstop.py [--refused-spec-note REASON [PR_URL [LINE_ID]]]",
-              file=sys.stderr)
+    elif 2 <= len(argv) <= 3 and argv[0] == "--refused-spec-note-stalled":
+        note = refused_spec_note(argv[1], line_id=(argv[2] if len(argv) == 3 else ""), stalled=True)
+    elif len(argv) == 4 and argv[0] == "--refused-spec-on-record":
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        try:
+            with open(argv[1], encoding="utf-8") as fh:
+                comments = json.load(fh)
+            if not isinstance(comments, list):
+                raise ValueError("not a list")
+        except (OSError, ValueError) as exc:
+            print("board_route_backstop.py: cannot read {0} ({1})".format(argv[1], exc),
+                  file=sys.stderr)
+            sys.exit(2)
+        note = "spec_ungrounded" if refused_spec_on_record(comments, argv[2], argv[3]) else ""
+    elif argv:
+        print(USAGE, file=sys.stderr)
         sys.exit(2)
+    if note:
+        print(note)
     sys.exit(0)
 
 

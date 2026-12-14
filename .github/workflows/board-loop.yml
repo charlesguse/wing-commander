@@ -3299,6 +3299,37 @@ jobs:
           set -euo pipefail
           printf 'branch=%s\nbase-sha=%s\n' "$BRANCH" "$BASE_SHA" >> "$GITHUB_OUTPUT"
 
+      # #1490: route's reason, for the refused-spec note. A fix resumed in
+      # a later run (step=fix off a stalled marker) skips route, so its
+      # reason is read back from the stall comment that recorded the
+      # refusal -- board_route_backstop.refused_spec_on_record(). A failed
+      # read warns and gives no reason, never fails the fix.
+      - name: Read route's reason (this run's route, or the stall comment on a resume)
+        id: route-reason
+        env:
+          GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
+          ISSUE_NUMBER: ${{ needs.select.outputs.issue-number }}
+          BRANCH: ${{ steps.base.outputs.branch }}
+          BOT_LOGIN: ${{ steps.ctx.outputs.bot-slug }}[bot]
+          ROUTE_RESULT: ${{ needs.route.result }}
+          ROUTE_REASON: ${{ needs.route.outputs.reason }}
+        run: |
+          set -uo pipefail
+          if [ "${ROUTE_RESULT:-}" = "success" ]; then
+            printf 'reason=%s\n' "${ROUTE_REASON:-}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          reason=""
+          if gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" --paginate \
+               --jq '.[] | {body, created_at, user: {login: .user.login, type: .user.type}}' \
+               | jq -s '.' > "$RUNNER_TEMP/board-fix-route-comments.json"; then
+            reason="$(python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_route_backstop.py" --refused-spec-on-record "$RUNNER_TEMP/board-fix-route-comments.json" "$BOT_LOGIN" "$BRANCH")" \
+              || { echo "::warning::board-loop fix: issue #$ISSUE_NUMBER's comments could not be read for a refused spec -- a resumed fix opens without the refused-spec note (#1490)."; reason=""; }
+          else
+            echo "::warning::board-loop fix: issue #$ISSUE_NUMBER's comments could not be fetched -- a resumed fix opens without the refused-spec note (#1490)."
+          fi
+          printf 'reason=%s\n' "$reason" >> "$GITHUB_OUTPUT"
+
       # contracts/workspace-bundle.md, consumer 2: the fixer's commits,
       # restored from the bundle fix-agent uploaded and refused unless HEAD
       # is exactly fix-agent's own head-sha output. A failure here fails
@@ -3339,18 +3370,25 @@ jobs:
           FIX_BRANCH: ${{ steps.base.outputs.branch }}
           BASE_SHA: ${{ steps.base.outputs.base-sha }}
           FIRST_FAILURE: ${{ steps.gate-suite.outputs.first-failure }}
+          ROUTE_REASON: ${{ steps.route-reason.outputs.reason }}
         run: |
           set -uo pipefail
           # #604: board:stalled before the stalled marker -- see board_item_marker.py.
           marker="$(python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_item_marker.py" --step stalled --branch "$FIX_BRANCH" --base-sha "$BASE_SHA" --issue "$ISSUE_NUMBER" --add-label "board:stalled")" \
             || { echo "::error::board-loop fix (gate suite red): board:stalled could not be added to issue #$ISSUE_NUMBER -- no stalled marker is posted (#604)."; exit 1; }
+          # #1490: a refused spec's note opens the stall comment, where a
+          # resumed fix reads it back (step route-reason).
+          stall_note="$(python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_route_backstop.py" --refused-spec-note-stalled "${ROUTE_REASON:-}" "${BOARD_LINE_ID:-}")" \
+            || { echo "::warning::board-loop fix: the stall comment's refused-spec note could not be rendered (#1490)."; stall_note=""; }
           # FR-011 -- see triage's own comment on this idiom above.
           # #580: the failing line comes from the gate suite on the fixer
           # agent's own branch, so it is posted inside a fence
           # (fenced_section(), #562's one fencing helper).
           failure="$(python3 -I -c "import os, sys; sys.path.insert(0, os.path.join(os.environ['RUNNER_TEMP'], 'wc-pristine', 'scripts')); from board_spec_request_body import fenced_section; print(fenced_section('First failing gate (gate suite output, shown as text):', os.environ['FIRST_FAILURE'], 4000))")" \
             || failure="(the failing gate could not be rendered)"
-          gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --body "$(printf 'The fixer'"'"'s branch failed the local gate suite before any push -- nothing was pushed, no PR was opened:\n\n%s\n\n%s' "$failure" "$marker")" \
+          body="$(printf 'The fixer'"'"'s branch failed the local gate suite before any push -- nothing was pushed, no PR was opened:\n\n%s\n\n%s' "$failure" "$marker")"
+          [ -z "$stall_note" ] || body="$(printf '%s\n\n%s' "$stall_note" "$body")"
+          gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --body "$body" \
             || { echo "::error::board-loop fix (gate suite red): board:stalled was applied to issue #$ISSUE_NUMBER but the stalled-marker comment could not be posted."; exit 1; }
           python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_item_marker.py" --record-stall-summary --issue "$ISSUE_NUMBER" --from-step "fix (gate suite red)"
 
@@ -3401,6 +3439,7 @@ jobs:
           BASE_SHA: ${{ steps.base.outputs.base-sha }}
           EXPLAIN_JSON: ${{ needs.fix-agent.outputs.explain-parts }}
           AGENT_VERDICT: ${{ needs.fix-agent.outputs.agent-verdict }}
+          ROUTE_REASON: ${{ steps.route-reason.outputs.reason }}
         run: |
           set -uo pipefail
           rc=0
@@ -3426,7 +3465,12 @@ jobs:
           [ -n "$waits" ] || waits="(the fixer gave no reason)"
           reason="$(WAITS="$waits" python3 -I -c "import os, sys; sys.path.insert(0, os.path.join(os.environ['RUNNER_TEMP'], 'wc-pristine', 'scripts')); from board_spec_request_body import fenced_section; print(fenced_section('The fixer\'s reason (agent output, shown as text):', os.environ['WAITS'], 4000))")" \
             || reason="(the fixer's reason could not be rendered)"
-          gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --body "$(printf 'The fixer made no change on its branch (a file it added and left empty counts as none) -- the fix waits on work not yet on main, main already carries it, or nothing could be built. Nothing was pushed, no PR was opened:\n\n%s\n\n%s' "$reason" "$marker")" \
+          # #1490: as the gate-suite-red stall comment above.
+          stall_note="$(python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_route_backstop.py" --refused-spec-note-stalled "${ROUTE_REASON:-}" "${BOARD_LINE_ID:-}")" \
+            || { echo "::warning::board-loop fix: the stall comment's refused-spec note could not be rendered (#1490)."; stall_note=""; }
+          body="$(printf 'The fixer made no change on its branch (a file it added and left empty counts as none) -- the fix waits on work not yet on main, main already carries it, or nothing could be built. Nothing was pushed, no PR was opened:\n\n%s\n\n%s' "$reason" "$marker")"
+          [ -z "$stall_note" ] || body="$(printf '%s\n\n%s' "$stall_note" "$body")"
+          gh issue comment "$ISSUE_NUMBER" -R "$GITHUB_REPOSITORY" --body "$body" \
             || { echo "::error::board-loop fix (no change): board:stalled was applied to issue #$ISSUE_NUMBER but the stalled-marker comment could not be posted."; exit 1; }
           python3 -I "$RUNNER_TEMP/wc-pristine/scripts/board_item_marker.py" --record-stall-summary --issue "$ISSUE_NUMBER" --from-step "fix (no change)"
           echo "held=true" >> "$GITHUB_OUTPUT"
@@ -3645,7 +3689,7 @@ jobs:
           BRANCH: ${{ steps.base.outputs.branch }}
           BASE_SHA: ${{ steps.base.outputs.base-sha }}
           EXPLAIN_JSON: ${{ needs.fix-agent.outputs.explain-parts }}
-          ROUTE_REASON: ${{ needs.route.outputs.reason }}
+          ROUTE_REASON: ${{ steps.route-reason.outputs.reason }}
           FINAL_DIFF_BREACH: ${{ steps.final-diff-backstop.outputs.breach }}
         run: |
           set -euo pipefail
