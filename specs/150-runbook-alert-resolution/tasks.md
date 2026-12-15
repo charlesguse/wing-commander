@@ -583,3 +583,11 @@ Owner decision (2026-12-15) on PR #1629. Keep the fail-closed design: no unprove
 
 - [ ] T-MF92 `.github/scripts/dismiss_decided_alerts.py`: remove the dead `result["failed"] = True` under `if outcome != "pass" and not opened:` (after the row is built). That line is reached only when `unreadable` is non-empty, and the `if unreadable:` check above has already set `failed`. Or restructure so every branch that sets `failed` can be reached. Either way, `failed` must still be set for every non-pass outcome (fail-closed).
 - [ ] T-MF93 Add tests in the existing dismiss-decided-alerts unit tests that cover each remaining branch that sets `failed`, and assert that `failed` is true in each: (i) a non-pass outcome with no opened alert and no unreadable alert; (ii) a non-pass outcome with no opened alert and an unreadable alert; (iii) an unreadable alert alongside a pass outcome. Add a branch-coverage assertion or test so a branch that sets `failed` and can never be reached is caught. Run the gates for the changed files by name.
+
+## Maintainer Feedback (PR #1629, proposal path single source, 2026-12-15)
+
+Owner request (2026-12-15) on PR #1629. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [ ] T-MF94 `.github/workflows/propose-alert-resolutions.yml` agent job: compute the proposal path (`${{ runner.temp }}/proposals/<KEY>.json`) once, as a step output or env value, and use that single value both in the agent's `Write(...)` allowance and in the prompt text.
+- [ ] T-MF95 Add an assertion to the nearest existing gate (for example `verify-propose-alert-resolutions.py`) that the `Write(...)` allowance path and the prompt path come from the same value and agree. Update the Gate 27 contract row in `specs/010-reusable-pipeline/contracts/stage-interfaces.md` so it stays in step with the new allowance shape.
+- [ ] T-MF96 Add tests that fail without T-MF94 and T-MF95: a gate fixture whose allowance and prompt paths differ fails the gate, and the real workflow passes. Run the touched gates by name, including Gate 27, and apply the `review-step-gating` skill if any `if:` changes.
