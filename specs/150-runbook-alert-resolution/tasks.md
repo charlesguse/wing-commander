@@ -576,3 +576,10 @@ Owner decision (2026-12-15) on PR #1629, at head e743344. Keep the fail-closed d
 
 - [ ] T-MF90 `.github/scripts/preconditions/step_before_agent.py` `removes()`: stop splitting on `&`, `|` and `;` alone. An `rm` counts as an unconditional removal only when it is its own command: not joined by `&&` or `||`, not inside an `if`, and in a step with no `continue-on-error` and no step-level `if:`. Every other shape returns "unproven", never a pass.
 - [ ] T-MF91 Add tests that fail without T-MF90: `cond && rm -rf $GITHUB_WORKSPACE`, `cond || rm -rf ...`, an `rm` inside `if ...; then ... fi`, an `rm` step with `continue-on-error: true`, and an `rm` step with a step `if:` each return unproven. A bare unconditional `rm -rf $GITHUB_WORKSPACE` step still counts. The conditional cases must fail on e743344. Run the gates for the changed files by name.
+
+## Maintainer Feedback (PR #1629, dead failed branch in dismiss_decided_alerts, 2026-12-15)
+
+Owner decision (2026-12-15) on PR #1629. Keep the fail-closed design: no unproven case may pass. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [ ] T-MF92 `.github/scripts/dismiss_decided_alerts.py`: remove the dead `result["failed"] = True` under `if outcome != "pass" and not opened:` (after the row is built). That line is reached only when `unreadable` is non-empty, and the `if unreadable:` check above has already set `failed`. Or restructure so every branch that sets `failed` can be reached. Either way, `failed` must still be set for every non-pass outcome (fail-closed).
+- [ ] T-MF93 Add tests in the existing dismiss-decided-alerts unit tests that cover each remaining branch that sets `failed`, and assert that `failed` is true in each: (i) a non-pass outcome with no opened alert and no unreadable alert; (ii) a non-pass outcome with no opened alert and an unreadable alert; (iii) an unreadable alert alongside a pass outcome. Add a branch-coverage assertion or test so a branch that sets `failed` and can never be reached is caught. Run the gates for the changed files by name.
