@@ -262,7 +262,8 @@ class Publish(unittest.TestCase):
         out, git = self.run_pub(p)
         self.assertEqual(out, "proposed-remediation")
         branch, title, body = git.opened[0]
-        self.assertEqual(branch, "alert-proposal/aaaaaaaaaaaaaaaa")
+        self.assertEqual(branch,
+                         "alert-proposal/aaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb")
         self.assertFalse(alert_proposal.has_alert_number(title + body))
 
     def test_missing_and_malformed_are_failures(self):
@@ -381,6 +382,10 @@ class Publish(unittest.TestCase):
                 raise subprocess.TimeoutExpired(args, 180)
             if args[:3] == ["gh", "pr", "create"]:
                 opened.append(args)
+            if args[:3] == ["gh", "pr", "list"]:
+                none = Proc()
+                none.stdout = "[]"
+                return none
             return Proc()
         with tempfile.TemporaryDirectory() as d:
             for c, extra in ((a, "slow.txt"), (b, "")):
@@ -422,9 +427,12 @@ class Publish(unittest.TestCase):
         class Proc:
             returncode, stdout, stderr = 0, "base123\n", ""
 
+        class NoPrs:
+            returncode, stdout, stderr = 0, "[]", ""
+
         def fake_run(args, **kw):
             calls.append((args, kw))
-            return Proc()
+            return NoPrs() if args[:3] == ["gh", "pr", "list"] else Proc()
 
         with mock.patch.dict(os.environ, {"GH_TOKEN": "tok123"}), \
                 mock.patch.object(pub.subprocess, "run", fake_run):
@@ -452,6 +460,63 @@ class Publish(unittest.TestCase):
                                  "http.https://github.com/.extraheader")
             else:
                 self.assertIsNone(kw.get("env"))
+
+    def test_changed_fingerprint_gets_a_new_branch(self):
+        # T-MF87: the same class under a changed fingerprint must not reuse
+        # (and force-push over) the branch of the draft for the old one.
+        branches = []
+        for fp in ("bbbbbbbbbbbbbbbb", "cccccccccccccccc"):
+            git = FakeGit()
+            p = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "remediation",
+                 "summary": "x", "patch": diff(FILE)}
+            with tempfile.TemporaryDirectory() as d:
+                open(os.path.join(d, "aaaaaaaaaaaaaaaa.json"), "w").write(
+                    json.dumps(p))
+                pub.process([cls(fp=fp)], d, {}, git)
+            branches.append(git.opened[0][0])
+        self.assertNotEqual(branches[0], branches[1])
+        self.assertEqual(branches[1],
+                         "alert-proposal/aaaaaaaaaaaaaaaa-cccccccccccccccc")
+
+    def _open_with_prs(self, pr_list):
+        from unittest import mock
+        calls = []
+
+        class Proc:
+            def __init__(self, rc=0, out="base123\n"):
+                self.returncode, self.stdout, self.stderr = rc, out, ""
+
+        def fake_run(args, **kw):
+            calls.append(args)
+            if args[:3] == ["gh", "pr", "list"]:
+                return Proc(*pr_list)
+            return Proc()
+
+        with mock.patch.object(pub.subprocess, "run", fake_run):
+            ok, detail = pub.Api().open_draft("b", "p", "t", "body")
+        return ok, detail, calls
+
+    def test_open_pr_on_branch_is_never_force_pushed(self):
+        # T-MF88: an open PR on the head branch: no push, no `gh pr create`
+        # (which would fail every day), and the class is not a failure.
+        ok, detail, calls = self._open_with_prs((0, '[{"number": 7}]'))
+        self.assertTrue(ok)
+        self.assertEqual(detail, "open PR exists")
+        self.assertNotIn(["git", "push"], [a[:2] for a in calls])
+        self.assertNotIn(["gh", "pr", "create"], [a[:3] for a in calls])
+        self.assertNotIn(["git", "checkout", "-B"], [a[:3] for a in calls])
+
+    def test_unreadable_open_pr_check_never_pushes(self):
+        # Fail closed: a list that errors or cannot be parsed is a failure.
+        for pr_list in ((1, ""), (0, "not json"), (0, "{}")):
+            ok, _, calls = self._open_with_prs(pr_list)
+            self.assertFalse(ok, pr_list)
+            self.assertNotIn(["git", "push"], [a[:2] for a in calls])
+
+    def test_no_open_pr_pushes(self):
+        ok, _, calls = self._open_with_prs((0, "[]"))
+        self.assertTrue(ok)
+        self.assertIn(["git", "push"], [a[:2] for a in calls])
 
 
 class Precondition(unittest.TestCase):
@@ -676,6 +741,72 @@ class Precondition(unittest.TestCase):
             unproven = lambda es, deadline=None: [  # noqa: E731
                 (es[0]["id"], "unproven", "exit status 3")]
             self.assertEqual(pc.run_dap("new", reg, unproven)[0], "unproven")
+
+    def test_no_private_root_is_unproven_and_runs_nothing(self):
+        # T-MF97/98: with no private copy, run_dap never falls back to the
+        # live checkout: the verdict is unproven and no precondition runs.
+        from unittest import mock
+        import alert_proposals_precondition as pc
+        ran = []
+
+        def spy(*a, **kw):
+            ran.append((a, kw))
+            return [("new-entry", "pass", "")]
+        with tempfile.TemporaryDirectory() as d:
+            missing = os.path.join(d, "gone")
+            with mock.patch.object(pc.dap, "evaluate", spy), \
+                    mock.patch.object(pc.dap, "run_precondition", spy):
+                for root in (None, "", missing):
+                    self.assertEqual(pc.run_dap("new-entry", root=root)[0],
+                                     "unproven", root)
+        self.assertEqual(ran, [])
+
+        class NoneRoot:
+            root = None
+
+        class NoRoot:
+            pass
+        self.assertIsNone(pc.private_root(NoneRoot()))
+        self.assertIsNone(pc.private_root(NoRoot()))
+
+    def test_main_with_rootless_tree_never_runs_in_the_checkout(self):
+        # T-MF97/98: main's own runner, over a tree whose root is None or
+        # that has no `root` attribute, gives unproven and runs nothing.
+        from unittest import mock
+        import alert_proposals_precondition as pc
+        key = "a" * 16
+        ran = []
+
+        def spy(*a, **kw):
+            ran.append((a, kw))
+            return [("new-entry", "pass", "")]
+        for with_root in (True, False):
+            tree = self.tree([self.OLD, self.SIB, self.NEW])
+            if with_root:
+                tree.root = None
+            self.assertEqual(hasattr(tree, "root"), with_root)
+            with tempfile.TemporaryDirectory() as d, \
+                    tempfile.TemporaryDirectory() as props:
+                alert_proposal.write_handoff(
+                    os.path.join(d, "selection.json"), {
+                        "selected": [cls(key)],
+                        "record": alert_class.empty_record(),
+                        "skipped": {"cap": 0, "settled": 0,
+                                    "open_proposal": 0}})
+                open(os.path.join(props, key + ".json"), "w").write(
+                    json.dumps({"class_key": key, "kind": "register_entry",
+                                "entry_id": "new-entry", "summary": "x",
+                                "patch": self.ADD}))
+                with mock.patch.object(pc.dap, "evaluate", spy), \
+                        mock.patch.object(pc.dap, "run_precondition", spy):
+                    pc.main(env={"HANDOFF_DIR": d, "PROPOSALS_DIR": props,
+                                 "GITHUB_STEP_SUMMARY":
+                                     os.path.join(d, "s.md")},
+                            tree=tree)
+                with open(os.path.join(d, "precondition-verdicts.json")) as fh:
+                    got = {v["class_key"]: v["verdict"] for v in json.load(fh)}
+            self.assertEqual(got, {key: "unproven"}, with_root)
+        self.assertEqual(ran, [])
 
 
 def _added(path, text, old=None):

@@ -362,11 +362,13 @@ class StepBeforeAgent(unittest.TestCase):
                                "    path: ./work/  # here")
         self.assertEqual(wanted, {"$GITHUB_WORKSPACE", "work",
                                   "$GITHUB_WORKSPACE/work"})
-        self.assertFalse(order.removes("- run: rm -rf work-old", wanted))
-        self.assertFalse(order.removes("- run: rm -r work", wanted))
-        self.assertTrue(order.removes("- run: rm -rf ./work", wanted))
-        self.assertTrue(order.removes(
-            '- run: |\n    rm -fr "${GITHUB_WORKSPACE}/work"', wanted))
+        self.assertIsNone(order.removes("- run: rm -rf work-old", wanted))
+        self.assertIsNone(order.removes("- run: rm -r work", wanted))
+        self.assertEqual(order.removes("- run: rm -rf ./work", wanted),
+                         order.REMOVES)
+        self.assertEqual(order.removes(
+            '- run: |\n    rm -fr "${GITHUB_WORKSPACE}/work"', wanted),
+            order.REMOVES)
 
     def test_uses_text_in_a_string_is_not_a_checkout(self):
         # T-MF23 (c): only a real `uses:` key at the step's key column.
@@ -390,20 +392,86 @@ class StepBeforeAgent(unittest.TestCase):
                      '- run: printf "%s" rm -rf "$GITHUB_WORKSPACE"',
                      '- run: echo "x; rm -rf $GITHUB_WORKSPACE"',
                      "- name: rm -rf $GITHUB_WORKSPACE\n  run: true"):
-            self.assertFalse(order.removes(text, wanted), text)
+            self.assertIsNone(order.removes(text, wanted), text)
         for text in ('- run: rm -rf "$GITHUB_WORKSPACE"',
                      '- run: |\n    set -e\n    rm -rf "$GITHUB_WORKSPACE"',
-                     '- run: cd /tmp && sudo rm -rf "$GITHUB_WORKSPACE"',
+                     '- run: |\n    cd /tmp\n    sudo rm -rf "$GITHUB_WORKSPACE"',
                      '- run: X=1 rm -rf "$GITHUB_WORKSPACE"'):
-            self.assertTrue(order.removes(text, wanted), text)
+            self.assertEqual(order.removes(text, wanted), order.REMOVES, text)
 
     def test_guarded_removal_does_not_count(self):
-        # T-MF32: a removal step carrying any `if:` is unproven.
-        self.assertEqual(self._evasion("if-false"), 1)
-        self.assertEqual(self._evasion("if-guarded"), 1)
-        self.assertFalse(order.removes(
+        # T-MF32/T-MF90: a removal step carrying any `if:` is unproven.
+        self.assertEqual(self._evasion("if-false"), UNPROVEN)
+        self.assertEqual(self._evasion("if-guarded"), UNPROVEN)
+        self.assertEqual(order.removes(
             '- name: Clean\n  if: always()\n  run: rm -rf "$GITHUB_WORKSPACE"',
-            {"$GITHUB_WORKSPACE"}))
+            {"$GITHUB_WORKSPACE"}), order.UNPROVEN)
+
+    def _clean_job(self, clean):
+        """A job: checkout, a `Clean` step built from `clean` (lines at the
+        step's key column), a redo checkout, then an agent step."""
+        return ("on: workflow_dispatch\njobs:\n  run:\n"
+                "    runs-on: ubuntu-latest\n    steps:\n"
+                "      - name: Check out head\n"
+                "        uses: actions/checkout@v5\n"
+                "      - name: Clean\n" + clean +
+                "      - name: Check out again\n"
+                "        uses: actions/checkout@v5\n"
+                "      - name: Agent\n"
+                "        uses: anthropics/claude-code-action@v1\n")
+
+    def test_conditional_removal_shapes_are_unproven(self):
+        # T-MF90/91: an `rm` that is not its own unconditional command may
+        # not run, so the verdict is unproven, never a pass. Each of these
+        # passed (exit 0) before T-MF90.
+        ws = '"$GITHUB_WORKSPACE"'
+        for clean in (
+                "        run: test -n x && rm -rf {0}\n".format(ws),
+                "        run: test -n x || rm -rf {0}\n".format(ws),
+                "        run: |\n          test -n x &&\n"
+                "            rm -rf {0}\n".format(ws),
+                "        run: |\n          test -n x \\\n"
+                "            && rm -rf {0}\n".format(ws),
+                "        run: |\n          if test -n x; then\n"
+                "            rm -rf {0}\n          fi\n".format(ws),
+                "        run: |\n          if test -n x\n          then\n"
+                "            rm -rf {0}\n          fi\n".format(ws),
+                "        run: |\n          for d in a; do\n"
+                "            rm -rf {0}\n          done\n".format(ws),
+                "        run: rm -rf {0} &\n".format(ws),
+                "        run: true; rm -rf {0}\n".format(ws),
+                "        run: |\n          set +e\n"
+                "          rm -rf {0}\n".format(ws),
+                "        continue-on-error: true\n"
+                "        run: rm -rf {0}\n".format(ws),
+                "        continue-on-error: false\n"
+                "        run: rm -rf {0}\n".format(ws),
+                "        if: always()\n        run: rm -rf {0}\n".format(ws),
+                "        if: github.event_name == 'push'\n"
+                "        run: rm -rf {0}\n".format(ws),
+                "        shell: pwsh\n        run: rm -rf {0}\n".format(ws)):
+            self.assertEqual(order.verdict(self._clean_job(clean), "run",
+                                           "Check out head"),
+                             UNPROVEN, clean)
+        # A bare unconditional removal still counts, alone or in a block.
+        for clean in ("        run: rm -rf {0}\n".format(ws),
+                      "        shell: bash\n        run: |\n"
+                      "          echo cleaning\n          rm -rf {0}\n"
+                      "          echo done\n".format(ws),
+                      "        run: |\n          if test -n x; then\n"
+                      "            echo y\n          fi\n"
+                      "          rm -rf {0}\n".format(ws)):
+            self.assertEqual(order.verdict(self._clean_job(clean), "run",
+                                           "Check out head"), 0, clean)
+
+    def test_unconditional_removal_after_a_conditional_one_counts(self):
+        # A conditional removal does not hide a later unconditional one.
+        ws = '"$GITHUB_WORKSPACE"'
+        text = self._clean_job(
+            "        run: test -n x && rm -rf {0}\n"
+            "      - name: Clean again\n"
+            "        run: rm -rf {0}\n".format(ws))
+        self.assertEqual(order.verdict(text, "run", "Check out head"), 0)
 
     @staticmethod
     def _redo_job(first_with="", redo_keys="", redo_with=""):

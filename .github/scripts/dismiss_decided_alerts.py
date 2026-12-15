@@ -351,18 +351,18 @@ def process(entries, problems, alerts, api, dry_run, verdicts,
         claimed.update(a["number"] for a in opened)
         claimed.update(a["number"] for a in unreadable if _is_open(a))
         outcome, detail = entry_verdict(entry, verdicts, verdicts_error)
-        if unreadable:
+        if unreadable or outcome != "pass":
+            # Fail closed, in one place (T-MF92): an unreadable alert, or
+            # any non-pass outcome (with or without an open alert to leave
+            # open: the decided fact no longer holds or cannot be shown,
+            # FR-005, SC-004), fails the run.
             result["failed"] = True
         if not opened and not unreadable:
             if outcome != "pass":
-                # Nothing to leave open, but the decided fact no longer
-                # holds (or cannot be shown): the run says so (FR-005,
-                # SC-004).
                 result["rules"].append({
                     "entry": entry["id"], "rule_id": entry["rule_id"],
                     "precondition": f"{outcome} ({detail})", "alerts": [],
                     "not_open": sum(1 for a in mine if not _is_open(a))})
-                result["failed"] = True
             continue
         row = {"entry": entry["id"], "rule_id": entry["rule_id"],
                "precondition": outcome if outcome == "pass"
@@ -372,20 +372,16 @@ def process(entries, problems, alerts, api, dry_run, verdicts,
             row["alerts"].append((alert["number"], "left-open:location-unreadable"
                                   if _is_open(alert)
                                   else "untouched:location-unreadable"))
-        if outcome != "pass" and not opened:
-            result["failed"] = True
         for alert in opened:
+            # A non-pass outcome has already failed the run (above).
             n = alert["number"]
             if outcome == "fail":
                 row["alerts"].append((n, "left-open:precondition-failed"))
-                result["failed"] = True
             elif outcome == "unproven":
                 # T-MF69: never dismissed; held for the owner.
                 row["alerts"].append((n, "left-open:precondition-unproven"))
-                result["failed"] = True
             elif outcome != "pass":
                 row["alerts"].append((n, "left-open:precondition-unevaluable"))
-                result["failed"] = True
             elif possibly_reopened(alert):
                 row["alerts"].append((n, "left-open:possibly-reopened"))
             else:

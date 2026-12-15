@@ -87,6 +87,23 @@ class Api:
             self._cleanup(["git", "checkout", "-q", "--detach", self._base])
 
     def _open(self, branch, patch, title, body):
+        # T-MF88: a branch with an open PR is never force-pushed. The open
+        # draft already carries this class and fingerprint (both are in the
+        # branch name, T-MF87), so the class is skipped, not failed: a
+        # failure here would recur on every daily run while the PR is open.
+        # A list that cannot be read is a failure, never a push.
+        rc, out, _ = self._run(["gh", "pr", "list", "--head", branch,
+                                "--state", "open", "--json", "number"])
+        if rc != 0:
+            return False, "open-PR check failed"
+        try:
+            open_prs = json.loads(out)
+        except ValueError:
+            return False, "open-PR check unreadable"
+        if not isinstance(open_prs, list):
+            return False, "open-PR check unreadable"
+        if open_prs:
+            return True, "open PR exists"
         # The label is created here: nothing else creates it, and a missing
         # label would fail the PR after the branch is pushed.
         self._run(["gh", "label", "create", LABEL, "--force", "--description",
@@ -104,6 +121,13 @@ class Api:
             if rc != 0:
                 return False, "{0} failed".format(args[0:2])
         return True, ""
+
+
+def branch_name(key, fp):
+    """`alert-proposal/<class_key>-<fingerprint>` (T-MF87): a re-diagnosed
+    class whose fingerprint changed gets a new branch, so the draft written
+    for the old fingerprint is never overwritten."""
+    return "alert-proposal/{0}-{1}".format(key, fp)
 
 
 def load_proposal(proposals_dir, key):
@@ -182,7 +206,7 @@ def process(selected, proposals_dir, verdicts, api):
             out["outcome"] = "settle:shape"
             continue
         try:
-            ok, _ = api.open_draft("alert-proposal/" + key, obj["patch"],
+            ok, _ = api.open_draft(branch_name(key, fp), obj["patch"],
                                    title, body)
         except ApiError:
             ok = False

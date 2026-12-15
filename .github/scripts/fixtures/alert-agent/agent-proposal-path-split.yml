@@ -1,0 +1,33 @@
+jobs:
+  agent:
+    permissions:
+      contents: read
+    steps:
+      - name: Compute the proposal path
+        id: proposal
+        shell: bash
+        env:
+          PROPOSAL_PATH: ${{ runner.temp }}/proposals/${{ matrix.cls.key }}.json
+        run: echo "path=$PROPOSAL_PATH" >> "$GITHUB_OUTPUT"
+      - id: ceiling
+        uses: ./.github/actions/wing-commander-turn-ceiling
+        with:
+          intended-turns: '40'
+      - id: tool-args
+        uses: ./.github/actions/wing-commander-tool-args
+        with:
+          default-allowed-tools: "Read(./**),Write(/${{ steps.proposal.outputs.path }})"
+          default-disallowed-tools: "Bash,Edit,Read(//proc/**),Read(//sys/**),Read(//dev/**)"
+      - uses: anthropics/claude-code-action@v1
+        with:
+          claude_args: >-
+            --permission-mode default
+            --max-turns ${{ steps.ceiling.outputs.ceiling }}
+          prompt: |
+            Write exactly one JSON file at
+            ${{ runner.temp }}/proposals/${{ matrix.cls.class_key }}.json
+      - if: "!cancelled()"
+        uses: actions/upload-artifact@v7
+        with:
+          name: proposal-${{ matrix.cls.key }}
+          path: ${{ steps.proposal.outputs.path }}

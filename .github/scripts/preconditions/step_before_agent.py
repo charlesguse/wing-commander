@@ -23,6 +23,12 @@ fetches the same thing (T-MF68): it has no `if:` and no
 step. A removal followed only by checkouts that fail that test proves
 nothing either way: the verdict is unproven.
 
+A removal counts only when it is its own command in a step that always
+runs and fails on a failed command (T-MF90): an `rm` joined to another
+command by `&&`, `||`, `;`, `|` or `&`, inside an `if`, loop or group, or
+in a step with an `if:` or `continue-on-error:` key, may not run, and the
+verdict is unproven, never a pass.
+
     step_before_agent.py --workflow F --job J --step S [--root DIR]
 
 Exit 0 when proven, 1 when not, 3 (UNPROVEN_EXIT) when unproven, 2 when the
@@ -50,9 +56,6 @@ _WS_SPELLINGS = re.compile(
     r"\$\{\{\s*github\.workspace\s*\}\}|\$\{GITHUB_WORKSPACE\}")
 _PUNCT = set("();<>|&")
 _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-# A step's own `run:` key (and its list dash) on the line it starts, with
-# any block-scalar indicator, so the command after it is read as a command.
-_RUN_PREFIX = re.compile(r"^\s*(?:-\s+)?run\s*:\s*(?:[|>][-+0-9]*\s*)?")
 
 
 def _lines(step_text):
@@ -145,23 +148,41 @@ def targets(checkout_text):
 
 
 def _commands(line):
-    """The simple commands of one shell line, each a token list. Quotes are
-    honoured, so an operator inside a string does not split it (T-MF31)."""
+    """(commands, operators) of one shell line: each command a token list,
+    and every operator token (`&&`, `||`, `;`, `|`, `&`, `<<`, ...) seen.
+    Quotes are honoured, so an operator inside a string does not split it
+    (T-MF31). None when the line cannot be tokenized."""
     lex = shlex.shlex(line, posix=True, punctuation_chars=True)
     lex.whitespace_split = True
     try:
         toks = list(lex)
     except ValueError:
-        return []
-    out, cur = [], []
+        return None
+    out, cur, ops = [], [], []
     for tok in toks:
         if tok and all(c in _PUNCT for c in tok):
+            ops.append(tok)
             out.append(cur)
             cur = []
         else:
             cur.append(tok)
     out.append(cur)
-    return [c for c in out if c]
+    return [c for c in out if c], ops
+
+
+# Reserved words that may lead a command (`then rm ...`): skipped to reach
+# the command word. Openers and closers of a compound command are counted
+# so an `rm` inside one is known to be conditional or repeated (T-MF90).
+_LEADERS = {"then", "do", "else", "elif", "!", "time"}
+_OPENERS = {"if", "case", "for", "while", "until", "select", "{",
+            "function"}
+_CLOSERS = {"fi", "esac", "done", "}"}
+# Shells under which a failing `rm` fails the step (GitHub runs both with
+# `-e`); any other `shell:` may carry on past a failed removal.
+_FAILING_SHELLS = {"bash", "sh"}
+
+REMOVES = "removes"
+UNPROVEN = "unproven"
 
 
 def _command_word(toks):
@@ -175,33 +196,111 @@ def _command_word(toks):
     return i if i < len(toks) else None
 
 
-def removes(step_text, wanted):
-    """True when an `rm` with -r and -f in the step removes one of
-    `wanted` (comment lines dropped first). `rm` must be the command word
-    of its command (T-MF31): `echo rm -rf ...` or `rm` inside a string is
-    not a removal. A step carrying an `if:` key, whatever its value, may
-    not run and so proves nothing (T-MF32)."""
-    lines = _lines(step_text)
-    if _key(lines, "if") is not None:
+def _run_script(lines):
+    """The lines of the step's own `run:` value (inline value first, then
+    the block lines indented past the key column), or []."""
+    if not lines:
+        return []
+    col = _key_column(lines[0])
+    out = None
+    for n, line in enumerate(lines):
+        ind = col if n == 0 else len(line) - len(line.lstrip())
+        if out is not None:
+            if line.strip() and ind <= col:
+                break
+            out.append(line)
+            continue
+        text = line[col:] if (n == 0 or ind == col) else None
+        m = re.match(r"^run\s*:\s*(.*)$", text or "")
+        if m:
+            inline = m.group(1)
+            out = [] if re.match(r"^[|>][-+0-9]*\s*$", inline) else [inline]
+    return out or []
+
+
+def _logical_lines(script):
+    """Script lines with continuations joined: a trailing `\\`, or a
+    trailing `&&`, `||` or `|`, carries the command onto the next line, so
+    `cond &&` + newline + `rm ...` is read as one line (T-MF90)."""
+    out, cur = [], ""
+    for line in script:
+        cur = (cur + " " + line.strip()) if cur else line.strip()
+        if cur.endswith("\\"):
+            cur = cur[:-1]
+            continue
+        if re.search(r"(?:&&|\|\||\|)\s*$", cur):
+            continue
+        out.append(cur)
+        cur = ""
+    if cur:
+        out.append(cur)
+    return out
+
+
+def _is_target_rm(toks, wanted):
+    """True when `toks` is an `rm` with -r and -f of one of `wanted`."""
+    at = _command_word(toks)
+    if at is None or os.path.basename(toks[at]) != "rm":
         return False
-    for line in lines:
-        line = _WS_SPELLINGS.sub(WORKSPACE, _RUN_PREFIX.sub("", line))
-        for toks in _commands(line):
-            at = _command_word(toks)
-            if at is None or os.path.basename(toks[at]) != "rm":
+    args = toks[at + 1:]
+    flags = "".join(a[1:] for a in args
+                    if a.startswith("-") and not a.startswith("--"))
+    longs = {a for a in args if a.startswith("--")}
+    recursive = "r" in flags.lower() or "--recursive" in longs
+    force = "f" in flags or "--force" in longs
+    return recursive and force and any(
+        _norm_target(a) in wanted for a in args if not a.startswith("-"))
+
+
+def removes(step_text, wanted):
+    """REMOVES when the step unconditionally removes one of `wanted` with
+    an `rm` carrying -r and -f; UNPROVEN when it has such an `rm` that may
+    not run or may not finish; None when it has none.
+
+    `rm` must be the command word of its command (T-MF31): `echo rm -rf
+    ...` or `rm` inside a string is not a removal. It counts as REMOVES
+    only when it is its own command (T-MF90): alone on its logical line (no
+    `&&`, `||`, `;`, `|` or `&` joining it to another command), not inside
+    an `if`, loop, `case` or `{ }` group, not after a heredoc or `set +e`,
+    and in a step with no `if:` key and no `continue-on-error:` key
+    (whatever their values, T-MF32) whose shell fails on a failed command.
+    Every other shape of a matching `rm` is UNPROVEN, never a pass."""
+    lines = _lines(step_text)
+    guarded = (_key(lines, "if") is not None
+               or _key(lines, "continue-on-error") is not None)
+    shell = _key(lines, "shell")
+    if shell is not None and shell.strip("'\" ") not in _FAILING_SHELLS:
+        guarded = True
+    found, depth, opaque = None, 0, False
+    for line in _logical_lines(_run_script(lines)):
+        parsed = _commands(_WS_SPELLINGS.sub(WORKSPACE, line))
+        if parsed is None:
+            # Unbalanced quotes: what follows cannot be read as commands.
+            opaque = True
+            continue
+        cmds, ops = parsed
+        for toks in cmds:
+            while toks and toks[0] in _LEADERS:
+                toks = toks[1:]
+            if not toks:
                 continue
-            args = toks[at + 1:]
-            flags = "".join(a[1:] for a in args
-                            if a.startswith("-") and not a.startswith("--"))
-            longs = {a for a in args if a.startswith("--")}
-            recursive = "r" in flags.lower() or "--recursive" in longs
-            force = "f" in flags or "--force" in longs
-            if not (recursive and force):
+            if toks[0] in _CLOSERS:
+                depth = max(0, depth - 1)
                 continue
-            if any(_norm_target(a) in wanted for a in args
-                   if not a.startswith("-")):
-                return True
-    return False
+            if toks[0] in _OPENERS:
+                depth += 1
+                toks = toks[1:]
+            if toks[:1] == ["set"] and (
+                    "+e" in toks or ("+o" in toks and "errexit" in toks)):
+                opaque = True
+            if not _is_target_rm(toks, wanted):
+                continue
+            if not (guarded or opaque or depth or ops):
+                return REMOVES
+            found = UNPROVEN
+        if any(op.startswith("<<") for op in ops):
+            opaque = True  # heredoc body lines are not commands
+    return found
 
 
 def verdict(text, job, step):
@@ -223,7 +322,12 @@ def verdict(text, job, step):
     doubt = False
     # remove-and-redo between the step and the first agent step
     for i in range(at + 1, first):
-        if removes(steps[i]["text"], wanted):
+        removal = removes(steps[i]["text"], wanted)
+        if removal == UNPROVEN:
+            # A removal that may not run or finish proves nothing either
+            # way (T-MF90); an unconditional one later can still prove.
+            doubt = True
+        if removal == REMOVES:
             for j in range(i + 1, first):
                 text = steps[j]["text"]
                 if not is_checkout(text):

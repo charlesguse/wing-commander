@@ -292,6 +292,22 @@ def verdict_for(obj, tree, run_preconditions):
         tree.restore()
 
 
+def _is_private_root(root):
+    """True when `root` names an existing directory (the private copy)."""
+    return isinstance(root, str) and bool(root) and os.path.isdir(root)
+
+
+def private_root(tree):
+    """The tree's private copy, or None when it has none (no `root`
+    attribute, or one that is None, empty or not a directory). Never the
+    live checkout (T-MF97)."""
+    try:
+        root = tree.root
+    except AttributeError:
+        return None
+    return root if _is_private_root(root) else None
+
+
 def run_dap(entry_id, register_path=None, evaluate=None, deadline=None,
             root=None):
     """(verdict, detail) for the named entry's precondition alone, under
@@ -299,14 +315,20 @@ def run_dap(entry_id, register_path=None, evaluate=None, deadline=None,
     (time.monotonic()) when one is given. Other entries are neither run nor
     consulted: the scope check already proved them unchanged, and their
     outcomes (or the time they take) must not decide this entry's
-    verdict. With `root` (the proposal's private copy) the register is read
-    there and the precondition runs there, confined (T-MF47)."""
+    verdict. The register is read from `root` (the proposal's private copy)
+    and the precondition runs there, confined (T-MF47). There is no
+    fallback to the live checkout (T-MF97): when `root` is None, empty or
+    not a directory, the verdict is unproven and nothing runs. Only a caller
+    that supplies both `register_path` and `evaluate` (a test) runs without
+    a root."""
+    if (evaluate is None or register_path is None) \
+            and not _is_private_root(root):
+        return "unproven", "no private copy to run the precondition in"
     if evaluate is None:
-        evaluate = dap.evaluate if root is None else functools.partial(
+        evaluate = functools.partial(
             dap.evaluate, run=functools.partial(confined_run, root=root))
     if register_path is None:
-        register_path = (dap.DEFAULT_REGISTER if root is None else
-                         os.path.join(root, alert_proposal.REGISTER_PATH))
+        register_path = os.path.join(root, alert_proposal.REGISTER_PATH)
     try:
         data, _ = read_register(register_path)
     except RegisterError:
@@ -403,8 +425,11 @@ def main(argv=None, env=None, tree=None, runner=None, clock=time.monotonic,
         emit("**FAILED**: {0}\n".format(exc), env)
         return 1
     deadline = clock() + JOB_BUDGET
+    # The root is read when the runner is called, after the tree applied
+    # the patch into its private copy; with no private copy the verdict is
+    # unproven, never a run in the live checkout (T-MF97).
     runner = runner or (lambda eid: run_dap(
-        eid, deadline=deadline, root=getattr(tree, "root", None)))
+        eid, deadline=deadline, root=private_root(tree)))
     out = []
     for key, obj in work:
         if clock() >= deadline:

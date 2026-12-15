@@ -8,7 +8,8 @@ FR-010, FR-015, US4). Asserts, on the parsed workflow:
     wing-commander-turn-ceiling at 40 turns and hands `--max-turns` the
     ceiling output; its Read is scoped to the workspace, Grep and Glob have
     no allow rule, /proc, /sys and /dev are denied and the agent step pins
-    `--permission-mode default` (T-MF63);
+    `--permission-mode default` (T-MF63); its one Write allowance, its
+    prompt and its proposal upload read one step output (T-MF94/95);
   - `precondition` has no token, secret, id-token or `environment:`;
   - `publish` has no model credential and no agent step;
   - no fork checkout; `security-events: write` appears in no job here (it
@@ -55,6 +56,7 @@ TESTS = ["test_alert_class", "test_alert_proposal", "test_alert_proposals_jobs",
 EXPECT = {
     "agent-write-token.yml": "agent-no-write-token",
     "agent-unscoped-read.yml": "agent-tool-scope",
+    "agent-proposal-path-split.yml": "agent-proposal-path",
     "publish-model-credential.yml": "publish-no-model-credential",
     "outsider-trigger.yml": "triggers",
     "precondition-token.yml": "precondition-no-credential",
@@ -139,6 +141,45 @@ def agent_tool_scope_ok(job):
                          str(a.get("claude_args", ""))) for a in agents)
 
 
+# T-MF94/95: the proposal file's path has one source, a step output. The
+# agent's one Write allowance is `Write(/<that output>)`, and the prompt and
+# the proposal upload name that same output, never a path spelled out.
+_STEP_OUTPUT = re.compile(r"^\$\{\{\s*steps\.([A-Za-z0-9_-]+)\.outputs\."
+                          r"([A-Za-z0-9_-]+)\s*\}\}$")
+
+
+def proposal_path_ok(job):
+    """True when the Write allowance, the agent prompt and the proposal
+    upload all read one step output that a step of this job computes."""
+    steps = [s for s in job.get("steps") or [] if isinstance(s, dict)]
+    args = [s.get("with") or {} for s in steps
+            if str(s.get("uses", "")).endswith("wing-commander-tool-args")]
+    agents = [s.get("with") or {} for s in steps
+              if "claude-code-action" in str(s.get("uses", ""))]
+    if len(args) != 1 or not agents:
+        return False
+    writes = [r for r in _rules(args[0].get("default-allowed-tools"))
+              if r.split("(", 1)[0] == "Write"]
+    if len(writes) != 1 or not writes[0].startswith("Write(/") \
+            or not writes[0].endswith(")"):
+        return False
+    source = writes[0][len("Write(/"):-1]
+    m = _STEP_OUTPUT.match(source)
+    if not m or m.group(1) not in {s.get("id") for s in steps}:
+        return False
+    for a in agents:
+        prompt = str(a.get("prompt", ""))
+        if source not in prompt or "proposals/" in prompt \
+                or "runner.temp" in prompt:
+            return False
+    uploads = [s.get("with") or {} for s in steps
+               if str(s.get("uses", "")).startswith("actions/upload-artifact")
+               and str((s.get("with") or {}).get("name", ""))
+               .startswith("proposal-")]
+    return bool(uploads) and all(str(u.get("path", "")).strip() == source
+                                 for u in uploads)
+
+
 def check_job(name, job, wf_text=""):
     """Problems (check names) for one job dict."""
     out, text = [], _text(job)
@@ -161,6 +202,8 @@ def check_job(name, job, wf_text=""):
             out.append("turn-ceiling")
         if not agent_tool_scope_ok(job):
             out.append("agent-tool-scope")
+        if not proposal_path_ok(job):
+            out.append("agent-proposal-path")
     if name == "precondition":
         if timeout_problem(job.get("timeout-minutes")):
             out.append("precondition-timeout")

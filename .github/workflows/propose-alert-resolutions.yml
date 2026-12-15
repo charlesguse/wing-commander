@@ -166,6 +166,17 @@ jobs:
       matrix:
         cls: ${{ fromJSON(needs.select.outputs.matrix) }}
     steps:
+      # The proposal file's path is computed once, here, and the Write
+      # allowance, the prompt and the upload all read this one output, so
+      # the agent is never told to write a file it may not (T-MF94). It is
+      # the first step so the `!cancelled()` upload always has a path.
+      - name: Compute the proposal path
+        id: proposal
+        shell: bash
+        env:
+          PROPOSAL_PATH: ${{ runner.temp }}/proposals/${{ matrix.cls.key }}.json
+        run: echo "path=$PROPOSAL_PATH" >> "$GITHUB_OUTPUT"
+
       - name: Checkout the default branch
         uses: actions/checkout@v7
         with:
@@ -205,7 +216,7 @@ jobs:
           # rule, the way shared-review's find step does it -- see
           # shared-pr-reviewer.yml. The agent step pins
           # --permission-mode default for the same reason.
-          default-allowed-tools: "Read(./**),Write(/${{ runner.temp }}/proposals/${{ matrix.cls.key }}.json)"
+          default-allowed-tools: "Read(./**),Write(/${{ steps.proposal.outputs.path }})"
           default-disallowed-tools: "WebSearch,WebFetch,ScheduleWakeup,Monitor,SendMessage,Bash,Edit,Read(//proc/**),Read(//sys/**),Read(//dev/**)"
           step-label: "propose-alert-resolutions.agent"
 
@@ -233,7 +244,7 @@ jobs:
 
             Read docs/alerts-runbook.md and answer its three diagnosis
             questions for this class. Write exactly one JSON file at
-            ${{ runner.temp }}/proposals/${{ matrix.cls.key }}.json with the
+            ${{ steps.proposal.outputs.path }} with the
             keys class_key (value: ${{ matrix.cls.key }}), kind (one of
             remediation, register_entry, needs_owner), summary (at most 200
             characters), and for the first two a patch (a unified diff) and,
@@ -285,7 +296,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: proposal-${{ matrix.cls.key }}
-          path: ${{ runner.temp }}/proposals/${{ matrix.cls.key }}.json
+          path: ${{ steps.proposal.outputs.path }}
           if-no-files-found: ignore
           overwrite: true
           retention-days: 7

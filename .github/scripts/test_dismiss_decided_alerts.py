@@ -395,6 +395,97 @@ class LocationDismissal(Base):
         self.assertEqual(rc, 1)
 
 
+class FailedFlag(unittest.TestCase):
+    """T-MF92/93: every non-pass outcome and every unreadable alert sets
+    `failed` (fail-closed), and every statement in `process` that sets it
+    is reachable."""
+
+    @staticmethod
+    def run_process(alerts, verdict, api=None, files=None, location=None,
+                    dry_run=False):
+        e = entry(location=location) if location else entry()
+        api = api or FakeApi(alerts, files=files or {})
+        verdicts = {} if verdict is None else {e["id"]: verdict}
+        return d.process([e], [], alerts, api, dry_run, verdicts)
+
+    class Unreadable(FakeApi):
+        def read_file(self, path, sha):
+            raise d.ReadError("HTTP 502")
+
+    class RereadFails(FakeApi):
+        def get_alert(self, n):
+            raise d.ReadError("HTTP 502")
+
+    def scenarios(self):
+        """(name, thunk) pairs; each must end with `failed` true."""
+        unreadable = alert(1, path=WF, line=8)
+        loc = {"file": WF, "job": "build"}
+        out = []
+        # (i) a non-pass outcome, no opened alert, no unreadable alert
+        for v in (("fail", "exit 1"), ("unproven", "exit 3"), None):
+            out.append(("non-pass {0} no alert".format(v), lambda v=v:
+                        self.run_process([], v)))
+        # (ii) a non-pass outcome, no opened alert, an unreadable alert
+        for v in (("fail", "exit 1"), None):
+            out.append(("non-pass {0} unreadable".format(v), lambda v=v:
+                        self.run_process([unreadable], v,
+                                         api=self.Unreadable([unreadable]),
+                                         location=loc)))
+        # (iii) an unreadable alert alongside a pass outcome
+        out.append(("pass unreadable", lambda: self.run_process(
+            [unreadable], ("pass", "exit 0"),
+            api=self.Unreadable([unreadable]), location=loc)))
+        # a non-pass outcome with an opened alert
+        for v in (("fail", "exit 1"), ("unproven", "exit 3"), None):
+            out.append(("non-pass {0} opened".format(v), lambda v=v:
+                        self.run_process([alert(2)], v)))
+        # a pass outcome whose re-read or dismissal fails
+        out.append(("reread fails", lambda: self.run_process(
+            [alert(3)], ("pass", "exit 0"),
+            api=self.RereadFails([alert(3)]))))
+        out.append(("dismissal refused", lambda: self.run_process(
+            [alert(4)], ("pass", "exit 0"),
+            api=FakeApi([alert(4)], refuse=[4]))))
+        return out
+
+    def test_every_failing_shape_sets_failed(self):
+        for name, run in self.scenarios():
+            self.assertTrue(run()["failed"], name)
+
+    def test_pass_with_nothing_wrong_does_not_fail(self):
+        self.assertFalse(self.run_process([alert(5)], ("pass", "exit 0"))
+                         ["failed"])
+        self.assertFalse(self.run_process([], ("pass", "exit 0"))["failed"])
+
+    def test_every_failed_assignment_in_process_is_reached(self):
+        # A branch that sets `failed` and can never run is dead code that
+        # reads as a guarantee; each assignment must run in some scenario.
+        import inspect
+        lines, start = inspect.getsourcelines(d.process)
+        sets = {start + i for i, ln in enumerate(lines)
+                if re.search(r'result\["failed"\]\s*=\s*True', ln)}
+        self.assertTrue(sets)
+        code = d.process.__code__
+        hit = set()
+
+        def tracer(frame, event, arg):
+            if frame.f_code is code:
+                if event == "line":
+                    hit.add(frame.f_lineno)
+                return tracer
+            return None
+
+        old = sys.gettrace()
+        sys.settrace(tracer)
+        try:
+            for _, run in self.scenarios():
+                run()
+        finally:
+            sys.settrace(old)
+        self.assertEqual(sorted(sets - hit), [],
+                         "result['failed'] = True never reached")
+
+
 class Foundations(Base):
     def test_unreadable_register_fails_and_dismisses_nothing(self):
         api = FakeApi([alert(1)])

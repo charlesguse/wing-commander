@@ -145,6 +145,44 @@ class Gate(unittest.TestCase):
         self.assertIn("agent-tool-scope", gate.check_job("agent", job(
             allowed="Read,Grep,Glob")))
 
+    def test_proposal_path_single_source(self):
+        # T-MF94/95/96: the shipped agent job reads one step output for the
+        # Write allowance, the prompt and the upload; each way of splitting
+        # them is caught.
+        real = gate.load(gate.WORKFLOW)["jobs"]["agent"]
+        self.assertTrue(gate.proposal_path_ok(real))
+        self.assertNotIn("agent-proposal-path", gate.check_job("agent", real))
+        out = "${{ steps.proposal.outputs.path }}"
+
+        def job(allowed="Read(./**),Write(/" + out + ")",
+                prompt="Write exactly one JSON file at " + out + " now.",
+                upload=out, step_id="proposal"):
+            return {"steps": [
+                {"id": step_id, "run": "echo path=x"},
+                {"uses": "./.github/actions/wing-commander-tool-args",
+                 "with": {"default-allowed-tools": allowed}},
+                {"uses": "anthropics/claude-code-action@v1",
+                 "with": {"prompt": prompt}},
+                {"uses": "actions/upload-artifact@v7",
+                 "with": {"name": "proposal-k", "path": upload}}]}
+        self.assertTrue(gate.proposal_path_ok(job()))
+        literal = "${{ runner.temp }}/proposals/${{ matrix.cls.key }}.json"
+        for bad in (
+                # the pre-T-MF94 shape: the path spelled out twice
+                job(allowed="Read(./**),Write(/" + literal + ")",
+                    prompt="Write a file at " + literal, upload=literal),
+                # allowance and prompt name different paths
+                job(prompt="Write a file at " + literal),
+                job(prompt="Write a file at ${{ steps.other.outputs.path }}"),
+                job(upload=literal),
+                job(step_id="elsewhere"),
+                job(allowed="Read(./**)"),
+                job(allowed="Read(./**),Write(/" + out + "),Write(/t/x)")):
+            self.assertFalse(gate.proposal_path_ok(bad), bad)
+            self.assertIn("agent-proposal-path", gate.check_job("agent", bad))
+        self.assertIn("agent-proposal-path", gate.fixture_problems(
+            os.path.join(gate.FIXTURES, "agent-proposal-path-split.yml")))
+
     def test_triggers(self):
         self.assertEqual(gate.check_triggers(
             {"on": {"schedule": [], "workflow_dispatch": {}}}), [])
