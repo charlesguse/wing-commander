@@ -542,3 +542,10 @@ Owner decision (2026-12-15) on PR #1629, lifecycle review round 8 at head 35ddd5
 
 - [ ] T-MF80 `.github/scripts/wc_alert_location.py`: change `_step_ident` to work out the step mapping's real key column from the `- ` item line (the column of the first key after the dash and its spaces) and match `name:`/`id:` at that column. Drop the fixed matching at item indent and item indent + 2.
 - [ ] T-MF81 Add tests in `.github/scripts/test_wc_alert_location.py` that fail without T-MF80: (i) a step written `-   name: x` (and `-    id: y`) resolves to the right step name and id; (ii) keys nested deeper (for example inside `with:`) are still not mistaken for the step's `name:` or `id:`. Run the gates for the changed files by name.
+
+## Maintainer Feedback (PR #1629, review round 8 finding 5, 2026-12-15)
+
+Owner decision (2026-12-15) on PR #1629, lifecycle review round 8 at head 35ddd58, finding 5 (one-home rule). Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [ ] T-MF82 Move `_key_column` into `.github/scripts/preconditions/_workflow.py` so it is defined in one place. Resolve any difference between the two current signatures (`_key_column(line)` in `no_actions_cache.py` and `_key_column(first)` in `step_before_agent.py`). Import it in `.github/scripts/preconditions/no_actions_cache.py` and `.github/scripts/preconditions/step_before_agent.py`, and delete both local copies.
+- [ ] T-MF83 Add a unit test for the shared `_key_column` in `_workflow.py`. Add a check to the nearest existing gate (for example `verify-propose-alert-resolutions.py`) that fails if `def _key_column` appears in any preconditions module other than `_workflow.py`. Run the gates for the changed files by name.
