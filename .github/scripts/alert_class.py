@@ -92,10 +92,14 @@ def _entry(record, key, fp):
 
 
 def select(classes, record, open_proposals=(), closed_drafts=(), cap=CAP):
-    """(selected, skipped, record). `open_proposals` are class keys with an
-    open draft; `closed_drafts` are (class_key, fingerprint) of owner-closed
-    drafts, recorded settled (reason `closed`). Order: never-seen first, then
-    classes with one recorded failure, each by oldest alert ascending."""
+    """(selected, skipped, record). `open_proposals` are (class_key,
+    fingerprint) of open drafts: one skips its class only while the class's
+    fingerprint is still the one the draft was written for, so a draft left
+    open on a class that has since changed does not block the changed class
+    (T-MF84). `closed_drafts` are (class_key, fingerprint) of owner-closed
+    drafts, recorded settled (reason `closed`). Order: never-seen first,
+    then classes with one recorded failure, each by oldest alert
+    ascending."""
     record = {"classes": [dict(e) for e in record["classes"]]}
     live = {(c["class_key"], c["fingerprint"]) for c in classes}
     for key, fp in closed_drafts:
@@ -116,9 +120,10 @@ def select(classes, record, open_proposals=(), closed_drafts=(), cap=CAP):
             "reason": "closed"})
     skipped = {"cap": 0, "settled": 0, "open_proposal": 0}
     fresh, retry = [], []
+    opened = {(key, fp) for key, fp in open_proposals}  # once (T-MF85)
     for c in classes:
         e = _entry(record, c["class_key"], c["fingerprint"])
-        if c["class_key"] in set(open_proposals):
+        if (c["class_key"], c["fingerprint"]) in opened:
             skipped["open_proposal"] += 1
         elif e is not None and e["state"] == "settled":
             skipped["settled"] += 1

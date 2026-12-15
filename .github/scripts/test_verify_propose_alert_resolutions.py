@@ -77,6 +77,21 @@ class Gate(unittest.TestCase):
             "wc_alert_location.py": "def job_steps(text, job):\n"}),
             ["preconditions/_workflow.py", "preconditions/x.py"])
 
+    def test_key_column_single_home(self):
+        # T-MF83: the real precondition modules define _key_column only in
+        # _workflow.py; a copy anywhere else among them is caught.
+        self.assertEqual(gate.key_column_copies(
+            gate._precondition_sources()), [])
+        self.assertEqual(gate.key_column_copies({
+            "preconditions/_workflow.py": "def _key_column(line):\n",
+            "preconditions/no_actions_cache.py":
+                "def _key_column(line):\n    return 0\n",
+            "preconditions/step_before_agent.py":
+                "  def  _key_column (first):\n",
+            "preconditions/ok.py": "_key_column = _workflow._key_column\n"}),
+            ["preconditions/no_actions_cache.py",
+             "preconditions/step_before_agent.py"])
+
     def test_precondition_timeout_covers_shared_budget(self):
         # T-MF26: the job's timeout covers the shared deadline, the git
         # calls that may outlast it, and the margin.

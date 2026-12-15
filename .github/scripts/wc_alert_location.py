@@ -126,16 +126,41 @@ def _step_starts(lines, steps_at, steps_indent, end):
     return item_indent, starts, steps_end
 
 
-def _step_ident(lines, start, stop, item_indent):
-    """(name, id) of the step item spanning lines[start:stop]."""
+def _step_key_column(lines, start, stop):
+    """The column the step mapping's keys sit at (T-MF80): on the `- ` item
+    line, the column of the first key after the dash and its spaces; when
+    nothing follows the dash, the indentation of the next real line."""
+    first = lines[start]
+    m = _ITEM_RE.match(first)
+    col = len(m.group(0)) if m else _indent(first)
+    rest = first[col:]
+    if rest.strip() and not rest.lstrip().startswith("#"):
+        return col + len(rest) - len(rest.lstrip())
+    for i in range(start + 1, stop):
+        if not _blank(lines[i]):
+            return _indent(lines[i])
+    return None
+
+
+def _step_ident(lines, start, stop):
+    """(name, id) of the step item spanning lines[start:stop]: only `name:`
+    and `id:` at the step mapping's own key column count, so a key nested
+    deeper (inside `with:`, say) is never taken for the step's."""
     name = ident = None
+    col = _step_key_column(lines, start, stop)
+    if col is None:
+        return name, ident
     for i in range(start, stop):
-        if _indent(lines[i]) not in (item_indent, item_indent + 2):
+        text = lines[i][col:] if i == start else lines[i]
+        # a later line counts only as a plain key at the column, never as
+        # an item of a list written at that column
+        if i != start and (_indent(lines[i]) != col
+                           or lines[i].lstrip().startswith("-")):
             continue
-        m = _NAME_RE.match(lines[i])
+        m = _NAME_RE.match(text)
         if m and name is None:
             name = _unquote(m.group(1)) or None
-        m = _ID_RE.match(lines[i])
+        m = _ID_RE.match(text)
         if m and ident is None:
             ident = _unquote(m.group(1)) or None
     return name, ident
@@ -171,7 +196,7 @@ def job_steps(text, job):
     out = []
     for n, s in enumerate(starts):
         stop = starts[n + 1] if n + 1 < len(starts) else steps_end
-        name, ident = _step_ident(lines, s, stop, item_indent)
+        name, ident = _step_ident(lines, s, stop)
         out.append({"name": name, "id": ident,
                     "text": "\n".join(lines[s:stop])})
     return out
@@ -227,7 +252,7 @@ def resolve(text, line):
         return {"job": job, "step": None}
     nxt = [s for s in starts if s > current]
     stop = nxt[0] if nxt else end
-    name, ident = _step_ident(lines, current, stop, item_indent)
+    name, ident = _step_ident(lines, current, stop)
     return {"job": job, "step": name or ident}
 
 

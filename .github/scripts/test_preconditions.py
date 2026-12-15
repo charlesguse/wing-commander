@@ -26,11 +26,24 @@ def _text(name):
 UNPROVEN = 3
 
 
+class KeyColumn(unittest.TestCase):
+    def test_shared_key_column(self):
+        # T-MF83: the one _key_column, in _workflow.py, used by both
+        # preconditions that read a step's keys.
+        import _workflow
+        for line, want in (("      - uses: x", 8), ("      -   name: x", 10),
+                           ("        with:", 8), ("-\tid: y", 2),
+                           ("name: x", 0), ("    -", 5)):
+            self.assertEqual(_workflow._key_column(line), want, line)
+        self.assertIs(cache._key_column, _workflow._key_column)
+        self.assertIs(order._key_column, _workflow._key_column)
+
+
 class NoActionsCache(unittest.TestCase):
     def test_this_repository_is_unproven(self):
-        # T-MF67: this repository uses actions off the allowlist (local
-        # composites, claude-code-action) and no caching: unproven, never a
-        # pass.
+        # T-MF67/74: this repository as a whole uses actions off the
+        # allowlist (docker/*, astral-sh/setup-uv, reusable workflow calls)
+        # and no caching: unproven, never a pass.
         self.assertEqual(cache.main(["--root", str(REPO)]), UNPROVEN)
         self.assertEqual(cache.UNPROVEN_EXIT, UNPROVEN)
 
@@ -63,7 +76,7 @@ class NoActionsCache(unittest.TestCase):
                      "docker://alpine:3", "actions/github-script@v8",
                      "actions/checkout-evil@v1", "evil/actions/checkout@v1",
                      "actions/checkout", "${{ inputs.action }}",
-                     "anthropics/claude-code-action@v1"):
+                     "anthropics/claude-code@v1"):
             self.assertEqual(self._tree(
                 "      - uses: actions/checkout@v7\n"
                 "      - uses: {0}\n".format(uses)), UNPROVEN, uses)
@@ -118,6 +131,106 @@ class NoActionsCache(unittest.TestCase):
         return cache.main(["--root", self._root(
             "on: workflow_dispatch\njobs:\n  run:\n"
             "    runs-on: ubuntu-latest\n    steps:\n" + steps)])
+
+    def _composite(self, root, name, steps, head="runs:\n  using: composite\n"
+                   "  steps:\n"):
+        d = Path(root) / ".github" / "actions" / name
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "action.yml").write_text("name: x\n" + head + steps,
+                                      encoding="utf-8")
+
+    def _job_root(self, steps):
+        return self._root("on: workflow_dispatch\njobs:\n  run:\n"
+                          "    runs-on: ubuntu-latest\n    steps:\n" + steps)
+
+    def test_readable_composite_of_allowlisted_steps_passes(self):
+        # T-MF72/75 (i): a local composite whose steps are allowlisted.
+        for prefix in ("./", "./.wing-commander-pipeline/"):
+            tmp = self._job_root("      - uses: actions/checkout@v7\n"
+                                 "      - uses: {0}.github/actions/ok\n"
+                                 .format(prefix))
+            self._composite(tmp, "ok", "    - uses: actions/checkout@v7\n"
+                            "    - shell: bash\n      run: echo hi\n")
+            self.assertEqual(cache.main(["--root", tmp]), 0, prefix)
+            self.assertEqual(cache.main(["--root", tmp, "--workflow",
+                                         ".github/workflows/w.yml",
+                                         "--job", "run"]), 0, prefix)
+
+    def test_composite_with_caching_or_unknown_step_does_not_pass(self):
+        # T-MF72/75 (ii): judged in the job alone, not just as its own file.
+        for step, want in (("    - uses: actions/cache@v4\n", 1),
+                           ("    - uses: actions/setup-go@v5\n", 1),
+                           ("    - uses: some-org/x@v1\n", UNPROVEN),
+                           ("    - uses: actions/setup-python@v6\n"
+                            "      with:\n        cache: 'false'\n",
+                            UNPROVEN)):
+            tmp = self._job_root("      - uses: ./.github/actions/c\n")
+            self._composite(tmp, "c", step)
+            self.assertEqual(cache.main(["--root", tmp, "--workflow",
+                                         ".github/workflows/w.yml",
+                                         "--job", "run"]), want, step)
+            self.assertEqual(cache.composite_verdict(
+                tmp, "./.github/actions/c"), want, step)
+
+    def test_unreadable_composite_is_unproven(self):
+        # T-MF72/75 (iii): missing, unparsable, not composite, outside
+        # .github/actions, or self-including: unproven, never a pass.
+        tmp = self._job_root("      - uses: ./.github/actions/c\n")
+        self.assertEqual(cache.composite_verdict(tmp, "./.github/actions/c"),
+                         UNPROVEN)
+        self._composite(tmp, "c", "", head="runs: [\n")
+        self.assertEqual(cache.composite_verdict(tmp, "./.github/actions/c"),
+                         UNPROVEN)
+        self._composite(tmp, "c", "", head="runs:\n  using: node20\n"
+                        "  main: index.js\n")
+        self.assertEqual(cache.composite_verdict(tmp, "./.github/actions/c"),
+                         UNPROVEN)
+        self._composite(tmp, "c", "    - uses: ./.github/actions/c\n")
+        self.assertEqual(cache.composite_verdict(tmp, "./.github/actions/c"),
+                         UNPROVEN)
+        for bad in ("./.github/actions/../workflows",
+                    "./.github/workflows/other.yml", "./elsewhere"):
+            self.assertEqual(cache.composite_verdict(tmp, bad), UNPROVEN, bad)
+        self.assertEqual(cache.main(["--root", tmp, "--workflow",
+                                     ".github/workflows/w.yml",
+                                     "--job", "nope"]), 2)
+
+    def test_nested_composites_are_resolved(self):
+        # T-MF72/75 (iv): the outer composite's verdict is its inner one's.
+        for inner, want in (("    - uses: actions/checkout@v7\n", 0),
+                            ("    - uses: actions/cache/save@v4\n", 1),
+                            ("    - uses: some-org/x@v1\n", UNPROVEN)):
+            tmp = self._job_root("      - uses: ./.github/actions/outer\n")
+            self._composite(tmp, "outer",
+                            "    - uses: ./.wing-commander-pipeline/"
+                            ".github/actions/inner\n")
+            self._composite(tmp, "inner", inner)
+            self.assertEqual(cache.main(["--root", tmp, "--workflow",
+                                         ".github/workflows/w.yml",
+                                         "--job", "run"]), want, inner)
+
+    def test_non_allowlisted_third_party_stays_unproven(self):
+        # T-MF73/74/75 (v): the new allowlist entries pass; their owners and
+        # lookalikes do not.
+        for uses in ("anthropics/claude-code-action@v1",
+                     "actions/create-github-app-token@v3",
+                     "aws-actions/configure-aws-credentials@abc123"):
+            self.assertEqual(self._tree("      - uses: {0}\n".format(uses)),
+                             0, uses)
+        for uses in ("anthropics/other-action@v1",
+                     "anthropics/claude-code-action-evil@v1",
+                     "aws-actions/amazon-ecr-login@v2",
+                     "docker/login-action@v3"):
+            self.assertEqual(self._tree("      - uses: {0}\n".format(uses)),
+                             UNPROVEN, uses)
+
+    def test_passes_on_a_real_agent_job(self):
+        # T-MF75 (vi): this repository's alert-proposal agent job, with its
+        # local composites resolved, is proven free of caching.
+        self.assertEqual(cache.main([
+            "--root", str(REPO),
+            "--workflow", ".github/workflows/propose-alert-resolutions.yml",
+            "--job", "agent"]), 0)
 
     def test_default_caching_setup_action_fails(self):
         # T-MF36: setup-go and setup-node cache with no cache input at all.

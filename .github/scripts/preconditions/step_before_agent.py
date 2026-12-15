@@ -61,13 +61,9 @@ def _lines(step_text):
             if not ln.lstrip().startswith("#")]
 
 
-def _key_column(first):
-    """Column where the step's keys start: after `- ` on its first line."""
-    body = first.lstrip()
-    if not body.startswith("-"):
-        return len(first) - len(body)
-    after = body[1:]
-    return (len(first) - len(body)) + 1 + (len(after) - len(after.lstrip()))
+# Column where the step's keys start, after `- ` on its first line: one
+# home, preconditions/_workflow.py (T-MF82).
+_key_column = _workflow._key_column
 
 
 def _key(lines, name):

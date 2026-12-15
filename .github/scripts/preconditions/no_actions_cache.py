@@ -4,23 +4,39 @@
 Proves that no workflow or composite action in this checkout restores or
 saves an Actions cache. It fails closed (T-MF67): rather than enumerate the
 ways an action can cache, it passes only when every `uses:` in every
-workflow and composite action names an action on ALLOWLIST -- first-party
-actions known not to cache -- and no step carries a `cache` or `*-cache`
-input. Any other action, third-party or unknown, a local (`./...`) or
-docker (`docker://...`) `uses:` and a reusable workflow call included, is
-"unproven": this scan cannot see what it does.
+workflow and composite action names an action on ALLOWLIST -- actions known
+not to cache -- or a local composite action that itself passes, and no step
+carries a `cache` or `*-cache` input. Any other action, third-party or
+unknown, a docker (`docker://...`) `uses:` or a reusable workflow call
+included, is "unproven": this scan cannot see what it does. There is no
+wildcard or owner-level allow (T-MF74).
+
+A local composite (`uses: ./.github/actions/NAME`, or the same path under
+the `.wing-commander-pipeline/` checkout of this repository) is resolved
+(T-MF72): its `action.yml` (or `action.yaml`) is read and the same rule is
+applied to its `runs:` steps, recursively through nested composites. A
+composite whose file cannot be read, is not a `using: composite` action
+with `steps:`, lies outside `.github/actions/`, or includes itself is
+unproven.
+
+    no_actions_cache.py [--root DIR] [--workflow F --job J]
+
+With `--workflow` and `--job` the check covers that one job's steps (and
+the composites they use) instead of the whole tree.
 
 Exit statuses:
-  0  pass: only allowlisted actions, and nothing below is found;
+  0  pass: only allowlisted actions and passing composites, and nothing
+     below is found;
   1  fail: caching is found -- `uses: actions/cache` (or its restore/save
      sub-action), a `type=gha` cache backend, ACTIONS_CACHE_URL or
      ACTIONS_RESULTS_URL, a `cache-dependency-path:` key, a `cache` or
      `*-cache` key that does not explicitly turn caching off, or a step of
      a setup-* action that caches by default (DEFAULT_ON) without that
-     explicit off;
+     explicit off -- here or in a composite a step uses;
   3  unproven (UNPROVEN_EXIT, T-MF69): no caching is found, but a `uses:`
-     is not on ALLOWLIST, or a `cache`/`*-cache` key is present at all;
-  2  the workflow directory cannot be read.
+     is not on ALLOWLIST and is not a passing composite, or a
+     `cache`/`*-cache` key is present at all;
+  2  the workflow directory, or the named workflow or job, cannot be read.
 `--root DIR` (default: the repository root) lets a fixture tree stand in.
 Companion to verify-action-runtime-pins.py, which holds the same rule over
 external pins.
@@ -28,21 +44,34 @@ external pins.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import _workflow  # noqa: E402
 # The unproven exit status has one home: the register module.
 from wc_decided_alert_register import UNPROVEN_EXIT  # noqa: E402
 
-# First-party actions known not to restore or save an Actions cache unless
-# given a cache input (T-MF67). Anything else is unproven.
+# Actions known not to restore or save an Actions cache unless given a
+# cache input (T-MF67, T-MF73). Exact owner/name only: anything else is
+# unproven (T-MF74).
 ALLOWLIST = frozenset({
+    # first party: fetches the repository; no cache input
     "actions/checkout",
+    # first party: artifact storage, a separate service from the cache
     "actions/upload-artifact",
     "actions/download-artifact",
+    # first party: caches only with a `cache:` input, which is scanned
     "actions/setup-python",
+    # first party: mints an app token through the GitHub API; no cache
+    "actions/create-github-app-token",
+    # runs the agent; its one nested setup-bun step sets `no-cache: true`
+    "anthropics/claude-code-action",
+    # exchanges an OIDC token with AWS STS; no cache use
+    "aws-actions/configure-aws-credentials",
 })
 
 PATTERNS = [
@@ -79,10 +108,19 @@ USES = re.compile(r"^(\s*)(?:-\s+)?uses\s*:\s*['\"]?([^\s'\"@#]+)@", re.I)
 ANY_USES = re.compile(r"^\s*(?:-\s+)?['\"]?uses['\"]?\s*:\s*(.*?)\s*$",
                       re.I)
 _ALLOWED_REF = re.compile(r"^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@[^\s/]+$")
+# The pipeline's own checkout of this repository: a composite under it is
+# this tree's composite (T-MF72).
+_PIPELINE_DIR = ".wing-commander-pipeline/"
+_ACTIONS_DIR = ".github/actions/"
+_key_column = _workflow._key_column
 
 
 def _value(raw):
     return raw.strip().strip("'\"").strip().lower()
+
+
+def _uses_value(raw):
+    return re.sub(r"\s+#.*$", "", raw).strip().strip("'\"").strip()
 
 
 def _hit(line):
@@ -98,8 +136,7 @@ def _hit(line):
 
 def allowed_uses(value):
     """True when a `uses:` value names an ALLOWLIST action at some ref."""
-    value = re.sub(r"\s+#.*$", "", value).strip().strip("'\"").strip()
-    m = _ALLOWED_REF.match(value)
+    m = _ALLOWED_REF.match(_uses_value(value))
     return bool(m) and m.group(1).lower() in ALLOWLIST
 
 
@@ -110,15 +147,6 @@ def _unproven(line):
     if m and not allowed_uses(m.group(1)):
         return True
     return bool(CACHE_KEY.match(line))
-
-
-def _key_column(line):
-    body = line.lstrip()
-    col = len(line) - len(body)
-    if body.startswith("-"):
-        after = body[1:]
-        col += 1 + len(after) - len(after.lstrip())
-    return col
 
 
 def _default_on_hits(lines):
@@ -165,6 +193,107 @@ def _default_on_hits(lines):
     return out
 
 
+def _local_dir(root, value):
+    """The directory a local composite `uses:` names, inside
+    `<root>/.github/actions/`, or None when it is not one."""
+    value = _uses_value(value)
+    if not value.startswith("./") or "@" in value:
+        return None
+    rel = value[2:]
+    if rel.startswith(_PIPELINE_DIR):
+        rel = rel[len(_PIPELINE_DIR):]
+    if not rel.startswith(_ACTIONS_DIR):
+        return None
+    base = Path(root).resolve()
+    target = (base / rel).resolve()
+    try:
+        target.relative_to(base / _ACTIONS_DIR)
+    except ValueError:
+        return None
+    return target
+
+
+def _composite_runs(text):
+    """The lines of a composite action's `runs:` block, or None when the
+    file is not a `using: composite` action with `steps:`."""
+    lines = text.splitlines()
+    for i, raw in enumerate(lines):
+        if not re.match(r"^['\"]?runs['\"]?\s*:\s*(?:#.*)?$", raw):
+            continue
+        body = []
+        for line in lines[i + 1:]:
+            if line.strip() and not line.lstrip().startswith("#") \
+                    and len(line) - len(line.lstrip()) == 0:
+                break
+            body.append(line)
+        keys = [ln for ln in body
+                if ln.strip() and not ln.lstrip().startswith("#")]
+        if not keys:
+            return None
+        base = min(len(ln) - len(ln.lstrip()) for ln in keys)
+        using, steps = None, False
+        for ln in keys:
+            if len(ln) - len(ln.lstrip()) != base:
+                continue
+            m = re.match(r"^\s*['\"]?using['\"]?\s*:\s*(.*)$", ln)
+            if m:
+                using = _value(_uses_value(m.group(1)))
+            if re.match(r"^\s*['\"]?steps['\"]?\s*:", ln):
+                steps = True
+        return body if using == "composite" and steps else None
+    return None
+
+
+def composite_verdict(root, value, stack=()):
+    """0, 1 or UNPROVEN_EXIT for the local composite `value` names, with
+    the same rule applied to its steps, recursively (T-MF72). `stack`
+    holds the composites being resolved, so one that includes itself is
+    unproven rather than looping."""
+    where = _local_dir(root, value)
+    if where is None or where in stack:
+        return UNPROVEN_EXIT
+    for name in ("action.yml", "action.yaml"):
+        path = where / name
+        if path.is_file():
+            break
+    else:
+        return UNPROVEN_EXIT
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return UNPROVEN_EXIT
+    runs = _composite_runs(text)
+    if runs is None:
+        return UNPROVEN_EXIT
+    found, doubt = _check(runs, root, stack + (where,))
+    if found:
+        return 1
+    return UNPROVEN_EXIT if doubt else 0
+
+
+def _check(lines, root, stack=()):
+    """(hits, unproven): sets of 1-based line numbers in `lines`."""
+    found = set(_default_on_hits(lines))
+    doubt = set()
+    for n, line in enumerate(lines, 1):
+        if line.lstrip().startswith("#"):
+            continue
+        if _hit(line):
+            found.add(n)
+            continue
+        m = ANY_USES.match(line)
+        if m and _uses_value(m.group(1)).startswith("./"):
+            v = composite_verdict(root, m.group(1), stack)
+            if v == 1:
+                found.add(n)
+            elif v != 0:
+                doubt.add(n)
+            continue
+        if _unproven(line):
+            doubt.add(n)
+    return found, doubt
+
+
 def _files(root):
     base = Path(root) / ".github"
     for sub in ("workflows", "actions"):
@@ -186,26 +315,41 @@ def survey(root):
         return None, None
     hits, unproven = [], []
     for path in _files(root):
-        lines = path.read_text(encoding="utf-8").splitlines()
-        found = set(_default_on_hits(lines))
-        doubt = set()
-        for n, line in enumerate(lines, 1):
-            if line.lstrip().startswith("#"):
-                continue
-            if _hit(line):
-                found.add(n)
-            elif _unproven(line):
-                doubt.add(n)
+        found, doubt = _check(path.read_text(encoding="utf-8").splitlines(),
+                              root)
         rel = path.relative_to(root)
         hits.extend("{0}:{1}".format(rel, n) for n in sorted(found))
         unproven.extend("{0}:{1}".format(rel, n) for n in sorted(doubt))
     return hits, unproven
 
 
+def job_verdict(root, workflow, job):
+    """0, 1, UNPROVEN_EXIT or 2 for one job's steps and the composites
+    they use."""
+    try:
+        text = (Path(root) / workflow).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return 2
+    steps = _workflow.job_steps(text, job)
+    if steps is None:
+        return 2
+    lines = "\n".join(s["text"] for s in steps).splitlines()
+    found, doubt = _check(lines, root)
+    if found:
+        return 1
+    return UNPROVEN_EXIT if doubt else 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root", default=str(Path(__file__).resolve().parents[3]))
+    ap.add_argument("--workflow")
+    ap.add_argument("--job")
     args = ap.parse_args(argv)
+    if (args.workflow is None) != (args.job is None):
+        return 2
+    if args.workflow is not None:
+        return job_verdict(args.root, args.workflow, args.job)
     try:
         hits, unproven = survey(args.root)
     except (OSError, UnicodeDecodeError):

@@ -170,7 +170,7 @@ class Select(unittest.TestCase):
              "body": alert_proposal.marker("c" * 16, "d" * 16)},
             {"state": "CLOSED", "merged": True,
              "body": alert_proposal.marker("e" * 16, "f" * 16)}])
-        self.assertEqual(opened, {"aaaaaaaaaaaaaaaa"})
+        self.assertEqual(opened, {("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb")})
         self.assertEqual(closed, [("c" * 16, "d" * 16)])
 
     def test_open_proposal_skipped_and_closed_settled(self):
@@ -219,7 +219,7 @@ class Select(unittest.TestCase):
         self.assertNotIn("--limit", calls[-1])
         self.assertIn("--paginate", calls[-1])
         opened, closed = sel.split_prs(prs)
-        self.assertEqual(opened, {"a" * 16})
+        self.assertEqual(opened, {("a" * 16, "b" * 16)})
         self.assertIn(("c" * 16, "d" * 16), closed)
         for bad in (run("[]", rc=1), run('{"x": 1}'), run("[[1]]")):
             with self.assertRaises((RuntimeError, ValueError)):
@@ -493,6 +493,52 @@ class Precondition(unittest.TestCase):
         self.assertEqual((v, ran), ("fail", []))
         (v, _), ran = self.verdict([self.OLD, self.SIB, self.NEW])
         self.assertEqual((v, ran), ("pass", ["new-entry"]))
+
+    def test_patch_that_will_not_apply_is_retried_then_settles(self):
+        # T-MF78/79: (i) a patch that does not apply in the private copy is
+        # retryable and does not settle the class on the first attempt;
+        # (ii) the second consecutive failure settles it under FR-012b;
+        # (iii) a real precondition fail on a patch that applied still
+        # settles as `precondition`.
+        import alert_proposals_precondition as pc
+        tree = self.tree([self.OLD, self.SIB, self.NEW])
+        tree.apply = lambda patch: False
+        restored = []
+        tree.restore = lambda: restored.append(True)
+        obj = {"kind": "register_entry", "patch": self.ADD,
+               "entry_id": "new-entry"}
+        v, _ = pc.verdict_for(obj, tree, lambda eid: ("pass", "ok"))
+        self.assertEqual(v, "unevaluable")
+        self.assertTrue(restored)
+        c = cls()
+        p = dict(obj, class_key=c["class_key"], summary="x",
+                 patch=diff(alert_proposal.REGISTER_PATH))
+        record = alert_class.empty_record()
+        for want in ("failed", "settled"):
+            git = FakeGit()
+            with tempfile.TemporaryDirectory() as d:
+                with open(os.path.join(d, c["class_key"] + ".json"),
+                          "w") as fh:
+                    json.dump(p, fh)
+                outs = pub.process([c], d, {c["class_key"]: v}, git)
+            self.assertEqual(outs[0]["outcome"], "failure")
+            self.assertEqual(git.opened, [])
+            record = rec.apply(record, outs, "t")
+            self.assertEqual(record["classes"][0]["state"], want)
+        self.assertEqual(record["classes"][0]["reason"], "failures")
+        fail = lambda eid: ("fail", "precondition did not pass")  # noqa
+        v, _ = pc.verdict_for(obj, self.tree([self.OLD, self.SIB, self.NEW]),
+                              fail)
+        self.assertEqual(v, "fail")
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, c["class_key"] + ".json"), "w") as fh:
+                json.dump(p, fh)
+            outs = pub.process([c], d, {c["class_key"]: v}, FakeGit())
+        self.assertEqual(outs[0]["outcome"], "settle:precondition")
+        record = rec.apply(alert_class.empty_record(), outs, "t")
+        self.assertEqual((record["classes"][0]["state"],
+                          record["classes"][0]["reason"]),
+                         ("settled", "precondition"))
 
     def test_sibling_modified_fails(self):
         # T-MF18: a sibling entry changed alongside the named one.
@@ -796,6 +842,36 @@ class Record(unittest.TestCase):
         record = rec.apply(alert_class.empty_record(), o, "t")
         self.assertEqual([e["class_key"] for e in record["classes"]],
                          ["a" * 16])
+
+    def test_unproven_needs_owner_holds_until_fingerprint_changes(self):
+        # T-MF77: publish turns an unproven register entry into needs-owner;
+        # record maps that to settle:owner; select skips the class while its
+        # fingerprint is unchanged and selects it again once it changes.
+        c = cls()
+        p = {"class_key": c["class_key"], "kind": "register_entry",
+             "summary": "x", "entry_id": "e",
+             "patch": diff(alert_proposal.REGISTER_PATH)}
+        git = FakeGit()
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, c["class_key"] + ".json"), "w") as fh:
+                json.dump(p, fh)
+            out = pub.process([c], d, {c["class_key"]: "unproven"},
+                              git)[0]["outcome"]
+        self.assertEqual((out, git.opened), ("needs-owner", []))
+        record = rec.apply(alert_class.empty_record(), [
+            {"class_key": c["class_key"], "fingerprint": c["fingerprint"],
+             "outcome": out}], "t")
+        self.assertEqual(
+            [(e["class_key"], e["fingerprint"], e["state"], e["reason"])
+             for e in record["classes"]],
+            [(c["class_key"], c["fingerprint"], "settled", "owner")])
+        sel_, skipped, _ = alert_class.select([c], record)
+        self.assertEqual((sel_, skipped["settled"]), ([], 1))
+        changed = dict(c, fingerprint="e" * 16)
+        sel_, skipped, _ = alert_class.select(
+            [changed], alert_class.prune(record, [changed]))
+        self.assertEqual([s["fingerprint"] for s in sel_], ["e" * 16])
+        self.assertEqual(skipped["settled"], 0)
 
     def test_ratio_counts_refusals_in_the_denominator(self):
         o = [{"outcome": "proposed-register"}, {"outcome": "needs-owner"},

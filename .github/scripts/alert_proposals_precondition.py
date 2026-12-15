@@ -276,7 +276,12 @@ def verdict_for(obj, tree, run_preconditions):
         return "fail", "patch does not add the named entry"
     base = _entries(tree.read(alert_proposal.REGISTER_PATH))
     if not tree.apply(patch):
-        return "fail", "patch does not apply"
+        # T-MF78: no precondition ran, so this is not the `fail` that
+        # settles the class at once (settle:precondition). It is retryable:
+        # publish records a failure, and the class settles only when the
+        # retry fails too (alert_class.FAILURE_LIMIT, FR-012b).
+        tree.restore()
+        return "unevaluable", "patch does not apply in the private copy"
     try:
         why = register_scope(
             base, _entries(tree.read(alert_proposal.REGISTER_PATH)), entry_id)

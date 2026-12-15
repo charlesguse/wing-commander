@@ -106,10 +106,32 @@ class Select(unittest.TestCase):
 
     def test_open_proposal_skipped(self):
         cs = self._classes(2)
-        sel, skipped, _ = ac.select(cs, ac.empty_record(),
-                                    open_proposals=[cs[0]["class_key"]])
+        sel, skipped, _ = ac.select(cs, ac.empty_record(), open_proposals=[
+            (cs[0]["class_key"], cs[0]["fingerprint"])])
         self.assertEqual(len(sel), 1)
         self.assertEqual(skipped["open_proposal"], 1)
+
+    def test_open_proposal_matches_key_and_fingerprint(self):
+        # T-MF84/86 (i): same key and fingerprint skips the class; (ii) the
+        # same key under a stale fingerprint does not block the changed
+        # class.
+        c = self._classes(1)[0]
+        key, fp = c["class_key"], c["fingerprint"]
+        sel, skipped, _ = ac.select([c], ac.empty_record(),
+                                    open_proposals=[(key, fp)])
+        self.assertEqual((sel, skipped["open_proposal"]), ([], 1))
+        sel, skipped, _ = ac.select([c], ac.empty_record(),
+                                    open_proposals=[(key, "0" * 16)])
+        self.assertEqual([s["class_key"] for s in sel], [key])
+        self.assertEqual(skipped["open_proposal"], 0)
+
+    def test_open_proposals_read_once(self):
+        # T-MF85: the open-proposal set is built once before the loop, so a
+        # one-pass iterable still skips every class it names.
+        cs = self._classes(3)
+        sel, skipped, _ = ac.select(cs, ac.empty_record(), open_proposals=iter(
+            [(c["class_key"], c["fingerprint"]) for c in cs]))
+        self.assertEqual((sel, skipped["open_proposal"]), ([], 3))
 
     def test_settled_skipped_until_fingerprint_changes(self):
         c = self._classes(1)[0]

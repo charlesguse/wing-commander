@@ -64,14 +64,16 @@ class Api:
 
 
 def split_prs(prs):
-    """(open class keys, owner-closed (class_key, fingerprint))."""
+    """(open (class_key, fingerprint) set, owner-closed (class_key,
+    fingerprint) list). An open draft carries its fingerprint so `select`
+    matches it on both (T-MF84)."""
     opened, closed = set(), []
     for p in prs:
         m = MARKER_RE.search(p["body"])
         if not m:
             continue
         if p["state"] == "OPEN":
-            opened.add(m.group(1))
+            opened.add((m.group(1), m.group(2)))
         elif p["state"] == "CLOSED" and not p["merged"]:
             closed.append((m.group(1), m.group(2)))
     return opened, closed

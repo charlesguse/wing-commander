@@ -18,6 +18,20 @@ from wc_alert_location import (  # noqa: E402,F401
     _KEY_RE, _blank, _indent, find_step, job_steps)
 
 
+def _key_column(line):
+    """Column where a mapping's keys start on `line`: its indentation, or,
+    on a `- ` list-item line, the column after the dash and its spaces.
+    The one home of this rule for the preconditions (T-MF82);
+    verify-propose-alert-resolutions.py fails if another preconditions
+    module defines its own."""
+    body = line.lstrip()
+    col = len(line) - len(body)
+    if body.startswith("-"):
+        after = body[1:]
+        col += 1 + len(after) - len(after.lstrip())
+    return col
+
+
 def triggers(text):
     """Names of the `on:` events (empty when unreadable)."""
     lines = text.splitlines()

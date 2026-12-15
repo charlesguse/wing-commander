@@ -50,7 +50,7 @@ MODEL_SECRETS = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")
 FORK = re.compile(r"head\.repo|github\.head_ref|refs/pull/|"
                   r"pull_request_target|workflow_run\.head_")
 TESTS = ["test_alert_class", "test_alert_proposal", "test_alert_proposals_jobs",
-         "test_verify_propose_alert_resolutions"]
+         "test_verify_propose_alert_resolutions", "test_wc_alert_location"]
 # fixture file -> the check name it must trip
 EXPECT = {
     "agent-write-token.yml": "agent-no-write-token",
@@ -260,6 +260,21 @@ def scanner_copies(sources):
                   and SCANNER_DEFS.search(text))
 
 
+# The step key-column rule's one home is preconditions/_workflow.py
+# (T-MF82/83): any other preconditions module defining `_key_column` is a
+# pasted copy.
+KEY_COLUMN_HOME = "_workflow.py"
+KEY_COLUMN_DEF = re.compile(r"^\s*def\s+_key_column\s*\(", re.M)
+
+
+def key_column_copies(sources):
+    """Paths in `{path: text}` other than _workflow.py defining
+    `_key_column`."""
+    return sorted(p for p, text in sources.items()
+                  if os.path.basename(p) != KEY_COLUMN_HOME
+                  and KEY_COLUMN_DEF.search(text))
+
+
 def _precondition_sources():
     base = os.path.join(HERE, "preconditions")
     out = {}
@@ -344,6 +359,12 @@ def main():
     copies = scanner_copies(_precondition_sources())
     check("the workflow scanner has one home ({0})".format(SCANNER_HOME),
           not copies, "re-implemented in: {0}".format(", ".join(copies)))
+    sources = _precondition_sources()
+    kc = key_column_copies(sources)
+    check("_key_column has one home (preconditions/{0})".format(
+        KEY_COLUMN_HOME), not kc and KEY_COLUMN_DEF.search(
+            sources.get(os.path.join("preconditions", KEY_COLUMN_HOME), "")
+        ) is not None, "defined in: {0}".format(", ".join(kc) or "nowhere"))
     sibling = open(SIBLING_GATE, encoding="utf-8").read()
     shared = shared_suites(TESTS, sibling)
     check("each test suite runs under one gate", shared == [],

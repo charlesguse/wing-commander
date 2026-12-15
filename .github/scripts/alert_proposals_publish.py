@@ -153,8 +153,9 @@ def process(selected, proposals_dir, verdicts, api):
             continue
         if kind == "register_entry" and verdicts.get(key) == "unproven":
             # T-MF69: a precondition that could not prove its fact opens no
-            # register-entry PR and settles nothing: the class is the
-            # owner's.
+            # register-entry PR. The class is the owner's: `needs-owner`
+            # maps to `settle:owner` in alert_proposals_record.py, so the
+            # class is held for the owner until its fingerprint changes.
             out["outcome"] = "needs-owner"
             continue
         if kind == "register_entry" and verdicts.get(key) != "pass":
