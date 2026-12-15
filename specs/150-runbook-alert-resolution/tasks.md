@@ -528,3 +528,10 @@ Owner decision (2026-12-15) on PR #1629, lifecycle review round 8 at head 35ddd5
 
 - [ ] T-MF76 `.github/scripts/alert_proposals_publish.py` (the comment on the `unproven` register-entry branch, ~line 156, which says it "settles nothing"): rewrite it to say that `needs-owner` maps to `settle:owner` in `.github/scripts/alert_proposals_record.py`, and that the class is held for the owner until its fingerprint changes. Leave the behaviour unchanged.
 - [ ] T-MF77 Add or extend a test showing that an unproven (`needs-owner`) outcome records `settle:owner`, that the class is skipped while its fingerprint is unchanged, and that it is selected again once the fingerprint changes. Run the gates for the changed files by name.
+
+## Maintainer Feedback (PR #1629, review round 8 finding 3, 2026-12-15)
+
+Owner decision (2026-12-15) on PR #1629, lifecycle review round 8 at head 35ddd58, finding 3. Keep the fail-closed design from round 7: nothing here may let an unproven case pass. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [ ] T-MF78 `.github/scripts/alert_proposals_precondition.py`: when `git apply` fails in the private copy, return a retryable outcome instead of the `fail` verdict that maps to `settle:precondition`. Route it through the existing "retry once, then settle" rule, so the class settles only after the retry also fails.
+- [ ] T-MF79 Add tests that fail without T-MF78: (i) on the first attempt, a patch that won't apply is recorded as retryable and does not settle the class; (ii) on the second consecutive failure, it settles under the existing rule; (iii) a real precondition `fail` on a patch that applied still maps to `settle:precondition`. Run the gates for the changed files by name.
