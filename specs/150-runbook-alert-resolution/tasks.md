@@ -591,3 +591,10 @@ Owner request (2026-12-15) on PR #1629. Every fix needs a test that fails withou
 - [ ] T-MF94 `.github/workflows/propose-alert-resolutions.yml` agent job: compute the proposal path (`${{ runner.temp }}/proposals/<KEY>.json`) once, as a step output or env value, and use that single value both in the agent's `Write(...)` allowance and in the prompt text.
 - [ ] T-MF95 Add an assertion to the nearest existing gate (for example `verify-propose-alert-resolutions.py`) that the `Write(...)` allowance path and the prompt path come from the same value and agree. Update the Gate 27 contract row in `specs/010-reusable-pipeline/contracts/stage-interfaces.md` so it stays in step with the new allowance shape.
 - [ ] T-MF96 Add tests that fail without T-MF94 and T-MF95: a gate fixture whose allowance and prompt paths differ fails the gate, and the real workflow passes. Run the touched gates by name, including Gate 27, and apply the `review-step-gating` skill if any `if:` changes.
+
+## Maintainer Feedback (PR #1629, run_dap private-root fallback, 2026-12-15)
+
+Owner request (2026-12-15) on PR #1629, at head e743344. Keep the fail-closed design: no unproven case may pass. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [ ] T-MF97 `.github/scripts/alert_proposals_precondition.py` `run_dap`: stop reading the root with `getattr(tree, "root", None)` and then falling back to the live checkout. When the private copy's root is None, empty or missing, return "unproven" (or fail) without running the precondition. Never fall back to the live checkout.
+- [ ] T-MF98 Add tests in `.github/scripts/test_alert_proposals_precondition.py` (or the existing precondition unit tests) that fail without T-MF97: a tree whose root is None, and a tree with no `root` attribute, each return unproven or fail, and the precondition is never run against the working directory. The tests must fail on e743344. Run the gates for the changed files by name.
