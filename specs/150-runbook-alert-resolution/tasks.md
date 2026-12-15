@@ -535,3 +535,10 @@ Owner decision (2026-12-15) on PR #1629, lifecycle review round 8 at head 35ddd5
 
 - [ ] T-MF78 `.github/scripts/alert_proposals_precondition.py`: when `git apply` fails in the private copy, return a retryable outcome instead of the `fail` verdict that maps to `settle:precondition`. Route it through the existing "retry once, then settle" rule, so the class settles only after the retry also fails.
 - [ ] T-MF79 Add tests that fail without T-MF78: (i) on the first attempt, a patch that won't apply is recorded as retryable and does not settle the class; (ii) on the second consecutive failure, it settles under the existing rule; (iii) a real precondition `fail` on a patch that applied still maps to `settle:precondition`. Run the gates for the changed files by name.
+
+## Maintainer Feedback (PR #1629, review round 8 finding 4, 2026-12-15)
+
+Owner decision (2026-12-15) on PR #1629, lifecycle review round 8 at head 35ddd58, finding 4. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [ ] T-MF80 `.github/scripts/wc_alert_location.py`: change `_step_ident` to work out the step mapping's real key column from the `- ` item line (the column of the first key after the dash and its spaces) and match `name:`/`id:` at that column. Drop the fixed matching at item indent and item indent + 2.
+- [ ] T-MF81 Add tests in `.github/scripts/test_wc_alert_location.py` that fail without T-MF80: (i) a step written `-   name: x` (and `-    id: y`) resolves to the right step name and id; (ii) keys nested deeper (for example inside `with:`) are still not mistaken for the step's `name:` or `id:`. Run the gates for the changed files by name.
