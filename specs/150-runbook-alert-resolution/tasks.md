@@ -549,3 +549,11 @@ Owner decision (2026-12-15) on PR #1629, lifecycle review round 8 at head 35ddd5
 
 - [ ] T-MF82 Move `_key_column` into `.github/scripts/preconditions/_workflow.py` so it is defined in one place. Resolve any difference between the two current signatures (`_key_column(line)` in `no_actions_cache.py` and `_key_column(first)` in `step_before_agent.py`). Import it in `.github/scripts/preconditions/no_actions_cache.py` and `.github/scripts/preconditions/step_before_agent.py`, and delete both local copies.
 - [ ] T-MF83 Add a unit test for the shared `_key_column` in `_workflow.py`. Add a check to the nearest existing gate (for example `verify-propose-alert-resolutions.py`) that fails if `def _key_column` appears in any preconditions module other than `_workflow.py`. Run the gates for the changed files by name.
+
+## Maintainer Feedback (PR #1629, review round 8 finding 6, 2026-12-15)
+
+Owner decision (2026-12-15) on PR #1629, lifecycle review round 8 at head 35ddd58, finding 6. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [ ] T-MF84 `.github/scripts/alert_class.py` `select()`: match open proposals on `(class_key, fingerprint)`, not on `class_key` alone. Update the callers that build `open_proposals` so each one supplies the fingerprint, and update the docstring.
+- [ ] T-MF85 `.github/scripts/alert_class.py` `select()`: build the open-proposal set once, before the loop, not `set(open_proposals)` on every iteration.
+- [ ] T-MF86 Add tests in `.github/scripts/test_alert_class.py` that fail without T-MF84: (i) an open proposal with the same key and fingerprint still skips the class; (ii) an open proposal with the same key and a stale fingerprint does not block selection of the changed class. Run the gates for the changed files by name.
