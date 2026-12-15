@@ -521,3 +521,10 @@ Owner decision (2026-12-15) on PR #1629, lifecycle review round 8 at head 35ddd5
 - [ ] T-MF73 `.github/scripts/preconditions/no_actions_cache.py`: add the actions this repository's agent jobs actually use that do not cache (for example `anthropics/claude-code-action`, `actions/create-github-app-token`) to the allowlist, each with a one-line reason comment.
 - [ ] T-MF74 `.github/scripts/preconditions/no_actions_cache.py`: any other third-party action stays unproven (exit 3). Do not add a wildcard or owner-level allow.
 - [ ] T-MF75 Add tests in `.github/scripts/test_preconditions.py` that fail without T-MF72 to T-MF74: (i) a job that uses a readable local composite whose steps are all allowlisted passes; (ii) a composite with a caching or unknown step stays unproven or fails; (iii) a composite that can't be read stays unproven; (iv) nested composites are resolved recursively; (v) a non-allowlisted third-party action stays unproven; (vi) the check passes on at least one real agent job in this repository. Run the gates for the changed files by name.
+
+## Maintainer Feedback (PR #1629, review round 8 finding 2, 2026-12-15)
+
+Owner decision (2026-12-15) on PR #1629, lifecycle review round 8 at head 35ddd58, finding 2. Correct the comment only; do not change behaviour. The test must fail if the needs-owner mapping or the hold-until-fingerprint-change rule changes. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [ ] T-MF76 `.github/scripts/alert_proposals_publish.py` (the comment on the `unproven` register-entry branch, ~line 156, which says it "settles nothing"): rewrite it to say that `needs-owner` maps to `settle:owner` in `.github/scripts/alert_proposals_record.py`, and that the class is held for the owner until its fingerprint changes. Leave the behaviour unchanged.
+- [ ] T-MF77 Add or extend a test showing that an unproven (`needs-owner`) outcome records `settle:owner`, that the class is skipped while its fingerprint is unchanged, and that it is selected again once the fingerprint changes. Run the gates for the changed files by name.
