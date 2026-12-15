@@ -569,3 +569,10 @@ Owner decision (2026-12-15) on PR #1629, lifecycle review round 9 at head e74334
 - [ ] T-MF87 `.github/scripts/alert_proposals_publish.py`: put the proposal fingerprint (or a short, deterministic hash of it) in the branch name, as `alert-proposal/<class_key>-<fp>`, so a re-diagnosed class with a changed fingerprint gets a new branch.
 - [ ] T-MF88 `.github/scripts/alert_proposals_publish.py`: never force-push a branch that has an open PR. Check for an open PR on the head branch before pushing, and refuse or skip when one exists.
 - [ ] T-MF89 Add tests that fail without T-MF87 and T-MF88 (both must fail on e743344): (i) a changed fingerprint for the same `class_key` gives a different branch name; (ii) when an open PR exists, the publish path makes no force-push and `gh pr create` does not fail every day. Run the gates for the changed files by name.
+
+## Maintainer Feedback (PR #1629, step_before_agent removal shapes, 2026-12-15)
+
+Owner decision (2026-12-15) on PR #1629, at head e743344. Keep the fail-closed design: no unproven case may pass. Every fix needs a test that fails without it. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [ ] T-MF90 `.github/scripts/preconditions/step_before_agent.py` `removes()`: stop splitting on `&`, `|` and `;` alone. An `rm` counts as an unconditional removal only when it is its own command: not joined by `&&` or `||`, not inside an `if`, and in a step with no `continue-on-error` and no step-level `if:`. Every other shape returns "unproven", never a pass.
+- [ ] T-MF91 Add tests that fail without T-MF90: `cond && rm -rf $GITHUB_WORKSPACE`, `cond || rm -rf ...`, an `rm` inside `if ...; then ... fi`, an `rm` step with `continue-on-error: true`, and an `rm` step with a step `if:` each return unproven. A bare unconditional `rm -rf $GITHUB_WORKSPACE` step still counts. The conditional cases must fail on e743344. Run the gates for the changed files by name.
