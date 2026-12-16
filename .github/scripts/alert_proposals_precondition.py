@@ -424,6 +424,12 @@ def main(argv=None, env=None, tree=None, runner=None, clock=time.monotonic,
     except (ConfineError, TreeError) as exc:
         emit("**FAILED**: {0}\n".format(exc), env)
         return 1
+    except OSError as exc:
+        # T-MF104: `snapshot` reading a tracked file that is unreadable or
+        # vanished between `ls-files` and the read.
+        emit("**FAILED**: the checkout could not be snapshotted: {0}\n".format(
+            type(exc).__name__), env)
+        return 1
     deadline = clock() + JOB_BUDGET
     # The root is read when the runner is called, after the tree applied
     # the patch into its private copy; with no private copy the verdict is

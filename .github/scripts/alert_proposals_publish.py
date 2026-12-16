@@ -7,7 +7,9 @@ For each selected class it reads the agent's proposal as data
 opens a DRAFT pull request only. It never merges, approves or dismisses.
 Writes `outcomes.json` into $HANDOFF_DIR: one outcome per selected class:
   proposed-remediation | proposed-register | needs-owner |
-  failure | settle:<reason> | publish-failed (changes no record).
+  failure | settle:<reason> | publish-failed (changes no record) |
+  already-open | already-merged (a PR holds the branch: nothing pushed,
+  changes no record, not counted as proposed).
 Stdlib only; git and gh I/O is `Api`. No alert number in any text.
 """
 from __future__ import annotations
@@ -23,6 +25,11 @@ import alert_proposal  # noqa: E402
 from wc_decided_alert_register import emit  # noqa: E402
 
 LABEL = "alert-proposal"
+# A PR already holds the class's branch: skipped, nothing pushed, no record
+# change, not counted as proposed (T-MF100, T-MF102).
+ALREADY_OPEN = "already-open"
+ALREADY_MERGED = "already-merged"
+SKIPPED = (ALREADY_OPEN, ALREADY_MERGED)
 
 
 class ApiError(RuntimeError):
@@ -87,23 +94,30 @@ class Api:
             self._cleanup(["git", "checkout", "-q", "--detach", self._base])
 
     def _open(self, branch, patch, title, body):
-        # T-MF88: a branch with an open PR is never force-pushed. The open
-        # draft already carries this class and fingerprint (both are in the
-        # branch name, T-MF87), so the class is skipped, not failed: a
-        # failure here would recur on every daily run while the PR is open.
-        # A list that cannot be read is a failure, never a push.
+        # T-MF88/T-MF100: a branch with an open or a merged PR is never
+        # pushed. That PR already carries this class and fingerprint (both
+        # are in the branch name, T-MF87), so the class is skipped, not
+        # failed: a failure here would recur on every daily run. The skip
+        # is its own outcome (T-MF102), never counted as proposed. A list
+        # that errors or cannot be read is a failure, never a push.
         rc, out, _ = self._run(["gh", "pr", "list", "--head", branch,
-                                "--state", "open", "--json", "number"])
+                                "--state", "all", "--limit", "1000",
+                                "--json", "state"])
         if rc != 0:
-            return False, "open-PR check failed"
+            return False, "PR check failed"
         try:
-            open_prs = json.loads(out)
+            prs = json.loads(out)
         except ValueError:
-            return False, "open-PR check unreadable"
-        if not isinstance(open_prs, list):
-            return False, "open-PR check unreadable"
-        if open_prs:
-            return True, "open PR exists"
+            return False, "PR check unreadable"
+        if not isinstance(prs, list) or not all(
+                isinstance(p, dict) and isinstance(p.get("state"), str)
+                for p in prs):
+            return False, "PR check unreadable"
+        states = {p["state"].upper() for p in prs}
+        if "MERGED" in states:
+            return True, ALREADY_MERGED
+        if "OPEN" in states:
+            return True, ALREADY_OPEN
         # The label is created here: nothing else creates it, and a missing
         # label would fail the PR after the branch is pushed.
         self._run(["gh", "label", "create", LABEL, "--force", "--description",
@@ -206,10 +220,13 @@ def process(selected, proposals_dir, verdicts, api):
             out["outcome"] = "settle:shape"
             continue
         try:
-            ok, _ = api.open_draft(branch_name(key, fp), obj["patch"],
-                                   title, body)
+            ok, detail = api.open_draft(branch_name(key, fp), obj["patch"],
+                                        title, body)
         except ApiError:
-            ok = False
+            ok, detail = False, ""
+        if ok and detail in SKIPPED:
+            out["outcome"] = detail
+            continue
         out["outcome"] = ("proposed-remediation" if kind == "remediation"
                           else "proposed-register") if ok else "publish-failed"
     return outcomes

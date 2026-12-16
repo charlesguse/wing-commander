@@ -51,15 +51,16 @@ class FakePrs:
 
 
 class FakeGit:
-    def __init__(self, applies=True, ok=True):
+    def __init__(self, applies=True, ok=True, detail=""):
         self._applies, self._ok, self.opened = applies, ok, []
+        self._detail = detail
 
     def applies(self, patch):
         return self._applies
 
     def open_draft(self, branch, patch, title, body):
         self.opened.append((branch, title, body))
-        return self._ok, ""
+        return self._ok, self._detail
 
 
 def cls(key="aaaaaaaaaaaaaaaa", fp="bbbbbbbbbbbbbbbb"):
@@ -171,7 +172,43 @@ class Select(unittest.TestCase):
             {"state": "CLOSED", "merged": True,
              "body": alert_proposal.marker("e" * 16, "f" * 16)}])
         self.assertEqual(opened, {("aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb")})
-        self.assertEqual(closed, [("c" * 16, "d" * 16)])
+        # T-MF99: a merged draft is settled, the same as a closed one.
+        self.assertEqual(closed, [("c" * 16, "d" * 16), ("e" * 16, "f" * 16)])
+
+    def _select_with(self, classes, prs):
+        with tempfile.TemporaryDirectory() as d:
+            alert_proposal.write_handoff(os.path.join(d, "classes.json"),
+                                         {"classes": classes})
+            self.assertEqual(sel.main(env={"HANDOFF_DIR": d},
+                                      api=FakePrs(prs)), 0)
+            return json.load(open(os.path.join(d, "selection.json")))
+
+    def test_merged_draft_settles_its_fingerprint(self):
+        # T-MF101 (i): a merged draft with the same key and fingerprint
+        # keeps the class from being selected again.
+        merged = {"state": "CLOSED", "merged": True,
+                  "body": alert_proposal.marker("a" * 16, "b" * 16)}
+        out = self._select_with([cls()], [merged])
+        self.assertEqual(out["selected"], [])
+        self.assertEqual(out["skipped"]["settled"], 1)
+        # The pulls listing's own shape (state "closed", merged_at set).
+        api = sel.Api("o/r", run=lambda argv, **kw: type("P", (), {
+            "returncode": 0, "stdout": json.dumps([[{
+                "state": "closed", "merged_at": "2026-12-01T00:00:00Z",
+                "labels": [{"name": "alert-proposal"}],
+                "body": merged["body"]}]])})())
+        self.assertEqual(sel.split_prs(api.proposal_prs())[1],
+                         [("a" * 16, "b" * 16)])
+
+    def test_merged_draft_with_stale_fingerprint_does_not_block(self):
+        # T-MF101 (ii): a draft merged under an older fingerprint does not
+        # block the class once its fingerprint changed.
+        merged = {"state": "CLOSED", "merged": True,
+                  "body": alert_proposal.marker("a" * 16, "0" * 16)}
+        out = self._select_with([cls()], [merged])
+        self.assertEqual([c["fingerprint"] for c in out["selected"]],
+                         ["b" * 16])
+        self.assertEqual(out["skipped"]["settled"], 0)
 
     def test_open_proposal_skipped_and_closed_settled(self):
         with tempfile.TemporaryDirectory() as d:
@@ -499,24 +536,66 @@ class Publish(unittest.TestCase):
     def test_open_pr_on_branch_is_never_force_pushed(self):
         # T-MF88: an open PR on the head branch: no push, no `gh pr create`
         # (which would fail every day), and the class is not a failure.
-        ok, detail, calls = self._open_with_prs((0, '[{"number": 7}]'))
+        ok, detail, calls = self._open_with_prs((0, '[{"state": "OPEN"}]'))
         self.assertTrue(ok)
-        self.assertEqual(detail, "open PR exists")
+        self.assertEqual(detail, pub.ALREADY_OPEN)
         self.assertNotIn(["git", "push"], [a[:2] for a in calls])
         self.assertNotIn(["gh", "pr", "create"], [a[:3] for a in calls])
         self.assertNotIn(["git", "checkout", "-B"], [a[:3] for a in calls])
 
+    def test_merged_pr_on_branch_is_never_pushed(self):
+        # T-MF101 (iii): the branch's PR has merged: no checkout, no push
+        # (force or otherwise), no new draft.
+        for listing in ('[{"state": "MERGED"}]',
+                        '[{"state": "CLOSED"}, {"state": "MERGED"}]',
+                        '[{"state": "OPEN"}, {"state": "MERGED"}]'):
+            ok, detail, calls = self._open_with_prs((0, listing))
+            self.assertEqual((ok, detail), (True, pub.ALREADY_MERGED))
+            self.assertNotIn(["git", "push"], [a[:2] for a in calls])
+            self.assertNotIn(["gh", "pr", "create"], [a[:3] for a in calls])
+            self.assertNotIn(["git", "checkout", "-B"],
+                             [a[:3] for a in calls])
+        # The check lists every state, so a merged PR is seen at all.
+        listed = [a for a in calls if a[:3] == ["gh", "pr", "list"]][0]
+        self.assertEqual(listed[listed.index("--state") + 1], "all")
+
     def test_unreadable_open_pr_check_never_pushes(self):
         # Fail closed: a list that errors or cannot be parsed is a failure.
-        for pr_list in ((1, ""), (0, "not json"), (0, "{}")):
+        for pr_list in ((1, ""), (0, "not json"), (0, "{}"), (0, "[1]"),
+                        (0, '[{"number": 7}]')):
             ok, _, calls = self._open_with_prs(pr_list)
             self.assertFalse(ok, pr_list)
             self.assertNotIn(["git", "push"], [a[:2] for a in calls])
 
     def test_no_open_pr_pushes(self):
-        ok, _, calls = self._open_with_prs((0, "[]"))
-        self.assertTrue(ok)
-        self.assertIn(["git", "push"], [a[:2] for a in calls])
+        for listing in ("[]", '[{"state": "CLOSED"}]'):
+            ok, detail, calls = self._open_with_prs((0, listing))
+            self.assertEqual((ok, detail), (True, ""))
+            self.assertIn(["git", "push"], [a[:2] for a in calls])
+
+    def test_held_branch_is_its_own_outcome_not_proposed(self):
+        # T-MF103: an open (or merged) PR on the head branch gives its own
+        # outcome, never a `proposed-*` one, changes no record, and is out
+        # of the proposed count and the ratio.
+        p = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "remediation",
+             "summary": "x", "patch": diff(FILE)}
+        for detail in (pub.ALREADY_OPEN, pub.ALREADY_MERGED):
+            out = self.run_pub(p, git=FakeGit(detail=detail))
+            self.assertEqual(out[0], detail)
+            outcomes = [{"class_key": "a" * 16, "fingerprint": "b" * 16,
+                         "outcome": detail},
+                        {"class_key": "c" * 16, "fingerprint": "d" * 16,
+                         "outcome": "needs-owner"}]
+            n = rec.counts({}, outcomes)
+            self.assertEqual((n["remediation"], n["register"]), (0, 0))
+            self.assertEqual(n["ratio"], "0/1")
+            self.assertEqual(n["already_held"], 1)
+            self.assertEqual(rec.apply(alert_class.empty_record(),
+                                       outcomes[:1], "t"),
+                             alert_class.empty_record())
+            self.assertIn("already held by a PR (not proposed): 1",
+                          rec.render(n, {"cap": 0, "settled": 0,
+                                         "open_proposal": 0}))
 
 
 class Precondition(unittest.TestCase):
@@ -558,6 +637,35 @@ class Precondition(unittest.TestCase):
         self.assertEqual((v, ran), ("fail", []))
         (v, _), ran = self.verdict([self.OLD, self.SIB, self.NEW])
         self.assertEqual((v, ran), ("pass", ["new-entry"]))
+
+    def test_unreadable_tracked_file_fails_with_summary(self):
+        # T-MF105: `snapshot` raising OSError (a tracked file unreadable or
+        # gone) gives the FAILED summary and exit 1, not a traceback.
+        import alert_proposals_precondition as pc
+        from unittest import mock
+
+        class Reaper:
+            def sweep(self):
+                return True
+        for exc in (PermissionError("x"), FileNotFoundError("x")):
+            def boom(root, exc=exc):
+                raise exc
+            with tempfile.TemporaryDirectory() as d, \
+                    tempfile.TemporaryDirectory() as props:
+                alert_proposal.write_handoff(
+                    os.path.join(d, "selection.json"), {
+                        "selected": [], "record": alert_class.empty_record(),
+                        "skipped": {"cap": 0, "settled": 0,
+                                    "open_proposal": 0}})
+                summ = os.path.join(d, "s.md")
+                with mock.patch.object(pc, "snapshot", boom):
+                    rc = pc.main(env={"HANDOFF_DIR": d, "PROPOSALS_DIR": props,
+                                      "GITHUB_STEP_SUMMARY": summ},
+                                 reaper=Reaper())
+                self.assertEqual(rc, 1)
+                self.assertIn("**FAILED**", open(summ).read())
+                self.assertFalse(os.path.exists(
+                    os.path.join(d, "precondition-verdicts.json")))
 
     def test_patch_that_will_not_apply_is_retried_then_settles(self):
         # T-MF78/79: (i) a patch that does not apply in the private copy is

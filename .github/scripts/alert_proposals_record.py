@@ -34,10 +34,14 @@ def apply(record, outcomes, now):
 
 def counts(skipped, outcomes):
     n = {"remediation": 0, "register": 0, "needs_owner": 0, "failures": 0,
-         "settled_by_shape": 0}
+         "settled_by_shape": 0, "already_held": 0}
     for o in outcomes:
         out = o["outcome"]
-        if out == "proposed-remediation":
+        if out in ("already-open", "already-merged"):
+            # T-MF102: a PR already held the branch; nothing was proposed
+            # this run, so it is out of the proposed count and the ratio.
+            n["already_held"] += 1
+        elif out == "proposed-remediation":
             n["remediation"] += 1
         elif out == "proposed-register":
             n["register"] += 1
@@ -60,6 +64,7 @@ def render(n, skipped):
             "- needs owner: {needs_owner}\n"
             "- settled by refusal: {settled_by_shape}\n"
             "- failures: {failures}\n"
+            "- already held by a PR (not proposed): {already_held}\n"
             "- skipped: cap {cap}, settled {settled}, open proposal {op}\n"
             "- ratio proposed/(proposed+needs owner+refused): {ratio}\n").format(
                 cap=skipped["cap"], settled=skipped["settled"],
