@@ -108,19 +108,13 @@ USES = re.compile(r"^(\s*)(?:-\s+)?uses\s*:\s*['\"]?([^\s'\"@#]+)@", re.I)
 ANY_USES = re.compile(r"^\s*(?:-\s+)?['\"]?uses['\"]?\s*:\s*(.*?)\s*$",
                       re.I)
 _ALLOWED_REF = re.compile(r"^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@[^\s/]+$")
-# The pipeline's own checkout of this repository: a composite under it is
-# this tree's composite (T-MF72).
-_PIPELINE_DIR = ".wing-commander-pipeline/"
-_ACTIONS_DIR = ".github/actions/"
+# Key column, `uses:` values and local-composite resolution have one home:
+# preconditions/_workflow.py (T-MF82, T-MF108).
 _key_column = _workflow._key_column
-
-
-def _value(raw):
-    return raw.strip().strip("'\"").strip().lower()
-
-
-def _uses_value(raw):
-    return re.sub(r"\s+#.*$", "", raw).strip().strip("'\"").strip()
+_value = _workflow._value
+_uses_value = _workflow._uses_value
+_local_dir = _workflow._local_dir
+_composite_runs = _workflow._composite_runs
 
 
 def _hit(line):
@@ -193,77 +187,13 @@ def _default_on_hits(lines):
     return out
 
 
-def _local_dir(root, value):
-    """The directory a local composite `uses:` names, inside
-    `<root>/.github/actions/`, or None when it is not one."""
-    value = _uses_value(value)
-    if not value.startswith("./") or "@" in value:
-        return None
-    rel = value[2:]
-    if rel.startswith(_PIPELINE_DIR):
-        rel = rel[len(_PIPELINE_DIR):]
-    if not rel.startswith(_ACTIONS_DIR):
-        return None
-    base = Path(root).resolve()
-    target = (base / rel).resolve()
-    try:
-        target.relative_to(base / _ACTIONS_DIR)
-    except ValueError:
-        return None
-    return target
-
-
-def _composite_runs(text):
-    """The lines of a composite action's `runs:` block, or None when the
-    file is not a `using: composite` action with `steps:`."""
-    lines = text.splitlines()
-    for i, raw in enumerate(lines):
-        if not re.match(r"^['\"]?runs['\"]?\s*:\s*(?:#.*)?$", raw):
-            continue
-        body = []
-        for line in lines[i + 1:]:
-            if line.strip() and not line.lstrip().startswith("#") \
-                    and len(line) - len(line.lstrip()) == 0:
-                break
-            body.append(line)
-        keys = [ln for ln in body
-                if ln.strip() and not ln.lstrip().startswith("#")]
-        if not keys:
-            return None
-        base = min(len(ln) - len(ln.lstrip()) for ln in keys)
-        using, steps = None, False
-        for ln in keys:
-            if len(ln) - len(ln.lstrip()) != base:
-                continue
-            m = re.match(r"^\s*['\"]?using['\"]?\s*:\s*(.*)$", ln)
-            if m:
-                using = _value(_uses_value(m.group(1)))
-            if re.match(r"^\s*['\"]?steps['\"]?\s*:", ln):
-                steps = True
-        return body if using == "composite" and steps else None
-    return None
-
-
 def composite_verdict(root, value, stack=()):
     """0, 1 or UNPROVEN_EXIT for the local composite `value` names, with
     the same rule applied to its steps, recursively (T-MF72). `stack`
     holds the composites being resolved, so one that includes itself is
     unproven rather than looping."""
-    where = _local_dir(root, value)
-    if where is None or where in stack:
-        return UNPROVEN_EXIT
-    for name in ("action.yml", "action.yaml"):
-        path = where / name
-        if path.is_file():
-            break
-    else:
-        return UNPROVEN_EXIT
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return UNPROVEN_EXIT
-    runs = _composite_runs(text)
-    if runs is None:
+    where, runs = _workflow.composite(root, value)
+    if where is None or where in stack or runs is None:
         return UNPROVEN_EXIT
     found, doubt = _check(runs, root, stack + (where,))
     if found:

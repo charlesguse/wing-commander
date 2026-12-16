@@ -15,7 +15,9 @@ A step is read only through its real keys (T-MF23): comment lines are
 dropped first, and only a `uses:` key at the step's own key column counts,
 so `uses:` inside a string, a `run:` block or a comment is not a step. An
 agent step is one that uses an `anthropics/` or `claude-code` action, or a
-local composite action (`uses: ./...`), which can wrap one.
+local composite action (`uses: ./...`) that runs one (T-MF108): the
+composite's action.yml is read through preconditions/_workflow.py's
+`composite`, and one that cannot be found, read or parsed stays an agent.
 
 A later checkout redoes the named one only when it provably runs and
 fetches the same thing (T-MF68): it has no `if:` and no
@@ -118,9 +120,45 @@ def _uses(step_text):
     return _key(_lines(step_text), "uses")
 
 
-def is_agent(step_text):
+_ANY_USES = re.compile(r"^\s*(?:-\s+)?['\"]?uses['\"]?\s*:\s*(.*?)\s*$")
+
+
+def _composite_runs_agent(root, value, stack=()):
+    """True unless the local composite `value` names provably runs no
+    agent (T-MF108): its action.yml is found through the one resolver
+    (_workflow.composite), parses as a composite, and none of its steps --
+    nor any nested local composite's -- uses an agent action. A composite
+    that cannot be resolved, read or parsed, or that includes itself,
+    stays an agent (fail closed)."""
+    where, runs = _workflow.composite(root, value)
+    if where is None or runs is None or where in stack:
+        return True
+    for line in runs:
+        if line.lstrip().startswith("#"):
+            continue
+        m = _ANY_USES.match(line)
+        if not m:
+            continue
+        inner = _workflow._uses_value(m.group(1))
+        if inner.startswith("./"):
+            if _composite_runs_agent(root, inner, stack + (where,)):
+                return True
+        elif AGENT.match(inner):
+            return True
+    return False
+
+
+def is_agent(step_text, root=None):
+    """True for a step that uses an `anthropics/` or `claude-code` action,
+    or a local composite (`uses: ./...`) that runs one. With no `root` to
+    read the composite from, every local composite counts as an agent."""
     value = _uses(step_text)
-    return bool(value) and bool(AGENT.match(value))
+    if not value or not AGENT.match(value):
+        return False
+    plain = _workflow._uses_value(value)
+    if root is None or not plain.startswith("./"):
+        return True
+    return _composite_runs_agent(root, plain)
 
 
 def is_checkout(step_text):
@@ -303,14 +341,14 @@ def removes(step_text, wanted):
     return found
 
 
-def verdict(text, job, step):
+def verdict(text, job, step, root=None):
     steps = _workflow.job_steps(text, job)
     if steps is None:
         return 2
     at = _workflow.find_step(steps, step)
     if at is None:
         return 2
-    agents = [i for i, s in enumerate(steps) if is_agent(s["text"])]
+    agents = [i for i, s in enumerate(steps) if is_agent(s["text"], root)]
     # T-MF59: the step must precede every agent step. No agent step after
     # it (none at all, or all before it) and any agent step before it
     # (after one, or between two) are both unproven.
@@ -369,7 +407,7 @@ def main(argv=None):
         text = (Path(args.root) / args.workflow).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return 2
-    return verdict(text, args.job, args.step)
+    return verdict(text, args.job, args.step, args.root)
 
 
 if __name__ == "__main__":

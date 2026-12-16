@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(
     __file__))))
@@ -30,6 +31,97 @@ def _key_column(line):
         after = body[1:]
         col += 1 + len(after) - len(after.lstrip())
     return col
+
+
+def _value(raw):
+    return raw.strip().strip("'\"").strip().lower()
+
+
+def _uses_value(raw):
+    """A `uses:` value with its trailing comment and quotes dropped."""
+    return re.sub(r"\s+#.*$", "", raw).strip().strip("'\"").strip()
+
+
+# The pipeline's own checkout of this repository: a composite under it is
+# this tree's composite (T-MF72).
+_PIPELINE_DIR = ".wing-commander-pipeline/"
+_ACTIONS_DIR = ".github/actions/"
+
+
+def _local_dir(root, value):
+    """The directory a local composite `uses:` names, inside
+    `<root>/.github/actions/`, or None when it is not one. The one home of
+    local-composite resolution for the preconditions (T-MF108);
+    verify-propose-alert-resolutions.py fails if another preconditions
+    module defines its own."""
+    value = _uses_value(value)
+    if not value.startswith("./") or "@" in value:
+        return None
+    rel = value[2:]
+    if rel.startswith(_PIPELINE_DIR):
+        rel = rel[len(_PIPELINE_DIR):]
+    if not rel.startswith(_ACTIONS_DIR):
+        return None
+    base = Path(root).resolve()
+    target = (base / rel).resolve()
+    try:
+        target.relative_to(base / _ACTIONS_DIR)
+    except ValueError:
+        return None
+    return target
+
+
+def _composite_runs(text):
+    """The lines of a composite action's `runs:` block, or None when the
+    file is not a `using: composite` action with `steps:`."""
+    lines = text.splitlines()
+    for i, raw in enumerate(lines):
+        if not re.match(r"^['\"]?runs['\"]?\s*:\s*(?:#.*)?$", raw):
+            continue
+        body = []
+        for line in lines[i + 1:]:
+            if line.strip() and not line.lstrip().startswith("#") \
+                    and len(line) - len(line.lstrip()) == 0:
+                break
+            body.append(line)
+        keys = [ln for ln in body
+                if ln.strip() and not ln.lstrip().startswith("#")]
+        if not keys:
+            return None
+        base = min(len(ln) - len(ln.lstrip()) for ln in keys)
+        using, steps = None, False
+        for ln in keys:
+            if len(ln) - len(ln.lstrip()) != base:
+                continue
+            m = re.match(r"^\s*['\"]?using['\"]?\s*:\s*(.*)$", ln)
+            if m:
+                using = _value(_uses_value(m.group(1)))
+            if re.match(r"^\s*['\"]?steps['\"]?\s*:", ln):
+                steps = True
+        return body if using == "composite" and steps else None
+    return None
+
+
+def composite(root, value):
+    """(directory, runs lines) of the local composite `value` names.
+    directory is None when `value` is not a local composite under
+    .github/actions; runs is None when its action.yml cannot be found,
+    read or parsed as a `using: composite` action with steps. Callers fail
+    closed on either None."""
+    where = _local_dir(root, value)
+    if where is None:
+        return None, None
+    for name in ("action.yml", "action.yaml"):
+        path = where / name
+        if path.is_file():
+            break
+    else:
+        return where, None
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return where, None
+    return where, _composite_runs(text)
 
 
 def triggers(text):

@@ -516,6 +516,95 @@ class StepBeforeAgent(unittest.TestCase):
         self.assertTrue(order.redoes("- uses: actions/checkout@v5",
                                      "- uses: actions/checkout@v5"))
 
+    def _composite_root(self, actions):
+        """A temp root with `.github/actions/<name>/action.yml` = text for
+        each (name, text); text None makes the directory only."""
+        import shutil
+        import tempfile
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        for name, text in actions:
+            d = Path(tmp) / ".github" / "actions" / name
+            d.mkdir(parents=True, exist_ok=True)
+            if text is not None:
+                (d / "action.yml").write_text(text, encoding="utf-8")
+        return tmp
+
+    HELPER = ("name: helper\nruns:\n  using: composite\n  steps:\n"
+              "    - name: Note\n      shell: bash\n      run: echo ok\n"
+              "    - uses: actions/upload-artifact@v4\n")
+    WRAPS = ("name: wraps\nruns:\n  using: composite\n  steps:\n"
+             "    - uses: anthropics/claude-code-action@v1\n")
+    NESTED = ("name: nested\nruns:\n  using: composite\n  steps:\n"
+              "    - uses: ./.github/actions/wraps\n")
+
+    def _helper_first(self, name):
+        return ("on: workflow_dispatch\njobs:\n  run:\n"
+                "    runs-on: ubuntu-latest\n    steps:\n"
+                "      - name: Helper\n"
+                "        uses: ./.github/actions/{0}\n".format(name)
+                + self._redo_job().split("    steps:\n", 1)[1])
+
+    def test_helper_composite_is_not_an_agent(self):
+        # T-MF109 (i): a remove-and-redo after a helper composite that runs
+        # no agent (watch-guard, metrics-summary, ...) is proven.
+        root = self._composite_root([("helper", self.HELPER)])
+        text = self._helper_first("helper")
+        self.assertEqual(order.verdict(text, "run", "Check out head", root),
+                         0)
+        # The real helpers in this repository run no agent.
+        for name in ("wing-commander-watch-guard",
+                     "wing-commander-metrics-summary"):
+            if (REPO / ".github" / "actions" / name).is_dir():
+                self.assertFalse(order.is_agent(
+                    "- uses: ./.github/actions/{0}".format(name),
+                    str(REPO)), name)
+        # The CLI reads composites from --root.
+        (Path(root) / "w.yml").write_text(text, encoding="utf-8")
+        self.assertEqual(order.main(["--workflow", "w.yml", "--job", "run",
+                                     "--step", "Check out head",
+                                     "--root", root]), 0)
+
+    def test_composite_wrapping_an_agent_is_an_agent(self):
+        # T-MF109 (ii): a local composite that wraps claude-code-action,
+        # directly or through a nested local composite, is an agent; run
+        # before the named step, the proof does not hold.
+        root = self._composite_root([("wraps", self.WRAPS),
+                                     ("nested", self.NESTED)])
+        for name in ("wraps", "nested"):
+            self.assertTrue(order.is_agent(
+                "- uses: ./.github/actions/{0}".format(name), root), name)
+            self.assertEqual(order.verdict(self._helper_first(name), "run",
+                                           "Check out head", root), 1, name)
+
+    def test_unreadable_composite_stays_an_agent(self):
+        # T-MF109 (iii): missing, unparseable, outside .github/actions, or
+        # self-including: an agent, so the result is never a pass.
+        selfref = ("name: s\nruns:\n  using: composite\n  steps:\n"
+                   "    - uses: ./.github/actions/selfref\n")
+        root = self._composite_root([
+            ("nofile", None), ("notcomposite", "name: n\nruns:\n"
+                               "  using: node20\n  main: x.js\n"),
+            ("selfref", selfref)])
+        for value in ("./.github/actions/missing", "./.github/actions/nofile",
+                      "./.github/actions/notcomposite",
+                      "./.github/actions/selfref", "./elsewhere/x"):
+            self.assertTrue(order.is_agent("- uses: " + value, root), value)
+            text = self._helper_first(value[len("./.github/actions/"):]) \
+                if value.startswith("./.github/actions/") else None
+            if text is not None:
+                self.assertNotEqual(order.verdict(text, "run",
+                                                  "Check out head", root),
+                                    0, value)
+        # No root to read from: every local composite is an agent.
+        self.assertTrue(order.is_agent("- uses: ./.github/actions/helper"))
+
+    def test_composite_resolution_has_one_home(self):
+        # T-MF108: both preconditions resolve composites through
+        # _workflow.composite, not a pasted copy.
+        self.assertIs(cache._local_dir, order._workflow._local_dir)
+        self.assertIs(cache._composite_runs, order._workflow._composite_runs)
+
     def test_main_reports_unproven(self):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:

@@ -308,6 +308,18 @@ def scanner_copies(sources):
 # pasted copy.
 KEY_COLUMN_HOME = "_workflow.py"
 KEY_COLUMN_DEF = re.compile(r"^\s*def\s+_key_column\s*\(", re.M)
+# Local-composite resolution has the same home (T-MF108): step_before_agent
+# and no_actions_cache both read a composite's action.yml through it.
+COMPOSITE_DEFS = re.compile(
+    r"^\s*def\s+(_local_dir|_composite_runs|composite)\s*\(", re.M)
+
+
+def composite_resolver_copies(sources):
+    """Paths in `{path: text}` other than _workflow.py defining the
+    local-composite resolver."""
+    return sorted(p for p, text in sources.items()
+                  if os.path.basename(p) != KEY_COLUMN_HOME
+                  and COMPOSITE_DEFS.search(text))
 
 
 def key_column_copies(sources):
@@ -408,6 +420,16 @@ def main():
         KEY_COLUMN_HOME), not kc and KEY_COLUMN_DEF.search(
             sources.get(os.path.join("preconditions", KEY_COLUMN_HOME), "")
         ) is not None, "defined in: {0}".format(", ".join(kc) or "nowhere"))
+    cc = composite_resolver_copies(sources)
+    home = sources.get(os.path.join("preconditions", KEY_COLUMN_HOME), "")
+    check("the composite resolver has one home (preconditions/{0})".format(
+        KEY_COLUMN_HOME), not cc and len(set(
+            m.group(1) for m in COMPOSITE_DEFS.finditer(home))) == 3,
+        "defined in: {0}".format(", ".join(cc) or "not all in the home"))
+    check("composite-resolver check fails on: a pasted copy",
+          composite_resolver_copies({"preconditions/x.py":
+                                     "def _local_dir(root, v):\n"})
+          == ["preconditions/x.py"])
     sibling = open(SIBLING_GATE, encoding="utf-8").read()
     shared = shared_suites(TESTS, sibling)
     check("each test suite runs under one gate", shared == [],
