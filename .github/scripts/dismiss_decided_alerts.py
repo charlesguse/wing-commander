@@ -20,7 +20,9 @@ out ($CHECKOUT_COMMIT, the checkout step's `commit` output) and records
 every entry unevaluable: nothing is dismissed and the run fails. A
 `fail` or `unevaluable` verdict fails the run whether or not its rule has
 an open alert, so a precondition that stops passing shows on the first run
-after (SC-004), not only once an alert of its rule appears. Stdlib
+after (SC-004), not only once an alert of its rule appears. An
+`unproven` verdict dismisses nothing and is reported as held for the
+owner without failing the run (spec 150 T-MF106). Stdlib
 only. All GitHub I/O goes through the `Api` class so tests replace it. The
 dismissal is the only write. After dismissing, the script reads each
 affected pull request's code-scanning check and reports its state in the
@@ -310,7 +312,8 @@ def process(entries, problems, alerts, api, dry_run, verdicts,
     result = {"rules": [], "problems": problems, "unregistered": 0,
               "location_unmatched": 0,
               "failed": bool(problems) or bool(verdicts_error),
-              "verdicts_error": verdicts_error, "check_notes": []}
+              "verdicts_error": verdicts_error, "check_notes": [],
+              "held": []}
     cache = {}
     claimed = set()  # numbers of open alerts some valid entry matched
     registered = {e["rule_id"] for e in entries}
@@ -351,29 +354,38 @@ def process(entries, problems, alerts, api, dry_run, verdicts,
         claimed.update(a["number"] for a in opened)
         claimed.update(a["number"] for a in unreadable if _is_open(a))
         outcome, detail = entry_verdict(entry, verdicts, verdicts_error)
-        if unreadable or outcome != "pass":
+        if outcome == "unproven":
+            # T-MF106: a precondition that could not prove its fact (exit 3)
+            # is held for the owner: nothing of it is dismissed (T-MF69),
+            # and it is reported, not failed, so the scheduled run is not
+            # red every day for something only the owner can settle.
+            result["held"].append(entry["id"])
+        if unreadable or outcome not in ("pass", "unproven"):
             # Fail closed, in one place (T-MF92): an unreadable alert, or
-            # any non-pass outcome (with or without an open alert to leave
-            # open: the decided fact no longer holds or cannot be shown,
-            # FR-005, SC-004), fails the run.
+            # a fail or unevaluable outcome (with or without an open alert
+            # to leave open: the decided fact no longer holds or cannot be
+            # evaluated, FR-005, SC-004), fails the run.
             result["failed"] = True
+        shown = outcome if outcome == "pass" else f"{outcome} ({detail})"
+        if outcome == "unproven":
+            shown += "; held for the owner"
         if not opened and not unreadable:
             if outcome != "pass":
                 result["rules"].append({
                     "entry": entry["id"], "rule_id": entry["rule_id"],
-                    "precondition": f"{outcome} ({detail})", "alerts": [],
+                    "precondition": shown, "alerts": [],
                     "not_open": sum(1 for a in mine if not _is_open(a))})
             continue
         row = {"entry": entry["id"], "rule_id": entry["rule_id"],
-               "precondition": outcome if outcome == "pass"
-               else f"{outcome} ({detail})", "alerts": []}
+               "precondition": shown, "alerts": []}
         result["rules"].append(row)
         for alert in unreadable:
             row["alerts"].append((alert["number"], "left-open:location-unreadable"
                                   if _is_open(alert)
                                   else "untouched:location-unreadable"))
         for alert in opened:
-            # A non-pass outcome has already failed the run (above).
+            # A fail or unevaluable outcome has already failed the run, and
+            # an unproven one is held for the owner (above).
             n = alert["number"]
             if outcome == "fail":
                 row["alerts"].append((n, "left-open:precondition-failed"))
@@ -461,6 +473,9 @@ def render(result, paused=False, error=None):
                      f"{result['unregistered']}")
     lines.append("Open alerts of a registered rule left unmatched by "
                  f"location: {result.get('location_unmatched', 0)}")
+    if result.get("held"):
+        lines.append("Held for the owner (precondition unproven, nothing "
+                     f"dismissed): {', '.join(result['held'])}")
     lines.append(f"Outcome: {'failed' if result['failed'] else 'ok'}")
     return "\n".join(lines) + "\n"
 

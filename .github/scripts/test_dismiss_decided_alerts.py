@@ -422,11 +422,12 @@ class FailedFlag(unittest.TestCase):
         loc = {"file": WF, "job": "build"}
         out = []
         # (i) a non-pass outcome, no opened alert, no unreadable alert
-        for v in (("fail", "exit 1"), ("unproven", "exit 3"), None):
+        # (an unproven outcome is held for the owner, not failed: T-MF106)
+        for v in (("fail", "exit 1"), None):
             out.append(("non-pass {0} no alert".format(v), lambda v=v:
                         self.run_process([], v)))
         # (ii) a non-pass outcome, no opened alert, an unreadable alert
-        for v in (("fail", "exit 1"), None):
+        for v in (("fail", "exit 1"), ("unproven", "exit 3"), None):
             out.append(("non-pass {0} unreadable".format(v), lambda v=v:
                         self.run_process([unreadable], v,
                                          api=self.Unreadable([unreadable]),
@@ -435,8 +436,8 @@ class FailedFlag(unittest.TestCase):
         out.append(("pass unreadable", lambda: self.run_process(
             [unreadable], ("pass", "exit 0"),
             api=self.Unreadable([unreadable]), location=loc)))
-        # a non-pass outcome with an opened alert
-        for v in (("fail", "exit 1"), ("unproven", "exit 3"), None):
+        # a fail or unevaluable outcome with an opened alert
+        for v in (("fail", "exit 1"), None):
             out.append(("non-pass {0} opened".format(v), lambda v=v:
                         self.run_process([alert(2)], v)))
         # a pass outcome whose re-read or dismissal fails
@@ -456,6 +457,33 @@ class FailedFlag(unittest.TestCase):
         self.assertFalse(self.run_process([alert(5)], ("pass", "exit 0"))
                          ["failed"])
         self.assertFalse(self.run_process([], ("pass", "exit 0"))["failed"])
+
+    def test_unproven_is_held_for_the_owner_not_failed(self):
+        # T-MF107 (i): an unproven outcome is held for the owner in the
+        # summary, `failed` stays false, and nothing is dismissed; with or
+        # without an open alert of its rule.
+        for alerts in ([alert(6)], []):
+            api = FakeApi(alerts)
+            res = self.run_process(alerts, ("unproven", "exit 3"), api=api)
+            self.assertFalse(res["failed"], alerts)
+            self.assertEqual(api.patches, [])
+            self.assertEqual(res["held"], ["ex"])
+            text = d.render(res)
+            self.assertIn("held for the owner", text)
+            self.assertIn("Outcome: ok", text)
+        self.assertIn("left-open:precondition-unproven", d.render(
+            self.run_process([alert(6)], ("unproven", "exit 3"))))
+
+    def test_fail_and_unreadable_still_fail_beside_unproven(self):
+        # T-MF107 (ii) a precondition `fail` still sets `failed`; (iii) an
+        # unreadable alert still sets `failed`, even under an unproven one.
+        self.assertTrue(self.run_process([alert(7)], ("fail", "exit 1"))
+                        ["failed"])
+        bad = alert(1, path=WF, line=8)
+        res = self.run_process([bad], ("unproven", "exit 3"),
+                               api=self.Unreadable([bad]),
+                               location={"file": WF, "job": "build"})
+        self.assertTrue(res["failed"])
 
     def test_every_failed_assignment_in_process_is_reached(self):
         # A branch that sets `failed` and can never run is dead code that
@@ -690,12 +718,19 @@ class Failures(Base):
 
     def test_verdict_unproven_is_never_dismissed(self):
         # spec 150 T-MF69/70: an unproven verdict dismisses nothing; its
-        # alerts are left open for the owner and the run fails.
-        text = self.assert_left_open("left-open:precondition-unproven",
-                                     verdicts=[{"entry_id": "ex",
-                                                "verdict": "unproven",
-                                                "detail": "exit status 3"}])
-        self.assertIn("precondition unproven (exit status 3)", text)
+        # alerts are left open for the owner. T-MF106: it is held for the
+        # owner and no longer fails the run.
+        api = FakeApi([alert(1), alert(2)])
+        rc, text = self.run_main([entry()], api, verdicts=[{
+            "entry_id": "ex", "verdict": "unproven",
+            "detail": "exit status 3"}])
+        self.assertEqual(rc, 0, text)
+        self.assertEqual(api.patches, [])
+        self.assertIn("left-open:precondition-unproven", text)
+        self.assertIn("alert #1", text)
+        self.assertIn("precondition unproven (exit status 3); held for the "
+                      "owner", text)
+        self.assertIn("Outcome: ok", text)
 
     def test_failing_verdict_fails_the_run_with_no_open_alert(self):
         # SC-004: a precondition that stops passing is seen on the first
