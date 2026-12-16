@@ -41,9 +41,15 @@ def verdict(text, job, step):
     at = _workflow.find_step(steps, step)
     if at is None:
         return 2
-    exprs = EXPR.findall(steps[at]["text"])
+    # Only the step's own `run:` script is scanned (T-MF111): an expression
+    # in `name:`, `if:` or `with:` never reaches the shell. The step's own
+    # `env:` map feeds the script, so every expression in it must be
+    # generated too; one that is not leaves the proof unmet.
+    lines = steps[at]["text"].splitlines()
+    exprs = EXPR.findall("\n".join(_workflow.key_lines(lines, "run")))
     if not exprs:
         return 1  # nothing to prove the alert against
+    exprs += EXPR.findall("\n".join(_workflow.key_lines(lines, "env")))
     return 0 if all(e in GENERATED for e in exprs) else 1
 
 

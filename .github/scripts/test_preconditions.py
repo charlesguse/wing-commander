@@ -657,6 +657,44 @@ class ExpressionIsGenerated(unittest.TestCase):
         self.assertEqual(
             expr.verdict(_text("precond-expr-title.yml"), "x", "Title"), 2)
 
+    WF = ("on: workflow_dispatch\njobs:\n  run:\n    runs-on: ubuntu-latest\n"
+          "    steps:\n{0}")
+
+    def test_only_run_script_is_scanned(self):
+        # T-MF111: an expression in `name:`, `if:` or `with:` never reaches
+        # the shell, so it does not fail the proof of the run script.
+        step = ("      - name: Safe ${{ github.event.issue.title }}\n"
+                "        id: safe\n"
+                "        if: ${{ github.event.issue.title != 'x' }}\n"
+                "        with:\n"
+                "          note: ${{ github.event.pull_request.body }}\n"
+                "        run: |\n"
+                "          echo \"${{ github.run_id }}\"\n")
+        text = self.WF.format(step)
+        self.assertEqual(expr.verdict(text, "run", "safe"), 0)
+
+    def test_env_feeding_script_must_be_generated(self):
+        bad = ("      - name: S\n"
+               "        env:\n"
+               "          TITLE: ${{ github.event.issue.title }}\n"
+               "        run: echo \"${{ github.sha }} $TITLE\"\n")
+        self.assertEqual(expr.verdict(self.WF.format(bad), "run", "S"), 1)
+        good = bad.replace("github.event.issue.title", "github.run_id")
+        self.assertEqual(expr.verdict(self.WF.format(good), "run", "S"), 0)
+        inline = ("      - name: S\n"
+                  "        env: {TITLE: \"${{ github.head_ref }}\"}\n"
+                  "        run: echo \"${{ github.sha }} $TITLE\"\n")
+        self.assertEqual(expr.verdict(self.WF.format(inline), "run", "S"), 1)
+
+    def test_run_block_comment_line_is_scanned(self):
+        # A `#` line inside the run block is script text GitHub still
+        # expands, so it is scanned.
+        step = ("      - name: S\n"
+                "        run: |\n"
+                "          # ${{ github.event.issue.title }}\n"
+                "          echo \"${{ github.sha }}\"\n")
+        self.assertEqual(expr.verdict(self.WF.format(step), "run", "S"), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

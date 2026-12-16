@@ -32,6 +32,13 @@ def apply(record, outcomes, now):
     return record
 
 
+def missing_outcomes(selected):
+    """One `failure` outcome per selected class, for a run whose publish
+    wrote no outcomes file (T-MF112)."""
+    return [{"class_key": c["class_key"], "fingerprint": c["fingerprint"],
+             "outcome": "failure"} for c in selected or []]
+
+
 def counts(skipped, outcomes):
     n = {"remediation": 0, "register": 0, "needs_owner": 0, "failures": 0,
          "settled_by_shape": 0, "already_held": 0}
@@ -88,11 +95,15 @@ def main(argv=None, env=None):
     outcomes_path = os.path.join(out_dir, "outcomes.json")
     note, status = "", 0
     if not os.path.exists(outcomes_path):
-        # publish failed early or was skipped (a failed precondition job):
-        # select's settled state is still written, with no outcome applied.
-        outcomes = []
-        note = ("- outcomes: none (publish did not run or wrote none); the "
-                "settled-class record from select is kept\n")
+        # publish failed early or was skipped (a failed agent or
+        # precondition job). Each class select chose got no outcome, so each
+        # counts one failure (T-MF112): two such runs settle it (FR-012b)
+        # rather than retrying it every day. With nothing selected, nothing
+        # is counted.
+        outcomes = missing_outcomes(sel["selected"])
+        note = ("- outcomes: none written (publish did not finish); each "
+                "selected class counted as a failure\n" if outcomes else
+                "- outcomes: none (nothing was selected)\n")
     else:
         try:
             outcomes = alert_proposal.read_handoff(

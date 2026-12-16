@@ -168,6 +168,41 @@ class Check(unittest.TestCase):
         # An escaped quote inside a quoted header still parses as one path.
         self.assertIn('x"y.py', ap.patch_paths(quoted_diff('x\\"y.py')))
 
+    def test_path_with_space_parsed_as_git_writes_it(self):
+        # T-MF110: `\S+` cut `my file.yml` at the space, so a patch to the
+        # class's own file read as `my` and was refused.
+        loc = {"K": {"file": "docs/my file.yml", "job": "j", "step": "s"}}
+        spaced = ("diff --git a/docs/my file.yml b/docs/my file.yml\n"
+                  "--- a/docs/my file.yml\t\n+++ b/docs/my file.yml\t\n"
+                  "@@ -1 +1 @@\n-a\n+b\n")
+        self.assertEqual(ap.patch_paths(spaced), ["docs/my file.yml"])
+        r = ap.check(prop(kind="remediation", entry_id=None, patch=spaced),
+                     SEL, loc)
+        self.assertTrue(r["ok"], r)
+        # No trailing tab: the rest of the line is the name.
+        no_tab = spaced.replace("\t", "")
+        self.assertEqual(ap.patch_paths(no_tab), ["docs/my file.yml"])
+        # A timestamp after the tab is not part of the name.
+        stamped = spaced.replace("\t\n", "\t2026-01-01 00:00\n")
+        self.assertEqual(ap.patch_paths(stamped), ["docs/my file.yml"])
+        # A quoted, escaped name with a space decodes to the git name.
+        quoted = ('diff --git "a/docs/my\\tfile.yml" "b/docs/my\\tfile.yml"\n'
+                  '--- "a/docs/my\\tfile.yml"\n+++ "b/docs/my\\tfile.yml"\n'
+                  "@@ -1 +1 @@\n-a\n+b\n")
+        self.assertIn("docs/my\tfile.yml", ap.patch_paths(quoted))
+        mixed = ('diff --git "a/docs/my\\tfile.yml" b/docs/my file.yml\n')
+        self.assertIn("docs/my\tfile.yml", ap.patch_paths(mixed))
+        self.assertIn("docs/my file.yml", ap.patch_paths(mixed))
+        # A spaced path outside the location is still refused.
+        other = spaced.replace("docs/my file.yml", "docs/other file.yml")
+        r = ap.check(prop(kind="remediation", entry_id=None, patch=other),
+                     SEL, loc)
+        self.assertEqual((r["ok"], r["detail"]),
+                         (False, "patch outside the class location"))
+        # An ambiguous header (a rename with spaces) is read every way.
+        amb = "diff --git a/my x b/your y\n"
+        self.assertTrue({"my", "my x", "your y"} <= set(ap.patch_paths(amb)))
+
 
 class Text(unittest.TestCase):
     CLS = {"class_key": "abcd", "fingerprint": "ef01", "rule_id": "r/x",

@@ -26,9 +26,14 @@ _NUMBER_RES = (re.compile(r"#\d+"), re.compile(r"alerts?\s*/\s*\d+", re.I),
                re.compile(r"\balerts?[ \t]+(?:(?:no\.?|number|id)[ \t]*)?\d{1,9}\b",
                           re.I))
 _QUOTED = r'"(?:[^"\\]|\\.)*"'
-_DIFF_PATH = re.compile(r'^(?:---|\+\+\+) ({0}|\S+)'.format(_QUOTED))
-_GIT_HEADER = re.compile(r'^diff --git ({0}|\S+) ({0}|\S+)\s*$'.format(
+# A `---`/`+++` name as git writes it (T-MF110): C-quoted, or else the rest
+# of the line up to a trailing tab (a timestamp, or git's terminator after a
+# name with a space) or the end of the line -- never cut at a space.
+_DIFF_PATH = re.compile(r'^(?:---|\+\+\+) ({0}(?=\t|\s*$)|[^\t]*)'.format(
     _QUOTED))
+_GIT_HEADER = "diff --git "
+_QUOTED_FIRST = re.compile(r'^({0}) (.*)$'.format(_QUOTED))
+_QUOTED_LAST = re.compile(r'^(.*) ({0})$'.format(_QUOTED))
 _MOVE_HEADER = re.compile(r'^(?:rename|copy) (?:from|to) (.+?)\s*$')
 _HUNK = re.compile(r'^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@')
 
@@ -108,10 +113,10 @@ def _walk(patch):
             continue
         if line.startswith("\\"):
             continue
-        m = _GIT_HEADER.match(line)
-        if m:
-            for p in _norm(m.group(1)) + _norm(m.group(2)):
-                yield "path", p
+        if line.startswith(_GIT_HEADER):
+            for name in _git_names(line[len(_GIT_HEADER):]):
+                for p in _norm(name):
+                    yield "path", p
             continue
         m = _MOVE_HEADER.match(line)
         if m:  # rename/copy names carry no prefix: git takes them whole
@@ -122,6 +127,31 @@ def _walk(patch):
         if m:
             for p in _norm(m.group(1)):
                 yield "path", p
+
+
+def _strip1(name):
+    return name.split("/", 1)[1] if "/" in name else name
+
+
+def _git_names(rest):
+    """The two names on a `diff --git` line, split as git splits them
+    (T-MF110). A quoted name ends at its closing quote. Two unquoted names
+    may hold spaces, so, like git, the split taken is the one whose two
+    halves name the same path once the first component is dropped. When no
+    split (or more than one) does, every half of every split is returned,
+    so an ambiguous header is checked as all its readings (fail closed)."""
+    rest = rest.rstrip()
+    for rx in (_QUOTED_FIRST, _QUOTED_LAST):
+        m = rx.match(rest)
+        if m:
+            return [m.group(1), m.group(2)]
+    splits = [(rest[:i], rest[i + 1:]) for i, c in enumerate(rest)
+              if c == " "]
+    if not splits:
+        return [rest]
+    same = [s for s in splits if _strip1(s[0]) == _strip1(s[1])]
+    chosen = same if len(same) == 1 else splits
+    return [name for pair in chosen for name in pair]
 
 
 def patch_paths(patch):

@@ -235,25 +235,9 @@ def _command_word(toks):
 
 
 def _run_script(lines):
-    """The lines of the step's own `run:` value (inline value first, then
-    the block lines indented past the key column), or []."""
-    if not lines:
-        return []
-    col = _key_column(lines[0])
-    out = None
-    for n, line in enumerate(lines):
-        ind = col if n == 0 else len(line) - len(line.lstrip())
-        if out is not None:
-            if line.strip() and ind <= col:
-                break
-            out.append(line)
-            continue
-        text = line[col:] if (n == 0 or ind == col) else None
-        m = re.match(r"^run\s*:\s*(.*)$", text or "")
-        if m:
-            inline = m.group(1)
-            out = [] if re.match(r"^[|>][-+0-9]*\s*$", inline) else [inline]
-    return out or []
+    """The lines of the step's own `run:` value, or [] (one home:
+    preconditions/_workflow.py's key_lines, T-MF111)."""
+    return _workflow.key_lines(lines, "run")
 
 
 def _logical_lines(script):

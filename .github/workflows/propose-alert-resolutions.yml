@@ -349,8 +349,6 @@ jobs:
         env:
           HANDOFF_DIR: ${{ runner.temp }}/handoff
           PROPOSALS_DIR: ${{ runner.temp }}/proposals
-          VERDICTS_DIR: ${{ runner.temp }}/dap
-          CHECKOUT_COMMIT: ${{ github.sha }}
         run: python3 .github/scripts/alert_proposals_precondition.py
 
       - name: Upload the verdicts

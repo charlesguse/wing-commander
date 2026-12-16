@@ -22,6 +22,23 @@ class Gate(unittest.TestCase):
             got = gate.fixture_problems(os.path.join(gate.FIXTURES, fname))
             self.assertIn(want, got, fname)
 
+    def test_precondition_step_sets_only_what_its_script_reads(self):
+        # T-MF113: VERDICTS_DIR and CHECKOUT_COMMIT were set on the
+        # precondition step and read by no script, so they looked like a
+        # commit binding that did not exist. They are removed; the step's
+        # env names only what alert_proposals_precondition.py reads.
+        job = gate.load(gate.WORKFLOW)["jobs"]["precondition"]
+        steps = [s for s in job["steps"]
+                 if gate.SCRIPTS["precondition"] in str(s.get("run", ""))]
+        self.assertEqual(len(steps), 1)
+        names = set(steps[0].get("env") or {})
+        self.assertEqual(names, {"HANDOFF_DIR", "PROPOSALS_DIR"})
+        with open(os.path.join(HERE, gate.SCRIPTS["precondition"]),
+                  encoding="utf-8") as fh:
+            script = fh.read()
+        for name in names:
+            self.assertIn('"{0}"'.format(name), script)
+
     def test_job_checks(self):
         self.assertIn("permissions-agent",
                       gate.check_job("agent", {"permissions": {

@@ -989,6 +989,55 @@ class PreconditionConfinement(unittest.TestCase):
         rc, v, _, _ = self.run_one("sys.exit(1)\n")
         self.assertEqual((rc, v[0]["verdict"]), (0, "fail"))
 
+    def test_malformed_verdict_record_is_dropped_alone(self):
+        # T-MF114: one malformed record used to make load_verdicts return {}
+        # for the whole file; now only it is dropped and reported, the valid
+        # verdict is kept, and the dropped class still fails closed.
+        good, bad = cls("a" * 16), cls("c" * 16)
+        with tempfile.TemporaryDirectory() as d:
+            for c in (good, bad):
+                with open(os.path.join(d, c["class_key"] + ".json"),
+                          "w") as fh:
+                    json.dump({"class_key": c["class_key"],
+                               "kind": "register_entry", "summary": "x",
+                               "entry_id": "e",
+                               "patch": diff(alert_proposal.REGISTER_PATH)},
+                              fh)
+            vpath = os.path.join(d, "precondition-verdicts.json")
+            with open(vpath, "w") as fh:
+                json.dump([{"class_key": good["class_key"], "verdict": "pass",
+                            "detail": "ok"},
+                           {"class_key": bad["class_key"], "verdict": "maybe",
+                            "detail": "x"}], fh)
+            dropped = []
+            verdicts = pub.load_verdicts(vpath, dropped)
+            self.assertEqual(verdicts, {good["class_key"]: "pass"})
+            self.assertEqual(dropped, ["record 1 is malformed"])
+            git = FakeGit()
+            out = pub.process([good, bad], d, verdicts, git)
+            self.assertEqual([o["outcome"] for o in out],
+                             ["proposed-register", "failure"])
+            # Two records for one class: both dropped, the class fails closed.
+            with open(vpath, "w") as fh:
+                json.dump([{"class_key": bad["class_key"], "verdict": "pass"},
+                           {"class_key": bad["class_key"], "verdict": "fail"},
+                           {"class_key": good["class_key"],
+                            "verdict": "pass"}], fh)
+            dropped = []
+            self.assertEqual(pub.load_verdicts(vpath, dropped),
+                             {good["class_key"]: "pass"})
+            self.assertEqual(dropped, ["records 0, 1 repeat one class"])
+            # main names the dropped record in the run summary.
+            alert_proposal.write_handoff(os.path.join(d, "selection.json"), {
+                "selected": [good, bad], "record": alert_class.empty_record(),
+                "skipped": {"cap": 0, "settled": 0, "open_proposal": 0}})
+            summ = os.path.join(d, "summary.md")
+            self.assertEqual(pub.main(env={
+                "HANDOFF_DIR": d, "PROPOSALS_DIR": d,
+                "GITHUB_STEP_SUMMARY": summ}, api=FakeGit()), 0)
+            self.assertIn("precondition verdict records dropped: 1",
+                          open(summ).read())
+
     def test_unproven_ends_as_needs_owner_end_to_end(self):
         # T-MF69/70: a precondition that exits UNPROVEN_EXIT is recorded as
         # its own verdict; publish opens no register-entry PR for it and
@@ -1155,6 +1204,44 @@ class Record(unittest.TestCase):
             with open(os.path.join(r, rec.RECORD_FILE)) as fh:
                 self.assertEqual(json.load(fh), {"classes": [settled]})
             self.assertIn("outcomes: none", open(summ).read())
+
+    def test_absent_outcomes_count_a_failure_per_selected_class(self):
+        # T-MF112: with classes selected and no outcomes.json, each class
+        # counts one failure, so two such runs settle it (FR-012b).
+        c = cls()
+        record = alert_class.empty_record()
+        for want in ("failed", "settled"):
+            with tempfile.TemporaryDirectory() as d, \
+                    tempfile.TemporaryDirectory() as r:
+                alert_proposal.write_handoff(
+                    os.path.join(d, "selection.json"),
+                    {"selected": [c], "record": record,
+                     "skipped": {"cap": 0, "settled": 0,
+                                 "open_proposal": 0}})
+                summ = os.path.join(d, "summary.md")
+                self.assertEqual(rec.main(env={
+                    "HANDOFF_DIR": d, "RECORD_DIR": r,
+                    "GITHUB_STEP_SUMMARY": summ}), 0)
+                with open(os.path.join(r, rec.RECORD_FILE)) as fh:
+                    record = json.load(fh)
+                self.assertEqual(
+                    [(e["class_key"], e["state"]) for e in record["classes"]],
+                    [(c["class_key"], want)])
+                self.assertIn("- failures: 1", open(summ).read())
+
+    def test_absent_outcomes_with_nothing_selected_records_no_failure(self):
+        with tempfile.TemporaryDirectory() as d, \
+                tempfile.TemporaryDirectory() as r:
+            alert_proposal.write_handoff(os.path.join(d, "selection.json"), {
+                "selected": [], "record": alert_class.empty_record(),
+                "skipped": {"cap": 0, "settled": 0, "open_proposal": 0}})
+            summ = os.path.join(d, "summary.md")
+            self.assertEqual(rec.main(env={
+                "HANDOFF_DIR": d, "RECORD_DIR": r,
+                "GITHUB_STEP_SUMMARY": summ}), 0)
+            with open(os.path.join(r, rec.RECORD_FILE)) as fh:
+                self.assertEqual(json.load(fh), alert_class.empty_record())
+            self.assertIn("- failures: 0", open(summ).read())
 
     def test_malformed_outcomes_keeps_select_record_and_fails(self):
         with tempfile.TemporaryDirectory() as d, \

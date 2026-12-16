@@ -155,13 +155,41 @@ def load_proposal(proposals_dir, key):
         return None, "output unreadable: {0}".format(type(exc).__name__)
 
 
-def load_verdicts(path):
+VERDICTS = ("pass", "fail", "unproven", "unevaluable")
+
+
+def load_verdicts(path, dropped=None):
+    """{class_key: verdict} from the precondition job's verdicts file. Each
+    record is validated on its own (T-MF114): a record that is not an
+    object with a string `class_key` and a known `verdict`, or whose class
+    has more than one record, is dropped and counted in `dropped` (a list
+    the caller reports), and the valid ones are kept. A class whose record
+    was dropped has no verdict, so publish fails it closed. An unreadable
+    file, or one that is not an array, gives {}."""
+    dropped = [] if dropped is None else dropped
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
-        return {v["class_key"]: v["verdict"] for v in data}
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError):
         return {}
+    if not isinstance(data, list):
+        dropped.append("the verdicts file is not an array")
+        return {}
+    seen, out = {}, {}
+    for n, rec in enumerate(data):
+        ok = (isinstance(rec, dict) and isinstance(rec.get("class_key"), str)
+              and rec.get("verdict") in VERDICTS)
+        if not ok:
+            dropped.append("record {0} is malformed".format(n))
+            continue
+        seen.setdefault(rec["class_key"], []).append(n)
+        out[rec["class_key"]] = rec["verdict"]
+    for key, at in seen.items():
+        if len(at) > 1:
+            out.pop(key)
+            dropped.append("records {0} repeat one class".format(
+                ", ".join(str(n) for n in at)))
+    return out
 
 
 def process(selected, proposals_dir, verdicts, api):
@@ -246,12 +274,19 @@ def main(argv=None, env=None, api=None):
     except alert_proposal.HandoffError as exc:
         emit("**FAILED**: {0}\n".format(exc), env)
         return 1
-    outcomes = process(
-        sel["selected"], proposals,
-        load_verdicts(os.path.join(out_dir, "precondition-verdicts.json")),
-        api or Api())
+    dropped = []
+    verdicts = load_verdicts(
+        os.path.join(out_dir, "precondition-verdicts.json"), dropped)
+    outcomes = process(sel["selected"], proposals, verdicts, api or Api())
     alert_proposal.write_handoff(os.path.join(out_dir, "outcomes.json"),
                                  {"outcomes": outcomes})
+    if dropped:
+        # T-MF114: a malformed verdict record is dropped alone and named
+        # here; its class has no verdict and fails closed.
+        emit(alert_proposal.assert_no_alert_numbers(
+            "## Alert proposals: publish\n\n- precondition verdict records "
+            "dropped: {0} ({1}); their classes have no verdict and are not "
+            "proposed\n".format(len(dropped), "; ".join(dropped))), env)
     return 1 if any(o["outcome"] == "publish-failed" for o in outcomes) else 0
 
 

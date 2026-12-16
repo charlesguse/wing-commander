@@ -33,6 +33,31 @@ def _key_column(line):
     return col
 
 
+def key_lines(lines, name):
+    """The lines of the step's own `name:` value (its inline value first,
+    then the block lines indented past the key column), or []. `lines`
+    are the step's lines; only a key at the step's key column counts. The
+    one home of this reader for the preconditions (T-MF111)."""
+    if not lines:
+        return []
+    col = _key_column(lines[0])
+    key = re.compile(r"^{0}\s*:\s*(.*)$".format(re.escape(name)))
+    out = None
+    for n, line in enumerate(lines):
+        ind = col if n == 0 else len(line) - len(line.lstrip())
+        if out is not None:
+            if line.strip() and ind <= col:
+                break
+            out.append(line)
+            continue
+        text = line[col:] if (n == 0 or ind == col) else None
+        m = key.match(text or "")
+        if m:
+            inline = m.group(1)
+            out = [] if re.match(r"^[|>][-+0-9]*\s*$", inline) else [inline]
+    return out or []
+
+
 def _value(raw):
     return raw.strip().strip("'\"").strip().lower()
 
