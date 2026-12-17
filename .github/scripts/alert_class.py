@@ -65,20 +65,34 @@ def empty_record():
     return {"classes": []}
 
 
-def read_record(data):
+def _entry_ok(e):
+    """One record entry's shape (T-MF120): `failures` a real non-negative
+    int (never a bool, float or string), and `settled_at` and `reason`,
+    when present, strings."""
+    return (isinstance(e, dict)
+            and {"class_key", "fingerprint", "state", "failures",
+                 "settled_at", "reason"} >= set(e)
+            and {"class_key", "fingerprint", "state", "failures"} <= set(e)
+            and e["state"] in STATES
+            and type(e["failures"]) is int and e["failures"] >= 0
+            and all(type(e[k]) is str for k in ("settled_at", "reason")
+                    if k in e))
+
+
+def read_record(data, dropped=None):
     """A valid record, or empty_record() when `data` is not one (a damaged
-    record settles nothing)."""
+    record settles nothing). An entry of the wrong shape is dropped and
+    named in `dropped` (a list the caller reports, T-MF120)."""
+    dropped = [] if dropped is None else dropped
     if not isinstance(data, dict) or set(data) != {"classes"} \
             or not isinstance(data["classes"], list):
         return empty_record()
     keep = []
-    for e in data["classes"]:
-        if (isinstance(e, dict)
-                and {"class_key", "fingerprint", "state", "failures",
-                     "settled_at", "reason"} >= set(e)
-                and {"class_key", "fingerprint", "state", "failures"} <= set(e)
-                and e["state"] in STATES and isinstance(e["failures"], int)):
+    for n, e in enumerate(data["classes"]):
+        if _entry_ok(e):
             keep.append(e)
+        else:
+            dropped.append("record entry {0} is malformed".format(n))
     return {"classes": keep}
 
 
@@ -148,6 +162,11 @@ def apply_outcome(record, key, fp, outcome, now=""):
                                and e["fingerprint"] != fp)]}
     cur = _entry(out, key, fp)
     rest = [e for e in out["classes"] if e is not cur]
+    if outcome == "failure" and cur is not None \
+            and cur["state"] == "settled":
+        # T-MF121: a failure never reopens or re-dates a settled class; its
+        # reason and settled_at stay as they were.
+        return {"classes": [dict(e) for e in record["classes"]]}
     if outcome == "failure":
         failures = (cur["failures"] if cur else 0) + 1
         state = "settled" if failures >= FAILURE_LIMIT else "failed"

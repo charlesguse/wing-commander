@@ -192,6 +192,34 @@ class Transitions(unittest.TestCase):
         self.assertEqual(ac.read_record({"classes": "x"}), ac.empty_record())
         self.assertEqual(ac.read_record([]), ac.empty_record())
 
+    GOOD = {"class_key": "k", "fingerprint": "f", "state": "failed",
+            "failures": 1, "settled_at": "", "reason": ""}
+
+    def test_malformed_entries_are_dropped_and_reported(self):
+        # T-MF120: failures must be a non-negative int (never a bool, a
+        # float or a string); settled_at and reason must be strings.
+        bads = [dict(self.GOOD, failures=v) for v in (True, -1, 1.0, "1")]
+        bads += [dict(self.GOOD, settled_at=0), dict(self.GOOD, reason=None)]
+        for bad in bads:
+            dropped = []
+            r = ac.read_record({"classes": [bad, self.GOOD]}, dropped)
+            self.assertEqual(r, {"classes": [self.GOOD]}, bad)
+            self.assertEqual(dropped, ["record entry 0 is malformed"], bad)
+        dropped = []
+        self.assertEqual(ac.read_record({"classes": [self.GOOD]}, dropped),
+                         {"classes": [self.GOOD]})
+        self.assertEqual(dropped, [])
+
+    def test_failure_leaves_a_settled_class_unchanged(self):
+        # T-MF121: a failure never rewrites a settled class's reason or
+        # settled_at, whatever settled it.
+        for reason in ("owner", "closed", "workflow-held", "failures"):
+            entry = {"class_key": "k", "fingerprint": "f", "state": "settled",
+                     "failures": 0, "settled_at": "t0", "reason": reason}
+            rec = {"classes": [entry]}
+            r = ac.apply_outcome(rec, "k", "f", "failure", "t9")
+            self.assertEqual(r, {"classes": [entry]}, reason)
+
 
 if __name__ == "__main__":
     unittest.main()

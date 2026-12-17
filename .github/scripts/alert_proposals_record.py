@@ -32,11 +32,21 @@ def apply(record, outcomes, now):
     return record
 
 
-def missing_outcomes(selected):
-    """One `failure` outcome per selected class, for a run whose publish
-    wrote no outcomes file (T-MF112)."""
+PUBLISH_RAN = ("success", "failure")
+
+
+def missing_outcomes(selected, outcomes, publish_result):
+    """One `failure` outcome for each selected class publish wrote no
+    outcome for -- but only when the publish job ran (its result is
+    `success` or `failure`). A `skipped` or `cancelled` publish, or an
+    unknown result, counts nothing (T-MF118, revising T-MF112)."""
+    if publish_result not in PUBLISH_RAN:
+        return []
+    have = {(o.get("class_key"), o.get("fingerprint")) for o in outcomes
+            if isinstance(o, dict)}
     return [{"class_key": c["class_key"], "fingerprint": c["fingerprint"],
-             "outcome": "failure"} for c in selected or []]
+             "outcome": "failure"} for c in selected or []
+            if (c["class_key"], c["fingerprint"]) not in have]
 
 
 def counts(skipped, outcomes):
@@ -91,19 +101,23 @@ def main(argv=None, env=None):
     except alert_proposal.HandoffError as exc:
         emit("**FAILED**: {0}\n".format(exc), env)
         return 1
-    record = alert_class.read_record(sel["record"])
+    dropped = []
+    record = alert_class.read_record(sel["record"], dropped)
     outcomes_path = os.path.join(out_dir, "outcomes.json")
+    publish = env.get("PUBLISH_RESULT", "")
     note, status = "", 0
     if not os.path.exists(outcomes_path):
-        # publish failed early or was skipped (a failed agent or
-        # precondition job). Each class select chose got no outcome, so each
-        # counts one failure (T-MF112): two such runs settle it (FR-012b)
-        # rather than retrying it every day. With nothing selected, nothing
-        # is counted.
-        outcomes = missing_outcomes(sel["selected"])
-        note = ("- outcomes: none written (publish did not finish); each "
-                "selected class counted as a failure\n" if outcomes else
-                "- outcomes: none (nothing was selected)\n")
+        # No outcomes file. Only a publish job that ran (success or
+        # failure) and wrote none counts a failure for each class select
+        # chose (T-MF118): two such runs settle it (FR-012b). A skipped or
+        # cancelled publish (a failed agent or precondition job) counts
+        # nothing, and the class is retried next run.
+        outcomes = []
+        missing = missing_outcomes(sel["selected"], [], publish)
+        note = ("- outcomes: none written by a publish job that ran; each "
+                "selected class counted as a failure\n" if missing else
+                "- outcomes: none (publish {0}; no failure counted)\n".format(
+                    publish or "result unknown"))
     else:
         try:
             outcomes = alert_proposal.read_handoff(
@@ -112,6 +126,16 @@ def main(argv=None, env=None):
             outcomes, status = [], 1
             note = "**FAILED**: outcomes {0}; select's record is kept\n".format(
                 exc)
+            missing = []
+        else:
+            missing = missing_outcomes(sel["selected"], outcomes, publish)
+            if missing:
+                note = ("- outcomes: {0} selected class(es) had no outcome "
+                        "and were counted as failures\n".format(len(missing)))
+    outcomes = outcomes + missing
+    if dropped:
+        note += "- settled-class record entries dropped: {0} ({1})\n".format(
+            len(dropped), "; ".join(dropped))
     now = datetime.datetime.now(datetime.timezone.utc).strftime(
         "%Y-%m-%dT%H:%M:%SZ")
     record = apply(record, outcomes, now)

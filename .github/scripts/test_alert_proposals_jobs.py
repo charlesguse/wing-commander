@@ -638,6 +638,16 @@ class Precondition(unittest.TestCase):
         (v, _), ran = self.verdict([self.OLD, self.SIB, self.NEW])
         self.assertEqual((v, ran), ("pass", ["new-entry"]))
 
+    def test_adds_entry_splits_on_newline_only(self):
+        # T-MF116: a context line holding a separator stays one line, so the
+        # text after the separator is not read as an added `"id"` line.
+        import alert_proposals_precondition as pc
+        for sep in alert_proposal.LINE_SEPARATORS:
+            ctx = ' x{0}+ {{"id": "new-entry"}}\n'.format(sep)
+            self.assertFalse(pc._adds_entry(ctx, "new-entry"), repr(sep))
+            added = '+ {{"id": "new-entry",{0} "rule_id": "r3"}}\n'.format(sep)
+            self.assertTrue(pc._adds_entry(added, "new-entry"), repr(sep))
+
     def test_unreadable_tracked_file_fails_with_summary(self):
         # T-MF105: `snapshot` raising OSError (a tracked file unreadable or
         # gone) gives the FAILED summary and exit 1, not a traceback.
@@ -1205,9 +1215,65 @@ class Record(unittest.TestCase):
                 self.assertEqual(json.load(fh), {"classes": [settled]})
             self.assertIn("outcomes: none", open(summ).read())
 
+    def _run_record(self, selected, publish, outcomes=None, record=None):
+        """(record written, summary) for one record run."""
+        with tempfile.TemporaryDirectory() as d, \
+                tempfile.TemporaryDirectory() as r:
+            alert_proposal.write_handoff(os.path.join(d, "selection.json"), {
+                "selected": selected,
+                "record": record or alert_class.empty_record(),
+                "skipped": {"cap": 0, "settled": 0, "open_proposal": 0}})
+            if outcomes is not None:
+                alert_proposal.write_handoff(
+                    os.path.join(d, "outcomes.json"), {"outcomes": outcomes})
+            summ = os.path.join(d, "summary.md")
+            env = {"HANDOFF_DIR": d, "RECORD_DIR": r,
+                   "GITHUB_STEP_SUMMARY": summ}
+            if publish is not None:
+                env["PUBLISH_RESULT"] = publish
+            self.assertEqual(rec.main(env=env), 0)
+            with open(os.path.join(r, rec.RECORD_FILE)) as fh:
+                return json.load(fh), open(summ).read()
+
+    def test_skipped_or_cancelled_publish_counts_no_failure(self):
+        # T-MF118: a publish that never ran wrote no outcomes; nothing it
+        # could have done is counted against the selected class.
+        for publish in ("skipped", "cancelled", None):
+            record, summ = self._run_record([cls()], publish)
+            self.assertEqual(record, alert_class.empty_record(), publish)
+            self.assertIn("- failures: 0", summ)
+
+    def test_failed_publish_without_outcomes_counts_each_class(self):
+        a, b = cls("a" * 16), cls("c" * 16)
+        record, summ = self._run_record([a, b], "failure")
+        self.assertEqual(
+            sorted((e["class_key"], e["state"]) for e in record["classes"]),
+            [(a["class_key"], "failed"), (b["class_key"], "failed")])
+        self.assertIn("- failures: 2", summ)
+
+    def test_successful_publish_missing_one_outcome_fails_that_class(self):
+        a, b = cls("a" * 16), cls("c" * 16)
+        record, summ = self._run_record(
+            [a, b], "success",
+            [{"class_key": a["class_key"], "fingerprint": a["fingerprint"],
+              "outcome": "proposed-register"}])
+        self.assertEqual([(e["class_key"], e["state"])
+                          for e in record["classes"]],
+                         [(b["class_key"], "failed")])
+        self.assertIn("- failures: 1", summ)
+
+    def test_malformed_record_entry_is_dropped_and_reported(self):
+        # T-MF120: the record step names a dropped entry in its summary.
+        bad = {"class_key": "a" * 16, "fingerprint": "b" * 16,
+               "state": "failed", "failures": True}
+        _, summ = self._run_record([], "success", [],
+                                   {"classes": [bad]})
+        self.assertIn("record entries dropped: 1", summ)
+
     def test_absent_outcomes_count_a_failure_per_selected_class(self):
-        # T-MF112: with classes selected and no outcomes.json, each class
-        # counts one failure, so two such runs settle it (FR-012b).
+        # T-MF112 (revised by T-MF118): with classes selected, a publish
+        # that ran and no outcomes.json, each class counts one failure, so
+        # two such runs settle it (FR-012b).
         c = cls()
         record = alert_class.empty_record()
         for want in ("failed", "settled"):
@@ -1221,6 +1287,7 @@ class Record(unittest.TestCase):
                 summ = os.path.join(d, "summary.md")
                 self.assertEqual(rec.main(env={
                     "HANDOFF_DIR": d, "RECORD_DIR": r,
+                    "PUBLISH_RESULT": "failure",
                     "GITHUB_STEP_SUMMARY": summ}), 0)
                 with open(os.path.join(r, rec.RECORD_FILE)) as fh:
                     record = json.load(fh)
@@ -1262,6 +1329,55 @@ class Record(unittest.TestCase):
                 alert_proposal.read_handoff(p, ["classes"])
             with self.assertRaises(alert_proposal.AlertNumberError):
                 alert_proposal.write_handoff(p, {"classes": ["see #12"]})
+
+
+class PublishVerdictsFile(unittest.TestCase):
+    """T-MF119: a verdicts file that exists but cannot be read or parsed is
+    named in the summary, and each register-entry class fails retryably."""
+
+    def run_main(self, write):
+        c = cls()
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, c["class_key"] + ".json"), "w") as fh:
+                json.dump({"class_key": c["class_key"],
+                           "kind": "register_entry", "summary": "x",
+                           "entry_id": "e",
+                           "patch": diff(alert_proposal.REGISTER_PATH)}, fh)
+            alert_proposal.write_handoff(os.path.join(d, "selection.json"), {
+                "selected": [c], "record": alert_class.empty_record(),
+                "skipped": {"cap": 0, "settled": 0, "open_proposal": 0}})
+            vpath = os.path.join(d, "precondition-verdicts.json")
+            write(vpath)
+            dropped = []
+            self.assertEqual(pub.load_verdicts(vpath, dropped), {})
+            summ = os.path.join(d, "summary.md")
+            git = FakeGit()
+            self.assertEqual(pub.main(env={
+                "HANDOFF_DIR": d, "PROPOSALS_DIR": d,
+                "GITHUB_STEP_SUMMARY": summ}, api=git), 0)
+            with open(os.path.join(d, "outcomes.json")) as fh:
+                outcomes = json.load(fh)["outcomes"]
+            text = open(summ).read() if os.path.exists(summ) else ""
+        self.assertEqual(git.opened, [])
+        self.assertEqual([o["outcome"] for o in outcomes], ["failure"])
+        return dropped, text
+
+    def test_invalid_json_is_named_and_retryable(self):
+        dropped, text = self.run_main(
+            lambda p: open(p, "w").write("[{"))
+        self.assertEqual(dropped, ["the verdicts file is not valid JSON"])
+        self.assertIn("not valid JSON", text)
+
+    def test_unreadable_file_is_named_and_retryable(self):
+        dropped, text = self.run_main(os.mkdir)  # open() on a dir: OSError
+        self.assertEqual(len(dropped), 1)
+        self.assertIn("cannot be read", dropped[0])
+        self.assertIn("cannot be read", text)
+
+    def test_missing_file_keeps_todays_behaviour(self):
+        dropped, text = self.run_main(lambda p: None)
+        self.assertEqual(dropped, [])
+        self.assertNotIn("dropped", text)
 
 
 if __name__ == "__main__":

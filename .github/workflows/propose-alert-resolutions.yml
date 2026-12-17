@@ -436,8 +436,8 @@ jobs:
     # Runs whenever select succeeded: a publish-failed class makes publish
     # fail, and a failed precondition job skips publish, but select's
     # settled state (and any outcomes publish did upload) must still reach
-    # the record. With no outcomes.json the record step writes select's
-    # record unchanged.
+    # the record. With no outcomes.json from a skipped or cancelled
+    # publish the record step writes select's record unchanged.
     if: ${{ !cancelled() && needs.select.result == 'success' }}
     permissions: {}
     runs-on: ubuntu-latest
@@ -468,6 +468,8 @@ jobs:
         env:
           HANDOFF_DIR: ${{ runner.temp }}/handoff
           RECORD_DIR: ${{ runner.temp }}/record
+          # T-MF118: a missing outcome counts as a failure only when publish ran.
+          PUBLISH_RESULT: ${{ needs.publish.result }}
         run: |
           mkdir -p "$RECORD_DIR"
           python3 .github/scripts/alert_proposals_record.py

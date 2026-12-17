@@ -263,7 +263,7 @@ def _adds_entry(patch, entry_id):
     needle = json.dumps(entry_id)
     return any(line.startswith("+") and not line.startswith("+++")
                and '"id"' in line and needle in line
-               for line in patch.splitlines())
+               for line in alert_proposal.patch_lines(patch))
 
 
 def verdict_for(obj, tree, run_preconditions):

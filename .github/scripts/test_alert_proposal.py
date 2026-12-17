@@ -101,6 +101,35 @@ class Check(unittest.TestCase):
         second = patch + diff("README.md")
         self.assertIn("README.md", ap.patch_paths(second))
 
+    def test_patch_lines_split_on_newline_only(self):
+        # T-MF116: git does not split a line at these separators, so each
+        # stays inside its added line: the number is caught there and the
+        # hunk's line counts do not drift.
+        reg = ap.REGISTER_PATH
+        head = "diff --git a/{0} b/{0}\n--- a/{0}\n+++ b/{0}\n".format(reg)
+        for sep in ap.LINE_SEPARATORS:
+            body = (head + "@@ -1,2 +1,2 @@\n-a\n-b\n+alerts" + sep
+                    + "/123\n+z\n")
+            patch = body + diff("README.md")
+            self.assertEqual(ap.added_lines(patch),
+                             ["alerts" + sep + "/123", "z", "b"], repr(sep))
+            self.assertTrue(any(ap.has_alert_number(t)
+                                for t in ap.added_lines(patch)), repr(sep))
+            self.assertIn("README.md", ap.patch_paths(patch), repr(sep))
+            r = ap.check(prop(patch=body), SEL, LOC)
+            self.assertFalse(r["ok"], repr(sep))
+            self.assertIsNone(r["settle"], repr(sep))  # refused, retryable
+        self.assertEqual(ap.patch_lines("a\r\nb\n"), ["a", "b"])
+
+    def test_number_split_by_a_separator_is_caught(self):
+        # T-MF117: the scan reads each separator as a space.
+        for text in ("see alert 123", "see alert\x85 42",
+                     "alert no. 5"):
+            self.assertTrue(ap.has_alert_number(text), repr(text))
+            with self.assertRaises(ap.AlertNumberError):
+                ap.assert_no_alert_numbers(text)
+        self.assertFalse(ap.has_alert_number("alert text"))
+
     def test_alert_number_refused(self):
         self.assertFalse(ap.check(prop(summary="see alert 12"), SEL, LOC)["ok"])
         self.assertFalse(ap.check(prop(summary="see #12"), SEL, LOC)["ok"])

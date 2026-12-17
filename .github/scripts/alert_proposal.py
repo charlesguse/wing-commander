@@ -42,8 +42,27 @@ class AlertNumberError(ValueError):
     pass
 
 
+# Characters str.splitlines() breaks a line at that git does not (T-MF116):
+# a patch line holding one stays one line, and the alert-number scan reads
+# each as a space so a number split across one is still caught (T-MF117).
+LINE_SEPARATORS = "\x0b\x0c\x1c\x1d\x1e\x85  "
+_AS_SPACE = {ord(c): " " for c in LINE_SEPARATORS + "\r"}
+
+
+def patch_lines(patch):
+    """A patch's lines split as git splits them: on `\\n` only (T-MF116),
+    with a trailing `\\r` of a CRLF line dropped and no empty last line
+    after a final newline."""
+    lines = patch.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [ln[:-1] if ln.endswith("\r") else ln for ln in lines]
+
+
 def has_alert_number(text):
-    return any(r.search(text or "") for r in _NUMBER_RES)
+    text = text or ""
+    spaced = text.translate(_AS_SPACE)
+    return any(r.search(t) for r in _NUMBER_RES for t in (text, spaced))
 
 
 def assert_no_alert_numbers(text):
@@ -90,7 +109,7 @@ def _walk(patch):
     as git reads them, so a removed `-- note` or added `++ x` line is never
     taken for a file header."""
     old = new = 0  # body lines still owed by the current hunk
-    for line in patch.splitlines():
+    for line in patch_lines(patch):
         if old > 0 or new > 0:
             tag = line[:1]
             if tag in (" ", ""):

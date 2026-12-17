@@ -81,12 +81,14 @@ def split_prs(prs):
     return opened, closed
 
 
-def load_record(path):
+def load_record(path, dropped=None):
+    """The previous run's record; a malformed entry is dropped and named in
+    `dropped` (T-MF120)."""
     if not path or not os.path.exists(path):
         return alert_class.empty_record()
     try:
         with open(path, encoding="utf-8") as fh:
-            return alert_class.read_record(json.load(fh))
+            return alert_class.read_record(json.load(fh), dropped)
     except (OSError, ValueError):
         return alert_class.empty_record()
 
@@ -110,7 +112,8 @@ def main(argv=None, env=None, api=None):
         emit("**FAILED**: proposal PR listing failed\n",
              env)
         return 1
-    record = load_record(env.get("PREVIOUS_RECORD", ""))
+    dropped = []
+    record = load_record(env.get("PREVIOUS_RECORD", ""), dropped)
     if classes:
         # No classes (kill switch, or nothing open) must not wipe the record.
         record = alert_class.prune(record, classes)
@@ -122,6 +125,10 @@ def main(argv=None, env=None, api=None):
          "\n- skipped (settled): {2}\n- skipped (open proposal): {3}\n".format(
              len(selected), skipped["cap"], skipped["settled"],
              skipped["open_proposal"]), env)
+    if dropped:
+        emit(alert_proposal.assert_no_alert_numbers(
+            "- settled-class record entries dropped: {0} ({1})\n".format(
+                len(dropped), "; ".join(dropped))), env)
     return 0
 
 

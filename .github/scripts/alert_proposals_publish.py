@@ -164,13 +164,23 @@ def load_verdicts(path, dropped=None):
     object with a string `class_key` and a known `verdict`, or whose class
     has more than one record, is dropped and counted in `dropped` (a list
     the caller reports), and the valid ones are kept. A class whose record
-    was dropped has no verdict, so publish fails it closed. An unreadable
-    file, or one that is not an array, gives {}."""
+    was dropped has no verdict, so publish fails it closed. A missing file
+    (the precondition job was skipped) gives {} with no note; a file that
+    exists but cannot be read or is not valid JSON gives {} with a note
+    naming why (T-MF119), so each register-entry class fails as a
+    retryable `failure`. One that is not an array gives {} with a note."""
     dropped = [] if dropped is None else dropped
     try:
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
-    except (OSError, ValueError):
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        dropped.append("the verdicts file cannot be read ({0})".format(
+            type(exc).__name__))
+        return {}
+    except ValueError:
+        dropped.append("the verdicts file is not valid JSON")
         return {}
     if not isinstance(data, list):
         dropped.append("the verdicts file is not an array")
@@ -282,7 +292,8 @@ def main(argv=None, env=None, api=None):
                                  {"outcomes": outcomes})
     if dropped:
         # T-MF114: a malformed verdict record is dropped alone and named
-        # here; its class has no verdict and fails closed.
+        # here; its class has no verdict and fails closed. T-MF119: so is an
+        # unreadable or unparseable verdicts file.
         emit(alert_proposal.assert_no_alert_numbers(
             "## Alert proposals: publish\n\n- precondition verdict records "
             "dropped: {0} ({1}); their classes have no verdict and are not "
