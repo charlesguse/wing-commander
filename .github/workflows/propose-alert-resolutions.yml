@@ -5,7 +5,7 @@ name: "propose-alert-resolutions"
 # leaves the `read` job), diagnoses at most 10 classes with one agent call
 # each, and opens DRAFT pull requests only: a remediation, or a register
 # entry for the owner to approve. It never dismisses, merges or approves, and
-# no outsider event starts it. Six jobs, split by credential
+# no outsider event starts it. Seven jobs, split by credential
 # (verify-propose-alert-resolutions.py holds this shape):
 #   read          security-events: read, nothing else; no model, no write.
 #   select        actions: read, pull-requests: read; picks the classes.
@@ -13,9 +13,14 @@ name: "propose-alert-resolutions"
 #                 write token, no App token. Alert text and repository
 #                 content are untrusted data to it.
 #   precondition  permissions {}; no token, secret, id-token or
-#                 `environment:`; runs a proposed entry's precondition.
+#                 `environment:`; trusted checks only, plans the sandbox.
+#   sandbox       permissions {}; one leg per register-entry proposal on a
+#                 fresh runner, no token, secret or cache; runs the
+#                 proposed precondition in its one last step, whose
+#                 outcome is the leg's only verdict.
 #   publish       App token (contents and pull-requests write, no
-#                 workflows); no model credential, no agent step.
+#                 workflows); no model credential, no agent step; reads
+#                 verdicts only from the sandbox job's outputs.
 #   record        permissions {}; updates the alert-settled-classes artifact.
 # Handoffs are strict JSON read as data; an alert-number-shaped string fails
 # the reader (alert_proposal.read_handoff). The agent job is a matrix of at
@@ -106,8 +111,8 @@ jobs:
           name: alert-classes
           path: ${{ runner.temp }}/handoff
 
-      # Best effort: the first run has no earlier record, and a damaged one
-      # settles nothing (alert_class.read_record).
+      # Best effort: the first run has no earlier record. A damaged one
+      # selects nothing and fails select (T-MF129, alert_proposals_select).
       - name: Fetch the previous settled-class record
         shell: bash
         env:
@@ -311,14 +316,20 @@ jobs:
           overwrite: true
           retention-days: 90
 
+  # Plans the sandbox: trusted checks only, nothing a proposal wrote runs
+  # here. One matrix leg per register-entry proposal that passes them.
   precondition:
     needs: [select, agent]
     if: ${{ !cancelled() && needs.select.result == 'success' }}
     permissions: {}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      base: ${{ steps.checkout.outputs.commit }}
     steps:
       - name: Checkout the default branch
+        id: checkout
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event.repository.default_branch }}
@@ -344,25 +355,82 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/proposals
 
-      - name: Run the proposed entries' preconditions
+      - name: Plan the precondition sandbox
+        id: plan
         shell: bash
         env:
           HANDOFF_DIR: ${{ runner.temp }}/handoff
           PROPOSALS_DIR: ${{ runner.temp }}/proposals
-        run: python3 .github/scripts/alert_proposals_precondition.py
+        run: python3 .github/scripts/alert_proposals_precondition.py plan
 
-      - name: Upload the verdicts
-        uses: actions/upload-artifact@v7
+  # Runs each proposed precondition on a fresh runner (T-MF123): no token,
+  # secret, cache or post step, and the untrusted script runs in the one
+  # last step, `run`. Its verdict is that step's outcome, read only by the
+  # job outputs below (T-MF124); a leg owns output v<slot> alone, and
+  # anything but `success` is not proven (T-MF125).
+  sandbox:
+    needs: precondition
+    if: ${{ needs.precondition.outputs.matrix != '[]' && needs.precondition.outputs.matrix != '' }}
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        p: ${{ fromJSON(needs.precondition.outputs.matrix) }}
+    outputs:
+      v0: ${{ matrix.p.slot == 0 && format('{0}:{1}:{2}', matrix.p.key, matrix.p.entry, steps.run.outcome) || '' }}
+      v1: ${{ matrix.p.slot == 1 && format('{0}:{1}:{2}', matrix.p.key, matrix.p.entry, steps.run.outcome) || '' }}
+      v2: ${{ matrix.p.slot == 2 && format('{0}:{1}:{2}', matrix.p.key, matrix.p.entry, steps.run.outcome) || '' }}
+      v3: ${{ matrix.p.slot == 3 && format('{0}:{1}:{2}', matrix.p.key, matrix.p.entry, steps.run.outcome) || '' }}
+      v4: ${{ matrix.p.slot == 4 && format('{0}:{1}:{2}', matrix.p.key, matrix.p.entry, steps.run.outcome) || '' }}
+      v5: ${{ matrix.p.slot == 5 && format('{0}:{1}:{2}', matrix.p.key, matrix.p.entry, steps.run.outcome) || '' }}
+      v6: ${{ matrix.p.slot == 6 && format('{0}:{1}:{2}', matrix.p.key, matrix.p.entry, steps.run.outcome) || '' }}
+      v7: ${{ matrix.p.slot == 7 && format('{0}:{1}:{2}', matrix.p.key, matrix.p.entry, steps.run.outcome) || '' }}
+      v8: ${{ matrix.p.slot == 8 && format('{0}:{1}:{2}', matrix.p.key, matrix.p.entry, steps.run.outcome) || '' }}
+      v9: ${{ matrix.p.slot == 9 && format('{0}:{1}:{2}', matrix.p.key, matrix.p.entry, steps.run.outcome) || '' }}
+    steps:
+      # A plain fetch of the public base commit, not actions/checkout: no
+      # token, and no post step left to run after the untrusted one.
+      - name: Fetch the base commit
+        shell: bash
+        env:
+          BASE: ${{ needs.precondition.outputs.base }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          git init -q .
+          git fetch -q --depth 1 --no-tags "$REPO_URL" "$BASE"
+          git checkout -q --detach FETCH_HEAD
+
+      - name: Download the proposal
+        uses: actions/download-artifact@v8
         with:
-          name: precondition-verdicts
-          path: ${{ runner.temp }}/handoff/precondition-verdicts.json
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 7
+          name: proposal-${{ matrix.p.key }}
+          path: ${{ runner.temp }}/proposal
+
+      - name: Apply only the proposed precondition and fixtures
+        shell: bash
+        env:
+          CLASS_KEY: ${{ matrix.p.key }}
+          ENTRY_ID: ${{ matrix.p.entry }}
+          PROPOSAL: ${{ runner.temp }}/proposal/${{ matrix.p.key }}.json
+          ARGV_FILE: ${{ runner.temp }}/argv.json
+        run: python3 .github/scripts/alert_proposals_precondition.py prepare
+
+      - name: Run the proposed precondition
+        id: run
+        shell: bash
+        env:
+          ARGV_FILE: ${{ runner.temp }}/argv.json
+        run: python3 .github/scripts/alert_proposals_precondition.py run
 
   publish:
-    needs: [select, agent, precondition]
-    if: ${{ !cancelled() && needs.precondition.result == 'success' }}
+    needs: [select, agent, precondition, sandbox]
+    # T-MF130: publish no longer waits on a successful precondition or
+    # sandbox job. A class that needs no precondition still publishes when
+    # either faults; a register-entry class with no `success` sandbox
+    # output counts a retryable failure (alert_proposals_publish).
+    if: ${{ !cancelled() && needs.select.result == 'success' }}
     permissions: {}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -395,12 +463,6 @@ jobs:
           name: alert-selection
           path: ${{ runner.temp }}/handoff
 
-      - name: Download the verdicts
-        uses: actions/download-artifact@v8
-        with:
-          name: precondition-verdicts
-          path: ${{ runner.temp }}/handoff
-
       - name: Download the proposals
         uses: actions/download-artifact@v8
         with:
@@ -415,6 +477,9 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           HANDOFF_DIR: ${{ runner.temp }}/handoff
           PROPOSALS_DIR: ${{ runner.temp }}/proposals
+          # T-MF126: the verdicts' only source, bound to slot, key and entry.
+          SANDBOX_PLAN: ${{ needs.precondition.outputs.matrix }}
+          SANDBOX_OUTPUTS: ${{ toJSON(needs.sandbox.outputs) }}
           GIT_AUTHOR_NAME: wing-commander
           GIT_AUTHOR_EMAIL: wing-commander@users.noreply.github.com
           GIT_COMMITTER_NAME: wing-commander
@@ -434,10 +499,10 @@ jobs:
   record:
     needs: [select, publish]
     # Runs whenever select succeeded: a publish-failed class makes publish
-    # fail, and a failed precondition job skips publish, but select's
-    # settled state (and any outcomes publish did upload) must still reach
-    # the record. With no outcomes.json from a skipped or cancelled
-    # publish the record step writes select's record unchanged.
+    # fail, but select's settled state (and any outcomes publish did
+    # upload) must still reach the record. With no outcomes.json from a
+    # skipped or cancelled publish the record step writes select's record
+    # unchanged.
     if: ${{ !cancelled() && needs.select.result == 'success' }}
     permissions: {}
     runs-on: ubuntu-latest

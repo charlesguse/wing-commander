@@ -82,15 +82,27 @@ def split_prs(prs):
 
 
 def load_record(path, dropped=None):
-    """The previous run's record; a malformed entry is dropped and named in
-    `dropped` (T-MF120)."""
+    """(record, ok). The previous run's record; a malformed entry is dropped
+    and named in `dropped` (T-MF120). No file (the first run) is an empty
+    record and ok. A file that cannot be read, is not valid JSON or whose
+    top level is not a record gives ok False and a note in `dropped`
+    (T-MF129): it is never read as an empty record, which would select
+    every settled class again."""
+    dropped = [] if dropped is None else dropped
     if not path or not os.path.exists(path):
-        return alert_class.empty_record()
+        return alert_class.empty_record(), True
     try:
         with open(path, encoding="utf-8") as fh:
-            return alert_class.read_record(json.load(fh), dropped)
-    except (OSError, ValueError):
-        return alert_class.empty_record()
+            data = json.load(fh)
+    except OSError as exc:
+        dropped.append("the previous record cannot be read ({0})".format(
+            type(exc).__name__))
+        return alert_class.empty_record(), False
+    except ValueError:
+        dropped.append("the previous record is not valid JSON")
+        return alert_class.empty_record(), False
+    record = alert_class.read_record(data, dropped)
+    return record, alert_class.RECORD_UNREADABLE not in dropped
 
 
 def main(argv=None, env=None, api=None):
@@ -113,7 +125,21 @@ def main(argv=None, env=None, api=None):
              env)
         return 1
     dropped = []
-    record = load_record(env.get("PREVIOUS_RECORD", ""), dropped)
+    record, ok = load_record(env.get("PREVIOUS_RECORD", ""), dropped)
+    if not ok:
+        # T-MF129: fail closed. An unreadable record selects nothing, and
+        # the step fails, so no agent, publish or record job runs and no
+        # empty record replaces the damaged one as the newest artifact.
+        alert_proposal.write_handoff(
+            os.path.join(out_dir, "selection.json"),
+            {"selected": [], "skipped": {"cap": 0, "settled": 0,
+                                         "open_proposal": 0},
+             "record": alert_class.empty_record()})
+        emit(alert_proposal.assert_no_alert_numbers(
+            "## Alert proposals: select\n\n**FAILED**: the previous "
+            "settled-class record is unreadable ({0}); nothing is selected "
+            "this run\n".format("; ".join(dropped))), env)
+        return 1
     if classes:
         # No classes (kill switch, or nothing open) must not wipe the record.
         record = alert_class.prune(record, classes)

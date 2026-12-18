@@ -207,5 +207,97 @@ class Gate(unittest.TestCase):
             {"on": {"schedule": [], "issues": {}}}))
 
 
+class SandboxGate(unittest.TestCase):
+    """T-MF128 (i)-(iii): the sandbox and publish shape checks."""
+
+    def real(self):
+        return gate.load(gate.WORKFLOW)["jobs"]
+
+    def problems(self, name, job, wf_text=""):
+        return gate.check_job(name, job, wf_text)
+
+    def test_real_sandbox_and_publish_are_clean(self):
+        jobs = self.real()
+        self.assertEqual(self.problems("sandbox", jobs["sandbox"]), [])
+        self.assertEqual(self.problems("publish", jobs["publish"]), [])
+
+    def test_credentials_in_the_sandbox_are_caught(self):
+        # (i) permissions {}, no secret, token, cache or checkout.
+        import copy
+        base = self.real()["sandbox"]
+        muts = [lambda j: j.update(permissions={"contents": "read"}),
+                lambda j: j["steps"][0].setdefault("env", {}).update(
+                    T="${{ secrets.X }}"),
+                lambda j: j["steps"][0].setdefault("env", {}).update(
+                    T="${{ github.token }}"),
+                lambda j: j["steps"].insert(0, {"uses": "actions/cache@v4"}),
+                lambda j: j["steps"].insert(0, {"uses": "actions/checkout@v7"}),
+                lambda j: j.update(environment="prod")]
+        for mut in muts:
+            job = copy.deepcopy(base)
+            mut(job)
+            self.assertIn("sandbox-no-credential",
+                          self.problems("sandbox", job))
+
+    def test_untrusted_step_and_outputs_are_held(self):
+        # (i)/(ii) exactly one untrusted step, last, with an id; outputs
+        # only from its outcome/conclusion, one per slot; no upload.
+        import copy
+        base = self.real()["sandbox"]
+        run = base["steps"][-1]
+
+        def check(mut):
+            job = copy.deepcopy(base)
+            mut(job)
+            return "sandbox-verdict-from-outcome" in self.problems(
+                "sandbox", job)
+        self.assertTrue(check(lambda j: j["steps"].append(
+            {"run": "echo after"})))
+        self.assertTrue(check(lambda j: j["steps"].append(dict(run))))
+        self.assertTrue(check(lambda j: j["steps"][-1].pop("id")))
+        self.assertTrue(check(lambda j: j["steps"].insert(0, {
+            "uses": "actions/upload-artifact@v7"})))
+        self.assertTrue(check(lambda j: j["outputs"].update(
+            v0="${{ steps.run.outputs.verdict }}")))
+        self.assertTrue(check(lambda j: j["outputs"].update(
+            v0=j["outputs"]["v1"])))
+        self.assertTrue(check(lambda j: j["outputs"].update(
+            v0="${{ matrix.p.slot == 0 && needs.precondition.outputs.base "
+               "|| steps.run.outcome }}")))
+        self.assertTrue(check(lambda j: j.pop("outputs")))
+        self.assertTrue(check(lambda j: j["outputs"].update(
+            verdict="${{ steps.run.outcome }}")))
+        self.assertFalse(check(lambda j: j["outputs"].update(
+            v0=j["outputs"]["v0"].replace("outcome", "conclusion"))))
+
+    def test_publish_reads_only_the_sandbox_outputs(self):
+        # (iii) and T-MF130.
+        import copy
+        base = self.real()["publish"]
+        self.assertIn("publish-verdict-source", self.problems(
+            "publish", base, "name: precondition-verdicts"))
+        job = copy.deepcopy(base)
+        for s in job["steps"]:
+            (s.get("env") or {}).pop("SANDBOX_OUTPUTS", None)
+        self.assertIn("publish-verdict-source", self.problems("publish", job))
+        job = copy.deepcopy(base)
+        job["if"] = ("${{ !cancelled() && needs.precondition.result == "
+                     "'success' }}")
+        self.assertIn("publish-gating", self.problems("publish", job))
+        job["if"] = ("${{ !cancelled() && needs.select.result == 'success' "
+                     "&& needs.sandbox.result == 'success' }}")
+        self.assertIn("publish-gating", self.problems("publish", job))
+
+    def test_sandbox_timeout_covers_one_precondition(self):
+        need = gate.sandbox_worst_case() + gate.TIMEOUT_MARGIN
+        minutes = -(-need // 60)
+        import copy
+        job = copy.deepcopy(self.real()["sandbox"])
+        job["timeout-minutes"] = minutes
+        self.assertNotIn("sandbox-timeout", self.problems("sandbox", job))
+        job["timeout-minutes"] = minutes - 1
+        self.assertIn("sandbox-timeout", self.problems("sandbox", job))
+
+
 if __name__ == "__main__":
     unittest.main()

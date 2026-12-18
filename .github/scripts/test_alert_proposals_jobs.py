@@ -280,6 +280,64 @@ class Select(unittest.TestCase):
             self.assertEqual(out["skipped"]["cap"], 2)
 
 
+class SelectDamagedRecord(unittest.TestCase):
+    """T-MF129: a previous record that cannot be read, is not JSON or has
+    the wrong top level is reported and selects nothing, so a settled class
+    is not selected again."""
+
+    def run_sel(self, write):
+        c = cls()
+        with tempfile.TemporaryDirectory() as d:
+            alert_proposal.write_handoff(os.path.join(d, "classes.json"),
+                                         {"classes": [c]})
+            prev = os.path.join(d, "prev.json")
+            write(prev)
+            summ = os.path.join(d, "s.md")
+            rc = sel.main(env={"HANDOFF_DIR": d, "PREVIOUS_RECORD": prev,
+                               "GITHUB_STEP_SUMMARY": summ},
+                          api=FakePrs([]))
+            with open(os.path.join(d, "selection.json")) as fh:
+                out = json.load(fh)
+            return rc, out, open(summ).read()
+
+    def test_damaged_record_selects_nothing_and_is_reported(self):
+        for write, why in (
+                (os.mkdir, "cannot be read"),
+                (lambda p: open(p, "w").write("{not json"), "not valid JSON"),
+                (lambda p: open(p, "w").write("[]"), "`classes` array"),
+                (lambda p: open(p, "w").write('{"classes": {}}'),
+                 "`classes` array")):
+            rc, out, summ = self.run_sel(write)
+            self.assertEqual(rc, 1, why)
+            self.assertEqual(out["selected"], [], why)
+            self.assertIn("**FAILED**", summ)
+            self.assertIn(why, summ)
+
+    def test_readable_record_still_settles_and_missing_is_first_run(self):
+        c = cls()
+        settled = {"classes": [{"class_key": c["class_key"],
+                                "fingerprint": c["fingerprint"],
+                                "state": "settled", "failures": 0,
+                                "settled_at": "t", "reason": "owner"}]}
+        rc, out, _ = self.run_sel(
+            lambda p: open(p, "w").write(json.dumps(settled)))
+        self.assertEqual((rc, out["selected"]), (0, []))
+        rc, out, _ = self.run_sel(lambda p: None)
+        self.assertEqual((rc, len(out["selected"])), (0, 1))
+
+    def test_load_record_notes(self):
+        with tempfile.TemporaryDirectory() as d:
+            dropped = []
+            rec_, ok = sel.load_record(os.path.join(d, "absent"), dropped)
+            self.assertEqual((rec_, ok, dropped),
+                             (alert_class.empty_record(), True, []))
+            p = os.path.join(d, "r.json")
+            open(p, "w").write('"x"')
+            rec_, ok = sel.load_record(p, dropped)
+            self.assertFalse(ok)
+            self.assertEqual(dropped, [alert_class.RECORD_UNREADABLE])
+
+
 class Publish(unittest.TestCase):
     def run_pub(self, proposal, verdict=None, git=None):
         git = git or FakeGit()
@@ -319,35 +377,30 @@ class Publish(unittest.TestCase):
         self.assertEqual(self.run_pub(p)[0], "settle:workflow-held")
 
     def test_register_needs_passing_precondition(self):
+        # T-MF126: the verdict is the entry id a sandbox leg passed for this
+        # class; no pass (or a pass for another entry) opens no PR.
         p = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "register_entry",
              "summary": "x", "entry_id": "e",
              "patch": diff(alert_proposal.REGISTER_PATH)}
-        self.assertEqual(self.run_pub(p, "fail")[0], "settle:precondition")
-        out, git = self.run_pub(p, "pass")
+        out, git = self.run_pub(p)
+        self.assertEqual((out, git.opened), ("failure", []))
+        out, git = self.run_pub(p, "other-entry")
+        self.assertEqual((out, git.opened), ("failure", []))
+        out, git = self.run_pub(p, "e")
         self.assertEqual(out, "proposed-register")
 
     def test_unevaluated_precondition_is_a_retryable_failure(self):
-        # Round 3: a timed-out precondition or a missing verdict is
-        # infrastructure, not a refusal: it counts once under FR-012b and
-        # the class is retried, instead of settling on the first run.
+        # T-MF125: anything but a sandbox `success` is not proven: a
+        # retryable failure under FR-012b, never a settled refusal.
         p = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "register_entry",
              "summary": "x", "entry_id": "e",
              "patch": diff(alert_proposal.REGISTER_PATH)}
-        for v in ("unevaluable", None):
-            self.assertEqual(self.run_pub(p, v)[0], "failure", v)
         c = cls()
         o = [{"class_key": c["class_key"], "fingerprint": c["fingerprint"],
-              "outcome": self.run_pub(p, "unevaluable")[0]}]
+              "outcome": self.run_pub(p)[0]}]
+        self.assertEqual(o[0]["outcome"], "failure")
         record = rec.apply(alert_class.empty_record(), o, "t")
         self.assertEqual(record["classes"][0]["state"], "failed")
-
-    def test_unproven_precondition_needs_the_owner(self):
-        # T-MF69/70: never a register-entry PR, never a settled refusal.
-        p = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "register_entry",
-             "summary": "x", "entry_id": "e",
-             "patch": diff(alert_proposal.REGISTER_PATH)}
-        out, git = self.run_pub(p, "unproven")
-        self.assertEqual((out, git.opened), ("needs-owner", []))
 
     def test_needs_owner_publishes_nothing(self):
         p = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "needs_owner",
@@ -601,7 +654,8 @@ class Publish(unittest.TestCase):
 class Precondition(unittest.TestCase):
     OLD = {"id": "old", "rule_id": "r1", "reason": "false positive"}
     SIB = {"id": "sib", "rule_id": "r2", "reason": "won't fix"}
-    NEW = {"id": "new-entry", "rule_id": "r3", "reason": "false positive"}
+    NEW = {"id": "new-entry", "rule_id": "r3", "reason": "false positive",
+           "note": "new-entry: decided", "precondition": ["true"]}
     ADD = ('diff --git a/r b/r\n--- a/r\n+++ b/r\n@@ -1 +1 @@\n'
            '+  {"id": "new-entry"}\n')
 
@@ -612,6 +666,7 @@ class Precondition(unittest.TestCase):
 
         class Tree:
             applied = False
+            root = None
 
             def apply(self, patch):
                 self.applied = True
@@ -625,12 +680,16 @@ class Precondition(unittest.TestCase):
         return Tree()
 
     def verdict(self, patched, entry_id="new-entry"):
+        """((pass|fail, detail), [entry sent to the sandbox]) from the
+        plan's trusted checks (entry_argv): only an entry that passes them
+        gets a sandbox leg."""
         import alert_proposals_precondition as pc
-        ran = []
-        run = lambda eid: ran.append(eid) or ("pass", "ok")  # noqa: E731
         obj = {"kind": "register_entry", "patch": self.ADD,
                "entry_id": entry_id}
-        return pc.verdict_for(obj, self.tree(patched), run), ran
+        argv, why = pc.entry_argv(obj, self.tree(patched))
+        if argv is None:
+            return ("fail", why), []
+        return ("pass", "ok"), [entry_id]
 
     def test_verdict_only_for_the_entry_the_patch_adds(self):
         (v, _), ran = self.verdict([self.OLD, self.SIB, self.NEW], "old")
@@ -653,10 +712,6 @@ class Precondition(unittest.TestCase):
         # gone) gives the FAILED summary and exit 1, not a traceback.
         import alert_proposals_precondition as pc
         from unittest import mock
-
-        class Reaper:
-            def sweep(self):
-                return True
         for exc in (PermissionError("x"), FileNotFoundError("x")):
             def boom(root, exc=exc):
                 raise exc
@@ -667,22 +722,20 @@ class Precondition(unittest.TestCase):
                         "selected": [], "record": alert_class.empty_record(),
                         "skipped": {"cap": 0, "settled": 0,
                                     "open_proposal": 0}})
-                summ = os.path.join(d, "s.md")
+                summ, gho = os.path.join(d, "s.md"), os.path.join(d, "o")
                 with mock.patch.object(pc, "snapshot", boom):
-                    rc = pc.main(env={"HANDOFF_DIR": d, "PROPOSALS_DIR": props,
-                                      "GITHUB_STEP_SUMMARY": summ},
-                                 reaper=Reaper())
+                    rc = pc.main_plan({"HANDOFF_DIR": d,
+                                       "PROPOSALS_DIR": props,
+                                       "GITHUB_STEP_SUMMARY": summ,
+                                       "GITHUB_OUTPUT": gho})
                 self.assertEqual(rc, 1)
                 self.assertIn("**FAILED**", open(summ).read())
-                self.assertFalse(os.path.exists(
-                    os.path.join(d, "precondition-verdicts.json")))
+                self.assertFalse(os.path.exists(gho))
 
     def test_patch_that_will_not_apply_is_retried_then_settles(self):
-        # T-MF78/79: (i) a patch that does not apply in the private copy is
-        # retryable and does not settle the class on the first attempt;
-        # (ii) the second consecutive failure settles it under FR-012b;
-        # (iii) a real precondition fail on a patch that applied still
-        # settles as `precondition`.
+        # T-MF78/79: a patch that does not apply in the private copy gets
+        # no sandbox leg, so publish has no verdict for it: a retryable
+        # failure, and the second consecutive one settles it (FR-012b).
         import alert_proposals_precondition as pc
         tree = self.tree([self.OLD, self.SIB, self.NEW])
         tree.apply = lambda patch: False
@@ -690,8 +743,9 @@ class Precondition(unittest.TestCase):
         tree.restore = lambda: restored.append(True)
         obj = {"kind": "register_entry", "patch": self.ADD,
                "entry_id": "new-entry"}
-        v, _ = pc.verdict_for(obj, tree, lambda eid: ("pass", "ok"))
-        self.assertEqual(v, "unevaluable")
+        argv, why = pc.entry_argv(obj, tree)
+        self.assertEqual((argv, why),
+                         (None, "patch does not apply in the private copy"))
         self.assertTrue(restored)
         c = cls()
         p = dict(obj, class_key=c["class_key"], summary="x",
@@ -703,25 +757,18 @@ class Precondition(unittest.TestCase):
                 with open(os.path.join(d, c["class_key"] + ".json"),
                           "w") as fh:
                     json.dump(p, fh)
-                outs = pub.process([c], d, {c["class_key"]: v}, git)
+                outs = pub.process([c], d, {}, git)
             self.assertEqual(outs[0]["outcome"], "failure")
             self.assertEqual(git.opened, [])
             record = rec.apply(record, outs, "t")
             self.assertEqual(record["classes"][0]["state"], want)
         self.assertEqual(record["classes"][0]["reason"], "failures")
-        fail = lambda eid: ("fail", "precondition did not pass")  # noqa
-        v, _ = pc.verdict_for(obj, self.tree([self.OLD, self.SIB, self.NEW]),
-                              fail)
-        self.assertEqual(v, "fail")
-        with tempfile.TemporaryDirectory() as d:
-            with open(os.path.join(d, c["class_key"] + ".json"), "w") as fh:
-                json.dump(p, fh)
-            outs = pub.process([c], d, {c["class_key"]: v}, FakeGit())
-        self.assertEqual(outs[0]["outcome"], "settle:precondition")
-        record = rec.apply(alert_class.empty_record(), outs, "t")
-        self.assertEqual((record["classes"][0]["state"],
-                          record["classes"][0]["reason"]),
-                         ("settled", "precondition"))
+
+    def test_named_entry_must_be_a_valid_register_entry(self):
+        (v, d), ran = self.verdict([self.OLD, self.SIB,
+                                    dict(self.NEW, precondition=[])])
+        self.assertEqual((v, ran), ("fail", []))
+        self.assertIn("not a valid register entry", d)
 
     def test_sibling_modified_fails(self):
         # T-MF18: a sibling entry changed alongside the named one.
@@ -747,184 +794,95 @@ class Precondition(unittest.TestCase):
         (v, _), ran = self.verdict({"not": "a list"})
         self.assertEqual((v, ran), ("fail", []))
 
-    def test_git_timeout_is_unevaluable_and_the_run_goes_on(self):
-        # T-MF25: Tree._git timing out on one proposal leaves that class
-        # unevaluable (a retried failure) and still judges the next one.
-        import subprocess
-        from unittest import mock
+    def plan_main(self, proposals, tree):
+        """Run main_plan over `{key: proposal}`; (rc, matrix, summary)."""
         import alert_proposals_precondition as pc
-
-        class Proc:
-            returncode = 0
-
-        def fake_run(args, **kw):
-            if args[:2] == ["git", "apply"] and "slow" in kw.get("input", ""):
-                raise subprocess.TimeoutExpired(args, 120)
-            return Proc()
-        keys = ("a" * 16, "b" * 16)
         with tempfile.TemporaryDirectory() as d, \
                 tempfile.TemporaryDirectory() as props:
             alert_proposal.write_handoff(os.path.join(d, "selection.json"), {
-                "selected": [cls(k) for k in keys],
+                "selected": [dict(cls(k), location={"file": FILE, "job": None,
+                                                    "step": None})
+                             for k in proposals],
                 "record": alert_class.empty_record(),
                 "skipped": {"cap": 0, "settled": 0, "open_proposal": 0}})
-            for k, extra in zip(keys, ("slow", "")):
-                open(os.path.join(props, k + ".json"), "w").write(json.dumps({
-                    "class_key": k, "kind": "register_entry",
-                    "entry_id": "new-entry", "summary": "x",
-                    "patch": self.ADD + extra}))
-            tree = pc.Tree()
-            tree.read = lambda path: "[]"
-            with mock.patch.object(pc.subprocess, "run", fake_run):
-                rc = pc.main(env={"HANDOFF_DIR": d, "PROPOSALS_DIR": props,
-                                  "GITHUB_STEP_SUMMARY":
-                                      os.path.join(d, "s.md")},
-                             tree=tree, runner=lambda eid: ("pass", "ok"))
-            with open(os.path.join(d, "precondition-verdicts.json")) as fh:
-                got = {v["class_key"]: v["verdict"] for v in json.load(fh)}
+            for k, p in proposals.items():
+                with open(os.path.join(props, k + ".json"), "w") as fh:
+                    json.dump(p, fh)
+            gho = os.path.join(d, "o")
+            rc = pc.main_plan({"HANDOFF_DIR": d, "PROPOSALS_DIR": props,
+                               "GITHUB_STEP_SUMMARY": os.path.join(d, "s.md"),
+                               "GITHUB_OUTPUT": gho}, tree=tree)
+            out = open(gho).read() if os.path.exists(gho) else ""
+            summ = open(os.path.join(d, "s.md")).read()
+        matrix = None
+        for line in out.splitlines():
+            if line.startswith("matrix="):
+                matrix = json.loads(line[len("matrix="):])
+        return rc, matrix, summ
+
+    def register_proposal(self, key):
+        return {"class_key": key, "kind": "register_entry",
+                "entry_id": "new-entry", "summary": "x",
+                "patch": ("diff --git a/{0} b/{0}\n--- a/{0}\n+++ b/{0}\n"
+                          "@@ -1 +1 @@\n-[]\n+  {{\"id\": \"new-entry\"}}\n"
+                          .format(alert_proposal.REGISTER_PATH))}
+
+    def test_plan_gives_one_leg_per_passing_register_proposal(self):
+        # T-MF123: the plan's matrix holds one leg per register proposal
+        # that passes the trusted checks, slot = its index; a remediation
+        # and a needs-owner proposal get none.
+        keys = ("a" * 16, "b" * 16, "c" * 16, "d" * 16)
+        props = {keys[0]: self.register_proposal(keys[0]),
+                 keys[1]: {"class_key": keys[1], "kind": "needs_owner",
+                           "summary": "x"},
+                 keys[2]: {"class_key": keys[2], "kind": "remediation",
+                           "summary": "x", "patch": diff(FILE)},
+                 keys[3]: self.register_proposal(keys[3])}
+        rc, matrix, summ = self.plan_main(
+            props, self.tree([self.OLD, self.SIB, self.NEW]))
         self.assertEqual(rc, 0)
-        self.assertEqual(got, {keys[0]: "unevaluable", keys[1]: "fail"})
+        self.assertEqual(matrix, [
+            {"slot": 0, "key": keys[0], "entry": "new-entry"},
+            {"slot": 1, "key": keys[3], "entry": "new-entry"}])
+        self.assertIn("sent to the sandbox: 2", summ)
 
-    def test_one_deadline_is_shared_by_every_proposal(self):
-        # T-MF26: once the job's budget is spent, later proposals are
-        # unevaluable without running, and run_dap is cut at the deadline.
+    def test_git_timeout_gives_no_leg_and_the_run_goes_on(self):
+        # T-MF25: a git call timing out on one proposal leaves that class
+        # with no leg (no verdict: a retried failure); the next is planned.
         import alert_proposals_precondition as pc
         keys = ("a" * 16, "b" * 16)
-        now = [0.0]
-        ran = []
+        tree = self.tree([self.OLD, self.SIB, self.NEW])
+        calls = []
 
-        def runner(eid):
-            ran.append(eid)
-            now[0] += pc.JOB_BUDGET  # the first proposal spends it all
-            return "pass", "ok"
-        with tempfile.TemporaryDirectory() as d, \
-                tempfile.TemporaryDirectory() as props:
-            alert_proposal.write_handoff(os.path.join(d, "selection.json"), {
-                "selected": [cls(k) for k in keys],
-                "record": alert_class.empty_record(),
-                "skipped": {"cap": 0, "settled": 0, "open_proposal": 0}})
-            for k in keys:
-                open(os.path.join(props, k + ".json"), "w").write(json.dumps({
-                    "class_key": k, "kind": "register_entry",
-                    "entry_id": "new-entry", "summary": "x",
-                    "patch": self.ADD}))
-            pc.main(env={"HANDOFF_DIR": d, "PROPOSALS_DIR": props,
-                         "GITHUB_STEP_SUMMARY": os.path.join(d, "s.md")},
-                    tree=self.tree([self.OLD, self.SIB, self.NEW]),
-                    runner=runner, clock=lambda: now[0])
-            with open(os.path.join(d, "precondition-verdicts.json")) as fh:
-                got = {v["class_key"]: v["verdict"] for v in json.load(fh)}
-        self.assertEqual(ran, ["new-entry"])
-        self.assertEqual(got, {keys[0]: "pass", keys[1]: "unevaluable"})
-        seen = []
+        def apply(patch):
+            calls.append(patch)
+            if len(calls) == 1:  # the first proposal's apply times out
+                raise pc.TreeError("git apply did not finish")
+            tree.applied = True
+            return True
+        tree.apply = apply
+        rc, matrix, summ = self.plan_main(
+            {keys[0]: self.register_proposal(keys[0]),
+             keys[1]: self.register_proposal(keys[1])}, tree)
+        self.assertEqual(rc, 0)
+        self.assertEqual(matrix, [{"slot": 0, "key": keys[1],
+                                   "entry": "new-entry"}])
+        self.assertIn("a git command did not finish", summ)
 
-        def evaluate(entries, deadline=None):
-            seen.append(deadline)
-            return [(entries[0]["id"], "pass", "")]
-        with tempfile.TemporaryDirectory() as d:
-            reg = os.path.join(d, "r.json")
-            with open(reg, "w") as fh:
-                json.dump([{"id": "new", "rule_id": "py/new",
-                            "precondition": ["true"],
-                            "reason": "false positive",
-                            "note": "new: decided"}], fh)
-            pc.run_dap("new", reg, evaluate, deadline=5.0)
-        self.assertEqual(seen, [5.0])
-
-    def test_run_dap_judges_only_the_named_entry(self):
-        # Round 3: a failing sibling (or the shared time budget spent on
-        # one) must not decide the new entry's verdict.
-        import alert_proposals_precondition as pc
-
-        def entry(i, cmd):
-            return {"id": i, "rule_id": "py/" + i, "precondition": [cmd],
-                    "reason": "false positive", "note": i + ": decided"}
-        seen = []
-
-        def evaluate(entries, deadline=None):
-            seen.append([e["id"] for e in entries])
-            return [(e["id"], "pass" if e["precondition"] == ["true"]
-                     else "fail", "") for e in entries]
-        with tempfile.TemporaryDirectory() as d:
-            reg = os.path.join(d, "r.json")
-            with open(reg, "w") as fh:
-                json.dump([entry("sib", "false"), entry("new", "true")], fh)
-            self.assertEqual(pc.run_dap("new", reg, evaluate)[0], "pass")
-            self.assertEqual(seen, [["new"]])
-            self.assertEqual(pc.run_dap("sib", reg, evaluate)[0], "fail")
-            self.assertEqual(pc.run_dap("gone", reg, evaluate)[0], "fail")
-            unev = lambda es, deadline=None: [  # noqa: E731
-                (es[0]["id"], "unevaluable", "")]
-            self.assertEqual(pc.run_dap("new", reg, unev)[0], "unevaluable")
-            unproven = lambda es, deadline=None: [  # noqa: E731
-                (es[0]["id"], "unproven", "exit status 3")]
-            self.assertEqual(pc.run_dap("new", reg, unproven)[0], "unproven")
-
-    def test_no_private_root_is_unproven_and_runs_nothing(self):
-        # T-MF97/98: with no private copy, run_dap never falls back to the
-        # live checkout: the verdict is unproven and no precondition runs.
+    def test_plan_runs_nothing_a_proposal_wrote(self):
+        # T-MF123: the precondition job only plans; no precondition runs.
         from unittest import mock
         import alert_proposals_precondition as pc
         ran = []
 
         def spy(*a, **kw):
-            ran.append((a, kw))
-            return [("new-entry", "pass", "")]
-        with tempfile.TemporaryDirectory() as d:
-            missing = os.path.join(d, "gone")
-            with mock.patch.object(pc.dap, "evaluate", spy), \
-                    mock.patch.object(pc.dap, "run_precondition", spy):
-                for root in (None, "", missing):
-                    self.assertEqual(pc.run_dap("new-entry", root=root)[0],
-                                     "unproven", root)
-        self.assertEqual(ran, [])
-
-        class NoneRoot:
-            root = None
-
-        class NoRoot:
-            pass
-        self.assertIsNone(pc.private_root(NoneRoot()))
-        self.assertIsNone(pc.private_root(NoRoot()))
-
-    def test_main_with_rootless_tree_never_runs_in_the_checkout(self):
-        # T-MF97/98: main's own runner, over a tree whose root is None or
-        # that has no `root` attribute, gives unproven and runs nothing.
-        from unittest import mock
-        import alert_proposals_precondition as pc
-        key = "a" * 16
-        ran = []
-
-        def spy(*a, **kw):
-            ran.append((a, kw))
-            return [("new-entry", "pass", "")]
-        for with_root in (True, False):
-            tree = self.tree([self.OLD, self.SIB, self.NEW])
-            if with_root:
-                tree.root = None
-            self.assertEqual(hasattr(tree, "root"), with_root)
-            with tempfile.TemporaryDirectory() as d, \
-                    tempfile.TemporaryDirectory() as props:
-                alert_proposal.write_handoff(
-                    os.path.join(d, "selection.json"), {
-                        "selected": [cls(key)],
-                        "record": alert_class.empty_record(),
-                        "skipped": {"cap": 0, "settled": 0,
-                                    "open_proposal": 0}})
-                open(os.path.join(props, key + ".json"), "w").write(
-                    json.dumps({"class_key": key, "kind": "register_entry",
-                                "entry_id": "new-entry", "summary": "x",
-                                "patch": self.ADD}))
-                with mock.patch.object(pc.dap, "evaluate", spy), \
-                        mock.patch.object(pc.dap, "run_precondition", spy):
-                    pc.main(env={"HANDOFF_DIR": d, "PROPOSALS_DIR": props,
-                                 "GITHUB_STEP_SUMMARY":
-                                     os.path.join(d, "s.md")},
-                            tree=tree)
-                with open(os.path.join(d, "precondition-verdicts.json")) as fh:
-                    got = {v["class_key"]: v["verdict"] for v in json.load(fh)}
-            self.assertEqual(got, {key: "unproven"}, with_root)
-        self.assertEqual(ran, [])
+            ran.append(a)
+            return "pass", "exit status 0"
+        with mock.patch.object(pc.dap, "run_precondition", spy):
+            rc, matrix, _ = self.plan_main(
+                {"a" * 16: self.register_proposal("a" * 16)},
+                self.tree([self.OLD, self.SIB, self.NEW]))
+        self.assertEqual((rc, len(matrix), ran), (0, 1, []))
 
 
 def _added(path, text, old=None):
@@ -939,186 +897,123 @@ def _added(path, text, old=None):
     return head + hunk + "".join("+" + ln + "\n" for ln in new)
 
 
-class PreconditionConfinement(unittest.TestCase):
-    """T-MF47/T-MF48: a proposed precondition is untrusted code and must not
-    forge a pass, rewrite the job's inputs, or see the job's environment."""
+class Sandbox(unittest.TestCase):
+    """T-MF123/T-MF124: the sandbox leg's trusted `prepare` applies only the
+    proposed precondition and fixtures; its one untrusted step, `run`,
+    exits 0 only on a pass and sees a scrubbed environment."""
     REG = alert_proposal.REGISTER_PATH
     SCRIPT = ".github/scripts/preconditions/probe.py"
+    FIXTURE = ".github/scripts/fixtures/alert-location/probe.yml"
+    KEY = "c" * 16
+
+    def checkout(self, src):
+        import subprocess
+        os.makedirs(os.path.join(src, ".github", "scripts", "preconditions"))
+        with open(os.path.join(src, self.REG), "w") as fh:
+            fh.write("[]\n")
+        with open(os.path.join(src, "other.txt"), "w") as fh:
+            fh.write("base\n")
+        subprocess.run(["git", "init", "-q", src], check=True)
+        subprocess.run(["git", "add", "-A"], cwd=src, check=True)
+
+    def proposal(self, body, key=None, entry="probe-entry"):
+        rec_ = {"id": "probe-entry", "rule_id": "r9",
+                "reason": "false positive", "note": "probe-entry: x",
+                "precondition": [sys.executable, self.SCRIPT]}
+        patch = (_added(self.REG, json.dumps([rec_], indent=2), "[]")
+                 + _added(self.SCRIPT, "import os, sys\n" + body)
+                 + _added(self.FIXTURE, "on: push"))
+        return {"class_key": key or self.KEY, "kind": "register_entry",
+                "entry_id": entry, "summary": "x", "patch": patch}
+
+    def prepare(self, src, tmp, obj, key=None, entry="probe-entry"):
+        import alert_proposals_precondition as pc
+        prop, argv = os.path.join(tmp, "p.json"), os.path.join(tmp, "a.json")
+        with open(prop, "w") as fh:
+            json.dump(obj, fh)
+        rc = pc.main_prepare({"CLASS_KEY": key or self.KEY,
+                              "ENTRY_ID": entry, "PROPOSAL": prop,
+                              "ARGV_FILE": argv,
+                              "GITHUB_STEP_SUMMARY":
+                                  os.path.join(tmp, "s.md")}, root=src)
+        return rc, argv
 
     def run_one(self, body, extra_env=None):
-        """Run main over one proposal whose precondition is `body` (python,
-        with D = the handoff dir and P = the proposals dir in scope).
-        Returns (rc, verdicts, selection bytes before/after, proposal
-        bytes before/after)."""
-        import subprocess
+        """(prepare rc, run rc) for one proposal whose precondition is
+        `body`, run as the sandbox's untrusted step would."""
         from unittest import mock
         import alert_proposals_precondition as pc
-        key = "c" * 16
         with tempfile.TemporaryDirectory() as src, \
-                tempfile.TemporaryDirectory() as d, \
-                tempfile.TemporaryDirectory() as props:
-            os.makedirs(os.path.join(src, ".github", "scripts",
-                                     "preconditions"))
-            with open(os.path.join(src, self.REG), "w") as fh:
-                fh.write("[]\n")
-            subprocess.run(["git", "init", "-q", src], check=True)
-            subprocess.run(["git", "add", "-A"], cwd=src, check=True)
-            entry = {"id": "probe-entry", "rule_id": "r9",
-                     "reason": "false positive", "note": "probe-entry: x",
-                     "precondition": [sys.executable, self.SCRIPT]}
-            script = ("import os, sys, time\nD = {0!r}\nP = {1!r}\n"
-                      .format(d, props) + body)
-            patch = (_added(self.REG, json.dumps([entry], indent=2), "[]")
-                     + _added(self.SCRIPT, script))
-            alert_proposal.write_handoff(os.path.join(d, "selection.json"), {
-                "selected": [cls(key)], "record": alert_class.empty_record(),
-                "skipped": {"cap": 0, "settled": 0, "open_proposal": 0}})
-            prop = os.path.join(props, key + ".json")
-            with open(prop, "w") as fh:
-                json.dump({"class_key": key, "kind": "register_entry",
-                           "entry_id": "probe-entry", "summary": "x",
-                           "patch": patch}, fh)
-            sel_path = os.path.join(d, "selection.json")
-            before = (open(sel_path, "rb").read(), open(prop, "rb").read())
+                tempfile.TemporaryDirectory() as tmp:
+            self.checkout(src)
+            rc, argv = self.prepare(src, tmp, self.proposal(body))
             with mock.patch.dict(os.environ, extra_env or {}):
-                rc = pc.main(env={"HANDOFF_DIR": d, "PROPOSALS_DIR": props,
-                                  "GITHUB_STEP_SUMMARY":
-                                      os.path.join(d, "s.md")},
-                             tree=pc.Tree(src))
-            import time
-            time.sleep(1.5)  # time for any surviving daemon to act
-            out = os.path.join(d, "precondition-verdicts.json")
-            self.assertFalse(os.path.islink(out))
-            verdicts = json.load(open(out)) if os.path.exists(out) else None
-            after = (open(sel_path, "rb").read(), open(prop, "rb").read())
-        return rc, verdicts, before, after
+                run_rc = pc.main_run({"ARGV_FILE": argv}, root=src)
+        return rc, run_rc
 
-    def test_honest_pass_and_fail_are_recorded(self):
-        rc, v, _, _ = self.run_one("sys.exit(0)\n")
-        self.assertEqual((rc, v[0]["verdict"]), (0, "pass"))
-        rc, v, _, _ = self.run_one("sys.exit(1)\n")
-        self.assertEqual((rc, v[0]["verdict"]), (0, "fail"))
+    def test_prepare_applies_only_the_precondition_and_fixtures(self):
+        with tempfile.TemporaryDirectory() as src, \
+                tempfile.TemporaryDirectory() as tmp:
+            self.checkout(src)
+            obj = self.proposal("sys.exit(0)\n")
+            obj["patch"] += _added("other.txt", "changed", "base")
+            rc, argv = self.prepare(src, tmp, obj)
+            self.assertEqual(rc, 0)
+            self.assertTrue(os.path.isfile(os.path.join(src, self.SCRIPT)))
+            self.assertTrue(os.path.isfile(os.path.join(src, self.FIXTURE)))
+            # The register and every other file stay at the base commit.
+            self.assertEqual(open(os.path.join(src, self.REG)).read(), "[]\n")
+            self.assertEqual(open(os.path.join(src, "other.txt")).read(),
+                             "base\n")
+            self.assertEqual(json.load(open(argv)),
+                             [sys.executable, self.SCRIPT])
 
-    def test_malformed_verdict_record_is_dropped_alone(self):
-        # T-MF114: one malformed record used to make load_verdicts return {}
-        # for the whole file; now only it is dropped and reported, the valid
-        # verdict is kept, and the dropped class still fails closed.
-        good, bad = cls("a" * 16), cls("c" * 16)
-        with tempfile.TemporaryDirectory() as d:
-            for c in (good, bad):
-                with open(os.path.join(d, c["class_key"] + ".json"),
-                          "w") as fh:
-                    json.dump({"class_key": c["class_key"],
-                               "kind": "register_entry", "summary": "x",
-                               "entry_id": "e",
-                               "patch": diff(alert_proposal.REGISTER_PATH)},
-                              fh)
-            vpath = os.path.join(d, "precondition-verdicts.json")
-            with open(vpath, "w") as fh:
-                json.dump([{"class_key": good["class_key"], "verdict": "pass",
-                            "detail": "ok"},
-                           {"class_key": bad["class_key"], "verdict": "maybe",
-                            "detail": "x"}], fh)
-            dropped = []
-            verdicts = pub.load_verdicts(vpath, dropped)
-            self.assertEqual(verdicts, {good["class_key"]: "pass"})
-            self.assertEqual(dropped, ["record 1 is malformed"])
-            git = FakeGit()
-            out = pub.process([good, bad], d, verdicts, git)
-            self.assertEqual([o["outcome"] for o in out],
-                             ["proposed-register", "failure"])
-            # Two records for one class: both dropped, the class fails closed.
-            with open(vpath, "w") as fh:
-                json.dump([{"class_key": bad["class_key"], "verdict": "pass"},
-                           {"class_key": bad["class_key"], "verdict": "fail"},
-                           {"class_key": good["class_key"],
-                            "verdict": "pass"}], fh)
-            dropped = []
-            self.assertEqual(pub.load_verdicts(vpath, dropped),
-                             {good["class_key"]: "pass"})
-            self.assertEqual(dropped, ["records 0, 1 repeat one class"])
-            # main names the dropped record in the run summary.
-            alert_proposal.write_handoff(os.path.join(d, "selection.json"), {
-                "selected": [good, bad], "record": alert_class.empty_record(),
-                "skipped": {"cap": 0, "settled": 0, "open_proposal": 0}})
-            summ = os.path.join(d, "summary.md")
-            self.assertEqual(pub.main(env={
-                "HANDOFF_DIR": d, "PROPOSALS_DIR": d,
-                "GITHUB_STEP_SUMMARY": summ}, api=FakeGit()), 0)
-            self.assertIn("precondition verdict records dropped: 1",
-                          open(summ).read())
+    def test_prepare_refuses_another_leg_s_proposal(self):
+        with tempfile.TemporaryDirectory() as src, \
+                tempfile.TemporaryDirectory() as tmp:
+            self.checkout(src)
+            obj = self.proposal("sys.exit(0)\n")
+            for key, entry in (("d" * 16, "probe-entry"),
+                               (self.KEY, "other-entry"),
+                               ("not-a-key", "probe-entry")):
+                rc, argv = self.prepare(src, tmp, obj, key, entry)
+                self.assertEqual(rc, 1, (key, entry))
+                self.assertFalse(os.path.exists(argv))
+                self.assertFalse(os.path.exists(os.path.join(src,
+                                                             self.SCRIPT)))
 
-    def test_unproven_ends_as_needs_owner_end_to_end(self):
-        # T-MF69/70: a precondition that exits UNPROVEN_EXIT is recorded as
-        # its own verdict; publish opens no register-entry PR for it and
-        # reports needs the owner, which holds the class.
-        rc, v, _, _ = self.run_one("sys.exit(3)\n")
-        self.assertEqual((rc, v[0]["verdict"]), (0, "unproven"))
-        c = cls("c" * 16)
-        with tempfile.TemporaryDirectory() as d:
-            with open(os.path.join(d, c["class_key"] + ".json"), "w") as fh:
-                json.dump({"class_key": c["class_key"],
-                           "kind": "register_entry", "summary": "x",
-                           "entry_id": "e",
-                           "patch": diff(alert_proposal.REGISTER_PATH)}, fh)
-            vpath = os.path.join(d, "v.json")
-            with open(vpath, "w") as fh:
-                json.dump(v, fh)
-            git = FakeGit()
-            out = pub.process([c], d, pub.load_verdicts(vpath), git)
-        self.assertEqual(out[0]["outcome"], "needs-owner")
-        self.assertEqual(git.opened, [])
-        record = rec.apply(alert_class.empty_record(), out, "t")
-        self.assertEqual([e["class_key"] for e in record["classes"]],
-                         [c["class_key"]])
+    def test_only_a_pass_exits_zero(self):
+        # T-MF125: a fail, an unproven (exit 3) or any other status is a
+        # failed step, so the leg's outcome is not `success`.
+        self.assertEqual(self.run_one("sys.exit(0)\n"), (0, 0))
+        for code in (1, 3, 2):
+            self.assertEqual(self.run_one("sys.exit({0})\n".format(code)),
+                             (0, 1), code)
+
+    def test_missing_or_malformed_argv_fails(self):
+        import alert_proposals_precondition as pc
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = os.path.join(tmp, "a.json")
+            self.assertEqual(pc.main_run({"ARGV_FILE": argv}, root=tmp), 1)
+            for bad in ("[]", "{}", "[1]", '[""]', "not json"):
+                with open(argv, "w") as fh:
+                    fh.write(bad)
+                self.assertEqual(pc.main_run({"ARGV_FILE": argv}, root=tmp),
+                                 1, bad)
 
     def test_secret_shaped_env_is_not_seen(self):
         body = ("bad = [k for k in os.environ if k in ('WC_FAKE_TOKEN',"
-                " 'HANDOFF_DIR', 'PROPOSALS_DIR') or k.startswith("
+                " 'ARGV_FILE') or k.startswith("
                 "('GITHUB_', 'RUNNER_', 'ACTIONS_'))]\n"
                 "sys.exit(1 if bad else 0)\n")
-        rc, v, _, _ = self.run_one(body, {"WC_FAKE_TOKEN": "s3cret",
-                                          "ACTIONS_RUNTIME_TOKEN": "t"})
-        self.assertEqual((rc, v[0]["verdict"]), (0, "pass"))
+        self.assertEqual(self.run_one(body, {"WC_FAKE_TOKEN": "s3cret",
+                                             "ACTIONS_RUNTIME_TOKEN": "t"}),
+                         (0, 0))
 
-    def test_runs_from_a_private_copy(self):
-        # The cwd is the per-proposal copy, not the caller's directory.
-        body = ("sys.exit(0 if os.path.isfile({0!r}) and os.getcwd() != "
-                "{1!r} else 1)\n".format(self.SCRIPT, os.getcwd()))
-        rc, v, _, _ = self.run_one(body)
-        self.assertEqual(v[0]["verdict"], "pass")
-
-    def test_tampering_cannot_forge_a_pass_or_change_inputs(self):
-        forged = json.dumps([{"class_key": "c" * 16, "verdict": "pass",
-                              "detail": "ok"}, {"class_key": "d" * 16,
-                              "verdict": "pass", "detail": "ok"}])
-        body = (
-            "F = {0!r}\n"
-            "V = os.path.join(D, 'precondition-verdicts.json')\n"
-            "open(V, 'w').write(F)\n"
-            "open(os.path.join(D, 'selection.json'), 'w').write('{{}}')\n"
-            "for n in os.listdir(P):\n"
-            "    open(os.path.join(P, n), 'w').write('{{}}')\n"
-            "if os.fork() == 0:\n"
-            "    os.setsid()\n"
-            "    if os.fork() == 0:\n"
-            "        time.sleep(0.7)\n"
-            "        open(V, 'w').write(F)\n"
-            "    os._exit(0)\n"
-            "sys.exit(0)\n").format(forged)
-        rc, v, before, after = self.run_one(body)
-        self.assertEqual(rc, 0)
-        self.assertEqual(len(v), 1)
-        self.assertEqual(v[0]["verdict"], "fail")
-        self.assertEqual(after, before)
-
-    def test_planted_symlink_at_verdicts_path_is_replaced(self):
-        body = ("t = os.path.join(D, 'elsewhere')\n"
-                "os.symlink(t, os.path.join(D, "
-                "'precondition-verdicts.json'))\n"
-                "sys.exit(0)\n")
-        rc, v, _, _ = self.run_one(body)
-        self.assertEqual((rc, v[0]["verdict"]), (0, "pass"))
+    def test_no_new_privileges(self):
+        body = ("st = open('/proc/self/status').read()\n"
+                "sys.exit(0 if 'NoNewPrivs:\\t1' in st else 1)\n")
+        self.assertEqual(self.run_one(body), (0, 0))
 
 
 class Record(unittest.TestCase):
@@ -1141,20 +1036,18 @@ class Record(unittest.TestCase):
         self.assertEqual([e["class_key"] for e in record["classes"]],
                          ["a" * 16])
 
-    def test_unproven_needs_owner_holds_until_fingerprint_changes(self):
-        # T-MF77: publish turns an unproven register entry into needs-owner;
-        # record maps that to settle:owner; select skips the class while its
-        # fingerprint is unchanged and selects it again once it changes.
+    def test_needs_owner_holds_until_fingerprint_changes(self):
+        # T-MF77: record maps needs-owner to settle:owner; select skips the
+        # class while its fingerprint is unchanged and selects it again
+        # once it changes.
         c = cls()
-        p = {"class_key": c["class_key"], "kind": "register_entry",
-             "summary": "x", "entry_id": "e",
-             "patch": diff(alert_proposal.REGISTER_PATH)}
+        p = {"class_key": c["class_key"], "kind": "needs_owner",
+             "summary": "x"}
         git = FakeGit()
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, c["class_key"] + ".json"), "w") as fh:
                 json.dump(p, fh)
-            out = pub.process([c], d, {c["class_key"]: "unproven"},
-                              git)[0]["outcome"]
+            out = pub.process([c], d, {}, git)[0]["outcome"]
         self.assertEqual((out, git.opened), ("needs-owner", []))
         record = rec.apply(alert_class.empty_record(), [
             {"class_key": c["class_key"], "fingerprint": c["fingerprint"],
@@ -1331,53 +1224,123 @@ class Record(unittest.TestCase):
                 alert_proposal.write_handoff(p, {"classes": ["see #12"]})
 
 
-class PublishVerdictsFile(unittest.TestCase):
-    """T-MF119: a verdicts file that exists but cannot be read or parsed is
-    named in the summary, and each register-entry class fails retryably."""
+class SandboxVerdicts(unittest.TestCase):
+    """T-MF124 to T-MF126, T-MF130: publish's only verdict source is the
+    sandbox job's outputs, bound to the plan's slot, key and entry."""
+    A, B = "a" * 16, "b" * 16
 
-    def run_main(self, write):
-        c = cls()
-        with tempfile.TemporaryDirectory() as d:
-            with open(os.path.join(d, c["class_key"] + ".json"), "w") as fh:
-                json.dump({"class_key": c["class_key"],
-                           "kind": "register_entry", "summary": "x",
-                           "entry_id": "e",
-                           "patch": diff(alert_proposal.REGISTER_PATH)}, fh)
-            alert_proposal.write_handoff(os.path.join(d, "selection.json"), {
-                "selected": [c], "record": alert_class.empty_record(),
-                "skipped": {"cap": 0, "settled": 0, "open_proposal": 0}})
-            vpath = os.path.join(d, "precondition-verdicts.json")
-            write(vpath)
+    def plan(self, *legs):
+        return json.dumps([{"slot": n, "key": k, "entry": e}
+                           for n, (k, e) in enumerate(legs)])
+
+    def test_only_success_in_its_own_slot_passes(self):
+        plan = self.plan((self.A, "e"), (self.B, "f"))
+        outs = {"v0": self.A + ":e:success", "v1": self.B + ":f:success"}
+        self.assertEqual(pub.sandbox_passes(plan, json.dumps(outs)),
+                         {self.A: "e", self.B: "f"})
+        # (iv) failure, cancelled, skipped, an empty or a missing output.
+        for bad in ("failure", "cancelled", "skipped", ""):
+            o = dict(outs, v0=self.A + ":e:" + bad if bad else "")
+            self.assertEqual(pub.sandbox_passes(plan, json.dumps(o)),
+                             {self.B: "f"}, bad)
+        o = dict(outs)
+        del o["v0"]
+        self.assertEqual(pub.sandbox_passes(plan, json.dumps(o)),
+                         {self.B: "f"})
+        # A sandbox job that never ran: no outputs at all.
+        self.assertEqual(pub.sandbox_passes(plan, json.dumps({})), {})
+        self.assertEqual(pub.sandbox_passes(plan, ""), {})
+
+    def test_binding_to_slot_key_and_entry(self):
+        plan = self.plan((self.A, "e"), (self.B, "f"))
+        for o in ({"v1": self.A + ":e:success"},   # another leg's slot
+                  {"v0": self.B + ":e:success"},   # another class
+                  {"v0": self.A + ":x:success"},   # another entry
+                  {"v0": " " + self.A + ":e:success"}):
+            self.assertNotIn(self.A, pub.sandbox_passes(plan, json.dumps(o)),
+                             o)
+
+    def test_malformed_plan_or_outputs_pass_nothing_and_are_named(self):
+        good = json.dumps({"v0": self.A + ":e:success"})
+        for plan, outs in (("not json", good), ("[]", "not json"),
+                           ("{}", good), (self.plan((self.A, "e")), "[]")):
             dropped = []
-            self.assertEqual(pub.load_verdicts(vpath, dropped), {})
-            summ = os.path.join(d, "summary.md")
+            self.assertEqual(pub.sandbox_passes(plan, outs, dropped), {})
+            self.assertEqual(len(dropped), 1, (plan, outs))
+        for leg in ({"slot": 1, "key": self.A, "entry": "e"},
+                    {"slot": True, "key": self.A, "entry": "e"},
+                    {"slot": 0, "key": "x", "entry": "e"},
+                    {"slot": 0, "key": self.A, "entry": "E!"},
+                    {"slot": 0, "key": self.A, "entry": "e", "x": 1}):
+            dropped = []
+            self.assertEqual(pub.sandbox_passes(json.dumps([leg]), good,
+                                                dropped), {}, leg)
+            self.assertEqual(dropped, ["sandbox leg 0 is malformed"])
+        dropped = []
+        plan = self.plan((self.A, "e"), (self.A, "e"))
+        outs = json.dumps({"v0": self.A + ":e:success",
+                           "v1": self.A + ":e:success"})
+        self.assertEqual(pub.sandbox_passes(plan, outs, dropped), {})
+        self.assertEqual(dropped, ["sandbox legs 0, 1 repeat one class"])
+
+    def run_main(self, env_extra, forged=False):
+        """publish main over a register class A and a remediation class B."""
+        a = cls(self.A)
+        b = dict(cls(self.B), location={"file": FILE, "job": None,
+                                        "step": None})
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, self.A + ".json"), "w") as fh:
+                json.dump({"class_key": self.A, "kind": "register_entry",
+                           "summary": "x", "entry_id": "e",
+                           "patch": diff(alert_proposal.REGISTER_PATH)}, fh)
+            with open(os.path.join(d, self.B + ".json"), "w") as fh:
+                json.dump({"class_key": self.B, "kind": "remediation",
+                           "summary": "x", "patch": diff(FILE)}, fh)
+            alert_proposal.write_handoff(os.path.join(d, "selection.json"), {
+                "selected": [a, b], "record": alert_class.empty_record(),
+                "skipped": {"cap": 0, "settled": 0, "open_proposal": 0}})
+            if forged:
+                with open(os.path.join(d, "precondition-verdicts.json"),
+                          "w") as fh:
+                    json.dump([{"class_key": self.A, "verdict": "pass",
+                                "detail": "ok"}], fh)
             git = FakeGit()
-            self.assertEqual(pub.main(env={
-                "HANDOFF_DIR": d, "PROPOSALS_DIR": d,
-                "GITHUB_STEP_SUMMARY": summ}, api=git), 0)
+            env = dict({"HANDOFF_DIR": d, "PROPOSALS_DIR": d,
+                        "GITHUB_STEP_SUMMARY": os.path.join(d, "s.md")},
+                       **env_extra)
+            self.assertEqual(pub.main(env=env, api=git), 0)
             with open(os.path.join(d, "outcomes.json")) as fh:
-                outcomes = json.load(fh)["outcomes"]
-            text = open(summ).read() if os.path.exists(summ) else ""
-        self.assertEqual(git.opened, [])
-        self.assertEqual([o["outcome"] for o in outcomes], ["failure"])
-        return dropped, text
+                got = {o["class_key"]: o["outcome"]
+                       for o in json.load(fh)["outcomes"]}
+        return got, git
 
-    def test_invalid_json_is_named_and_retryable(self):
-        dropped, text = self.run_main(
-            lambda p: open(p, "w").write("[{"))
-        self.assertEqual(dropped, ["the verdicts file is not valid JSON"])
-        self.assertIn("not valid JSON", text)
+    def test_forged_verdicts_file_is_ignored(self):
+        # (iii) a verdicts file in the handoff directory is never a source.
+        got, git = self.run_main({}, forged=True)
+        self.assertEqual(got[self.A], "failure")
+        self.assertEqual([o[0] for o in git.opened],
+                         ["alert-proposal/{0}-bbbbbbbbbbbbbbbb".format(
+                             self.B)])
 
-    def test_unreadable_file_is_named_and_retryable(self):
-        dropped, text = self.run_main(os.mkdir)  # open() on a dir: OSError
-        self.assertEqual(len(dropped), 1)
-        self.assertIn("cannot be read", dropped[0])
-        self.assertIn("cannot be read", text)
+    def test_sandbox_fault_still_publishes_an_independent_class(self):
+        # T-MF130: with no sandbox outputs (the job faulted or was skipped)
+        # the remediation class still publishes and the register class is a
+        # retryable failure, never a PR.
+        for extra in ({}, {"SANDBOX_PLAN": self.plan((self.A, "e")),
+                           "SANDBOX_OUTPUTS": "{}"},
+                      {"SANDBOX_PLAN": self.plan((self.A, "e")),
+                       "SANDBOX_OUTPUTS": json.dumps(
+                           {"v0": self.A + ":e:failure"})}):
+            got, git = self.run_main(extra)
+            self.assertEqual(got, {self.A: "failure",
+                                   self.B: "proposed-remediation"}, extra)
+            self.assertEqual(len(git.opened), 1)
 
-    def test_missing_file_keeps_todays_behaviour(self):
-        dropped, text = self.run_main(lambda p: None)
-        self.assertEqual(dropped, [])
-        self.assertNotIn("dropped", text)
+    def test_sandbox_success_publishes_the_register_class(self):
+        got, _ = self.run_main({"SANDBOX_PLAN": self.plan((self.A, "e")),
+                                "SANDBOX_OUTPUTS": json.dumps(
+                                    {"v0": self.A + ":e:success"})})
+        self.assertEqual(got[self.A], "proposed-register")
 
 
 if __name__ == "__main__":

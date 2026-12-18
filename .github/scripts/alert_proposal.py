@@ -7,6 +7,7 @@ instruction. No function here lets an alert number into any text.
 from __future__ import annotations
 
 import os
+import posixpath
 import re
 import sys
 
@@ -248,7 +249,19 @@ def _unnormal(path):
 
 
 def _forbidden(path):
-    return any(path == f or path.startswith(f) for f in FORBIDDEN)
+    """True when `path` names a rules file or directory (T-MF132): the path
+    is normalised first (`./x`, `a/../x`, doubled slashes), compared
+    case-insensitively, and a bare directory (`.claude`) matches as well as
+    anything under it. A CLAUDE.md in any directory is a rules file too."""
+    norm = posixpath.normpath("/" + path.replace("\\", "/")).lstrip("/")
+    norm = norm.lower()
+    if posixpath.basename(norm) == "claude.md":
+        return True
+    for f in FORBIDDEN:
+        f = f.lower().rstrip("/")
+        if norm == f or norm.startswith(f + "/"):
+            return True
+    return False
 
 
 def check(obj, selected, locations):

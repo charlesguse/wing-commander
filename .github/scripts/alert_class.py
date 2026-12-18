@@ -61,6 +61,9 @@ def group(alerts):
     return out
 
 
+RECORD_UNREADABLE = "the record is not an object with a `classes` array"
+
+
 def empty_record():
     return {"classes": []}
 
@@ -82,10 +85,13 @@ def _entry_ok(e):
 def read_record(data, dropped=None):
     """A valid record, or empty_record() when `data` is not one (a damaged
     record settles nothing). An entry of the wrong shape is dropped and
-    named in `dropped` (a list the caller reports, T-MF120)."""
+    named in `dropped` (a list the caller reports, T-MF120); so is a record
+    whose top level is not `{"classes": [...]}` (T-MF129), which the caller
+    must treat as unreadable (RECORD_UNREADABLE is then in `dropped`)."""
     dropped = [] if dropped is None else dropped
     if not isinstance(data, dict) or set(data) != {"classes"} \
             or not isinstance(data["classes"], list):
+        dropped.append(RECORD_UNREADABLE)
         return empty_record()
     keep = []
     for n, e in enumerate(data["classes"]):
@@ -156,16 +162,17 @@ def apply_outcome(record, key, fp, outcome, now=""):
     """The record after one class's outcome. `outcome` is "failure" (model
     call failed or output unparseable: first -> failed, second -> settled),
     or "settle:<reason>" (shape refusal, workflow-held, precondition,
-    needs-owner: settled at once). Any other outcome changes nothing."""
+    needs-owner: settled at once). Any other outcome changes nothing, and
+    no outcome changes a class already settled under this fingerprint."""
     out = {"classes": [dict(e) for e in record["classes"]
                        if not (e["class_key"] == key
                                and e["fingerprint"] != fp)]}
     cur = _entry(out, key, fp)
     rest = [e for e in out["classes"] if e is not cur]
-    if outcome == "failure" and cur is not None \
-            and cur["state"] == "settled":
-        # T-MF121: a failure never reopens or re-dates a settled class; its
-        # reason and settled_at stay as they were.
+    if cur is not None and cur["state"] == "settled":
+        # T-MF121/T-MF131: no outcome (a failure or a settle:<reason>)
+        # reopens, re-dates or re-reasons a settled class; its reason and
+        # settled_at stay as they were.
         return {"classes": [dict(e) for e in record["classes"]]}
     if outcome == "failure":
         failures = (cur["failures"] if cur else 0) + 1

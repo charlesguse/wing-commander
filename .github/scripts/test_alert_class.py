@@ -220,6 +220,24 @@ class Transitions(unittest.TestCase):
             r = ac.apply_outcome(rec, "k", "f", "failure", "t9")
             self.assertEqual(r, {"classes": [entry]}, reason)
 
+    def test_settle_leaves_a_settled_class_unchanged(self):
+        # T-MF131: a settle:<reason> outcome on a settled class keeps its
+        # original reason and settled_at too.
+        for reason in ac.REASONS:
+            entry = {"class_key": "k", "fingerprint": "f", "state": "settled",
+                     "failures": 1, "settled_at": "t0", "reason": reason}
+            for other in ac.REASONS:
+                r = ac.apply_outcome({"classes": [entry]}, "k", "f",
+                                     "settle:" + other, "t9")
+                self.assertEqual(r, {"classes": [entry]}, (reason, other))
+
+    def test_damaged_top_level_is_reported(self):
+        # T-MF129: a wrong top level is named, so a caller can fail closed.
+        for bad in ({"classes": "x"}, [], None, {"classes": [], "x": 1}):
+            dropped = []
+            self.assertEqual(ac.read_record(bad, dropped), ac.empty_record())
+            self.assertEqual(dropped, [ac.RECORD_UNREADABLE], bad)
+
 
 if __name__ == "__main__":
     unittest.main()

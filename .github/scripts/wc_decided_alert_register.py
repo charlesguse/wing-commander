@@ -350,7 +350,8 @@ def verdicts_document(digest, commit, records):
 
 
 def read_verdicts(path, digest, commit, valid_entries):
-    """{rule_id: (verdict, detail)} from the verdicts file at `path`, which
+    """{entry_id: (verdict, detail)}, keyed by register entry id, from the
+    verdicts file at `path`, which
     must have been computed from a register whose bytes hash to `digest`,
     at `commit` (the reader's own checkout). Raises VerdictsError for a
     missing or unreadable file, any key or type outside the schema, a

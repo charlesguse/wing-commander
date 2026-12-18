@@ -1,74 +1,66 @@
 #!/usr/bin/env python3
-"""The `precondition` job's entry point (spec 150, FR-009). Runs where no
-token, secret or id-token exists. For each register-entry proposal it applies
-the proposal's patch to a fresh private copy of the checkout (so a newly
-added precondition script is the one that runs), runs that entry's
-precondition there, and records `{class_key, verdict, detail}` for the
-publisher in `precondition-verdicts.json`. No alert number in any value.
+"""A register-entry proposal's precondition, judged in a sandbox (spec 150,
+FR-009; T-MF123 to T-MF126). Three entry points, one per place they run:
 
-A proposed precondition is untrusted code, so it cannot forge a pass
-(T-MF47):
-- the selection and every proposal are read into memory before any
-  precondition runs, so a later proposal's patch or class cannot be
-  swapped; a precondition that rewrites those files fails its own proposal
-  and the files are put back;
-- the checkout is snapshotted into memory before any precondition runs, and
-  each proposal gets a fresh copy written from that snapshot (never the
-  live checkout or its .git, which a precondition could have changed);
-- the child runs from that copy with a scrubbed environment (no runner,
-  GitHub or handoff variable; HOME and TMPDIR are the copy) and
-  no_new_privs, so a setuid helper such as sudo gains nothing;
-- this process is a child subreaper: after each proposal every descendant,
-  however detached, is killed and reaped, and the verdicts file is written
-  only after that, replacing whatever path a precondition may have left
-  there. When the sweep cannot finish, no verdicts file is written and the
-  job fails (the publisher is then skipped).
+`plan` (the `precondition` job; permissions {}): trusted, runs nothing a
+proposal wrote. For each selected register-entry proposal it checks the
+proposal's shape (alert_proposal.check), that the patch adds the entry it
+names, and -- in a private copy with the patch applied -- that the register
+gains exactly that one valid entry and nothing else changes. It writes the
+sandbox matrix to $GITHUB_OUTPUT as `matrix`: `[{slot, key, entry}]`, one
+leg per proposal that passed, slot = its index. A proposal that fails a
+check gets no leg, so it has no verdict and publish fails it as retryable.
+
+`prepare` (the `sandbox` job, before the untrusted step): trusted. Reads
+the leg's proposal, refuses one that does not name the leg's key and entry,
+applies the whole patch in a private copy only to read the entry's
+`precondition` argv, then copies ONLY the precondition and fixture
+directories of that copy into the checkout (the register and everything
+else stay at the base commit). Writes the argv to $ARGV_FILE.
+
+`run` (the `sandbox` job's one untrusted step, its last): runs the argv
+from the checkout with a scrubbed environment and no_new_privs, under the
+precondition timeout. Exit 0 only on a pass. Nothing reads what it writes:
+the verdict is the step's `outcome`, read by a job `outputs:` expression
+(T-MF124), and publish reads only that output (alert_proposals_publish
+.sandbox_passes). Anything but `success` is not proven (T-MF125).
 """
 from __future__ import annotations
 
 import ctypes
-import functools
-import hashlib
 import json
 import os
+import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
-import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import alert_class  # noqa: E402
 import alert_proposal  # noqa: E402
 import decided_alert_preconditions as dap  # noqa: E402
 from wc_decided_alert_register import (  # noqa: E402
-    RegisterError, emit, read_register, validate_register)
+    ID_RE, emit, validate_register)
 
-
-# One deadline is shared by every proposal in the job (T-MF26): up to ten
-# proposals at a full PRECONDITION_BUDGET each would outlast the job. After
-# it, a proposal is `unevaluable` (a failure, retried). Each git call is
-# bounded by GIT_TIMEOUT; only the apply can run past the deadline, and
-# GIT_CALLS keeps the margin of three such calls for the copy and the sweep,
-# so the job's timeout-minutes must cover JOB_BUDGET + GIT_CALLS *
-# GIT_TIMEOUT plus startup; verify-propose-alert-resolutions.py checks it.
-JOB_BUDGET = 12 * 60
+# Each git call is bounded by GIT_TIMEOUT. The plan makes one `ls-files`
+# and at most one apply per selected class (alert_class.CAP), so the
+# precondition job's timeout-minutes must cover PLAN_WORST plus startup;
+# verify-propose-alert-resolutions.py checks it.
 GIT_TIMEOUT = 60
-GIT_CALLS = 3
+PLAN_WORST = (alert_class.CAP + 1) * GIT_TIMEOUT
+# The sandbox's untrusted step: one precondition, its own full timeout.
+RUN_TIMEOUT = dap.PRECONDITION_TIMEOUT
 
-PR_SET_CHILD_SUBREAPER = 36
 PR_SET_NO_NEW_PRIVS = 38
-SWEEP_ROUNDS = 100
-TAMPERED = "the precondition wrote to the job's inputs"
+KEY_RE = re.compile(r"^[0-9a-f]{16}$")
+# What `prepare` copies from the patched private copy into the checkout.
+SANDBOX_DIRS = (alert_proposal.PRECONDITION_DIR, alert_proposal.FIXTURE_DIR)
 
 
 class TreeError(RuntimeError):
-    """A git call that could not run or finish: the proposal's verdict is
-    `unevaluable` (a failure, retried) and the run goes on (T-MF25)."""
-
-
-class ConfineError(RuntimeError):
-    """The confinement could not be set up or kept: no verdict is safe."""
+    """A git call that could not run or finish: that proposal gets no leg
+    (no verdict, a retryable failure) and the run goes on (T-MF25)."""
 
 
 def _git(args, stdin=None, cwd=None, env=None, binary=False):
@@ -116,81 +108,9 @@ def materialize(files, root):
         os.chmod(path, 0o755 if kind == "exec" else 0o644)
 
 
-def child_env(root):
-    """The whole environment a precondition sees: nothing from the runner,
-    GitHub or the handoff, so it is not told where the job's files are."""
-    return {"PATH": os.environ.get("PATH") or os.defpath, "HOME": root,
-            "TMPDIR": root, "LANG": "C.UTF-8",
-            "PYTHONDONTWRITEBYTECODE": "1"}
-
-
-def _prctl(option, value):
-    libc = ctypes.CDLL(None, use_errno=True)
-    if libc.prctl(option, value, 0, 0, 0) != 0:
-        raise OSError(ctypes.get_errno(), "prctl {0} failed".format(option))
-
-
-def no_new_privs():
-    """preexec_fn: the child (and all it starts) can gain no privilege."""
-    _prctl(PR_SET_NO_NEW_PRIVS, 1)
-
-
-def confined_run(argv, timeout, root):
-    """run_precondition from the private copy `root`, confined."""
-    return dap.run_precondition(argv, timeout, cwd=root,
-                                env=child_env(root), preexec_fn=no_new_privs)
-
-
-def _children(pid):
-    kids = []
-    for name in os.listdir("/proc"):
-        if not name.isdigit():
-            continue
-        try:
-            with open("/proc/{0}/stat".format(name)) as fh:
-                stat = fh.read()
-            if int(stat.rsplit(")", 1)[1].split()[1]) == pid:
-                kids.append(int(name))
-        except (OSError, ValueError, IndexError):
-            continue
-    return kids
-
-
-class Reaper:
-    """Makes this process the subreaper of everything it starts, so a
-    precondition's detached descendants re-parent here and can be killed."""
-
-    def __init__(self):
-        try:
-            _prctl(PR_SET_CHILD_SUBREAPER, 1)
-        except (OSError, AttributeError) as exc:
-            raise ConfineError("cannot become a child subreaper: {0}".format(
-                exc))
-
-    def sweep(self):
-        """Kill and reap every descendant; True when none is left."""
-        me = os.getpid()
-        for _ in range(SWEEP_ROUNDS):
-            kids = _children(me)
-            if not kids:
-                return True
-            for k in kids:
-                try:
-                    os.kill(k, signal.SIGKILL)
-                except OSError:
-                    pass
-            for k in kids:
-                try:
-                    os.waitpid(k, 0)
-                except ChildProcessError:
-                    pass
-        return not _children(me)
-
-
 class Tree:
-    """The only place that touches files a precondition runs among: a fresh
-    private copy per proposal, written from a snapshot taken before any
-    precondition ran."""
+    """A fresh private copy of the checkout per proposal, written from a
+    snapshot, where a patch is applied and read. Nothing runs in it."""
 
     def __init__(self, src=None):
         self.files = snapshot(str(src or dap.REPO_ROOT))
@@ -266,206 +186,218 @@ def _adds_entry(patch, entry_id):
                for line in alert_proposal.patch_lines(patch))
 
 
-def verdict_for(obj, tree, run_preconditions):
-    """(verdict, detail) for one proposal object."""
+def entry_argv(obj, tree, keep=None):
+    """(argv, None) for the register entry a proposal adds, read from the
+    private copy with the whole patch applied; or (None, reason). When every
+    check passes, `keep(copy_root)` is called before the copy is removed
+    (prepare uses it to copy the sandbox directories out)."""
     patch = obj.get("patch") if isinstance(obj, dict) else None
-    if obj.get("kind") != "register_entry" or not isinstance(patch, str):
-        return "unevaluable", "not a register entry"
+    if not isinstance(obj, dict) or obj.get("kind") != "register_entry" \
+            or not isinstance(patch, str):
+        return None, "not a register entry"
     entry_id = obj.get("entry_id")
+    if not isinstance(entry_id, str) or not ID_RE.fullmatch(entry_id):
+        return None, "entry id is not a register id"
     if not _adds_entry(patch, entry_id):
-        return "fail", "patch does not add the named entry"
-    base = _entries(tree.read(alert_proposal.REGISTER_PATH))
-    if not tree.apply(patch):
-        # T-MF78: no precondition ran, so this is not the `fail` that
-        # settles the class at once (settle:precondition). It is retryable:
-        # publish records a failure, and the class settles only when the
-        # retry fails too (alert_class.FAILURE_LIMIT, FR-012b).
-        tree.restore()
-        return "unevaluable", "patch does not apply in the private copy"
+        return None, "patch does not add the named entry"
     try:
-        why = register_scope(
-            base, _entries(tree.read(alert_proposal.REGISTER_PATH)), entry_id)
+        base = _entries(tree.read(alert_proposal.REGISTER_PATH))
+        if not tree.apply(patch):
+            return None, "patch does not apply in the private copy"
+        patched = _entries(tree.read(alert_proposal.REGISTER_PATH))
+        why = register_scope(base, patched, entry_id)
         if why:
-            return "fail", why
-        return run_preconditions(entry_id)
+            return None, why
+        valid, _ = validate_register(patched)
+        mine = [e for e in valid if e["id"] == entry_id]
+        if len(mine) != 1:
+            return None, "the named entry is not a valid register entry"
+        if keep is not None:
+            keep(tree.root)
+        return list(mine[0]["precondition"]), None
     finally:
         tree.restore()
 
 
-def _is_private_root(root):
-    """True when `root` names an existing directory (the private copy)."""
-    return isinstance(root, str) and bool(root) and os.path.isdir(root)
+def plan(selected, proposals_dir, tree):
+    """(legs, refused): legs `[{slot, key, entry}]` for each selected
+    register-entry proposal that passes every trusted check; refused a list
+    of `(key, reason)`."""
+    legs, refused = [], []
+    for c in selected:
+        key = c["class_key"]
+        try:
+            with open(os.path.join(proposals_dir, key + ".json"),
+                      encoding="utf-8") as fh:
+                obj = json.load(fh)
+        except (OSError, ValueError):
+            continue  # publish fails it (no proposal)
+        if not isinstance(obj, dict) or obj.get("kind") != "register_entry":
+            continue
+        if not KEY_RE.fullmatch(key):
+            refused.append((key, "class key is not a class key"))
+            continue
+        if not alert_proposal.check(obj, {key}, {key: c["location"]})["ok"]:
+            continue  # publish refuses it on shape
+        try:
+            argv, why = entry_argv(obj, tree)
+        except TreeError:
+            argv, why = None, "a git command did not finish"
+        if argv is None:
+            refused.append((key, why))
+            continue
+        legs.append({"slot": len(legs), "key": key,
+                     "entry": obj["entry_id"]})
+    return legs, refused
 
 
-def private_root(tree):
-    """The tree's private copy, or None when it has none (no `root`
-    attribute, or one that is None, empty or not a directory). Never the
-    live checkout (T-MF97)."""
-    try:
-        root = tree.root
-    except AttributeError:
-        return None
-    return root if _is_private_root(root) else None
+def _output(env, name, value):
+    path = env.get("GITHUB_OUTPUT", "")
+    if not path:
+        raise OSError("GITHUB_OUTPUT is empty")
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write("{0}={1}\n".format(name, value))
 
 
-def run_dap(entry_id, register_path=None, evaluate=None, deadline=None,
-            root=None):
-    """(verdict, detail) for the named entry's precondition alone, under
-    its own full time budget, cut short by the job's shared `deadline`
-    (time.monotonic()) when one is given. Other entries are neither run nor
-    consulted: the scope check already proved them unchanged, and their
-    outcomes (or the time they take) must not decide this entry's
-    verdict. The register is read from `root` (the proposal's private copy)
-    and the precondition runs there, confined (T-MF47). There is no
-    fallback to the live checkout (T-MF97): when `root` is None, empty or
-    not a directory, the verdict is unproven and nothing runs. Only a caller
-    that supplies both `register_path` and `evaluate` (a test) runs without
-    a root."""
-    if (evaluate is None or register_path is None) \
-            and not _is_private_root(root):
-        return "unproven", "no private copy to run the precondition in"
-    if evaluate is None:
-        evaluate = functools.partial(
-            dap.evaluate, run=functools.partial(confined_run, root=root))
-    if register_path is None:
-        register_path = os.path.join(root, alert_proposal.REGISTER_PATH)
-    try:
-        data, _ = read_register(register_path)
-    except RegisterError:
-        return "fail", "register unreadable"
-    entries, _ = validate_register(data)
-    mine = [e for e in entries if e["id"] == entry_id]
-    if len(mine) != 1:
-        return "fail", "the named entry is not a valid register entry"
-    end = time.monotonic() + dap.PRECONDITION_BUDGET
-    records = evaluate(mine, deadline=end if deadline is None
-                       else min(end, deadline))
-    verdict = records[0][1] if records else "unevaluable"
-    if verdict == "pass":
-        return "pass", "ok"
-    if verdict == "fail":
-        return "fail", "precondition did not pass"
-    if verdict == "unproven":
-        # T-MF69: its own outcome, never a pass; publish holds the class
-        # for the owner.
-        return "unproven", "precondition could not prove its fact"
-    return "unevaluable", "precondition could not be evaluated"
-
-
-def _read_bytes(path):
-    try:
-        with open(path, "rb") as fh:
-            return fh.read()
-    except OSError:
-        return None
-
-
-def _put_back(path, data):
-    """Replace whatever is at `path` (a file, a planted symlink) with
-    `data`, or remove it when `data` is None."""
-    try:
-        os.unlink(path)
-    except FileNotFoundError:
-        pass
-    if data is None:
-        return
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                 0o644)
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(data)
-
-
-def _inputs(paths):
-    return {p: _read_bytes(p) for p in paths}
-
-
-def _restore_inputs(saved):
-    """Put back every input a precondition changed; True when any was."""
-    changed = False
-    for path, data in saved.items():
-        if os.path.islink(path) or _read_bytes(path) != data:
-            changed = True
-            _put_back(path, data)
-    return changed
-
-
-def main(argv=None, env=None, tree=None, runner=None, clock=time.monotonic,
-         reaper=None):
-    env = os.environ if env is None else env
+def main_plan(env, tree=None):
     out_dir, proposals = env.get("HANDOFF_DIR", ""), env.get(
         "PROPOSALS_DIR", "")
     if not out_dir or not proposals:
         emit("**FAILED**: HANDOFF_DIR or PROPOSALS_DIR is empty\n", env)
         return 1
-    selection_path = os.path.join(out_dir, "selection.json")
     try:
         selected = alert_proposal.read_handoff(
-            selection_path, ["selected", "skipped", "record"])["selected"]
+            os.path.join(out_dir, "selection.json"),
+            ["selected", "skipped", "record"])["selected"]
     except alert_proposal.HandoffError as exc:
         emit("**FAILED**: {0}\n".format(exc), env)
         return 1
-    # Everything a precondition could rewrite is read before any runs
-    # (T-MF47): the proposals, the selection and the checkout.
-    work = []
-    saved = _inputs([selection_path])
-    for c in selected:
-        key = c["class_key"]
-        path = os.path.join(proposals, key + ".json")
-        saved[path] = _read_bytes(path)
-        try:
-            obj = json.loads(saved[path].decode("utf-8"))
-        except (AttributeError, ValueError):
-            continue
-        if isinstance(obj, dict) and obj.get("kind") == "register_entry":
-            work.append((key, obj))
     try:
-        reaper = reaper or Reaper()
         tree = tree or Tree()
-    except (ConfineError, TreeError) as exc:
+    except TreeError as exc:
         emit("**FAILED**: {0}\n".format(exc), env)
         return 1
     except OSError as exc:
-        # T-MF104: `snapshot` reading a tracked file that is unreadable or
-        # vanished between `ls-files` and the read.
+        # T-MF104: a tracked file unreadable or gone during the snapshot.
         emit("**FAILED**: the checkout could not be snapshotted: {0}\n".format(
             type(exc).__name__), env)
         return 1
-    deadline = clock() + JOB_BUDGET
-    # The root is read when the runner is called, after the tree applied
-    # the patch into its private copy; with no private copy the verdict is
-    # unproven, never a run in the live checkout (T-MF97).
-    runner = runner or (lambda eid: run_dap(
-        eid, deadline=deadline, root=private_root(tree)))
-    out = []
-    for key, obj in work:
-        if clock() >= deadline:
-            out.append({"class_key": key, "verdict": "unevaluable",
-                        "detail": "the job's precondition time is spent"})
-            continue
-        try:
-            v, d = verdict_for(obj, tree, runner)
-        except TreeError:
-            v, d = "unevaluable", "a git command did not finish"
-            try:
-                tree.restore()
-            except TreeError:
-                pass
-        if not reaper.sweep():
-            emit("**FAILED**: a precondition left processes that could not "
-                 "be stopped; no verdict is written\n", env)
-            return 1
-        if _restore_inputs(saved):
-            v, d = "fail", TAMPERED
-        out.append({"class_key": key, "verdict": v, "detail": d})
-    path = os.path.join(out_dir, "precondition-verdicts.json")
-    data = json.dumps(out, indent=2, sort_keys=True)
-    alert_proposal.assert_no_alert_numbers(data)
-    # Written only now, when no precondition process is left, over
-    # whatever one may have put at the path.
-    _put_back(path, data.encode("utf-8"))
-    emit("## Alert proposals: preconditions\n\n- register proposals "
-         "evaluated: {0}\n".format(len(out)), env)
+    legs, refused = plan(selected, proposals, tree)
+    matrix = json.dumps(legs, separators=(",", ":"), sort_keys=True)
+    alert_proposal.assert_no_alert_numbers(matrix)
+    try:
+        _output(env, "matrix", matrix)
+    except OSError as exc:
+        emit("**FAILED**: the sandbox matrix was not written: {0}\n".format(
+            type(exc).__name__), env)
+        return 1
+    text = ("## Alert proposals: preconditions\n\n- register proposals sent "
+            "to the sandbox: {0}\n".format(len(legs)))
+    for key, why in refused:
+        text += "- refused before the sandbox (no verdict): {0}\n".format(why)
+    emit(alert_proposal.assert_no_alert_numbers(text), env)
     return 0
+
+
+def copy_sandbox_dirs(src, dst):
+    """Replace each of SANDBOX_DIRS under `dst` with the one under `src`
+    (or remove it when `src` has none): only the proposed precondition
+    scripts and fixtures reach the checkout."""
+    for rel in SANDBOX_DIRS:
+        target = os.path.join(dst, rel)
+        if os.path.lexists(target):
+            if os.path.isdir(target) and not os.path.islink(target):
+                shutil.rmtree(target)
+            else:
+                os.unlink(target)
+        source = os.path.join(src, rel)
+        if os.path.isdir(source):
+            shutil.copytree(source, target, symlinks=True)
+
+
+def main_prepare(env, tree=None, root=None):
+    root = root or str(dap.REPO_ROOT)
+    key, entry = env.get("CLASS_KEY", ""), env.get("ENTRY_ID", "")
+    path, argv_file = env.get("PROPOSAL", ""), env.get("ARGV_FILE", "")
+    if not (KEY_RE.fullmatch(key) and ID_RE.fullmatch(entry) and path
+            and argv_file):
+        emit("**FAILED**: the sandbox leg's key, entry or paths are unset\n",
+             env)
+        return 1
+    try:
+        with open(path, encoding="utf-8") as fh:
+            obj = json.load(fh)
+    except (OSError, ValueError):
+        emit("**FAILED**: the proposal is unreadable\n", env)
+        return 1
+    if not isinstance(obj, dict) or obj.get("class_key") != key \
+            or obj.get("entry_id") != entry:
+        emit("**FAILED**: the proposal does not name this leg's class and "
+             "entry\n", env)
+        return 1
+    # The same trusted checks as the plan, then only the sandbox
+    # directories of the patched copy reach the checkout.
+    try:
+        tree = tree or Tree(root)
+        argv, why = entry_argv(obj, tree,
+                               keep=lambda copy: copy_sandbox_dirs(copy, root))
+    except (TreeError, OSError) as exc:
+        argv, why = None, "the private copy failed: {0}".format(
+            type(exc).__name__)
+    if argv is None:
+        emit("**FAILED**: {0}\n".format(why), env)
+        return 1
+    with open(argv_file, "w", encoding="utf-8") as fh:
+        json.dump(argv, fh)
+    return 0
+
+
+def child_env(root):
+    """The whole environment a precondition sees: nothing from the runner
+    or GitHub, so it is not told where the job's files are."""
+    return {"PATH": os.environ.get("PATH") or os.defpath, "HOME": root,
+            "TMPDIR": root, "LANG": "C.UTF-8",
+            "PYTHONDONTWRITEBYTECODE": "1"}
+
+
+def no_new_privs():
+    """preexec_fn: the child (and all it starts) can gain no privilege, so
+    a setuid helper such as sudo gains nothing."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "prctl no_new_privs failed")
+
+
+def main_run(env, root=None, run=None):
+    """Exit 0 only when the precondition passed; 1 for anything else."""
+    root = root or str(dap.REPO_ROOT)
+    try:
+        with open(env.get("ARGV_FILE", ""), encoding="utf-8") as fh:
+            argv = json.load(fh)
+    except (OSError, ValueError):
+        return 1
+    if not isinstance(argv, list) or not argv \
+            or not all(isinstance(a, str) and a for a in argv):
+        return 1
+    run = run or (lambda a: dap.run_precondition(
+        a, RUN_TIMEOUT, cwd=root, env=child_env(root),
+        preexec_fn=no_new_privs))
+    verdict, _ = run(argv)
+    return 0 if verdict == "pass" else 1
+
+
+def main(argv=None, env=None):
+    argv = sys.argv[1:] if argv is None else argv
+    env = os.environ if env is None else env
+    mode = argv[0] if argv else "plan"
+    if mode == "plan":
+        return main_plan(env)
+    if mode == "prepare":
+        return main_prepare(env)
+    if mode == "run":
+        return main_run(env)
+    emit("**FAILED**: unknown mode\n", env)
+    return 1
 
 
 if __name__ == "__main__":

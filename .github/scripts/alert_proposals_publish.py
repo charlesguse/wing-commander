@@ -3,8 +3,9 @@
 FR-013). Holds the App token and no model credential.
 
 For each selected class it reads the agent's proposal as data
-(alert_proposal.check), the precondition verdict for a register entry, and
-opens a DRAFT pull request only. It never merges, approves or dismisses.
+(alert_proposal.check), the sandbox verdict for a register entry (only from
+the sandbox job's outputs, `sandbox_passes`), and opens a DRAFT pull
+request only. It never merges, approves or dismisses.
 Writes `outcomes.json` into $HANDOFF_DIR: one outcome per selected class:
   proposed-remediation | proposed-register | needs-owner |
   failure | settle:<reason> | publish-failed (changes no record) |
@@ -17,6 +18,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -155,49 +157,55 @@ def load_proposal(proposals_dir, key):
         return None, "output unreadable: {0}".format(type(exc).__name__)
 
 
-VERDICTS = ("pass", "fail", "unproven", "unevaluable")
+SLOTS = 10  # the sandbox job's outputs v0..v9 (alert_class.CAP legs)
+PASSED = "success"
+_KEY = re.compile(r"^[0-9a-f]{16}$")
+_ENTRY = re.compile(r"^[a-z0-9-]+$")
 
 
-def load_verdicts(path, dropped=None):
-    """{class_key: verdict} from the precondition job's verdicts file. Each
-    record is validated on its own (T-MF114): a record that is not an
-    object with a string `class_key` and a known `verdict`, or whose class
-    has more than one record, is dropped and counted in `dropped` (a list
-    the caller reports), and the valid ones are kept. A class whose record
-    was dropped has no verdict, so publish fails it closed. A missing file
-    (the precondition job was skipped) gives {} with no note; a file that
-    exists but cannot be read or is not valid JSON gives {} with a note
-    naming why (T-MF119), so each register-entry class fails as a
-    retryable `failure`. One that is not an array gives {} with a note."""
+def sandbox_passes(plan_text, outputs_text, dropped=None):
+    """{class_key: entry_id} for each sandbox leg whose untrusted step
+    succeeded (T-MF124 to T-MF126). The only source is the sandbox job's
+    outputs (`toJSON(needs.sandbox.outputs)`), each `v<slot>` being
+    `<key>:<entry>:<steps.run.outcome>`, bound to the precondition job's
+    matrix (`needs.precondition.outputs.matrix`): a leg passes only when its
+    own slot's output is exactly its key, its entry and `success`. Failure,
+    cancelled, skipped, a timeout or a missing output is not a pass
+    (T-MF125). No file is read. An unreadable plan or outputs value is
+    noted in `dropped` and passes nothing."""
     dropped = [] if dropped is None else dropped
     try:
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except FileNotFoundError:
-        return {}
-    except OSError as exc:
-        dropped.append("the verdicts file cannot be read ({0})".format(
-            type(exc).__name__))
-        return {}
+        legs = json.loads(plan_text or "[]")
     except ValueError:
-        dropped.append("the verdicts file is not valid JSON")
+        dropped.append("the sandbox matrix is not valid JSON")
         return {}
-    if not isinstance(data, list):
-        dropped.append("the verdicts file is not an array")
+    try:
+        outputs = json.loads(outputs_text or "{}")
+    except ValueError:
+        dropped.append("the sandbox outputs are not valid JSON")
         return {}
-    seen, out = {}, {}
-    for n, rec in enumerate(data):
-        ok = (isinstance(rec, dict) and isinstance(rec.get("class_key"), str)
-              and rec.get("verdict") in VERDICTS)
+    if not isinstance(legs, list) or not isinstance(outputs, dict):
+        dropped.append("the sandbox matrix or outputs have the wrong shape")
+        return {}
+    out, seen = {}, {}
+    for n, leg in enumerate(legs):
+        ok = (isinstance(leg, dict) and set(leg) == {"slot", "key", "entry"}
+              and type(leg["slot"]) is int and 0 <= leg["slot"] < SLOTS
+              and leg["slot"] == n and isinstance(leg["key"], str)
+              and _KEY.fullmatch(leg["key"]) is not None
+              and isinstance(leg["entry"], str)
+              and _ENTRY.fullmatch(leg["entry"]) is not None)
         if not ok:
-            dropped.append("record {0} is malformed".format(n))
+            dropped.append("sandbox leg {0} is malformed".format(n))
             continue
-        seen.setdefault(rec["class_key"], []).append(n)
-        out[rec["class_key"]] = rec["verdict"]
+        seen.setdefault(leg["key"], []).append(n)
+        want = "{0}:{1}:{2}".format(leg["key"], leg["entry"], PASSED)
+        if outputs.get("v{0}".format(leg["slot"])) == want:
+            out[leg["key"]] = leg["entry"]
     for key, at in seen.items():
         if len(at) > 1:
-            out.pop(key)
-            dropped.append("records {0} repeat one class".format(
+            out.pop(key, None)
+            dropped.append("sandbox legs {0} repeat one class".format(
                 ", ".join(str(n) for n in at)))
     return out
 
@@ -227,20 +235,13 @@ def process(selected, proposals_dir, verdicts, api):
         if kind == "needs_owner":
             out["outcome"] = "needs-owner"
             continue
-        if kind == "register_entry" and verdicts.get(key) == "unproven":
-            # T-MF69: a precondition that could not prove its fact opens no
-            # register-entry PR. The class is the owner's: `needs-owner`
-            # maps to `settle:owner` in alert_proposals_record.py, so the
-            # class is held for the owner until its fingerprint changes.
-            out["outcome"] = "needs-owner"
-            continue
-        if kind == "register_entry" and verdicts.get(key) != "pass":
-            # Only a precondition that ran and failed settles the class
-            # (FR-012a). One that could not be evaluated (timed out, or no
-            # verdict because the precondition job never wrote one) is a
-            # transient failure: retried once under FR-012b, not settled.
-            out["outcome"] = ("settle:precondition"
-                              if verdicts.get(key) == "fail" else "failure")
+        if kind == "register_entry" and verdicts.get(key) != obj["entry_id"]:
+            # T-MF125/T-MF130: only a sandbox leg that succeeded for this
+            # class AND this entry is a pass. Anything else -- the script
+            # failed, timed out or was cancelled, the leg was skipped, the
+            # sandbox or precondition job faulted, the output is missing --
+            # is not proven: a retryable failure (FR-012b), never a PR.
+            out["outcome"] = "failure"
             continue
         try:
             applies = api.applies(obj["patch"])
@@ -285,18 +286,19 @@ def main(argv=None, env=None, api=None):
         emit("**FAILED**: {0}\n".format(exc), env)
         return 1
     dropped = []
-    verdicts = load_verdicts(
-        os.path.join(out_dir, "precondition-verdicts.json"), dropped)
+    # T-MF126: the verdicts' only source is the sandbox job's outputs; any
+    # file in the handoff directory is ignored.
+    verdicts = sandbox_passes(env.get("SANDBOX_PLAN", ""),
+                              env.get("SANDBOX_OUTPUTS", ""), dropped)
     outcomes = process(sel["selected"], proposals, verdicts, api or Api())
     alert_proposal.write_handoff(os.path.join(out_dir, "outcomes.json"),
                                  {"outcomes": outcomes})
     if dropped:
-        # T-MF114: a malformed verdict record is dropped alone and named
-        # here; its class has no verdict and fails closed. T-MF119: so is an
-        # unreadable or unparseable verdicts file.
+        # A malformed sandbox leg or output is dropped and named here; its
+        # class has no verdict and fails closed.
         emit(alert_proposal.assert_no_alert_numbers(
-            "## Alert proposals: publish\n\n- precondition verdict records "
-            "dropped: {0} ({1}); their classes have no verdict and are not "
+            "## Alert proposals: publish\n\n- sandbox verdicts dropped: {0} "
+            "({1}); their classes have no verdict and are not "
             "proposed\n".format(len(dropped), "; ".join(dropped))), env)
     return 1 if any(o["outcome"] == "publish-failed" for o in outcomes) else 0
 

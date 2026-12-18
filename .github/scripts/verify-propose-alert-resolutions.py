@@ -3,15 +3,23 @@
 FR-010, FR-015, US4). Asserts, on the parsed workflow:
   - triggers are `schedule` and `workflow_dispatch` only (no pull-request,
     fork or outsider event), top-level `permissions: {}`;
-  - exactly the six jobs, each with its exact permissions;
+  - exactly the seven jobs, each with its exact permissions;
   - `agent` holds the model credential and no App/write token, runs under
     wing-commander-turn-ceiling at 40 turns and hands `--max-turns` the
     ceiling output; its Read is scoped to the workspace, Grep and Glob have
     no allow rule, /proc, /sys and /dev are denied and the agent step pins
     `--permission-mode default` (T-MF63); its one Write allowance, its
     prompt and its proposal upload read one step output (T-MF94/95);
-  - `precondition` has no token, secret, id-token or `environment:`;
-  - `publish` has no model credential and no agent step;
+  - `precondition` has no token, secret, id-token or `environment:`, and
+    writes no verdict (it only plans the sandbox);
+  - `sandbox` (T-MF123 to T-MF125) has permissions {}, no secret, token,
+    cache or actions/checkout; runs the untrusted script in exactly one
+    step, with an id, as its last step; uploads nothing; and its outputs
+    derive only from that step's outcome/conclusion, one per slot;
+  - `publish` has no model credential and no agent step, reads verdicts
+    only from `needs.sandbox.outputs` bound to the precondition matrix (no
+    verdicts file anywhere, T-MF126), and does not require a successful
+    precondition or sandbox job (T-MF130);
   - no fork checkout; `security-events: write` appears in no job here (it
     belongs to dismiss-decided-alerts.yml's `dismiss` job alone);
   - each job's script and the artifact name `alert-settled-classes`;
@@ -36,15 +44,18 @@ DISMISS = os.path.join(ROOT, ".github", "workflows",
                        "dismiss-decided-alerts.yml")
 FIXTURES = os.path.join(HERE, "fixtures", "alert-agent")
 TRIGGERS = {"schedule", "workflow_dispatch"}
-JOBS = ["read", "select", "agent", "precondition", "publish", "record"]
+JOBS = ["read", "select", "agent", "precondition", "sandbox", "publish",
+        "record"]
 PERMS = {
     "read": {"security-events": "read", "contents": "read"},
     "select": {"actions": "read", "pull-requests": "read",
                "contents": "read"},
-    "agent": {"contents": "read"}, "precondition": {}, "publish": {}, "record": {}}
+    "agent": {"contents": "read"}, "precondition": {}, "sandbox": {},
+    "publish": {}, "record": {}}
 SCRIPTS = {"read": "alert_proposals_read.py",
            "select": "alert_proposals_select.py",
            "precondition": "alert_proposals_precondition.py",
+           "sandbox": "alert_proposals_precondition.py",
            "publish": "alert_proposals_publish.py",
            "record": "alert_proposals_record.py"}
 MODEL_SECRETS = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")
@@ -61,6 +72,9 @@ EXPECT = {
     "outsider-trigger.yml": "triggers",
     "precondition-token.yml": "precondition-no-credential",
     "precondition-timeout.yml": "precondition-timeout",
+    "sandbox-token.yml": "sandbox-no-credential",
+    "sandbox-verdict-file.yml": "sandbox-verdict-from-outcome",
+    "publish-verdicts-file.yml": "publish-verdict-source",
 }
 
 
@@ -78,23 +92,106 @@ def check_triggers(wf):
     return problems
 
 
-# Room the precondition job needs after its shared time budget and the git
-# calls that may run past it: startup, the checkout and the artifacts.
+# Room a job needs after its script's worst case: startup, the checkout
+# and the artifacts.
 TIMEOUT_MARGIN = 5 * 60
 
 
 def precondition_worst_case():
-    """Seconds the precondition job's script can take: one shared deadline
-    for every proposal (T-MF26), plus the git calls that may outlast it."""
+    """Seconds the precondition (plan) job's script can take: its git
+    calls, each bounded (alert_proposals_precondition.PLAN_WORST)."""
     sys.path.insert(0, HERE)
     import alert_proposals_precondition as pc
-    return pc.JOB_BUDGET + pc.GIT_CALLS * pc.GIT_TIMEOUT
+    return pc.PLAN_WORST
 
 
-def timeout_problem(minutes):
+def sandbox_worst_case():
+    """Seconds a sandbox leg's untrusted step can take: one precondition
+    under its own timeout."""
+    sys.path.insert(0, HERE)
+    import alert_proposals_precondition as pc
+    return pc.RUN_TIMEOUT
+
+
+def timeout_problem(minutes, worst=None):
     """True when `minutes` does not cover the worst case plus the margin."""
+    worst = precondition_worst_case() if worst is None else worst
     return not isinstance(minutes, int) or isinstance(minutes, bool) or \
-        minutes * 60 < precondition_worst_case() + TIMEOUT_MARGIN
+        minutes * 60 < worst + TIMEOUT_MARGIN
+
+
+# T-MF123/T-MF124: the sandbox's untrusted step, by its `run:` text.
+UNTRUSTED_RUN = "alert_proposals_precondition.py run"
+_OUTCOME_REF = re.compile(r"steps\.([A-Za-z0-9_-]+)\.(outcome|conclusion)\b")
+_ANY_STEP_REF = re.compile(r"steps\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)")
+_LEG_OUTPUT = re.compile(r"^v([0-9])$")
+_SLOT_GUARD = re.compile(r"matrix\.p\.slot\s*==\s*([0-9])\b")
+
+
+def sandbox_credential_ok(job):
+    """True when the sandbox job holds nothing worth taking: permissions
+    {}, no secret, token, id-token, environment, cache, App token or
+    actions/checkout (whose post step would run after the untrusted one)."""
+    text = _text(job)
+    return (job.get("permissions") == {} and "environment" not in job
+            and not any(s in text for s in (
+                "secrets.", "github.token", "GH_TOKEN", "GITHUB_TOKEN",
+                "id-token", "create-github-app-token", "actions/cache",
+                "actions/checkout", '"cache"', "cache-dependency")))
+
+
+def sandbox_untrusted_ok(job):
+    """True when the untrusted script runs in exactly one step, with an
+    id, as the job's LAST step (so nothing after it uploads or writes an
+    output); no step uploads anything; and every job output is built only
+    from that step's outcome/conclusion and the leg's own matrix values,
+    one output per slot, each guarded by its own slot (T-MF124)."""
+    steps = [s for s in job.get("steps") or [] if isinstance(s, dict)]
+    runs = [i for i, s in enumerate(steps)
+            if UNTRUSTED_RUN in str(s.get("run", ""))]
+    if len(runs) != 1 or runs[0] != len(steps) - 1:
+        return False
+    sid = steps[runs[0]].get("id")
+    if not sid:
+        return False
+    if any("upload-artifact" in str(s.get("uses", "")) for s in steps):
+        return False
+    outputs = job.get("outputs") or {}
+    if not outputs:
+        return False
+    for name, value in outputs.items():
+        value, m = str(value), _LEG_OUTPUT.match(str(name))
+        if not m or _SLOT_GUARD.findall(value) != [m.group(1)]:
+            return False
+        refs = _ANY_STEP_REF.findall(value)
+        if not refs or any(r != (sid, "outcome") and r != (sid, "conclusion")
+                           for r in refs):
+            return False
+        if "needs." in value or "env." in value or "fromJSON" in value:
+            return False
+    return True
+
+
+def publish_source_ok(job, wf_text=""):
+    """True when publish reads verdicts only from the sandbox job's outputs
+    bound to the precondition job's matrix, and no verdicts file exists in
+    the workflow (T-MF126)."""
+    text = _text(job)
+    return ("needs.sandbox.outputs" in text
+            and "needs.precondition.outputs.matrix" in text
+            and "precondition-verdicts" not in text
+            and "precondition-verdicts" not in wf_text
+            and "VERDICTS_DIR" not in text and "CHECKOUT_COMMIT" not in text)
+
+
+def publish_gating_ok(job):
+    """True when publish runs whenever select succeeded (T-MF130): it never
+    requires a successful precondition or sandbox job."""
+    cond = re.sub(r"\s+", " ", str(job.get("if", "")))
+    return ("!cancelled()" in cond
+            and "needs.select.result == 'success'" in cond
+            and "needs.precondition.result" not in cond
+            and "needs.sandbox.result" not in cond)
 
 
 def _rules(spec):
@@ -211,10 +308,23 @@ def check_job(name, job, wf_text=""):
                 or "environment" in job or "github.token" in text \
                 or "create-github-app-token" in text or "GH_TOKEN" in text:
             out.append("precondition-no-credential")
+        if "precondition-verdicts" in text or "upload-artifact" in text:
+            out.append("precondition-writes-no-verdict")
+    if name == "sandbox":
+        if timeout_problem(job.get("timeout-minutes"), sandbox_worst_case()):
+            out.append("sandbox-timeout")
+        if not sandbox_credential_ok(job):
+            out.append("sandbox-no-credential")
+        if not sandbox_untrusted_ok(job):
+            out.append("sandbox-verdict-from-outcome")
     if name == "publish":
         if any(s in text for s in MODEL_SECRETS) \
                 or "claude-code-action" in text:
             out.append("publish-no-model-credential")
+        if not publish_source_ok(job, wf_text):
+            out.append("publish-verdict-source")
+        if not publish_gating_ok(job):
+            out.append("publish-gating")
     if name == "record":
         # T-MF16: record runs whenever select succeeded, even when
         # precondition or publish failed or was skipped.
@@ -243,7 +353,7 @@ def check_workflow(wf):
     if list(jobs) != JOBS and set(jobs) != set(JOBS):
         problems.append("jobs")
     for name, job in jobs.items():
-        problems += check_job(name, job)
+        problems += check_job(name, job, _text(jobs))
     if "alert-settled-classes" not in _text(jobs):
         problems.append("settled-artifact-name")
     return problems

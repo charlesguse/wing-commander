@@ -63,6 +63,26 @@ class Check(unittest.TestCase):
                               patch=diff(path)), SEL, LOC)
             self.assertEqual(r["settle"], "shape", path)
 
+    def test_forbidden_paths_are_normalised_and_case_blind(self):
+        # T-MF132: built from the module's own list (see above). Each rules
+        # path is refused in lower, upper and swapped case, bare (a
+        # directory with no file under it), and in a non-normalised spelling;
+        # an allowed path is still accepted.
+        variants = []
+        for f in ap.FORBIDDEN:
+            bare = f.rstrip("/")
+            under = bare + "/x" if f.endswith("/") else bare
+            for p in (bare, under):
+                variants += [p, p.lower(), p.upper(), p.swapcase(),
+                             "./" + p, "a/../" + p, "a//../" + p]
+            if not f.endswith("/"):
+                variants.append("sub/dir/" + f.lower())
+        for path in variants:
+            self.assertTrue(ap._forbidden(path), path)
+        for ok in (ap.PRECONDITION_DIR + "x.py", ap.REGISTER_PATH,
+                   "docs/x.md", ".github/scripts/claude_md.py"):
+            self.assertFalse(ap._forbidden(ok), ok)
+
     def test_workflow_remediation_held(self):
         r = ap.check(prop(kind="remediation", entry_id=None,
                           patch=diff(".github/workflows/x.yml")), SEL, LOC)

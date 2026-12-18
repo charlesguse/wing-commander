@@ -1,0 +1,9 @@
+jobs:
+  publish:
+    permissions: {}
+    if: ${{ !cancelled() && needs.precondition.result == 'success' }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: precondition-verdicts
+      - run: python3 .github/scripts/alert_proposals_publish.py

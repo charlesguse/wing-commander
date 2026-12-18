@@ -21,6 +21,29 @@ Draft wording for the owner to replace with the private runbook's own.
    expression's source) that makes the claim true, so the case is a register
    entry with a precondition rather than a code change?
 
+## How a proposed register entry is judged
+
+The workflow, not the agent, judges a register-entry proposal. Its
+precondition script is untrusted code, so it runs in the `sandbox` job of
+`propose-alert-resolutions.yml`: one matrix leg per register-entry proposal,
+each on a fresh runner with `permissions: {}`, no secret, no token, no
+cache and no post step. The `precondition` job, which runs nothing a
+proposal wrote, plans the legs. It checks that the patch adds exactly the
+named entry and changes no other entry. A leg fetches the base commit, takes
+only the proposed precondition scripts and fixtures from the patch (the
+register stays at the base), and runs the script in its one last step,
+`run`.
+
+The verdict is that step's `outcome`, read only by the sandbox job's
+`outputs:` (`v<slot>` = `<class key>:<entry id>:<outcome>`). The script
+cannot write it, and no step after it uploads anything or writes an output.
+The publisher reads the verdict only from `needs.sandbox.outputs`, bound to
+the plan's slot, class key and entry id; it never reads a verdicts file.
+Only `success` is a pass. A fail, an unproven exit, a timeout, a cancelled
+or skipped leg, a faulted job or a missing output is not proven: a
+retryable failure, and the second one settles the class. A class that needs
+no precondition is still published when the sandbox faults.
+
 ## Rule: actions/cache-poisoning/direct-cache
 
 - **Claim**: a workflow restores a cache an attacker could have poisoned.
