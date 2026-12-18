@@ -44,11 +44,16 @@ class Api:
 
     _base = None
 
+    def __init__(self, cwd=None):
+        # T-MF145a: every git and gh call runs in the sandbox-base tree
+        # (BASE_DIR); this script itself runs from the trusted checkout.
+        self._cwd = cwd or None
+
     def _run(self, args, stdin=None, env=None):
         try:
             proc = subprocess.run(args, input=stdin, capture_output=True,
                                   text=True, check=False, timeout=180,
-                                  env=env)
+                                  env=env, cwd=self._cwd)
         except (subprocess.SubprocessError, OSError) as exc:
             raise ApiError("{0} did not finish: {1}".format(
                 args[0:2], type(exc).__name__))
@@ -322,7 +327,8 @@ def main(argv=None, env=None, api=None):
     # file in the handoff directory is ignored.
     verdicts = sandbox_passes(env.get("SANDBOX_PLAN", ""),
                               env.get("SANDBOX_OUTPUTS", ""), dropped)
-    outcomes = process(sel["selected"], proposals, verdicts, api or Api(),
+    outcomes = process(sel["selected"], proposals, verdicts,
+                       api or Api(env.get("BASE_DIR", "")),
                        env.get("SANDBOX_BASE", ""))
     alert_proposal.write_handoff(os.path.join(out_dir, "outcomes.json"),
                                  {"outcomes": outcomes})

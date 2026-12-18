@@ -201,16 +201,47 @@ def publish_base_ok(job):
     """True when publish checks out the commit the sandbox ran on (the
     precondition job's `base` output) and hands that same commit to its
     script as SANDBOX_BASE, which refuses a register entry from any other
-    HEAD (T-MF142)."""
+    HEAD (T-MF142).
+
+    T-MF145: that commit is checked out into its own path, named to the
+    script as BASE_DIR; `.` stays a checkout of the default branch made
+    before any local `uses: ./` step, so local actions and the script
+    never resolve from the sandbox base."""
     steps = [s for s in job.get("steps") or [] if isinstance(s, dict)]
-    refs = [str((s.get("with") or {}).get("ref", "")) for s in steps
-            if str(s.get("uses", "")).startswith("actions/checkout")]
-    envs = [str((s.get("env") or {}).get("SANDBOX_BASE", "")) for s in steps
-            if SCRIPTS["publish"] in str(s.get("run", ""))]
     want = "needs.precondition.outputs.base"
-    return (len(refs) == 1 and want in refs[0] and len(envs) == 1
-            and re.fullmatch(r"\$\{\{\s*" + re.escape(want) + r"\s*\}\}",
-                             envs[0].strip()) is not None)
+    trusted, based = [], []
+    for i, s in enumerate(steps):
+        if not str(s.get("uses", "")).startswith("actions/checkout"):
+            continue
+        w = s.get("with") or {}
+        ref, path = str(w.get("ref", "")), str(w.get("path", "")).strip()
+        if want in ref:
+            based.append((i, path))
+        elif path in ("", ".") and re.fullmatch(
+                r"\$\{\{\s*github\.event\.repository\.default_branch\s*\}\}",
+                ref.strip()):
+            trusted.append(i)
+        else:
+            return False
+    if len(trusted) != 1 or len(based) != 1:
+        return False
+    base_path = based[0][1]
+    if base_path in ("", ".") or base_path.startswith(("/", "..")):
+        return False
+    local = [i for i, s in enumerate(steps)
+             if str(s.get("uses", "")).startswith("./")]
+    if any(i < trusted[0] for i in local):
+        return False
+    runs = [s for s in steps if SCRIPTS["publish"] in str(s.get("run", ""))]
+    if len(runs) != 1:
+        return False
+    env = runs[0].get("env") or {}
+    sandbox_base = str(env.get("SANDBOX_BASE", "")).strip()
+    base_dir = str(env.get("BASE_DIR", "")).strip()
+    return (re.fullmatch(r"\$\{\{\s*" + re.escape(want) + r"\s*\}\}",
+                         sandbox_base) is not None
+            and "working-directory" not in runs[0]
+            and base_dir.rstrip("/").endswith("/" + base_path.strip("/")))
 
 
 # T-MF139: publish's `reached` output is built only from the draft step's

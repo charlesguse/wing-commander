@@ -388,6 +388,36 @@ class Publish(unittest.TestCase):
             self.assertEqual(pub.Api().head(), BASE)
             self.assertTrue(pub.base_matches(pub.Api(), BASE))
 
+    def test_main_runs_git_in_base_dir(self):
+        # T-MF145a: main hands BASE_DIR to Api, which runs every git and gh
+        # call there; the script itself stays in the trusted tree.
+        from unittest import mock
+        seen = []
+
+        class Proc:
+            returncode, stdout, stderr = 0, BASE + "\n", ""
+
+        def fake_run(args, **kw):
+            seen.append(kw.get("cwd"))
+            return Proc()
+        with mock.patch.object(pub.subprocess, "run", fake_run):
+            self.assertEqual(pub.Api("/w/base").head(), BASE)
+            pub.Api().head()
+        self.assertEqual(seen, ["/w/base", None])
+        made = []
+
+        def fake_process(selected, proposals, verdicts, api, base=""):
+            made.append(api._cwd)
+            return []
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(pub, "process", fake_process):
+            alert_proposal.write_handoff(
+                os.path.join(d, "selection.json"),
+                {"selected": [], "skipped": [], "record": {}})
+            pub.main(env={"HANDOFF_DIR": d, "PROPOSALS_DIR": d,
+                          "BASE_DIR": "/w/base"})
+        self.assertEqual(made, ["/w/base"])
+
     def test_remediation_draft_has_no_number(self):
         p = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "remediation",
              "summary": "fix it", "patch": diff(FILE)}

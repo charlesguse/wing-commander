@@ -304,6 +304,41 @@ class SandboxGate(unittest.TestCase):
             (s.get("env") or {}).pop("SANDBOX_BASE", None)
         self.assertIn("publish-base", self.problems("publish", job))
 
+    def test_publish_keeps_a_trusted_checkout_for_local_actions(self):
+        # T-MF145: the sandbox base goes to its own path, `.` stays the
+        # default branch checked out before any local action, and the
+        # script is told the base path as BASE_DIR.
+        import copy
+        base = self.real()["publish"]
+        self.assertNotIn("publish-base", self.problems("publish", base))
+
+        def mutate(fn):
+            job = copy.deepcopy(base)
+            fn(job["steps"])
+            return self.problems("publish", job)
+
+        def base_into_dot(steps):
+            # the pre-fix shape: only the sandbox base, checked out at `.`
+            steps[:] = [s for s in steps if not (
+                str(s.get("uses", "")).startswith("actions/checkout")
+                and "path" not in (s.get("with") or {}))]
+            for s in steps:
+                if str(s.get("uses", "")).startswith("actions/checkout"):
+                    s["with"].pop("path")
+        self.assertIn("publish-base", mutate(base_into_dot))
+
+        def no_base_dir(steps):
+            for s in steps:
+                (s.get("env") or {}).pop("BASE_DIR", None)
+        self.assertIn("publish-base", mutate(no_base_dir))
+
+        def guard_first(steps):
+            guard = [s for s in steps
+                     if str(s.get("uses", "")).startswith("./")][0]
+            steps.remove(guard)
+            steps.insert(0, guard)
+        self.assertIn("publish-base", mutate(guard_first))
+
     def test_publish_reached_marker(self):
         # T-MF139: `reached` comes only from the draft step's outcome, and
         # the record step reads it.
