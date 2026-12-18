@@ -681,3 +681,9 @@ Source: PR #1629 issue comment (2026-12-18). The sandbox build left `lint-shard-
 Source: PR #1629 issue comment (2026-12-18), a session pick under standing preapproval 2. Fix each finding with a test that fails without the fix. Lifecycle review round 15 follows.
 
 - [ ] T-MF139 `.github/scripts/alert_proposals_record.py` `missing_outcomes`: count a failure for the selected classes only when `outcomes.json` is absent AND publish reached its "Open draft pull requests" step. Mark that with a step output or marker set at that step in `.github/workflows/propose-alert-resolutions.yml` and pass it to the record job. A publish failure before that step (token mint, checkout, runner loss, agent 429) counts nothing against any class. Tests: (a) no outcomes.json, marker absent → no failure counted; (b) no outcomes.json, marker present → one failure per selected class.
+
+## Maintainer Feedback (PR #1629, malformed-entry scope in dismiss_decided_alerts, 2026-12-18)
+
+Source: PR #1629 maintainer request (2026-12-18). Keep the fail-closed design: nothing here may let an unproven case pass. Fix with a test that fails without the fix. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [ ] T-MF140 `.github/scripts/dismiss_decided_alerts.py`: for a rule that has a malformed entry, report `left-open:malformed-entry` only for the open alerts that no valid located entry claims. Still dismiss the alerts a valid entry claims, unless spec 138's register-invalid rule forbids it; in that case follow the spec and say so in the summary. Count the unclaimed alerts of a malformed rule in `location_unmatched` instead of skipping the whole rule. Tests: a rule with one valid located entry and one malformed entry → the claimed alert is not reported as `malformed-entry`; the unclaimed alerts appear in `location_unmatched`.
