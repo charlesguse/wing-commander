@@ -693,3 +693,9 @@ Source: PR #1629 maintainer request (2026-12-18). Keep the fail-closed design: n
 Source: PR #1629 maintainer request (2026-12-18). Fix with a test that fails without the fix. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
 
 - [ ] T-MF141 `.github/scripts/wc_alert_location.py` `resolve`: keep the `steps_end` that `_step_starts` returns, and return `{job, step: None}` when the alert line is at or past `steps_end`. Tests: an alert on a job-level `outputs:` or `env:` key written after `steps:` resolves to `{job, step: None}` and does not match a step-scoped register entry; an alert inside the last step still resolves to that step.
+
+## Maintainer Feedback (PR #1629, publish checks out the sandbox-verified base SHA, 2026-12-18)
+
+Source: PR #1629 maintainer request (2026-12-18). Keep the sandbox boundary fail-closed: nothing here may add a permission, secret or token. Fix with a test that fails without the fix. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [ ] T-MF142 Sandbox boundary, `.github/workflows/propose-alert-resolutions.yml`: pass the base SHA the sandbox checked (the precondition job's `base` output, per contracts/agent-layer.md) through job outputs to publish. Publish checks out exactly that SHA and fails closed as a retryable failure (FR-012b), never a draft, when the SHA differs from the one the verdict was bound to or `git apply --check` fails. Add no permission, secret or token to any job. Update the Gate 27 contract row and `docs/alerts-runbook.md` if they describe the publish checkout. Tests: a base mismatch → no draft, counted as retryable; a failing `git apply --check` → no draft, counted as retryable.
