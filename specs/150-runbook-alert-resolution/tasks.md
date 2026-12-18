@@ -705,3 +705,9 @@ Source: PR #1629 maintainer request (2026-12-18). Keep the sandbox boundary fail
 Source: PR #1629 maintainer request (2026-12-18). Workflow comments are load-bearing: treat this comment edit as a code edit. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
 
 - [ ] T-MF143 `.github/workflows/lint-workflows.yml`: correct the comment that says six jobs to seven, naming read, select, agent, precondition, sandbox, publish and record. Find any gate that byte-compares or mutates that comment (and any canonical-pointer copy, Gate 47) and update it in the same commit. Run that gate by name.
+
+## Maintainer Feedback (PR #1629, propose-alert-resolutions header permissions comment, 2026-12-18)
+
+Source: PR #1629 maintainer request (2026-12-18). Workflow comments are load-bearing: treat this comment edit as a code edit. Add no permission, secret or token to any job; only the comment changes. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [ ] T-MF144 `.github/workflows/propose-alert-resolutions.yml` header comment: make the permissions text match the jobs, including `contents: read` on the `read` and `select` jobs. Check whether any gate byte-compares that header and keep it in step. If an existing gate already compares header text with job permissions, add a test case that fails on the old text.
