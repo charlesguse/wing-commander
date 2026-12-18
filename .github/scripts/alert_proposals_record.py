@@ -49,6 +49,17 @@ def missing_outcomes(selected, outcomes, publish_result):
             if (c["class_key"], c["fingerprint"]) not in have]
 
 
+def absent_outcomes(selected, publish_result, reached):
+    """The failures counted when there is no `outcomes.json` at all: one per
+    selected class, but only when publish reached its "Open draft pull
+    requests" step (`reached` is "true", the publish job's `reached`
+    output, T-MF139). A publish that failed before that step -- token mint,
+    checkout, a lost runner -- counts nothing against any class."""
+    if reached != "true":
+        return []
+    return missing_outcomes(selected, [], publish_result)
+
+
 def counts(skipped, outcomes):
     n = {"remediation": 0, "register": 0, "needs_owner": 0, "failures": 0,
          "settled_by_shape": 0, "already_held": 0}
@@ -108,16 +119,21 @@ def main(argv=None, env=None):
     note, status = "", 0
     if not os.path.exists(outcomes_path):
         # No outcomes file. Only a publish job that ran (success or
-        # failure) and wrote none counts a failure for each class select
-        # chose (T-MF118): two such runs settle it (FR-012b). A skipped or
-        # cancelled publish (a failed agent or precondition job) counts
+        # failure) AND reached its "Open draft pull requests" step, yet
+        # wrote none, counts a failure for each class select chose
+        # (T-MF118, T-MF139): two such runs settle it (FR-012b). A skipped
+        # or cancelled publish, or one that failed before that step, counts
         # nothing, and the class is retried next run.
         outcomes = []
-        missing = missing_outcomes(sel["selected"], [], publish)
-        note = ("- outcomes: none written by a publish job that ran; each "
-                "selected class counted as a failure\n" if missing else
-                "- outcomes: none (publish {0}; no failure counted)\n".format(
-                    publish or "result unknown"))
+        reached = env.get("PUBLISH_REACHED", "")
+        missing = absent_outcomes(sel["selected"], publish, reached)
+        note = ("- outcomes: none written by a publish job that reached its "
+                "draft step; each selected class counted as a failure\n"
+                if missing else
+                "- outcomes: none (publish {0}, draft step {1}; no failure "
+                "counted)\n".format(publish or "result unknown",
+                                    "reached" if reached == "true"
+                                    else "not reached"))
     else:
         try:
             outcomes = alert_proposal.read_handoff(

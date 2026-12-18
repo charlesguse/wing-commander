@@ -243,7 +243,12 @@ def resolve(text, line):
     steps_at, steps_indent, end = _job_body(lines, job_start, job_indent)
     if steps_at is None or steps_at >= line - 1 or steps_at >= end:
         return {"job": job, "step": None}
-    item_indent, starts, _ = _step_starts(lines, steps_at, steps_indent, end)
+    item_indent, starts, steps_end = _step_starts(lines, steps_at,
+                                                  steps_indent, end)
+    # T-MF141: a job-level key written after the step list (`outputs:`,
+    # `env:`) belongs to the job, not to its last step.
+    if line - 1 >= steps_end:
+        return {"job": job, "step": None}
     current = None
     for s in starts:
         if s <= line - 1:
@@ -251,7 +256,7 @@ def resolve(text, line):
     if current is None:
         return {"job": job, "step": None}
     nxt = [s for s in starts if s > current]
-    stop = nxt[0] if nxt else end
+    stop = nxt[0] if nxt else steps_end
     name, ident = _step_ident(lines, current, stop)
     return {"job": job, "step": name or ident}
 

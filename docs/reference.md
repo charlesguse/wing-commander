@@ -400,7 +400,8 @@ precondition timeout (`RUN_TIMEOUT` in `alert_proposals_precondition.py`,
 10 minutes). Its verdict is that step's outcome, read only through the
 job's outputs. Anything but `success` (a fail, a timeout, a skipped or
 faulted leg) is not proven: a failure retried on the next run, never a
-draft. The runbook the agent reads
+draft. A register-entry draft opens only from the same base commit the
+sandbox ran on. The runbook the agent reads
 is `docs/alerts-runbook.md`.
 
 The feature lifecycle has no pause variable. To stop one lifecycle, close its

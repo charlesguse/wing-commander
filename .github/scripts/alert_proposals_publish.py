@@ -80,6 +80,11 @@ class Api:
     def applies(self, patch):
         return self._run(["git", "apply", "--check", "-"], patch)[0] == 0
 
+    def head(self):
+        """The checked-out commit, or "" when it cannot be read."""
+        rc, out, _ = self._run(["git", "rev-parse", "HEAD"])
+        return out.strip() if rc == 0 else ""
+
     def open_draft(self, branch, patch, title, body):
         """(ok, detail). Branch from the default branch's commit captured at
         the first call, and leave the tree clean for the next class."""
@@ -210,11 +215,29 @@ def sandbox_passes(plan_text, outputs_text, dropped=None):
     return out
 
 
-def process(selected, proposals_dir, verdicts, api):
+def base_matches(api, base):
+    """True only when the sandbox's base commit is known and is exactly the
+    commit this job checked out (T-MF142). An unreadable HEAD is a
+    mismatch."""
+    if not isinstance(base, str) or not re.fullmatch(r"[0-9a-f]{40}", base):
+        return False
+    try:
+        return api.head() == base
+    except ApiError:
+        return False
+
+
+def process(selected, proposals_dir, verdicts, api, base=""):
     """Outcomes, one per selected class. There is no staleness check: this
     job holds no code-scanning permission and does not re-read open alerts
     (T-MF17), so a class fixed after `read` can still get a draft, which
-    the owner closes (recorded settled)."""
+    the owner closes (recorded settled).
+
+    `base` is the commit the sandbox ran each precondition on (the
+    precondition job's `base` output). A register entry is published only
+    from exactly that commit, and only when its patch applies there; a
+    mismatch or a failing `git apply --check` is a retryable failure
+    (FR-012b), never a draft (T-MF142)."""
     outcomes = []
     for cls in selected:
         key, fp = cls["class_key"], cls["fingerprint"]
@@ -243,13 +266,22 @@ def process(selected, proposals_dir, verdicts, api):
             # is not proven: a retryable failure (FR-012b), never a PR.
             out["outcome"] = "failure"
             continue
+        if kind == "register_entry" and not base_matches(api, base):
+            # T-MF142: the verdict holds only for the commit the sandbox
+            # ran on; any other checkout is not proven.
+            out["outcome"] = "failure"
+            continue
         try:
             applies = api.applies(obj["patch"])
         except ApiError:
             out["outcome"] = "publish-failed"
             continue
         if not applies:
-            out["outcome"] = "settle:shape"
+            # A register entry proven on this very commit that no longer
+            # applies is a retryable failure (T-MF142); a remediation patch
+            # that does not apply is refused as shape.
+            out["outcome"] = ("failure" if kind == "register_entry"
+                              else "settle:shape")
             continue
         try:
             title = alert_proposal.title(cls["rule_id"],
@@ -290,7 +322,8 @@ def main(argv=None, env=None, api=None):
     # file in the handoff directory is ignored.
     verdicts = sandbox_passes(env.get("SANDBOX_PLAN", ""),
                               env.get("SANDBOX_OUTPUTS", ""), dropped)
-    outcomes = process(sel["selected"], proposals, verdicts, api or Api())
+    outcomes = process(sel["selected"], proposals, verdicts, api or Api(),
+                       env.get("SANDBOX_BASE", ""))
     alert_proposal.write_handoff(os.path.join(out_dir, "outcomes.json"),
                                  {"outcomes": outcomes})
     if dropped:

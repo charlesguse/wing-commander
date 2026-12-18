@@ -50,13 +50,19 @@ class FakePrs:
         return self.prs
 
 
+BASE = "0123456789abcdef0123456789abcdef01234567"
+
+
 class FakeGit:
-    def __init__(self, applies=True, ok=True, detail=""):
+    def __init__(self, applies=True, ok=True, detail="", head=BASE):
         self._applies, self._ok, self.opened = applies, ok, []
-        self._detail = detail
+        self._detail, self._head = detail, head
 
     def applies(self, patch):
         return self._applies
+
+    def head(self):
+        return self._head
 
     def open_draft(self, branch, patch, title, body):
         self.opened.append((branch, title, body))
@@ -339,7 +345,7 @@ class SelectDamagedRecord(unittest.TestCase):
 
 
 class Publish(unittest.TestCase):
-    def run_pub(self, proposal, verdict=None, git=None):
+    def run_pub(self, proposal, verdict=None, git=None, base=BASE):
         git = git or FakeGit()
         with tempfile.TemporaryDirectory() as d:
             c = cls()
@@ -348,8 +354,39 @@ class Publish(unittest.TestCase):
                     proposal if isinstance(proposal, str)
                     else json.dumps(proposal))
             v = {c["class_key"]: verdict} if verdict else {}
-            out = pub.process([c], d, v, git)
+            out = pub.process([c], d, v, git, base)
             return out[0]["outcome"], git
+
+    REGISTER = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "register_entry",
+                "summary": "x", "entry_id": "e",
+                "patch": diff(alert_proposal.REGISTER_PATH)}
+
+    def test_register_base_mismatch_is_retryable_no_draft(self):
+        # T-MF142: the verdict holds only for the sandbox's base commit.
+        for git, base in ((FakeGit(head="f" * 40), BASE),
+                          (FakeGit(head=""), BASE),
+                          (FakeGit(), ""), (FakeGit(), "main")):
+            out, git = self.run_pub(self.REGISTER, "e", git, base)
+            self.assertEqual((out, git.opened), ("failure", []), base)
+        record = rec.apply(alert_class.empty_record(), [
+            {"class_key": "k", "fingerprint": "f", "outcome": "failure"}],
+            "t")
+        self.assertEqual(record["classes"][0]["state"], "failed")
+
+    def test_register_patch_not_applying_is_retryable_no_draft(self):
+        # T-MF142: a failing `git apply --check` on the sandbox's base.
+        out, git = self.run_pub(self.REGISTER, "e", FakeGit(applies=False))
+        self.assertEqual((out, git.opened), ("failure", []))
+
+    def test_api_head_reads_rev_parse(self):
+        from unittest import mock
+
+        class Proc:
+            returncode, stdout, stderr = 0, BASE + "\n", ""
+        with mock.patch.object(pub.subprocess, "run",
+                               lambda args, **kw: Proc()):
+            self.assertEqual(pub.Api().head(), BASE)
+            self.assertTrue(pub.base_matches(pub.Api(), BASE))
 
     def test_remediation_draft_has_no_number(self):
         p = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "remediation",
@@ -1108,7 +1145,8 @@ class Record(unittest.TestCase):
                 self.assertEqual(json.load(fh), {"classes": [settled]})
             self.assertIn("outcomes: none", open(summ).read())
 
-    def _run_record(self, selected, publish, outcomes=None, record=None):
+    def _run_record(self, selected, publish, outcomes=None, record=None,
+                    reached="true"):
         """(record written, summary) for one record run."""
         with tempfile.TemporaryDirectory() as d, \
                 tempfile.TemporaryDirectory() as r:
@@ -1124,6 +1162,8 @@ class Record(unittest.TestCase):
                    "GITHUB_STEP_SUMMARY": summ}
             if publish is not None:
                 env["PUBLISH_RESULT"] = publish
+            if reached is not None:
+                env["PUBLISH_REACHED"] = reached
             self.assertEqual(rec.main(env=env), 0)
             with open(os.path.join(r, rec.RECORD_FILE)) as fh:
                 return json.load(fh), open(summ).read()
@@ -1142,6 +1182,24 @@ class Record(unittest.TestCase):
         self.assertEqual(
             sorted((e["class_key"], e["state"]) for e in record["classes"]),
             [(a["class_key"], "failed"), (b["class_key"], "failed")])
+        self.assertIn("- failures: 2", summ)
+
+    def test_publish_failed_before_draft_step_counts_no_failure(self):
+        # T-MF139 (a): no outcomes.json and the draft-step marker absent
+        # (token mint, checkout, runner loss) -> nothing counted.
+        a, b = cls("a" * 16), cls("c" * 16)
+        for reached in (None, "", "false"):
+            record, summ = self._run_record([a, b], "failure",
+                                            reached=reached)
+            self.assertEqual(record, alert_class.empty_record(), reached)
+            self.assertIn("- failures: 0", summ)
+            self.assertIn("draft step not reached", summ)
+
+    def test_publish_reached_draft_step_without_outcomes_counts_each(self):
+        # T-MF139 (b): marker present -> one failure per selected class.
+        a, b = cls("a" * 16), cls("c" * 16)
+        record, summ = self._run_record([a, b], "failure", reached="true")
+        self.assertEqual(len(record["classes"]), 2)
         self.assertIn("- failures: 2", summ)
 
     def test_successful_publish_missing_one_outcome_fails_that_class(self):
@@ -1180,7 +1238,7 @@ class Record(unittest.TestCase):
                 summ = os.path.join(d, "summary.md")
                 self.assertEqual(rec.main(env={
                     "HANDOFF_DIR": d, "RECORD_DIR": r,
-                    "PUBLISH_RESULT": "failure",
+                    "PUBLISH_RESULT": "failure", "PUBLISH_REACHED": "true",
                     "GITHUB_STEP_SUMMARY": summ}), 0)
                 with open(os.path.join(r, rec.RECORD_FILE)) as fh:
                     record = json.load(fh)
@@ -1337,10 +1395,16 @@ class SandboxVerdicts(unittest.TestCase):
             self.assertEqual(len(git.opened), 1)
 
     def test_sandbox_success_publishes_the_register_class(self):
-        got, _ = self.run_main({"SANDBOX_PLAN": self.plan((self.A, "e")),
-                                "SANDBOX_OUTPUTS": json.dumps(
-                                    {"v0": self.A + ":e:success"})})
+        env = {"SANDBOX_PLAN": self.plan((self.A, "e")),
+               "SANDBOX_OUTPUTS": json.dumps({"v0": self.A + ":e:success"}),
+               "SANDBOX_BASE": BASE}
+        got, _ = self.run_main(env)
         self.assertEqual(got[self.A], "proposed-register")
+        # T-MF142: with no base (or another one) the same pass is no draft.
+        for base in ("", "f" * 40):
+            got, git = self.run_main(dict(env, SANDBOX_BASE=base))
+            self.assertEqual(got[self.A], "failure", base)
+            self.assertEqual(len(git.opened), 1)
 
 
 if __name__ == "__main__":

@@ -41,8 +41,12 @@ The publisher reads the verdict only from `needs.sandbox.outputs`, bound to
 the plan's slot, class key and entry id; it never reads a verdicts file.
 Only `success` is a pass. A fail, an unproven exit, a timeout, a cancelled
 or skipped leg, a faulted job or a missing output is not proven: a
-retryable failure, and the second one settles the class. A class that needs
-no precondition is still published when the sandbox faults.
+retryable failure, and the second one settles the class. The publisher checks
+out the same base commit the sandbox ran on (the `precondition` job's `base`
+output) and opens a register-entry draft only from exactly that commit; a
+different or unknown commit, or a patch that fails `git apply --check`
+there, is also a retryable failure, never a draft. A class that needs no
+precondition is still published when the sandbox faults.
 
 ## Rule: actions/cache-poisoning/direct-cache
 

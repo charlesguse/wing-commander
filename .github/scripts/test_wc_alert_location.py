@@ -56,5 +56,32 @@ class StepIdent(unittest.TestCase):
                          [("one", "a"), ("two", "b")])
 
 
+class JobKeysAfterSteps(unittest.TestCase):
+    # T-MF141: a job-level key written after `steps:` is the job's.
+    TEXT = ("on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n"
+            "    steps:\n"
+            "      - name: first\n        run: echo a\n"
+            "      - name: last\n        run: |\n          echo b\n"
+            "    outputs:\n      x: ${{ steps.last.outputs.x }}\n"
+            "    env:\n      Y: z\n")
+
+    def _line(self, needle):
+        return self.TEXT.splitlines().index(needle) + 1
+
+    def test_outputs_and_env_after_steps_are_job_level(self):
+        for needle in ("    outputs:", "      x: ${{ steps.last.outputs.x }}",
+                       "    env:", "      Y: z"):
+            got = loc.resolve(self.TEXT, self._line(needle))
+            self.assertEqual(got, {"job": "build", "step": None}, needle)
+            self.assertFalse(loc.match(
+                {"file": "w.yml", "job": "build", "step": "last"},
+                dict(got, file="w.yml")), needle)
+
+    def test_last_step_still_resolves(self):
+        for needle in ("      - name: last", "          echo b"):
+            self.assertEqual(loc.resolve(self.TEXT, self._line(needle)),
+                             {"job": "build", "step": "last"}, needle)
+
+
 if __name__ == "__main__":
     unittest.main()

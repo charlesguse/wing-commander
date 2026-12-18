@@ -288,6 +288,68 @@ class SandboxGate(unittest.TestCase):
                      "&& needs.sandbox.result == 'success' }}")
         self.assertIn("publish-gating", self.problems("publish", job))
 
+    def test_publish_checks_out_the_sandbox_base(self):
+        # T-MF142: the checkout ref and SANDBOX_BASE both name the
+        # precondition job's `base` output.
+        import copy
+        base = self.real()["publish"]
+        self.assertNotIn("publish-base", self.problems("publish", base))
+        job = copy.deepcopy(base)
+        for s in job["steps"]:
+            if str(s.get("uses", "")).startswith("actions/checkout"):
+                s["with"]["ref"] = "${{ github.event.repository.default_branch }}"
+        self.assertIn("publish-base", self.problems("publish", job))
+        job = copy.deepcopy(base)
+        for s in job["steps"]:
+            (s.get("env") or {}).pop("SANDBOX_BASE", None)
+        self.assertIn("publish-base", self.problems("publish", job))
+
+    def test_publish_reached_marker(self):
+        # T-MF139: `reached` comes only from the draft step's outcome, and
+        # the record step reads it.
+        import copy
+        jobs = self.real()
+        self.assertNotIn("publish-reached",
+                         self.problems("publish", jobs["publish"]))
+        self.assertNotIn("record-reached",
+                         self.problems("record", jobs["record"]))
+        for bad in ("true", "${{ steps.app.outcome == 'success' }}",
+                    "${{ steps.open.outputs.reached }}", None):
+            job = copy.deepcopy(jobs["publish"])
+            if bad is None:
+                job["outputs"].pop("reached")
+            else:
+                job["outputs"]["reached"] = bad
+            self.assertIn("publish-reached", self.problems("publish", job),
+                          bad)
+        job = copy.deepcopy(jobs["record"])
+        for s in job["steps"]:
+            (s.get("env") or {}).pop("PUBLISH_REACHED", None)
+        self.assertIn("record-reached", self.problems("record", job))
+
+    def test_header_permissions_match_the_jobs(self):
+        # T-MF144: the header's permission lines name each job's real
+        # permissions, including contents: read on read and select.
+        with open(gate.WORKFLOW, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertEqual(gate.header_permission_gaps(text), [])
+        old = text.replace(
+            "security-events: read, contents: read; no model",
+            "security-events: read, nothing else; no model")
+        self.assertIn("read", gate.header_permission_gaps(old))
+        old = text.replace("pull-requests: read, contents: read; picks",
+                           "pull-requests: read; picks")
+        self.assertIn("select", gate.header_permission_gaps(old))
+
+    def test_lint_comment_names_the_jobs(self):
+        # T-MF143: the comment in lint-workflows.yml said six jobs.
+        with open(gate.LINT, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertTrue(gate.lint_comment_ok(text))
+        self.assertFalse(gate.lint_comment_ok(
+            "      # runs only on schedule and workflow_dispatch, in six jobs"
+            " split by\n      # credential\n"))
+
     def test_sandbox_timeout_covers_one_precondition(self):
         need = gate.sandbox_worst_case() + gate.TIMEOUT_MARGIN
         minutes = -(-need // 60)

@@ -19,10 +19,13 @@ FR-010, FR-015, US4). Asserts, on the parsed workflow:
   - `publish` has no model credential and no agent step, reads verdicts
     only from `needs.sandbox.outputs` bound to the precondition matrix (no
     verdicts file anywhere, T-MF126), and does not require a successful
-    precondition or sandbox job (T-MF130);
+    precondition or sandbox job (T-MF130); checks out the sandbox's base
+    commit and hands it to its script (T-MF142); exposes `reached` from
+    its draft step's outcome alone, which `record` reads (T-MF139);
   - no fork checkout; `security-events: write` appears in no job here (it
     belongs to dismiss-decided-alerts.yml's `dismiss` job alone);
   - each job's script and the artifact name `alert-settled-classes`;
+  - the header comment names each job's permissions (T-MF144);
   - the failure fixtures under fixtures/alert-agent/ each trip the check
     they name, and the unit tests pass.
 """
@@ -194,6 +197,47 @@ def publish_gating_ok(job):
             and "needs.sandbox.result" not in cond)
 
 
+def publish_base_ok(job):
+    """True when publish checks out the commit the sandbox ran on (the
+    precondition job's `base` output) and hands that same commit to its
+    script as SANDBOX_BASE, which refuses a register entry from any other
+    HEAD (T-MF142)."""
+    steps = [s for s in job.get("steps") or [] if isinstance(s, dict)]
+    refs = [str((s.get("with") or {}).get("ref", "")) for s in steps
+            if str(s.get("uses", "")).startswith("actions/checkout")]
+    envs = [str((s.get("env") or {}).get("SANDBOX_BASE", "")) for s in steps
+            if SCRIPTS["publish"] in str(s.get("run", ""))]
+    want = "needs.precondition.outputs.base"
+    return (len(refs) == 1 and want in refs[0] and len(envs) == 1
+            and re.fullmatch(r"\$\{\{\s*" + re.escape(want) + r"\s*\}\}",
+                             envs[0].strip()) is not None)
+
+
+# T-MF139: publish's `reached` output is built only from the draft step's
+# outcome, and the record step reads it.
+_REACHED = re.compile(r"steps\.([A-Za-z0-9_-]+)\.outcome")
+
+
+def publish_reached_ok(job):
+    """True when publish's `reached` output derives only from the outcome
+    of the step that runs its script."""
+    steps = [s for s in job.get("steps") or [] if isinstance(s, dict)]
+    ids = [s.get("id") for s in steps
+           if SCRIPTS["publish"] in str(s.get("run", ""))]
+    value = str((job.get("outputs") or {}).get("reached", ""))
+    refs = set(_REACHED.findall(value))
+    return (len(ids) == 1 and bool(ids[0]) and refs == {ids[0]}
+            and "outputs." not in value)
+
+
+def record_reached_ok(job):
+    """True when the record step reads publish's `reached` output."""
+    return any(
+        str((s.get("env") or {}).get("PUBLISH_REACHED", "")).replace(" ", "")
+        == "${{needs.publish.outputs.reached}}"
+        for s in job.get("steps") or [] if isinstance(s, dict))
+
+
 def _rules(spec):
     """Split a comma-separated tool list, keeping commas inside parens."""
     out, depth, cur = [], 0, ""
@@ -325,6 +369,10 @@ def check_job(name, job, wf_text=""):
             out.append("publish-verdict-source")
         if not publish_gating_ok(job):
             out.append("publish-gating")
+        if not publish_base_ok(job):
+            out.append("publish-base")
+        if not publish_reached_ok(job):
+            out.append("publish-reached")
     if name == "record":
         # T-MF16: record runs whenever select succeeded, even when
         # precondition or publish failed or was skipped.
@@ -342,6 +390,8 @@ def check_job(name, job, wf_text=""):
         if uploads and not all("!cancelled()" in str(s.get("if", ""))
                                for s in uploads):
             out.append("record-gating")
+        if not record_reached_ok(job):
+            out.append("record-reached")
     if name in SCRIPTS and SCRIPTS[name] not in text:
         out.append("script-" + name)
     return out
@@ -478,6 +528,63 @@ def shared_suites(mine, sibling_source):
     return sorted(set(mine) & set(theirs))
 
 
+_HEADER_JOB = re.compile(r"^#\s{3}([a-z]+)\s{2,}(.*)$")
+_HEADER_MORE = re.compile(r"^#\s{4,}(\S.*)$")
+
+
+def header_blocks(text):
+    """{job: its header comment text} from the comment block above `on:`."""
+    blocks, cur = {}, None
+    for line in text.splitlines():
+        if not line.startswith("#"):
+            if blocks:
+                break
+            continue
+        m = _HEADER_JOB.match(line)
+        if m and m.group(1) in PERMS:
+            cur = m.group(1)
+            blocks[cur] = m.group(2)
+            continue
+        m = _HEADER_MORE.match(line)
+        if cur and m:
+            blocks[cur] += " " + m.group(1)
+        else:
+            cur = None
+    return blocks
+
+
+def header_permission_gaps(text):
+    """Jobs whose header comment line does not name each permission the
+    job holds (`<scope>: <level>`), or, for a job holding none other than
+    publish's App token, `permissions {}` (T-MF144)."""
+    blocks = header_blocks(text)
+    gaps = []
+    for name, perms in PERMS.items():
+        block = re.sub(r"\s+", " ", blocks.get(name, ""))
+        if not block:
+            gaps.append(name)
+        elif perms:
+            if any("{0}: {1}".format(k, v) not in block
+                   for k, v in perms.items()) or "nothing else" in block:
+                gaps.append(name)
+        elif name != "publish" and "permissions {}" not in block:
+            gaps.append(name)
+    return gaps
+
+
+LINT = os.path.join(ROOT, ".github", "workflows", "lint-workflows.yml")
+_NUMBER_WORDS = {5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine"}
+
+
+def lint_comment_ok(lint_text):
+    """True when lint-workflows.yml's comment above this gate's step names
+    the job count and every job, in order (T-MF143)."""
+    flat = re.sub(r"\s*#\s*", " ", lint_text)
+    want = "in {0} jobs ({1})".format(_NUMBER_WORDS.get(len(JOBS), "?"),
+                                      ", ".join(JOBS))
+    return want in flat
+
+
 def check_branches(check):
     path = os.path.join(FIXTURES, "fr016-branches.json")
     with open(path, encoding="utf-8") as fh:
@@ -492,6 +599,12 @@ def check_branches(check):
     missing = [s for s in scripts
                if not os.path.exists(os.path.join(HERE, s))]
     check("every job script exists", not missing, ", ".join(missing))
+    gaps = header_permission_gaps(wf_text)
+    check("the header comment names each job's permissions", not gaps,
+          "stale for: {0}".format(", ".join(gaps)))
+    check("lint-workflows.yml's comment names the seven jobs",
+          lint_comment_ok(open(LINT, encoding="utf-8").read()),
+          "update the comment above this gate's step")
 
 
 def main():

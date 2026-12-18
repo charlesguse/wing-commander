@@ -385,6 +385,26 @@ class LocationDismissal(Base):
         self.assertIn("left-open:precondition-failed", text)
         self.assertEqual(rc, 1)
 
+    def test_malformed_sibling_reports_only_unclaimed_alerts(self):
+        # T-MF140: alert 1 is claimed by the valid located entry, so it is
+        # not the malformed entry's; spec 138 FR-013 still forbids any
+        # dismissal for the rule, and the summary says so. Alert 2, which
+        # no valid entry claims, is the malformed entry's and is counted
+        # as unmatched by location.
+        api = FakeApi([alert(1, path=WF, line=8), alert(2, path=WF, line=15)],
+                      files=self.files())
+        reg = [entry(location={"file": WF, "job": "build"}),
+               entry(id="bad", note="bad ok", reason="nope",
+                     location={"file": WF, "job": "other"})]
+        rc, text = self.run_main(reg, api)
+        self.assertEqual(api.patches, [])
+        self.assertEqual(rc, 1)
+        self.assertIn("alert #1: left-open:rule-has-malformed-entry", text)
+        self.assertNotIn("alert #1: left-open:malformed-entry", text)
+        self.assertIn("alert #2: left-open:malformed-entry", text)
+        self.assertIn("spec 138 FR-013", text)
+        self.assertIn("unmatched by location: 1", text)
+
     def test_overlap_invalid_rule_dismisses_nothing(self):
         api = FakeApi([alert(1, path=WF, line=8)], files=self.files())
         reg = [entry(location={"file": WF}),

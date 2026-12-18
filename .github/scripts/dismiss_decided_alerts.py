@@ -324,15 +324,6 @@ def process(entries, problems, alerts, api, dry_run, verdicts,
         if _is_open(alert) and rule not in registered \
                 and rule not in malformed_rules:
             result["unregistered"] += 1
-    for rule in sorted(malformed_rules):
-        opened = [a for a in alerts if _rule(a) == rule and _is_open(a)]
-        if opened:
-            result["rules"].append({
-                "entry": ", ".join(sorted(
-                    {p["entry"] for p in problems if p["rule_id"] == rule})),
-                "rule_id": rule, "precondition": "not run",
-                "alerts": [(a["number"], "left-open:malformed-entry")
-                           for a in opened]})
     for entry in entries:
         mine = [a for a in alerts if _rule(a) == entry["rule_id"]]
         unreadable = []  # alerts whose file read failed other than a 404
@@ -369,6 +360,13 @@ def process(entries, problems, alerts, api, dry_run, verdicts,
         shown = outcome if outcome == "pass" else f"{outcome} ({detail})"
         if outcome == "unproven":
             shown += "; held for the owner"
+        # T-MF140: a valid entry of a rule that also has a malformed entry
+        # claims its alerts (so they are not reported as the malformed
+        # entry's), but spec 138 FR-013 forbids any dismissal for that rule.
+        held_by_rule = entry["rule_id"] in malformed_rules
+        if held_by_rule:
+            shown += ("; not dismissed: this rule has a malformed entry "
+                      "(spec 138 FR-013)")
         if not opened and not unreadable:
             if outcome != "pass":
                 result["rules"].append({
@@ -387,7 +385,9 @@ def process(entries, problems, alerts, api, dry_run, verdicts,
             # A fail or unevaluable outcome has already failed the run, and
             # an unproven one is held for the owner (above).
             n = alert["number"]
-            if outcome == "fail":
+            if held_by_rule:
+                row["alerts"].append((n, "left-open:rule-has-malformed-entry"))
+            elif outcome == "fail":
                 row["alerts"].append((n, "left-open:precondition-failed"))
             elif outcome == "unproven":
                 # T-MF69: never dismissed; held for the owner.
@@ -420,9 +420,24 @@ def process(entries, problems, alerts, api, dry_run, verdicts,
                             (n, f"left-open:dismissal-refused ({detail})"))
                         result["failed"] = True
         row["not_open"] = sum(1 for a in mine if not _is_open(a))
+    # T-MF140: a malformed entry's row lists only the open alerts of its
+    # rule that no valid entry claimed; a claimed one is reported on the
+    # valid entry's row (above).
+    for rule in sorted(malformed_rules):
+        opened = [a for a in alerts if _rule(a) == rule and _is_open(a)
+                  and a["number"] not in claimed]
+        if opened:
+            result["rules"].append({
+                "entry": ", ".join(sorted(
+                    {p["entry"] for p in problems if p["rule_id"] == rule})),
+                "rule_id": rule, "precondition": "not run",
+                "alerts": [(a["number"], "left-open:malformed-entry")
+                           for a in opened]})
+    # An open alert of a rule with a valid entry that no entry claimed is
+    # unmatched by location, whether or not the rule also has a malformed
+    # entry (T-MF140).
     for alert in alerts:
         if _is_open(alert) and _rule(alert) in registered \
-                and _rule(alert) not in malformed_rules \
                 and alert["number"] not in claimed:
             result["location_unmatched"] += 1
     if dismissed_alerts:
