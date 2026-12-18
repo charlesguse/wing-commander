@@ -699,3 +699,9 @@ Source: PR #1629 maintainer request (2026-12-18). Fix with a test that fails wit
 Source: PR #1629 maintainer request (2026-12-18). Keep the sandbox boundary fail-closed: nothing here may add a permission, secret or token. Fix with a test that fails without the fix. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
 
 - [ ] T-MF142 Sandbox boundary, `.github/workflows/propose-alert-resolutions.yml`: pass the base SHA the sandbox checked (the precondition job's `base` output, per contracts/agent-layer.md) through job outputs to publish. Publish checks out exactly that SHA and fails closed as a retryable failure (FR-012b), never a draft, when the SHA differs from the one the verdict was bound to or `git apply --check` fails. Add no permission, secret or token to any job. Update the Gate 27 contract row and `docs/alerts-runbook.md` if they describe the publish checkout. Tests: a base mismatch → no draft, counted as retryable; a failing `git apply --check` → no draft, counted as retryable.
+
+## Maintainer Feedback (PR #1629, propose-alert-resolutions job count comment in lint-workflows, 2026-12-18)
+
+Source: PR #1629 maintainer request (2026-12-18). Workflow comments are load-bearing: treat this comment edit as a code edit. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [ ] T-MF143 `.github/workflows/lint-workflows.yml`: correct the comment that says six jobs to seven, naming read, select, agent, precondition, sandbox, publish and record. Find any gate that byte-compares or mutates that comment (and any canonical-pointer copy, Gate 47) and update it in the same commit. Run that gate by name.
