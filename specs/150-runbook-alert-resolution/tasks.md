@@ -687,3 +687,9 @@ Source: PR #1629 issue comment (2026-12-18), a session pick under standing preap
 Source: PR #1629 maintainer request (2026-12-18). Keep the fail-closed design: nothing here may let an unproven case pass. Fix with a test that fails without the fix. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
 
 - [ ] T-MF140 `.github/scripts/dismiss_decided_alerts.py`: for a rule that has a malformed entry, report `left-open:malformed-entry` only for the open alerts that no valid located entry claims. Still dismiss the alerts a valid entry claims, unless spec 138's register-invalid rule forbids it; in that case follow the spec and say so in the summary. Count the unclaimed alerts of a malformed rule in `location_unmatched` instead of skipping the whole rule. Tests: a rule with one valid located entry and one malformed entry → the claimed alert is not reported as `malformed-entry`; the unclaimed alerts appear in `location_unmatched`.
+
+## Maintainer Feedback (PR #1629, job-level keys after steps in wc_alert_location, 2026-12-18)
+
+Source: PR #1629 maintainer request (2026-12-18). Fix with a test that fails without the fix. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
+
+- [ ] T-MF141 `.github/scripts/wc_alert_location.py` `resolve`: keep the `steps_end` that `_step_starts` returns, and return `{job, step: None}` when the alert line is at or past `steps_end`. Tests: an alert on a job-level `outputs:` or `env:` key written after `steps:` resolves to `{job, step: None}` and does not match a step-scoped register entry; an alert inside the last step still resolves to that step.
