@@ -1,0 +1,700 @@
+#!/usr/bin/env python3
+"""Tests for the register preconditions under .github/scripts/preconditions/
+(spec 150, T013-T016): each passes on a good tree and fails on its fixture."""
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "preconditions"))
+import expression_is_generated as expr  # noqa: E402
+import no_actions_cache as cache  # noqa: E402
+import ref_written_by_maintainers as refs  # noqa: E402
+import step_before_agent as order  # noqa: E402
+
+FIX = HERE / "fixtures" / "alert-location"
+REPO = HERE.parents[1]
+
+
+def _text(name):
+    return (FIX / name).read_text(encoding="utf-8")
+
+
+UNPROVEN = 3
+
+
+class KeyColumn(unittest.TestCase):
+    def test_shared_key_column(self):
+        # T-MF83: the one _key_column, in _workflow.py, used by both
+        # preconditions that read a step's keys.
+        import _workflow
+        for line, want in (("      - uses: x", 8), ("      -   name: x", 10),
+                           ("        with:", 8), ("-\tid: y", 2),
+                           ("name: x", 0), ("    -", 5)):
+            self.assertEqual(_workflow._key_column(line), want, line)
+        self.assertIs(cache._key_column, _workflow._key_column)
+        self.assertIs(order._key_column, _workflow._key_column)
+
+
+class NoActionsCache(unittest.TestCase):
+    def test_this_repository_is_unproven(self):
+        # T-MF67/74: this repository as a whole uses actions off the
+        # allowlist (docker/*, astral-sh/setup-uv, reusable workflow calls)
+        # and no caching: unproven, never a pass.
+        self.assertEqual(cache.main(["--root", str(REPO)]), UNPROVEN)
+        self.assertEqual(cache.UNPROVEN_EXIT, UNPROVEN)
+
+    def test_allowlist_only_passes(self):
+        # T-MF67/70: only allowlisted actions and no cache input: pass.
+        self.assertEqual(self._tree(
+            "      - uses: actions/checkout@v7\n"
+            "        with:\n          persist-credentials: false\n"
+            "      - name: Up\n        uses: 'actions/upload-artifact@v7'\n"
+            "      - uses: actions/download-artifact@v8  # pinned\n"
+            "      - uses: actions/setup-python@v6\n"
+            "      - run: echo uses-nothing\n"), 0)
+
+    def test_allowlisted_action_with_cache_input_does_not_pass(self):
+        # T-MF67/70: a cache or *-cache input on an allowlisted action.
+        for key, value, want in (("cache", "pip", 1),
+                                 ("package-manager-cache", "true", 1),
+                                 ("cache", "false", UNPROVEN),
+                                 ("no-cache", "true", UNPROVEN)):
+            got = self._tree(
+                "      - uses: actions/setup-python@v6\n        with:\n"
+                "          {0}: {1}\n".format(key, value))
+            self.assertEqual(got, want, (key, value))
+            self.assertNotEqual(got, 0)
+
+    def test_unknown_action_is_unproven(self):
+        # T-MF67/70: any action off the allowlist is unproven, whatever it
+        # is: third-party, local, docker, a reusable workflow, a lookalike.
+        for uses in ("some-org/some-action@v1", "./.github/actions/x",
+                     "docker://alpine:3", "actions/github-script@v8",
+                     "actions/checkout-evil@v1", "evil/actions/checkout@v1",
+                     "actions/checkout", "${{ inputs.action }}",
+                     "anthropics/claude-code@v1"):
+            self.assertEqual(self._tree(
+                "      - uses: actions/checkout@v7\n"
+                "      - uses: {0}\n".format(uses)), UNPROVEN, uses)
+        tmp = self._root(
+            "on: workflow_dispatch\njobs:\n  call:\n"
+            "    uses: ./.github/workflows/other.yml\n")
+        self.assertEqual(cache.main(["--root", tmp]), UNPROVEN)
+
+    def test_caching_found_beats_unproven(self):
+        # A definite cache hit is a fail even beside an unknown action.
+        self.assertEqual(self._tree(
+            "      - uses: some-org/x@v1\n"
+            "      - uses: actions/cache@v4\n"), 1)
+
+    def test_fails_on_fixture(self):
+        self.assertEqual(cache.main(["--root", str(FIX / "cache-root")]), 1)
+
+    def test_unreadable_root_is_unevaluable(self):
+        self.assertEqual(cache.main(["--root", str(FIX / "missing")]), 2)
+
+    def test_setup_action_cache_input_fails(self):
+        # T-MF22: actions/setup-python with `cache: pip` saves an Actions
+        # cache without naming actions/cache.
+        self.assertEqual(cache.main(["--root", str(FIX / "cache-setup-root")]),
+                         1)
+
+    def test_cache_keys_fail_closed(self):
+        for line in ("          cache: pip", "          cache: ''",
+                     "          cache-dependency-path: req.txt",
+                     "      - cache: npm",
+                     "          enable-cache: true",
+                     "          enable-cache: auto"):
+            self.assertTrue(cache._hit(line), line)
+        for line in ("          enable-cache: false",
+                     "          enable-cache: 'false'  # off",
+                     "          cached: 1", "          no-cache: true"):
+            self.assertFalse(cache._hit(line), line)
+
+    def test_setup_uv_enable_cache_fails(self):
+        self.assertEqual(cache.main(["--root", str(FIX / "cache-uv-root")]), 1)
+
+    def _root(self, text):
+        import tempfile
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, tmp)
+        wf = Path(tmp) / ".github" / "workflows"
+        wf.mkdir(parents=True)
+        (wf / "w.yml").write_text(text, encoding="utf-8")
+        return tmp
+
+    def _tree(self, steps):
+        return cache.main(["--root", self._root(
+            "on: workflow_dispatch\njobs:\n  run:\n"
+            "    runs-on: ubuntu-latest\n    steps:\n" + steps)])
+
+    def _composite(self, root, name, steps, head="runs:\n  using: composite\n"
+                   "  steps:\n"):
+        d = Path(root) / ".github" / "actions" / name
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "action.yml").write_text("name: x\n" + head + steps,
+                                      encoding="utf-8")
+
+    def _job_root(self, steps):
+        return self._root("on: workflow_dispatch\njobs:\n  run:\n"
+                          "    runs-on: ubuntu-latest\n    steps:\n" + steps)
+
+    def test_readable_composite_of_allowlisted_steps_passes(self):
+        # T-MF72/75 (i): a local composite whose steps are allowlisted.
+        for prefix in ("./", "./.wing-commander-pipeline/"):
+            tmp = self._job_root("      - uses: actions/checkout@v7\n"
+                                 "      - uses: {0}.github/actions/ok\n"
+                                 .format(prefix))
+            self._composite(tmp, "ok", "    - uses: actions/checkout@v7\n"
+                            "    - shell: bash\n      run: echo hi\n")
+            self.assertEqual(cache.main(["--root", tmp]), 0, prefix)
+            self.assertEqual(cache.main(["--root", tmp, "--workflow",
+                                         ".github/workflows/w.yml",
+                                         "--job", "run"]), 0, prefix)
+
+    def test_composite_with_caching_or_unknown_step_does_not_pass(self):
+        # T-MF72/75 (ii): judged in the job alone, not just as its own file.
+        for step, want in (("    - uses: actions/cache@v4\n", 1),
+                           ("    - uses: actions/setup-go@v5\n", 1),
+                           ("    - uses: some-org/x@v1\n", UNPROVEN),
+                           ("    - uses: actions/setup-python@v6\n"
+                            "      with:\n        cache: 'false'\n",
+                            UNPROVEN)):
+            tmp = self._job_root("      - uses: ./.github/actions/c\n")
+            self._composite(tmp, "c", step)
+            self.assertEqual(cache.main(["--root", tmp, "--workflow",
+                                         ".github/workflows/w.yml",
+                                         "--job", "run"]), want, step)
+            self.assertEqual(cache.composite_verdict(
+                tmp, "./.github/actions/c"), want, step)
+
+    def test_unreadable_composite_is_unproven(self):
+        # T-MF72/75 (iii): missing, unparsable, not composite, outside
+        # .github/actions, or self-including: unproven, never a pass.
+        tmp = self._job_root("      - uses: ./.github/actions/c\n")
+        self.assertEqual(cache.composite_verdict(tmp, "./.github/actions/c"),
+                         UNPROVEN)
+        self._composite(tmp, "c", "", head="runs: [\n")
+        self.assertEqual(cache.composite_verdict(tmp, "./.github/actions/c"),
+                         UNPROVEN)
+        self._composite(tmp, "c", "", head="runs:\n  using: node20\n"
+                        "  main: index.js\n")
+        self.assertEqual(cache.composite_verdict(tmp, "./.github/actions/c"),
+                         UNPROVEN)
+        self._composite(tmp, "c", "    - uses: ./.github/actions/c\n")
+        self.assertEqual(cache.composite_verdict(tmp, "./.github/actions/c"),
+                         UNPROVEN)
+        for bad in ("./.github/actions/../workflows",
+                    "./.github/workflows/other.yml", "./elsewhere"):
+            self.assertEqual(cache.composite_verdict(tmp, bad), UNPROVEN, bad)
+        self.assertEqual(cache.main(["--root", tmp, "--workflow",
+                                     ".github/workflows/w.yml",
+                                     "--job", "nope"]), 2)
+
+    def test_nested_composites_are_resolved(self):
+        # T-MF72/75 (iv): the outer composite's verdict is its inner one's.
+        for inner, want in (("    - uses: actions/checkout@v7\n", 0),
+                            ("    - uses: actions/cache/save@v4\n", 1),
+                            ("    - uses: some-org/x@v1\n", UNPROVEN)):
+            tmp = self._job_root("      - uses: ./.github/actions/outer\n")
+            self._composite(tmp, "outer",
+                            "    - uses: ./.wing-commander-pipeline/"
+                            ".github/actions/inner\n")
+            self._composite(tmp, "inner", inner)
+            self.assertEqual(cache.main(["--root", tmp, "--workflow",
+                                         ".github/workflows/w.yml",
+                                         "--job", "run"]), want, inner)
+
+    def test_non_allowlisted_third_party_stays_unproven(self):
+        # T-MF73/74/75 (v): the new allowlist entries pass; their owners and
+        # lookalikes do not.
+        for uses in ("anthropics/claude-code-action@v1",
+                     "actions/create-github-app-token@v3",
+                     "aws-actions/configure-aws-credentials@abc123"):
+            self.assertEqual(self._tree("      - uses: {0}\n".format(uses)),
+                             0, uses)
+        for uses in ("anthropics/other-action@v1",
+                     "anthropics/claude-code-action-evil@v1",
+                     "aws-actions/amazon-ecr-login@v2",
+                     "docker/login-action@v3"):
+            self.assertEqual(self._tree("      - uses: {0}\n".format(uses)),
+                             UNPROVEN, uses)
+
+    def test_passes_on_a_real_agent_job(self):
+        # T-MF75 (vi): this repository's alert-proposal agent job, with its
+        # local composites resolved, is proven free of caching.
+        self.assertEqual(cache.main([
+            "--root", str(REPO),
+            "--workflow", ".github/workflows/propose-alert-resolutions.yml",
+            "--job", "agent"]), 0)
+
+    def test_default_caching_setup_action_fails(self):
+        # T-MF36: setup-go and setup-node cache with no cache input at all.
+        for action in ("actions/setup-go@v5", "actions/setup-node@v5",
+                       "astral-sh/setup-uv@v6", "oven-sh/setup-bun@v2"):
+            self.assertEqual(self._tree(
+                "      - uses: {0}\n".format(action)), 1, action)
+            self.assertEqual(self._tree(
+                "      - name: Set up\n        uses: {0}\n"
+                "        with:\n          version: 1\n".format(action)),
+                1, action)
+
+    def test_default_caching_setup_action_disabled_is_not_a_hit(self):
+        # T-MF36: the same steps with caching explicitly off are not hits;
+        # since T-MF67 they are off the allowlist, so unproven, not a pass.
+        for action, key, off in (
+                ("actions/setup-go@v5", "cache", "false"),
+                ("actions/setup-node@v5", "package-manager-cache", "false"),
+                ("astral-sh/setup-uv@v6", "enable-cache", "'false'"),
+                ("oven-sh/setup-bun@v2", "no-cache", "true")):
+            self.assertEqual(self._tree(
+                "      - name: Set up\n        uses: {0}\n        with:\n"
+                "          {1}: {2}  # off\n".format(action, key, off)),
+                UNPROVEN, action)
+        self.assertEqual(self._tree(
+            "      - uses: actions/setup-python@v5\n"), 0)
+        # off in another step does not cover this one
+        self.assertEqual(self._tree(
+            "      - uses: actions/setup-go@v5\n"
+            "      - uses: actions/setup-go@v5\n        with:\n"
+            "          cache: false\n"), 1)
+
+    def test_star_cache_key_fails(self):
+        # T-MF37: any `*-cache` key turning caching on is a hit.
+        for line in ("          package-manager-cache: true",
+                     "          package-manager-cache: ${{ inputs.c }}",
+                     "          no-cache: false",
+                     "          cache: true"):
+            self.assertTrue(cache._hit(line), line)
+        for line in ("          package-manager-cache: false",
+                     "          cache: false", "          cache-hit: x"):
+            self.assertFalse(cache._hit(line), line)
+        self.assertEqual(self._tree(
+            "      - uses: actions/setup-python@v5\n        with:\n"
+            "          package-manager-cache: true\n"), 1)
+
+
+class RefWrittenByMaintainers(unittest.TestCase):
+    def test_fails_on_outsider_trigger(self):
+        self.assertEqual(refs.verdict(_text("precond-pr-target.yml")), 1)
+
+    def test_passes_on_dispatch_only(self):
+        self.assertEqual(refs.verdict(_text("precond-agent-ok.yml")), 0)
+
+    def test_no_triggers_unevaluable(self):
+        self.assertEqual(refs.verdict("jobs: {}\n"), 2)
+
+    def test_workflow_run_and_call_are_not_safe_events(self):
+        # T-MF15: workflow_run carries a fork PR's head_sha and workflow_call
+        # inherits its caller's event; neither proves who wrote the ref.
+        self.assertNotIn("workflow_run", refs.SAFE_EVENTS)
+        self.assertNotIn("workflow_call", refs.SAFE_EVENTS)
+        for event in ("workflow_run", "workflow_call"):
+            text = ("on:\n  {0}:\n  workflow_dispatch:\njobs:\n  run:\n"
+                    "    runs-on: ubuntu-latest\n    steps: []\n").format(event)
+            self.assertEqual(refs.verdict(text), 1, event)
+            text = ("on: [{0}]\njobs:\n  run:\n    runs-on: ubuntu-latest\n"
+                    "    steps: []\n").format(event)
+            self.assertEqual(refs.verdict(text), 1, event)
+
+
+    def test_issue_events_are_not_safe(self):
+        # T-MF57/58: anyone who can open an issue or comment fires these.
+        for event in ("issues", "issue_comment"):
+            self.assertNotIn(event, refs.SAFE_EVENTS)
+            for text in (
+                    "on:\n  {0}:\n  push:\njobs: {{}}\n".format(event),
+                    "on: [{0}]\njobs: {{}}\n".format(event),
+                    "on: {0}\njobs: {{}}\n".format(event)):
+                self.assertEqual(refs.verdict(text), 1, text)
+        self.assertEqual(refs.verdict(
+            "on:\n  schedule:\n    - cron: '0 0 * * *'\n  push:\n"
+            "  release:\n  workflow_dispatch:\njobs: {}\n"), 0)
+
+
+class StepBeforeAgent(unittest.TestCase):
+    def test_fails_when_agent_follows_checkout(self):
+        self.assertEqual(
+            order.verdict(_text("precond-agent-order.yml"), "run",
+                          "Check out head"), 1)
+
+    def test_step_order_direction(self):
+        # T-MF59/60: exit 0 only when the step precedes every agent step.
+        # Before all agent steps (with the checkout redone): passes.
+        self.assertEqual(
+            order.verdict(_text("precond-agent-ok.yml"), "redo-workspace",
+                          "Check out head"), 0)
+        # After an agent step, between two, and with no agent step after
+        # it: the proof does not hold, as the docstring states.
+        for job in ("late", "between", "no-agent"):
+            self.assertEqual(
+                order.verdict(_text("precond-agent-order.yml"), job,
+                              "Check out head"), 1, job)
+        self.assertIn("does not hold", order.__doc__)
+        self.assertIn("no agent step comes after", order.__doc__)
+
+    def test_passes_after_remove_and_redo(self):
+        self.assertEqual(
+            order.verdict(_text("precond-agent-ok.yml"), "redo",
+                          "Check out head"), 0)
+
+    def test_passes_after_workspace_remove_and_redo(self):
+        self.assertEqual(
+            order.verdict(_text("precond-agent-ok.yml"), "redo-workspace",
+                          "Check out head"), 0)
+
+    def _evasion(self, job):
+        return order.verdict(_text("precond-agent-evasions.yml"), job,
+                             "Check out head")
+
+    def test_commented_removal_does_not_count(self):
+        # T-MF23 (a): comment lines are dropped before matching.
+        self.assertEqual(self._evasion("commented"), 1)
+
+    def test_removal_of_another_path_does_not_count(self):
+        # T-MF23 (b): the removal must target the checkout.
+        self.assertEqual(self._evasion("other-path"), 1)
+        wanted = order.targets("- uses: actions/checkout@v5\n  with:\n"
+                               "    path: ./work/  # here")
+        self.assertEqual(wanted, {"$GITHUB_WORKSPACE", "work",
+                                  "$GITHUB_WORKSPACE/work"})
+        self.assertIsNone(order.removes("- run: rm -rf work-old", wanted))
+        self.assertIsNone(order.removes("- run: rm -r work", wanted))
+        self.assertEqual(order.removes("- run: rm -rf ./work", wanted),
+                         order.REMOVES)
+        self.assertEqual(order.removes(
+            '- run: |\n    rm -fr "${GITHUB_WORKSPACE}/work"', wanted),
+            order.REMOVES)
+
+    def test_uses_text_in_a_string_is_not_a_checkout(self):
+        # T-MF23 (c): only a real `uses:` key at the step's key column.
+        self.assertEqual(self._evasion("string-uses"), 1)
+        self.assertFalse(order.is_checkout(
+            "- name: x\n  run: |\n    uses: actions/checkout@v5"))
+        self.assertTrue(order.is_checkout(
+            "- name: x\n  uses: actions/checkout@v5 # pinned"))
+
+    def test_local_composite_is_a_possible_agent(self):
+        # T-MF23 (d): `uses: ./...` can wrap an agent.
+        self.assertEqual(self._evasion("local-agent"), 1)
+        self.assertTrue(order.is_agent("- uses: ./.github/actions/x"))
+
+    def test_echoed_removal_does_not_count(self):
+        # T-MF31: `rm` must be the command word, not an echo argument or
+        # text inside a string.
+        self.assertEqual(self._evasion("echoed"), 1)
+        wanted = {"$GITHUB_WORKSPACE"}
+        for text in ('- run: echo rm -rf "$GITHUB_WORKSPACE"',
+                     '- run: printf "%s" rm -rf "$GITHUB_WORKSPACE"',
+                     '- run: echo "x; rm -rf $GITHUB_WORKSPACE"',
+                     "- name: rm -rf $GITHUB_WORKSPACE\n  run: true"):
+            self.assertIsNone(order.removes(text, wanted), text)
+        for text in ('- run: rm -rf "$GITHUB_WORKSPACE"',
+                     '- run: |\n    set -e\n    rm -rf "$GITHUB_WORKSPACE"',
+                     '- run: |\n    cd /tmp\n    sudo rm -rf "$GITHUB_WORKSPACE"',
+                     '- run: X=1 rm -rf "$GITHUB_WORKSPACE"'):
+            self.assertEqual(order.removes(text, wanted), order.REMOVES, text)
+
+    def test_guarded_removal_does_not_count(self):
+        # T-MF32/T-MF90: a removal step carrying any `if:` is unproven.
+        self.assertEqual(self._evasion("if-false"), UNPROVEN)
+        self.assertEqual(self._evasion("if-guarded"), UNPROVEN)
+        self.assertEqual(order.removes(
+            '- name: Clean\n  if: always()\n  run: rm -rf "$GITHUB_WORKSPACE"',
+            {"$GITHUB_WORKSPACE"}), order.UNPROVEN)
+
+    def _clean_job(self, clean):
+        """A job: checkout, a `Clean` step built from `clean` (lines at the
+        step's key column), a redo checkout, then an agent step."""
+        return ("on: workflow_dispatch\njobs:\n  run:\n"
+                "    runs-on: ubuntu-latest\n    steps:\n"
+                "      - name: Check out head\n"
+                "        uses: actions/checkout@v5\n"
+                "      - name: Clean\n" + clean +
+                "      - name: Check out again\n"
+                "        uses: actions/checkout@v5\n"
+                "      - name: Agent\n"
+                "        uses: anthropics/claude-code-action@v1\n")
+
+    def test_conditional_removal_shapes_are_unproven(self):
+        # T-MF90/91: an `rm` that is not its own unconditional command may
+        # not run, so the verdict is unproven, never a pass. Each of these
+        # passed (exit 0) before T-MF90.
+        ws = '"$GITHUB_WORKSPACE"'
+        for clean in (
+                "        run: test -n x && rm -rf {0}\n".format(ws),
+                "        run: test -n x || rm -rf {0}\n".format(ws),
+                "        run: |\n          test -n x &&\n"
+                "            rm -rf {0}\n".format(ws),
+                "        run: |\n          test -n x \\\n"
+                "            && rm -rf {0}\n".format(ws),
+                "        run: |\n          if test -n x; then\n"
+                "            rm -rf {0}\n          fi\n".format(ws),
+                "        run: |\n          if test -n x\n          then\n"
+                "            rm -rf {0}\n          fi\n".format(ws),
+                "        run: |\n          for d in a; do\n"
+                "            rm -rf {0}\n          done\n".format(ws),
+                "        run: rm -rf {0} &\n".format(ws),
+                "        run: true; rm -rf {0}\n".format(ws),
+                "        run: |\n          set +e\n"
+                "          rm -rf {0}\n".format(ws),
+                "        continue-on-error: true\n"
+                "        run: rm -rf {0}\n".format(ws),
+                "        continue-on-error: false\n"
+                "        run: rm -rf {0}\n".format(ws),
+                "        if: always()\n        run: rm -rf {0}\n".format(ws),
+                "        if: github.event_name == 'push'\n"
+                "        run: rm -rf {0}\n".format(ws),
+                "        shell: pwsh\n        run: rm -rf {0}\n".format(ws)):
+            self.assertEqual(order.verdict(self._clean_job(clean), "run",
+                                           "Check out head"),
+                             UNPROVEN, clean)
+        # A bare unconditional removal still counts, alone or in a block.
+        for clean in ("        run: rm -rf {0}\n".format(ws),
+                      "        shell: bash\n        run: |\n"
+                      "          echo cleaning\n          rm -rf {0}\n"
+                      "          echo done\n".format(ws),
+                      "        run: |\n          if test -n x; then\n"
+                      "            echo y\n          fi\n"
+                      "          rm -rf {0}\n".format(ws)):
+            self.assertEqual(order.verdict(self._clean_job(clean), "run",
+                                           "Check out head"), 0, clean)
+
+    def test_unconditional_removal_after_a_conditional_one_counts(self):
+        # A conditional removal does not hide a later unconditional one.
+        ws = '"$GITHUB_WORKSPACE"'
+        text = self._clean_job(
+            "        run: test -n x && rm -rf {0}\n"
+            "      - name: Clean again\n"
+            "        run: rm -rf {0}\n".format(ws))
+        self.assertEqual(order.verdict(text, "run", "Check out head"), 0)
+
+    @staticmethod
+    def _redo_job(first_with="", redo_keys="", redo_with=""):
+        return ("on: workflow_dispatch\njobs:\n  run:\n"
+                "    runs-on: ubuntu-latest\n    steps:\n"
+                "      - name: Check out head\n"
+                "        uses: actions/checkout@v5\n" + first_with +
+                "      - name: Clean\n"
+                "        run: rm -rf \"$GITHUB_WORKSPACE\"\n"
+                "      - name: Check out again\n" + redo_keys +
+                "        uses: actions/checkout@v5\n" + redo_with +
+                "      - name: Agent\n"
+                "        uses: anthropics/claude-code-action@v1\n")
+
+    def test_later_checkout_counts_only_when_provable(self):
+        # T-MF68/70: a redo with an `if:`, with `continue-on-error`, or of
+        # another repository or ref is not counted; the shape is unproven.
+        self.assertEqual(order.UNPROVEN_EXIT, UNPROVEN)
+        self.assertEqual(order.verdict(self._redo_job(), "run",
+                                       "Check out head"), 0)
+        same = ("        with:\n          repository: o/r\n"
+                "          ref: main  # pinned\n")
+        self.assertEqual(order.verdict(self._redo_job(
+            same, "", same.replace("main  # pinned", "'main'")), "run",
+            "Check out head"), 0)
+        for keys, redo_with, first_with in (
+                ("        if: always()\n", "", ""),
+                ("        if: false\n", "", ""),
+                ("        continue-on-error: true\n", "", ""),
+                ("        continue-on-error: false\n", "", ""),
+                ("", "        with:\n          repository: other/repo\n", ""),
+                ("", "        with:\n          ref: other\n", ""),
+                ("", "", "        with:\n          ref: ${{ github.head_ref }}\n"),
+                ("", "        with:\n          ref: a\n",
+                 "        with:\n          ref: b\n")):
+            text = self._redo_job(first_with, keys, redo_with)
+            self.assertEqual(order.verdict(text, "run", "Check out head"),
+                             UNPROVEN, (keys, redo_with, first_with))
+        self.assertFalse(order.redoes(
+            "- uses: actions/checkout@v5\n  if: always()",
+            "- uses: actions/checkout@v5"))
+        self.assertTrue(order.redoes("- uses: actions/checkout@v5",
+                                     "- uses: actions/checkout@v5"))
+
+    def _composite_root(self, actions):
+        """A temp root with `.github/actions/<name>/action.yml` = text for
+        each (name, text); text None makes the directory only."""
+        import shutil
+        import tempfile
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        for name, text in actions:
+            d = Path(tmp) / ".github" / "actions" / name
+            d.mkdir(parents=True, exist_ok=True)
+            if text is not None:
+                (d / "action.yml").write_text(text, encoding="utf-8")
+        return tmp
+
+    HELPER = ("name: helper\nruns:\n  using: composite\n  steps:\n"
+              "    - name: Note\n      shell: bash\n      run: echo ok\n"
+              "    - uses: actions/upload-artifact@v4\n")
+    WRAPS = ("name: wraps\nruns:\n  using: composite\n  steps:\n"
+             "    - uses: anthropics/claude-code-action@v1\n")
+    NESTED = ("name: nested\nruns:\n  using: composite\n  steps:\n"
+              "    - uses: ./.github/actions/wraps\n")
+
+    def _helper_first(self, name):
+        return ("on: workflow_dispatch\njobs:\n  run:\n"
+                "    runs-on: ubuntu-latest\n    steps:\n"
+                "      - name: Helper\n"
+                "        uses: ./.github/actions/{0}\n".format(name)
+                + self._redo_job().split("    steps:\n", 1)[1])
+
+    def test_helper_composite_is_not_an_agent(self):
+        # T-MF109 (i): a remove-and-redo after a helper composite that runs
+        # no agent (watch-guard, metrics-summary, ...) is proven.
+        root = self._composite_root([("helper", self.HELPER)])
+        text = self._helper_first("helper")
+        self.assertEqual(order.verdict(text, "run", "Check out head", root),
+                         0)
+        # The real helpers in this repository run no agent.
+        for name in ("wing-commander-watch-guard",
+                     "wing-commander-metrics-summary"):
+            if (REPO / ".github" / "actions" / name).is_dir():
+                self.assertFalse(order.is_agent(
+                    "- uses: ./.github/actions/{0}".format(name),
+                    str(REPO)), name)
+        # The CLI reads composites from --root.
+        (Path(root) / "w.yml").write_text(text, encoding="utf-8")
+        self.assertEqual(order.main(["--workflow", "w.yml", "--job", "run",
+                                     "--step", "Check out head",
+                                     "--root", root]), 0)
+
+    def test_composite_wrapping_an_agent_is_an_agent(self):
+        # T-MF109 (ii): a local composite that wraps claude-code-action,
+        # directly or through a nested local composite, is an agent; run
+        # before the named step, the proof does not hold.
+        root = self._composite_root([("wraps", self.WRAPS),
+                                     ("nested", self.NESTED)])
+        for name in ("wraps", "nested"):
+            self.assertTrue(order.is_agent(
+                "- uses: ./.github/actions/{0}".format(name), root), name)
+            self.assertEqual(order.verdict(self._helper_first(name), "run",
+                                           "Check out head", root), 1, name)
+
+    def test_unreadable_composite_stays_an_agent(self):
+        # T-MF109 (iii): missing, unparseable, outside .github/actions, or
+        # self-including: an agent, so the result is never a pass.
+        selfref = ("name: s\nruns:\n  using: composite\n  steps:\n"
+                   "    - uses: ./.github/actions/selfref\n")
+        root = self._composite_root([
+            ("nofile", None), ("notcomposite", "name: n\nruns:\n"
+                               "  using: node20\n  main: x.js\n"),
+            ("selfref", selfref)])
+        for value in ("./.github/actions/missing", "./.github/actions/nofile",
+                      "./.github/actions/notcomposite",
+                      "./.github/actions/selfref", "./elsewhere/x"):
+            self.assertTrue(order.is_agent("- uses: " + value, root), value)
+            text = self._helper_first(value[len("./.github/actions/"):]) \
+                if value.startswith("./.github/actions/") else None
+            if text is not None:
+                self.assertNotEqual(order.verdict(text, "run",
+                                                  "Check out head", root),
+                                    0, value)
+        # No root to read from: every local composite is an agent.
+        self.assertTrue(order.is_agent("- uses: ./.github/actions/helper"))
+
+    def test_composite_resolution_has_one_home(self):
+        # T-MF108: both preconditions resolve composites through
+        # _workflow.composite, not a pasted copy.
+        self.assertIs(cache._local_dir, order._workflow._local_dir)
+        self.assertIs(cache._composite_runs, order._workflow._composite_runs)
+
+    def test_main_reports_unproven(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "w.yml").write_text(self._redo_job(
+                "", "        if: always()\n"), encoding="utf-8")
+            self.assertEqual(order.main(["--workflow", "w.yml", "--job", "run",
+                                         "--step", "Check out head",
+                                         "--root", tmp]), UNPROVEN)
+
+    def test_missing_step_unevaluable(self):
+        self.assertEqual(
+            order.verdict(_text("precond-agent-ok.yml"), "redo", "nope"), 2)
+
+    def test_ambiguous_step_name_unevaluable(self):
+        # T-MF34: two steps of the same name resolve to neither, and the
+        # precondition CLI exits 2; a unique name still resolves.
+        text = ("on: workflow_dispatch\njobs:\n  run:\n"
+                "    runs-on: ubuntu-latest\n    steps:\n"
+                "      - name: Check out head\n"
+                "        uses: actions/checkout@v5\n"
+                "      - name: Check out head\n"
+                "        uses: actions/checkout@v5\n"
+                "      - name: Solo\n        run: true\n")
+        steps = order._workflow.job_steps(text, "run")
+        self.assertIsNone(order._workflow.find_step(steps, "Check out head"))
+        self.assertEqual(order._workflow.find_step(steps, "Solo"), 2)
+        self.assertEqual(order.verdict(text, "run", "Check out head"), 2)
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "w.yml").write_text(text, encoding="utf-8")
+            self.assertEqual(order.main(["--workflow", "w.yml", "--job", "run",
+                                         "--step", "Check out head",
+                                         "--root", tmp]), 2)
+            self.assertEqual(order.main(["--workflow", "w.yml", "--job", "run",
+                                         "--step", "Solo", "--root", tmp]), 1)
+            # (resolved, so not 2; no agent step follows it, so 1: T-MF59)
+
+
+class ExpressionIsGenerated(unittest.TestCase):
+    def test_passes_on_generated_values(self):
+        self.assertEqual(
+            expr.verdict(_text("precond-expr-title.yml"), "run", "Generated"),
+            0)
+
+    def test_fails_on_user_text(self):
+        self.assertEqual(
+            expr.verdict(_text("precond-expr-title.yml"), "run", "Title"), 1)
+
+    def test_missing_job_unevaluable(self):
+        self.assertEqual(
+            expr.verdict(_text("precond-expr-title.yml"), "x", "Title"), 2)
+
+    WF = ("on: workflow_dispatch\njobs:\n  run:\n    runs-on: ubuntu-latest\n"
+          "    steps:\n{0}")
+
+    def test_only_run_script_is_scanned(self):
+        # T-MF111: an expression in `name:`, `if:` or `with:` never reaches
+        # the shell, so it does not fail the proof of the run script.
+        step = ("      - name: Safe ${{ github.event.issue.title }}\n"
+                "        id: safe\n"
+                "        if: ${{ github.event.issue.title != 'x' }}\n"
+                "        with:\n"
+                "          note: ${{ github.event.pull_request.body }}\n"
+                "        run: |\n"
+                "          echo \"${{ github.run_id }}\"\n")
+        text = self.WF.format(step)
+        self.assertEqual(expr.verdict(text, "run", "safe"), 0)
+
+    def test_env_feeding_script_must_be_generated(self):
+        bad = ("      - name: S\n"
+               "        env:\n"
+               "          TITLE: ${{ github.event.issue.title }}\n"
+               "        run: echo \"${{ github.sha }} $TITLE\"\n")
+        self.assertEqual(expr.verdict(self.WF.format(bad), "run", "S"), 1)
+        good = bad.replace("github.event.issue.title", "github.run_id")
+        self.assertEqual(expr.verdict(self.WF.format(good), "run", "S"), 0)
+        inline = ("      - name: S\n"
+                  "        env: {TITLE: \"${{ github.head_ref }}\"}\n"
+                  "        run: echo \"${{ github.sha }} $TITLE\"\n")
+        self.assertEqual(expr.verdict(self.WF.format(inline), "run", "S"), 1)
+
+    def test_run_block_comment_line_is_scanned(self):
+        # A `#` line inside the run block is script text GitHub still
+        # expands, so it is scanned.
+        step = ("      - name: S\n"
+                "        run: |\n"
+                "          # ${{ github.event.issue.title }}\n"
+                "          echo \"${{ github.sha }}\"\n")
+        self.assertEqual(expr.verdict(self.WF.format(step), "run", "S"), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

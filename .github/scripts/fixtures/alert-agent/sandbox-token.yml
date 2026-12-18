@@ -1,0 +1,12 @@
+jobs:
+  sandbox:
+    permissions: {}
+    timeout-minutes: 15
+    outputs:
+      v0: ${{ matrix.p.slot == 0 && format('{0}:{1}:{2}', matrix.p.key, matrix.p.entry, steps.run.outcome) || '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: run
+        run: python3 .github/scripts/alert_proposals_precondition.py run
+        env:
+          GH_TOKEN: ${{ github.token }}

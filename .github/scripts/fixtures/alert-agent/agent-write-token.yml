@@ -1,0 +1,9 @@
+jobs:
+  agent:
+    permissions: {}
+    steps:
+      - uses: actions/create-github-app-token@v3
+      - uses: ./.github/actions/wing-commander-turn-ceiling
+        with:
+          intended-turns: '40'
+      - run: echo --max-turns ${{ steps.ceiling.outputs.ceiling }}
