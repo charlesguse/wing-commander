@@ -370,7 +370,7 @@ jobs:
   # anything but `success` is not proven (T-MF125).
   sandbox:
     needs: precondition
-    if: ${{ needs.precondition.outputs.matrix != '[]' && needs.precondition.outputs.matrix != '' }}
+    if: ${{ !cancelled() && needs.precondition.outputs.matrix != '[]' && needs.precondition.outputs.matrix != '' }}
     permissions: {}
     runs-on: ubuntu-latest
     timeout-minutes: 15
