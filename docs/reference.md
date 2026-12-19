@@ -401,7 +401,10 @@ precondition timeout (`RUN_TIMEOUT` in `alert_proposals_precondition.py`,
 job's outputs. Anything but `success` (a fail, a timeout, a skipped or
 faulted leg) is not proven: a failure retried on the next run, never a
 draft. A register-entry draft opens only from the same base commit the
-sandbox ran on. The runbook the agent reads
+sandbox ran on. Each handoff artifact is read only when its sha256 matches
+the one its producing job recorded in its outputs; a mismatch fails closed.
+A failed fetch of the previous settled-class record selects nothing that
+run. The runbook the agent reads
 is `docs/alerts-runbook.md`.
 
 The feature lifecycle has no pause variable. To stop one lifecycle, close its

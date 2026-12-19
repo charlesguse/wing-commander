@@ -2,7 +2,9 @@
 """The `select` job's entry point (spec 150, FR-007, FR-012a).
 
 Reads `classes.json` (from `read`) and the previous settled-class record
-(optional, $PREVIOUS_RECORD), finds open and owner-closed alert-proposal
+($PREVIOUS_RECORD, fetched by the `fetch` mode, whose status arrives as
+$PREVIOUS_FETCH: `none` on a first run; anything but `found` or `none`
+selects nothing, T-MF151), finds open and owner-closed alert-proposal
 draft PRs, and writes `selection.json` into $HANDOFF_DIR: the selected
 classes (at most CAP), skipped counts and the updated record. Stdlib only;
 GitHub I/O is `Api.proposal_prs`. No alert number in any value.
@@ -105,8 +107,92 @@ def load_record(path, dropped=None):
     return record, alert_class.RECORD_UNREADABLE not in dropped
 
 
+RECORD_ARTIFACT = "alert-settled-classes"
+FETCH_RUNS = 20  # completed runs walked back for the newest record
+FOUND, NONE, FAILED = "found", "none", "failed"
+
+
+def fetch_previous(repo, dest, run=subprocess.run):
+    """FOUND, NONE or FAILED (T-MF151): walk the newest completed runs for
+    the newest `alert-settled-classes` artifact and download it into
+    `dest`. A run that holds no such artifact (a failed or cancelled run)
+    is passed over. NONE only when every run listed was looked at, held
+    none, and the listing was not cut short at FETCH_RUNS -- that is a
+    first run. A failed listing, artifact read or download, an expired
+    artifact, or FETCH_RUNS runs with none is FAILED, never NONE."""
+    def gh(args):
+        try:
+            proc = run(["gh", *args], capture_output=True, text=True,
+                       check=False, timeout=LIST_TIMEOUT)
+        except (subprocess.SubprocessError, OSError):
+            return None
+        return proc.stdout if proc.returncode == 0 else None
+    out = gh(["run", "list", "--repo", repo, "--workflow",
+              "propose-alert-resolutions.yml", "--status", "completed",
+              "--limit", str(FETCH_RUNS), "--json", "databaseId"])
+    try:
+        ids = [r["databaseId"] for r in json.loads(out)]
+    except (TypeError, ValueError, KeyError):
+        return FAILED
+    if not all(type(i) is int for i in ids):
+        return FAILED
+    for run_id in ids:
+        out = gh(["api", "repos/{0}/actions/runs/{1}/artifacts?name={2}"
+                  .format(repo, run_id, RECORD_ARTIFACT)])
+        try:
+            arts = [a for a in json.loads(out)["artifacts"]
+                    if a.get("name") == RECORD_ARTIFACT]
+        except (TypeError, ValueError, KeyError, AttributeError):
+            return FAILED
+        if not arts:
+            continue
+        if any(a.get("expired") is not False for a in arts):
+            return FAILED
+        if gh(["run", "download", str(run_id), "--repo", repo, "--name",
+               RECORD_ARTIFACT, "--dir", dest]) is None:
+            return FAILED
+        return FOUND if os.path.isfile(
+            os.path.join(dest, "settled-classes.json")) else FAILED
+    return NONE if len(ids) < FETCH_RUNS else FAILED
+
+
+def main_fetch(env, run=subprocess.run):
+    """The fetch step: writes `status=<found|none|failed>` to
+    $GITHUB_OUTPUT. Exits 0 on a failed fetch too: select reads the status
+    and selects nothing, saying why."""
+    dest = env.get("PREVIOUS_DIR", "")
+    status = FAILED
+    if dest:
+        os.makedirs(dest, exist_ok=True)
+        status = fetch_previous(env.get("GITHUB_REPOSITORY", ""), dest, run)
+    path = env.get("GITHUB_OUTPUT", "")
+    if not path:
+        emit("**FAILED**: GITHUB_OUTPUT is empty\n", env)
+        return 1
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write("status={0}\n".format(status))
+    return 0
+
+
+def fail_closed(out_dir, why, env):
+    """Select nothing, say why, and fail the step, so no agent, publish or
+    record job runs and no empty record replaces the last good one."""
+    alert_proposal.write_handoff(
+        os.path.join(out_dir, "selection.json"),
+        {"selected": [], "skipped": {"cap": 0, "settled": 0,
+                                     "open_proposal": 0},
+         "record": alert_class.empty_record()})
+    emit(alert_proposal.assert_no_alert_numbers(
+        "## Alert proposals: select\n\n**FAILED**: {0}; nothing is "
+        "selected this run\n".format(why)), env)
+    return 1
+
+
 def main(argv=None, env=None, api=None):
     env = os.environ if env is None else env
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "fetch":
+        return main_fetch(env)
     out_dir = env.get("HANDOFF_DIR", "")
     if not out_dir:
         emit("**FAILED**: HANDOFF_DIR is empty\n", env)
@@ -124,22 +210,28 @@ def main(argv=None, env=None, api=None):
         emit("**FAILED**: proposal PR listing failed\n",
              env)
         return 1
+    # T-MF151: "no previous run" is the fetch step's `none`; anything but
+    # `found` or `none` (a failed fetch, or no status at all) selects
+    # nothing, so a settled class is never selected again for want of it.
+    fetched = env.get("PREVIOUS_FETCH", "")
+    previous = env.get("PREVIOUS_RECORD", "")
+    if fetched not in (FOUND, NONE):
+        return fail_closed(out_dir, "the previous settled-class record "
+                           "could not be fetched (status: {0})".format(
+                               fetched or "unset"), env)
+    if fetched == FOUND and not (previous and os.path.exists(previous)):
+        return fail_closed(out_dir, "the fetched settled-class record is "
+                           "missing", env)
+    if fetched == NONE:
+        previous = ""  # a first run: whatever is at the path is not ours
     dropped = []
-    record, ok = load_record(env.get("PREVIOUS_RECORD", ""), dropped)
+    record, ok = load_record(previous, dropped)
     if not ok:
         # T-MF129: fail closed. An unreadable record selects nothing, and
         # the step fails, so no agent, publish or record job runs and no
         # empty record replaces the damaged one as the newest artifact.
-        alert_proposal.write_handoff(
-            os.path.join(out_dir, "selection.json"),
-            {"selected": [], "skipped": {"cap": 0, "settled": 0,
-                                         "open_proposal": 0},
-             "record": alert_class.empty_record()})
-        emit(alert_proposal.assert_no_alert_numbers(
-            "## Alert proposals: select\n\n**FAILED**: the previous "
-            "settled-class record is unreadable ({0}); nothing is selected "
-            "this run\n".format("; ".join(dropped))), env)
-        return 1
+        return fail_closed(out_dir, "the previous settled-class record is "
+                           "unreadable ({0})".format("; ".join(dropped)), env)
     if classes:
         # No classes (kill switch, or nothing open) must not wipe the record.
         record = alert_class.prune(record, classes)

@@ -20,8 +20,13 @@ FR-010, FR-015, US4). Asserts, on the parsed workflow:
     only from `needs.sandbox.outputs` bound to the precondition matrix (no
     verdicts file anywhere, T-MF126), and does not require a successful
     precondition or sandbox job (T-MF130); checks out the sandbox's base
-    commit and hands it to its script (T-MF142); exposes `reached` from
-    its draft step's outcome alone, which `record` reads (T-MF139);
+    commit and hands it to its script (T-MF142);
+  - every artifact a trusted job consumes has its sha256 in the producing
+    job's outputs and is handed to the consumer's script (T-MF148/149);
+    no job that runs untrusted code uploads an artifact (T-MF150); a job
+    that mints an App token runs the watch guard first and gates the mint
+    on the kill switch (T-MF154); select's previous-record fetch swallows
+    no failure and select reads its status (T-MF151);
   - no fork checkout; `security-events: write` appears in no job here (it
     belongs to dismiss-decided-alerts.yml's `dismiss` job alone);
   - each job's script and the artifact name `alert-settled-classes`;
@@ -244,29 +249,136 @@ def publish_base_ok(job):
             and base_dir.rstrip("/").endswith("/" + base_path.strip("/")))
 
 
-# T-MF139: publish's `reached` output is built only from the draft step's
-# outcome, and the record step reads it.
-_REACHED = re.compile(r"steps\.([A-Za-z0-9_-]+)\.outcome")
+def _steps(job):
+    return [s for s in job.get("steps") or [] if isinstance(s, dict)]
 
 
-def publish_reached_ok(job):
-    """True when publish's `reached` output derives only from the outcome
-    of the step that runs its script."""
-    steps = [s for s in job.get("steps") or [] if isinstance(s, dict)]
-    ids = [s.get("id") for s in steps
-           if SCRIPTS["publish"] in str(s.get("run", ""))]
-    value = str((job.get("outputs") or {}).get("reached", ""))
-    refs = set(_REACHED.findall(value))
-    return (len(ids) == 1 and bool(ids[0]) and refs == {ids[0]}
-            and "outputs." not in value)
+def _flat(value):
+    return re.sub(r"\s+", "", str(value))
 
 
-def record_reached_ok(job):
-    """True when the record step reads publish's `reached` output."""
-    return any(
-        str((s.get("env") or {}).get("PUBLISH_REACHED", "")).replace(" ", "")
-        == "${{needs.publish.outputs.reached}}"
-        for s in job.get("steps") or [] if isinstance(s, dict))
+DIGEST_SCRIPT = "alert_artifact_digest.py"
+
+
+def _digest_output_ok(job, name):
+    """True when job output `name` is `steps.<id>.outputs.<name>` of a step
+    that runs the digest script."""
+    m = re.fullmatch(r"\$\{\{steps\.([A-Za-z0-9_-]+)\.outputs\." +
+                     re.escape(name) + r"\}\}",
+                     _flat((job.get("outputs") or {}).get(name, "")))
+    return bool(m) and any(
+        s.get("id") == m.group(1) and DIGEST_SCRIPT in str(s.get("run", ""))
+        and name + "=" in str(s.get("run", "")) for s in _steps(job))
+
+
+def _env_is(job, script, name, want):
+    """True when the step running `script` sets env `name` to `want`."""
+    runs = [s for s in _steps(job) if script in str(s.get("run", ""))]
+    return bool(runs) and all(
+        _flat((s.get("env") or {}).get(name, "")) == _flat(want)
+        for s in runs)
+
+
+_AGENT_DIGEST = re.compile(r"^d([0-9])$")
+
+
+def agent_digests_ok(job):
+    """True when the agent job outputs d0..d9, each guarded by its own
+    matrix slot and built from the digest step's sha256 output alone."""
+    outputs = job.get("outputs") or {}
+    if sorted(outputs) != ["d{0}".format(n) for n in range(10)]:
+        return False
+    ids = {s.get("id") for s in _steps(job)
+           if DIGEST_SCRIPT in str(s.get("run", ""))}
+    for name, value in outputs.items():
+        n = _AGENT_DIGEST.match(name).group(1)
+        flat = _flat(value)
+        refs = set(re.findall(r"steps\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_.-]+)",
+                              flat))
+        if re.findall(r"matrix\.cls\.slot==([0-9])", flat) != [n] \
+                or len(refs) != 1 or next(iter(refs))[1] != "outputs.sha256" \
+                or next(iter(refs))[0] not in ids:
+            return False
+    return True
+
+
+def digest_problems(jobs):
+    """T-MF148/T-MF149: every artifact a trusted job consumes has its
+    sha256 in the producing job's outputs, and each consumer's script is
+    handed that output."""
+    j = {n: jobs.get(n) or {} for n in JOBS}
+    sel_sha = "${{ needs.select.outputs.selection_sha256 }}"
+    digests = "${{ toJSON(needs.agent.outputs) }}"
+    checks = [
+        _digest_output_ok(j["select"], "selection_sha256"),
+        agent_digests_ok(j["agent"]),
+        _digest_output_ok(j["publish"], "outcomes_sha256"),
+        _env_is(j["precondition"], SCRIPTS["precondition"],
+                "PROPOSAL_DIGESTS", digests),
+        _env_is(j["sandbox"], "alert_proposals_precondition.py prepare",
+                "PROPOSAL_SHA256", "${{ matrix.p.sha }}"),
+        _env_is(j["publish"], SCRIPTS["publish"], "SELECTION_SHA256",
+                sel_sha),
+        _env_is(j["publish"], SCRIPTS["publish"], "PROPOSAL_DIGESTS",
+                digests),
+        _env_is(j["record"], SCRIPTS["record"], "SELECTION_SHA256", sel_sha),
+        _env_is(j["record"], SCRIPTS["record"], "OUTCOMES_SHA256",
+                "${{ needs.publish.outputs.outcomes_sha256 }}"),
+    ]
+    return [] if all(checks) else ["artifact-digests"]
+
+
+# T-MF150: a job that runs untrusted code -- the proposed precondition, by
+# its run text, or any container run -- uploads no artifact.
+UNTRUSTED_MARKERS = (UNTRUSTED_RUN, "docker run", "podman run")
+
+
+def untrusted_upload_jobs(jobs):
+    """Names of jobs that run untrusted code and also upload an artifact."""
+    out = []
+    for name, job in (jobs or {}).items():
+        steps = _steps(job if isinstance(job, dict) else {})
+        if any(m in str(s.get("run", "")) for s in steps
+               for m in UNTRUSTED_MARKERS) and any(
+                   "upload-artifact" in str(s.get("uses", "")) for s in steps):
+            out.append(name)
+    return out
+
+
+PAUSE_CHECK = "vars.WING_COMMANDER_ALERT_AGENT_PAUSED != 'true'"
+
+
+def mint_order_ok(job):
+    """T-MF154: in a job that mints an App token, the default-branch watch
+    guard runs before every mint, and every mint is gated on the kill
+    switch."""
+    steps = _steps(job)
+    mints = [i for i, s in enumerate(steps)
+             if "create-github-app-token" in str(s.get("uses", ""))]
+    guards = [i for i, s in enumerate(steps)
+              if str(s.get("uses", "")).endswith("wing-commander-watch-guard")]
+    return all(guards and min(guards) < i
+               and PAUSE_CHECK in re.sub(r"\s+", " ",
+                                         str(steps[i].get("if", "")))
+               for i in mints)
+
+
+def select_fetch_ok(job):
+    """T-MF151: the previous-record fetch swallows no failure (`|| true`),
+    and the select step reads the fetch step's status."""
+    steps = _steps(job)
+    fetch = [s for s in steps
+             if re.search(r"alert_proposals_select\.py\s+fetch\b",
+                          str(s.get("run", "")))]
+    if len(fetch) != 1 or not fetch[0].get("id"):
+        return False
+    if any("|| true" in str(s.get("run", "")) for s in steps):
+        return False
+    want = _flat("${{{{ steps.{0}.outputs.status }}}}".format(fetch[0]["id"]))
+    selects = [s for s in steps if str(s.get("run", "")).strip()
+               .endswith("alert_proposals_select.py")]
+    return len(selects) == 1 and _flat(
+        (selects[0].get("env") or {}).get("PREVIOUS_FETCH", "")) == want
 
 
 def _rules(spec):
@@ -402,8 +514,10 @@ def check_job(name, job, wf_text=""):
             out.append("publish-gating")
         if not publish_base_ok(job):
             out.append("publish-base")
-        if not publish_reached_ok(job):
-            out.append("publish-reached")
+    if name == "select" and not select_fetch_ok(job):
+        out.append("select-fetch")
+    if "create-github-app-token" in text and not mint_order_ok(job):
+        out.append("mint-order")
     if name == "record":
         # T-MF16: record runs whenever select succeeded, even when
         # precondition or publish failed or was skipped.
@@ -421,8 +535,6 @@ def check_job(name, job, wf_text=""):
         if uploads and not all("!cancelled()" in str(s.get("if", ""))
                                for s in uploads):
             out.append("record-gating")
-        if not record_reached_ok(job):
-            out.append("record-reached")
     if name in SCRIPTS and SCRIPTS[name] not in text:
         out.append("script-" + name)
     return out
@@ -435,6 +547,9 @@ def check_workflow(wf):
         problems.append("jobs")
     for name, job in jobs.items():
         problems += check_job(name, job, _text(jobs))
+    problems += digest_problems(jobs)
+    if untrusted_upload_jobs(jobs):
+        problems.append("untrusted-no-upload")
     if "alert-settled-classes" not in _text(jobs):
         problems.append("settled-artifact-name")
     return problems

@@ -13,6 +13,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import alert_artifact_digest as digest  # noqa: E402
 import alert_class  # noqa: E402
 import alert_proposal  # noqa: E402
 from wc_decided_alert_register import emit  # noqa: E402
@@ -32,32 +33,20 @@ def apply(record, outcomes, now):
     return record
 
 
-PUBLISH_RAN = ("success", "failure")
-
-
-def missing_outcomes(selected, outcomes, publish_result):
-    """One `failure` outcome for each selected class publish wrote no
-    outcome for -- but only when the publish job ran (its result is
-    `success` or `failure`). A `skipped` or `cancelled` publish, or an
-    unknown result, counts nothing (T-MF118, revising T-MF112)."""
-    if publish_result not in PUBLISH_RAN:
-        return []
+def missing_outcomes(selected, outcomes, attempted):
+    """One `failure` outcome for each selected class that publish began
+    (`attempted`, written before each class is judged) yet wrote no
+    outcome for (T-MF152, replacing T-MF118 and T-MF139). A class publish
+    never began -- an early exit, a crash on an earlier class, a lost runner
+    -- counts nothing, so runs that exit early settle no class."""
+    began = {(a.get("class_key"), a.get("fingerprint")) for a in attempted
+             if isinstance(a, dict)}
     have = {(o.get("class_key"), o.get("fingerprint")) for o in outcomes
             if isinstance(o, dict)}
     return [{"class_key": c["class_key"], "fingerprint": c["fingerprint"],
              "outcome": "failure"} for c in selected or []
-            if (c["class_key"], c["fingerprint"]) not in have]
-
-
-def absent_outcomes(selected, publish_result, reached):
-    """The failures counted when there is no `outcomes.json` at all: one per
-    selected class, but only when publish reached its "Open draft pull
-    requests" step (`reached` is "true", the publish job's `reached`
-    output, T-MF139). A publish that failed before that step -- token mint,
-    checkout, a lost runner -- counts nothing against any class."""
-    if reached != "true":
-        return []
-    return missing_outcomes(selected, [], publish_result)
+            if (c["class_key"], c["fingerprint"]) in began
+            and (c["class_key"], c["fingerprint"]) not in have]
 
 
 def counts(skipped, outcomes):
@@ -105,48 +94,54 @@ def main(argv=None, env=None):
     if not out_dir or not rec_dir:
         emit("**FAILED**: HANDOFF_DIR or RECORD_DIR is empty\n", env)
         return 1
+    selection = os.path.join(out_dir, "selection.json")
+    # T-MF149: both handoffs are read only when they are the files select
+    # and publish uploaded (their digests in those jobs' outputs).
+    why = digest.mismatch(selection, env.get("SELECTION_SHA256", ""))
+    if why:
+        emit("**FAILED**: the selection was refused ({0}); no record is "
+             "written\n".format(why), env)
+        return 1
     try:
         sel = alert_proposal.read_handoff(
-            os.path.join(out_dir, "selection.json"),
-            ["selected", "skipped", "record"])
+            selection, ["selected", "skipped", "record"])
     except alert_proposal.HandoffError as exc:
         emit("**FAILED**: {0}\n".format(exc), env)
         return 1
     dropped = []
     record = alert_class.read_record(sel["record"], dropped)
     outcomes_path = os.path.join(out_dir, "outcomes.json")
-    publish = env.get("PUBLISH_RESULT", "")
-    note, status = "", 0
+    note, status, missing = "", 0, []
     if not os.path.exists(outcomes_path):
-        # No outcomes file. Only a publish job that ran (success or
-        # failure) AND reached its "Open draft pull requests" step, yet
-        # wrote none, counts a failure for each class select chose
-        # (T-MF118, T-MF139): two such runs settle it (FR-012b). A skipped
-        # or cancelled publish, or one that failed before that step, counts
-        # nothing, and the class is retried next run.
+        # No outcomes file: publish exited before it began any class (bad
+        # input, a refused selection, a failed checkout, a lost runner).
+        # Nothing is counted against any class (T-MF152), and with classes
+        # selected the run fails visibly here as well.
         outcomes = []
-        reached = env.get("PUBLISH_REACHED", "")
-        missing = absent_outcomes(sel["selected"], publish, reached)
-        note = ("- outcomes: none written by a publish job that reached its "
-                "draft step; each selected class counted as a failure\n"
-                if missing else
-                "- outcomes: none (publish {0}, draft step {1}; no failure "
-                "counted)\n".format(publish or "result unknown",
-                                    "reached" if reached == "true"
-                                    else "not reached"))
+        if sel["selected"]:
+            status = 1
+            note = ("**FAILED**: publish wrote no outcomes; no class was "
+                    "attempted and no failure is counted\n")
+        else:
+            note = "- outcomes: none (nothing selected)\n"
     else:
+        why = digest.mismatch(outcomes_path, env.get("OUTCOMES_SHA256", ""))
         try:
-            outcomes = alert_proposal.read_handoff(
-                outcomes_path, ["outcomes"])["outcomes"]
+            if why:
+                raise alert_proposal.HandoffError(
+                    "refused ({0})".format(why))
+            data = alert_proposal.read_handoff(
+                outcomes_path, ["outcomes", "attempted"])
         except alert_proposal.HandoffError as exc:
             outcomes, status = [], 1
             note = "**FAILED**: outcomes {0}; select's record is kept\n".format(
                 exc)
-            missing = []
         else:
-            missing = missing_outcomes(sel["selected"], outcomes, publish)
+            outcomes = data["outcomes"]
+            missing = missing_outcomes(sel["selected"], outcomes,
+                                       data["attempted"])
             if missing:
-                note = ("- outcomes: {0} selected class(es) had no outcome "
+                note = ("- outcomes: {0} attempted class(es) had no outcome "
                         "and were counted as failures\n".format(len(missing)))
     outcomes = outcomes + missing
     if dropped:

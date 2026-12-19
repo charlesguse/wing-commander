@@ -6,7 +6,10 @@ For each selected class it reads the agent's proposal as data
 (alert_proposal.check), the sandbox verdict for a register entry (only from
 the sandbox job's outputs, `sandbox_passes`), and opens a DRAFT pull
 request only. It never merges, approves or dismisses.
-Writes `outcomes.json` into $HANDOFF_DIR: one outcome per selected class:
+The selection and each proposal are read only when their sha256 matches
+the producing job's output (alert_artifact_digest, T-MF149).
+Writes `outcomes.json` into $HANDOFF_DIR as it goes (T-MF153):
+`attempted`, each class it began, and `outcomes`, one per class finished:
   proposed-remediation | proposed-register | needs-owner |
   failure | settle:<reason> | publish-failed (changes no record) |
   already-open | already-merged (a PR holds the branch: nothing pushed,
@@ -23,6 +26,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import alert_artifact_digest as digest  # noqa: E402
 import alert_proposal  # noqa: E402
 from wc_decided_alert_register import emit  # noqa: E402
 
@@ -199,7 +203,8 @@ def sandbox_passes(plan_text, outputs_text, dropped=None):
         return {}
     out, seen = {}, {}
     for n, leg in enumerate(legs):
-        ok = (isinstance(leg, dict) and set(leg) == {"slot", "key", "entry"}
+        ok = (isinstance(leg, dict)
+              and set(leg) == {"slot", "key", "entry", "sha"}
               and type(leg["slot"]) is int and 0 <= leg["slot"] < SLOTS
               and leg["slot"] == n and isinstance(leg["key"], str)
               and _KEY.fullmatch(leg["key"]) is not None
@@ -232,7 +237,71 @@ def base_matches(api, base):
         return False
 
 
-def process(selected, proposals_dir, verdicts, api, base=""):
+def judge(cls, proposals_dir, verdicts, api, base="", digests=None,
+          dropped=None):
+    """One selected class's outcome. `digests` ({class_key: sha256}, from
+    the agent job's outputs) is checked before the proposal is read when it
+    is given: a proposal file whose digest is missing or different is a
+    retryable failure, never read (T-MF149)."""
+    key, fp = cls["class_key"], cls["fingerprint"]
+    if digests is not None:
+        path = os.path.join(proposals_dir, key + ".json")
+        why = digest.mismatch(path, digests.get(key))
+        if why and os.path.lexists(path):
+            if dropped is not None:
+                dropped.append("a proposal was refused: {0}".format(why))
+            return "failure"
+    obj, why = load_proposal(proposals_dir, key)
+    if obj is None:
+        return "failure"
+    # The proposal must name the class its file was written for
+    # (T-MF21): a file for class A naming class B is refused as shape.
+    verdict = alert_proposal.check(obj, {key}, {key: cls["location"]})
+    if not verdict["ok"]:
+        return ("failure" if verdict["settle"] is None
+                else "settle:" + verdict["settle"])
+    kind = verdict["kind"]
+    if kind == "needs_owner":
+        return "needs-owner"
+    if kind == "register_entry" and verdicts.get(key) != obj["entry_id"]:
+        # T-MF125/T-MF130: only a sandbox leg that succeeded for this
+        # class AND this entry is a pass. Anything else -- the script
+        # failed, timed out or was cancelled, the leg was skipped, the
+        # sandbox or precondition job faulted, the output is missing --
+        # is not proven: a retryable failure (FR-012b), never a PR.
+        return "failure"
+    if kind == "register_entry" and not base_matches(api, base):
+        # T-MF142: the verdict holds only for the commit the sandbox
+        # ran on; any other checkout is not proven.
+        return "failure"
+    try:
+        applies = api.applies(obj["patch"])
+    except ApiError:
+        return "publish-failed"
+    if not applies:
+        # A register entry proven on this very commit that no longer
+        # applies is a retryable failure (T-MF142); a remediation patch
+        # that does not apply is refused as shape.
+        return "failure" if kind == "register_entry" else "settle:shape"
+    try:
+        title = alert_proposal.title(cls["rule_id"],
+                                     cls["location"].get("file"))
+        body = alert_proposal.body(cls, obj)
+    except alert_proposal.AlertNumberError:
+        return "settle:shape"
+    try:
+        ok, detail = api.open_draft(branch_name(key, fp), obj["patch"],
+                                    title, body)
+    except ApiError:
+        ok, detail = False, ""
+    if ok and detail in SKIPPED:
+        return detail
+    return ("proposed-remediation" if kind == "remediation"
+            else "proposed-register") if ok else "publish-failed"
+
+
+def process(selected, proposals_dir, verdicts, api, base="", digests=None,
+            dropped=None, sink=None):
     """Outcomes, one per selected class. There is no staleness check: this
     job holds no code-scanning permission and does not re-read open alerts
     (T-MF17), so a class fixed after `read` can still get a draft, which
@@ -242,70 +311,35 @@ def process(selected, proposals_dir, verdicts, api, base=""):
     precondition job's `base` output). A register entry is published only
     from exactly that commit, and only when its patch applies there; a
     mismatch or a failing `git apply --check` is a retryable failure
-    (FR-012b), never a draft (T-MF142)."""
-    outcomes = []
+    (FR-012b), never a draft (T-MF142).
+
+    `sink(attempted, outcomes)` is called before each class is judged (the
+    class is then `attempted`) and after its outcome is known, so an
+    exception on class N leaves classes 1..N-1 recorded and N attempted
+    with no outcome (T-MF152, T-MF153)."""
+    outcomes, attempted = [], []
     for cls in selected:
         key, fp = cls["class_key"], cls["fingerprint"]
-        out = {"class_key": key, "fingerprint": fp}
-        outcomes.append(out)
-        obj, why = load_proposal(proposals_dir, key)
-        if obj is None:
-            out["outcome"] = "failure"
-            continue
-        # The proposal must name the class its file was written for
-        # (T-MF21): a file for class A naming class B is refused as shape.
-        verdict = alert_proposal.check(obj, {key}, {key: cls["location"]})
-        if not verdict["ok"]:
-            out["outcome"] = ("failure" if verdict["settle"] is None
-                              else "settle:" + verdict["settle"])
-            continue
-        kind = verdict["kind"]
-        if kind == "needs_owner":
-            out["outcome"] = "needs-owner"
-            continue
-        if kind == "register_entry" and verdicts.get(key) != obj["entry_id"]:
-            # T-MF125/T-MF130: only a sandbox leg that succeeded for this
-            # class AND this entry is a pass. Anything else -- the script
-            # failed, timed out or was cancelled, the leg was skipped, the
-            # sandbox or precondition job faulted, the output is missing --
-            # is not proven: a retryable failure (FR-012b), never a PR.
-            out["outcome"] = "failure"
-            continue
-        if kind == "register_entry" and not base_matches(api, base):
-            # T-MF142: the verdict holds only for the commit the sandbox
-            # ran on; any other checkout is not proven.
-            out["outcome"] = "failure"
-            continue
-        try:
-            applies = api.applies(obj["patch"])
-        except ApiError:
-            out["outcome"] = "publish-failed"
-            continue
-        if not applies:
-            # A register entry proven on this very commit that no longer
-            # applies is a retryable failure (T-MF142); a remediation patch
-            # that does not apply is refused as shape.
-            out["outcome"] = ("failure" if kind == "register_entry"
-                              else "settle:shape")
-            continue
-        try:
-            title = alert_proposal.title(cls["rule_id"],
-                                         cls["location"].get("file"))
-            body = alert_proposal.body(cls, obj)
-        except alert_proposal.AlertNumberError:
-            out["outcome"] = "settle:shape"
-            continue
-        try:
-            ok, detail = api.open_draft(branch_name(key, fp), obj["patch"],
-                                        title, body)
-        except ApiError:
-            ok, detail = False, ""
-        if ok and detail in SKIPPED:
-            out["outcome"] = detail
-            continue
-        out["outcome"] = ("proposed-remediation" if kind == "remediation"
-                          else "proposed-register") if ok else "publish-failed"
+        attempted.append({"class_key": key, "fingerprint": fp})
+        if sink is not None:
+            sink(attempted, outcomes)
+        outcomes.append({"class_key": key, "fingerprint": fp,
+                         "outcome": judge(cls, proposals_dir, verdicts, api,
+                                          base, digests, dropped)})
+        if sink is not None:
+            sink(attempted, outcomes)
     return outcomes
+
+
+def outcomes_writer(path):
+    """A `process` sink writing {"outcomes", "attempted"} to `path`, each
+    time whole: written beside it and renamed into place."""
+    def write(attempted, outcomes):
+        tmp = path + ".tmp"
+        alert_proposal.write_handoff(tmp, {"outcomes": outcomes,
+                                           "attempted": attempted})
+        os.replace(tmp, path)
+    return write
 
 
 def main(argv=None, env=None, api=None):
@@ -315,10 +349,18 @@ def main(argv=None, env=None, api=None):
     if not out_dir or not proposals:
         emit("**FAILED**: HANDOFF_DIR or PROPOSALS_DIR is empty\n", env)
         return 1
+    selection = os.path.join(out_dir, "selection.json")
+    # T-MF149: the selection is read only when it is the file select
+    # uploaded (its digest in select's outputs). Nothing is attempted, and
+    # no outcomes.json is written, when it is not.
+    why = digest.mismatch(selection, env.get("SELECTION_SHA256", ""))
+    if why:
+        emit("**FAILED**: the selection was refused ({0}); nothing is "
+             "published\n".format(why), env)
+        return 1
     try:
         sel = alert_proposal.read_handoff(
-            os.path.join(out_dir, "selection.json"),
-            ["selected", "skipped", "record"])
+            selection, ["selected", "skipped", "record"])
     except alert_proposal.HandoffError as exc:
         emit("**FAILED**: {0}\n".format(exc), env)
         return 1
@@ -327,19 +369,25 @@ def main(argv=None, env=None, api=None):
     # file in the handoff directory is ignored.
     verdicts = sandbox_passes(env.get("SANDBOX_PLAN", ""),
                               env.get("SANDBOX_OUTPUTS", ""), dropped)
+    digests = digest.proposal_digests(env.get("PROPOSAL_DIGESTS", ""),
+                                      dropped)
+    sink = outcomes_writer(os.path.join(out_dir, "outcomes.json"))
+    sink([], [])
     outcomes = process(sel["selected"], proposals, verdicts,
                        api or Api(env.get("BASE_DIR", "")),
-                       env.get("SANDBOX_BASE", ""))
-    alert_proposal.write_handoff(os.path.join(out_dir, "outcomes.json"),
-                                 {"outcomes": outcomes})
+                       env.get("SANDBOX_BASE", ""), digests, dropped, sink)
     if dropped:
-        # A malformed sandbox leg or output is dropped and named here; its
-        # class has no verdict and fails closed.
+        # A malformed sandbox leg or output, or a proposal whose digest does
+        # not match the agent job's, is dropped and named here; its class
+        # has no verdict or no proposal and fails closed.
         emit(alert_proposal.assert_no_alert_numbers(
             "## Alert proposals: publish\n\n- sandbox verdicts dropped: {0} "
             "({1}); their classes have no verdict and are not "
             "proposed\n".format(len(dropped), "; ".join(dropped))), env)
-    return 1 if any(o["outcome"] == "publish-failed" for o in outcomes) else 0
+    # A refused (tampered) proposal fails the job visibly as well.
+    refused = any(d.startswith("a proposal was refused") for d in dropped)
+    return 1 if refused or any(o["outcome"] == "publish-failed"
+                               for o in outcomes) else 0
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import alert_artifact_digest as dg  # noqa: E402
 import alert_class  # noqa: E402
 import alert_proposal  # noqa: E402
 import alert_proposals_publish as pub  # noqa: E402
@@ -79,6 +80,27 @@ def cls(key="aaaaaaaaaaaaaaaa", fp="bbbbbbbbbbbbbbbb"):
 def diff(path):
     return ("diff --git a/{0} b/{0}\n--- a/{0}\n+++ b/{0}\n@@ -1 +1 @@\n-a\n"
             "+b\n".format(path))
+
+
+def agent_outputs(props_dir, keys):
+    """`toJSON(needs.agent.outputs)` for the proposals now in `props_dir`:
+    `d<slot>` = `<key>:<sha256>` (T-MF148)."""
+    return json.dumps({"d{0}".format(n): "{0}:{1}".format(
+        k, dg.sha256(os.path.join(props_dir, k + ".json")) or dg.ABSENT)
+        for n, k in enumerate(keys)})
+
+
+def handoff_env(d, props_dir=None, keys=()):
+    """The digest env a consumer gets: selection (and outcomes) as they are
+    in `d` now, and the proposals' digests."""
+    env = {"SELECTION_SHA256": dg.sha256(os.path.join(d, "selection.json"))
+           or ""}
+    out = dg.sha256(os.path.join(d, "outcomes.json"))
+    if out:
+        env["OUTCOMES_SHA256"] = out
+    if props_dir is not None:
+        env["PROPOSAL_DIGESTS"] = agent_outputs(props_dir, keys)
+    return env
 
 
 class Read(unittest.TestCase):
@@ -185,7 +207,7 @@ class Select(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             alert_proposal.write_handoff(os.path.join(d, "classes.json"),
                                          {"classes": classes})
-            self.assertEqual(sel.main(env={"HANDOFF_DIR": d},
+            self.assertEqual(sel.main(env={"HANDOFF_DIR": d, "PREVIOUS_FETCH": "none"},
                                       api=FakePrs(prs)), 0)
             return json.load(open(os.path.join(d, "selection.json")))
 
@@ -226,7 +248,7 @@ class Select(unittest.TestCase):
                                                   "bbbbbbbbbbbbbbbb")},
                    {"state": "CLOSED", "merged": False,
                     "body": alert_proposal.marker("c" * 16, "d" * 16)}]
-            self.assertEqual(sel.main(env={"HANDOFF_DIR": d},
+            self.assertEqual(sel.main(env={"HANDOFF_DIR": d, "PREVIOUS_FETCH": "none"},
                                       api=FakePrs(prs)), 0)
             out = json.load(open(os.path.join(d, "selection.json")))
             self.assertEqual(out["selected"], [])
@@ -270,9 +292,9 @@ class Select(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             alert_proposal.write_handoff(os.path.join(d, "classes.json"),
                                          {"classes": [cls()]})
-            self.assertEqual(sel.main(env={"HANDOFF_DIR": d}, api=sel.Api(
+            self.assertEqual(sel.main(env={"HANDOFF_DIR": d, "PREVIOUS_FETCH": "none"}, api=sel.Api(
                 "o/r", run=run(json.dumps(pages)))), 0)
-            self.assertEqual(sel.main(env={"HANDOFF_DIR": d}, api=sel.Api(
+            self.assertEqual(sel.main(env={"HANDOFF_DIR": d, "PREVIOUS_FETCH": "none"}, api=sel.Api(
                 "o/r", run=run("[]", rc=1))), 1)
 
     def test_cap(self):
@@ -280,7 +302,7 @@ class Select(unittest.TestCase):
             cs = [cls("{0:016x}".format(i), "f" * 16) for i in range(12)]
             alert_proposal.write_handoff(os.path.join(d, "classes.json"),
                                          {"classes": cs})
-            sel.main(env={"HANDOFF_DIR": d}, api=FakePrs([]))
+            sel.main(env={"HANDOFF_DIR": d, "PREVIOUS_FETCH": "none"}, api=FakePrs([]))
             out = json.load(open(os.path.join(d, "selection.json")))
             self.assertEqual(len(out["selected"]), 10)
             self.assertEqual(out["skipped"]["cap"], 2)
@@ -291,7 +313,7 @@ class SelectDamagedRecord(unittest.TestCase):
     the wrong top level is reported and selects nothing, so a settled class
     is not selected again."""
 
-    def run_sel(self, write):
+    def run_sel(self, write, fetch="found"):
         c = cls()
         with tempfile.TemporaryDirectory() as d:
             alert_proposal.write_handoff(os.path.join(d, "classes.json"),
@@ -299,9 +321,11 @@ class SelectDamagedRecord(unittest.TestCase):
             prev = os.path.join(d, "prev.json")
             write(prev)
             summ = os.path.join(d, "s.md")
-            rc = sel.main(env={"HANDOFF_DIR": d, "PREVIOUS_RECORD": prev,
-                               "GITHUB_STEP_SUMMARY": summ},
-                          api=FakePrs([]))
+            env = {"HANDOFF_DIR": d, "PREVIOUS_RECORD": prev,
+                   "GITHUB_STEP_SUMMARY": summ}
+            if fetch is not None:
+                env["PREVIOUS_FETCH"] = fetch
+            rc = sel.main(env=env, api=FakePrs([]))
             with open(os.path.join(d, "selection.json")) as fh:
                 out = json.load(fh)
             return rc, out, open(summ).read()
@@ -328,8 +352,76 @@ class SelectDamagedRecord(unittest.TestCase):
         rc, out, _ = self.run_sel(
             lambda p: open(p, "w").write(json.dumps(settled)))
         self.assertEqual((rc, out["selected"]), (0, []))
-        rc, out, _ = self.run_sel(lambda p: None)
+        rc, out, _ = self.run_sel(lambda p: None, fetch="none")
         self.assertEqual((rc, len(out["selected"])), (0, 1))
+
+    def _settled_writer(self):
+        c = cls()
+        settled = {"classes": [{"class_key": c["class_key"],
+                                "fingerprint": c["fingerprint"],
+                                "state": "settled", "failures": 0,
+                                "settled_at": "t", "reason": "owner"}]}
+        return lambda p: open(p, "w").write(json.dumps(settled))
+
+    def test_failed_fetch_selects_no_settled_class(self):
+        # T-MF151: a failed fetch (or no status at all) selects nothing and
+        # says so; it is never read as a first run, which would select the
+        # settled class again.
+        for fetch in ("failed", "", None, "bogus"):
+            for write in (lambda p: None, self._settled_writer()):
+                rc, out, summ = self.run_sel(write, fetch=fetch)
+                self.assertEqual((rc, out["selected"]), (1, []), fetch)
+                self.assertIn("could not be fetched", summ)
+        # "found" with no file is a failure too.
+        rc, out, summ = self.run_sel(lambda p: None, fetch="found")
+        self.assertEqual((rc, out["selected"]), (1, []))
+        self.assertIn("missing", summ)
+
+    def test_fetch_previous_tells_none_from_failed(self):
+        class Proc:
+            def __init__(self, rc, out=""):
+                self.returncode, self.stdout = rc, out
+
+        def runner(runs, arts=None, list_rc=0, art_rc=0, dl_rc=0,
+                   write=True):
+            def run(argv, **kw):
+                if argv[1:3] == ["run", "list"]:
+                    return Proc(list_rc, json.dumps(
+                        [{"databaseId": i} for i in runs]))
+                if argv[1] == "api":
+                    rid = int(argv[2].split("/")[5])
+                    return Proc(art_rc, json.dumps(
+                        {"artifacts": (arts or {}).get(rid, [])}))
+                if argv[1:3] == ["run", "download"]:
+                    if write and dl_rc == 0:
+                        dest = argv[argv.index("--dir") + 1]
+                        open(os.path.join(dest, "settled-classes.json"),
+                             "w").write("{}")
+                    return Proc(dl_rc)
+                raise AssertionError(argv)
+            return run
+        art = [{"name": sel.RECORD_ARTIFACT, "expired": False}]
+        expired = [{"name": sel.RECORD_ARTIFACT, "expired": True}]
+        cases = [
+            (runner([]), sel.NONE),                      # first run
+            (runner([3, 2], {}), sel.NONE),              # none holds one
+            (runner([3, 2], {2: art}), sel.FOUND),       # walk back
+            (runner([3], list_rc=1), sel.FAILED),        # list failed
+            (runner([3], {3: art}, art_rc=1), sel.FAILED),
+            (runner([3], {3: art}, dl_rc=1), sel.FAILED),  # download failed
+            (runner([3], {3: expired}), sel.FAILED),     # expired
+            (runner([3], {3: art}, write=False), sel.FAILED),
+            (runner(list(range(sel.FETCH_RUNS)), {}), sel.FAILED),
+        ]
+        for n, (run, want) in enumerate(cases):
+            with tempfile.TemporaryDirectory() as d:
+                self.assertEqual(sel.fetch_previous("o/r", d, run), want, n)
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "o")
+            self.assertEqual(sel.main_fetch(
+                {"PREVIOUS_DIR": os.path.join(d, "p"), "GITHUB_OUTPUT": out,
+                 "GITHUB_REPOSITORY": "o/r"}, runner([3], list_rc=1)), 0)
+            self.assertEqual(open(out).read(), "status=failed\n")
 
     def test_load_record_notes(self):
         with tempfile.TemporaryDirectory() as d:
@@ -406,7 +498,8 @@ class Publish(unittest.TestCase):
         self.assertEqual(seen, ["/w/base", None])
         made = []
 
-        def fake_process(selected, proposals, verdicts, api, base=""):
+        def fake_process(selected, proposals, verdicts, api, base="",
+                         *rest):
             made.append(api._cwd)
             return []
         with tempfile.TemporaryDirectory() as d, \
@@ -414,8 +507,8 @@ class Publish(unittest.TestCase):
             alert_proposal.write_handoff(
                 os.path.join(d, "selection.json"),
                 {"selected": [], "skipped": [], "record": {}})
-            pub.main(env={"HANDOFF_DIR": d, "PROPOSALS_DIR": d,
-                          "BASE_DIR": "/w/base"})
+            pub.main(env=dict(handoff_env(d), HANDOFF_DIR=d,
+                              PROPOSALS_DIR=d, BASE_DIR="/w/base"))
         self.assertEqual(made, ["/w/base"])
 
     def test_remediation_draft_has_no_number(self):
@@ -492,13 +585,102 @@ class Publish(unittest.TestCase):
                 "skipped": {"cap": 0, "settled": 0, "open_proposal": 0}})
             open(os.path.join(props, "aaaaaaaaaaaaaaaa.json"), "w").write(
                 json.dumps(p))
-            self.assertEqual(pub.main(env={
-                "HANDOFF_DIR": d, "PROPOSALS_DIR": props,
-                "GITHUB_STEP_SUMMARY": os.path.join(d, "s.md")},
+            self.assertEqual(pub.main(env=dict(
+                handoff_env(d, props, ["a" * 16]),
+                HANDOFF_DIR=d, PROPOSALS_DIR=props,
+                GITHUB_STEP_SUMMARY=os.path.join(d, "s.md")),
                 api=FakeGit()), 0)
             with open(os.path.join(d, "outcomes.json")) as fh:
                 self.assertEqual([o["outcome"] for o in json.load(fh)[
                     "outcomes"]], ["needs-owner"])
+
+    def _main(self, d, props, env, selected, api=None):
+        return pub.main(env=dict(
+            {"HANDOFF_DIR": d, "PROPOSALS_DIR": props,
+             "GITHUB_STEP_SUMMARY": os.path.join(d, "s.md")}, **env),
+            api=api or FakeGit())
+
+    def _setup(self, d, props, keys):
+        alert_proposal.write_handoff(os.path.join(d, "selection.json"), {
+            "selected": [cls(k) for k in keys],
+            "record": alert_class.empty_record(),
+            "skipped": {"cap": 0, "settled": 0, "open_proposal": 0}})
+        for k in keys:
+            with open(os.path.join(props, k + ".json"), "w") as fh:
+                json.dump({"class_key": k, "kind": "remediation",
+                           "summary": "x", "patch": diff(FILE)}, fh)
+
+    def test_tampered_or_undigested_proposal_is_refused(self):
+        # T-MF149: a proposal whose digest differs from the agent job's
+        # output, or has none, is a retryable failure and opens no PR; the
+        # job fails visibly. A matching one still publishes.
+        a, b = "a" * 16, "c" * 16
+        for tamper in ("rewrite", "no-digest", "absent-digest"):
+            with tempfile.TemporaryDirectory() as d, \
+                    tempfile.TemporaryDirectory() as props:
+                self._setup(d, props, [a, b])
+                env = handoff_env(d, props, [a, b])
+                digests = json.loads(env["PROPOSAL_DIGESTS"])
+                if tamper == "rewrite":
+                    with open(os.path.join(props, a + ".json"), "w") as fh:
+                        json.dump({"class_key": a, "kind": "remediation",
+                                   "summary": "evil", "patch": diff(FILE)},
+                                  fh)
+                elif tamper == "no-digest":
+                    del digests["d0"]
+                else:
+                    digests["d0"] = a + ":" + dg.ABSENT
+                env["PROPOSAL_DIGESTS"] = json.dumps(digests)
+                git = FakeGit()
+                self.assertEqual(self._main(d, props, env, None, git), 1,
+                                 tamper)
+                got = {o["class_key"]: o["outcome"] for o in json.load(
+                    open(os.path.join(d, "outcomes.json")))["outcomes"]}
+                self.assertEqual(got, {a: "failure",
+                                       b: "proposed-remediation"}, tamper)
+                self.assertEqual(len(git.opened), 1)
+
+    def test_tampered_or_undigested_selection_publishes_nothing(self):
+        # T-MF149: the selection must match select's digest; otherwise no
+        # class is attempted and no outcomes.json is written.
+        for bad in ("", "0" * 64, "absent"):
+            with tempfile.TemporaryDirectory() as d, \
+                    tempfile.TemporaryDirectory() as props:
+                self._setup(d, props, ["a" * 16])
+                env = dict(handoff_env(d, props, ["a" * 16]),
+                           SELECTION_SHA256=bad)
+                git = FakeGit()
+                self.assertEqual(self._main(d, props, env, None, git), 1)
+                self.assertEqual(git.opened, [])
+                self.assertFalse(os.path.exists(
+                    os.path.join(d, "outcomes.json")))
+
+    def test_exception_on_class_n_keeps_earlier_outcomes(self):
+        # T-MF153: outcomes.json is written as publish goes; an exception
+        # on class N keeps classes 1..N-1 and marks N attempted.
+        keys = ["a" * 16, "c" * 16, "e" * 16, "1" * 16]
+
+        class Boom(FakeGit):
+            def open_draft(self, branch, patch, title, body):
+                if branch.startswith("alert-proposal/" + "e" * 16):
+                    raise KeyError("unexpected")
+                return super().open_draft(branch, patch, title, body)
+        with tempfile.TemporaryDirectory() as d, \
+                tempfile.TemporaryDirectory() as props:
+            self._setup(d, props, keys)
+            with self.assertRaises(KeyError):
+                self._main(d, props, handoff_env(d, props, keys), None,
+                           Boom())
+            data = alert_proposal.read_handoff(
+                os.path.join(d, "outcomes.json"), ["outcomes", "attempted"])
+        self.assertEqual([o["class_key"] for o in data["outcomes"]],
+                         keys[:2])
+        self.assertEqual([a["class_key"] for a in data["attempted"]],
+                         keys[:3])
+        # The record counts a failure for class N alone.
+        missing = rec.missing_outcomes([cls(k) for k in keys],
+                                       data["outcomes"], data["attempted"])
+        self.assertEqual([m["class_key"] for m in missing], [keys[2]])
 
     def test_publish_failure_and_bad_patch(self):
         p = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "remediation",
@@ -861,8 +1043,9 @@ class Precondition(unittest.TestCase):
         (v, _), ran = self.verdict({"not": "a list"})
         self.assertEqual((v, ran), ("fail", []))
 
-    def plan_main(self, proposals, tree):
-        """Run main_plan over `{key: proposal}`; (rc, matrix, summary)."""
+    def plan_main(self, proposals, tree, digests=None):
+        """Run main_plan over `{key: proposal}`; (rc, matrix, summary).
+        `digests(outputs_dict)` may alter the agent job's digest outputs."""
         import alert_proposals_precondition as pc
         with tempfile.TemporaryDirectory() as d, \
                 tempfile.TemporaryDirectory() as props:
@@ -875,10 +1058,17 @@ class Precondition(unittest.TestCase):
             for k, p in proposals.items():
                 with open(os.path.join(props, k + ".json"), "w") as fh:
                     json.dump(p, fh)
+            outs = json.loads(agent_outputs(props, list(proposals)))
+            if digests:
+                outs = digests(outs)
+            self.shas = {k: dg.sha256(os.path.join(props, k + ".json"))
+                         for k in proposals}
             gho = os.path.join(d, "o")
             rc = pc.main_plan({"HANDOFF_DIR": d, "PROPOSALS_DIR": props,
                                "GITHUB_STEP_SUMMARY": os.path.join(d, "s.md"),
-                               "GITHUB_OUTPUT": gho}, tree=tree)
+                               "GITHUB_OUTPUT": gho,
+                               "PROPOSAL_DIGESTS": json.dumps(outs)},
+                              tree=tree)
             out = open(gho).read() if os.path.exists(gho) else ""
             summ = open(os.path.join(d, "s.md")).read()
         matrix = None
@@ -909,9 +1099,31 @@ class Precondition(unittest.TestCase):
             props, self.tree([self.OLD, self.SIB, self.NEW]))
         self.assertEqual(rc, 0)
         self.assertEqual(matrix, [
-            {"slot": 0, "key": keys[0], "entry": "new-entry"},
-            {"slot": 1, "key": keys[3], "entry": "new-entry"}])
+            {"slot": 0, "key": keys[0], "entry": "new-entry",
+             "sha": self.shas[keys[0]]},
+            {"slot": 1, "key": keys[3], "entry": "new-entry",
+             "sha": self.shas[keys[3]]}])
         self.assertIn("sent to the sandbox: 2", summ)
+
+    def test_plan_refuses_a_proposal_without_its_digest(self):
+        # T-MF149: a register proposal whose digest is missing or differs
+        # from the agent job's output gets no sandbox leg.
+        keys = ("a" * 16, "d" * 16)
+        props = {k: self.register_proposal(k) for k in keys}
+
+        def drop(outs):
+            del outs["d0"]
+            return outs
+
+        def wrong(outs):
+            outs["d0"] = keys[0] + ":" + "0" * 64
+            return outs
+        for alter in (drop, wrong):
+            rc, matrix, summ = self.plan_main(
+                props, self.tree([self.OLD, self.SIB, self.NEW]), alter)
+            self.assertEqual(rc, 0)
+            self.assertEqual([leg["key"] for leg in matrix], [keys[1]])
+            self.assertIn("proposal refused", summ)
 
     def test_git_timeout_gives_no_leg_and_the_run_goes_on(self):
         # T-MF25: a git call timing out on one proposal leaves that class
@@ -933,7 +1145,8 @@ class Precondition(unittest.TestCase):
              keys[1]: self.register_proposal(keys[1])}, tree)
         self.assertEqual(rc, 0)
         self.assertEqual(matrix, [{"slot": 0, "key": keys[1],
-                                   "entry": "new-entry"}])
+                                   "entry": "new-entry",
+                                   "sha": self.shas[keys[1]]}])
         self.assertIn("a git command did not finish", summ)
 
     def test_plan_runs_nothing_a_proposal_wrote(self):
@@ -993,7 +1206,8 @@ class Sandbox(unittest.TestCase):
         return {"class_key": key or self.KEY, "kind": "register_entry",
                 "entry_id": entry, "summary": "x", "patch": patch}
 
-    def prepare(self, src, tmp, obj, key=None, entry="probe-entry"):
+    def prepare(self, src, tmp, obj, key=None, entry="probe-entry",
+                sha=None):
         import alert_proposals_precondition as pc
         prop, argv = os.path.join(tmp, "p.json"), os.path.join(tmp, "a.json")
         with open(prop, "w") as fh:
@@ -1001,9 +1215,25 @@ class Sandbox(unittest.TestCase):
         rc = pc.main_prepare({"CLASS_KEY": key or self.KEY,
                               "ENTRY_ID": entry, "PROPOSAL": prop,
                               "ARGV_FILE": argv,
+                              "PROPOSAL_SHA256": dg.sha256(prop)
+                              if sha is None else sha,
                               "GITHUB_STEP_SUMMARY":
                                   os.path.join(tmp, "s.md")}, root=src)
         return rc, argv
+
+    def test_prepare_refuses_a_re_uploaded_proposal(self):
+        # T-MF149: another leg's re-upload of this leg's proposal does not
+        # match the digest the plan bound to the leg; nothing is applied.
+        with tempfile.TemporaryDirectory() as src, \
+                tempfile.TemporaryDirectory() as tmp:
+            self.checkout(src)
+            obj = self.proposal("sys.exit(0)\n")
+            for sha in ("", "0" * 64):
+                rc, argv = self.prepare(src, tmp, obj, sha=sha)
+                self.assertEqual(rc, 1, sha)
+                self.assertFalse(os.path.exists(argv))
+                self.assertFalse(os.path.exists(os.path.join(src,
+                                                             self.SCRIPT)))
 
     def run_one(self, body, extra_env=None):
         """(prepare rc, run rc) for one proposal whose precondition is
@@ -1144,11 +1374,13 @@ class Record(unittest.TestCase):
                 "skipped": {"cap": 0, "settled": 1, "open_proposal": 0}})
             alert_proposal.write_handoff(os.path.join(d, "outcomes.json"), {
                 "outcomes": [{"class_key": "a" * 16, "fingerprint": "b" * 16,
-                              "outcome": "proposed-register"}]})
+                              "outcome": "proposed-register"}],
+                "attempted": [{"class_key": "a" * 16,
+                               "fingerprint": "b" * 16}]})
             summ = os.path.join(d, "summary.md")
-            self.assertEqual(rec.main(env={
-                "HANDOFF_DIR": d, "RECORD_DIR": r,
-                "GITHUB_STEP_SUMMARY": summ}), 0)
+            self.assertEqual(rec.main(env=dict(
+                handoff_env(d), HANDOFF_DIR=d, RECORD_DIR=r,
+                GITHUB_STEP_SUMMARY=summ)), 0)
             self.assertTrue(os.path.exists(os.path.join(r, rec.RECORD_FILE)))
             self.assertIn("ratio", open(summ).read())
 
@@ -1162,22 +1394,23 @@ class Record(unittest.TestCase):
         return settled
 
     def test_absent_outcomes_still_writes_select_record(self):
-        # T-MF16: publish skipped (failed precondition job) leaves no
-        # outcomes.json; select's settled state must still be recorded.
+        # T-MF16: with nothing selected and no outcomes.json, select's
+        # settled state is still recorded.
         with tempfile.TemporaryDirectory() as d, \
                 tempfile.TemporaryDirectory() as r:
             settled = self._selection(d)
             summ = os.path.join(d, "summary.md")
-            self.assertEqual(rec.main(env={
-                "HANDOFF_DIR": d, "RECORD_DIR": r,
-                "GITHUB_STEP_SUMMARY": summ}), 0)
+            self.assertEqual(rec.main(env=dict(
+                handoff_env(d), HANDOFF_DIR=d, RECORD_DIR=r,
+                GITHUB_STEP_SUMMARY=summ)), 0)
             with open(os.path.join(r, rec.RECORD_FILE)) as fh:
                 self.assertEqual(json.load(fh), {"classes": [settled]})
             self.assertIn("outcomes: none", open(summ).read())
 
-    def _run_record(self, selected, publish, outcomes=None, record=None,
-                    reached="true"):
-        """(record written, summary) for one record run."""
+    def _run_record(self, selected, outcomes=None, attempted=None,
+                    record=None, rc=0, env_extra=None):
+        """(record written, summary) for one record run. `attempted`
+        defaults to every selected class when outcomes are given."""
         with tempfile.TemporaryDirectory() as d, \
                 tempfile.TemporaryDirectory() as r:
             alert_proposal.write_handoff(os.path.join(d, "selection.json"), {
@@ -1185,122 +1418,115 @@ class Record(unittest.TestCase):
                 "record": record or alert_class.empty_record(),
                 "skipped": {"cap": 0, "settled": 0, "open_proposal": 0}})
             if outcomes is not None:
+                if attempted is None:
+                    attempted = [{"class_key": c["class_key"],
+                                  "fingerprint": c["fingerprint"]}
+                                 for c in selected]
                 alert_proposal.write_handoff(
-                    os.path.join(d, "outcomes.json"), {"outcomes": outcomes})
+                    os.path.join(d, "outcomes.json"),
+                    {"outcomes": outcomes, "attempted": attempted})
             summ = os.path.join(d, "summary.md")
-            env = {"HANDOFF_DIR": d, "RECORD_DIR": r,
-                   "GITHUB_STEP_SUMMARY": summ}
-            if publish is not None:
-                env["PUBLISH_RESULT"] = publish
-            if reached is not None:
-                env["PUBLISH_REACHED"] = reached
-            self.assertEqual(rec.main(env=env), 0)
-            with open(os.path.join(r, rec.RECORD_FILE)) as fh:
+            env = dict(handoff_env(d), HANDOFF_DIR=d, RECORD_DIR=r,
+                       GITHUB_STEP_SUMMARY=summ, **(env_extra or {}))
+            self.assertEqual(rec.main(env=env), rc)
+            path = os.path.join(r, rec.RECORD_FILE)
+            if not os.path.exists(path):
+                return None, open(summ).read()
+            with open(path) as fh:
                 return json.load(fh), open(summ).read()
 
-    def test_skipped_or_cancelled_publish_counts_no_failure(self):
-        # T-MF118: a publish that never ran wrote no outcomes; nothing it
-        # could have done is counted against the selected class.
-        for publish in ("skipped", "cancelled", None):
-            record, summ = self._run_record([cls()], publish)
-            self.assertEqual(record, alert_class.empty_record(), publish)
-            self.assertIn("- failures: 0", summ)
-
-    def test_failed_publish_without_outcomes_counts_each_class(self):
+    def test_no_outcomes_counts_nothing_and_fails_visibly(self):
+        # T-MF152: no outcomes.json means publish began no class: nothing
+        # is counted, and with classes selected the step fails.
         a, b = cls("a" * 16), cls("c" * 16)
-        record, summ = self._run_record([a, b], "failure")
-        self.assertEqual(
-            sorted((e["class_key"], e["state"]) for e in record["classes"]),
-            [(a["class_key"], "failed"), (b["class_key"], "failed")])
-        self.assertIn("- failures: 2", summ)
+        record, summ = self._run_record([a, b], rc=1)
+        self.assertEqual(record, alert_class.empty_record())
+        self.assertIn("- failures: 0", summ)
+        self.assertIn("**FAILED**", summ)
 
-    def test_publish_failed_before_draft_step_counts_no_failure(self):
-        # T-MF139 (a): no outcomes.json and the draft-step marker absent
-        # (token mint, checkout, runner loss) -> nothing counted.
-        a, b = cls("a" * 16), cls("c" * 16)
-        for reached in (None, "", "false"):
-            record, summ = self._run_record([a, b], "failure",
-                                            reached=reached)
-            self.assertEqual(record, alert_class.empty_record(), reached)
-            self.assertIn("- failures: 0", summ)
-            self.assertIn("draft step not reached", summ)
+    def test_two_early_exit_runs_settle_no_class(self):
+        # T-MF152: two runs in which publish exits before any class (no
+        # outcomes.json, or one with nothing attempted) settle nothing.
+        c = cls()
+        for outcomes in (None, []):
+            record = alert_class.empty_record()
+            for _ in range(2):
+                got, _ = self._run_record(
+                    [c], outcomes, attempted=[], record=record,
+                    rc=1 if outcomes is None else 0)
+                record = got
+            self.assertEqual(record, alert_class.empty_record(), outcomes)
 
-    def test_publish_reached_draft_step_without_outcomes_counts_each(self):
-        # T-MF139 (b): marker present -> one failure per selected class.
-        a, b = cls("a" * 16), cls("c" * 16)
-        record, summ = self._run_record([a, b], "failure", reached="true")
-        self.assertEqual(len(record["classes"]), 2)
-        self.assertIn("- failures: 2", summ)
-
-    def test_successful_publish_missing_one_outcome_fails_that_class(self):
-        a, b = cls("a" * 16), cls("c" * 16)
+    def test_only_attempted_classes_without_outcome_fail(self):
+        # T-MF152: of three selected classes, publish finished one, began
+        # the second (crashed) and never reached the third: one failure.
+        a, b, c = cls("a" * 16), cls("c" * 16), cls("e" * 16)
         record, summ = self._run_record(
-            [a, b], "success",
+            [a, b, c],
             [{"class_key": a["class_key"], "fingerprint": a["fingerprint"],
-              "outcome": "proposed-register"}])
+              "outcome": "proposed-register"}],
+            attempted=[{"class_key": k["class_key"],
+                        "fingerprint": k["fingerprint"]} for k in (a, b)])
         self.assertEqual([(e["class_key"], e["state"])
                           for e in record["classes"]],
                          [(b["class_key"], "failed")])
         self.assertIn("- failures: 1", summ)
 
+    def test_attempted_without_outcome_twice_settles(self):
+        # A class publish began twice and never finished still settles
+        # after two runs (FR-012b).
+        c = cls()
+        record = alert_class.empty_record()
+        for want in ("failed", "settled"):
+            record, summ = self._run_record([c], [], record=record)
+            self.assertEqual([(e["class_key"], e["state"])
+                              for e in record["classes"]],
+                             [(c["class_key"], want)])
+            self.assertIn("- failures: 1", summ)
+
     def test_malformed_record_entry_is_dropped_and_reported(self):
         # T-MF120: the record step names a dropped entry in its summary.
         bad = {"class_key": "a" * 16, "fingerprint": "b" * 16,
                "state": "failed", "failures": True}
-        _, summ = self._run_record([], "success", [],
-                                   {"classes": [bad]})
+        _, summ = self._run_record([], [], record={"classes": [bad]})
         self.assertIn("record entries dropped: 1", summ)
 
-    def test_absent_outcomes_count_a_failure_per_selected_class(self):
-        # T-MF112 (revised by T-MF118): with classes selected, a publish
-        # that ran and no outcomes.json, each class counts one failure, so
-        # two such runs settle it (FR-012b).
-        c = cls()
-        record = alert_class.empty_record()
-        for want in ("failed", "settled"):
-            with tempfile.TemporaryDirectory() as d, \
-                    tempfile.TemporaryDirectory() as r:
-                alert_proposal.write_handoff(
-                    os.path.join(d, "selection.json"),
-                    {"selected": [c], "record": record,
-                     "skipped": {"cap": 0, "settled": 0,
-                                 "open_proposal": 0}})
-                summ = os.path.join(d, "summary.md")
-                self.assertEqual(rec.main(env={
-                    "HANDOFF_DIR": d, "RECORD_DIR": r,
-                    "PUBLISH_RESULT": "failure", "PUBLISH_REACHED": "true",
-                    "GITHUB_STEP_SUMMARY": summ}), 0)
-                with open(os.path.join(r, rec.RECORD_FILE)) as fh:
-                    record = json.load(fh)
-                self.assertEqual(
-                    [(e["class_key"], e["state"]) for e in record["classes"]],
-                    [(c["class_key"], want)])
-                self.assertIn("- failures: 1", open(summ).read())
-
     def test_absent_outcomes_with_nothing_selected_records_no_failure(self):
-        with tempfile.TemporaryDirectory() as d, \
-                tempfile.TemporaryDirectory() as r:
-            alert_proposal.write_handoff(os.path.join(d, "selection.json"), {
-                "selected": [], "record": alert_class.empty_record(),
-                "skipped": {"cap": 0, "settled": 0, "open_proposal": 0}})
-            summ = os.path.join(d, "summary.md")
-            self.assertEqual(rec.main(env={
-                "HANDOFF_DIR": d, "RECORD_DIR": r,
-                "GITHUB_STEP_SUMMARY": summ}), 0)
-            with open(os.path.join(r, rec.RECORD_FILE)) as fh:
-                self.assertEqual(json.load(fh), alert_class.empty_record())
-            self.assertIn("- failures: 0", open(summ).read())
+        record, summ = self._run_record([])
+        self.assertEqual(record, alert_class.empty_record())
+        self.assertIn("- failures: 0", summ)
 
     def test_malformed_outcomes_keeps_select_record_and_fails(self):
         with tempfile.TemporaryDirectory() as d, \
                 tempfile.TemporaryDirectory() as r:
             settled = self._selection(d)
             open(os.path.join(d, "outcomes.json"), "w").write("{")
-            self.assertEqual(rec.main(env={
-                "HANDOFF_DIR": d, "RECORD_DIR": r,
-                "GITHUB_STEP_SUMMARY": os.path.join(d, "s.md")}), 1)
+            self.assertEqual(rec.main(env=dict(
+                handoff_env(d), HANDOFF_DIR=d, RECORD_DIR=r,
+                GITHUB_STEP_SUMMARY=os.path.join(d, "s.md"))), 1)
             with open(os.path.join(r, rec.RECORD_FILE)) as fh:
                 self.assertEqual(json.load(fh), {"classes": [settled]})
+
+    def test_tampered_outcomes_count_nothing_and_fail(self):
+        # T-MF149: outcomes.json that does not match publish's digest (or
+        # has none) is refused: select's record is kept, nothing counted.
+        c = cls()
+        fail = [{"class_key": c["class_key"], "fingerprint": c["fingerprint"],
+                 "outcome": "failure"}]
+        for bad in ("", "0" * 64):
+            record, summ = self._run_record(
+                [c], fail, rc=1, env_extra={"OUTCOMES_SHA256": bad})
+            self.assertEqual(record, alert_class.empty_record(), bad)
+            self.assertIn("refused", summ)
+
+    def test_tampered_selection_writes_no_record(self):
+        # T-MF149: a selection that does not match select's digest is
+        # never read; no record is written, so the upload fails visibly.
+        for bad in ("", "0" * 64):
+            record, summ = self._run_record(
+                [cls()], [], rc=1, env_extra={"SELECTION_SHA256": bad})
+            self.assertIsNone(record, bad)
+            self.assertIn("selection was refused", summ)
 
     def test_handoff_with_number_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1318,7 +1544,7 @@ class SandboxVerdicts(unittest.TestCase):
     A, B = "a" * 16, "b" * 16
 
     def plan(self, *legs):
-        return json.dumps([{"slot": n, "key": k, "entry": e}
+        return json.dumps([{"slot": n, "key": k, "entry": e, "sha": "f" * 64}
                            for n, (k, e) in enumerate(legs)])
 
     def test_only_success_in_its_own_slot_passes(self):
@@ -1355,11 +1581,14 @@ class SandboxVerdicts(unittest.TestCase):
             dropped = []
             self.assertEqual(pub.sandbox_passes(plan, outs, dropped), {})
             self.assertEqual(len(dropped), 1, (plan, outs))
-        for leg in ({"slot": 1, "key": self.A, "entry": "e"},
-                    {"slot": True, "key": self.A, "entry": "e"},
-                    {"slot": 0, "key": "x", "entry": "e"},
-                    {"slot": 0, "key": self.A, "entry": "E!"},
-                    {"slot": 0, "key": self.A, "entry": "e", "x": 1}):
+        sha = "f" * 64
+        for leg in ({"slot": 1, "key": self.A, "entry": "e", "sha": sha},
+                    {"slot": True, "key": self.A, "entry": "e", "sha": sha},
+                    {"slot": 0, "key": "x", "entry": "e", "sha": sha},
+                    {"slot": 0, "key": self.A, "entry": "E!", "sha": sha},
+                    {"slot": 0, "key": self.A, "entry": "e"},
+                    {"slot": 0, "key": self.A, "entry": "e", "sha": sha,
+                     "x": 1}):
             dropped = []
             self.assertEqual(pub.sandbox_passes(json.dumps([leg]), good,
                                                 dropped), {}, leg)
@@ -1393,8 +1622,9 @@ class SandboxVerdicts(unittest.TestCase):
                     json.dump([{"class_key": self.A, "verdict": "pass",
                                 "detail": "ok"}], fh)
             git = FakeGit()
-            env = dict({"HANDOFF_DIR": d, "PROPOSALS_DIR": d,
-                        "GITHUB_STEP_SUMMARY": os.path.join(d, "s.md")},
+            env = dict(handoff_env(d, d, [self.A, self.B]),
+                       **{"HANDOFF_DIR": d, "PROPOSALS_DIR": d,
+                          "GITHUB_STEP_SUMMARY": os.path.join(d, "s.md")},
                        **env_extra)
             self.assertEqual(pub.main(env=env, api=git), 0)
             with open(os.path.join(d, "outcomes.json")) as fh:

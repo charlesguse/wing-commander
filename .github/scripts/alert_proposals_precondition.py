@@ -7,8 +7,10 @@ proposal wrote. For each selected register-entry proposal it checks the
 proposal's shape (alert_proposal.check), that the patch adds the entry it
 names, and -- in a private copy with the patch applied -- that the register
 gains exactly that one valid entry and nothing else changes. It writes the
-sandbox matrix to $GITHUB_OUTPUT as `matrix`: `[{slot, key, entry}]`, one
-leg per proposal that passed, slot = its index. A proposal that fails a
+sandbox matrix to $GITHUB_OUTPUT as `matrix`: `[{slot, key, entry, sha}]`,
+one leg per proposal that passed, slot = its index, sha the proposal's
+digest from the agent job's outputs (a proposal without a matching one gets
+no leg, T-MF149). A proposal that fails a
 check gets no leg, so it has no verdict and publish fails it as retryable.
 
 `prepare` (the `sandbox` job, before the untrusted step): trusted. Reads
@@ -37,6 +39,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import alert_artifact_digest as digest  # noqa: E402
 import alert_class  # noqa: E402
 import alert_proposal  # noqa: E402
 import decided_alert_preconditions as dap  # noqa: E402
@@ -219,16 +222,24 @@ def entry_argv(obj, tree, keep=None):
         tree.restore()
 
 
-def plan(selected, proposals_dir, tree):
-    """(legs, refused): legs `[{slot, key, entry}]` for each selected
-    register-entry proposal that passes every trusted check; refused a list
-    of `(key, reason)`."""
+def plan(selected, proposals_dir, tree, digests):
+    """(legs, refused): legs `[{slot, key, entry, sha}]` for each selected
+    register-entry proposal that passes every trusted check, `sha` being the
+    proposal's digest from the agent job's outputs (`digests`), which the
+    sandbox leg checks again before it reads the proposal (T-MF149);
+    refused a list of `(key, reason)`."""
     legs, refused = [], []
     for c in selected:
         key = c["class_key"]
+        path = os.path.join(proposals_dir, key + ".json")
+        if not os.path.lexists(path):
+            continue  # publish fails it (no proposal)
+        why = digest.mismatch(path, digests.get(key))
+        if why:
+            refused.append((key, "proposal refused: " + why))
+            continue
         try:
-            with open(os.path.join(proposals_dir, key + ".json"),
-                      encoding="utf-8") as fh:
+            with open(path, encoding="utf-8") as fh:
                 obj = json.load(fh)
         except (OSError, ValueError):
             continue  # publish fails it (no proposal)
@@ -247,7 +258,7 @@ def plan(selected, proposals_dir, tree):
             refused.append((key, why))
             continue
         legs.append({"slot": len(legs), "key": key,
-                     "entry": obj["entry_id"]})
+                     "entry": obj["entry_id"], "sha": digests[key]})
     return legs, refused
 
 
@@ -282,7 +293,11 @@ def main_plan(env, tree=None):
         emit("**FAILED**: the checkout could not be snapshotted: {0}\n".format(
             type(exc).__name__), env)
         return 1
-    legs, refused = plan(selected, proposals, tree)
+    dropped = []
+    digests = digest.proposal_digests(env.get("PROPOSAL_DIGESTS", ""),
+                                      dropped)
+    legs, refused = plan(selected, proposals, tree, digests)
+    refused += [("", d) for d in dropped]
     matrix = json.dumps(legs, separators=(",", ":"), sort_keys=True)
     alert_proposal.assert_no_alert_numbers(matrix)
     try:
@@ -323,6 +338,12 @@ def main_prepare(env, tree=None, root=None):
             and argv_file):
         emit("**FAILED**: the sandbox leg's key, entry or paths are unset\n",
              env)
+        return 1
+    # T-MF149: only the proposal the agent job uploaded (its digest, bound
+    # into this leg by the plan); another leg's re-upload is refused.
+    why = digest.mismatch(path, env.get("PROPOSAL_SHA256", ""))
+    if why:
+        emit("**FAILED**: the proposal was refused ({0})\n".format(why), env)
         return 1
     try:
         with open(path, encoding="utf-8") as fh:

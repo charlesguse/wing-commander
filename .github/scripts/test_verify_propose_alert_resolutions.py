@@ -32,7 +32,8 @@ class Gate(unittest.TestCase):
                  if gate.SCRIPTS["precondition"] in str(s.get("run", ""))]
         self.assertEqual(len(steps), 1)
         names = set(steps[0].get("env") or {})
-        self.assertEqual(names, {"HANDOFF_DIR", "PROPOSALS_DIR"})
+        self.assertEqual(names, {"HANDOFF_DIR", "PROPOSALS_DIR",
+                                 "PROPOSAL_DIGESTS"})
         with open(os.path.join(HERE, gate.SCRIPTS["precondition"]),
                   encoding="utf-8") as fh:
             script = fh.read()
@@ -339,28 +340,93 @@ class SandboxGate(unittest.TestCase):
             steps.insert(0, guard)
         self.assertIn("publish-base", mutate(guard_first))
 
-    def test_publish_reached_marker(self):
-        # T-MF139: `reached` comes only from the draft step's outcome, and
-        # the record step reads it.
+    def test_artifact_digests(self):
+        # T-MF148/T-MF149: each producer records its artifact's sha256 in
+        # its outputs and each consumer's script is handed it.
         import copy
         jobs = self.real()
-        self.assertNotIn("publish-reached",
-                         self.problems("publish", jobs["publish"]))
-        self.assertNotIn("record-reached",
-                         self.problems("record", jobs["record"]))
-        for bad in ("true", "${{ steps.app.outcome == 'success' }}",
-                    "${{ steps.open.outputs.reached }}", None):
-            job = copy.deepcopy(jobs["publish"])
-            if bad is None:
-                job["outputs"].pop("reached")
-            else:
-                job["outputs"]["reached"] = bad
-            self.assertIn("publish-reached", self.problems("publish", job),
-                          bad)
-        job = copy.deepcopy(jobs["record"])
+        self.assertEqual(gate.digest_problems(jobs), [])
+
+        def broken(fn):
+            j = copy.deepcopy(jobs)
+            fn(j)
+            return gate.digest_problems(j)
+
+        def env_pop(job, name):
+            def fn(j):
+                for s in j[job]["steps"]:
+                    (s.get("env") or {}).pop(name, None)
+            return fn
+        cases = [
+            lambda j: j["select"]["outputs"].pop("selection_sha256"),
+            lambda j: j["publish"]["outputs"].pop("outcomes_sha256"),
+            lambda j: j["agent"]["outputs"].pop("d3"),
+            lambda j: j["agent"]["outputs"].__setitem__(
+                "d1", j["agent"]["outputs"]["d0"]),
+            lambda j: j["agent"]["outputs"].__setitem__(
+                "d0", "${{ matrix.cls.slot == 0 && 'x' || '' }}"),
+            env_pop("precondition", "PROPOSAL_DIGESTS"),
+            env_pop("sandbox", "PROPOSAL_SHA256"),
+            env_pop("publish", "SELECTION_SHA256"),
+            env_pop("publish", "PROPOSAL_DIGESTS"),
+            env_pop("record", "SELECTION_SHA256"),
+            env_pop("record", "OUTCOMES_SHA256"),
+        ]
+        for n, fn in enumerate(cases):
+            self.assertEqual(broken(fn), ["artifact-digests"], n)
+
+    def test_untrusted_job_uploads_nothing(self):
+        # T-MF150: a job that runs untrusted code uploads no artifact.
+        import copy
+        jobs = self.real()
+        self.assertEqual(gate.untrusted_upload_jobs(jobs), [])
+        j = copy.deepcopy(jobs)
+        j["sandbox"]["steps"].insert(0, {
+            "uses": "actions/upload-artifact@v7",
+            "with": {"name": "proposal-x", "path": "p"}})
+        self.assertEqual(gate.untrusted_upload_jobs(j), ["sandbox"])
+        self.assertIn("untrusted-no-upload", gate.check_workflow(
+            dict(gate.load(gate.WORKFLOW), jobs=j)))
+        other = {"x": {"steps": [{"run": "docker run --rm img"},
+                                 {"uses": "actions/upload-artifact@v7"}]}}
+        self.assertEqual(gate.untrusted_upload_jobs(other), ["x"])
+
+    def test_guard_and_kill_switch_before_the_mint(self):
+        # T-MF154: the watch guard runs, and the kill switch is checked,
+        # before the App token is minted.
+        import copy
+        base = self.real()["publish"]
+        self.assertNotIn("mint-order", self.problems("publish", base))
+
+        def mint_first(job):
+            mint = [s for s in job["steps"] if "create-github-app-token"
+                    in str(s.get("uses", ""))][0]
+            job["steps"].remove(mint)
+            job["steps"].insert(0, mint)
+
+        def no_switch(job):
+            for s in job["steps"]:
+                if "create-github-app-token" in str(s.get("uses", "")):
+                    s.pop("if", None)
+        for fn in (mint_first, no_switch):
+            job = copy.deepcopy(base)
+            fn(job)
+            self.assertIn("mint-order", self.problems("publish", job))
+
+    def test_select_fetch_reports_its_status(self):
+        # T-MF151: no `|| true`, and select reads the fetch step's status.
+        import copy
+        base = self.real()["select"]
+        self.assertNotIn("select-fetch", self.problems("select", base))
+        job = copy.deepcopy(base)
         for s in job["steps"]:
-            (s.get("env") or {}).pop("PUBLISH_REACHED", None)
-        self.assertIn("record-reached", self.problems("record", job))
+            if "fetch" in str(s.get("run", "")):
+                s["run"] += " || true"
+        self.assertIn("select-fetch", self.problems("select", job))
+        job = copy.deepcopy(base)
+        for s in job["steps"]:
+            (s.get("env") or {}).pop("PREVIOUS_FETCH", None)
+        self.assertIn("select-fetch", self.problems("select", job))
 
     def test_header_permissions_match_the_jobs(self):
         # T-MF144: the header's permission lines name each job's real

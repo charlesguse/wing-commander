@@ -91,8 +91,11 @@ jobs:
       contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # T-MF148: the sha256 of each file in alert-selection, recorded at
+    # upload time; every consumer compares its download with it.
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
+      selection_sha256: ${{ steps.digest.outputs.selection_sha256 }}
     steps:
       - name: Checkout the default branch
         uses: actions/checkout@v7
@@ -113,23 +116,17 @@ jobs:
           name: alert-classes
           path: ${{ runner.temp }}/handoff
 
-      # Best effort: the first run has no earlier record. A damaged one
-      # selects nothing and fails select (T-MF129, alert_proposals_select).
+      # T-MF151: walks back to the newest run holding the record and says
+      # found, none (a first run) or failed; select selects nothing on
+      # anything but found or none (alert_proposals_select.fetch_previous).
       - name: Fetch the previous settled-class record
+        id: fetch
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           PREVIOUS_DIR: ${{ runner.temp }}/previous
-        run: |
-          mkdir -p "$PREVIOUS_DIR"
-          # The latest completed run may be failed or cancelled and carry no
-          # record, so walk back to the newest run that has the artifact.
-          for prev in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow propose-alert-resolutions.yml --status completed --limit 20 --json databaseId --jq '.[].databaseId' || true); do
-            if gh run download "$prev" --repo "$GITHUB_REPOSITORY" --name alert-settled-classes --dir "$PREVIOUS_DIR"; then
-              break
-            fi
-          done
+        run: python3 .github/scripts/alert_proposals_select.py fetch
 
       - name: Select the classes to diagnose
         shell: bash
@@ -138,6 +135,7 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           HANDOFF_DIR: ${{ runner.temp }}/handoff
           PREVIOUS_RECORD: ${{ runner.temp }}/previous/settled-classes.json
+          PREVIOUS_FETCH: ${{ steps.fetch.outputs.status }}
         run: python3 .github/scripts/alert_proposals_select.py
 
       - name: Build the agent matrix
@@ -146,8 +144,15 @@ jobs:
         env:
           SELECTION: ${{ runner.temp }}/handoff/selection.json
         run: |
-          matrix="$(jq -c '[.selected[] | {key: .class_key, rule: .rule_id, file: (.location.file // ""), job: (.location.job // ""), step: (.location.step // ""), message: .message}]' "$SELECTION")"
+          matrix="$(jq -c '[.selected | to_entries[] | {slot: .key, key: .value.class_key, rule: .value.rule_id, file: (.value.location.file // ""), job: (.value.location.job // ""), step: (.value.location.step // ""), message: .value.message}]' "$SELECTION")"
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+      - name: Record the selection digest
+        id: digest
+        shell: bash
+        env:
+          HANDOFF_DIR: ${{ runner.temp }}/handoff
+        run: python3 .github/scripts/alert_artifact_digest.py "selection_sha256=$HANDOFF_DIR/selection.json"
 
       - name: Upload the selection
         uses: actions/upload-artifact@v7
@@ -172,6 +177,20 @@ jobs:
       max-parallel: 1
       matrix:
         cls: ${{ fromJSON(needs.select.outputs.matrix) }}
+    # T-MF148: each leg's proposal digest, `<key>:<sha256>` (or
+    # `<key>:absent`), in its own slot; precondition, sandbox and publish
+    # read a proposal only when it matches (alert_artifact_digest).
+    outputs:
+      d0: ${{ matrix.cls.slot == 0 && format('{0}:{1}', matrix.cls.key, steps.digest.outputs.sha256) || '' }}
+      d1: ${{ matrix.cls.slot == 1 && format('{0}:{1}', matrix.cls.key, steps.digest.outputs.sha256) || '' }}
+      d2: ${{ matrix.cls.slot == 2 && format('{0}:{1}', matrix.cls.key, steps.digest.outputs.sha256) || '' }}
+      d3: ${{ matrix.cls.slot == 3 && format('{0}:{1}', matrix.cls.key, steps.digest.outputs.sha256) || '' }}
+      d4: ${{ matrix.cls.slot == 4 && format('{0}:{1}', matrix.cls.key, steps.digest.outputs.sha256) || '' }}
+      d5: ${{ matrix.cls.slot == 5 && format('{0}:{1}', matrix.cls.key, steps.digest.outputs.sha256) || '' }}
+      d6: ${{ matrix.cls.slot == 6 && format('{0}:{1}', matrix.cls.key, steps.digest.outputs.sha256) || '' }}
+      d7: ${{ matrix.cls.slot == 7 && format('{0}:{1}', matrix.cls.key, steps.digest.outputs.sha256) || '' }}
+      d8: ${{ matrix.cls.slot == 8 && format('{0}:{1}', matrix.cls.key, steps.digest.outputs.sha256) || '' }}
+      d9: ${{ matrix.cls.slot == 9 && format('{0}:{1}', matrix.cls.key, steps.digest.outputs.sha256) || '' }}
     steps:
       # The proposal file's path is computed once, here, and the Write
       # allowance, the prompt and the upload all read this one output, so
@@ -298,6 +317,14 @@ jobs:
           spec-identity-is-own: 'false'
           step-index: ${{ strategy.job-index }}
 
+      - name: Record the proposal digest
+        id: digest
+        if: "!cancelled()"
+        shell: bash
+        env:
+          PROPOSAL_PATH: ${{ steps.proposal.outputs.path }}
+        run: python3 .github/scripts/alert_artifact_digest.py "sha256=$PROPOSAL_PATH"
+
       - name: Upload the proposal
         if: "!cancelled()"
         uses: actions/upload-artifact@v7
@@ -363,6 +390,8 @@ jobs:
         env:
           HANDOFF_DIR: ${{ runner.temp }}/handoff
           PROPOSALS_DIR: ${{ runner.temp }}/proposals
+          # T-MF149: a proposal gets a leg only when it matches its digest.
+          PROPOSAL_DIGESTS: ${{ toJSON(needs.agent.outputs) }}
         run: python3 .github/scripts/alert_proposals_precondition.py plan
 
   # Runs each proposed precondition on a fresh runner (T-MF123): no token,
@@ -416,6 +445,8 @@ jobs:
           CLASS_KEY: ${{ matrix.p.key }}
           ENTRY_ID: ${{ matrix.p.entry }}
           PROPOSAL: ${{ runner.temp }}/proposal/${{ matrix.p.key }}.json
+          # T-MF149: the digest the plan bound to this leg.
+          PROPOSAL_SHA256: ${{ matrix.p.sha }}
           ARGV_FILE: ${{ runner.temp }}/argv.json
         run: python3 .github/scripts/alert_proposals_precondition.py prepare
 
@@ -436,21 +467,11 @@ jobs:
     permissions: {}
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # T-MF139: "true" only when the "Open draft pull requests" step ran; a
-    # publish that failed before it (token mint, checkout, a lost runner)
-    # leaves this unset, and the record job counts nothing against a class.
+    # T-MF148: the sha256 of outcomes.json, recorded at upload time; the
+    # record job reads the outcomes only when they match it.
     outputs:
-      reached: ${{ steps.open.outcome == 'success' || steps.open.outcome == 'failure' }}
+      outcomes_sha256: ${{ steps.outdigest.outputs.outcomes_sha256 }}
     steps:
-      - name: Mint the publishing token
-        id: app
-        uses: actions/create-github-app-token@v3
-        with:
-          client-id: ${{ secrets.WING_COMMANDER_APP_ID }}
-          private-key: ${{ secrets.WING_COMMANDER_APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-pull-requests: write
-
       # T-MF145: local actions and scripts resolve from this trusted
       # default-branch tree, never from the sandbox base below.
       - name: Checkout the default branch
@@ -459,17 +480,8 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
-      # T-MF142: the commit the sandbox ran each precondition on, in its
-      # own path. With no sandbox base (the precondition job faulted) the
-      # default branch is checked out and every register-entry class fails
-      # closed.
-      - name: Checkout the sandbox base commit
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.precondition.outputs.base || github.event.repository.default_branch }}
-          path: base
-          persist-credentials: false
-
+      # T-MF154: the default-branch refusal and the kill switch both come
+      # before the App token is minted; a paused run mints nothing.
       - name: Refuse a run off the default branch
         uses: ./.github/actions/wing-commander-watch-guard
         with:
@@ -477,13 +489,37 @@ jobs:
           default-branch: ${{ github.event.repository.default_branch }}
           switch-name: WING_COMMANDER_ALERT_AGENT_PAUSED
 
+      - name: Mint the publishing token
+        id: app
+        if: vars.WING_COMMANDER_ALERT_AGENT_PAUSED != 'true'
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.WING_COMMANDER_APP_ID }}
+          private-key: ${{ secrets.WING_COMMANDER_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # T-MF142: the commit the sandbox ran each precondition on, in its
+      # own path. With no sandbox base (the precondition job faulted) the
+      # default branch is checked out and every register-entry class fails
+      # closed.
+      - name: Checkout the sandbox base commit
+        if: vars.WING_COMMANDER_ALERT_AGENT_PAUSED != 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.precondition.outputs.base || github.event.repository.default_branch }}
+          path: base
+          persist-credentials: false
+
       - name: Download the selection
+        if: vars.WING_COMMANDER_ALERT_AGENT_PAUSED != 'true'
         uses: actions/download-artifact@v8
         with:
           name: alert-selection
           path: ${{ runner.temp }}/handoff
 
       - name: Download the proposals
+        if: vars.WING_COMMANDER_ALERT_AGENT_PAUSED != 'true'
         uses: actions/download-artifact@v8
         with:
           pattern: proposal-*
@@ -492,12 +528,17 @@ jobs:
 
       - name: Open draft pull requests
         id: open
+        if: vars.WING_COMMANDER_ALERT_AGENT_PAUSED != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           HANDOFF_DIR: ${{ runner.temp }}/handoff
           PROPOSALS_DIR: ${{ runner.temp }}/proposals
+          # T-MF149: each artifact is read only when it matches the digest
+          # its producing job recorded.
+          SELECTION_SHA256: ${{ needs.select.outputs.selection_sha256 }}
+          PROPOSAL_DIGESTS: ${{ toJSON(needs.agent.outputs) }}
           # T-MF126: the verdicts' only source, bound to slot, key and entry.
           SANDBOX_PLAN: ${{ needs.precondition.outputs.matrix }}
           SANDBOX_OUTPUTS: ${{ toJSON(needs.sandbox.outputs) }}
@@ -510,6 +551,16 @@ jobs:
           GIT_COMMITTER_NAME: wing-commander
           GIT_COMMITTER_EMAIL: wing-commander@users.noreply.github.com
         run: python3 .github/scripts/alert_proposals_publish.py
+
+      # T-MF152/T-MF153: outcomes.json is written as publish goes, so a
+      # failed open step still leaves the classes it finished and began.
+      - name: Record the outcomes digest
+        id: outdigest
+        if: "!cancelled()"
+        shell: bash
+        env:
+          HANDOFF_DIR: ${{ runner.temp }}/handoff
+        run: python3 .github/scripts/alert_artifact_digest.py "outcomes_sha256=$HANDOFF_DIR/outcomes.json"
 
       - name: Upload the outcomes
         if: "!cancelled()"
@@ -525,9 +576,8 @@ jobs:
     needs: [select, publish]
     # Runs whenever select succeeded: a publish-failed class makes publish
     # fail, but select's settled state (and any outcomes publish did
-    # upload) must still reach the record. With no outcomes.json from a
-    # skipped or cancelled publish the record step writes select's record
-    # unchanged.
+    # upload) must still reach the record. With no outcomes.json (publish
+    # began no class) the record step writes select's record unchanged.
     if: ${{ !cancelled() && needs.select.result == 'success' }}
     permissions: {}
     runs-on: ubuntu-latest
@@ -558,10 +608,11 @@ jobs:
         env:
           HANDOFF_DIR: ${{ runner.temp }}/handoff
           RECORD_DIR: ${{ runner.temp }}/record
-          # T-MF118: a missing outcome counts as a failure only when publish ran.
-          PUBLISH_RESULT: ${{ needs.publish.result }}
-          # T-MF139: and only when publish reached its draft step.
-          PUBLISH_REACHED: ${{ needs.publish.outputs.reached }}
+          # T-MF149: the handoffs are read only when they match the digests
+          # select and publish recorded. T-MF152: a failure is counted only
+          # for a class publish began (outcomes.json's `attempted`).
+          SELECTION_SHA256: ${{ needs.select.outputs.selection_sha256 }}
+          OUTCOMES_SHA256: ${{ needs.publish.outputs.outcomes_sha256 }}
         run: |
           mkdir -p "$RECORD_DIR"
           python3 .github/scripts/alert_proposals_record.py
