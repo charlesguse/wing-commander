@@ -32,7 +32,15 @@ proposal wrote, plans the legs. It checks that the patch adds exactly the
 named entry and changes no other entry. A leg fetches the base commit, takes
 only the proposed precondition scripts and fixtures from the patch (the
 register stays at the base), and runs the script in its one last step,
-`run`.
+`run`. That step is a `docker run` on the pinned image
+`python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14`
+(tag and digest written as one literal in the workflow, so a bump shows in
+the diff), with `--network none`, the nobody user (`65534:65534`), a
+read-only root, every capability dropped, `no-new-privileges`, at most 256
+processes and a `/tmp` tmpfs. Only the checkout, with the proposed script,
+is mounted, read-only; no environment variable from the runner is passed,
+and the container cannot see the runner's processes, files or tokens. The
+step's exit code is the container's.
 
 The verdict is that step's `outcome`, read only by the sandbox job's
 `outputs:` (`v<slot>` = `<class key>:<entry id>:<outcome>`). The script

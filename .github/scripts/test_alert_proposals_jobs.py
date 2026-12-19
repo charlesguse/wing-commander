@@ -1298,6 +1298,41 @@ class Sandbox(unittest.TestCase):
                 self.assertEqual(pc.main_run({"ARGV_FILE": argv}, root=tmp),
                                  1, bad)
 
+    def test_run_reads_the_argv_file_from_the_command_line(self):
+        # T-MF146: in the container no env reaches the script, so `run`
+        # takes the argv file as its argument; a missing one fails.
+        import alert_proposals_precondition as pc
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = os.path.join(tmp, "a.json")
+            with open(argv, "w") as fh:
+                json.dump([sys.executable, "-c", "pass"], fh)
+            seen = []
+            fake = lambda a: (seen.append(a), ("pass", ""))[1]  # noqa
+            self.assertEqual(pc.main_run({}, root=tmp, run=fake,
+                                         argv_file=argv), 0)
+            self.assertEqual(seen, [[sys.executable, "-c", "pass"]])
+            self.assertEqual(pc.main(["run", os.path.join(tmp, "none")],
+                                     env={"ARGV_FILE": argv}), 1)
+            self.assertEqual(pc.main(["run", argv], env={}), 0)
+
+    def test_failed_or_absent_container_run_is_not_success(self):
+        # T-MF147: the verdict is the run step's recorded outcome. A
+        # container run that failed (docker's or the script's non-zero
+        # exit), was cancelled, or never ran passes nothing.
+        import alert_proposals_publish as pub
+        key = "c" * 16
+        plan = json.dumps([{"slot": 0, "key": key, "entry": "e",
+                            "sha": "f" * 64}])
+        ok = "{0}:e:success".format(key)
+        self.assertEqual(pub.sandbox_passes(plan, json.dumps({"v0": ok})),
+                         {key: "e"})
+        for outcome in ("failure", "cancelled", "skipped", ""):
+            outs = {"v0": "{0}:e:{1}".format(key, outcome)}
+            self.assertEqual(pub.sandbox_passes(plan, json.dumps(outs)), {},
+                             outcome)
+        for outs in ("", json.dumps({}), json.dumps({"v0": ""})):
+            self.assertEqual(pub.sandbox_passes(plan, outs), {}, outs)
+
     def test_secret_shaped_env_is_not_seen(self):
         body = ("bad = [k for k in os.environ if k in ('WC_FAKE_TOKEN',"
                 " 'ARGV_FILE') or k.startswith("

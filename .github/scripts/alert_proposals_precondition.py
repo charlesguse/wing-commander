@@ -20,9 +20,11 @@ applies the whole patch in a private copy only to read the entry's
 directories of that copy into the checkout (the register and everything
 else stay at the base commit). Writes the argv to $ARGV_FILE.
 
-`run` (the `sandbox` job's one untrusted step, its last): runs the argv
-from the checkout with a scrubbed environment and no_new_privs, under the
-precondition timeout. Exit 0 only on a pass. Nothing reads what it writes:
+`run` (the `sandbox` job's one untrusted step, its last): inside a
+`docker run` container (T-MF146: no network, nobody user, read-only root
+and checkout, no capabilities, no environment from the runner, pinned
+image), runs the argv from the checkout with a scrubbed environment and
+no_new_privs, under the precondition timeout. Exit 0 only on a pass. Nothing reads what it writes:
 the verdict is the step's `outcome`, read by a job `outputs:` expression
 (T-MF124), and publish reads only that output (alert_proposals_publish
 .sandbox_passes). Anything but `success` is not proven (T-MF125).
@@ -373,11 +375,13 @@ def main_prepare(env, tree=None, root=None):
     return 0
 
 
-def child_env(root):
+def child_env(scratch):
     """The whole environment a precondition sees: nothing from the runner
-    or GitHub, so it is not told where the job's files are."""
-    return {"PATH": os.environ.get("PATH") or os.defpath, "HOME": root,
-            "TMPDIR": root, "LANG": "C.UTF-8",
+    or GitHub, so it is not told where the job's files are. HOME and
+    TMPDIR are `scratch`, a fresh directory under the container's /tmp
+    tmpfs: the checkout is mounted read-only (T-MF146)."""
+    return {"PATH": os.environ.get("PATH") or os.defpath, "HOME": scratch,
+            "TMPDIR": scratch, "LANG": "C.UTF-8",
             "PYTHONDONTWRITEBYTECODE": "1"}
 
 
@@ -389,20 +393,31 @@ def no_new_privs():
         raise OSError(ctypes.get_errno(), "prctl no_new_privs failed")
 
 
-def main_run(env, root=None, run=None):
-    """Exit 0 only when the precondition passed; 1 for anything else."""
+def main_run(env, root=None, run=None, argv_file=None):
+    """Exit 0 only when the precondition passed; 1 for anything else.
+
+    In the workflow this runs inside the sandbox container (T-MF146),
+    which is given no environment from the runner, so the argv file comes
+    as the command-line argument `argv_file` (relative to the read-only
+    checkout); $ARGV_FILE is read only when none is given."""
     root = root or str(dap.REPO_ROOT)
     try:
-        with open(env.get("ARGV_FILE", ""), encoding="utf-8") as fh:
+        with open(argv_file or env.get("ARGV_FILE", ""),
+                  encoding="utf-8") as fh:
             argv = json.load(fh)
     except (OSError, ValueError):
         return 1
     if not isinstance(argv, list) or not argv \
             or not all(isinstance(a, str) and a for a in argv):
         return 1
-    run = run or (lambda a: dap.run_precondition(
-        a, RUN_TIMEOUT, cwd=root, env=child_env(root),
-        preexec_fn=no_new_privs))
+    if run is None:
+        try:
+            scratch = tempfile.mkdtemp(prefix="wc-precondition-home-")
+        except OSError:
+            return 1
+        run = (lambda a: dap.run_precondition(
+            a, RUN_TIMEOUT, cwd=root, env=child_env(scratch),
+            preexec_fn=no_new_privs))
     verdict, _ = run(argv)
     return 0 if verdict == "pass" else 1
 
@@ -416,7 +431,7 @@ def main(argv=None, env=None):
     if mode == "prepare":
         return main_prepare(env)
     if mode == "run":
-        return main_run(env)
+        return main_run(env, argv_file=argv[1] if len(argv) > 1 else None)
     emit("**FAILED**: unknown mode\n", env)
     return 1
 

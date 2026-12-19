@@ -271,6 +271,61 @@ class SandboxGate(unittest.TestCase):
         self.assertFalse(check(lambda j: j["outputs"].update(
             v0=j["outputs"]["v0"].replace("outcome", "conclusion"))))
 
+    def test_untrusted_step_is_the_pinned_container_run(self):
+        # T-MF146/T-MF157: one `docker run`, exactly the confinement
+        # options, the checkout read-only as its only mount, a literal
+        # `<name>:<tag>@sha256:<64 hex>` image, no env from the runner.
+        import copy
+        base = self.real()["sandbox"]
+        good = base["steps"][-1]["run"]
+        image = gate.container_image(good)
+        self.assertIsNotNone(image)
+        self.assertRegex(image, r"^python:3\.12-slim@sha256:[0-9a-f]{64}$")
+
+        def bad(run=None, step=None, prep=None):
+            job = copy.deepcopy(base)
+            if run is not None:
+                job["steps"][-1]["run"] = run
+            if step:
+                step(job["steps"][-1])
+            if prep:
+                prep(job["steps"][-2])
+            return "sandbox-container" in self.problems("sandbox", job)
+        self.assertFalse(bad())
+        nodigest = good.replace(image, "python:3.12-slim")
+        for run in (
+                nodigest,
+                good.replace(image, image.split("@")[0] + "@sha256:abc"),
+                good.replace(image, "${{ vars.SANDBOX_IMAGE }}"),
+                good.replace(image, "${{ env.SANDBOX_IMAGE }}"),
+                good.replace(image, "$SANDBOX_IMAGE"),
+                good.replace(image, "python@sha256:" + "a" * 64),
+                good.replace("--rm", "--rm -e GITHUB_TOKEN"),
+                good.replace("--rm", "--rm --env-file /x"),
+                good.replace("--rm", "--rm --privileged"),
+                good.replace("--rm", "--rm --pid host"),
+                good.replace("--rm", "--rm --cap-add SYS_ADMIN"),
+                good.replace("--rm", "--rm -v /:/host"),
+                good.replace("--network none", "--network host"),
+                good.replace("--network none ", ""),
+                good.replace("--read-only ", ""),
+                good.replace("--user 65534:65534", "--user 0:0"),
+                good.replace(",readonly", ""),
+                good.replace("--tmpfs /tmp ", ""),
+                good + " || true",
+                good + "; exit 0",
+                "set +e\n" + good,
+                good.replace("docker run", "podman run")):
+            self.assertTrue(bad(run=run), run)
+        self.assertTrue(bad(step=lambda s: s.update(
+            env={"SANDBOX_IMAGE": image})))
+        # T-MF147: a step allowed to fail cannot carry the verdict.
+        self.assertTrue(bad(step=lambda s: s.update(
+            {"continue-on-error": True})))
+        # The argv file prepare writes is the one the container reads.
+        self.assertTrue(bad(prep=lambda s: s["env"].update(
+            ARGV_FILE="${{ runner.temp }}/argv.json")))
+
     def test_publish_reads_only_the_sandbox_outputs(self):
         # (iii) and T-MF130.
         import copy

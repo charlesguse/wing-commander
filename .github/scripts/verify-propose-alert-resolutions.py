@@ -15,7 +15,10 @@ FR-010, FR-015, US4). Asserts, on the parsed workflow:
   - `sandbox` (T-MF123 to T-MF125) has permissions {}, no secret, token,
     cache or actions/checkout; runs the untrusted script in exactly one
     step, with an id, as its last step; uploads nothing; and its outputs
-    derive only from that step's outcome/conclusion, one per slot;
+    derive only from that step's outcome/conclusion, one per slot; that
+    step is one `docker run` with exactly the confinement options, the
+    checkout as its only (read-only) mount, no env or continue-on-error,
+    and a literal `<name>:<tag>@sha256:<64 hex>` image (T-MF146/147/157);
   - `publish` has no model credential and no agent step, reads verdicts
     only from `needs.sandbox.outputs` bound to the precondition matrix (no
     verdicts file anywhere, T-MF126), and does not require a successful
@@ -178,6 +181,84 @@ def sandbox_untrusted_ok(job):
         if "needs." in value or "env." in value or "fromJSON" in value:
             return False
     return True
+
+
+# T-MF146/T-MF147/T-MF157: the untrusted step is one `docker run` with
+# exactly these options (an allowlist: anything else -- -e, --env-file, a
+# second mount, --privileged, --pid, --cap-add -- fails), the checkout
+# mounted read-only as the only mount, and an image written as one literal
+# `<name>:<tag>@sha256:<64 hex>` (never from vars./env./inputs.).
+CONTAINER_OPTS = {"--rm": None, "--network": "none", "--user": "65534:65534",
+                  "--read-only": None, "--cap-drop": "ALL",
+                  "--security-opt": "no-new-privileges",
+                  "--pids-limit": "256", "--tmpfs": "/tmp",
+                  "--mount": "type=bind,src=$PWD,dst=/work,readonly",
+                  "--workdir": "/work"}
+PINNED_IMAGE = re.compile(r"^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+"
+                          r"@sha256:[0-9a-f]{64}$")
+_SWALLOW = re.compile(r"\|\||&&|;|\||\bset\s+\+e\b|\bexit\b|`|\$\(")
+
+
+def container_image(run_text):
+    """The image of the sandbox's one `docker run`, or None when the run
+    text is not exactly that command with exactly CONTAINER_OPTS, each
+    once with its value, followed by the image and the untrusted script."""
+    import shlex
+    text = str(run_text).strip()
+    if "\n" in text or "${{" in text or _SWALLOW.search(text):
+        return None
+    try:
+        toks = shlex.split(text)
+    except ValueError:
+        return None
+    if toks[:2] != ["docker", "run"]:
+        return None
+    seen, i = {}, 2
+    while i < len(toks) and toks[i].startswith("-"):
+        opt = toks[i]
+        if opt not in CONTAINER_OPTS or opt in seen:
+            return None
+        want = CONTAINER_OPTS[opt]
+        if want is None:
+            seen[opt] = None
+            i += 1
+            continue
+        if i + 1 >= len(toks) or toks[i + 1] != want:
+            return None
+        seen[opt] = want
+        i += 2
+    if set(seen) != set(CONTAINER_OPTS) or i >= len(toks):
+        return None
+    image = toks[i]
+    rest = " ".join(toks[i + 1:])
+    if not PINNED_IMAGE.match(image) or UNTRUSTED_RUN not in rest:
+        return None
+    return image
+
+
+def sandbox_container_ok(job):
+    """True when the sandbox's untrusted step is the pinned container run,
+    takes no env and cannot swallow its exit code (continue-on-error),
+    so its outcome is the container's exit status (T-MF147); and the argv
+    file prepare writes is the one the container is handed, inside the
+    mounted checkout."""
+    steps = _steps(job)
+    runs = [s for s in steps if UNTRUSTED_RUN in str(s.get("run", ""))]
+    if len(runs) != 1:
+        return False
+    step = runs[0]
+    if "env" in step or "continue-on-error" in step \
+            or "working-directory" in step \
+            or container_image(step.get("run", "")) is None:
+        return False
+    tail = str(step["run"]).split(UNTRUSTED_RUN, 1)[1].split()
+    if len(tail) != 1 or "/" in tail[0]:
+        return False
+    preps = [s for s in steps
+             if "alert_proposals_precondition.py prepare" in
+             str(s.get("run", ""))]
+    return len(preps) == 1 and _flat((preps[0].get("env") or {}).get(
+        "ARGV_FILE", "")) == _flat("${{ github.workspace }}/" + tail[0])
 
 
 def publish_source_ok(job, wf_text=""):
@@ -504,6 +585,8 @@ def check_job(name, job, wf_text=""):
             out.append("sandbox-no-credential")
         if not sandbox_untrusted_ok(job):
             out.append("sandbox-verdict-from-outcome")
+        if not sandbox_container_ok(job):
+            out.append("sandbox-container")
     if name == "publish":
         if any(s in text for s in MODEL_SECRETS) \
                 or "claude-code-action" in text:

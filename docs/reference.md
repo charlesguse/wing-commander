@@ -395,7 +395,10 @@ carries the settled-class record from run to run (90 days). A register entry
 may carry a `location` (`file`, optionally `job`, `step`) that narrows the
 alerts it covers; without one it covers every alert of its rule. Each
 proposed register entry's precondition runs in its own leg of the `sandbox`
-job, on a fresh runner with no token, secret or cache, under the
+job, on a fresh runner with no token, secret or cache, inside a
+`docker run` container on a pinned `python:3.12-slim@sha256:...` image (no
+network, the nobody user, read-only, no capabilities, only the checkout
+mounted read-only, no runner environment), under the
 precondition timeout (`RUN_TIMEOUT` in `alert_proposals_precondition.py`,
 10 minutes). Its verdict is that step's outcome, read only through the
 job's outputs. Anything but `success` (a fail, a timeout, a skipped or
