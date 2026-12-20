@@ -106,7 +106,8 @@ PATTERNS = [
 # its value explicitly turns caching off (`false`, or `true` on a negated
 # key such as `no-cache`); any other value, an expression included, fails
 # closed since this scan cannot evaluate it. One that turns caching off is
-# still a cache input: the verdict is then unproven, never a pass.
+# still a cache input: the verdict is then unproven, never a pass -- unless
+# it is a DEFAULT_ON step's own off input under its `with:` (_default_on).
 CACHE_KEY = re.compile(
     r"^\s*(?:-\s+)?['\"]?((?:[A-Za-z0-9_]+-)*cache)['\"]?\s*:\s*(.*?)\s*"
     r"(?:#.*)?$", re.I)
@@ -203,9 +204,9 @@ def _default_on(lines):
         pat = re.compile(r"^\s*['\"]?{0}['\"]?\s*:\s*(.*?)\s*(?:#.*)?$"
                          .format(re.escape(key)), re.I)
         disabled, off_line = False, None
-        for i in range(start, end):
+        for i in _with_inputs(lines, start, end, col):
             k = pat.match(lines[i])
-            if k and len(lines[i]) - len(lines[i].lstrip()) > col:
+            if k:
                 disabled = _value(k.group(1)) == off
                 off_line = i + 1
         if not disabled:
@@ -213,6 +214,34 @@ def _default_on(lines):
         else:
             cleared.update((n + 1, off_line))
     return out, cleared
+
+
+_WITH = re.compile(r"^\s*(?:-\s+)?['\"]?with['\"]?\s*:\s*(?:#.*)?$", re.I)
+
+
+def _with_inputs(lines, start, end, col):
+    """0-based indexes of the lines in lines[start:end] that are keys
+    directly under the step's own `with:` (at key column `col`): its
+    inputs. A key under `env:`, or inside an input's block value, is not
+    an input, so it cannot turn the step's cache off."""
+    out = []
+    for w in range(start, end):
+        s = lines[w]
+        if not _WITH.match(s) or _key_column(s) != col:
+            continue
+        child = None
+        for i in range(w + 1, end):
+            t = lines[i]
+            if not t.strip() or t.lstrip().startswith("#"):
+                continue
+            ind = len(t) - len(t.lstrip())
+            if ind <= col:
+                break
+            if child is None:
+                child = ind
+            if ind == child:
+                out.append(i)
+    return out
 
 
 def composite_verdict(root, value, stack=()):

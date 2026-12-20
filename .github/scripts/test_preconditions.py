@@ -313,6 +313,20 @@ class NoActionsCache(unittest.TestCase):
         self.assertEqual(self._tree(
             "      - uses: astral-sh/setup-uv@v6\n        with:\n"
             "          enable-cache: ${{ inputs.c }}\n"), 1)
+        # the off key outside the step's own `with:` inputs (under `env:`,
+        # or inside another input's block value) does not turn caching
+        # off: the step caches by default, a hit, never a pass
+        self.assertEqual(self._tree(
+            "      - uses: astral-sh/setup-uv@v6\n        env:\n"
+            "          enable-cache: false\n"), 1)
+        self.assertEqual(self._tree(
+            "      - uses: astral-sh/setup-uv@v6\n        with:\n"
+            "          python-version: |\n"
+            "            enable-cache: false\n"), 1)
+        # `with:` written before `uses:` in the step still counts
+        self.assertEqual(self._tree(
+            "      - with:\n          enable-cache: false\n"
+            "        uses: astral-sh/setup-uv@v6\n"), 0)
         # the off input on a step of another action proves nothing
         self.assertEqual(self._tree(
             "      - uses: someone/setup@v1\n        with:\n"
