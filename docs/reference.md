@@ -393,7 +393,11 @@ remediation, or a register entry. It never dismisses, merges or approves, and
 no alert number appears in any output. The `alert-settled-classes` artifact
 carries the settled-class record from run to run (90 days). A register entry
 may carry a `location` (`file`, optionally `job`, `step`) that narrows the
-alerts it covers; without one it covers every alert of its rule. Each
+alerts it covers; without one it covers every alert of its rule. The agent
+skips an alert a register entry matches only when that entry's precondition
+passes (the dismissal will dismiss it); one whose precondition fails, is
+unproven or cannot be evaluated stays in its class and is listed as held in
+the run summary by class key and entry id. Each
 proposed register entry's precondition runs in its own leg of the `sandbox`
 job, on a fresh runner holding only `contents: read` (for its fetch of the
 base commit) and handing no token to any step, with no secret or cache, inside a

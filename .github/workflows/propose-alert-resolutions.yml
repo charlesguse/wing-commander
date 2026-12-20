@@ -55,9 +55,12 @@ jobs:
       security-events: read
       contents: read
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The register's preconditions get their own 15-minute budget
+    # (decided_alert_preconditions.PRECONDITION_BUDGET) before the listing.
+    timeout-minutes: 30
     steps:
       - name: Checkout the default branch
+        id: checkout
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event.repository.default_branch }}
@@ -70,12 +73,29 @@ jobs:
           default-branch: ${{ github.event.repository.default_branch }}
           switch-name: WING_COMMANDER_ALERT_AGENT_PAUSED
 
+      # T-MF162: the register's own preconditions (owner-merged code on
+      # main), run the way dismiss-decided-alerts.yml's preconditions job
+      # runs them and under its pause switch, in a step that is handed no
+      # token. The next step drops an alert a register entry matches only
+      # when that entry's verdict is `pass`, so the dismissal will dismiss
+      # it; any other verdict keeps the alert in its class, held.
+      - name: Run the register's preconditions
+        if: vars.WING_COMMANDER_ALERT_AGENT_PAUSED != 'true'
+        shell: bash
+        env:
+          VERDICTS_DIR: ${{ runner.temp }}/register-verdicts
+          DECIDED_ALERTS_PAUSED: ${{ vars.WING_COMMANDER_DECIDED_ALERTS_PAUSED == 'true' }}
+          CHECKOUT_COMMIT: ${{ steps.checkout.outputs.commit }}
+        run: python3 .github/scripts/decided_alert_preconditions.py
+
       - name: Group the open alerts into classes
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           HANDOFF_DIR: ${{ runner.temp }}/handoff
+          VERDICTS_DIR: ${{ runner.temp }}/register-verdicts
+          CHECKOUT_COMMIT: ${{ steps.checkout.outputs.commit }}
           ALERT_AGENT_PAUSED: ${{ vars.WING_COMMANDER_ALERT_AGENT_PAUSED == 'true' }}
         run: |
           mkdir -p "$HANDOFF_DIR"

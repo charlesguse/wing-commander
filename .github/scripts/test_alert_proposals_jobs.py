@@ -189,6 +189,85 @@ class Read(unittest.TestCase):
             self.assertEqual(json.load(open(os.path.join(
                 d, "classes.json")))["classes"], [])
 
+    ENTRY = {"id": "e-one", "rule_id": "r", "reason": "false positive",
+             "note": "e-one: generated values only", "precondition": ["true"]}
+    COMMIT = "c" * 40
+
+    def run_judged(self, alerts, entries, verdict=None, commit=None,
+                   verdicts=True):
+        """T-MF162: read with a verdicts file as the preconditions step
+        writes it; (rc, classes, summary)."""
+        from wc_decided_alert_register import read_register, \
+            verdicts_document
+        with tempfile.TemporaryDirectory() as d:
+            reg = os.path.join(d, "reg.json")
+            with open(reg, "w") as fh:
+                json.dump(list(entries), fh)
+            _, digest = read_register(reg)
+            vdir = os.path.join(d, "v")
+            os.mkdir(vdir)
+            if verdicts:
+                records = [] if verdict is None else [
+                    ("e-one", verdict, "exit status 0")]
+                with open(os.path.join(vdir, "verdicts.json"), "w") as fh:
+                    json.dump(verdicts_document(
+                        digest, commit or self.COMMIT, records), fh)
+            summ = os.path.join(d, "s.md")
+            env = {"HANDOFF_DIR": d, "REGISTER": reg, "VERDICTS_DIR": vdir,
+                   "CHECKOUT_COMMIT": self.COMMIT,
+                   "GITHUB_STEP_SUMMARY": summ}
+            rc = rd.main(env=env, api=FakeReadApi(alerts))
+            data = json.load(open(os.path.join(d, "classes.json")))
+            return rc, data["classes"], open(summ).read()
+
+    def test_matched_alert_dropped_only_on_a_passing_verdict(self):
+        # (i) pass: the dismissal will dismiss it, so it is dropped.
+        rc, classes, summ = self.run_judged([alert(4242)], [self.ENTRY],
+                                            "pass")
+        self.assertEqual((rc, classes), (0, []))
+        self.assertIn("matched by a register entry: 1", summ)
+        self.assertIn("kept in classes): 0", summ)
+
+    def test_matched_alert_held_unless_the_verdict_passed(self):
+        # (ii) fail, unproven, unevaluable, no record, a rejected verdicts
+        # file (another commit), no file at all, or a malformed sibling
+        # entry of the rule: the dismissal will not dismiss it, so it stays
+        # in its class and is listed as held by class key and entry id.
+        bad = {"id": "e-two", "rule_id": "r"}
+        cases = [dict(verdict="fail"), dict(verdict="unproven"),
+                 dict(verdict="unevaluable"), dict(verdict=None),
+                 dict(verdict="pass", commit="d" * 40),
+                 dict(verdict="pass", verdicts=False)]
+        for kw in cases:
+            rc, classes, summ = self.run_judged(
+                [alert(4242), alert(4243)], [self.ENTRY], **kw)
+            self.assertEqual((rc, len(classes)), (0, 1), kw)
+            self.assertEqual(classes[0]["count"], 2, kw)
+            self.assertIn("class `{0}`, entry `e-one`".format(
+                classes[0]["class_key"]), summ, kw)
+            self.assertIn("kept in classes): 1", summ, kw)
+            self.assertIn("matched by a register entry: 0", summ, kw)
+            # (iii) no alert number in the summary.
+            self.assertNotIn("4242", summ)
+            self.assertFalse(alert_proposal.has_alert_number(summ))
+        rc, classes, summ = self.run_judged([alert(4242)], [self.ENTRY, bad],
+                                            "pass")
+        self.assertEqual(len(classes), 1)
+        self.assertIn("entry `e-one`", summ)
+        # The rejected or missing file is said so.
+        _, _, summ = self.run_judged([alert(1)], [self.ENTRY], "pass",
+                                     verdicts=False)
+        self.assertIn("register verdicts unavailable", summ)
+
+    def test_verdict_logic_is_the_dismissal_layers(self):
+        # The one home of the verdict read is dismiss_decided_alerts.
+        import inspect
+        src = inspect.getsource(rd)
+        self.assertIn("dda.entry_verdict(", src)
+        self.assertIn("dda.load_verdicts(", src)
+        self.assertNotIn("def entry_verdict", src)
+        self.assertNotIn("read_verdicts(", src)
+
 
 class Select(unittest.TestCase):
     def test_split_prs(self):

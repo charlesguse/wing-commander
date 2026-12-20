@@ -537,6 +537,35 @@ class SandboxGate(unittest.TestCase):
         more["read"]["permissions"]["actions"] = "read"
         self.assertEqual(gate.contents_read_gaps(more), ["read"])
 
+    def test_read_runs_the_register_preconditions_tokenless(self):
+        # T-MF162: read drops a matched alert only on its entry's verdict,
+        # which a token-free step before the grouping step computes.
+        import copy
+        base = self.real()["read"]
+        self.assertNotIn("read-verdicts", self.problems("read", base))
+        pre = [i for i, s in enumerate(base["steps"])
+               if gate.REGISTER_PRECONDITIONS in str(s.get("run", ""))][0]
+
+        def drop(j):
+            del j["steps"][pre]
+
+        def token(j):
+            j["steps"][pre]["env"]["GH_TOKEN"] = "${{ github.token }}"
+
+        def late(j):
+            j["steps"].append(j["steps"].pop(pre))
+
+        def other_dir(j):
+            j["steps"][pre]["env"]["VERDICTS_DIR"] = "/elsewhere"
+
+        def no_commit(j):
+            j["steps"][pre]["env"].pop("CHECKOUT_COMMIT")
+        for mut in (drop, token, late, other_dir, no_commit):
+            job = copy.deepcopy(base)
+            mut(job)
+            self.assertIn("read-verdicts", self.problems("read", job),
+                          mut.__name__)
+
     def test_header_names_contents_read_on_the_fetching_jobs(self):
         # T-MF160: the header said `permissions {}` for these four jobs.
         with open(gate.WORKFLOW, encoding="utf-8") as fh:

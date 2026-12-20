@@ -33,7 +33,9 @@ FR-010, FR-015, US4). Asserts, on the parsed workflow:
     no job that runs untrusted code uploads an artifact (T-MF150); a job
     that mints an App token runs the watch guard first and gates the mint
     on the kill switch (T-MF154); select's previous-record fetch swallows
-    no failure and select reads its status (T-MF151);
+    no failure and select reads its status (T-MF151); read runs the
+    register's preconditions in one token-free step before it groups, and
+    reads those verdicts (T-MF162);
   - no fork checkout; `security-events: write` appears in no job here (it
     belongs to dismiss-decided-alerts.yml's `dismiss` job alone);
   - each job's script and the artifact name `alert-settled-classes`;
@@ -485,6 +487,31 @@ def mint_order_ok(job):
                for i in mints)
 
 
+REGISTER_PRECONDITIONS = "decided_alert_preconditions.py"
+_TOKEN_TEXT = ("github.token", "secrets.", "GH_TOKEN", "GITHUB_TOKEN")
+
+
+def read_verdicts_ok(job):
+    """T-MF162: the read job runs the register's preconditions in exactly
+    one step, before the grouping step, handed no token or secret, and the
+    grouping step reads the verdicts it wrote (same VERDICTS_DIR) at the
+    same checkout commit."""
+    steps = _steps(job)
+    pre = [i for i, s in enumerate(steps)
+           if REGISTER_PRECONDITIONS in str(s.get("run", ""))]
+    grp = [i for i, s in enumerate(steps)
+           if SCRIPTS["read"] in str(s.get("run", ""))]
+    if len(pre) != 1 or len(grp) != 1 or pre[0] > grp[0]:
+        return False
+    p, g = steps[pre[0]], steps[grp[0]]
+    if any(t in _text(p) for t in _TOKEN_TEXT):
+        return False
+    pe, ge = p.get("env") or {}, g.get("env") or {}
+    return all(_flat(pe.get(k, "")) and _flat(pe.get(k, "")) ==
+               _flat(ge.get(k, "")) for k in ("VERDICTS_DIR",
+                                              "CHECKOUT_COMMIT"))
+
+
 def select_fetch_ok(job):
     """T-MF151: the previous-record fetch swallows no failure (`|| true`),
     and the select step reads the fetch step's status."""
@@ -640,6 +667,8 @@ def check_job(name, job, wf_text=""):
             out.append("publish-base")
     if name == "select" and not select_fetch_ok(job):
         out.append("select-fetch")
+    if name == "read" and not read_verdicts_ok(job):
+        out.append("read-verdicts")
     if "create-github-app-token" in text and not mint_order_ok(job):
         out.append("mint-order")
     if name == "record":

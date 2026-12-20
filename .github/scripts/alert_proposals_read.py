@@ -2,7 +2,9 @@
 """The `read` job's entry point (spec 150, FR-001, FR-012b, FR-015).
 
 Lists the open code-scanning alerts (a failed or partial listing fails the
-run visibly), drops alerts a register entry already matches and alerts
+run visibly), drops alerts a register entry matches when the dismissal will
+dismiss them (the entry's precondition verdict, from $VERDICTS_DIR, is
+`pass`; any other verdict holds the alert in its class, T-MF162) and alerts
 possibly reopened after a dismissal, groups the rest into classes and writes
 `classes.json` into $HANDOFF_DIR. No alert number reaches the file or the
 summary. Stdlib only; all GitHub I/O is dismiss_decided_alerts.Api.
@@ -18,7 +20,8 @@ import alert_proposal  # noqa: E402
 import dismiss_decided_alerts as dda  # noqa: E402
 import wc_alert_location  # noqa: E402
 from wc_decided_alert_register import (  # noqa: E402
-    REGISTER_PATH, RegisterError, emit, read_register, validate_register)
+    REGISTER_PATH, VERDICTS_FILE, RegisterError, emit, read_register,
+    validate_register)
 
 PAUSED_VAR = "ALERT_AGENT_PAUSED"
 
@@ -42,18 +45,43 @@ def reopened_after_dismissal(alert):
     return updated > at
 
 
-def build_classes(alerts, entries, api):
-    """(classes, counts). Open alerts only; matched and possibly-reopened
-    alerts are dropped; no number in the result."""
+NO_VERDICTS = "no verdicts file"
+
+
+def dismissed_by(hits, verdicts, verdicts_error, malformed_rules, rule):
+    """True when the dismissal layer will dismiss an alert these matching
+    entries claim (T-MF162): some entry's verdict, read through the
+    dismissal layer's own dismiss_decided_alerts.entry_verdict, is `pass`,
+    and the rule has no malformed entry (spec 138 FR-013). A fail,
+    unproven or unevaluable verdict, or a rejected verdicts file, is not."""
+    if rule in malformed_rules:
+        return False
+    return any(dda.entry_verdict(e, verdicts, verdicts_error)[0] == "pass"
+               for e in hits)
+
+
+def build_classes(alerts, entries, api, verdicts=None, verdicts_error=None,
+                  malformed_rules=()):
+    """(classes, counts). Open alerts only. An alert a register entry
+    matches is dropped only when the dismissal will dismiss it
+    (`dismissed_by`); otherwise it stays in its class and (class key, entry
+    id) is listed in counts["held"] (T-MF162). Possibly-reopened alerts are
+    dropped; no number in the result. With no verdicts at all, nothing a
+    register entry matches is dropped."""
+    if verdicts is None:
+        verdicts, verdicts_error = {}, verdicts_error or NO_VERDICTS
     cache = {}
     rows, matched, reopened, unnamable = [], 0, 0, 0
+    held = set()
     for a in alerts:
         if not dda._is_open(a):
             continue
         rule = dda._rule(a)
         res = dda.resolved_location(a, api, cache)
-        if any(e["rule_id"] == rule and wc_alert_location.match(
-                e.get("location"), res) for e in entries):
+        hits = [e for e in entries if e["rule_id"] == rule
+                and wc_alert_location.match(e.get("location"), res)]
+        if hits and dismissed_by(hits, verdicts, verdicts_error,
+                                 malformed_rules, rule):
             matched += 1
             continue
         if reopened_after_dismissal(a):
@@ -73,9 +101,27 @@ def build_classes(alerts, entries, api):
         rows.append({"rule_id": rule, "location": res,
                      "created_at": a.get("created_at") or "",
                      "message": msg})
+        if hits:
+            key = alert_class.class_key(rule, alert_class.class_location(res))
+            held.update((key, e["id"]) for e in hits)
     return alert_class.group(rows), {"matched": matched,
                                      "reopened": reopened,
-                                     "unnamable": unnamable}
+                                     "unnamable": unnamable,
+                                     "held": sorted(held)}
+
+
+def held_lines(held):
+    """The summary's held list, by class key and entry id only."""
+    if not held:
+        return "- held (a register entry matches, its precondition did not " \
+               "pass; kept in classes): 0\n"
+    text = "- held (a register entry matches, its precondition did not " \
+           "pass; kept in classes): {0}\n".format(len(held)) + "".join(
+               "  - class `{0}`, entry `{1}`\n".format(k, i) for k, i in held)
+    return text if not alert_proposal.has_alert_number(text) else (
+        "- held (a register entry matches, its precondition did not pass; "
+        "kept in classes): {0} (not listed: a name is number-shaped)\n"
+        .format(len(held)))
 
 
 def main(argv=None, env=None, api=None):
@@ -93,11 +139,20 @@ def main(argv=None, env=None, api=None):
         emit("**FAILED**: HANDOFF_DIR is empty\n", env)
         return 1
     try:
-        data, _ = read_register(env.get("REGISTER", REGISTER_PATH))
+        data, register_sha = read_register(env.get("REGISTER", REGISTER_PATH))
     except RegisterError as exc:
         emit("**FAILED**: register unreadable: {0}\n".format(exc), env)
         return 1
-    entries, _problems = validate_register(data)
+    entries, problems = validate_register(data)
+    malformed_rules = {p["rule_id"] for p in problems if p["rule_id"]}
+    # T-MF162: the verdicts the register's preconditions step wrote, read
+    # through the dismissal layer's own reader (bound to this register and
+    # this checkout's commit). A missing or rejected file holds every
+    # matched alert.
+    vdir = env.get("VERDICTS_DIR", "")
+    verdicts, verdicts_error = dda.load_verdicts(
+        os.path.join(vdir, VERDICTS_FILE) if vdir else "", register_sha,
+        env.get("CHECKOUT_COMMIT", ""), entries)
     repo = env.get("GITHUB_REPOSITORY", "")
     if api is None:
         if not repo:
@@ -111,7 +166,8 @@ def main(argv=None, env=None, api=None):
             str(exc)[:200]), env)
         return 1
     try:
-        classes, counts = build_classes(alerts, entries, api)
+        classes, counts = build_classes(alerts, entries, api, verdicts,
+                                        verdicts_error, malformed_rules)
     except dda.ReadError:
         # T-MF49: a file read that failed other than by absence (5xx,
         # timeout). The detail can name a path or commit, so it stays out.
@@ -124,7 +180,10 @@ def main(argv=None, env=None, api=None):
          "entry: {1}\n- possibly reopened (dropped): {2}\n- location or rule "
          "carries a number-shaped name (dropped, left for a human): {3}\n"
          .format(len(classes), counts["matched"], counts["reopened"],
-                 counts["unnamable"]), env)
+                 counts["unnamable"]) + held_lines(counts["held"]), env)
+    if verdicts_error:
+        emit("- register verdicts unavailable (the verdicts file is missing "
+             "or was rejected): every matched alert is held\n", env)
     return 0
 
 
