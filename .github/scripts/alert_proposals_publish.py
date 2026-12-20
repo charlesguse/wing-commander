@@ -5,7 +5,9 @@ FR-013). Holds the App token and no model credential.
 For each selected class it reads the agent's proposal as data
 (alert_proposal.check), the sandbox verdict for a register entry (only from
 the sandbox job's outputs, `sandbox_passes`), and opens a DRAFT pull
-request only. It never merges, approves or dismisses.
+request only. It never merges, approves or dismisses. Its branch push is
+leased on the ref it read, and a branch carrying a commit it did not write is
+never pushed (T-MF161).
 The selection and each proposal are read only when their sha256 matches
 the producing job's output (alert_artifact_digest, T-MF149).
 Writes `outcomes.json` into $HANDOFF_DIR as it goes (T-MF153):
@@ -36,6 +38,11 @@ LABEL = "alert-proposal"
 ALREADY_OPEN = "already-open"
 ALREADY_MERGED = "already-merged"
 SKIPPED = (ALREADY_OPEN, ALREADY_MERGED)
+# T-MF161: the class's branch carries a commit this workflow did not write,
+# or moved between the read and the leased push: nothing is pushed, and the
+# class is a retryable `failure`.
+RETRYABLE = "retryable"
+LEASE_REJECTED = re.compile(r"stale info|\[rejected\]")
 
 
 class ApiError(RuntimeError):
@@ -134,14 +141,30 @@ class Api:
             return True, ALREADY_MERGED
         if "OPEN" in states:
             return True, ALREADY_OPEN
+        # T-MF161: no PR holds the branch, but the branch itself may exist
+        # (an earlier run whose PR creation failed, or a maintainer's
+        # commits). Its ref is read now and the push is leased on it, so a
+        # push never overwrites what was not seen here, and a branch
+        # carrying any commit this workflow did not write is never pushed.
+        ok, observed = self._remote_sha(branch)
+        if not ok:
+            return False, "branch check failed"
+        if observed:
+            ours = self._only_ours(observed)
+            if ours is None:
+                return False, "branch history unreadable"
+            if not ours:
+                return False, RETRYABLE
         # The label is created here: nothing else creates it, and a missing
         # label would fail the PR after the branch is pushed.
         self._run(["gh", "label", "create", LABEL, "--force", "--description",
                    "Draft proposal from the alert agent"])
+        lease = "--force-with-lease=refs/heads/{0}:{1}".format(branch, observed)
         steps = [(["git", "checkout", "-B", branch, self._base], None, None),
                  (["git", "apply", "--index", "-"], patch, None),
                  (["git", "commit", "-m", title], None, None),
-                 (["git", "push", "--force", "origin", branch], None,
+                 (["git", "push", lease, "origin",
+                   "{0}:refs/heads/{0}".format(branch)], None,
                   self.push_env()),
                  (["gh", "pr", "create", "--draft", "--label", LABEL,
                    "--head", branch, "--title", title, "--body", body],
@@ -149,8 +172,71 @@ class Api:
         for args, stdin, env in steps:
             rc, _, err = self._run(args, stdin, env)
             if rc != 0:
+                if args[:2] == ["git", "push"] and LEASE_REJECTED.search(
+                        err or ""):
+                    # The branch moved after it was read: retry next run.
+                    return False, RETRYABLE
                 return False, "{0} failed".format(args[0:2])
         return True, ""
+
+    def _remote_sha(self, branch):
+        """(ok, sha). sha is the remote branch's commit, or "" when the
+        branch does not exist; ok is False when the listing failed or could
+        not be read (then nothing is pushed)."""
+        ref = "refs/heads/" + branch
+        rc, out, _ = self._run(["git", "ls-remote", "--heads", "origin", ref],
+                               None, self.push_env())
+        if rc != 0:
+            return False, ""
+        lines = [ln for ln in (out or "").splitlines() if ln.strip()]
+        if not lines:
+            return True, ""
+        m = re.fullmatch(r"([0-9a-f]{40})\t(\S+)", lines[0].strip())
+        if len(lines) != 1 or not m or m.group(2) != ref:
+            return False, ""
+        return True, m.group(1)
+
+    @staticmethod
+    def identity(environ=None):
+        """This workflow's (author name, author email, committer name,
+        committer email), from the step's git identity; None when any is
+        unset, so no existing commit can be taken for ours."""
+        environ = os.environ if environ is None else environ
+        ident = tuple(environ.get(k, "") for k in (
+            "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME",
+            "GIT_COMMITTER_EMAIL"))
+        return ident if all(ident) else None
+
+    def _only_ours(self, sha):
+        """True when every commit the remote branch at `sha` has beyond the
+        base was authored and committed by this workflow; False when any
+        was not; None when the comparison cannot be read."""
+        rc, out, _ = self._run(["gh", "api",
+                                "repos/{{owner}}/{{repo}}/compare/{0}...{1}"
+                                .format(self._base, sha)])
+        if rc != 0:
+            return None
+        try:
+            data = json.loads(out)
+            commits, total = data["commits"], data["total_commits"]
+        except (ValueError, TypeError, KeyError):
+            return None
+        if not isinstance(commits, list) or type(total) is not int:
+            return None
+        if total != len(commits):
+            return False  # a listing cut short is not proof
+        ident = self.identity()
+        for c in commits:
+            try:
+                author = c["commit"]["author"]
+                committer = c["commit"]["committer"]
+                seen = (author["name"], author["email"], committer["name"],
+                        committer["email"])
+            except (TypeError, KeyError):
+                return None
+            if ident is None or seen != ident:
+                return False
+        return True
 
 
 def branch_name(key, fp):
@@ -296,6 +382,8 @@ def judge(cls, proposals_dir, verdicts, api, base="", digests=None,
         ok, detail = False, ""
     if ok and detail in SKIPPED:
         return detail
+    if not ok and detail == RETRYABLE:
+        return "failure"  # T-MF161: a foreign commit, or a lost lease
     return ("proposed-remediation" if kind == "remediation"
             else "proposed-register") if ok else "publish-failed"
 

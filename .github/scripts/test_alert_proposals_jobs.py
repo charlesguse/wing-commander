@@ -771,9 +771,10 @@ class Publish(unittest.TestCase):
                 raise subprocess.TimeoutExpired(args, 180)
             if args[:3] == ["gh", "pr", "create"]:
                 opened.append(args)
-            if args[:3] == ["gh", "pr", "list"]:
+            if args[:3] == ["gh", "pr", "list"] or args[:2] == [
+                    "git", "ls-remote"]:
                 none = Proc()
-                none.stdout = "[]"
+                none.stdout = "[]" if args[0] == "gh" else ""
                 return none
             return Proc()
         with tempfile.TemporaryDirectory() as d:
@@ -794,7 +795,11 @@ class Publish(unittest.TestCase):
         def push_times_out(args, **kw):
             if args[:2] == ["git", "push"]:
                 raise OSError("no git")
-            return Proc()
+            if args[:2] == ["git", "ls-remote"]:
+                absent = Proc()
+                absent.stdout = ""
+                return absent
+            return fake_run(args, **kw)
         with tempfile.TemporaryDirectory() as d:
             open(os.path.join(d, a["class_key"] + ".json"), "w").write(
                 json.dumps({"class_key": a["class_key"], "kind": "remediation",
@@ -819,8 +824,13 @@ class Publish(unittest.TestCase):
         class NoPrs:
             returncode, stdout, stderr = 0, "[]", ""
 
+        class NoBranch:
+            returncode, stdout, stderr = 0, "", ""
+
         def fake_run(args, **kw):
             calls.append((args, kw))
+            if args[:2] == ["git", "ls-remote"]:
+                return NoBranch()
             return NoPrs() if args[:3] == ["gh", "pr", "list"] else Proc()
 
         with mock.patch.dict(os.environ, {"GH_TOKEN": "tok123"}), \
@@ -842,7 +852,7 @@ class Publish(unittest.TestCase):
         for args, kw in calls:
             self.assertNotIn("tok123", " ".join(args))
             self.assertNotEqual(args[:2], ["git", "config"])
-            if args[:2] == ["git", "push"]:
+            if args[:2] in (["git", "push"], ["git", "ls-remote"]):
                 env = kw["env"]
                 self.assertEqual(env["GIT_CONFIG_VALUE_0"], header)
                 self.assertEqual(env["GIT_CONFIG_KEY_0"],
@@ -867,23 +877,115 @@ class Publish(unittest.TestCase):
         self.assertEqual(branches[1],
                          "alert-proposal/aaaaaaaaaaaaaaaa-cccccccccccccccc")
 
-    def _open_with_prs(self, pr_list):
+    def _open_with_prs(self, pr_list, remote="", compare=None, push=(0, ""),
+                       environ=None):
         from unittest import mock
         calls = []
 
         class Proc:
-            def __init__(self, rc=0, out="base123\n"):
-                self.returncode, self.stdout, self.stderr = rc, out, ""
+            def __init__(self, rc=0, out="base123\n", err=""):
+                self.returncode, self.stdout, self.stderr = rc, out, err
 
         def fake_run(args, **kw):
             calls.append(args)
             if args[:3] == ["gh", "pr", "list"]:
                 return Proc(*pr_list)
+            if args[:2] == ["git", "ls-remote"]:
+                return Proc(0, remote)
+            if args[:2] == ["gh", "api"] and "/compare/" in args[2]:
+                return Proc(0, json.dumps(compare)) if compare is not None \
+                    else Proc(1, "")
+            if args[:2] == ["git", "push"]:
+                return Proc(push[0], "", push[1])
             return Proc()
 
-        with mock.patch.object(pub.subprocess, "run", fake_run):
+        ident = {"GIT_AUTHOR_NAME": "wing-commander",
+                 "GIT_AUTHOR_EMAIL": "wc@example.invalid",
+                 "GIT_COMMITTER_NAME": "wing-commander",
+                 "GIT_COMMITTER_EMAIL": "wc@example.invalid"}
+        with mock.patch.object(pub.subprocess, "run", fake_run), \
+                mock.patch.dict(os.environ, ident if environ is None
+                                else environ):
             ok, detail = pub.Api().open_draft("b", "p", "t", "body")
         return ok, detail, calls
+
+    @staticmethod
+    def _commit(name="wing-commander", email="wc@example.invalid"):
+        who = {"name": name, "email": email}
+        return {"commit": {"author": dict(who), "committer": dict(who)}}
+
+    REMOTE_SHA = "f" * 40
+
+    def test_branch_with_a_foreign_commit_is_refused_retryable(self):
+        # T-MF161 (i): a maintainer commit on the leftover branch: nothing
+        # is pushed, no PR is opened, and the class is a retryable failure.
+        remote = "{0}\trefs/heads/b\n".format(self.REMOTE_SHA)
+        for commits in ([self._commit(), self._commit("Owner", "o@x.y")],
+                        [self._commit(email="other@x.y")]):
+            ok, detail, calls = self._open_with_prs(
+                (0, "[]"), remote, {"total_commits": len(commits),
+                                    "commits": commits})
+            self.assertEqual((ok, detail), (False, pub.RETRYABLE))
+            self.assertNotIn(["git", "push"], [a[:2] for a in calls])
+            self.assertNotIn(["gh", "pr", "create"], [a[:3] for a in calls])
+        # A comparison cut short, or one that cannot be read, never pushes.
+        for compare in ({"total_commits": 300, "commits": [self._commit()]},
+                        None, {"commits": "x"}):
+            ok, _, calls = self._open_with_prs((0, "[]"), remote, compare)
+            self.assertFalse(ok)
+            self.assertNotIn(["git", "push"], [a[:2] for a in calls])
+        # With no git identity set, no existing commit counts as ours.
+        ok, detail, _ = self._open_with_prs(
+            (0, "[]"), remote, {"total_commits": 1,
+                                "commits": [self._commit()]}, environ={
+                "GIT_AUTHOR_NAME": "", "GIT_AUTHOR_EMAIL": "",
+                "GIT_COMMITTER_NAME": "", "GIT_COMMITTER_EMAIL": ""})
+        self.assertEqual((ok, detail), (False, pub.RETRYABLE))
+        # judge maps the refusal to a retryable `failure`.
+        p = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "remediation",
+             "summary": "x", "patch": diff(FILE)}
+        self.assertEqual(
+            self.run_pub(p, git=FakeGit(detail=pub.RETRYABLE, ok=False))[0],
+            "failure")
+
+    def test_moved_branch_loses_the_lease_retryable(self):
+        # T-MF161 (ii): the ref moved between the read and the push.
+        remote = "{0}\trefs/heads/b\n".format(self.REMOTE_SHA)
+        ok, detail, calls = self._open_with_prs(
+            (0, "[]"), remote, {"total_commits": 1,
+                                "commits": [self._commit()]},
+            push=(1, " ! [rejected]        b -> b (stale info)\n"))
+        self.assertEqual((ok, detail), (False, pub.RETRYABLE))
+        self.assertNotIn(["gh", "pr", "create"], [a[:3] for a in calls])
+        # Any other push failure stays publish-failed.
+        ok, detail, _ = self._open_with_prs(
+            (0, "[]"), "", push=(128, "fatal: unable to access\n"))
+        self.assertFalse(ok)
+        self.assertNotEqual(detail, pub.RETRYABLE)
+
+    def test_leftover_workflow_branch_is_updated_under_the_lease(self):
+        # T-MF161 (iii): only workflow-authored commits: pushed, leased on
+        # the observed sha, and the draft is opened.
+        remote = "{0}\trefs/heads/b\n".format(self.REMOTE_SHA)
+        ok, detail, calls = self._open_with_prs(
+            (0, "[]"), remote, {"total_commits": 1,
+                                "commits": [self._commit()]})
+        self.assertEqual((ok, detail), (True, ""))
+        push = [a for a in calls if a[:2] == ["git", "push"]]
+        self.assertEqual(len(push), 1)
+        self.assertIn("--force-with-lease=refs/heads/b:" + self.REMOTE_SHA,
+                      push[0])
+        self.assertNotIn("--force", push[0])
+        self.assertIn(["gh", "pr", "create"], [a[:3] for a in calls])
+        # No branch yet: the lease expects it absent.
+        ok, _, calls = self._open_with_prs((0, "[]"), "")
+        push = [a for a in calls if a[:2] == ["git", "push"]]
+        self.assertTrue(ok)
+        self.assertIn("--force-with-lease=refs/heads/b:", push[0])
+        # An unreadable or failed ls-remote pushes nothing.
+        ok, _, calls = self._open_with_prs((0, "[]"), "garbage\n")
+        self.assertFalse(ok)
+        self.assertNotIn(["git", "push"], [a[:2] for a in calls])
 
     def test_open_pr_on_branch_is_never_force_pushed(self):
         # T-MF88: an open PR on the head branch: no push, no `gh pr create`
