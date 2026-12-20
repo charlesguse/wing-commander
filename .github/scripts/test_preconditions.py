@@ -153,10 +153,23 @@ class NoActionsCache(unittest.TestCase):
                      "      - {\"uses\": some-org/x@v1}\n",
                      "      - ? uses\n        : some-org/x@v1\n",
                      "      - !!str uses: some-org/x@v1\n",
-                     "      - &k uses: some-org/x@v1\n"):
+                     "      - &k uses: some-org/x@v1\n",
+                     # an alias key, whose anchor names `uses`, plain or
+                     # explicit
+                     "      - name: &k uses\n        run: echo\n"
+                     "      - *k : some-org/x@v1\n",
+                     "      - name: &k uses\n        run: echo\n"
+                     "      - ? *k\n        : some-org/x@v1\n",
+                     "      - name: x\n        with: {a: &k uses}\n"
+                     "      - {*k : some-org/x@v1}\n"):
             self.assertEqual(self._tree(
                 "      - uses: actions/checkout@v7\n" + step), UNPROVEN,
                 step)
+        # a flow sequence's single-pair mapping: `steps: [uses: ...]`
+        self.assertEqual(cache.main(["--root", self._root(
+            "on: workflow_dispatch\njobs:\n  run:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps: [uses: some-org/x@v1]\n")]), UNPROVEN)
 
     def test_caching_found_beats_unproven(self):
         # A definite cache hit is a fail even beside an unknown action.
@@ -328,6 +341,15 @@ class NoActionsCache(unittest.TestCase):
                 "      - name: Set up\n        uses: {0}\n        with:\n"
                 "          {1}: {2}  # off\n".format(action, key, off)),
                 0, action)
+        # a quoted value carrying ` #`, or `#` with no space before it, is
+        # a string other than the off value, never a comment: a hit
+        for action, key, value in (
+                ("oven-sh/setup-bun@v2", "no-cache", '"true # keep"'),
+                ("oven-sh/setup-bun@v2", "no-cache", "true#x"),
+                ("astral-sh/setup-uv@v6", "enable-cache", "'false # x'")):
+            self.assertEqual(self._tree(
+                "      - uses: {0}\n        with:\n"
+                "          {1}: {2}\n".format(action, key, value)), 1, value)
         # an expression is not the literal off value: a hit
         self.assertEqual(self._tree(
             "      - uses: astral-sh/setup-uv@v6\n        with:\n"

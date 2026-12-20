@@ -129,12 +129,16 @@ USES = re.compile(r"^(\s*)(?:-\s+)?uses\s*:\s*['\"]?([^\s'\"@#]+)@", re.I)
 ANY_USES = re.compile(r"^\s*(?:-\s+)?['\"]?uses['\"]?\s*:\s*(.*?)\s*$",
                       re.I)
 # A `uses` key that ANY_USES cannot read: inside a flow mapping
-# (`- {uses: ...}`), an explicit key (`? uses`) or one carrying a tag or
-# anchor (`- !!str uses:`). Searched anywhere on the line, like CACHE_IO:
-# such a step is unproven, never silently skipped.
+# (`- {uses: ...}`) or a flow sequence's single-pair mapping
+# (`steps: [uses: ...]`), an explicit key (`? uses`), one carrying a tag or
+# anchor (`- !!str uses:`), or any key written as an alias (`- *k : ...`,
+# whose anchor may name `uses`; not `**bold**:` text in a block scalar).
+# Searched anywhere on the line, like CACHE_IO: such a step is unproven,
+# never silently skipped.
 HIDDEN_USES = re.compile(
-    r"(?:[{,]|^\s*(?:-\s+)?)\s*(?:\?\s+)?(?:[!&]\S*\s+)*['\"]?uses['\"]?"
-    r"\s*(?::|$)", re.I)
+    r"(?:[\[{,]|^\s*(?:-\s+)?)\s*(?:(?:\?\s+)?(?:[!&]\S*\s+)*"
+    r"(?:['\"]?uses['\"]?\s*(?::|$)|\*[^\s*,\[\]{}]\S*?\s*:(?:\s|$))"
+    r"|\?\s+(?:[!&]\S*\s+)*\*[^\s*])", re.I)
 _ALLOWED_REF = re.compile(r"^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@[^\s/]+$")
 # Key column, `uses:` values and local-composite resolution have one home:
 # preconditions/_workflow.py (T-MF82, T-MF108).
@@ -216,11 +220,16 @@ def _default_on(lines):
         key, off = rule
         pat = re.compile(r"^\s*['\"]?{0}['\"]?\s*:\s*(.*?)\s*(?:#.*)?$"
                          .format(re.escape(key)), re.I)
+        # the off value exactly, bare or quoted, then at most a comment
+        # set off by a space: `"true # keep"` or `true#x` is a string the
+        # action reads as other than off, so it does not clear the step
+        exact = re.compile(r"^\s*['\"]?{0}['\"]?\s*:\s*(?:{1}|'{1}'|\"{1}\")"
+                           r"(?:\s+#.*)?\s*$".format(re.escape(key), off),
+                           re.I)
         disabled, off_line = False, None
         for i in _with_inputs(lines, start, end, col):
-            k = pat.match(lines[i])
-            if k:
-                disabled = _value(k.group(1)) == off
+            if pat.match(lines[i]):
+                disabled = bool(exact.match(lines[i]))
                 off_line = i + 1
         if not disabled:
             out.append(n + 1)
