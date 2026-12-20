@@ -3,7 +3,7 @@
 
 Reads `classes.json` (from `read`) and the previous settled-class record
 ($PREVIOUS_RECORD, fetched by the `fetch` mode, whose status arrives as
-$PREVIOUS_FETCH: `none` on a first run; anything but `found` or `none`
+$PREVIOUS_FETCH: `none` when no run has ever recorded one; anything but `found` or `none`
 selects nothing, T-MF151), finds open and owner-closed alert-proposal
 draft PRs, and writes `selection.json` into $HANDOFF_DIR: the selected
 classes (at most CAP), skipped counts and the updated record. Stdlib only;
@@ -108,18 +108,44 @@ def load_record(path, dropped=None):
 
 
 RECORD_ARTIFACT = "alert-settled-classes"
-FETCH_RUNS = 20  # completed runs walked back for the newest record
+WORKFLOW_FILE = "propose-alert-resolutions.yml"
+FETCH_RUNS = 20  # completed runs listed per page, newest first
+FETCH_PAGES = 250  # pages walked back before the walk itself fails closed
 FOUND, NONE, FAILED = "found", "none", "failed"
 
 
+def _run_pages(gh, repo):
+    """Yield each page of completed run ids, newest first, or None once
+    when a page cannot be read. The last page is the one shorter than
+    FETCH_RUNS (T-MF159: the walk pages back past the newest FETCH_RUNS
+    runs instead of stopping at them)."""
+    for page in range(1, FETCH_PAGES + 1):
+        out = gh(["api", "repos/{0}/actions/workflows/{1}/runs?status="
+                  "completed&per_page={2}&page={3}".format(
+                      repo, WORKFLOW_FILE, FETCH_RUNS, page)])
+        try:
+            ids = [r["id"] for r in json.loads(out)["workflow_runs"]]
+        except (TypeError, ValueError, KeyError):
+            yield None
+            return
+        if not all(type(i) is int for i in ids):
+            yield None
+            return
+        yield ids
+        if len(ids) < FETCH_RUNS:
+            return
+    yield None  # FETCH_PAGES full pages and still more: never NONE
+
+
 def fetch_previous(repo, dest, run=subprocess.run):
-    """FOUND, NONE or FAILED (T-MF151): walk the newest completed runs for
-    the newest `alert-settled-classes` artifact and download it into
-    `dest`. A run that holds no such artifact (a failed or cancelled run)
-    is passed over. NONE only when every run listed was looked at, held
-    none, and the listing was not cut short at FETCH_RUNS -- that is a
-    first run. A failed listing, artifact read or download, an expired
-    artifact, or FETCH_RUNS runs with none is FAILED, never NONE."""
+    """FOUND, NONE or FAILED (T-MF151, T-MF159): walk the completed runs,
+    newest first and page by page, for the newest `alert-settled-classes`
+    artifact and download it into `dest`. A run that holds no such
+    artifact (a failed or cancelled run) is passed over, however many of
+    them there are. NONE only when every completed run there is was looked
+    at and none held one -- no run ever recorded, a first rollout. A failed
+    listing, artifact read or download, an expired artifact, or a walk cut
+    short at FETCH_PAGES pages is FAILED, never NONE."""
     def gh(args):
         try:
             proc = run(["gh", *args], capture_output=True, text=True,
@@ -127,15 +153,18 @@ def fetch_previous(repo, dest, run=subprocess.run):
         except (subprocess.SubprocessError, OSError):
             return None
         return proc.stdout if proc.returncode == 0 else None
-    out = gh(["run", "list", "--repo", repo, "--workflow",
-              "propose-alert-resolutions.yml", "--status", "completed",
-              "--limit", str(FETCH_RUNS), "--json", "databaseId"])
-    try:
-        ids = [r["databaseId"] for r in json.loads(out)]
-    except (TypeError, ValueError, KeyError):
-        return FAILED
-    if not all(type(i) is int for i in ids):
-        return FAILED
+    for ids in _run_pages(gh, repo):
+        if ids is None:
+            return FAILED
+        status = _fetch_from(gh, repo, dest, ids)
+        if status is not None:
+            return status
+    return NONE
+
+
+def _fetch_from(gh, repo, dest, ids):
+    """FOUND or FAILED from the first run in `ids` holding the record, or
+    None when none of them holds one."""
     for run_id in ids:
         out = gh(["api", "repos/{0}/actions/runs/{1}/artifacts?name={2}"
                   .format(repo, run_id, RECORD_ARTIFACT)])
@@ -153,7 +182,7 @@ def fetch_previous(repo, dest, run=subprocess.run):
             return FAILED
         return FOUND if os.path.isfile(
             os.path.join(dest, "settled-classes.json")) else FAILED
-    return NONE if len(ids) < FETCH_RUNS else FAILED
+    return None
 
 
 def main_fetch(env, run=subprocess.run):
@@ -243,6 +272,10 @@ def main(argv=None, env=None, api=None):
          "\n- skipped (settled): {2}\n- skipped (open proposal): {3}\n".format(
              len(selected), skipped["cap"], skipped["settled"],
              skipped["open_proposal"]), env)
+    if fetched == NONE:
+        # T-MF159: say so when no run has ever recorded settled classes.
+        emit("- previous settled-class record: none (no run has recorded "
+             "one yet); starting from an empty record\n", env)
     if dropped:
         emit(alert_proposal.assert_no_alert_numbers(
             "- settled-class record entries dropped: {0} ({1})\n".format(

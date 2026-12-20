@@ -383,11 +383,16 @@ class SelectDamagedRecord(unittest.TestCase):
                 self.returncode, self.stdout = rc, out
 
         def runner(runs, arts=None, list_rc=0, art_rc=0, dl_rc=0,
-                   write=True):
+                   write=True, pages=None):
             def run(argv, **kw):
-                if argv[1:3] == ["run", "list"]:
+                if argv[1] == "api" and "/workflows/" in argv[2]:
+                    if pages is not None:
+                        pages.append(argv[2])
+                    page = int(argv[2].rsplit("page=", 1)[1])
+                    size = sel.FETCH_RUNS
+                    chunk = runs[(page - 1) * size:page * size]
                     return Proc(list_rc, json.dumps(
-                        [{"databaseId": i} for i in runs]))
+                        {"workflow_runs": [{"id": i} for i in chunk]}))
                 if argv[1] == "api":
                     rid = int(argv[2].split("/")[5])
                     return Proc(art_rc, json.dumps(
@@ -411,17 +416,62 @@ class SelectDamagedRecord(unittest.TestCase):
             (runner([3], {3: art}, dl_rc=1), sel.FAILED),  # download failed
             (runner([3], {3: expired}), sel.FAILED),     # expired
             (runner([3], {3: art}, write=False), sel.FAILED),
-            (runner(list(range(sel.FETCH_RUNS)), {}), sel.FAILED),
         ]
         for n, (run, want) in enumerate(cases):
             with tempfile.TemporaryDirectory() as d:
                 self.assertEqual(sel.fetch_previous("o/r", d, run), want, n)
+        # T-MF159 (ii): more than FETCH_RUNS newest runs hold no record (they
+        # failed), and an older one does: the walk pages back and finds it.
+        many = list(range(1000, 1000 - 3 * sel.FETCH_RUNS, -1))
+        old = many[2 * sel.FETCH_RUNS + 4]
+        seen = []
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(sel.fetch_previous(
+                "o/r", d, runner(many, {old: art}, pages=seen)), sel.FOUND)
+            self.assertTrue(os.path.isfile(
+                os.path.join(d, "settled-classes.json")))
+        self.assertEqual(len(seen), 3)
+        # Exactly FETCH_RUNS (or a multiple) with none anywhere is still a
+        # walk to the end, so NONE: no run ever recorded.
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(sel.fetch_previous(
+                "o/r", d, runner(list(range(2 * sel.FETCH_RUNS)), {})),
+                sel.NONE)
+        # (iii) a listing that fails on a later page is FAILED, never NONE.
+        def late_fail(argv, **kw):
+            if "page=2" in argv[2]:
+                return Proc(1)
+            return runner(many, {})(argv, **kw)
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(sel.fetch_previous("o/r", d, late_fail),
+                             sel.FAILED)
+        # A walk cut short at FETCH_PAGES full pages fails closed.
+        endless = [{"id": i} for i in range(sel.FETCH_RUNS)]
+        def full(argv, **kw):
+            if "/workflows/" in argv[2]:
+                return Proc(0, json.dumps({"workflow_runs": endless}))
+            return Proc(0, json.dumps({"artifacts": []}))
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(sel.fetch_previous("o/r", d, full), sel.FAILED)
+        # (iii) a failed fetch writes status=failed, and select then fails.
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, "o")
             self.assertEqual(sel.main_fetch(
                 {"PREVIOUS_DIR": os.path.join(d, "p"), "GITHUB_OUTPUT": out,
                  "GITHUB_REPOSITORY": "o/r"}, runner([3], list_rc=1)), 0)
             self.assertEqual(open(out).read(), "status=failed\n")
+        rc, out, _ = self.run_sel(lambda p: None, fetch="failed")
+        self.assertEqual((rc, out["selected"]), (1, []))
+
+    def test_first_rollout_is_none_with_empty_record_and_summary(self):
+        # T-MF159 (i): no select run ever recorded -> none, an empty record
+        # and a summary line saying so.
+        rc, out, summ = self.run_sel(lambda p: None, fetch="none")
+        self.assertEqual((rc, len(out["selected"])), (0, 1))
+        self.assertIn("previous settled-class record: none", summ)
+        self.assertIn("starting from an empty record", summ)
+        rc, _, summ = self.run_sel(self._settled_writer(), fetch="found")
+        self.assertNotIn("starting from an empty record", summ)
 
     def test_load_record_notes(self):
         with tempfile.TemporaryDirectory() as d:
