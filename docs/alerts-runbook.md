@@ -26,8 +26,9 @@ Draft wording for the owner to replace with the private runbook's own.
 The workflow, not the agent, judges a register-entry proposal. Its
 precondition script is untrusted code, so it runs in the `sandbox` job of
 `propose-alert-resolutions.yml`: one matrix leg per register-entry proposal,
-each on a fresh runner with `permissions: {}`, no secret, no token, no
-cache and no post step. The `precondition` job, which runs nothing a
+each on a fresh runner with `permissions: contents: read` (for the fetch of
+the base commit) and nothing else, no secret, no token handed to any step,
+no cache and no post step. The `precondition` job, which runs nothing a
 proposal wrote, plans the legs. It checks that the patch adds exactly the
 named entry and changes no other entry. A leg fetches the base commit, takes
 only the proposed precondition scripts and fixtures from the patch (the

@@ -13,17 +13,24 @@ name: "propose-alert-resolutions"
 #   agent         contents: read; the model credential only; no GitHub
 #                 write token, no App token. Alert text and repository
 #                 content are untrusted data to it.
-#   precondition  permissions {}; no token, secret, id-token or
-#                 `environment:`; trusted checks only, plans the sandbox.
-#   sandbox       permissions {}; one leg per register-entry proposal on a
-#                 fresh runner, no token, secret or cache; runs the
-#                 proposed precondition in its one last step, whose
-#                 outcome is the leg's only verdict.
-#   publish       App token (contents and pull-requests write, no
-#                 workflows); no model credential, no agent step; reads
-#                 verdicts only from the sandbox job's outputs, and checks
-#                 out the base commit the sandbox ran on.
-#   record        permissions {}; updates the alert-settled-classes artifact.
+#   precondition  contents: read, for its checkout; no token handed to a
+#                 step, no secret, id-token or `environment:`; trusted
+#                 checks only, plans the sandbox.
+#   sandbox       contents: read, for its fetch of the base commit; one leg
+#                 per register-entry proposal on a fresh runner, no token
+#                 handed to a step, no secret or cache; runs the proposed
+#                 precondition in its one last step, a container that gets
+#                 no token, whose outcome is the leg's only verdict.
+#   publish       contents: read, for its checkouts, plus the App token
+#                 (contents and pull-requests write, no workflows); no
+#                 model credential, no agent step; reads verdicts only from
+#                 the sandbox job's outputs, and checks out the base commit
+#                 the sandbox ran on.
+#   record        contents: read, for its checkout; updates the
+#                 alert-settled-classes artifact.
+# A job that checks out or fetches holds contents: read and no other scope
+# beyond what its own calls need; a job that does neither holds
+# permissions {} (T-MF160).
 # Handoffs are strict JSON read as data; an alert-number-shaped string fails
 # the reader (alert_proposal.read_handoff). The agent job is a matrix of at
 # most 10, one leg at a time, 40 turns each with the hard stop from
@@ -350,7 +357,8 @@ jobs:
   precondition:
     needs: [select, agent]
     if: ${{ !cancelled() && needs.select.result == 'success' }}
-    permissions: {}
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -394,15 +402,18 @@ jobs:
           PROPOSAL_DIGESTS: ${{ toJSON(needs.agent.outputs) }}
         run: python3 .github/scripts/alert_proposals_precondition.py plan
 
-  # Runs each proposed precondition on a fresh runner (T-MF123): no token,
-  # secret, cache or post step, and the untrusted script runs in the one
-  # last step, `run`. Its verdict is that step's outcome, read only by the
-  # job outputs below (T-MF124); a leg owns output v<slot> alone, and
-  # anything but `success` is not proven (T-MF125).
+  # Runs each proposed precondition on a fresh runner (T-MF123): no token
+  # handed to any step, no secret, cache or post step, and the untrusted
+  # script runs in the one last step, `run`. Its verdict is that step's
+  # outcome, read only by the job outputs below (T-MF124); a leg owns output
+  # v<slot> alone, and anything but `success` is not proven (T-MF125).
+  # contents: read is for the fetch alone (T-MF160); no step names the
+  # token, and the container gets no environment.
   sandbox:
     needs: precondition
     if: ${{ !cancelled() && needs.precondition.outputs.matrix != '[]' && needs.precondition.outputs.matrix != '' }}
-    permissions: {}
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -475,7 +486,8 @@ jobs:
     # either faults; a register-entry class with no `success` sandbox
     # output counts a retryable failure (alert_proposals_publish).
     if: ${{ !cancelled() && needs.select.result == 'success' }}
-    permissions: {}
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # T-MF148: the sha256 of outcomes.json, recorded at upload time; the
@@ -590,7 +602,8 @@ jobs:
     # upload) must still reach the record. With no outcomes.json (publish
     # began no class) the record step writes select's record unchanged.
     if: ${{ !cancelled() && needs.select.result == 'success' }}
-    permissions: {}
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

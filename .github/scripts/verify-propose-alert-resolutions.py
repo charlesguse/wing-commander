@@ -3,7 +3,10 @@
 FR-010, FR-015, US4). Asserts, on the parsed workflow:
   - triggers are `schedule` and `workflow_dispatch` only (no pull-request,
     fork or outsider event), top-level `permissions: {}`;
-  - exactly the seven jobs, each with its exact permissions;
+  - exactly the seven jobs, each with its exact permissions; a job that
+    checks out or runs `git fetch` holds `contents: read`, one that does
+    neither holds no contents scope, and none holds more than that beyond
+    read's and select's API scopes (T-MF160);
   - `agent` holds the model credential and no App/write token, runs under
     wing-commander-turn-ceiling at 40 turns and hands `--max-turns` the
     ceiling output; its Read is scoped to the workspace, Grep and Glob have
@@ -12,8 +15,9 @@ FR-010, FR-015, US4). Asserts, on the parsed workflow:
     prompt and its proposal upload read one step output (T-MF94/95);
   - `precondition` has no token, secret, id-token or `environment:`, and
     writes no verdict (it only plans the sandbox);
-  - `sandbox` (T-MF123 to T-MF125) has permissions {}, no secret, token,
-    cache or actions/checkout; runs the untrusted script in exactly one
+  - `sandbox` (T-MF123 to T-MF125) has permissions `contents: read` alone
+    (T-MF160), no secret, no step naming a token, no cache or
+    actions/checkout; runs the untrusted script in exactly one
     step, with an id, as its last step; uploads nothing; and its outputs
     derive only from that step's outcome/conclusion, one per slot; that
     step is one `docker run` with exactly the confinement options, the
@@ -61,8 +65,15 @@ PERMS = {
     "read": {"security-events": "read", "contents": "read"},
     "select": {"actions": "read", "pull-requests": "read",
                "contents": "read"},
-    "agent": {"contents": "read"}, "precondition": {}, "sandbox": {},
-    "publish": {}, "record": {}}
+    "agent": {"contents": "read"}, "precondition": {"contents": "read"},
+    "sandbox": {"contents": "read"}, "publish": {"contents": "read"},
+    "record": {"contents": "read"}}
+# T-MF160: the scopes a job may hold beyond the `contents: read` its
+# checkout or fetch needs, for the API calls its own scripts make. Every
+# other job holds `contents: read` when it checks out or fetches and
+# nothing at all when it does neither.
+API_SCOPES = {"read": {"security-events": "read"},
+              "select": {"actions": "read", "pull-requests": "read"}}
 SCRIPTS = {"read": "alert_proposals_read.py",
            "select": "alert_proposals_select.py",
            "precondition": "alert_proposals_precondition.py",
@@ -139,12 +150,42 @@ _LEG_OUTPUT = re.compile(r"^v([0-9])$")
 _SLOT_GUARD = re.compile(r"matrix\.p\.slot\s*==\s*([0-9])\b")
 
 
+def _fetches(job):
+    """True when a step of `job` checks out the repository or runs
+    `git fetch`."""
+    return any(str(s.get("uses", "")).startswith("actions/checkout")
+               or re.search(r"\bgit\s+fetch\b", str(s.get("run", "")))
+               for s in _steps(job))
+
+
+def contents_read_gaps(jobs):
+    """T-MF160: names of jobs whose permissions are not exactly what they
+    need. A job that checks out or fetches holds `contents: read` (plus
+    only its API_SCOPES); a job that does neither holds no contents scope
+    (only its API_SCOPES, so `{}` for most). A job with no `permissions:`
+    inherits the top-level `{}`."""
+    out = []
+    for name, job in (jobs or {}).items():
+        if not isinstance(job, dict):
+            continue
+        perms = job.get("permissions", {})
+        want = dict(API_SCOPES.get(name, {}))
+        if _fetches(job):
+            want["contents"] = "read"
+        if perms != want:
+            out.append(name)
+    return out
+
+
 def sandbox_credential_ok(job):
     """True when the sandbox job holds nothing worth taking: permissions
-    {}, no secret, token, id-token, environment, cache, App token or
-    actions/checkout (whose post step would run after the untrusted one)."""
+    `contents: read` alone (for its fetch, T-MF160) and no step that names
+    a token; no secret, id-token, environment, cache, App token or
+    actions/checkout (whose post step would run after the untrusted
+    one)."""
     text = _text(job)
-    return (job.get("permissions") == {} and "environment" not in job
+    return (job.get("permissions") == {"contents": "read"}
+            and "environment" not in job
             and not any(s in text for s in (
                 "secrets.", "github.token", "GH_TOKEN", "GITHUB_TOKEN",
                 "id-token", "create-github-app-token", "actions/cache",
@@ -631,6 +672,8 @@ def check_workflow(wf):
     for name, job in jobs.items():
         problems += check_job(name, job, _text(jobs))
     problems += digest_problems(jobs)
+    if contents_read_gaps(jobs):
+        problems.append("contents-read")
     if untrusted_upload_jobs(jobs):
         problems.append("untrusted-no-upload")
     if "alert-settled-classes" not in _text(jobs):
@@ -784,8 +827,8 @@ def header_blocks(text):
 
 def header_permission_gaps(text):
     """Jobs whose header comment line does not name each permission the
-    job holds (`<scope>: <level>`), or, for a job holding none other than
-    publish's App token, `permissions {}` (T-MF144)."""
+    job holds (`<scope>: <level>`), or, for a job holding none,
+    `permissions {}` (T-MF144)."""
     blocks = header_blocks(text)
     gaps = []
     for name, perms in PERMS.items():
@@ -796,7 +839,7 @@ def header_permission_gaps(text):
             if any("{0}: {1}".format(k, v) not in block
                    for k, v in perms.items()) or "nothing else" in block:
                 gaps.append(name)
-        elif name != "publish" and "permissions {}" not in block:
+        elif "permissions {}" not in block:
             gaps.append(name)
     return gaps
 

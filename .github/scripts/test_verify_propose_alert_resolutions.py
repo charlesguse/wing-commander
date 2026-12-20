@@ -223,10 +223,15 @@ class SandboxGate(unittest.TestCase):
         self.assertEqual(self.problems("publish", jobs["publish"]), [])
 
     def test_credentials_in_the_sandbox_are_caught(self):
-        # (i) permissions {}, no secret, token, cache or checkout.
+        # (i) contents: read alone (T-MF160), no secret, token, cache or
+        # checkout.
         import copy
         base = self.real()["sandbox"]
-        muts = [lambda j: j.update(permissions={"contents": "read"}),
+        muts = [lambda j: j.update(permissions={"contents": "read",
+                                                "actions": "read"}),
+                lambda j: j.update(permissions={}),
+                lambda j: j["steps"][-1].setdefault("env", {}).update(
+                    GITHUB_TOKEN="${{ github.token }}"),
                 lambda j: j["steps"][0].setdefault("env", {}).update(
                     T="${{ secrets.X }}"),
                 lambda j: j["steps"][0].setdefault("env", {}).update(
@@ -496,6 +501,54 @@ class SandboxGate(unittest.TestCase):
         old = text.replace("pull-requests: read, contents: read; picks",
                            "pull-requests: read; picks")
         self.assertIn("select", gate.header_permission_gaps(old))
+
+    def test_checkout_or_fetch_needs_exactly_contents_read(self):
+        # T-MF160: on d255e38 precondition, sandbox, publish and record held
+        # `permissions: {}` while checking out or fetching.
+        import copy
+        jobs = self.real()
+        self.assertEqual(gate.contents_read_gaps(jobs), [])
+        for name in ("precondition", "sandbox", "publish", "record"):
+            self.assertEqual(jobs[name]["permissions"], {"contents": "read"})
+            old = copy.deepcopy(jobs)
+            old[name]["permissions"] = {}
+            self.assertEqual(gate.contents_read_gaps(old), [name])
+            self.assertIn("contents-read", gate.check_workflow(
+                {"on": {"schedule": [], "workflow_dispatch": {}},
+                 "permissions": {}, "jobs": old}))
+            more = copy.deepcopy(jobs)
+            more[name]["permissions"] = {"contents": "read",
+                                         "pull-requests": "read"}
+            self.assertEqual(gate.contents_read_gaps(more), [name])
+            write = copy.deepcopy(jobs)
+            write[name]["permissions"] = {"contents": "write"}
+            self.assertEqual(gate.contents_read_gaps(write), [name])
+        # A job that neither checks out nor fetches holds no contents scope.
+        bare = {"steps": [{"run": "echo hi"}]}
+        self.assertEqual(gate.contents_read_gaps({"x": dict(bare)}), [])
+        self.assertEqual(gate.contents_read_gaps(
+            {"x": dict(bare, permissions={"contents": "read"})}), ["x"])
+        fetch = {"steps": [{"run": "git fetch -q origin main"}]}
+        self.assertEqual(gate.contents_read_gaps({"x": fetch}), ["x"])
+        self.assertEqual(gate.contents_read_gaps(
+            {"x": dict(fetch, permissions={"contents": "read"})}), [])
+        # read and select keep only their own API scopes on top.
+        more = copy.deepcopy(jobs)
+        more["read"]["permissions"]["actions"] = "read"
+        self.assertEqual(gate.contents_read_gaps(more), ["read"])
+
+    def test_header_names_contents_read_on_the_fetching_jobs(self):
+        # T-MF160: the header said `permissions {}` for these four jobs.
+        with open(gate.WORKFLOW, encoding="utf-8") as fh:
+            text = fh.read()
+        old = text.replace("#   record        contents: read, for its "
+                           "checkout;", "#   record        permissions {};")
+        self.assertNotEqual(old, text)
+        self.assertIn("record", gate.header_permission_gaps(old))
+        old = text.replace("#   sandbox       contents: read, for its fetch",
+                           "#   sandbox       permissions {}, for its fetch")
+        self.assertNotEqual(old, text)
+        self.assertIn("sandbox", gate.header_permission_gaps(old))
 
     def test_lint_comment_names_the_jobs(self):
         # T-MF143: the comment in lint-workflows.yml said six jobs.

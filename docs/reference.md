@@ -395,7 +395,8 @@ carries the settled-class record from run to run (90 days). A register entry
 may carry a `location` (`file`, optionally `job`, `step`) that narrows the
 alerts it covers; without one it covers every alert of its rule. Each
 proposed register entry's precondition runs in its own leg of the `sandbox`
-job, on a fresh runner with no token, secret or cache, inside a
+job, on a fresh runner holding only `contents: read` (for its fetch of the
+base commit) and handing no token to any step, with no secret or cache, inside a
 `docker run` container on a pinned `python:3.12-slim@sha256:...` image (no
 network, the nobody user, read-only, no capabilities, only the checkout
 mounted read-only, no runner environment), under the
@@ -407,7 +408,9 @@ draft. A register-entry draft opens only from the same base commit the
 sandbox ran on. Each handoff artifact is read only when its sha256 matches
 the one its producing job recorded in its outputs; a mismatch fails closed.
 A failed fetch of the previous settled-class record selects nothing that
-run. The runbook the agent reads
+run; the fetch pages back through every completed run, and only when no run
+has ever recorded one does select start from an empty record (and say so).
+The runbook the agent reads
 is `docs/alerts-runbook.md`.
 
 The feature lifecycle has no pause variable. To stop one lifecycle, close its

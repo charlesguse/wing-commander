@@ -763,8 +763,8 @@ Source: maintainer comment on PR #1629 (2026-12-20), a session pick under standi
 
 Source: maintainer comment on PR #1629 (2026-12-20), fixing finding 2 of the lifecycle review round 16 at head d255e38. Keep the fail-closed design. Do not change the container run or the digest check from the owner's 2026-12-19 decision. Every fix needs a test that fails without it on d255e38. Run the gates for the changed files by name (`python .github/scripts/run-local-gates.py <name>`).
 
-- [ ] T-MF160 (finding 2) `.github/workflows/propose-alert-resolutions.yml`: give `permissions: contents: read` to exactly the jobs that check out the repository or run `git fetch` (publish, precondition, record and sandbox), and no other scope. Jobs that do neither keep `permissions: {}`. The sandbox's container step still gets no token: no `GITHUB_TOKEN` in its env or args, and no credential persisted into the container. Update the workflow header comment's permissions text and the Gate 27 row for this workflow to match. Add a gate or test case that fails when a job checks out or fetches without `contents: read`, or when any job holds more than that.
-- [ ] T-MF160a Run the `review-step-gating` and `container-shell-safety` checks on the changed jobs.
+- [X] T-MF160 (finding 2) `.github/workflows/propose-alert-resolutions.yml`: give `permissions: contents: read` to exactly the jobs that check out the repository or run `git fetch` (publish, precondition, record and sandbox), and no other scope. Jobs that do neither keep `permissions: {}`. The sandbox's container step still gets no token: no `GITHUB_TOKEN` in its env or args, and no credential persisted into the container. Update the workflow header comment's permissions text and the Gate 27 row for this workflow to match. Add a gate or test case that fails when a job checks out or fetches without `contents: read`, or when any job holds more than that.
+- [X] T-MF160a Run the `review-step-gating` and `container-shell-safety` checks on the changed jobs.
 
 ## Maintainer Feedback (PR #1629, lifecycle review round 16 on head d255e38, finding 3, 2026-12-20)
 
