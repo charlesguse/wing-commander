@@ -493,7 +493,7 @@ class SelectDamagedRecord(unittest.TestCase):
             (runner([3], list_rc=1), sel.FAILED),        # list failed
             (runner([3], {3: art}, art_rc=1), sel.FAILED),
             (runner([3], {3: art}, dl_rc=1), sel.FAILED),  # download failed
-            (runner([3], {3: expired}), sel.FAILED),     # expired
+            (runner([3], {3: expired}), sel.EXPIRED),    # expired
             (runner([3], {3: art}, write=False), sel.FAILED),
         ]
         for n, (run, want) in enumerate(cases):
@@ -541,6 +541,11 @@ class SelectDamagedRecord(unittest.TestCase):
             self.assertEqual(open(out).read(), "status=failed\n")
         rc, out, _ = self.run_sel(lambda p: None, fetch="failed")
         self.assertEqual((rc, out["selected"]), (1, []))
+
+    def test_expired_record_starts_empty_and_says_so(self):
+        rc, out, summ = self.run_sel(lambda p: None, fetch="expired")
+        self.assertEqual((rc, len(out["selected"])), (0, 1))
+        self.assertIn("expired", summ)
 
     def test_first_rollout_is_none_with_empty_record_and_summary(self):
         # T-MF159 (i): no select run ever recorded -> none, an empty record

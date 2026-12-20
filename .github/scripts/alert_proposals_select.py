@@ -112,6 +112,7 @@ WORKFLOW_FILE = "propose-alert-resolutions.yml"
 FETCH_RUNS = 20  # completed runs listed per page, newest first
 FETCH_PAGES = 250  # pages walked back before the walk itself fails closed
 FOUND, NONE, FAILED = "found", "none", "failed"
+EXPIRED = "expired"  # newest record aged out: start empty, say so
 
 
 def _run_pages(gh, repo):
@@ -143,9 +144,11 @@ def fetch_previous(repo, dest, run=subprocess.run):
     artifact and download it into `dest`. A run that holds no such
     artifact (a failed or cancelled run) is passed over, however many of
     them there are. NONE only when every completed run there is was looked
-    at and none held one -- no run ever recorded, a first rollout. A failed
-    listing, artifact read or download, an expired artifact, or a walk cut
-    short at FETCH_PAGES pages is FAILED, never NONE."""
+    at and none held one -- no run ever recorded, a first rollout. The newest
+    record having expired is EXPIRED: select starts empty and says so, since
+    failing closed would skip the record job and never upload a new one. A
+    failed listing, artifact read or download, or a walk cut short at
+    FETCH_PAGES pages is FAILED, never NONE."""
     def gh(args):
         try:
             proc = run(["gh", *args], capture_output=True, text=True,
@@ -175,6 +178,8 @@ def _fetch_from(gh, repo, dest, ids):
             return FAILED
         if not arts:
             continue
+        if any(a.get("expired") is True for a in arts):
+            return EXPIRED  # older records have aged out too
         if any(a.get("expired") is not False for a in arts):
             return FAILED
         if gh(["run", "download", str(run_id), "--repo", repo, "--name",
@@ -244,14 +249,14 @@ def main(argv=None, env=None, api=None):
     # nothing, so a settled class is never selected again for want of it.
     fetched = env.get("PREVIOUS_FETCH", "")
     previous = env.get("PREVIOUS_RECORD", "")
-    if fetched not in (FOUND, NONE):
+    if fetched not in (FOUND, NONE, EXPIRED):
         return fail_closed(out_dir, "the previous settled-class record "
                            "could not be fetched (status: {0})".format(
                                fetched or "unset"), env)
     if fetched == FOUND and not (previous and os.path.exists(previous)):
         return fail_closed(out_dir, "the fetched settled-class record is "
                            "missing", env)
-    if fetched == NONE:
+    if fetched in (NONE, EXPIRED):
         previous = ""  # a first run: whatever is at the path is not ours
     dropped = []
     record, ok = load_record(previous, dropped)
@@ -276,6 +281,9 @@ def main(argv=None, env=None, api=None):
         # T-MF159: say so when no run has ever recorded settled classes.
         emit("- previous settled-class record: none (no run has recorded "
              "one yet); starting from an empty record\n", env)
+    if fetched == EXPIRED:
+        emit("- previous settled-class record: expired; starting from an "
+             "empty record\n", env)
     if dropped:
         emit(alert_proposal.assert_no_alert_numbers(
             "- settled-class record entries dropped: {0} ({1})\n".format(
