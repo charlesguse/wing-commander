@@ -1,0 +1,83 @@
+name: fixture-agent-evasions
+on: workflow_dispatch
+permissions: {}
+# Each job looks like remove-and-redo to a plain text match, but none
+# clears the checkout before the agent runs (T-MF23): step_before_agent.py
+# must answer 1 for every job here.
+jobs:
+  commented:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out head
+        uses: actions/checkout@v5
+      - name: Clean
+        # rm -rf "$GITHUB_WORKSPACE"
+        run: echo nothing removed
+      - name: Check out again
+        uses: actions/checkout@v5
+      - name: Agent
+        uses: anthropics/claude-code-action@v1
+  other-path:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out head
+        uses: actions/checkout@v5
+      - name: Clean
+        run: rm -rf /tmp/scratch
+      - name: Check out again
+        uses: actions/checkout@v5
+      - name: Agent
+        uses: anthropics/claude-code-action@v1
+  string-uses:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out head
+        uses: actions/checkout@v5
+      - name: Clean
+        run: rm -rf "$GITHUB_WORKSPACE"
+      - name: Pretend to check out
+        run: 'echo "uses: actions/checkout@v5"'
+      - name: Agent
+        uses: anthropics/claude-code-action@v1
+  echoed:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out head
+        uses: actions/checkout@v5
+      - name: Clean
+        run: echo rm -rf "$GITHUB_WORKSPACE"
+      - name: Check out again
+        uses: actions/checkout@v5
+      - name: Agent
+        uses: anthropics/claude-code-action@v1
+  if-false:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out head
+        uses: actions/checkout@v5
+      - name: Clean
+        if: false
+        run: rm -rf "$GITHUB_WORKSPACE"
+      - name: Check out again
+        uses: actions/checkout@v5
+      - name: Agent
+        uses: anthropics/claude-code-action@v1
+  if-guarded:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out head
+        uses: actions/checkout@v5
+      - name: Clean
+        if: github.event_name == 'push'
+        run: rm -rf "$GITHUB_WORKSPACE"
+      - name: Check out again
+        uses: actions/checkout@v5
+      - name: Agent
+        uses: anthropics/claude-code-action@v1
+  local-agent:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out head
+        uses: actions/checkout@v5
+      - name: Agent wrapper
+        uses: ./.github/actions/run-agent
