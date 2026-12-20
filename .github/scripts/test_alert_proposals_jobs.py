@@ -228,6 +228,17 @@ class Read(unittest.TestCase):
         self.assertIn("matched by a register entry: 1", summ)
         self.assertIn("kept in classes): 0", summ)
 
+    def test_matched_possibly_reopened_alert_is_kept_not_dropped(self):
+        # The dismissal layer leaves an open, never-dismissed alert with
+        # updated_at > created_at open (left-open:possibly-reopened), so a
+        # passing verdict must not drop it as matched.
+        rc, classes, summ = self.run_judged(
+            [alert(4242, updated="2026-02-01T00:00:00Z")], [self.ENTRY],
+            "pass")
+        self.assertEqual((rc, len(classes)), (0, 1))
+        self.assertIn("matched by a register entry: 0", summ)
+        self.assertIn("kept in classes): 1", summ)
+
     def test_matched_alert_held_unless_the_verdict_passed(self):
         # (ii) fail, unproven, unevaluable, no record, a rejected verdicts
         # file (another commit), no file at all, or a malformed sibling
