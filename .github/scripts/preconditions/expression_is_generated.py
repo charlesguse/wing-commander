@@ -9,7 +9,8 @@ user writes (a title, body, branch name, label, message).
     expression_is_generated.py --workflow F --job J --step S [--root DIR]
 
 Exit 0 when proven, 1 when any expression is not on the list, 2 when the job
-or step cannot be found.
+or step cannot be found or the step has no readable `run:` script (a `uses:`
+step, or a `run:` that is missing or empty).
 """
 from __future__ import annotations
 
@@ -46,7 +47,12 @@ def verdict(text, job, step):
     # `env:` map feeds the script, so every expression in it must be
     # generated too; one that is not leaves the proof unmet.
     lines = steps[at]["text"].splitlines()
-    exprs = EXPR.findall("\n".join(_workflow.key_lines(lines, "run")))
+    script = "\n".join(_workflow.key_lines(lines, "run"))
+    if not script.strip().strip("'\"").strip():
+        # A `uses:` step, or a `run:` that is missing or empty, has no
+        # script to read: the claim cannot be evaluated (T-MF163).
+        return 2
+    exprs = EXPR.findall(script)
     if not exprs:
         return 1  # nothing to prove the alert against
     exprs += EXPR.findall("\n".join(_workflow.key_lines(lines, "env")))

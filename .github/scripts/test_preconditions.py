@@ -695,6 +695,27 @@ class ExpressionIsGenerated(unittest.TestCase):
                 "          echo \"${{ github.sha }}\"\n")
         self.assertEqual(expr.verdict(self.WF.format(step), "run", "S"), 1)
 
+    def test_step_without_run_script_unevaluable(self):
+        # T-MF163: a `uses:` step, or a `run:` that is missing or empty,
+        # has no script to prove: 2 (unevaluable), never 1.
+        uses = ("      - name: S\n"
+                "        uses: actions/checkout@v4\n"
+                "        with:\n"
+                "          ref: ${{ github.head_ref }}\n")
+        self.assertEqual(expr.verdict(self.WF.format(uses), "run", "S"), 2)
+        empty = "      - name: S\n        run: \"\"\n"
+        self.assertEqual(expr.verdict(self.WF.format(empty), "run", "S"), 2)
+        bare = "      - name: S\n        run:\n      - name: T\n        run: x\n"
+        self.assertEqual(expr.verdict(self.WF.format(bare), "run", "S"), 2)
+        block = "      - name: S\n        run: |\n      - name: T\n        run: x\n"
+        self.assertEqual(expr.verdict(self.WF.format(block), "run", "S"), 2)
+        bad = ("      - name: S\n"
+               "        run: echo \"${{ github.event.issue.title }}\"\n")
+        self.assertEqual(expr.verdict(self.WF.format(bad), "run", "S"), 1)
+        self.assertEqual(
+            expr.verdict(_text("precond-expr-title.yml"), "run", "Generated"),
+            0)
+
 
 if __name__ == "__main__":
     unittest.main()
