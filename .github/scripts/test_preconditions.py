@@ -100,6 +100,12 @@ class NoActionsCache(unittest.TestCase):
         self.assertEqual(self._tree(
             "      - uses: docker/build-push-action@v7\n        with:\n"
             "          cache-to: type=gha,mode=max\n"), 1)
+        # a cache input in a flow mapping, with a value this scan cannot
+        # read, is still seen: unproven, never a pass
+        self.assertEqual(self._tree(
+            "      - uses: docker/build-push-action@v7\n"
+            "        with: {push: true, cache-to: \"${{ vars.C }}\"}\n"),
+            UNPROVEN)
 
     def test_allowlist_only_passes(self):
         # T-MF67/70: only allowlisted actions and no cache input: pass.

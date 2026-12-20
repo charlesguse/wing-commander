@@ -88,8 +88,11 @@ ALLOWLIST = frozenset({
     "docker/build-push-action",
 })
 # docker/build-push-action's cache inputs: any value is unproven, since a
-# registry or local cache cannot be told from an Actions one here.
-CACHE_IO = re.compile(r"^\s*(?:-\s+)?['\"]?cache-(?:from|to)['\"]?\s*:", re.I)
+# registry or local cache cannot be told from an Actions one here. Searched
+# anywhere on a line, not only as a block key, so a flow mapping
+# (`with: {cache-to: ...}`) or an anchor's text cannot hide one.
+CACHE_IO = re.compile(r"(?<![A-Za-z0-9_-])cache-(?:from|to)(?![A-Za-z0-9_])",
+                      re.I)
 
 PATTERNS = [
     re.compile(r"uses\s*:\s*['\"]?actions/cache(?:/(?:restore|save))?@",
@@ -158,7 +161,7 @@ def _unproven(line):
     m = ANY_USES.match(line)
     if m and not allowed_uses(m.group(1)):
         return True
-    return bool(CACHE_KEY.match(line) or CACHE_IO.match(line))
+    return bool(CACHE_KEY.match(line) or CACHE_IO.search(line))
 
 
 def _default_on_hits(lines):
