@@ -171,6 +171,51 @@ class NoActionsCache(unittest.TestCase):
             "    runs-on: ubuntu-latest\n"
             "    steps: [uses: some-org/x@v1]\n")]), UNPROVEN)
 
+    def test_unread_spelling_is_unproven(self):
+        # One fail-closed rule (_unread): a line the scan cannot positively
+        # read may hide a `uses` or cache key, or an off value, in a form
+        # no pattern lists. Each case below passed (exit 0) before it.
+        for step in (
+                # a cache key in a flow mapping on an allowlisted action
+                "      - uses: actions/setup-python@v5\n"
+                "        with: {python-version: '3.12', cache: pip}\n",
+                # escaped, tagged and explicit keys
+                "      - \"u\\x73es\": some-org/x@v1\n",
+                "      - \"\\u0075ses\": some-org/x@v1\n",
+                "      - uses: actions/setup-python@v5\n        with:\n"
+                "          \"c\\x61che\": pip\n",
+                "      - uses: actions/setup-python@v5\n        with:\n"
+                "          !!str cache: pip\n",
+                "      - uses: actions/setup-python@v5\n        with:\n"
+                "          ? cache\n          : pip\n",
+                "      - ? \"us\\\n          es\"\n        : some-org/x@v1\n",
+                # a quoted value running on past a line that reads like
+                # the off input: YAML folds it into `version`
+                "      - uses: astral-sh/setup-uv@v6\n        with:\n"
+                "          version: 'a\n          enable-cache: false\n"
+                "          '\n",
+                "      - uses: astral-sh/setup-uv@v6\n        with:\n"
+                "          version: \"a\n          enable-cache: false\n"
+                "          \"\n"):
+            self.assertEqual(self._tree(
+                "      - uses: actions/checkout@v7\n" + step), UNPROVEN,
+                step)
+        # what the scan does read still passes: plain and quoted scalars,
+        # `{}`, a flow sequence of scalars, an expression, a block scalar
+        # whose text looks like a flow mapping
+        self.assertEqual(self._tree(
+            "      - uses: actions/checkout@v7 # pinned\n"
+            "        with:\n          ref: 'a: b'\n"
+            "          path: \"x\\ty\"\n"
+            "        if: ${{ github.event_name == 'push' }}\n"
+            "        env: {}\n"
+            "      - uses: astral-sh/setup-uv@v6\n"
+            "        with:\n          enable-cache: false\n"
+            "          python-version: [3.12, '3.13']\n"
+            "      - run: |\n          echo {a: b}\n"
+            "          echo ? cache\n"
+            "      - |\n        text\n"), 0)
+
     def test_caching_found_beats_unproven(self):
         # A definite cache hit is a fail even beside an unknown action.
         self.assertEqual(self._tree(

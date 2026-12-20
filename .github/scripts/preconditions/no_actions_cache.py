@@ -44,7 +44,9 @@ Exit statuses:
   3  unproven (UNPROVEN_EXIT, T-MF69): no caching is found, but a `uses:`
      is not on ALLOWLIST and is not a passing composite or local workflow,
      or a `cache`/`*-cache` key (other than a DEFAULT_ON step's literal
-     off input) or a `cache-from`/`cache-to` key is present;
+     off input) or a `cache-from`/`cache-to` key is present, or a line
+     cannot be positively read (_unread): a spelling the scan does not
+     read could hide a `uses` or cache key;
   2  the workflow directory, or the named workflow or job, cannot be read.
 `--root DIR` (default: the repository root) lets a fixture tree stand in.
 Companion to verify-action-runtime-pins.py, which holds the same rule over
@@ -139,6 +141,67 @@ HIDDEN_USES = re.compile(
     r"(?:[\[{,]|^\s*(?:-\s+)?)\s*(?:(?:\?\s+)?(?:[!&]\S*\s+)*"
     r"(?:['\"]?uses['\"]?\s*(?::|$)|\*[^\s*,\[\]{}]\S*?\s*:(?:\s|$))"
     r"|\?\s+(?:[!&]\S*\s+)*\*[^\s*])", re.I)
+# The one fail-closed rule behind HIDDEN_USES and CACHE_IO: a line this
+# scan cannot positively read could hold a `uses` or `cache` key, or an off
+# value, in a spelling no pattern lists (a flow mapping, an escaped or
+# explicit key, a tag, an anchor or alias, a quoted value that runs on to
+# later lines). Such a line is unproven (_unread), never a pass. A line is
+# read when, after any `- ` list markers, it is a key (plain, or quoted
+# with no escape) whose value -- or a list item that -- is empty, a block
+# scalar header, a one-line quoted scalar, `{}`, a one-line flow sequence
+# of scalars, or a plain scalar with no `: ` in it. A block scalar's
+# content lines are text and are skipped.
+_COMMENT = r"(?:\s+#.*)?\s*$"
+_SQ = r"'(?:[^']|'')*'"
+_DQ = r'"(?:[^"\\]|\\.)*"'
+# a plain scalar's first character: no YAML indicator (`-`, `?` or `:`
+# only when a non-space follows)
+_PLAIN_START = r"(?:[^\s\-?:,\[\]{}#&*!|>'\"%@`]|[-?:](?=\S))"
+_READ_KEY = re.compile(
+    r"^(?:" + _PLAIN_START + r"[^:#,\[\]{}]*?|'[^'\\]*'|\"[^\"\\]*\")"
+    r"\s*:(?:\s+(.*))?$")
+_PLAIN_ITEM = _PLAIN_START + r"(?:[^,\[\]{}:#]|:(?=[^\s,\]]))*"
+_ITEM = r"\s*(?:{0}|{1}|{2})\s*".format(_SQ, _DQ, _PLAIN_ITEM)
+_READ_VALUE = re.compile(
+    r"^(?:(?P<block>[|>][-+0-9]*)|" + _SQ + "|" + _DQ + r"|\{\s*\}"
+    r"|\[(?:" + _ITEM + r"(?:," + _ITEM + r")*,?)?\s*\]"
+    r"|" + _PLAIN_START + r"(?:[^:#]|:(?=\S)|(?<=\S)#)*?)" + _COMMENT)
+
+
+def _unread(lines):
+    """1-based numbers of the lines this scan cannot positively read (see
+    _READ_KEY): each is unproven."""
+    out, parent = set(), None
+    for n, line in enumerate(lines, 1):
+        body = line.lstrip()
+        ind = len(line) - len(body)
+        if parent is not None:
+            if not body or ind > parent:
+                continue
+            parent = None
+        if not body or body.startswith("#") or body in ("---", "..."):
+            continue
+        dashes = re.match(r"^((?:-(?:\s+|$))*)", body).group(1)
+        rest = body[len(dashes):]
+        if not rest:
+            continue
+        k = _READ_KEY.match(rest)
+        if k:
+            value, col = k.group(1) or "", ind + len(dashes)
+        else:
+            # a list item's scalar: its content sits past the last dash
+            value = rest
+            col = ind + len(dashes.rstrip()) - 1 if dashes else ind
+        if not value.strip() or value.lstrip().startswith("#"):
+            continue
+        v = _READ_VALUE.match(value)
+        if not v:
+            out.add(n)
+        elif v.group("block"):
+            parent = col
+    return out
+
+
 _ALLOWED_REF = re.compile(r"^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@[^\s/]+$")
 # Key column, `uses:` values and local-composite resolution have one home:
 # preconditions/_workflow.py (T-MF82, T-MF108).
@@ -301,7 +364,7 @@ def _check(lines, root, stack=()):
     """(hits, unproven): sets of 1-based line numbers in `lines`."""
     hits, cleared = _default_on(lines)
     found = set(hits)
-    doubt = set()
+    doubt = _unread(lines)
     for n, line in enumerate(lines, 1):
         if line.lstrip().startswith("#"):
             continue
@@ -327,7 +390,7 @@ def _check(lines, root, stack=()):
             continue
         if _unproven(line):
             doubt.add(n)
-    return found, doubt
+    return found, doubt - found
 
 
 def _files(root):
