@@ -3,8 +3,9 @@
 
 Reads `classes.json` (from `read`) and the previous settled-class record
 ($PREVIOUS_RECORD, fetched by the `fetch` mode, whose status arrives as
-$PREVIOUS_FETCH: `none` when no run has ever recorded one; anything but `found` or `none`
-selects nothing, T-MF151), finds open and owner-closed alert-proposal
+$PREVIOUS_FETCH: `none` when no run has ever recorded one, `expired` when the
+last one aged out (both start from an empty record); anything but `found`,
+`none` or `expired` selects nothing, T-MF151), finds open and owner-closed alert-proposal
 draft PRs, and writes `selection.json` into $HANDOFF_DIR: the selected
 classes (at most CAP), skipped counts and the updated record. Stdlib only;
 GitHub I/O is `Api.proposal_prs`. No alert number in any value.
