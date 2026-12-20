@@ -40,12 +40,66 @@ class KeyColumn(unittest.TestCase):
 
 
 class NoActionsCache(unittest.TestCase):
-    def test_this_repository_is_unproven(self):
-        # T-MF67/74: this repository as a whole uses actions off the
-        # allowlist (docker/*, astral-sh/setup-uv, reusable workflow calls)
-        # and no caching: unproven, never a pass.
-        self.assertEqual(cache.main(["--root", str(REPO)]), UNPROVEN)
+    def test_this_repository_passes(self):
+        # This repository's docker actions, setup-uv steps with caching off,
+        # reusable workflow calls and `.wc-pristine-repo/` composites are
+        # all proven not to cache, so the whole tree passes.
+        self.assertEqual(cache.main(["--root", str(REPO)]), 0)
         self.assertEqual(cache.UNPROVEN_EXIT, UNPROVEN)
+
+    def test_pristine_checkout_composite_is_resolved(self):
+        root = self._root(
+            "on: workflow_dispatch\njobs:\n  run:\n"
+            "    runs-on: ubuntu-latest\n    steps:\n"
+            "      - uses: ./.wc-pristine-repo/.github/actions/ok\n")
+        self._composite(root, "ok", "    - run: echo hi\n      shell: bash\n")
+        self.assertEqual(cache.main(["--root", root]), 0)
+        self._composite(root, "ok",
+                        "    - uses: actions/cache@v4\n      with:\n"
+                        "        path: x\n        key: k\n")
+        self.assertEqual(cache.main(["--root", root]), 1)
+
+    def _two_workflows(self, callee):
+        root = self._root(
+            "on: workflow_dispatch\njobs:\n  call:\n"
+            "    uses: ./.github/workflows/callee.yml\n")
+        if callee is not None:
+            (Path(root) / ".github" / "workflows" / "callee.yml").write_text(
+                callee, encoding="utf-8")
+        return root
+
+    def test_local_reusable_workflow_is_resolved(self):
+        def verdict(callee):
+            return cache.main(["--root", self._two_workflows(callee)])
+        clean = ("on: workflow_call\njobs:\n  run:\n"
+                 "    runs-on: ubuntu-latest\n    steps:\n"
+                 "      - uses: actions/checkout@v7\n")
+        self.assertEqual(verdict(clean), 0)
+        self.assertEqual(verdict(clean + "      - uses: actions/cache@v4\n"), 1)
+        self.assertEqual(verdict(clean + "      - uses: someone/thing@v1\n"),
+                         UNPROVEN)
+        # a missing callee, and a workflow that calls itself
+        self.assertEqual(verdict(None), UNPROVEN)
+        self.assertEqual(verdict("on: workflow_call\njobs:\n  again:\n"
+                                 "    uses: ./.github/workflows/callee.yml\n"),
+                         UNPROVEN)
+        # a path that escapes .github/workflows is not a local workflow
+        self.assertEqual(cache.main(["--root", self._root(
+            "on: workflow_dispatch\njobs:\n  call:\n"
+            "    uses: ./.github/workflows/../../x.yml\n")]), UNPROVEN)
+
+    def test_docker_actions(self):
+        self.assertEqual(self._tree(
+            "      - uses: docker/login-action@v4\n        with:\n"
+            "          registry: ghcr.io\n"
+            "      - uses: docker/build-push-action@v7\n        with:\n"
+            "          push: true\n"), 0)
+        self.assertEqual(self._tree(
+            "      - uses: docker/build-push-action@v7\n        with:\n"
+            "          cache-from: type=registry,ref=x\n"), UNPROVEN)
+        self.assertEqual(self._tree(
+            "      - uses: docker/build-push-action@v7\n        with:\n"
+            "          cache-to: type=gha,mode=max\n"), 1)
 
     def test_allowlist_only_passes(self):
         # T-MF67/70: only allowlisted actions and no cache input: pass.
@@ -220,7 +274,7 @@ class NoActionsCache(unittest.TestCase):
         for uses in ("anthropics/other-action@v1",
                      "anthropics/claude-code-action-evil@v1",
                      "aws-actions/amazon-ecr-login@v2",
-                     "docker/login-action@v3"):
+                     "docker/setup-buildx-action@v3"):
             self.assertEqual(self._tree("      - uses: {0}\n".format(uses)),
                              UNPROVEN, uses)
 
@@ -243,9 +297,9 @@ class NoActionsCache(unittest.TestCase):
                 "        with:\n          version: 1\n".format(action)),
                 1, action)
 
-    def test_default_caching_setup_action_disabled_is_not_a_hit(self):
-        # T-MF36: the same steps with caching explicitly off are not hits;
-        # since T-MF67 they are off the allowlist, so unproven, not a pass.
+    def test_default_caching_setup_action_disabled_passes(self):
+        # T-MF36: the same steps with caching explicitly off are not hits,
+        # and the literal off value proves the step does not cache: pass.
         for action, key, off in (
                 ("actions/setup-go@v5", "cache", "false"),
                 ("actions/setup-node@v5", "package-manager-cache", "false"),
@@ -254,7 +308,15 @@ class NoActionsCache(unittest.TestCase):
             self.assertEqual(self._tree(
                 "      - name: Set up\n        uses: {0}\n        with:\n"
                 "          {1}: {2}  # off\n".format(action, key, off)),
-                UNPROVEN, action)
+                0, action)
+        # an expression is not the literal off value: a hit
+        self.assertEqual(self._tree(
+            "      - uses: astral-sh/setup-uv@v6\n        with:\n"
+            "          enable-cache: ${{ inputs.c }}\n"), 1)
+        # the off input on a step of another action proves nothing
+        self.assertEqual(self._tree(
+            "      - uses: someone/setup@v1\n        with:\n"
+            "          enable-cache: false\n"), UNPROVEN)
         self.assertEqual(self._tree(
             "      - uses: actions/setup-python@v5\n"), 0)
         # off in another step does not cover this one

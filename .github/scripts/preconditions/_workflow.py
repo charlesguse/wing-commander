@@ -67,10 +67,39 @@ def _uses_value(raw):
     return re.sub(r"\s+#.*$", "", raw).strip().strip("'\"").strip()
 
 
-# The pipeline's own checkout of this repository: a composite under it is
-# this tree's composite (T-MF72).
-_PIPELINE_DIR = ".wing-commander-pipeline/"
+# The pipeline's own checkouts of this repository: a composite under one is
+# this tree's composite (T-MF72). `.wc-pristine-repo/` is the pristine
+# checkout of the default branch that board-loop.yml, lifecycle-review-gate.yml
+# and spec-pr-review.yml resolve their composites from.
+_PIPELINE_DIRS = (".wing-commander-pipeline/", ".wc-pristine-repo/")
 _ACTIONS_DIR = ".github/actions/"
+_WORKFLOWS_DIR = ".github/workflows/"
+
+
+def _strip_pipeline_dir(rel):
+    for prefix in _PIPELINE_DIRS:
+        if rel.startswith(prefix):
+            return rel[len(prefix):]
+    return rel
+
+
+def local_workflow(root, value):
+    """The file a local reusable-workflow `uses:`
+    (`./.github/workflows/NAME.yml`) names, inside `<root>/.github/workflows/`,
+    or None when it is not one."""
+    value = _uses_value(value)
+    if not value.startswith("./") or "@" in value:
+        return None
+    rel = _strip_pipeline_dir(value[2:])
+    if not rel.startswith(_WORKFLOWS_DIR) or not rel.endswith((".yml", ".yaml")):
+        return None
+    base = Path(root).resolve()
+    target = (base / rel).resolve()
+    try:
+        target.relative_to(base / _WORKFLOWS_DIR)
+    except ValueError:
+        return None
+    return target
 
 
 def _local_dir(root, value):
@@ -82,9 +111,7 @@ def _local_dir(root, value):
     value = _uses_value(value)
     if not value.startswith("./") or "@" in value:
         return None
-    rel = value[2:]
-    if rel.startswith(_PIPELINE_DIR):
-        rel = rel[len(_PIPELINE_DIR):]
+    rel = _strip_pipeline_dir(value[2:])
     if not rel.startswith(_ACTIONS_DIR):
         return None
     base = Path(root).resolve()

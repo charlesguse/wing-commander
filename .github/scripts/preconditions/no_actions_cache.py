@@ -5,14 +5,22 @@ Proves that no workflow or composite action in this checkout restores or
 saves an Actions cache. It fails closed (T-MF67): rather than enumerate the
 ways an action can cache, it passes only when every `uses:` in every
 workflow and composite action names an action on ALLOWLIST -- actions known
-not to cache -- or a local composite action that itself passes, and no step
-carries a `cache` or `*-cache` input. Any other action, third-party or
+not to cache -- or a local composite action or local reusable workflow that
+itself passes, and no step carries a `cache` or `*-cache` input. The one
+exception is a DEFAULT_ON setup action whose step sets its off input to the
+literal off value (`enable-cache: false` on setup-uv): that step is proven
+not to cache, so it passes. Any other action, third-party or
 unknown, a docker (`docker://...`) `uses:` or a reusable workflow call
 included, is "unproven": this scan cannot see what it does. There is no
 wildcard or owner-level allow (T-MF74).
 
+A local reusable workflow (`uses: ./.github/workflows/NAME.yml`) is
+resolved the same way: the whole file is checked, recursively, and one
+that cannot be read or calls itself is unproven.
+
 A local composite (`uses: ./.github/actions/NAME`, or the same path under
-the `.wing-commander-pipeline/` checkout of this repository) is resolved
+the `.wing-commander-pipeline/` or `.wc-pristine-repo/` checkout of this
+repository) is resolved
 (T-MF72): its `action.yml` (or `action.yaml`) is read and the same rule is
 applied to its `runs:` steps, recursively through nested composites. A
 composite whose file cannot be read, is not a `using: composite` action
@@ -34,8 +42,9 @@ Exit statuses:
      a setup-* action that caches by default (DEFAULT_ON) without that
      explicit off -- here or in a composite a step uses;
   3  unproven (UNPROVEN_EXIT, T-MF69): no caching is found, but a `uses:`
-     is not on ALLOWLIST and is not a passing composite, or a
-     `cache`/`*-cache` key is present at all;
+     is not on ALLOWLIST and is not a passing composite or local workflow,
+     or a `cache`/`*-cache` key (other than a DEFAULT_ON step's literal
+     off input) or a `cache-from`/`cache-to` key is present;
   2  the workflow directory, or the named workflow or job, cannot be read.
 `--root DIR` (default: the repository root) lets a fixture tree stand in.
 Companion to verify-action-runtime-pins.py, which holds the same rule over
@@ -72,7 +81,15 @@ ALLOWLIST = frozenset({
     "anthropics/claude-code-action",
     # exchanges an OIDC token with AWS STS; no cache use
     "aws-actions/configure-aws-credentials",
+    # logs in to a container registry; no cache use
+    "docker/login-action",
+    # builds an image; uses a build cache only through `cache-from` /
+    # `cache-to`, which CACHE_IO makes unproven (and `type=gha` a hit)
+    "docker/build-push-action",
 })
+# docker/build-push-action's cache inputs: any value is unproven, since a
+# registry or local cache cannot be told from an Actions one here.
+CACHE_IO = re.compile(r"^\s*(?:-\s+)?['\"]?cache-(?:from|to)['\"]?\s*:", re.I)
 
 PATTERNS = [
     re.compile(r"uses\s*:\s*['\"]?actions/cache(?:/(?:restore|save))?@",
@@ -140,13 +157,21 @@ def _unproven(line):
     m = ANY_USES.match(line)
     if m and not allowed_uses(m.group(1)):
         return True
-    return bool(CACHE_KEY.match(line))
+    return bool(CACHE_KEY.match(line) or CACHE_IO.match(line))
 
 
 def _default_on_hits(lines):
     """1-based numbers of `uses:` lines naming a DEFAULT_ON action whose
     step does not explicitly turn its cache off (T-MF36)."""
-    out = []
+    return _default_on(lines)[0]
+
+
+def _default_on(lines):
+    """(hits, cleared): 1-based line numbers. hits as _default_on_hits().
+    cleared holds, for each DEFAULT_ON step that sets its off input to the
+    literal off value, the `uses:` line and that input's line: the step is
+    proven not to cache, so neither line is doubt."""
+    out, cleared = [], set()
     for n, line in enumerate(lines):
         m = USES.match(line)
         if not m or line.lstrip().startswith("#"):
@@ -177,14 +202,17 @@ def _default_on_hits(lines):
         key, off = rule
         pat = re.compile(r"^\s*['\"]?{0}['\"]?\s*:\s*(.*?)\s*(?:#.*)?$"
                          .format(re.escape(key)), re.I)
-        disabled = False
+        disabled, off_line = False, None
         for i in range(start, end):
             k = pat.match(lines[i])
             if k and len(lines[i]) - len(lines[i].lstrip()) > col:
                 disabled = _value(k.group(1)) == off
+                off_line = i + 1
         if not disabled:
             out.append(n + 1)
-    return out
+        else:
+            cleared.update((n + 1, off_line))
+    return out, cleared
 
 
 def composite_verdict(root, value, stack=()):
@@ -201,9 +229,27 @@ def composite_verdict(root, value, stack=()):
     return UNPROVEN_EXIT if doubt else 0
 
 
+def workflow_verdict(root, value, stack=()):
+    """0, 1 or UNPROVEN_EXIT for the local reusable workflow `value` names,
+    with the same rule applied to the whole file, recursively. A file that
+    cannot be read, or that calls itself, is unproven."""
+    where = _workflow.local_workflow(root, value)
+    if where is None or where in stack:
+        return UNPROVEN_EXIT
+    try:
+        text = where.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return UNPROVEN_EXIT
+    found, doubt = _check(text.splitlines(), root, stack + (where,))
+    if found:
+        return 1
+    return UNPROVEN_EXIT if doubt else 0
+
+
 def _check(lines, root, stack=()):
     """(hits, unproven): sets of 1-based line numbers in `lines`."""
-    found = set(_default_on_hits(lines))
+    hits, cleared = _default_on(lines)
+    found = set(hits)
     doubt = set()
     for n, line in enumerate(lines, 1):
         if line.lstrip().startswith("#"):
@@ -211,7 +257,16 @@ def _check(lines, root, stack=()):
         if _hit(line):
             found.add(n)
             continue
+        if n in cleared:
+            continue
         m = ANY_USES.match(line)
+        if m and _workflow.local_workflow(root, m.group(1)) is not None:
+            v = workflow_verdict(root, m.group(1), stack)
+            if v == 1:
+                found.add(n)
+            elif v != 0:
+                doubt.add(n)
+            continue
         if m and _uses_value(m.group(1)).startswith("./"):
             v = composite_verdict(root, m.group(1), stack)
             if v == 1:
