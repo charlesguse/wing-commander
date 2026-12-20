@@ -145,6 +145,19 @@ class NoActionsCache(unittest.TestCase):
             "    uses: ./.github/workflows/other.yml\n")
         self.assertEqual(cache.main(["--root", tmp]), UNPROVEN)
 
+    def test_uses_key_in_any_form_is_seen(self):
+        # A step written as a flow mapping, an explicit key or a tagged or
+        # anchored key still names an action: unproven, never a pass.
+        for step in ("      - {uses: astral-sh/setup-uv@v6}\n",
+                     "      - {name: a, uses: some-org/x@v1}\n",
+                     "      - {\"uses\": some-org/x@v1}\n",
+                     "      - ? uses\n        : some-org/x@v1\n",
+                     "      - !!str uses: some-org/x@v1\n",
+                     "      - &k uses: some-org/x@v1\n"):
+            self.assertEqual(self._tree(
+                "      - uses: actions/checkout@v7\n" + step), UNPROVEN,
+                step)
+
     def test_caching_found_beats_unproven(self):
         # A definite cache hit is a fail even beside an unknown action.
         self.assertEqual(self._tree(
