@@ -9,7 +9,8 @@ not to cache -- or a local composite action or local reusable workflow that
 itself passes, and no step carries a `cache` or `*-cache` input. The one
 exception is a DEFAULT_ON setup action whose step sets its off input to the
 literal off value (`enable-cache: false` on setup-uv): that step is proven
-not to cache, so it passes. Any other action, third-party or
+not to cache, so it passes (OFF_NOT_PROOF names the one action whose off
+input does not prove that). Any other action, third-party or
 unknown, a docker (`docker://...`) `uses:` or a reusable workflow call
 included, is "unproven": this scan cannot see what it does. There is no
 wildcard or owner-level allow (T-MF74).
@@ -45,8 +46,8 @@ Exit statuses:
      is not on ALLOWLIST and is not a passing composite or local workflow,
      or a `cache`/`*-cache` key (other than a DEFAULT_ON step's literal
      off input) or a `cache-from`/`cache-to` key is present, or a line
-     cannot be positively read (_unread): a spelling the scan does not
-     read could hide a `uses` or cache key;
+     cannot be positively read (_workflow.unread_lines): a spelling the
+     scan does not read could hide a `uses` or cache key;
   2  the workflow directory, or the named workflow or job, cannot be read.
 `--root DIR` (default: the repository root) lets a fixture tree stand in.
 Companion to verify-action-runtime-pins.py, which holds the same rule over
@@ -126,6 +127,10 @@ DEFAULT_ON = {
     "oven-sh/setup-bun": ("no-cache", "true"),
     "gradle/actions/setup-gradle": ("cache-disabled", "true"),
 }
+# DEFAULT_ON actions with releases that cache but do not declare the off
+# input (setup-bun v1.1.x has no `no-cache`): the input proves nothing
+# without knowing the release, so such a step stays unproven.
+OFF_NOT_PROOF = frozenset({"oven-sh/setup-bun"})
 USES = re.compile(r"^(\s*)(?:-\s+)?uses\s*:\s*['\"]?([^\s'\"@#]+)@", re.I)
 # Any `uses:` key at all, whatever its value (T-MF67).
 ANY_USES = re.compile(r"^\s*(?:-\s+)?['\"]?uses['\"]?\s*:\s*(.*?)\s*$",
@@ -142,66 +147,9 @@ HIDDEN_USES = re.compile(
     r"(?:['\"]?uses['\"]?\s*(?::|$)|\*[^\s*,\[\]{}]\S*?\s*:(?:\s|$))"
     r"|\?\s+(?:[!&]\S*\s+)*\*[^\s*])", re.I)
 # The one fail-closed rule behind HIDDEN_USES and CACHE_IO: a line this
-# scan cannot positively read could hold a `uses` or `cache` key, or an off
-# value, in a spelling no pattern lists (a flow mapping, an escaped or
-# explicit key, a tag, an anchor or alias, a quoted value that runs on to
-# later lines). Such a line is unproven (_unread), never a pass. A line is
-# read when, after any `- ` list markers, it is a key (plain, or quoted
-# with no escape) whose value -- or a list item that -- is empty, a block
-# scalar header, a one-line quoted scalar, `{}`, a one-line flow sequence
-# of scalars, or a plain scalar with no `: ` in it. A block scalar's
-# content lines are text and are skipped.
-_COMMENT = r"(?:\s+#.*)?\s*$"
-_SQ = r"'(?:[^']|'')*'"
-_DQ = r'"(?:[^"\\]|\\.)*"'
-# a plain scalar's first character: no YAML indicator (`-`, `?` or `:`
-# only when a non-space follows)
-_PLAIN_START = r"(?:[^\s\-?:,\[\]{}#&*!|>'\"%@`]|[-?:](?=\S))"
-_READ_KEY = re.compile(
-    r"^(?:" + _PLAIN_START + r"[^:#,\[\]{}]*?|'[^'\\]*'|\"[^\"\\]*\")"
-    r"\s*:(?:\s+(.*))?$")
-_PLAIN_ITEM = _PLAIN_START + r"(?:[^,\[\]{}:#]|:(?=[^\s,\]]))*"
-_ITEM = r"\s*(?:{0}|{1}|{2})\s*".format(_SQ, _DQ, _PLAIN_ITEM)
-_READ_VALUE = re.compile(
-    r"^(?:(?P<block>[|>][-+0-9]*)|" + _SQ + "|" + _DQ + r"|\{\s*\}"
-    r"|\[(?:" + _ITEM + r"(?:," + _ITEM + r")*,?)?\s*\]"
-    r"|" + _PLAIN_START + r"(?:[^:#]|:(?=\S)|(?<=\S)#)*?)" + _COMMENT)
-
-
-def _unread(lines):
-    """1-based numbers of the lines this scan cannot positively read (see
-    _READ_KEY): each is unproven."""
-    out, parent = set(), None
-    for n, line in enumerate(lines, 1):
-        body = line.lstrip()
-        ind = len(line) - len(body)
-        if parent is not None:
-            if not body or ind > parent:
-                continue
-            parent = None
-        if not body or body.startswith("#") or body in ("---", "..."):
-            continue
-        dashes = re.match(r"^((?:-(?:\s+|$))*)", body).group(1)
-        rest = body[len(dashes):]
-        if not rest:
-            continue
-        k = _READ_KEY.match(rest)
-        if k:
-            value, col = k.group(1) or "", ind + len(dashes)
-        else:
-            # a list item's scalar: its content sits past the last dash
-            value = rest
-            col = ind + len(dashes.rstrip()) - 1 if dashes else ind
-        if not value.strip() or value.lstrip().startswith("#"):
-            continue
-        v = _READ_VALUE.match(value)
-        if not v:
-            out.add(n)
-        elif v.group("block"):
-            parent = col
-    return out
-
-
+# scan cannot positively read is unproven, never a pass
+# (_workflow.unread_lines).
+_unread = _workflow.unread_lines
 _ALLOWED_REF = re.compile(r"^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@[^\s/]+$")
 # Key column, `uses:` values and local-composite resolution have one home:
 # preconditions/_workflow.py (T-MF82, T-MF108).
@@ -251,7 +199,8 @@ def _default_on(lines):
     """(hits, cleared): 1-based line numbers. hits as _default_on_hits().
     cleared holds, for each DEFAULT_ON step that sets its off input to the
     literal off value, the `uses:` line and that input's line: the step is
-    proven not to cache, so neither line is doubt."""
+    proven not to cache, so neither line is doubt. An OFF_NOT_PROOF
+    action's step is neither."""
     out, cleared = [], set()
     for n, line in enumerate(lines):
         m = USES.match(line)
@@ -296,7 +245,7 @@ def _default_on(lines):
                 off_line = i + 1
         if not disabled:
             out.append(n + 1)
-        else:
+        elif m.group(2).lower() not in OFF_NOT_PROOF:
             cleared.update((n + 1, off_line))
     return out, cleared
 
@@ -354,7 +303,7 @@ def workflow_verdict(root, value, stack=()):
         text = where.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return UNPROVEN_EXIT
-    found, doubt = _check(text.splitlines(), root, stack + (where,))
+    found, doubt = _check(_workflow.split_lines(text), root, stack + (where,))
     if found:
         return 1
     return UNPROVEN_EXIT if doubt else 0
@@ -414,12 +363,15 @@ def survey(root):
         return None, None
     hits, unproven = [], []
     for path in _files(root):
-        found, doubt = _check(path.read_text(encoding="utf-8").splitlines(),
-                              root)
+        found, doubt = _check(
+            _workflow.split_lines(path.read_text(encoding="utf-8")), root)
         rel = path.relative_to(root)
         hits.extend("{0}:{1}".format(rel, n) for n in sorted(found))
         unproven.extend("{0}:{1}".format(rel, n) for n in sorted(doubt))
     return hits, unproven
+
+
+_QUOTED_STEPS = re.compile(r"^\s*['\"]steps['\"]\s*:")
 
 
 def job_verdict(root, workflow, job):
@@ -434,6 +386,11 @@ def job_verdict(root, workflow, job):
         return 2
     lines = "\n".join(s["text"] for s in steps).splitlines()
     found, doubt = _check(lines, root)
+    # job_steps() finds steps only as a block list under a plain `steps:`
+    # key, so a file it may have misread proves nothing about the job
+    whole = _workflow.split_lines(text)
+    if not steps or _unread(whole) or any(map(_QUOTED_STEPS.match, whole)):
+        doubt = doubt or {0}
     if found:
         return 1
     return UNPROVEN_EXIT if doubt else 0

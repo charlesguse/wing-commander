@@ -216,6 +216,70 @@ class NoActionsCache(unittest.TestCase):
             "          echo ? cache\n"
             "      - |\n        text\n"), 0)
 
+    def test_scalar_the_off_input_only_looks_like_is_unproven(self):
+        # The off input's line reads as the off value, but YAML gives the
+        # action something else, so setup-uv caches: never a pass.
+        for name, inputs in (
+                ("value folded over two lines",
+                 "          enable-cache: false\n            x\n"),
+                ("folded past a blank line",
+                 "          enable-cache: false\n\n            x\n"),
+                ("no space after the colon", "          enable-cache:false\n"),
+                ("a quote on one side of the key",
+                 "          enable-cache': false\n"),
+                ("no-break space before the key",
+                 "          \u00a0enable-cache: false\n"),
+                ("no-break space before the #",
+                 "          enable-cache: false\u00a0# x\n")):
+            self.assertEqual(self._tree(
+                "      - uses: astral-sh/setup-uv@v6\n        with:\n"
+                + inputs), UNPROVEN, name)
+        # a break only some readers honour, inside a block scalar
+        for brk in ("\u2028", "\x85", "\x0c"):
+            self.assertNotEqual(self._tree(
+                "      - uses: astral-sh/setup-uv@v6\n        with:\n"
+                "          version: |\n            x" + brk +
+                "          enable-cache: false\n"), 0, repr(brk))
+
+    def test_document_and_list_markers_are_unproven(self):
+        # JSON after a document marker, and a nested or lone list marker,
+        # put a key where no pattern looks.
+        self.assertEqual(cache.main(["--root", self._root(
+            '--- {"on":"push","jobs":{"run":{"steps":'
+            '[{"\\u0075ses":"some-org/x@v1"}]}}}\n')]), UNPROVEN)
+        for step in ("      - - uses: some-org/x@v1\n",
+                     "      - - cache: pip\n",
+                     "      -\n        uses: some-org/x@v1\n"):
+            self.assertEqual(self._tree(step), UNPROVEN, step)
+
+    def test_off_input_is_not_proof_for_setup_bun(self):
+        # setup-bun v1.1.x caches and does not declare `no-cache`, so the
+        # input does nothing there: not a hit, but never a pass.
+        self.assertEqual(self._tree(
+            "      - uses: oven-sh/setup-bun@v1.1.0\n        with:\n"
+            "          no-cache: true\n"), UNPROVEN)
+
+    def test_job_whose_steps_cannot_be_read_is_unproven(self):
+        # --job reads steps through job_steps(), which finds only a block
+        # list under a plain `steps:`: any other spelling is unproven,
+        # never an empty job that passes.
+        head = ("on: workflow_dispatch\njobs:\n  run:\n"
+                "    runs-on: ubuntu-latest\n")
+        for body, want in (
+                ("    steps:\n      - uses: actions/checkout@v7\n", 0),
+                ("    steps: [{uses: some-org/x@v1}]\n", UNPROVEN),
+                ("    steps: *s\n", UNPROVEN),
+                ("    steps:\n      -\n        uses: some-org/x@v1\n",
+                 UNPROVEN),
+                ("    strategy:\n      matrix:\n        steps:\n"
+                 "          - a\n"
+                 "    \"steps\":\n      - uses: some-org/x@v1\n",
+                 UNPROVEN)):
+            root = self._root(head + body)
+            self.assertEqual(cache.main(
+                ["--root", root, "--workflow", ".github/workflows/w.yml",
+                 "--job", "run"]), want, body)
+
     def test_caching_found_beats_unproven(self):
         # A definite cache hit is a fail even beside an unknown action.
         self.assertEqual(self._tree(
@@ -376,12 +440,12 @@ class NoActionsCache(unittest.TestCase):
 
     def test_default_caching_setup_action_disabled_passes(self):
         # T-MF36: the same steps with caching explicitly off are not hits,
-        # and the literal off value proves the step does not cache: pass.
+        # and the literal off value proves the step does not cache: pass
+        # (setup-bun apart: test_off_input_is_not_proof_for_setup_bun).
         for action, key, off in (
                 ("actions/setup-go@v5", "cache", "false"),
                 ("actions/setup-node@v5", "package-manager-cache", "false"),
-                ("astral-sh/setup-uv@v6", "enable-cache", "'false'"),
-                ("oven-sh/setup-bun@v2", "no-cache", "true")):
+                ("astral-sh/setup-uv@v6", "enable-cache", "'false'")):
             self.assertEqual(self._tree(
                 "      - name: Set up\n        uses: {0}\n        with:\n"
                 "          {1}: {2}  # off\n".format(action, key, off)),
@@ -739,6 +803,24 @@ class StepBeforeAgent(unittest.TestCase):
             self.assertEqual(order.verdict(self._helper_first(name), "run",
                                            "Check out head", root), 1, name)
 
+    def test_composite_with_an_unread_line_is_an_agent(self):
+        # The pristine checkout's composites are resolved like the
+        # pipeline's, so an agent spelled in a form the reader does not
+        # see must not turn "agent" into "no agent".
+        steps = "name: h\nruns:\n  using: composite\n  steps:\n"
+        root = self._composite_root([
+            ("helper", self.HELPER),
+            ("flow", steps +
+             "    - {uses: anthropics/claude-code-action@v1}\n"),
+            ("escaped", steps +
+             "    - \"u\\x73es\": anthropics/claude-code-action@v1\n")])
+        for prefix in ("", ".wing-commander-pipeline/", ".wc-pristine-repo/"):
+            use = "- uses: ./" + prefix + ".github/actions/"
+            self.assertFalse(order.is_agent(use + "helper", root), prefix)
+            for name in ("flow", "escaped"):
+                self.assertTrue(order.is_agent(use + name, root),
+                                prefix + name)
+
     def test_unreadable_composite_stays_an_agent(self):
         # T-MF109 (iii): missing, unparseable, outside .github/actions, or
         # self-including: an agent, so the result is never a pass.
@@ -766,6 +848,7 @@ class StepBeforeAgent(unittest.TestCase):
         # _workflow.composite, not a pasted copy.
         self.assertIs(cache._local_dir, order._workflow._local_dir)
         self.assertIs(cache._composite_runs, order._workflow._composite_runs)
+        self.assertIs(cache._unread, order._workflow.unread_lines)
 
     def test_main_reports_unproven(self):
         import tempfile

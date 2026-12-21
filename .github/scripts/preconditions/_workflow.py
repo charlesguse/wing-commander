@@ -58,6 +58,82 @@ def key_lines(lines, name):
     return out or []
 
 
+def split_lines(text):
+    """`text` split at the line breaks YAML 1.2 knows, and no others.
+    str.splitlines() also splits at a form feed, NEL, U+2028 and the like,
+    which would show a scan a line that YAML reads as part of a value."""
+    return re.split(r"\r\n?|\n", text)
+
+
+# The fail-closed line reader for the preconditions. A line that cannot be
+# positively read could hold a `uses` or `cache` key, or an off value, in a
+# spelling no pattern lists (a flow mapping, an escaped or explicit key, a
+# tag, an anchor or alias, a scalar that runs on to later lines). A line is
+# read when, after at most one `- ` list marker, it is a key (plain with no
+# quote in it, or quoted with no escape) whose value -- or a list item that
+# -- is empty, a block scalar header, a one-line quoted scalar, `{}`, a
+# one-line flow sequence of scalars, or a plain scalar with no `: ` in it.
+# So a bare scalar on a line of its own is not read: it continues the value
+# above it (`enable-cache: false` then a deeper `x` is `false x`). Nor is a
+# lone or nested `- `, content after a `---`, or whitespace that is not a
+# space or tab, which YAML keeps in the key or value. A block scalar's
+# content lines are text and are skipped.
+_COMMENT = r"(?:\s+#.*)?\s*$"
+_SQ = r"'(?:[^']|'')*'"
+_DQ = r'"(?:[^"\\]|\\.)*"'
+# a plain scalar's first character: no YAML indicator (`-`, `?` or `:`
+# only when a non-space follows)
+_PLAIN_START = r"(?:[^\s\-?:,\[\]{}#&*!|>'\"%@`]|[-?:](?=\S))"
+_READ_KEY = re.compile(
+    r"^(?:" + _PLAIN_START + r"[^:#,\[\]{}'\"]*?|'[^'\\]*'|\"[^\"\\]*\")"
+    r"\s*:(?:\s+(.*))?$")
+_PLAIN_ITEM = _PLAIN_START + r"(?:[^,\[\]{}:#]|:(?=[^\s,\]]))*"
+_ITEM = r"\s*(?:{0}|{1}|{2})\s*".format(_SQ, _DQ, _PLAIN_ITEM)
+_READ_VALUE = re.compile(
+    r"^(?:(?P<block>[|>][-+0-9]*)|" + _SQ + "|" + _DQ + r"|\{\s*\}"
+    r"|\[(?:" + _ITEM + r"(?:," + _ITEM + r")*,?)?\s*\]"
+    r"|" + _PLAIN_START + r"(?:[^:#]|:(?=\S)|(?<=\S)#)*?)" + _COMMENT)
+# characters some YAML readers take for a line break and others do not:
+# never read, even in a comment or a block scalar
+_ODD_BREAK = re.compile("[\x0b\x0c\x1c-\x1f\x85\u2028\u2029]")
+_ODD_SPACE = re.compile("[^\\S \t]|\ufeff")
+
+
+def unread_lines(lines):
+    """1-based numbers of the lines that cannot be positively read (see the
+    comment above): a caller proves nothing from them."""
+    out, parent = set(), None
+    for n, line in enumerate(lines, 1):
+        if _ODD_BREAK.search(line):
+            out.add(n)
+            continue
+        body = line.lstrip()
+        ind = len(line) - len(body)
+        if parent is not None:
+            if not body or ind > parent:
+                continue
+            parent = None
+        if not body or body.startswith("#") or body in ("---", "..."):
+            continue
+        dash = re.match(r"^-\s+", body)
+        rest = body[dash.end():] if dash else body
+        k = _READ_KEY.match(rest)
+        if _ODD_SPACE.search(line) or re.match(r"^-(?:\s|$)", rest) \
+                or line.startswith(("---", "...")) or not (k or dash):
+            out.add(n)
+            continue
+        value = (k.group(1) or "") if k else rest
+        if not value.strip() or value.lstrip().startswith("#"):
+            continue
+        v = _READ_VALUE.match(value)
+        if not v:
+            out.add(n)
+        elif v.group("block"):
+            # content sits past the key, or past the dash of a list item
+            parent = ind + dash.end() if k and dash else ind
+    return out
+
+
 def _value(raw):
     return raw.strip().strip("'\"").strip().lower()
 
@@ -126,7 +202,7 @@ def _local_dir(root, value):
 def _composite_runs(text):
     """The lines of a composite action's `runs:` block, or None when the
     file is not a `using: composite` action with `steps:`."""
-    lines = text.splitlines()
+    lines = split_lines(text)
     for i, raw in enumerate(lines):
         if not re.match(r"^['\"]?runs['\"]?\s*:\s*(?:#.*)?$", raw):
             continue

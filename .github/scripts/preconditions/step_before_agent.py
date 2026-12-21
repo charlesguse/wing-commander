@@ -128,11 +128,14 @@ def _composite_runs_agent(root, value, stack=()):
     agent (T-MF108): its action.yml is found through the one resolver
     (_workflow.composite), parses as a composite, and none of its steps --
     nor any nested local composite's -- uses an agent action. A composite
-    that cannot be resolved, read or parsed, or that includes itself,
-    stays an agent (fail closed)."""
+    that cannot be resolved, read or parsed, that has a line
+    _workflow.unread_lines cannot read, or that includes itself, stays an
+    agent (fail closed)."""
     where, runs = _workflow.composite(root, value)
     if where is None or runs is None or where in stack:
         return True
+    if _workflow.unread_lines(runs):
+        return True  # a `uses` key could be hidden there
     for line in runs:
         if line.lstrip().startswith("#"):
             continue
