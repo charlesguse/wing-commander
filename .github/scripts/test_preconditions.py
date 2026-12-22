@@ -383,6 +383,16 @@ class StepBeforeAgent(unittest.TestCase):
         self.assertEqual(self._evasion("local-agent"), 1)
         self.assertTrue(order.is_agent("- uses: ./.github/actions/x"))
 
+    def test_quoted_key_and_flow_step_are_agents(self):
+        # An unreadable `uses:` is unproven, never "not an agent".
+        self.assertTrue(order.is_agent(
+            "- name: x\n  'uses': anthropics/claude-code-action@v1"))
+        self.assertTrue(order.is_agent(
+            '- name: x\n  "uses": "anthropics/claude-code-action@v1"'))
+        self.assertTrue(order.is_agent(
+            "- {uses: anthropics/claude-code-action@v1}"))
+        self.assertFalse(order.is_agent("- uses: actions/checkout@v5"))
+
     def test_echoed_removal_does_not_count(self):
         # T-MF31: `rm` must be the command word, not an echo argument or
         # text inside a string.

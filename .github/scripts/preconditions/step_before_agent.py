@@ -76,7 +76,8 @@ def _key(lines, name):
     if not lines:
         return None
     col = _key_column(lines[0])
-    pat = re.compile(r"^{0}\s*:\s*(.*?)\s*$".format(re.escape(name)))
+    pat = re.compile(r"^['\"]?{0}['\"]?\s*:\s*(.*?)\s*$".format(
+        re.escape(name)))
     for n, line in enumerate(lines):
         if n == 0:
             text = line[col:] if len(line) > col else ""
@@ -148,11 +149,23 @@ def _composite_runs_agent(root, value, stack=()):
     return False
 
 
+def _is_flow_step(step_text):
+    """True when the step's own mapping is written in flow style (`{`)."""
+    lines = _lines(step_text)
+    if not lines:
+        return False
+    return lines[0][_key_column(lines[0]):].lstrip().startswith("{")
+
+
 def is_agent(step_text, root=None):
     """True for a step that uses an `anthropics/` or `claude-code` action,
     or a local composite (`uses: ./...`) that runs one. With no `root` to
     read the composite from, every local composite counts as an agent."""
     value = _uses(step_text)
+    if value is None and _is_flow_step(step_text):
+        # A flow-mapping step (`- {uses: ...}`) cannot be read for its
+        # keys: unproven, so it counts as an agent (fail closed).
+        return True
     if not value or not AGENT.match(value):
         return False
     plain = _workflow._uses_value(value)
