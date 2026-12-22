@@ -80,8 +80,11 @@ def build_classes(alerts, entries, api, verdicts=None, verdicts_error=None,
         res = dda.resolved_location(a, api, cache)
         hits = [e for e in entries if e["rule_id"] == rule
                 and wc_alert_location.match(e.get("location"), res)]
-        if hits and dismissed_by(hits, verdicts, verdicts_error,
-                                 malformed_rules, rule):
+        if hits and not dda.possibly_reopened(a) and dismissed_by(
+                hits, verdicts, verdicts_error, malformed_rules, rule):
+            # The dismissal layer leaves an open, never-dismissed alert with
+            # `updated_at > created_at` open (`left-open:possibly-reopened`),
+            # so it is not dropped here: it stays in its class (held).
             matched += 1
             continue
         if reopened_after_dismissal(a):

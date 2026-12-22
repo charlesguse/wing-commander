@@ -518,6 +518,132 @@ class NoActionsCache(unittest.TestCase):
             "          package-manager-cache: true\n"), 1)
 
 
+def _yaml_doubts(text):
+    """What PyYAML reads in `text` that a pass must not hold: a `uses` value
+    off the allowlist and a `cache` or `*-cache` key, except a local `./`
+    use and a DEFAULT_ON step with its off input set. None when the text is
+    not valid YAML or repeats a key, which GitHub refuses to load."""
+    import re
+    import yaml
+
+    out = []
+
+    def walk(node, off=None):
+        if isinstance(node, yaml.SequenceNode):
+            for item in node.value:
+                walk(item)
+        if not isinstance(node, yaml.MappingNode):
+            return
+        keys = [k.value if isinstance(k, yaml.ScalarNode) else None
+                for k, _ in node.value]
+        if None in keys or len(set(keys)) != len(keys):
+            raise yaml.YAMLError("key")
+        step = dict(zip(keys, (v for _, v in node.value)))
+        uses = step.get("uses")
+        value = str(uses.value) if uses else ""
+        rule = cache.DEFAULT_ON.get(value.split("@")[0].lower())
+        inputs = step.get("with")
+        given = {k.value: v.value for k, v in inputs.value} \
+            if isinstance(inputs, yaml.MappingNode) else {}
+        cleared = rule[0] if rule and given.get(rule[0]) == rule[1] else None
+        if uses and not (cleared or value.startswith("./")
+                         or cache.allowed_uses(value)):
+            out.append("uses: " + value)
+        for key, child in step.items():
+            if re.fullmatch(r"(?:\w+-)*cache(?:-from|-to)?", key) \
+                    and key != off:
+                out.append(key)
+            walk(child, cleared if key == "with" else None)
+
+    try:
+        walk(yaml.compose(text, Loader=yaml.SafeLoader))
+    except (yaml.YAMLError, RecursionError):
+        return None
+    return out
+
+
+class ReaderAgreesWithYaml(unittest.TestCase):
+    """The preconditions read YAML line by line, since the sandbox that runs
+    a proposed one has no YAML library. This gate has one: whatever the line
+    reader passes, PyYAML must read as clean too."""
+
+    def _passes(self, text):
+        return not any(cache._check(
+            cache._workflow.split_lines(text), str(REPO)))
+
+    def test_every_uses_in_this_repository_is_seen(self):
+        import yaml
+
+        def uses(node):
+            if isinstance(node, yaml.SequenceNode):
+                for item in node.value:
+                    yield from uses(item)
+            if isinstance(node, yaml.MappingNode):
+                for key, value in node.value:
+                    if key.value == "uses":
+                        yield key.start_mark.line, value.value
+                    yield from uses(value)
+
+        count = 0
+        for path in cache._files(REPO):
+            text = path.read_text(encoding="utf-8")
+            lines = cache._workflow.split_lines(text)
+            self.assertEqual(cache._unread(lines), set(), path)
+            for n, value in uses(yaml.compose(text)):
+                m = cache.ANY_USES.match(lines[n])
+                self.assertTrue(m, "{0}:{1}".format(path, n + 1))
+                self.assertEqual(cache._uses_value(m.group(1)), value, path)
+                count += 1
+        self.assertGreater(count, 500)
+
+    BASE = ("on: workflow_dispatch\njobs:\n  run:\n"
+            "    runs-on: ubuntu-latest\n    env:\n      A: b\n"
+            "    steps:\n      - name: Get it\n"
+            "        uses: actions/checkout@v7\n"
+            "      - uses: astral-sh/setup-uv@v6\n        with:\n"
+            "          enable-cache: false\n      - run: |\n"
+            "          echo hi\n      - uses: actions/setup-python@v5\n"
+            "        with:\n          python-version: '3.12'\n")
+    TOKENS = ("- ", "? ", ": ", ":", "{", "}", "[", "]", ",", "'", '"', "#",
+              " #", "  ", "\n", "\n      ", "\n            ", "|", ">-", "&k ",
+              "*k", "!!str ", "---", "\\x61", "\t", "\u00a0", "uses: ",
+              "cache: pip", "cache: pip\n", "with:", "x",
+              "- uses: some-org/x@v1\n", "{uses: some-org/x@v1}",
+              "'uses': some-org/x@v1\n          ")
+
+    def test_mutated_workflows(self):
+        import random
+        rng = random.Random(1647)
+        judged = passed = 0
+        for _ in range(6000):
+            text = self.BASE
+            for _ in range(rng.choice((1, 1, 2, 3))):
+                at = rng.randrange(len(text))
+                cut = rng.randrange(8) if rng.random() < 0.3 else 0
+                text = text[:at] + rng.choice(self.TOKENS) + text[at + cut:]
+            if not self._passes(text):
+                continue
+            passed += 1
+            doubts = _yaml_doubts(text)
+            if doubts is not None:
+                judged += 1
+                self.assertEqual(doubts, [], text)
+        # the comparison is worth something only if many still pass
+        self.assertGreater(judged, 500, passed)
+
+    def test_the_comparison_sees_what_it_should(self):
+        self.assertTrue(self._passes(self.BASE))
+        self.assertEqual(_yaml_doubts(self.BASE), [])
+        for old, new, want in (
+                ("actions/checkout@v7", "some-org/x@v1",
+                 ["uses: some-org/x@v1"]),
+                ("enable-cache: false", "enable-cache: false\n            x",
+                 ["uses: astral-sh/setup-uv@v6", "enable-cache"]),
+                ("python-version: '3.12'", "cache: pip", ["cache"])):
+            self.assertEqual(_yaml_doubts(self.BASE.replace(old, new)), want)
+        self.assertIsNone(_yaml_doubts("a: b: c"))
+
+
 class RefWrittenByMaintainers(unittest.TestCase):
     def test_fails_on_outsider_trigger(self):
         self.assertEqual(refs.verdict(_text("precond-pr-target.yml")), 1)
@@ -622,6 +748,38 @@ class StepBeforeAgent(unittest.TestCase):
         # T-MF23 (d): `uses: ./...` can wrap an agent.
         self.assertEqual(self._evasion("local-agent"), 1)
         self.assertTrue(order.is_agent("- uses: ./.github/actions/x"))
+
+    def test_quoted_key_and_flow_step_are_agents(self):
+        # An unreadable `uses:` is unproven, never "not an agent".
+        self.assertTrue(order.is_agent(
+            "- name: x\n  'uses': anthropics/claude-code-action@v1"))
+        self.assertTrue(order.is_agent(
+            '- name: x\n  "uses": "anthropics/claude-code-action@v1"'))
+        self.assertTrue(order.is_agent(
+            "- {uses: anthropics/claude-code-action@v1}"))
+        self.assertFalse(order.is_agent("- uses: actions/checkout@v5"))
+
+    def test_earlier_step_with_an_unread_uses_is_never_a_pass(self):
+        # An agent step ahead of the checkout, its `uses` in a spelling the
+        # line reader does not judge, could go unseen: never a pass.
+        ok = _text("precond-agent-ok.yml")
+        mark = "  redo:\n"
+        head, tail = ok.split(mark, 1)
+        first = tail.index("      - ")
+        agent = "anthropics/claude-code-action@v1"
+        for step in ("      - \"u\\x73es\": " + agent + "\n",
+                     "      - !!str uses: " + agent + "\n",
+                     "      - ? uses\n        : " + agent + "\n",
+                     "      - uses: >-\n          " + agent + "\n",
+                     "      - uses: \"\\x61nthropics/x@v1\"\n",
+                     "      - \"uses\": " + agent + "\n",
+                     "      - {uses: " + agent + "}\n"):
+            text = head + mark + tail[:first] + step + tail[first:]
+            self.assertIn(order.verdict(text, "redo", "Check out head"),
+                          (1, UNPROVEN), step)
+        text = head + mark + tail[:first] + "      - run: echo\n" \
+            + tail[first:]
+        self.assertEqual(order.verdict(text, "redo", "Check out head"), 0)
 
     def test_echoed_removal_does_not_count(self):
         # T-MF31: `rm` must be the command word, not an echo argument or

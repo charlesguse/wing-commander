@@ -78,7 +78,8 @@ def _key(lines, name):
     if not lines:
         return None
     col = _key_column(lines[0])
-    pat = re.compile(r"^{0}\s*:\s*(.*?)\s*$".format(re.escape(name)))
+    pat = re.compile(r"^['\"]?{0}['\"]?\s*:\s*(.*?)\s*$".format(
+        re.escape(name)))
     for n, line in enumerate(lines):
         if n == 0:
             text = line[col:] if len(line) > col else ""
@@ -162,12 +163,24 @@ def _composite_runs_agent(root, value, stack=()):
     return result
 
 
+def _is_flow_step(step_text):
+    """True when the step's own mapping is written in flow style (`{`)."""
+    lines = _lines(step_text)
+    if not lines:
+        return False
+    return lines[0][_key_column(lines[0]):].lstrip().startswith("{")
+
+
 def _runs_agent(step_text, root=None):
     """True for a step that uses an `anthropics/` or `claude-code` action,
     or a local composite (`uses: ./...`) that runs one; None for a local
     composite that cannot be told (_composite_runs_agent); else False. With
     no `root` to read the composite from, every local composite is True."""
     value = _uses(step_text)
+    if value is None and _is_flow_step(step_text):
+        # A flow-mapping step (`- {uses: ...}`) cannot be read for its
+        # keys: unproven, so it counts as an agent (fail closed).
+        return True
     if not value or not AGENT.match(value):
         return False
     plain = _workflow._uses_value(value)
@@ -346,7 +359,27 @@ def removes(step_text, wanted):
     return found
 
 
+def _uses_is_read(step_text):
+    value = _uses(step_text)
+    return value is None or bool(
+        _READ_USES.fullmatch(_workflow._uses_value(value)))
+
+
 def verdict(text, job, step, root=None):
+    """0, 1, 2 or UNPROVEN_EXIT for the named step. _verdict() reads the
+    steps line by line, so a workflow with a line _workflow.unread_lines
+    cannot read, or a job with a step whose `uses:` is not a plain
+    reference, could hold an agent step it missed: never a pass."""
+    out = _verdict(text, job, step, root)
+    if out == 0 and (
+            _workflow.unread_lines(_workflow.split_lines(text))
+            or not all(_uses_is_read(s["text"])
+                       for s in _workflow.job_steps(text, job))):
+        return UNPROVEN_EXIT
+    return out
+
+
+def _verdict(text, job, step, root):
     steps = _workflow.job_steps(text, job)
     if steps is None:
         return 2
