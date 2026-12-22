@@ -93,13 +93,19 @@ def _key(lines, name):
     return None
 
 
+_WITH = re.compile(r"^['\"]?with['\"]?\s*:\s*(?:#.*)?$")
+
+
 def _with_value(lines, name):
-    """Value of `name` in the step's own `with:` map, or None."""
+    """Value of `name` in the step's own `with:` map, or None. Either key
+    may be quoted, and an input's name counts in any case, as the runner
+    reads it."""
     if not lines:
         return None
     col = _key_column(lines[0])
     inside = None  # "pending" after `with:`, then its keys' indent
-    pat = re.compile(r"^{0}\s*:\s*(.*?)\s*$".format(re.escape(name)))
+    pat = re.compile(r"^['\"]?{0}['\"]?\s*:\s*(.*?)\s*$".format(
+        re.escape(name)), re.I)
     for n, line in enumerate(lines):
         if n == 0:
             ind, body = col, line[col:]
@@ -108,7 +114,7 @@ def _with_value(lines, name):
         if not body.strip():
             continue
         if ind <= col:
-            inside = "pending" if re.match(r"^with\s*:\s*$", body) else None
+            inside = "pending" if _WITH.match(body) else None
             continue
         if inside == "pending":
             inside = ind
@@ -360,6 +366,12 @@ def removes(step_text, wanted):
 
 
 def _uses_is_read(step_text):
+    """True when the step's `uses:`, or its absence, is known. _key() takes
+    the key column from the step's first line, so a dash with no key after
+    it (`-  # note`) leaves the keys below it unseen."""
+    first = step_text.split("\n", 1)[0]
+    if first[_key_column(first):][:1] in ("", "#"):
+        return False
     value = _uses(step_text)
     return value is None or bool(
         _READ_USES.fullmatch(_workflow._uses_value(value)))
@@ -368,8 +380,8 @@ def _uses_is_read(step_text):
 def verdict(text, job, step, root=None):
     """0, 1, 2 or UNPROVEN_EXIT for the named step. _verdict() reads the
     steps line by line, so a workflow with a line _workflow.unread_lines
-    cannot read, or a job with a step whose `uses:` is not a plain
-    reference, could hold an agent step it missed: never a pass."""
+    cannot read, or a job with a step _uses_is_read() cannot vouch for,
+    could hold an agent step it missed: never a pass."""
     out = _verdict(text, job, step, root)
     if out == 0 and (
             _workflow.unread_lines(_workflow.split_lines(text))
@@ -427,14 +439,19 @@ def redoes(checkout_text, named_text):
     """True when a later checkout provably redoes the named one (T-MF68):
     it has no `if:` and no `continue-on-error:` key, whatever their values,
     and checks out the same `repository` and `ref` as the named step (both
-    absent counts as the same)."""
+    absent counts as the same). A block scalar's text is not read, so one
+    is never the same."""
     lines = _lines(checkout_text)
     if _key(lines, "if") is not None \
             or _key(lines, "continue-on-error") is not None:
         return False
     mine, theirs = _lines(named_text), lines
-    return all(_plain(_with_value(mine, k)) == _plain(_with_value(theirs, k))
-               for k in ("repository", "ref"))
+    for k in ("repository", "ref"):
+        value = _plain(_with_value(mine, k))
+        if value != _plain(_with_value(theirs, k)) \
+                or (value or "").startswith(("|", ">")):
+            return False
+    return True
 
 
 def main(argv=None):

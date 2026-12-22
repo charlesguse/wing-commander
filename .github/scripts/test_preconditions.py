@@ -784,6 +784,50 @@ class StepBeforeAgent(unittest.TestCase):
             + tail[first:]
         self.assertEqual(order.verdict(text, "redo", "Check out head"), 0)
 
+    def test_step_with_no_key_after_its_dash_is_never_a_pass(self):
+        # The key column comes from the step's first line, so the keys below
+        # a bare or commented dash go unseen, an agent's `uses` included.
+        ok = _text("precond-agent-ok.yml")
+        named = "      - name: Check out head\n"
+        for dash in ("      -   # note\n", "      -    \n",
+                     "      -   # note\n        env:\n"
+                     "          uses: actions/checkout@v5\n"):
+            text = ok.replace(named, dash + "        uses: anthropics/"
+                              "claude-code-action@v1\n" + named, 1)
+            self.assertEqual(order.verdict(text, "redo", "Check out head"),
+                             UNPROVEN, dash)
+
+    def test_redo_of_another_ref_is_seen_in_any_spelling(self):
+        # The checkout before the agent fetches something else, spelled so
+        # that its input could go unseen and read as "no ref, the same".
+        ok = _text("precond-agent-ok.yml")
+        head, tail = ok.split("      - name: Check out again\n", 1)
+        uses, rest = tail.split("\n", 1)
+        self.assertIn("actions/checkout", uses)
+        other = "${{ github.event.pull_request.head.sha }}\n"
+
+        def judged(use, extra, before=head):
+            return order.verdict(
+                before + "      - name: Check out again\n" + use + "\n"
+                + extra + rest, "redo", "Check out head")
+
+        quoted = uses.replace("uses:", '"uses":')
+        for use in (uses, quoted):
+            self.assertEqual(judged(use, ""), 0, use)
+            for extra in ("        with:\n          ref: " + other,
+                          "        with:\n          \"ref\": " + other,
+                          "        'with':\n          ref: " + other,
+                          "        with:  # note\n          ref: " + other,
+                          "        with:\n          Ref: " + other):
+                self.assertEqual(judged(use, extra), UNPROVEN, use + extra)
+        # both refs are block scalars: the headers match, the text does not
+        path = "          path: work\n"
+        self.assertIn(path, head)
+        block = "          ref: >-\n            "
+        self.assertEqual(judged(
+            uses, "        with:\n" + block + other,
+            head.replace(path, path + block + "main\n")), UNPROVEN)
+
     def test_echoed_removal_does_not_count(self):
         # T-MF31: `rm` must be the command word, not an echo argument or
         # text inside a string.
