@@ -255,6 +255,34 @@ class NoActionsCache(unittest.TestCase):
                 "          version: |\n            x" + brk +
                 "          enable-cache: false\n"), 0, repr(brk))
 
+    def test_inputs_from_an_expression_are_unproven(self):
+        # An expression for the whole `with:` map, or as a key in it, can
+        # set `cache: pip` or `enable-cache: true` with no line showing it.
+        expr = "${{ fromJSON(inputs.with) }}"
+        python = "      - uses: actions/setup-python@v5\n"
+        uv = ("      - uses: astral-sh/setup-uv@v6\n        with:\n"
+              "          enable-cache: false\n")
+        for step in (python + "        with: " + expr + "\n",
+                     python + "        with: '" + expr + "'\n",
+                     python + "        \"with\": " + expr + "\n",
+                     python + "        with: >-\n          " + expr + "\n",
+                     "      - with: " + expr + "\n"
+                     "        uses: actions/setup-python@v5\n",
+                     python + "        with:\n"
+                     "          \"${{ insert }}\": " + expr + "\n",
+                     python + "        with:\n"
+                     "          '${{ inputs.key }}': pip\n",
+                     python + "        with:\n"
+                     "          \"ca${{ 'a:b' && 'che' }}\": pip\n",
+                     uv + "          \"${{ insert }}\": " + expr + "\n"):
+            self.assertEqual(self._tree(step), UNPROVEN, step)
+        for value in ("{}", "{ }  # none", " # none"):
+            self.assertEqual(self._tree(
+                python + "        with: " + value + "\n"), 0, value)
+        self.assertEqual(self._tree(
+            python + "        with:\n          python-version: "
+            "${{ matrix.python }}\n"), 0)
+
     def test_document_and_list_markers_are_unproven(self):
         # JSON after a document marker, and a nested or lone list marker,
         # put a key where no pattern looks.

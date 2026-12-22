@@ -97,6 +97,12 @@ _READ_VALUE = re.compile(
     r"^(?:(?P<block>[|>][-+0-9]*)|" + _SQ + "|" + _DQ + r"|\{\s*\}"
     r"|\[(?:" + _ITEM + r"(?:," + _ITEM + r")*,?)?\s*\]"
     r"|" + _PLAIN_START + r"(?:[^:#]|:(?=\S)|(?<=\S)#)*?)" + _COMMENT)
+# GitHub takes one expression for a whole `with:` map, and an expression key
+# (`"${{ insert }}": ...`) for more keys: either can set an input that no
+# line shows, so a line holding one is not read. `{}` sets nothing.
+_HIDES_INPUTS = re.compile(
+    r"^(?:['\"]?with['\"]?\s*:\s+(?!#|\{\s*\}" + _COMMENT + r")\S"
+    r"|'[^']*\$\{\{|\"[^\"]*\$\{\{)", re.I)
 # characters some YAML readers take for a line break and others do not:
 # never read, even in a comment or a block scalar
 _ODD_BREAK = re.compile("[\x0b\x0c\x1c-\x1f\x85\u2028\u2029]")
@@ -133,7 +139,8 @@ def unread_lines(lines):
         rest = body[dash.end():] if dash else body
         k = _READ_KEY.match(rest)
         if _ODD_SPACE.search(line) or re.match(r"^-(?:\s|$)", rest) \
-                or line.startswith(("---", "...")) or not (k or dash):
+                or line.startswith(("---", "...")) or not (k or dash) \
+                or k and _HIDES_INPUTS.match(rest):
             out.add(n)
             continue
         value = (k.group(1) or "") if k else rest
