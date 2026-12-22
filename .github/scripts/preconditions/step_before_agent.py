@@ -96,16 +96,13 @@ def _key(lines, name):
 _WITH = re.compile(r"^['\"]?with['\"]?\s*:\s*(?:#.*)?$")
 
 
-def _with_value(lines, name):
-    """Value of `name` in the step's own `with:` map, or None. Either key
-    may be quoted, and an input's name counts in any case, as the runner
-    reads it."""
+def _with_keys(lines):
+    """Each line at the key column of the step's own `with:` map, its
+    indent dropped."""
     if not lines:
-        return None
+        return
     col = _key_column(lines[0])
     inside = None  # "pending" after `with:`, then its keys' indent
-    pat = re.compile(r"^['\"]?{0}['\"]?\s*:\s*(.*?)\s*$".format(
-        re.escape(name)), re.I)
     for n, line in enumerate(lines):
         if n == 0:
             ind, body = col, line[col:]
@@ -119,9 +116,19 @@ def _with_value(lines, name):
         if inside == "pending":
             inside = ind
         if inside == ind:
-            m = pat.match(body)
-            if m:
-                return re.sub(r"\s+#.*$", "", m.group(1))
+            yield body
+
+
+def _with_value(lines, name):
+    """Value of `name` in the step's own `with:` map, or None. Either key
+    may be quoted, and an input's name counts in any case, as the runner
+    reads it."""
+    pat = re.compile(r"^['\"]?{0}['\"]?\s*:\s*(.*?)\s*$".format(
+        re.escape(name)), re.I)
+    for body in _with_keys(lines):
+        m = pat.match(body)
+        if m:
+            return re.sub(r"\s+#.*$", "", m.group(1))
     return None
 
 
@@ -435,12 +442,20 @@ def _plain(value):
     return None if value is None else value.strip().strip("'\"").strip()
 
 
+# a quoted key holding an expression; an unquoted one is never read
+# (_workflow.unread_lines)
+_EXPRESSION_KEY = re.compile(r"""'[^']*\$\{\{|"[^"]*\$\{\{""")
+
+
 def _with_is_unseen(lines):
-    """True when the step's `with:` has a value on its own line that is not
-    `{}`: GitHub takes an expression for the whole map, whose inputs
-    _with_value() cannot see."""
+    """True when the step's `with:` can hold inputs _with_value() cannot
+    see: it has a value on its own line that is not `{}` (GitHub takes an
+    expression for the whole map), or a key that is an expression
+    (`"${{ insert }}"` merges a whole map in)."""
     value = _key(lines, "with")
-    return bool(value) and not re.match(r"#|\{\s*\}$", value)
+    if value and not re.match(r"#|\{\s*\}$", value):
+        return True
+    return any(_EXPRESSION_KEY.match(body) for body in _with_keys(lines))
 
 
 def redoes(checkout_text, named_text):
@@ -448,7 +463,8 @@ def redoes(checkout_text, named_text):
     it has no `if:` and no `continue-on-error:` key, whatever their values,
     and checks out the same `repository` and `ref` as the named step (both
     absent counts as the same). A block scalar's text is not read, so one
-    is never the same, and neither is a `with:` that is one expression."""
+    is never the same, and neither is a `with:` whose inputs an expression
+    can set unseen."""
     lines = _lines(checkout_text)
     if _key(lines, "if") is not None \
             or _key(lines, "continue-on-error") is not None:

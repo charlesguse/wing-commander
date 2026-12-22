@@ -862,6 +862,31 @@ class StepBeforeAgent(unittest.TestCase):
                 self.assertEqual(order.verdict(
                     text, "redo-workspace", "Check out head"), want, text)
 
+    def test_redo_with_an_expression_for_a_key_is_never_a_pass(self):
+        # `${{ insert }}` merges a whole map into `with:`, and any other
+        # expression can name `ref`; quoted, either one reads as a key. An
+        # expression in a value, or in a deeper line of one, is no key.
+        ok = _text("precond-agent-ok.yml")
+        named, again = ok.index("  redo-workspace:"), "Check out again\n"
+        uses = "        uses: actions/checkout@v5\n"
+        first = ok.index(uses, named) + len(uses)
+        second = ok.index(uses, ok.index(again, named)) + len(uses)
+        pad = " " * 10
+        expr = "${{ fromJSON(inputs.checkout) }}"
+        for at in (first, second):
+            for body, want in (
+                    ('"${{ insert }}": ' + expr, UNPROVEN),
+                    ("'${{ insert }}' : " + expr, UNPROVEN),
+                    ("fetch-depth: 0\n" + pad + '"${{insert}}": ' + expr,
+                     UNPROVEN),
+                    ("\"${{ 'ref' }}\": main", UNPROVEN),
+                    ("'token': '${{ github.token }}'", 0),
+                    ('sparse-checkout: |\n' + pad + '  "${{ x }}": y', 0)):
+                text = (ok[:at] + "        with:\n" + pad + body + "\n"
+                        + ok[at:])
+                self.assertEqual(order.verdict(
+                    text, "redo-workspace", "Check out head"), want, text)
+
     def test_echoed_removal_does_not_count(self):
         # T-MF31: `rm` must be the command word, not an echo argument or
         # text inside a string.
