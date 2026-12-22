@@ -845,6 +845,23 @@ class StepBeforeAgent(unittest.TestCase):
             uses, "        with:\n" + block + other,
             head.replace(path, path + block + "main\n")), UNPROVEN)
 
+    def test_redo_whose_inputs_are_one_expression_is_never_a_pass(self):
+        # GitHub takes an expression for the whole `with:` map, on either
+        # checkout: it can set `ref`, and no line of the step shows it.
+        ok = _text("precond-agent-ok.yml")
+        named, again = ok.index("  redo-workspace:"), "Check out again\n"
+        uses = "        uses: actions/checkout@v5\n"
+        first = ok.index(uses, named) + len(uses)
+        second = ok.index(uses, ok.index(again, named)) + len(uses)
+        expr = "${{ fromJSON(inputs.checkout) }}"
+        for at in (first, second):
+            for value, want in ((expr, UNPROVEN), ('"' + expr + '"', UNPROVEN),
+                                ("{}", 0), ("{ }  # none", 0),
+                                ("  # none", 0)):
+                text = ok[:at] + "        with: " + value + "\n" + ok[at:]
+                self.assertEqual(order.verdict(
+                    text, "redo-workspace", "Check out head"), want, text)
+
     def test_echoed_removal_does_not_count(self):
         # T-MF31: `rm` must be the command word, not an echo argument or
         # text inside a string.

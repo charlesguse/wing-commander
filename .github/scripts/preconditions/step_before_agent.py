@@ -435,17 +435,27 @@ def _plain(value):
     return None if value is None else value.strip().strip("'\"").strip()
 
 
+def _with_is_unseen(lines):
+    """True when the step's `with:` has a value on its own line that is not
+    `{}`: GitHub takes an expression for the whole map, whose inputs
+    _with_value() cannot see."""
+    value = _key(lines, "with")
+    return bool(value) and not re.match(r"#|\{\s*\}$", value)
+
+
 def redoes(checkout_text, named_text):
     """True when a later checkout provably redoes the named one (T-MF68):
     it has no `if:` and no `continue-on-error:` key, whatever their values,
     and checks out the same `repository` and `ref` as the named step (both
     absent counts as the same). A block scalar's text is not read, so one
-    is never the same."""
+    is never the same, and neither is a `with:` that is one expression."""
     lines = _lines(checkout_text)
     if _key(lines, "if") is not None \
             or _key(lines, "continue-on-error") is not None:
         return False
     mine, theirs = _lines(named_text), lines
+    if _with_is_unseen(mine) or _with_is_unseen(theirs):
+        return False
     for k in ("repository", "ref"):
         value = _plain(_with_value(mine, k))
         if value != _plain(_with_value(theirs, k)) \
