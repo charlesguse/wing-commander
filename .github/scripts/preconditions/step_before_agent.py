@@ -18,6 +18,8 @@ agent step is one that uses an `anthropics/` or `claude-code` action, or a
 local composite action (`uses: ./...`) that runs one (T-MF108): the
 composite's action.yml is read through preconditions/_workflow.py's
 `composite`, and one that cannot be found, read or parsed stays an agent.
+Such a composite only may run one, so when no other agent step comes after
+the named step the verdict is unproven, never a pass.
 
 A later checkout redoes the named one only when it provably runs and
 fetches the same thing (T-MF68): it has no `if:` and no
@@ -123,19 +125,23 @@ def _uses(step_text):
 _ANY_USES = re.compile(r"^\s*(?:-\s+)?['\"]?uses['\"]?\s*:\s*(.*?)\s*$")
 
 
+# A `uses:` value a composite's step can be judged by: a plain reference, not
+# a block scalar header, an escape or an empty value that hides one.
+_READ_USES = re.compile(r"[\w.:/@-]+")
+
+
 def _composite_runs_agent(root, value, stack=()):
-    """True unless the local composite `value` names provably runs no
-    agent (T-MF108): its action.yml is found through the one resolver
-    (_workflow.composite), parses as a composite, and none of its steps --
-    nor any nested local composite's -- uses an agent action. A composite
-    that cannot be resolved, read or parsed, that has a line
-    _workflow.unread_lines cannot read, or that includes itself, stays an
-    agent (fail closed)."""
+    """Whether the local composite `value` names runs an agent (T-MF108):
+    True when one of its steps, or a nested local composite's, uses an
+    agent action; False when it provably runs none; None when it cannot be
+    told: the composite cannot be resolved (_workflow.composite), read or
+    parsed, has a line _workflow.unread_lines cannot read or a `uses:`
+    value that is not a plain reference, or includes itself."""
     where, runs = _workflow.composite(root, value)
     if where is None or runs is None or where in stack:
-        return True
-    if _workflow.unread_lines(runs):
-        return True  # a `uses` key could be hidden there
+        return None
+    # an unread line could hide a `uses` key
+    result = None if _workflow.unread_lines(runs) else False
     for line in runs:
         if line.lstrip().startswith("#"):
             continue
@@ -143,18 +149,24 @@ def _composite_runs_agent(root, value, stack=()):
         if not m:
             continue
         inner = _workflow._uses_value(m.group(1))
-        if inner.startswith("./"):
-            if _composite_runs_agent(root, inner, stack + (where,)):
+        if not _READ_USES.fullmatch(inner):
+            result = None
+        elif inner.startswith("./"):
+            nested = _composite_runs_agent(root, inner, stack + (where,))
+            if nested:
                 return True
+            if nested is None:
+                result = None
         elif AGENT.match(inner):
             return True
-    return False
+    return result
 
 
-def is_agent(step_text, root=None):
+def _runs_agent(step_text, root=None):
     """True for a step that uses an `anthropics/` or `claude-code` action,
-    or a local composite (`uses: ./...`) that runs one. With no `root` to
-    read the composite from, every local composite counts as an agent."""
+    or a local composite (`uses: ./...`) that runs one; None for a local
+    composite that cannot be told (_composite_runs_agent); else False. With
+    no `root` to read the composite from, every local composite is True."""
     value = _uses(step_text)
     if not value or not AGENT.match(value):
         return False
@@ -162,6 +174,12 @@ def is_agent(step_text, root=None):
     if root is None or not plain.startswith("./"):
         return True
     return _composite_runs_agent(root, plain)
+
+
+def is_agent(step_text, root=None):
+    """True unless the step provably runs no agent: a composite that cannot
+    be told counts as one (fail closed)."""
+    return _runs_agent(step_text, root) is not False
 
 
 def is_checkout(step_text):
@@ -335,7 +353,8 @@ def verdict(text, job, step, root=None):
     at = _workflow.find_step(steps, step)
     if at is None:
         return 2
-    agents = [i for i, s in enumerate(steps) if is_agent(s["text"], root)]
+    runs = [_runs_agent(s["text"], root) for s in steps]
+    agents = [i for i, r in enumerate(runs) if r is not False]
     # T-MF59: the step must precede every agent step. No agent step after
     # it (none at all, or all before it) and any agent step before it
     # (after one, or between two) are both unproven.
@@ -358,7 +377,9 @@ def verdict(text, job, step, root=None):
                 if not is_checkout(text):
                     continue
                 if redoes(text, named):
-                    return 0
+                    # Only composites that may run an agent after the step:
+                    # that an agent step comes after it is not proven.
+                    return 0 if True in runs else UNPROVEN_EXIT
                 # A checkout that may not run, may fail unnoticed, or may
                 # fetch something else proves nothing either way (T-MF68).
                 doubt = True

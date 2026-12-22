@@ -73,11 +73,12 @@ def split_lines(text):
 # quote in it, or quoted with no escape) whose value -- or a list item that
 # -- is empty, a block scalar header, a one-line quoted scalar, `{}`, a
 # one-line flow sequence of scalars, or a plain scalar with no `: ` in it.
-# So a bare scalar on a line of its own is not read: it continues the value
-# above it (`enable-cache: false` then a deeper `x` is `false x`). Nor is a
-# lone or nested `- `, content after a `---`, or whitespace that is not a
-# space or tab, which YAML keeps in the key or value. A block scalar's
-# content lines are text and are skipped.
+# So a bare scalar on a line of its own is not read, nor is any line indented
+# past a key or item that already has its value: it continues that value
+# (`enable-cache: false` then a deeper `x`, `- x` or `---` is `false x`,
+# `false - x` or `false ---`). Nor is a lone or nested `- `, content after a
+# `---`, or whitespace that is not a space or tab, which YAML keeps in the
+# key or value. A block scalar's content lines are text and are skipped.
 _COMMENT = r"(?:\s+#.*)?\s*$"
 _SQ = r"'(?:[^']|'')*'"
 _DQ = r'"(?:[^"\\]|\\.)*"'
@@ -102,18 +103,28 @@ _ODD_SPACE = re.compile("[^\\S \t]|\ufeff")
 def unread_lines(lines):
     """1-based numbers of the lines that cannot be positively read (see the
     comment above): a caller proves nothing from them."""
-    out, parent = set(), None
+    # parent: column whose block scalar is open; full: column of the last key
+    # or item when it already has its value
+    out, parent, full = set(), None, None
     for n, line in enumerate(lines, 1):
         if _ODD_BREAK.search(line):
             out.add(n)
             continue
-        body = line.lstrip()
+        # not lstrip(): YAML indents with these two only, so a no-break
+        # space before a `#` makes both text, not a comment
+        body = line.lstrip(" \t")
         ind = len(line) - len(body)
         if parent is not None:
             if not body or ind > parent:
                 continue
             parent = None
-        if not body or body.startswith("#") or body in ("---", "..."):
+        if not body or body.startswith("#"):
+            continue
+        if full is not None and ind > full:
+            out.add(n)
+            continue
+        full = None
+        if line in ("---", "..."):
             continue
         dash = re.match(r"^-\s+", body)
         rest = body[dash.end():] if dash else body
@@ -125,12 +136,15 @@ def unread_lines(lines):
         value = (k.group(1) or "") if k else rest
         if not value.strip() or value.lstrip().startswith("#"):
             continue
+        # content sits past the key, or past the dash of a list item
+        col = ind + dash.end() if k and dash else ind
         v = _READ_VALUE.match(value)
         if not v:
             out.add(n)
         elif v.group("block"):
-            # content sits past the key, or past the dash of a list item
-            parent = ind + dash.end() if k and dash else ind
+            parent = col
+        else:
+            full = col
     return out
 
 

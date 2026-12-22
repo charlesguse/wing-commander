@@ -234,6 +234,20 @@ class NoActionsCache(unittest.TestCase):
             self.assertEqual(self._tree(
                 "      - uses: astral-sh/setup-uv@v6\n        with:\n"
                 + inputs), UNPROVEN, name)
+        # a deeper line continues the value whatever it looks like: a list
+        # item, a document marker, a comment behind a no-break space
+        for more in ("- x", "- 'x'", "- # x", "---", "...", "\u00a0#x"):
+            for gap in ("", "\n"):
+                self.assertEqual(self._tree(
+                    "      - uses: astral-sh/setup-uv@v6\n        with:\n"
+                    "          enable-cache: false\n" + gap +
+                    "            " + more + "\n"), UNPROVEN, repr(more))
+        # a real comment there, or a list under an empty key, is still read
+        self.assertEqual(self._tree(
+            "      - uses: astral-sh/setup-uv@v6\n        with:\n"
+            "          enable-cache: false\n            # x\n"
+            "      - uses: actions/checkout@v7\n        env:\n"
+            "          - x\n"), 0)
         # a break only some readers honour, inside a block scalar
         for brk in ("\u2028", "\x85", "\x0c"):
             self.assertNotEqual(self._tree(
@@ -813,13 +827,45 @@ class StepBeforeAgent(unittest.TestCase):
             ("flow", steps +
              "    - {uses: anthropics/claude-code-action@v1}\n"),
             ("escaped", steps +
-             "    - \"u\\x73es\": anthropics/claude-code-action@v1\n")])
+             "    - \"u\\x73es\": anthropics/claude-code-action@v1\n"),
+            ("block-value", steps +
+             "    - uses: >-\n        anthropics/claude-code-action@v1\n"),
+            ("escaped-value", steps +
+             "    - uses: \"\\x61nthropics\\x2fcl\\x61ude-code@v1\"\n")])
         for prefix in ("", ".wing-commander-pipeline/", ".wc-pristine-repo/"):
             use = "- uses: ./" + prefix + ".github/actions/"
             self.assertFalse(order.is_agent(use + "helper", root), prefix)
-            for name in ("flow", "escaped"):
+            for name in ("flow", "escaped", "block-value", "escaped-value"):
                 self.assertTrue(order.is_agent(use + name, root),
                                 prefix + name)
+
+    def test_composite_that_may_run_an_agent_is_not_the_agent_after(self):
+        # The proof needs an agent step after the named step. A composite
+        # that cannot be told blocks a pass when it comes first, and must
+        # not supply that agent step when it comes last.
+        root = self._composite_root([
+            ("helper", self.HELPER), ("wraps", self.WRAPS),
+            ("nested", self.NESTED),
+            ("flow-env", self.HELPER + "      env: {A: b}\n"),
+            ("nests-unread", self.HELPER +
+             "    - uses: ./.github/actions/flow-env\n")])
+        job = self._redo_job().rsplit("      - name: Agent\n", 1)[0]
+        for name, last in (("helper", 1), ("wraps", 0), ("nested", 0),
+                           ("flow-env", UNPROVEN),
+                           ("nests-unread", UNPROVEN),
+                           ("missing", UNPROVEN)):
+            use = "      - uses: ./.github/actions/" + name + "\n"
+            self.assertEqual(order.verdict(job + use, "run",
+                                           "Check out head", root),
+                             last, name)
+            if last == UNPROVEN:
+                self.assertEqual(order.verdict(
+                    self._helper_first(name), "run", "Check out head", root),
+                    1, name)
+                # a real agent step after both: proven, as before
+                self.assertEqual(order.verdict(
+                    job + use + "      - uses: anthropics/x@v1\n", "run",
+                    "Check out head", root), 0, name)
 
     def test_unreadable_composite_stays_an_agent(self):
         # T-MF109 (iii): missing, unparseable, outside .github/actions, or
