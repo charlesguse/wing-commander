@@ -609,7 +609,8 @@ class ReaderAgreesWithYaml(unittest.TestCase):
               "*k", "!!str ", "---", "\\x61", "\t", "\u00a0", "uses: ",
               "cache: pip", "cache: pip\n", "with:", "x",
               "- uses: some-org/x@v1\n", "{uses: some-org/x@v1}",
-              "'uses': some-org/x@v1\n          ")
+              "'uses': some-org/x@v1\n          ",
+              "\n            x", "\n            - x", "\n            ---")
 
     def test_mutated_workflows(self):
         import random
@@ -619,6 +620,8 @@ class ReaderAgreesWithYaml(unittest.TestCase):
             text = self.BASE
             for _ in range(rng.choice((1, 1, 2, 3))):
                 at = rng.randrange(len(text))
+                if rng.random() < 0.5:  # at the end of that line
+                    at = (text + "\n").index("\n", at)
                 cut = rng.randrange(8) if rng.random() < 0.3 else 0
                 text = text[:at] + rng.choice(self.TOKENS) + text[at + cut:]
             if not self._passes(text):
