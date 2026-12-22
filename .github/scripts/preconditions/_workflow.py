@@ -88,7 +88,10 @@ _PLAIN_START = r"(?:[^\s\-?:,\[\]{}#&*!|>'\"%@`]|[-?:](?=\S))"
 _READ_KEY = re.compile(
     r"^(?:" + _PLAIN_START + r"[^:#,\[\]{}'\"]*?|'[^'\\]*'|\"[^\"\\]*\")"
     r"\s*:(?:\s+(.*))?$")
-_PLAIN_ITEM = _PLAIN_START + r"(?:[^,\[\]{}:#]|:(?=[^\s,\]]))*"
+# its tail ends on a non-space, so only _ITEM's own `\s*` can take the spaces
+# before a comma: were both able to, a sequence that does not match would be
+# tried in exponentially many ways
+_PLAIN_ITEM = _PLAIN_START + r"(?:\s*(?:[^\s,\[\]{}:#]|:(?=[^\s,\]])))*"
 _ITEM = r"\s*(?:{0}|{1}|{2})\s*".format(_SQ, _DQ, _PLAIN_ITEM)
 _READ_VALUE = re.compile(
     r"^(?:(?P<block>[|>][-+0-9]*)|" + _SQ + "|" + _DQ + r"|\{\s*\}"

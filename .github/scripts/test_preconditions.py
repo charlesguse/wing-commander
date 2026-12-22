@@ -518,6 +518,23 @@ class NoActionsCache(unittest.TestCase):
             "          package-manager-cache: true\n"), 1)
 
 
+class ReaderTime(unittest.TestCase):
+    def test_long_flow_sequence_that_does_not_match_ends(self):
+        # Spaces before each comma could be split between the item and the
+        # gap after it, so a line that fails at its end took about 4**40
+        # tries. That never ends, so the limit only stops a hang. A child
+        # process, since a regex match cannot be interrupted from inside.
+        import subprocess
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import _workflow\n"
+                "bad = '      branches: [' + 'a   ,' * 40 + 'a   ]'\n"
+                "print(sorted(_workflow.unread_lines([bad, bad + ' x'])))")
+        out = subprocess.run(
+            [sys.executable, "-c", code,
+             str(Path(cache.__file__).resolve().parent)],
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.stdout.strip(), "[2]", out.stderr)
+
+
 def _yaml_doubts(text):
     """What PyYAML reads in `text` that a pass must not hold: a `uses` value
     off the allowlist and a `cache` or `*-cache` key, except a local `./`
