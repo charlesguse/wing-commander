@@ -1,1 +1,9 @@
-[]
+[
+  {
+    "id": "no-actions-cache",
+    "rule_id": "actions/cache-poisoning/direct-cache",
+    "precondition": ["python3", ".github/scripts/preconditions/no_actions_cache.py"],
+    "reason": "false positive",
+    "note": "no-actions-cache: no workflow in this repository restores or saves an Actions cache; the gate proves it on main."
+  }
+]
