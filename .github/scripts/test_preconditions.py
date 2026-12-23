@@ -40,12 +40,72 @@ class KeyColumn(unittest.TestCase):
 
 
 class NoActionsCache(unittest.TestCase):
-    def test_this_repository_is_unproven(self):
-        # T-MF67/74: this repository as a whole uses actions off the
-        # allowlist (docker/*, astral-sh/setup-uv, reusable workflow calls)
-        # and no caching: unproven, never a pass.
-        self.assertEqual(cache.main(["--root", str(REPO)]), UNPROVEN)
+    def test_this_repository_passes(self):
+        # This repository's docker actions, setup-uv steps with caching off,
+        # reusable workflow calls and `.wc-pristine-repo/` composites are
+        # all proven not to cache, so the whole tree passes.
+        self.assertEqual(cache.main(["--root", str(REPO)]), 0)
         self.assertEqual(cache.UNPROVEN_EXIT, UNPROVEN)
+
+    def test_pristine_checkout_composite_is_resolved(self):
+        root = self._root(
+            "on: workflow_dispatch\njobs:\n  run:\n"
+            "    runs-on: ubuntu-latest\n    steps:\n"
+            "      - uses: ./.wc-pristine-repo/.github/actions/ok\n")
+        self._composite(root, "ok", "    - run: echo hi\n      shell: bash\n")
+        self.assertEqual(cache.main(["--root", root]), 0)
+        self._composite(root, "ok",
+                        "    - uses: actions/cache@v4\n      with:\n"
+                        "        path: x\n        key: k\n")
+        self.assertEqual(cache.main(["--root", root]), 1)
+
+    def _two_workflows(self, callee):
+        root = self._root(
+            "on: workflow_dispatch\njobs:\n  call:\n"
+            "    uses: ./.github/workflows/callee.yml\n")
+        if callee is not None:
+            (Path(root) / ".github" / "workflows" / "callee.yml").write_text(
+                callee, encoding="utf-8")
+        return root
+
+    def test_local_reusable_workflow_is_resolved(self):
+        def verdict(callee):
+            return cache.main(["--root", self._two_workflows(callee)])
+        clean = ("on: workflow_call\njobs:\n  run:\n"
+                 "    runs-on: ubuntu-latest\n    steps:\n"
+                 "      - uses: actions/checkout@v7\n")
+        self.assertEqual(verdict(clean), 0)
+        self.assertEqual(verdict(clean + "      - uses: actions/cache@v4\n"), 1)
+        self.assertEqual(verdict(clean + "      - uses: someone/thing@v1\n"),
+                         UNPROVEN)
+        # a missing callee, and a workflow that calls itself
+        self.assertEqual(verdict(None), UNPROVEN)
+        self.assertEqual(verdict("on: workflow_call\njobs:\n  again:\n"
+                                 "    uses: ./.github/workflows/callee.yml\n"),
+                         UNPROVEN)
+        # a path that escapes .github/workflows is not a local workflow
+        self.assertEqual(cache.main(["--root", self._root(
+            "on: workflow_dispatch\njobs:\n  call:\n"
+            "    uses: ./.github/workflows/../../x.yml\n")]), UNPROVEN)
+
+    def test_docker_actions(self):
+        self.assertEqual(self._tree(
+            "      - uses: docker/login-action@v4\n        with:\n"
+            "          registry: ghcr.io\n"
+            "      - uses: docker/build-push-action@v7\n        with:\n"
+            "          push: true\n"), 0)
+        self.assertEqual(self._tree(
+            "      - uses: docker/build-push-action@v7\n        with:\n"
+            "          cache-from: type=registry,ref=x\n"), UNPROVEN)
+        self.assertEqual(self._tree(
+            "      - uses: docker/build-push-action@v7\n        with:\n"
+            "          cache-to: type=gha,mode=max\n"), 1)
+        # a cache input in a flow mapping, with a value this scan cannot
+        # read, is still seen: unproven, never a pass
+        self.assertEqual(self._tree(
+            "      - uses: docker/build-push-action@v7\n"
+            "        with: {push: true, cache-to: \"${{ vars.C }}\"}\n"),
+            UNPROVEN)
 
     def test_allowlist_only_passes(self):
         # T-MF67/70: only allowlisted actions and no cache input: pass.
@@ -84,6 +144,183 @@ class NoActionsCache(unittest.TestCase):
             "on: workflow_dispatch\njobs:\n  call:\n"
             "    uses: ./.github/workflows/other.yml\n")
         self.assertEqual(cache.main(["--root", tmp]), UNPROVEN)
+
+    def test_uses_key_in_any_form_is_seen(self):
+        # A step written as a flow mapping, an explicit key or a tagged or
+        # anchored key still names an action: unproven, never a pass.
+        for step in ("      - {uses: astral-sh/setup-uv@v6}\n",
+                     "      - {name: a, uses: some-org/x@v1}\n",
+                     "      - {\"uses\": some-org/x@v1}\n",
+                     "      - ? uses\n        : some-org/x@v1\n",
+                     "      - !!str uses: some-org/x@v1\n",
+                     "      - &k uses: some-org/x@v1\n",
+                     # an alias key, whose anchor names `uses`, plain or
+                     # explicit
+                     "      - name: &k uses\n        run: echo\n"
+                     "      - *k : some-org/x@v1\n",
+                     "      - name: &k uses\n        run: echo\n"
+                     "      - ? *k\n        : some-org/x@v1\n",
+                     "      - name: x\n        with: {a: &k uses}\n"
+                     "      - {*k : some-org/x@v1}\n"):
+            self.assertEqual(self._tree(
+                "      - uses: actions/checkout@v7\n" + step), UNPROVEN,
+                step)
+        # a flow sequence's single-pair mapping: `steps: [uses: ...]`
+        self.assertEqual(cache.main(["--root", self._root(
+            "on: workflow_dispatch\njobs:\n  run:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps: [uses: some-org/x@v1]\n")]), UNPROVEN)
+
+    def test_unread_spelling_is_unproven(self):
+        # One fail-closed rule (_unread): a line the scan cannot positively
+        # read may hide a `uses` or cache key, or an off value, in a form
+        # no pattern lists. Each case below passed (exit 0) before it.
+        for step in (
+                # a cache key in a flow mapping on an allowlisted action
+                "      - uses: actions/setup-python@v5\n"
+                "        with: {python-version: '3.12', cache: pip}\n",
+                # escaped, tagged and explicit keys
+                "      - \"u\\x73es\": some-org/x@v1\n",
+                "      - \"\\u0075ses\": some-org/x@v1\n",
+                "      - uses: actions/setup-python@v5\n        with:\n"
+                "          \"c\\x61che\": pip\n",
+                "      - uses: actions/setup-python@v5\n        with:\n"
+                "          !!str cache: pip\n",
+                "      - uses: actions/setup-python@v5\n        with:\n"
+                "          ? cache\n          : pip\n",
+                "      - ? \"us\\\n          es\"\n        : some-org/x@v1\n",
+                # a quoted value running on past a line that reads like
+                # the off input: YAML folds it into `version`
+                "      - uses: astral-sh/setup-uv@v6\n        with:\n"
+                "          version: 'a\n          enable-cache: false\n"
+                "          '\n",
+                "      - uses: astral-sh/setup-uv@v6\n        with:\n"
+                "          version: \"a\n          enable-cache: false\n"
+                "          \"\n"):
+            self.assertEqual(self._tree(
+                "      - uses: actions/checkout@v7\n" + step), UNPROVEN,
+                step)
+        # what the scan does read still passes: plain and quoted scalars,
+        # `{}`, a flow sequence of scalars, an expression, a block scalar
+        # whose text looks like a flow mapping
+        self.assertEqual(self._tree(
+            "      - uses: actions/checkout@v7 # pinned\n"
+            "        with:\n          ref: 'a: b'\n"
+            "          path: \"x\\ty\"\n"
+            "        if: ${{ github.event_name == 'push' }}\n"
+            "        env: {}\n"
+            "      - uses: astral-sh/setup-uv@v6\n"
+            "        with:\n          enable-cache: false\n"
+            "          python-version: [3.12, '3.13']\n"
+            "      - run: |\n          echo {a: b}\n"
+            "          echo ? cache\n"
+            "      - |\n        text\n"), 0)
+
+    def test_scalar_the_off_input_only_looks_like_is_unproven(self):
+        # The off input's line reads as the off value, but YAML gives the
+        # action something else, so setup-uv caches: never a pass.
+        for name, inputs in (
+                ("value folded over two lines",
+                 "          enable-cache: false\n            x\n"),
+                ("folded past a blank line",
+                 "          enable-cache: false\n\n            x\n"),
+                ("no space after the colon", "          enable-cache:false\n"),
+                ("a quote on one side of the key",
+                 "          enable-cache': false\n"),
+                ("no-break space before the key",
+                 "          \u00a0enable-cache: false\n"),
+                ("no-break space before the #",
+                 "          enable-cache: false\u00a0# x\n")):
+            self.assertEqual(self._tree(
+                "      - uses: astral-sh/setup-uv@v6\n        with:\n"
+                + inputs), UNPROVEN, name)
+        # a deeper line continues the value whatever it looks like: a list
+        # item, a document marker, a comment behind a no-break space
+        for more in ("- x", "- 'x'", "- # x", "---", "...", "\u00a0#x"):
+            for gap in ("", "\n"):
+                self.assertEqual(self._tree(
+                    "      - uses: astral-sh/setup-uv@v6\n        with:\n"
+                    "          enable-cache: false\n" + gap +
+                    "            " + more + "\n"), UNPROVEN, repr(more))
+        # a real comment there, or a list under an empty key, is still read
+        self.assertEqual(self._tree(
+            "      - uses: astral-sh/setup-uv@v6\n        with:\n"
+            "          enable-cache: false\n            # x\n"
+            "      - uses: actions/checkout@v7\n        env:\n"
+            "          - x\n"), 0)
+        # a break only some readers honour, inside a block scalar
+        for brk in ("\u2028", "\x85", "\x0c"):
+            self.assertNotEqual(self._tree(
+                "      - uses: astral-sh/setup-uv@v6\n        with:\n"
+                "          version: |\n            x" + brk +
+                "          enable-cache: false\n"), 0, repr(brk))
+
+    def test_inputs_from_an_expression_are_unproven(self):
+        # An expression for the whole `with:` map, or as a key in it, can
+        # set `cache: pip` or `enable-cache: true` with no line showing it.
+        expr = "${{ fromJSON(inputs.with) }}"
+        python = "      - uses: actions/setup-python@v5\n"
+        uv = ("      - uses: astral-sh/setup-uv@v6\n        with:\n"
+              "          enable-cache: false\n")
+        for step in (python + "        with: " + expr + "\n",
+                     python + "        with: '" + expr + "'\n",
+                     python + "        \"with\": " + expr + "\n",
+                     python + "        with: >-\n          " + expr + "\n",
+                     "      - with: " + expr + "\n"
+                     "        uses: actions/setup-python@v5\n",
+                     python + "        with:\n"
+                     "          \"${{ insert }}\": " + expr + "\n",
+                     python + "        with:\n"
+                     "          '${{ inputs.key }}': pip\n",
+                     python + "        with:\n"
+                     "          \"ca${{ 'a:b' && 'che' }}\": pip\n",
+                     uv + "          \"${{ insert }}\": " + expr + "\n"):
+            self.assertEqual(self._tree(step), UNPROVEN, step)
+        for value in ("{}", "{ }  # none", " # none"):
+            self.assertEqual(self._tree(
+                python + "        with: " + value + "\n"), 0, value)
+        self.assertEqual(self._tree(
+            python + "        with:\n          python-version: "
+            "${{ matrix.python }}\n"), 0)
+
+    def test_document_and_list_markers_are_unproven(self):
+        # JSON after a document marker, and a nested or lone list marker,
+        # put a key where no pattern looks.
+        self.assertEqual(cache.main(["--root", self._root(
+            '--- {"on":"push","jobs":{"run":{"steps":'
+            '[{"\\u0075ses":"some-org/x@v1"}]}}}\n')]), UNPROVEN)
+        for step in ("      - - uses: some-org/x@v1\n",
+                     "      - - cache: pip\n",
+                     "      -\n        uses: some-org/x@v1\n"):
+            self.assertEqual(self._tree(step), UNPROVEN, step)
+
+    def test_off_input_is_not_proof_for_setup_bun(self):
+        # setup-bun v1.1.x caches and does not declare `no-cache`, so the
+        # input does nothing there: not a hit, but never a pass.
+        self.assertEqual(self._tree(
+            "      - uses: oven-sh/setup-bun@v1.1.0\n        with:\n"
+            "          no-cache: true\n"), UNPROVEN)
+
+    def test_job_whose_steps_cannot_be_read_is_unproven(self):
+        # --job reads steps through job_steps(), which finds only a block
+        # list under a plain `steps:`: any other spelling is unproven,
+        # never an empty job that passes.
+        head = ("on: workflow_dispatch\njobs:\n  run:\n"
+                "    runs-on: ubuntu-latest\n")
+        for body, want in (
+                ("    steps:\n      - uses: actions/checkout@v7\n", 0),
+                ("    steps: [{uses: some-org/x@v1}]\n", UNPROVEN),
+                ("    steps: *s\n", UNPROVEN),
+                ("    steps:\n      -\n        uses: some-org/x@v1\n",
+                 UNPROVEN),
+                ("    strategy:\n      matrix:\n        steps:\n"
+                 "          - a\n"
+                 "    \"steps\":\n      - uses: some-org/x@v1\n",
+                 UNPROVEN)):
+            root = self._root(head + body)
+            self.assertEqual(cache.main(
+                ["--root", root, "--workflow", ".github/workflows/w.yml",
+                 "--job", "run"]), want, body)
 
     def test_caching_found_beats_unproven(self):
         # A definite cache hit is a fail even beside an unknown action.
@@ -220,7 +457,7 @@ class NoActionsCache(unittest.TestCase):
         for uses in ("anthropics/other-action@v1",
                      "anthropics/claude-code-action-evil@v1",
                      "aws-actions/amazon-ecr-login@v2",
-                     "docker/login-action@v3"):
+                     "docker/setup-buildx-action@v3"):
             self.assertEqual(self._tree("      - uses: {0}\n".format(uses)),
                              UNPROVEN, uses)
 
@@ -243,18 +480,49 @@ class NoActionsCache(unittest.TestCase):
                 "        with:\n          version: 1\n".format(action)),
                 1, action)
 
-    def test_default_caching_setup_action_disabled_is_not_a_hit(self):
-        # T-MF36: the same steps with caching explicitly off are not hits;
-        # since T-MF67 they are off the allowlist, so unproven, not a pass.
+    def test_default_caching_setup_action_disabled_passes(self):
+        # T-MF36: the same steps with caching explicitly off are not hits,
+        # and the literal off value proves the step does not cache: pass
+        # (setup-bun apart: test_off_input_is_not_proof_for_setup_bun).
         for action, key, off in (
                 ("actions/setup-go@v5", "cache", "false"),
                 ("actions/setup-node@v5", "package-manager-cache", "false"),
-                ("astral-sh/setup-uv@v6", "enable-cache", "'false'"),
-                ("oven-sh/setup-bun@v2", "no-cache", "true")):
+                ("astral-sh/setup-uv@v6", "enable-cache", "'false'")):
             self.assertEqual(self._tree(
                 "      - name: Set up\n        uses: {0}\n        with:\n"
                 "          {1}: {2}  # off\n".format(action, key, off)),
-                UNPROVEN, action)
+                0, action)
+        # a quoted value carrying ` #`, or `#` with no space before it, is
+        # a string other than the off value, never a comment: a hit
+        for action, key, value in (
+                ("oven-sh/setup-bun@v2", "no-cache", '"true # keep"'),
+                ("oven-sh/setup-bun@v2", "no-cache", "true#x"),
+                ("astral-sh/setup-uv@v6", "enable-cache", "'false # x'")):
+            self.assertEqual(self._tree(
+                "      - uses: {0}\n        with:\n"
+                "          {1}: {2}\n".format(action, key, value)), 1, value)
+        # an expression is not the literal off value: a hit
+        self.assertEqual(self._tree(
+            "      - uses: astral-sh/setup-uv@v6\n        with:\n"
+            "          enable-cache: ${{ inputs.c }}\n"), 1)
+        # the off key outside the step's own `with:` inputs (under `env:`,
+        # or inside another input's block value) does not turn caching
+        # off: the step caches by default, a hit, never a pass
+        self.assertEqual(self._tree(
+            "      - uses: astral-sh/setup-uv@v6\n        env:\n"
+            "          enable-cache: false\n"), 1)
+        self.assertEqual(self._tree(
+            "      - uses: astral-sh/setup-uv@v6\n        with:\n"
+            "          python-version: |\n"
+            "            enable-cache: false\n"), 1)
+        # `with:` written before `uses:` in the step still counts
+        self.assertEqual(self._tree(
+            "      - with:\n          enable-cache: false\n"
+            "        uses: astral-sh/setup-uv@v6\n"), 0)
+        # the off input on a step of another action proves nothing
+        self.assertEqual(self._tree(
+            "      - uses: someone/setup@v1\n        with:\n"
+            "          enable-cache: false\n"), UNPROVEN)
         self.assertEqual(self._tree(
             "      - uses: actions/setup-python@v5\n"), 0)
         # off in another step does not cover this one
@@ -276,6 +544,152 @@ class NoActionsCache(unittest.TestCase):
         self.assertEqual(self._tree(
             "      - uses: actions/setup-python@v5\n        with:\n"
             "          package-manager-cache: true\n"), 1)
+
+
+class ReaderTime(unittest.TestCase):
+    def test_long_flow_sequence_that_does_not_match_ends(self):
+        # Spaces before each comma could be split between the item and the
+        # gap after it, so a line that fails at its end took about 4**40
+        # tries. That never ends, so the limit only stops a hang. A child
+        # process, since a regex match cannot be interrupted from inside.
+        import subprocess
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import _workflow\n"
+                "bad = '      branches: [' + 'a   ,' * 40 + 'a   ]'\n"
+                "print(sorted(_workflow.unread_lines([bad, bad + ' x'])))")
+        out = subprocess.run(
+            [sys.executable, "-c", code,
+             str(Path(cache.__file__).resolve().parent)],
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(out.stdout.strip(), "[2]", out.stderr)
+
+
+def _yaml_doubts(text):
+    """What PyYAML reads in `text` that a pass must not hold: a `uses` value
+    off the allowlist and a `cache` or `*-cache` key, except a local `./`
+    use and a DEFAULT_ON step with its off input set. None when the text is
+    not valid YAML or repeats a key, which GitHub refuses to load."""
+    import re
+    import yaml
+
+    out = []
+
+    def walk(node, off=None):
+        if isinstance(node, yaml.SequenceNode):
+            for item in node.value:
+                walk(item)
+        if not isinstance(node, yaml.MappingNode):
+            return
+        keys = [k.value if isinstance(k, yaml.ScalarNode) else None
+                for k, _ in node.value]
+        if None in keys or len(set(keys)) != len(keys):
+            raise yaml.YAMLError("key")
+        step = dict(zip(keys, (v for _, v in node.value)))
+        uses = step.get("uses")
+        value = str(uses.value) if uses else ""
+        rule = cache.DEFAULT_ON.get(value.split("@")[0].lower())
+        inputs = step.get("with")
+        given = {k.value: v.value for k, v in inputs.value} \
+            if isinstance(inputs, yaml.MappingNode) else {}
+        cleared = rule[0] if rule and given.get(rule[0]) == rule[1] else None
+        if uses and not (cleared or value.startswith("./")
+                         or cache.allowed_uses(value)):
+            out.append("uses: " + value)
+        for key, child in step.items():
+            if re.fullmatch(r"(?:\w+-)*cache(?:-from|-to)?", key) \
+                    and key != off:
+                out.append(key)
+            walk(child, cleared if key == "with" else None)
+
+    try:
+        walk(yaml.compose(text, Loader=yaml.SafeLoader))
+    except (yaml.YAMLError, RecursionError):
+        return None
+    return out
+
+
+class ReaderAgreesWithYaml(unittest.TestCase):
+    """The preconditions read YAML line by line, since the sandbox that runs
+    a proposed one has no YAML library. This gate has one: whatever the line
+    reader passes, PyYAML must read as clean too."""
+
+    def _passes(self, text):
+        return not any(cache._check(
+            cache._workflow.split_lines(text), str(REPO)))
+
+    def test_every_uses_in_this_repository_is_seen(self):
+        import yaml
+
+        def uses(node):
+            if isinstance(node, yaml.SequenceNode):
+                for item in node.value:
+                    yield from uses(item)
+            if isinstance(node, yaml.MappingNode):
+                for key, value in node.value:
+                    if key.value == "uses":
+                        yield key.start_mark.line, value.value
+                    yield from uses(value)
+
+        count = 0
+        for path in cache._files(REPO):
+            text = path.read_text(encoding="utf-8")
+            lines = cache._workflow.split_lines(text)
+            self.assertEqual(cache._unread(lines), set(), path)
+            for n, value in uses(yaml.compose(text)):
+                m = cache.ANY_USES.match(lines[n])
+                self.assertTrue(m, "{0}:{1}".format(path, n + 1))
+                self.assertEqual(cache._uses_value(m.group(1)), value, path)
+                count += 1
+        self.assertGreater(count, 500)
+
+    BASE = ("on: workflow_dispatch\njobs:\n  run:\n"
+            "    runs-on: ubuntu-latest\n    env:\n      A: b\n"
+            "    steps:\n      - name: Get it\n"
+            "        uses: actions/checkout@v7\n"
+            "      - uses: astral-sh/setup-uv@v6\n        with:\n"
+            "          enable-cache: false\n      - run: |\n"
+            "          echo hi\n      - uses: actions/setup-python@v5\n"
+            "        with:\n          python-version: '3.12'\n")
+    TOKENS = ("- ", "? ", ": ", ":", "{", "}", "[", "]", ",", "'", '"', "#",
+              " #", "  ", "\n", "\n      ", "\n            ", "|", ">-", "&k ",
+              "*k", "!!str ", "---", "\\x61", "\t", "\u00a0", "uses: ",
+              "cache: pip", "cache: pip\n", "with:", "x",
+              "- uses: some-org/x@v1\n", "{uses: some-org/x@v1}",
+              "'uses': some-org/x@v1\n          ",
+              "\n            x", "\n            - x", "\n            ---")
+
+    def test_mutated_workflows(self):
+        import random
+        rng = random.Random(1647)
+        judged = passed = 0
+        for _ in range(6000):
+            text = self.BASE
+            for _ in range(rng.choice((1, 1, 2, 3))):
+                at = rng.randrange(len(text))
+                if rng.random() < 0.5:  # at the end of that line
+                    at = (text + "\n").index("\n", at)
+                cut = rng.randrange(8) if rng.random() < 0.3 else 0
+                text = text[:at] + rng.choice(self.TOKENS) + text[at + cut:]
+            if not self._passes(text):
+                continue
+            passed += 1
+            doubts = _yaml_doubts(text)
+            if doubts is not None:
+                judged += 1
+                self.assertEqual(doubts, [], text)
+        # the comparison is worth something only if many still pass
+        self.assertGreater(judged, 500, passed)
+
+    def test_the_comparison_sees_what_it_should(self):
+        self.assertTrue(self._passes(self.BASE))
+        self.assertEqual(_yaml_doubts(self.BASE), [])
+        for old, new, want in (
+                ("actions/checkout@v7", "some-org/x@v1",
+                 ["uses: some-org/x@v1"]),
+                ("enable-cache: false", "enable-cache: false\n            x",
+                 ["uses: astral-sh/setup-uv@v6", "enable-cache"]),
+                ("python-version: '3.12'", "cache: pip", ["cache"])):
+            self.assertEqual(_yaml_doubts(self.BASE.replace(old, new)), want)
+        self.assertIsNone(_yaml_doubts("a: b: c"))
 
 
 class RefWrittenByMaintainers(unittest.TestCase):
@@ -392,6 +806,114 @@ class StepBeforeAgent(unittest.TestCase):
         self.assertTrue(order.is_agent(
             "- {uses: anthropics/claude-code-action@v1}"))
         self.assertFalse(order.is_agent("- uses: actions/checkout@v5"))
+
+    def test_earlier_step_with_an_unread_uses_is_never_a_pass(self):
+        # An agent step ahead of the checkout, its `uses` in a spelling the
+        # line reader does not judge, could go unseen: never a pass.
+        ok = _text("precond-agent-ok.yml")
+        mark = "  redo:\n"
+        head, tail = ok.split(mark, 1)
+        first = tail.index("      - ")
+        agent = "anthropics/claude-code-action@v1"
+        for step in ("      - \"u\\x73es\": " + agent + "\n",
+                     "      - !!str uses: " + agent + "\n",
+                     "      - ? uses\n        : " + agent + "\n",
+                     "      - uses: >-\n          " + agent + "\n",
+                     "      - uses: \"\\x61nthropics/x@v1\"\n",
+                     "      - \"uses\": " + agent + "\n",
+                     "      - {uses: " + agent + "}\n"):
+            text = head + mark + tail[:first] + step + tail[first:]
+            self.assertIn(order.verdict(text, "redo", "Check out head"),
+                          (1, UNPROVEN), step)
+        text = head + mark + tail[:first] + "      - run: echo\n" \
+            + tail[first:]
+        self.assertEqual(order.verdict(text, "redo", "Check out head"), 0)
+
+    def test_step_with_no_key_after_its_dash_is_never_a_pass(self):
+        # The key column comes from the step's first line, so the keys below
+        # a bare or commented dash go unseen, an agent's `uses` included.
+        ok = _text("precond-agent-ok.yml")
+        named = "      - name: Check out head\n"
+        for dash in ("      -   # note\n", "      -    \n",
+                     "      -   # note\n        env:\n"
+                     "          uses: actions/checkout@v5\n"):
+            text = ok.replace(named, dash + "        uses: anthropics/"
+                              "claude-code-action@v1\n" + named, 1)
+            self.assertEqual(order.verdict(text, "redo", "Check out head"),
+                             UNPROVEN, dash)
+
+    def test_redo_of_another_ref_is_seen_in_any_spelling(self):
+        # The checkout before the agent fetches something else, spelled so
+        # that its input could go unseen and read as "no ref, the same".
+        ok = _text("precond-agent-ok.yml")
+        head, tail = ok.split("      - name: Check out again\n", 1)
+        uses, rest = tail.split("\n", 1)
+        self.assertIn("actions/checkout", uses)
+        other = "${{ github.event.pull_request.head.sha }}\n"
+
+        def judged(use, extra, before=head):
+            return order.verdict(
+                before + "      - name: Check out again\n" + use + "\n"
+                + extra + rest, "redo", "Check out head")
+
+        quoted = uses.replace("uses:", '"uses":')
+        for use in (uses, quoted):
+            self.assertEqual(judged(use, ""), 0, use)
+            for extra in ("        with:\n          ref: " + other,
+                          "        with:\n          \"ref\": " + other,
+                          "        'with':\n          ref: " + other,
+                          "        with:  # note\n          ref: " + other,
+                          "        with:\n          Ref: " + other):
+                self.assertEqual(judged(use, extra), UNPROVEN, use + extra)
+        # both refs are block scalars: the headers match, the text does not
+        path = "          path: work\n"
+        self.assertIn(path, head)
+        block = "          ref: >-\n            "
+        self.assertEqual(judged(
+            uses, "        with:\n" + block + other,
+            head.replace(path, path + block + "main\n")), UNPROVEN)
+
+    def test_redo_whose_inputs_are_one_expression_is_never_a_pass(self):
+        # GitHub takes an expression for the whole `with:` map, on either
+        # checkout: it can set `ref`, and no line of the step shows it.
+        ok = _text("precond-agent-ok.yml")
+        named, again = ok.index("  redo-workspace:"), "Check out again\n"
+        uses = "        uses: actions/checkout@v5\n"
+        first = ok.index(uses, named) + len(uses)
+        second = ok.index(uses, ok.index(again, named)) + len(uses)
+        expr = "${{ fromJSON(inputs.checkout) }}"
+        for at in (first, second):
+            for value, want in ((expr, UNPROVEN), ('"' + expr + '"', UNPROVEN),
+                                ("{}", 0), ("{ }  # none", 0),
+                                ("  # none", 0)):
+                text = ok[:at] + "        with: " + value + "\n" + ok[at:]
+                self.assertEqual(order.verdict(
+                    text, "redo-workspace", "Check out head"), want, text)
+
+    def test_redo_with_an_expression_for_a_key_is_never_a_pass(self):
+        # `${{ insert }}` merges a whole map into `with:`, and any other
+        # expression can name `ref`; quoted, either one reads as a key. An
+        # expression in a value, or in a deeper line of one, is no key.
+        ok = _text("precond-agent-ok.yml")
+        named, again = ok.index("  redo-workspace:"), "Check out again\n"
+        uses = "        uses: actions/checkout@v5\n"
+        first = ok.index(uses, named) + len(uses)
+        second = ok.index(uses, ok.index(again, named)) + len(uses)
+        pad = " " * 10
+        expr = "${{ fromJSON(inputs.checkout) }}"
+        for at in (first, second):
+            for body, want in (
+                    ('"${{ insert }}": ' + expr, UNPROVEN),
+                    ("'${{ insert }}' : " + expr, UNPROVEN),
+                    ("fetch-depth: 0\n" + pad + '"${{insert}}": ' + expr,
+                     UNPROVEN),
+                    ("\"${{ 'ref' }}\": main", UNPROVEN),
+                    ("'token': '${{ github.token }}'", 0),
+                    ('sparse-checkout: |\n' + pad + '  "${{ x }}": y', 0)):
+                text = (ok[:at] + "        with:\n" + pad + body + "\n"
+                        + ok[at:])
+                self.assertEqual(order.verdict(
+                    text, "redo-workspace", "Check out head"), want, text)
 
     def test_echoed_removal_does_not_count(self):
         # T-MF31: `rm` must be the command word, not an echo argument or
@@ -587,6 +1109,56 @@ class StepBeforeAgent(unittest.TestCase):
             self.assertEqual(order.verdict(self._helper_first(name), "run",
                                            "Check out head", root), 1, name)
 
+    def test_composite_with_an_unread_line_is_an_agent(self):
+        # The pristine checkout's composites are resolved like the
+        # pipeline's, so an agent spelled in a form the reader does not
+        # see must not turn "agent" into "no agent".
+        steps = "name: h\nruns:\n  using: composite\n  steps:\n"
+        root = self._composite_root([
+            ("helper", self.HELPER),
+            ("flow", steps +
+             "    - {uses: anthropics/claude-code-action@v1}\n"),
+            ("escaped", steps +
+             "    - \"u\\x73es\": anthropics/claude-code-action@v1\n"),
+            ("block-value", steps +
+             "    - uses: >-\n        anthropics/claude-code-action@v1\n"),
+            ("escaped-value", steps +
+             "    - uses: \"\\x61nthropics\\x2fcl\\x61ude-code@v1\"\n")])
+        for prefix in ("", ".wing-commander-pipeline/", ".wc-pristine-repo/"):
+            use = "- uses: ./" + prefix + ".github/actions/"
+            self.assertFalse(order.is_agent(use + "helper", root), prefix)
+            for name in ("flow", "escaped", "block-value", "escaped-value"):
+                self.assertTrue(order.is_agent(use + name, root),
+                                prefix + name)
+
+    def test_composite_that_may_run_an_agent_is_not_the_agent_after(self):
+        # The proof needs an agent step after the named step. A composite
+        # that cannot be told blocks a pass when it comes first, and must
+        # not supply that agent step when it comes last.
+        root = self._composite_root([
+            ("helper", self.HELPER), ("wraps", self.WRAPS),
+            ("nested", self.NESTED),
+            ("flow-env", self.HELPER + "      env: {A: b}\n"),
+            ("nests-unread", self.HELPER +
+             "    - uses: ./.github/actions/flow-env\n")])
+        job = self._redo_job().rsplit("      - name: Agent\n", 1)[0]
+        for name, last in (("helper", 1), ("wraps", 0), ("nested", 0),
+                           ("flow-env", UNPROVEN),
+                           ("nests-unread", UNPROVEN),
+                           ("missing", UNPROVEN)):
+            use = "      - uses: ./.github/actions/" + name + "\n"
+            self.assertEqual(order.verdict(job + use, "run",
+                                           "Check out head", root),
+                             last, name)
+            if last == UNPROVEN:
+                self.assertEqual(order.verdict(
+                    self._helper_first(name), "run", "Check out head", root),
+                    1, name)
+                # a real agent step after both: proven, as before
+                self.assertEqual(order.verdict(
+                    job + use + "      - uses: anthropics/x@v1\n", "run",
+                    "Check out head", root), 0, name)
+
     def test_unreadable_composite_stays_an_agent(self):
         # T-MF109 (iii): missing, unparseable, outside .github/actions, or
         # self-including: an agent, so the result is never a pass.
@@ -614,6 +1186,7 @@ class StepBeforeAgent(unittest.TestCase):
         # _workflow.composite, not a pasted copy.
         self.assertIs(cache._local_dir, order._workflow._local_dir)
         self.assertIs(cache._composite_runs, order._workflow._composite_runs)
+        self.assertIs(cache._unread, order._workflow.unread_lines)
 
     def test_main_reports_unproven(self):
         import tempfile

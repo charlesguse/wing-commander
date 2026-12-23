@@ -18,6 +18,8 @@ agent step is one that uses an `anthropics/` or `claude-code` action, or a
 local composite action (`uses: ./...`) that runs one (T-MF108): the
 composite's action.yml is read through preconditions/_workflow.py's
 `composite`, and one that cannot be found, read or parsed stays an agent.
+Such a composite only may run one, so when no other agent step comes after
+the named step the verdict is unproven, never a pass.
 
 A later checkout redoes the named one only when it provably runs and
 fetches the same thing (T-MF68): it has no `if:` and no
@@ -91,13 +93,16 @@ def _key(lines, name):
     return None
 
 
-def _with_value(lines, name):
-    """Value of `name` in the step's own `with:` map, or None."""
+_WITH = re.compile(r"^['\"]?with['\"]?\s*:\s*(?:#.*)?$")
+
+
+def _with_keys(lines):
+    """Each line at the key column of the step's own `with:` map, its
+    indent dropped."""
     if not lines:
-        return None
+        return
     col = _key_column(lines[0])
     inside = None  # "pending" after `with:`, then its keys' indent
-    pat = re.compile(r"^{0}\s*:\s*(.*?)\s*$".format(re.escape(name)))
     for n, line in enumerate(lines):
         if n == 0:
             ind, body = col, line[col:]
@@ -106,14 +111,24 @@ def _with_value(lines, name):
         if not body.strip():
             continue
         if ind <= col:
-            inside = "pending" if re.match(r"^with\s*:\s*$", body) else None
+            inside = "pending" if _WITH.match(body) else None
             continue
         if inside == "pending":
             inside = ind
         if inside == ind:
-            m = pat.match(body)
-            if m:
-                return re.sub(r"\s+#.*$", "", m.group(1))
+            yield body
+
+
+def _with_value(lines, name):
+    """Value of `name` in the step's own `with:` map, or None. Either key
+    may be quoted, and an input's name counts in any case, as the runner
+    reads it."""
+    pat = re.compile(r"^['\"]?{0}['\"]?\s*:\s*(.*?)\s*$".format(
+        re.escape(name)), re.I)
+    for body in _with_keys(lines):
+        m = pat.match(body)
+        if m:
+            return re.sub(r"\s+#.*$", "", m.group(1))
     return None
 
 
@@ -124,16 +139,23 @@ def _uses(step_text):
 _ANY_USES = re.compile(r"^\s*(?:-\s+)?['\"]?uses['\"]?\s*:\s*(.*?)\s*$")
 
 
+# A `uses:` value a composite's step can be judged by: a plain reference, not
+# a block scalar header, an escape or an empty value that hides one.
+_READ_USES = re.compile(r"[\w.:/@-]+")
+
+
 def _composite_runs_agent(root, value, stack=()):
-    """True unless the local composite `value` names provably runs no
-    agent (T-MF108): its action.yml is found through the one resolver
-    (_workflow.composite), parses as a composite, and none of its steps --
-    nor any nested local composite's -- uses an agent action. A composite
-    that cannot be resolved, read or parsed, or that includes itself,
-    stays an agent (fail closed)."""
+    """Whether the local composite `value` names runs an agent (T-MF108):
+    True when one of its steps, or a nested local composite's, uses an
+    agent action; False when it provably runs none; None when it cannot be
+    told: the composite cannot be resolved (_workflow.composite), read or
+    parsed, has a line _workflow.unread_lines cannot read or a `uses:`
+    value that is not a plain reference, or includes itself."""
     where, runs = _workflow.composite(root, value)
     if where is None or runs is None or where in stack:
-        return True
+        return None
+    # an unread line could hide a `uses` key
+    result = None if _workflow.unread_lines(runs) else False
     for line in runs:
         if line.lstrip().startswith("#"):
             continue
@@ -141,12 +163,17 @@ def _composite_runs_agent(root, value, stack=()):
         if not m:
             continue
         inner = _workflow._uses_value(m.group(1))
-        if inner.startswith("./"):
-            if _composite_runs_agent(root, inner, stack + (where,)):
+        if not _READ_USES.fullmatch(inner):
+            result = None
+        elif inner.startswith("./"):
+            nested = _composite_runs_agent(root, inner, stack + (where,))
+            if nested:
                 return True
+            if nested is None:
+                result = None
         elif AGENT.match(inner):
             return True
-    return False
+    return result
 
 
 def _is_flow_step(step_text):
@@ -157,10 +184,11 @@ def _is_flow_step(step_text):
     return lines[0][_key_column(lines[0]):].lstrip().startswith("{")
 
 
-def is_agent(step_text, root=None):
+def _runs_agent(step_text, root=None):
     """True for a step that uses an `anthropics/` or `claude-code` action,
-    or a local composite (`uses: ./...`) that runs one. With no `root` to
-    read the composite from, every local composite counts as an agent."""
+    or a local composite (`uses: ./...`) that runs one; None for a local
+    composite that cannot be told (_composite_runs_agent); else False. With
+    no `root` to read the composite from, every local composite is True."""
     value = _uses(step_text)
     if value is None and _is_flow_step(step_text):
         # A flow-mapping step (`- {uses: ...}`) cannot be read for its
@@ -172,6 +200,12 @@ def is_agent(step_text, root=None):
     if root is None or not plain.startswith("./"):
         return True
     return _composite_runs_agent(root, plain)
+
+
+def is_agent(step_text, root=None):
+    """True unless the step provably runs no agent: a composite that cannot
+    be told counts as one (fail closed)."""
+    return _runs_agent(step_text, root) is not False
 
 
 def is_checkout(step_text):
@@ -338,14 +372,41 @@ def removes(step_text, wanted):
     return found
 
 
+def _uses_is_read(step_text):
+    """True when the step's `uses:`, or its absence, is known. _key() takes
+    the key column from the step's first line, so a dash with no key after
+    it (`-  # note`) leaves the keys below it unseen."""
+    first = step_text.split("\n", 1)[0]
+    if first[_key_column(first):][:1] in ("", "#"):
+        return False
+    value = _uses(step_text)
+    return value is None or bool(
+        _READ_USES.fullmatch(_workflow._uses_value(value)))
+
+
 def verdict(text, job, step, root=None):
+    """0, 1, 2 or UNPROVEN_EXIT for the named step. _verdict() reads the
+    steps line by line, so a workflow with a line _workflow.unread_lines
+    cannot read, or a job with a step _uses_is_read() cannot vouch for,
+    could hold an agent step it missed: never a pass."""
+    out = _verdict(text, job, step, root)
+    if out == 0 and (
+            _workflow.unread_lines(_workflow.split_lines(text))
+            or not all(_uses_is_read(s["text"])
+                       for s in _workflow.job_steps(text, job))):
+        return UNPROVEN_EXIT
+    return out
+
+
+def _verdict(text, job, step, root):
     steps = _workflow.job_steps(text, job)
     if steps is None:
         return 2
     at = _workflow.find_step(steps, step)
     if at is None:
         return 2
-    agents = [i for i, s in enumerate(steps) if is_agent(s["text"], root)]
+    runs = [_runs_agent(s["text"], root) for s in steps]
+    agents = [i for i, r in enumerate(runs) if r is not False]
     # T-MF59: the step must precede every agent step. No agent step after
     # it (none at all, or all before it) and any agent step before it
     # (after one, or between two) are both unproven.
@@ -368,7 +429,9 @@ def verdict(text, job, step, root=None):
                 if not is_checkout(text):
                     continue
                 if redoes(text, named):
-                    return 0
+                    # Only composites that may run an agent after the step:
+                    # that an agent step comes after it is not proven.
+                    return 0 if True in runs else UNPROVEN_EXIT
                 # A checkout that may not run, may fail unnoticed, or may
                 # fetch something else proves nothing either way (T-MF68).
                 doubt = True
@@ -379,18 +442,42 @@ def _plain(value):
     return None if value is None else value.strip().strip("'\"").strip()
 
 
+# a quoted key holding an expression; an unquoted one is never read
+# (_workflow.unread_lines)
+_EXPRESSION_KEY = re.compile(r"""'[^']*\$\{\{|"[^"]*\$\{\{""")
+
+
+def _with_is_unseen(lines):
+    """True when the step's `with:` can hold inputs _with_value() cannot
+    see: it has a value on its own line that is not `{}` (GitHub takes an
+    expression for the whole map), or a key that is an expression
+    (`"${{ insert }}"` merges a whole map in)."""
+    value = _key(lines, "with")
+    if value and not re.match(r"#|\{\s*\}$", value):
+        return True
+    return any(_EXPRESSION_KEY.match(body) for body in _with_keys(lines))
+
+
 def redoes(checkout_text, named_text):
     """True when a later checkout provably redoes the named one (T-MF68):
     it has no `if:` and no `continue-on-error:` key, whatever their values,
     and checks out the same `repository` and `ref` as the named step (both
-    absent counts as the same)."""
+    absent counts as the same). A block scalar's text is not read, so one
+    is never the same, and neither is a `with:` whose inputs an expression
+    can set unseen."""
     lines = _lines(checkout_text)
     if _key(lines, "if") is not None \
             or _key(lines, "continue-on-error") is not None:
         return False
     mine, theirs = _lines(named_text), lines
-    return all(_plain(_with_value(mine, k)) == _plain(_with_value(theirs, k))
-               for k in ("repository", "ref"))
+    if _with_is_unseen(mine) or _with_is_unseen(theirs):
+        return False
+    for k in ("repository", "ref"):
+        value = _plain(_with_value(mine, k))
+        if value != _plain(_with_value(theirs, k)) \
+                or (value or "").startswith(("|", ">")):
+            return False
+    return True
 
 
 def main(argv=None):

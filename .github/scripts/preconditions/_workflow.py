@@ -58,6 +58,106 @@ def key_lines(lines, name):
     return out or []
 
 
+def split_lines(text):
+    """`text` split at the line breaks YAML 1.2 knows, and no others.
+    str.splitlines() also splits at a form feed, NEL, U+2028 and the like,
+    which would show a scan a line that YAML reads as part of a value."""
+    return re.split(r"\r\n?|\n", text)
+
+
+# The fail-closed line reader for the preconditions. A line that cannot be
+# positively read could hold a `uses` or `cache` key, or an off value, in a
+# spelling no pattern lists (a flow mapping, an escaped or explicit key, a
+# tag, an anchor or alias, a scalar that runs on to later lines). A line is
+# read when, after at most one `- ` list marker, it is a key (plain with no
+# quote in it, or quoted with no escape) whose value -- or a list item that
+# -- is empty, a block scalar header, a one-line quoted scalar, `{}`, a
+# one-line flow sequence of scalars, or a plain scalar with no `: ` in it.
+# So a bare scalar on a line of its own is not read, nor is any line indented
+# past a key or item that already has its value: it continues that value
+# (`enable-cache: false` then a deeper `x`, `- x` or `---` is `false x`,
+# `false - x` or `false ---`). Nor is a lone or nested `- `, content after a
+# `---`, or whitespace that is not a space or tab, which YAML keeps in the
+# key or value. A block scalar's content lines are text and are skipped.
+_COMMENT = r"(?:\s+#.*)?\s*$"
+_SQ = r"'(?:[^']|'')*'"
+_DQ = r'"(?:[^"\\]|\\.)*"'
+# a plain scalar's first character: no YAML indicator (`-`, `?` or `:`
+# only when a non-space follows)
+_PLAIN_START = r"(?:[^\s\-?:,\[\]{}#&*!|>'\"%@`]|[-?:](?=\S))"
+_READ_KEY = re.compile(
+    r"^(?:" + _PLAIN_START + r"[^:#,\[\]{}'\"]*?|'[^'\\]*'|\"[^\"\\]*\")"
+    r"\s*:(?:\s+(.*))?$")
+# its tail ends on a non-space, so only _ITEM's own `\s*` can take the spaces
+# before a comma: were both able to, a sequence that does not match would be
+# tried in exponentially many ways
+_PLAIN_ITEM = _PLAIN_START + r"(?:\s*(?:[^\s,\[\]{}:#]|:(?=[^\s,\]])))*"
+_ITEM = r"\s*(?:{0}|{1}|{2})\s*".format(_SQ, _DQ, _PLAIN_ITEM)
+_READ_VALUE = re.compile(
+    r"^(?:(?P<block>[|>][-+0-9]*)|" + _SQ + "|" + _DQ + r"|\{\s*\}"
+    r"|\[(?:" + _ITEM + r"(?:," + _ITEM + r")*,?)?\s*\]"
+    r"|" + _PLAIN_START + r"(?:[^:#]|:(?=\S)|(?<=\S)#)*?)" + _COMMENT)
+# GitHub takes one expression for a whole `with:` map, and an expression key
+# (`"${{ insert }}": ...`) for more keys: either can set an input that no
+# line shows, so a line holding one is not read. `{}` sets nothing.
+_HIDES_INPUTS = re.compile(
+    r"^(?:['\"]?with['\"]?\s*:\s+(?!#|\{\s*\}" + _COMMENT + r")\S"
+    r"|'[^']*\$\{\{|\"[^\"]*\$\{\{)", re.I)
+# characters some YAML readers take for a line break and others do not:
+# never read, even in a comment or a block scalar
+_ODD_BREAK = re.compile("[\x0b\x0c\x1c-\x1f\x85\u2028\u2029]")
+_ODD_SPACE = re.compile("[^\\S \t]|\ufeff")
+
+
+def unread_lines(lines):
+    """1-based numbers of the lines that cannot be positively read (see the
+    comment above): a caller proves nothing from them."""
+    # parent: column whose block scalar is open; full: column of the last key
+    # or item when it already has its value
+    out, parent, full = set(), None, None
+    for n, line in enumerate(lines, 1):
+        if _ODD_BREAK.search(line):
+            out.add(n)
+            continue
+        # not lstrip(): YAML indents with these two only, so a no-break
+        # space before a `#` makes both text, not a comment
+        body = line.lstrip(" \t")
+        ind = len(line) - len(body)
+        if parent is not None:
+            if not body or ind > parent:
+                continue
+            parent = None
+        if not body or body.startswith("#"):
+            continue
+        if full is not None and ind > full:
+            out.add(n)
+            continue
+        full = None
+        if line in ("---", "..."):
+            continue
+        dash = re.match(r"^-\s+", body)
+        rest = body[dash.end():] if dash else body
+        k = _READ_KEY.match(rest)
+        if _ODD_SPACE.search(line) or re.match(r"^-(?:\s|$)", rest) \
+                or line.startswith(("---", "...")) or not (k or dash) \
+                or k and _HIDES_INPUTS.match(rest):
+            out.add(n)
+            continue
+        value = (k.group(1) or "") if k else rest
+        if not value.strip() or value.lstrip().startswith("#"):
+            continue
+        # content sits past the key, or past the dash of a list item
+        col = ind + dash.end() if k and dash else ind
+        v = _READ_VALUE.match(value)
+        if not v:
+            out.add(n)
+        elif v.group("block"):
+            parent = col
+        else:
+            full = col
+    return out
+
+
 def _value(raw):
     return raw.strip().strip("'\"").strip().lower()
 
@@ -67,10 +167,39 @@ def _uses_value(raw):
     return re.sub(r"\s+#.*$", "", raw).strip().strip("'\"").strip()
 
 
-# The pipeline's own checkout of this repository: a composite under it is
-# this tree's composite (T-MF72).
-_PIPELINE_DIR = ".wing-commander-pipeline/"
+# The pipeline's own checkouts of this repository: a composite under one is
+# this tree's composite (T-MF72). `.wc-pristine-repo/` is the pristine
+# checkout of the default branch that board-loop.yml, lifecycle-review-gate.yml
+# and spec-pr-review.yml resolve their composites from.
+_PIPELINE_DIRS = (".wing-commander-pipeline/", ".wc-pristine-repo/")
 _ACTIONS_DIR = ".github/actions/"
+_WORKFLOWS_DIR = ".github/workflows/"
+
+
+def _strip_pipeline_dir(rel):
+    for prefix in _PIPELINE_DIRS:
+        if rel.startswith(prefix):
+            return rel[len(prefix):]
+    return rel
+
+
+def local_workflow(root, value):
+    """The file a local reusable-workflow `uses:`
+    (`./.github/workflows/NAME.yml`) names, inside `<root>/.github/workflows/`,
+    or None when it is not one."""
+    value = _uses_value(value)
+    if not value.startswith("./") or "@" in value:
+        return None
+    rel = _strip_pipeline_dir(value[2:])
+    if not rel.startswith(_WORKFLOWS_DIR) or not rel.endswith((".yml", ".yaml")):
+        return None
+    base = Path(root).resolve()
+    target = (base / rel).resolve()
+    try:
+        target.relative_to(base / _WORKFLOWS_DIR)
+    except ValueError:
+        return None
+    return target
 
 
 def _local_dir(root, value):
@@ -82,9 +211,7 @@ def _local_dir(root, value):
     value = _uses_value(value)
     if not value.startswith("./") or "@" in value:
         return None
-    rel = value[2:]
-    if rel.startswith(_PIPELINE_DIR):
-        rel = rel[len(_PIPELINE_DIR):]
+    rel = _strip_pipeline_dir(value[2:])
     if not rel.startswith(_ACTIONS_DIR):
         return None
     base = Path(root).resolve()
@@ -99,7 +226,7 @@ def _local_dir(root, value):
 def _composite_runs(text):
     """The lines of a composite action's `runs:` block, or None when the
     file is not a `using: composite` action with `steps:`."""
-    lines = text.splitlines()
+    lines = split_lines(text)
     for i, raw in enumerate(lines):
         if not re.match(r"^['\"]?runs['\"]?\s*:\s*(?:#.*)?$", raw):
             continue
