@@ -268,7 +268,7 @@ jobs:
             # The purpose is the approved spec (FR-003), never the PR's own
             # text; its requirements, the approval-point check and the diff
             # measure are staged beside it.
-            $py final-prepare --head-branch "$(cat input/head-branch.txt)" --pr-tree review-trees/pr-tree \
+            python3 -I reviewer/.github/scripts/wc_shared_review.py final-prepare --head-branch "$(cat input/head-branch.txt)" --pr-tree review-trees/pr-tree \
               --git-dir reviewer --merge-base "$(git -C reviewer merge-base "origin/${DEFAULT_BRANCH}" "$HEAD_SHA")" \
               --base-ref "origin/${DEFAULT_BRANCH}" --head-sha "$HEAD_SHA" --out-dir input
             if [ "$(jq -r 'type' input/purpose.json)" != "object" ]; then
