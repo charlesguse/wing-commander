@@ -136,7 +136,7 @@ When feature health itself stops building, nothing is called out and nothing is 
 
 #### Episodes
 
-- **FR-006**: An episode MUST start at the first build that puts a feature in a diagnosable state after it was last not in one, and MUST end when the feature reads in a non-called-out state (*healthy*, *idle* or *not configured*) in two consecutive builds. A change between diagnosable states, or into or out of *paused*, MUST NOT end an episode. A feature called out again after its episode ended starts a new episode.
+- **FR-006**: An episode MUST start at the first build that puts a feature in a diagnosable state while it has no open episode, and MUST end when the feature reads in a non-called-out state (*healthy*, *idle* or *not configured*) in two consecutive builds. A change between diagnosable states, or into or out of *paused*, MUST NOT end an episode. A feature called out again after its episode ended starts a new episode.
 - **FR-007**: The system MUST keep a durable record of each feature's open episode and whether it has been diagnosed, so that a feature gets at most one record per episode across builds and reruns. Two runs over the same reports and episode record MUST produce the same records.
 
 #### Cost
@@ -210,3 +210,5 @@ When feature health itself stops building, nothing is called out and nothing is 
 
 - Q: When the daily agent budget cannot cover every due feature, are the uncovered features' records deferred or written the same day? → A: Written the same day; nothing is deferred. Only the agent step is capped: deterministic code picks at most a fixed number of due features for it, longest called out first (number set by the plan, listed in `docs/reference.md`); the others' records say the cause was not worked out because of the daily limit (FR-008, FR-014, SC-003, SC-009, Edge Cases).
 - Q: Should FR-005 require untrusted-input framing and deterministic validation of the agent's output? → A: Yes, extended to the evidence: inputs framed as untrusted data, no write token and no web tools; output read as strict JSON for the given features only, links kept only when gathered, a failing entry loses only that feature's cause; everything the system did not write itself is made inert (mentions, HTML comments, pipeline markers, closing keywords) before posting, with the owner mention added by code outside it (FR-005, SC-010).
+
+[NEEDS CLARIFICATION: When the episode record does not exist (the diagnosis's first run, or a store that was lost), is it read as empty or as unreadable under FR-011?]
