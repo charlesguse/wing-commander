@@ -236,3 +236,10 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 - [ ] MF-039 If the window holds no bad run, fall back to the oldest failing run on page 1 with the "Oldest failing run read" label.
 - [ ] MF-040 Add a case to `verify-feature-diagnosis.py` that fails without the fix. It uses the real workflow file name (not a made-up `w.yml`, which skips the filter), has hourly verdict runs between the audits, and puts the good build more than 5 pages back. It expects last good 46585747149 (2026-12-01T05:49:12Z) and first bad 46819926072 (2026-12-02T05:49:25Z).
 - [ ] MF-041 Remove the now-unused `STALE_MAX_PAGES` and run the `verify-feature-diagnosis` gate.
+
+## Phase 25: Maintainer Feedback (round 16)
+
+- [ ] MF-042 (FR-004) In `workflow_scripts()`, follow each `uses: ./.github/workflows/<name>.yml` in the registry's file one level. Add the called file to the paths list and take its script and action references too.
+- [ ] MF-043 Skip a reference with no name after it (for example the bare `.github/actions/` from `board-loop.yml`), so it does not match every composite commit.
+- [ ] MF-044 Add a case to `verify-feature-diagnosis.py` that fails without the MF-042/MF-043 change. A wrapper workflow that only calls a stage file must list a commit that broke the stage file or its scripts, and a bare `.github/actions/` reference must not add a path.
+- [ ] MF-045 Run the `verify-feature-diagnosis` gate.
