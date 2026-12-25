@@ -319,10 +319,17 @@ def triggers(text):
             if _blank(raw2):
                 continue
             ind = _indent(raw2)
-            if ind == 0:
+            item = re.match(r"^\s*-\s+(.*)$", raw2)
+            if ind == 0 and not item:
                 break
             base = ind if base is None else base
-            if ind == base:
+            if ind == base and item:
+                # block sequence item (`- push`), possibly quoted
+                name = re.sub(r"\s+#.*$", "", item.group(1)).strip()
+                name = name.strip("'\"").strip()
+                if name:
+                    out.append(name)
+            elif ind == base:
                 # the key may be quoted (`"push":`): YAML reads the plain key
                 km = _EVENT_KEY_RE.match(raw2)
                 if km:

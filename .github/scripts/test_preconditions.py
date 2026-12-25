@@ -728,6 +728,16 @@ class RefWrittenByMaintainers(unittest.TestCase):
             "on: [workflow_dispatch,\n  'push'\n]\njobs: {}\n"), 0)
         self.assertEqual(refs.verdict("on: [push,\njobs: {}\n"), 2)
 
+    def test_block_sequence_on_list(self):
+        # `on:` as a block sequence (`- name`) is read, not dropped to []
+        self.assertEqual(refs.verdict(
+            "on:\n  - pull_request_target\n  - workflow_dispatch\n"
+            "jobs: {}\n"), 1)
+        self.assertEqual(refs.verdict(
+            "on:\n- pull_request_target\njobs: {}\n"), 1)
+        self.assertEqual(refs.verdict(
+            "on:\n  - 'workflow_dispatch'  # manual\njobs: {}\n"), 0)
+
     def test_issue_events_are_not_safe(self):
         # T-MF57/58: anyone who can open an issue or comment fires these.
         for event in ("issues", "issue_comment"):
