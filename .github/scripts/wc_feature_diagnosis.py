@@ -61,6 +61,13 @@ BUILT_RE = re.compile(r"\*\*Feature health\*\* — built (\d{4}-\d\d-\d\d)")
 UPDATED_RE = re.compile(r"^Updated (\d{4}-\d\d-\d\d \d\d:\d\d) UTC by the daily `board-status` job", re.M)
 
 
+import wc_board_status  # noqa: E402
+
+# The one switch rule (owner decision 2026-11-27): a switch is on when its
+# value is "true", case-blind and untrimmed. verify-board-status.py runs this.
+switch_on = wc_board_status._switch_on
+
+
 def parse_time(text):
     return datetime.datetime.strptime(text[:19], "%Y-%m-%dT%H:%M:%S")
 
@@ -671,7 +678,7 @@ def read_builders(gh, repo, environ):
     readings = {}
     for file, (_feature, switch) in BUILDERS.items():
         env = switch[len("WING_COMMANDER_"):]
-        on = (environ.get(env) or "").strip().lower() in ("1", "true", "yes", "on", "paused")
+        on = switch_on(environ.get(env))
         got = gh("repos/{0}/actions/workflows/{1}/runs?status=success&per_page=1".format(repo, file))
         runs = got.get("workflow_runs") or []
         readings[file] = {"last_good": (runs[0].get("run_started_at") or runs[0]["created_at"]) if runs else None,
@@ -700,7 +707,7 @@ def utcnow():
 
 def cmd_due(a, repo, environ):
     now = utcnow()
-    paused = (environ.get("FEATURE_DIAGNOSIS_PAUSED") or "").strip().lower() in ("1", "true", "yes", "on", "paused")
+    paused = switch_on(environ.get("FEATURE_DIAGNOSIS_PAUSED"))
     fresh = environ.get("FRESH_EPISODE_RECORD") == "true" and environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
     board = board_status_issue(gh_json, repo)
     try:
@@ -786,7 +793,7 @@ def cmd_post(a, repo, environ):
 
 
 def cmd_stale_check(a, repo, environ):
-    paused = (environ.get("BOARD_STATUS_PAUSED") or "").strip().lower() in ("1", "true", "yes", "on", "paused")
+    paused = switch_on(environ.get("BOARD_STATUS_PAUSED"))
     board = board_status_issue(gh_json, repo)
     roadmap = next(i for i in list_pages(gh_json, "repos/{0}/issues?state=open&labels=disposition:tracking".format(repo))
                    if (i.get("title") or "").startswith("Roadmap"))

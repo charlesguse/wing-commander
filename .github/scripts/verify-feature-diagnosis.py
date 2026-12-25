@@ -314,6 +314,44 @@ def check_stale(problems):
         problems.append("stale/no-updated-line: must not guess from updated_at")
 
 
+def check_single_home(problems):
+    """Shared logic has one home: the backlog line is written only through
+    board_backlog_edit.py, the switch rule is wc_board_status's, and the cost
+    line formatter is not copied here."""
+    with open(os.path.join(HERE, "wc_feature_diagnosis.py"), encoding="utf-8") as fh:
+        text = fh.read()
+    if "board_backlog_edit" not in text or re.search(r"gh\W+issue\W+edit|\"--input\"", text):
+        problems.append("single-home: the backlog line must be written through board_backlog_edit.py only")
+    if "switch_on = wc_board_status._switch_on" not in text:
+        problems.append("single-home: switches must be read by wc_board_status._switch_on")
+    if re.search(r"\bcost[-_ ]line\b|\$\s*\{?cost", text, re.I):
+        problems.append("single-home: a copy of the per-run cost line formatter appeared")
+
+
+def check_board_status(problems):
+    """FR-012: exactly one "Waiting on you" row per stale report; FR-009: the
+    diagnosis block (SC-006)."""
+    import wc_board_status as bs
+    now = datetime.datetime(2026, 12, 25, 12, 0)
+    snap = {"feature_health": {"status": "failed", "last_good_at": "2026-12-06T06:29:00Z"},
+            "proof_list": {"status": "built", "last_good_at": "2026-12-25T01:00:00Z"},
+            "merge_evidence": {"status": "paused", "last_good_at": "2026-12-01T01:00:00Z"}}
+    rows = bs.stale_report_rows(snap, now)
+    if [r[0] for r in rows] != ["Feature health"]:
+        problems.append("board-status/stale-row: {0}".format(rows))
+    if bs.stale_report_rows({"feature_health": {"status": "failed", "last_good_at": "unknown"}}, now):
+        problems.append("board-status/stale-row: an unreadable history must not be called stale")
+    block = bs.diagnosis_block({"status": "built", "data": {
+        "paused": True, "skipped": {"why": "reports unreadable", "last_good_run": "2026-12-20"},
+        "cause_not_worked_out": ["demo"],
+        "episodes": {"demo": {"state": "failing", "record_url": "https://example.test/c/1"},
+                     "other": {"state": "quiet", "record_url": None}}}})
+    for needle in ("paused", "skipped", "reports unreadable", "Cause not worked out", "[record](https://example.test/c/1)",
+                   "`other` — quiet — not yet diagnosed"):
+        if needle not in block:
+            problems.append("board-status/diagnosis-block: lacks {0}".format(needle))
+
+
 def check_workflow_text(text, problems, label):
     doc = yaml.safe_load(text)
     for job, allowed in ALLOWED_WRITES.items():
@@ -403,7 +441,7 @@ def self_check(problems):
 def main():
     problems = []
     for check in (check_sequences, check_evidence, check_episodes, check_agent, check_stale,
-                  check_workflow, self_check):
+                  check_single_home, check_board_status, check_workflow, self_check):
         try:
             check(problems)
         except Exception as exc:  # noqa: BLE001 -- a crashing check is a finding

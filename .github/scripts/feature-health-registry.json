@@ -145,6 +145,14 @@
     "signal": {"kind": "issue_section", "label": "feature health section", "title": "Board status", "marker": "wing-commander-feature-health"}
   },
   {
+    "name": "feature diagnosis",
+    "reference_names": ["wing-commander-feature-diagnosis.yml", "feature diagnosis (board status staleness check)"],
+    "workflows": [{"file": "wing-commander-feature-diagnosis.yml", "cadence": "schedule"}],
+    "kill_switch": "WING_COMMANDER_FEATURE_DIAGNOSIS_PAUSED",
+    "requires_var": null,
+    "signal": null
+  },
+  {
     "name": "private-image dogfood",
     "reference_names": [],
     "workflows": [{"file": "wing-commander-private-image-dogfood.yml", "cadence": "schedule"}],

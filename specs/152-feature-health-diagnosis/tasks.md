@@ -12,10 +12,10 @@
 
 ## Phase 1: Setup
 
-- [ ] T001 Create `.github/scripts/wc_feature_diagnosis.py` (stdlib only, like `wc_feature_health.py`) with a subcommand skeleton: `due`, `gather`, `validate-agent`, `post`, `stale-check`
-- [ ] T002 [P] Create the fixture directory `.github/scripts/fixtures/feature-diagnosis/` with a README-free layout: `reports/`, `runs/`, `episodes/`, `agent/`, `board-body/`
-- [ ] T003 [P] Create `.github/scripts/verify-feature-diagnosis.py` as a fixture-driven gate skeleton that loads the fixtures and the script's subcommands
-- [ ] T004 Add the per-entry `"records"` read location (where a feature's own records are read) to the entries in `.github/scripts/feature-health-registry.json`, naming the board loop's markers on the Maintenance backlog issue for the board loop entry (FR-004)
+- [x] T001 Create `.github/scripts/wc_feature_diagnosis.py` (stdlib only, like `wc_feature_health.py`) with a subcommand skeleton: `due`, `gather`, `validate-agent`, `post`, `stale-check`
+- [x] T002 [P] Create the fixture directory `.github/scripts/fixtures/feature-diagnosis/` with a README-free layout: `reports/`, `runs/`, `episodes/`, `agent/`, `board-body/`
+- [x] T003 [P] Create `.github/scripts/verify-feature-diagnosis.py` as a fixture-driven gate skeleton that loads the fixtures and the script's subcommands
+- [x] T004 Add the per-entry `"records"` read location (where a feature's own records are read) to the entries in `.github/scripts/feature-health-registry.json`, naming the board loop's markers on the Maintenance backlog issue for the board loop entry (FR-004)
 
 ---
 
@@ -23,10 +23,10 @@
 
 **Purpose**: shared pieces every story uses.
 
-- [ ] T005 Implement the episode record read/write in `.github/scripts/wc_feature_diagnosis.py` per data-model.md `EpisodeRecord` (`version` = 1, `episodes`, `clean_builds` held to 0 to 2 per `EpisodeRecord.clean_builds`, `stale`, `diagnosed`, `record_url`, `start`, `state`), reading `episodes.json` from the metrics branch
-- [ ] T006 Implement the missing-file rule in `.github/scripts/wc_feature_diagnosis.py`: empty only when no `wc-diagnosis-record` marker exists on the Board status issue, otherwise unreadable; incomplete marker reads make it unreadable (FR-007, data-model.md `EpisodeRecord` missing-file rule)
-- [ ] T007 Implement the inert-text function in `.github/scripts/wc_feature_diagnosis.py` neutralising `@` mentions, `<!--`, pipeline markers and closing keywords before `#N` (FR-005, contracts/diagnosis-record.md)
-- [ ] T008 Create `.github/workflows/wing-commander-feature-diagnosis.yml` skeleton: `schedule` `53 7 * * *`, `workflow_dispatch` with the `fresh_episode_record` input, a concurrency group that never overlaps runs, least-privilege `permissions:`, and the `wing-commander-watch-guard` composite plus the `WING_COMMANDER_FEATURE_DIAGNOSIS_PAUSED` check (FR-008, FR-013)
+- [x] T005 Implement the episode record read/write in `.github/scripts/wc_feature_diagnosis.py` per data-model.md `EpisodeRecord` (`version` = 1, `episodes`, `clean_builds` held to 0 to 2 per `EpisodeRecord.clean_builds`, `stale`, `diagnosed`, `record_url`, `start`, `state`), reading `episodes.json` from the metrics branch
+- [x] T006 Implement the missing-file rule in `.github/scripts/wc_feature_diagnosis.py`: empty only when no `wc-diagnosis-record` marker exists on the Board status issue, otherwise unreadable; incomplete marker reads make it unreadable (FR-007, data-model.md `EpisodeRecord` missing-file rule)
+- [x] T007 Implement the inert-text function in `.github/scripts/wc_feature_diagnosis.py` neutralising `@` mentions, `<!--`, pipeline markers and closing keywords before `#N` (FR-005, contracts/diagnosis-record.md)
+- [x] T008 Create `.github/workflows/wing-commander-feature-diagnosis.yml` skeleton: `schedule` `53 7 * * *`, `workflow_dispatch` with the `fresh_episode_record` input, a concurrency group that never overlaps runs, least-privilege `permissions:`, and the `wing-commander-watch-guard` composite plus the `WING_COMMANDER_FEATURE_DIAGNOSIS_PAUSED` check (FR-008, FR-013)
 
 **Checkpoint**: skeleton gate and script load; story work can begin.
 
@@ -38,17 +38,17 @@
 
 **Independent Test**: from fixtures of run history and two consecutive reports (one *failing*, one *healthy*), exactly one record is produced, for the failing feature, with every FR-004 item.
 
-- [ ] T009 [P] [US1] Add fixtures in `.github/scripts/fixtures/feature-diagnosis/` for *failing*, *not running*, *quiet*, *unreadable*, no-last-good-run, and an unreadable evidence item (SC-002, SC-007)
-- [ ] T010 [US1] Implement the `due` subcommand in `.github/scripts/wc_feature_diagnosis.py`: the two newest existing reports, diagnosable states only (never *paused*, *not configured*, *idle*, *healthy*), a missed day neither counting nor breaking (FR-001, FR-002, FR-003)
-- [ ] T011 [US1] Implement `gather` for *failing* in `.github/scripts/wc_feature_diagnosis.py`: last good and first bad run with links and start times, job conclusions in both, error annotations, default-branch commits between them, using only the registry workflow that made the feature called out (FR-004, spec 126 FR-018)
-- [ ] T012 [P] [US1] Implement `gather` for *not running*, *quiet* and *unreadable* in `.github/scripts/wc_feature_diagnosis.py` (FR-004 per-state lists), including "no last good run in the window" (acceptance scenario 5)
-- [ ] T013 [US1] Implement the all-states evidence in `.github/scripts/wc_feature_diagnosis.py`: the feature's own records from the registry `"records"` location, open pull requests naming the workflow, `unreadable_items`, and the `links` allowlist (data-model.md `Evidence`, FR-005)
-- [ ] T014 [US1] Implement the record renderer in `.github/scripts/wc_feature_diagnosis.py` following contracts/diagnosis-record.md items 1 to 7 (marker first, `Called out since:`, `unreadable: <item> — <reason>`, owner mention added last by code)
-- [ ] T015 [US1] Add the `gather` job to `.github/workflows/wing-commander-feature-diagnosis.yml`, listing only the due features' workflows to fit a 15-minute limit, and uploading `evidence.json` and `diagnosis-status.json`
-- [ ] T016 [US1] Add the `agent` job to `.github/workflows/wing-commander-feature-diagnosis.yml`: `claude-code-action` with `claude-sonnet-5-5`, `--max-turns 8`, no write token, no web tools, evidence framed as untrusted data (FR-005, FR-008)
-- [ ] T017 [US1] Implement `validate-agent` in `.github/scripts/wc_feature_diagnosis.py`: strict JSON for the given features only, links kept only when in that feature's `links[]`, a failing entry loses only that feature's cause (data-model.md `AgentResult`, SC-010)
-- [ ] T018 [US1] Add the `post` job to `.github/workflows/wing-commander-feature-diagnosis.yml` and the `post` subcommand: comment on the Board status issue, and a failed or rate-limited agent step still writes the evidence record saying the cause was not worked out (FR-005, SC-009)
-- [ ] T019 [US1] Add the verify cases for SC-002, SC-007 (unreadable reports, unreadable evidence item) and SC-010 to `.github/scripts/verify-feature-diagnosis.py`
+- [x] T009 [P] [US1] Add fixtures in `.github/scripts/fixtures/feature-diagnosis/` for *failing*, *not running*, *quiet*, *unreadable*, no-last-good-run, and an unreadable evidence item (SC-002, SC-007)
+- [x] T010 [US1] Implement the `due` subcommand in `.github/scripts/wc_feature_diagnosis.py`: the two newest existing reports, diagnosable states only (never *paused*, *not configured*, *idle*, *healthy*), a missed day neither counting nor breaking (FR-001, FR-002, FR-003)
+- [x] T011 [US1] Implement `gather` for *failing* in `.github/scripts/wc_feature_diagnosis.py`: last good and first bad run with links and start times, job conclusions in both, error annotations, default-branch commits between them, using only the registry workflow that made the feature called out (FR-004, spec 126 FR-018)
+- [x] T012 [P] [US1] Implement `gather` for *not running*, *quiet* and *unreadable* in `.github/scripts/wc_feature_diagnosis.py` (FR-004 per-state lists), including "no last good run in the window" (acceptance scenario 5)
+- [x] T013 [US1] Implement the all-states evidence in `.github/scripts/wc_feature_diagnosis.py`: the feature's own records from the registry `"records"` location, open pull requests naming the workflow, `unreadable_items`, and the `links` allowlist (data-model.md `Evidence`, FR-005)
+- [x] T014 [US1] Implement the record renderer in `.github/scripts/wc_feature_diagnosis.py` following contracts/diagnosis-record.md items 1 to 7 (marker first, `Called out since:`, `unreadable: <item> — <reason>`, owner mention added last by code)
+- [x] T015 [US1] Add the `gather` job to `.github/workflows/wing-commander-feature-diagnosis.yml`, listing only the due features' workflows to fit a 15-minute limit, and uploading `evidence.json` and `diagnosis-status.json`
+- [x] T016 [US1] Add the `agent` job to `.github/workflows/wing-commander-feature-diagnosis.yml`: `claude-code-action` with `claude-sonnet-5-5`, `--max-turns 8`, no write token, no web tools, evidence framed as untrusted data (FR-005, FR-008)
+- [x] T017 [US1] Implement `validate-agent` in `.github/scripts/wc_feature_diagnosis.py`: strict JSON for the given features only, links kept only when in that feature's `links[]`, a failing entry loses only that feature's cause (data-model.md `AgentResult`, SC-010)
+- [x] T018 [US1] Add the `post` job to `.github/workflows/wing-commander-feature-diagnosis.yml` and the `post` subcommand: comment on the Board status issue, and a failed or rate-limited agent step still writes the evidence record saying the cause was not worked out (FR-005, SC-009)
+- [x] T019 [US1] Add the verify cases for SC-002, SC-007 (unreadable reports, unreadable evidence item) and SC-010 to `.github/scripts/verify-feature-diagnosis.py`
 
 **Checkpoint**: a failing feature yields one complete record from fixtures.
 
@@ -60,14 +60,14 @@
 
 **Independent Test**: five *failing*, two *healthy*, three *failing* builds give exactly two records (SC-001); a second run over the same inputs gives none (SC-004).
 
-- [ ] T020 [P] [US2] Add fixtures for the SC-001 build sequence, a state change within an episode, a first run, a lost episode record, and unreadable posted-record proof (SC-001, SC-007)
-- [ ] T021 [US2] Implement episode open/close in `.github/scripts/wc_feature_diagnosis.py`: open at the first called-out build, close after two consecutive non-called-out builds counted in `EpisodeRecord.clean_builds`, a change between diagnosable states or into or out of *paused* never closing it (FR-006, data-model.md State transitions)
-- [ ] T022 [US2] Implement the posted-record proof read from `wc-diagnosis-record:<feature>:<start>` markers on the Board status issue, kept apart from `episodes.json`, so the diagnosis creates the episode record before it posts any record (FR-007, data-model.md Markers)
-- [ ] T023 [US2] Implement the skipped notices in `.github/scripts/wc_feature_diagnosis.py`: no record for any feature when reports or the episode record cannot be read, and for a missing record the notice names the `fresh_episode_record` way back (FR-011, FR-007a)
-- [ ] T024 [US2] Implement the `fresh_episode_record` input handling in `.github/workflows/wing-commander-feature-diagnosis.yml` and the script: only a manual dispatch sets it, a fresh start writes one new record per due feature, *paused* gets none (FR-007a)
-- [ ] T025 [US2] Implement the agent-day rule in `.github/scripts/wc_feature_diagnosis.py` and the `post` job: `wc-diagnosis-agent-day:<UTC date>` proof, no agent run when a prior invocation started or when it cannot be told, cap of 5 features longest-called-out first, uncovered records saying the cause was not worked out because of the daily limit (FR-008, SC-009)
-- [ ] T026 [US2] Implement the Maintenance backlog line in `.github/scripts/wc_feature_diagnosis.py` via `.github/scripts/board_backlog_edit.py` only, with none for the board loop and a named failure in the record when the line cannot be written (FR-009, contracts/diagnosis-record.md Backlog line)
-- [ ] T027 [US2] Add verify cases for SC-001, SC-004, SC-007 (first run, lost record, unreadable proof) and SC-009 to `.github/scripts/verify-feature-diagnosis.py`
+- [x] T020 [P] [US2] Add fixtures for the SC-001 build sequence, a state change within an episode, a first run, a lost episode record, and unreadable posted-record proof (SC-001, SC-007)
+- [x] T021 [US2] Implement episode open/close in `.github/scripts/wc_feature_diagnosis.py`: open at the first called-out build, close after two consecutive non-called-out builds counted in `EpisodeRecord.clean_builds`, a change between diagnosable states or into or out of *paused* never closing it (FR-006, data-model.md State transitions)
+- [x] T022 [US2] Implement the posted-record proof read from `wc-diagnosis-record:<feature>:<start>` markers on the Board status issue, kept apart from `episodes.json`, so the diagnosis creates the episode record before it posts any record (FR-007, data-model.md Markers)
+- [x] T023 [US2] Implement the skipped notices in `.github/scripts/wc_feature_diagnosis.py`: no record for any feature when reports or the episode record cannot be read, and for a missing record the notice names the `fresh_episode_record` way back (FR-011, FR-007a)
+- [x] T024 [US2] Implement the `fresh_episode_record` input handling in `.github/workflows/wing-commander-feature-diagnosis.yml` and the script: only a manual dispatch sets it, a fresh start writes one new record per due feature, *paused* gets none (FR-007a)
+- [x] T025 [US2] Implement the agent-day rule in `.github/scripts/wc_feature_diagnosis.py` and the `post` job: `wc-diagnosis-agent-day:<UTC date>` proof, no agent run when a prior invocation started or when it cannot be told, cap of 5 features longest-called-out first, uncovered records saying the cause was not worked out because of the daily limit (FR-008, SC-009)
+- [x] T026 [US2] Implement the Maintenance backlog line in `.github/scripts/wc_feature_diagnosis.py` via `.github/scripts/board_backlog_edit.py` only, with none for the board loop and a named failure in the record when the line cannot be written (FR-009, contracts/diagnosis-record.md Backlog line)
+- [x] T027 [US2] Add verify cases for SC-001, SC-004, SC-007 (first run, lost record, unreadable proof) and SC-009 to `.github/scripts/verify-feature-diagnosis.py`
 
 **Checkpoint**: repeat-free and idempotent.
 
@@ -79,12 +79,12 @@
 
 **Independent Test**: the gate fails on a fixture workflow with an extra write permission, an agent step holding a write token, or a disallowed write (SC-005).
 
-- [ ] T028 [P] [US3] Add negative fixtures in `.github/scripts/fixtures/feature-diagnosis/` for an extra write permission, a write token on the agent job, and a disallowed write (SC-005)
-- [ ] T029 [US3] Add the permission and write-allowlist checks to `.github/scripts/verify-feature-diagnosis.py` against `.github/workflows/wing-commander-feature-diagnosis.yml` (FR-010, SC-005)
-- [ ] T030 [US3] Implement the paused state in `.github/scripts/wc_feature_diagnosis.py`: no records, backlog lines or episode record writes, and the notice for the diagnosis block (FR-013)
-- [ ] T031 [US3] Add the diagnosis block to `.github/scripts/wc_board_status.py`: one line per open episode (`<feature> — <state> — <record link | not yet diagnosed>`), plus the skipped, paused and cause-not-worked-out notices, leaving spec 126's section unchanged (FR-009, contracts/diagnosis-record.md)
-- [ ] T032 [US3] Check whether a comment by the bot account notifies the owner and set the owner-mention rule in the record renderer accordingly (FR-009, research.md)
-- [ ] T033 [US3] Add the kill-switch and agent-failure verify cases (SC-007, SC-009) to `.github/scripts/verify-feature-diagnosis.py`
+- [x] T028 [P] [US3] Add negative fixtures in `.github/scripts/fixtures/feature-diagnosis/` for an extra write permission, a write token on the agent job, and a disallowed write (SC-005)
+- [x] T029 [US3] Add the permission and write-allowlist checks to `.github/scripts/verify-feature-diagnosis.py` against `.github/workflows/wing-commander-feature-diagnosis.yml` (FR-010, SC-005)
+- [x] T030 [US3] Implement the paused state in `.github/scripts/wc_feature_diagnosis.py`: no records, backlog lines or episode record writes, and the notice for the diagnosis block (FR-013)
+- [x] T031 [US3] Add the diagnosis block to `.github/scripts/wc_board_status.py`: one line per open episode (`<feature> — <state> — <record link | not yet diagnosed>`), plus the skipped, paused and cause-not-worked-out notices, leaving spec 126's section unchanged (FR-009, contracts/diagnosis-record.md)
+- [x] T032 [US3] Check whether a comment by the bot account notifies the owner and set the owner-mention rule in the record renderer accordingly (FR-009, research.md)
+- [x] T033 [US3] Add the kill-switch and agent-failure verify cases (SC-007, SC-009) to `.github/scripts/verify-feature-diagnosis.py`
 
 **Checkpoint**: observe-only holds and is gated.
 
@@ -96,13 +96,13 @@
 
 **Independent Test**: fixtures with feature health's last good build older than 2 days give one "Waiting on you" row and a record for feature health (SC-006); a stale Board status "Updated" line gives one Roadmap comment (SC-008).
 
-- [ ] T034 [P] [US4] Add fixtures for a stale builder (run since last good, not run since), a builder with its kill switch set, a five-day stale builder with the feature reading *idle*, unreadable reports with a stale builder, and Board status bodies with a 1-day and a 3-day "Updated" gap (SC-006, SC-008)
-- [ ] T035 [US4] Check `.github/scripts/wc_board_status.py` on main for the existing stale-report row from #1654 and add the "Waiting on you" row (cadence plus one interval, more than 2 days) only if it is not there, never a second row (FR-012)
-- [ ] T036 [US4] Implement staleness from the builder's own run history in `.github/scripts/wc_feature_diagnosis.py` for feature health, the proof list and the merge evidence audit, as a signal of the registry feature sharing its episode, never ending the episode while stale and not counting toward `EpisodeRecord.clean_builds` (FR-006, FR-012)
-- [ ] T037 [US4] Make the stale builder skip the unreadable-reports skip in `.github/scripts/wc_feature_diagnosis.py` while an unreadable episode record still stops it (FR-011, acceptance scenario 3)
-- [ ] T038 [US4] Implement `stale-check` in `.github/scripts/wc_feature_diagnosis.py`: read the Board status body's "Updated" line (never `updated_at`), comment once per stoppage with `wc-board-stale:<date>` and once on recovery with `wc-board-recovered:<date>` on the Roadmap issue, stand down only on `WING_COMMANDER_BOARD_STATUS_PAUSED` (FR-015)
-- [ ] T039 [US4] Add the `staleness` job to `.github/workflows/wing-commander-feature-diagnosis.yml` with a schedule of `47 17 * * *`, depending on neither report, not gated by the diagnosis kill switch, with only the `issues` write it needs (FR-015, FR-013)
-- [ ] T040 [US4] Add verify cases for SC-006 and SC-008 to `.github/scripts/verify-feature-diagnosis.py`
+- [x] T034 [P] [US4] Add fixtures for a stale builder (run since last good, not run since), a builder with its kill switch set, a five-day stale builder with the feature reading *idle*, unreadable reports with a stale builder, and Board status bodies with a 1-day and a 3-day "Updated" gap (SC-006, SC-008)
+- [x] T035 [US4] Check `.github/scripts/wc_board_status.py` on main for the existing stale-report row from #1654 and add the "Waiting on you" row (cadence plus one interval, more than 2 days) only if it is not there, never a second row (FR-012)
+- [x] T036 [US4] Implement staleness from the builder's own run history in `.github/scripts/wc_feature_diagnosis.py` for feature health, the proof list and the merge evidence audit, as a signal of the registry feature sharing its episode, never ending the episode while stale and not counting toward `EpisodeRecord.clean_builds` (FR-006, FR-012)
+- [x] T037 [US4] Make the stale builder skip the unreadable-reports skip in `.github/scripts/wc_feature_diagnosis.py` while an unreadable episode record still stops it (FR-011, acceptance scenario 3)
+- [x] T038 [US4] Implement `stale-check` in `.github/scripts/wc_feature_diagnosis.py`: read the Board status body's "Updated" line (never `updated_at`), comment once per stoppage with `wc-board-stale:<date>` and once on recovery with `wc-board-recovered:<date>` on the Roadmap issue, stand down only on `WING_COMMANDER_BOARD_STATUS_PAUSED` (FR-015)
+- [x] T039 [US4] Add the `staleness` job to `.github/workflows/wing-commander-feature-diagnosis.yml` with a schedule of `47 17 * * *`, depending on neither report, not gated by the diagnosis kill switch, with only the `issues` write it needs (FR-015, FR-013)
+- [x] T040 [US4] Add verify cases for SC-006 and SC-008 to `.github/scripts/verify-feature-diagnosis.py`
 
 **Checkpoint**: all stories work.
 
@@ -110,10 +110,10 @@
 
 ## Phase 7: Polish & Cross-Cutting
 
-- [ ] T041 Wire the gate into `.github/scripts/run-local-gates.py` and `.github/workflows/lint-workflows.yml`
-- [ ] T042 [P] Update `docs/reference.md` in the "Housekeeping and observability" entry for feature health: the diagnosis, both schedules, `WING_COMMANDER_FEATURE_DIAGNOSIS_PAUSED`, the agent step's model, turn budget 8 and cap of 5, where records go, the FR-015 check, the new workflow, and the gap that nothing notices if GitHub Actions as a whole stops (FR-014)
-- [ ] T043 Add the single-home checks the repository requires to the nearest existing gate where logic is shared (no pasted copy of the cost line or backlog edit), and re-run the gates for the files changed by name: `python .github/scripts/run-local-gates.py verify-feature-diagnosis` and the gates touching `wc_board_status.py`, the new workflow and `docs/reference.md`
-- [ ] T044 Walk through `specs/152-feature-health-diagnosis/quickstart.md` against the fixtures and fix any mismatch
+- [x] T041 Wire the gate into `.github/scripts/run-local-gates.py` and `.github/workflows/lint-workflows.yml`
+- [x] T042 [P] Update `docs/reference.md` in the "Housekeeping and observability" entry for feature health: the diagnosis, both schedules, `WING_COMMANDER_FEATURE_DIAGNOSIS_PAUSED`, the agent step's model, turn budget 8 and cap of 5, where records go, the FR-015 check, the new workflow, and the gap that nothing notices if GitHub Actions as a whole stops (FR-014)
+- [x] T043 Add the single-home checks the repository requires to the nearest existing gate where logic is shared (no pasted copy of the cost line or backlog edit), and re-run the gates for the files changed by name: `python .github/scripts/run-local-gates.py verify-feature-diagnosis` and the gates touching `wc_board_status.py`, the new workflow and `docs/reference.md`
+- [x] T044 Walk through `specs/152-feature-health-diagnosis/quickstart.md` against the fixtures and fix any mismatch
 
 ---
 

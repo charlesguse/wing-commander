@@ -403,7 +403,7 @@ def render(snap):
                 lines.append("| {0} | {1} | {2} |".format(ref, what, age))
         lines.append("")
 
-    table("Waiting on you", "What it needs", rows["owner"])
+    table("Waiting on you", "What it needs", rows["owner"] + stale_report_rows(snap, now_at))
     table("In the pipeline", "Where it is", rows["pipeline"])
 
     maint = snap.get("maintenance")
@@ -456,6 +456,8 @@ def render(snap):
         body = append_section(body, merge_evidence_block(snap["merge_evidence"], body))
     if snap.get("feature_health"):
         body = append_section(body, feature_health_block(snap["feature_health"], body))
+    if snap.get("diagnosis"):
+        body = append_section(body, _fitting_or_left_out(body, diagnosis_block(snap["diagnosis"]), "diagnosis"))
     if snap.get("unbuilt_specs"):
         body = append_section(body, unbuilt_specs_block(snap["unbuilt_specs"]))
     return body
@@ -923,6 +925,7 @@ def snapshot(repo, switches, bot_login=None):
             "switches": switches, "proof_list": proof_list_snapshot(repo, switches),
             "merge_evidence": merge_evidence_snapshot(repo, switches),
             "feature_health": feature_health_snapshot(repo, switches),
+            "diagnosis": diagnosis_snapshot(repo),
             "unbuilt_specs": unbuilt_specs_snapshot(repo)}
 
 
@@ -1080,6 +1083,99 @@ def feature_health_snapshot(repo, switches, now=None, gh_obj=None, build_ok=None
                             build_ok or (lambda rid: _build_step_ok(repo, rid, FEATURE_HEALTH_BUILD_STEP)),
                             download, stale_hours=FEATURE_HEALTH_STALE_HOURS, load=load,
                             stale_keeps_section=True)
+
+
+# --------------------------------------------------------------------------
+# Stale reports (specs/152-feature-health-diagnosis FR-012) and the feature
+# diagnosis block (FR-009). The "Waiting on you" row is built here once per
+# stale report, from the report's last good build as section_snapshot read it
+# from the builder's own run history; a switched-off builder is "paused", not
+# stale.
+# --------------------------------------------------------------------------
+STALE_REPORT_DAYS = 2
+STALE_REPORTS = (("proof_list", "The proof list"), ("merge_evidence", "The merge evidence audit"),
+                 ("feature_health", "Feature health"))
+DIAGNOSIS_WORKFLOW = "wing-commander-feature-diagnosis.yml"
+DIAGNOSIS_ARTIFACT = "diagnosis-status"
+DIAGNOSIS_MARKER = "<!-- wing-commander-diagnosis -->"
+DIAGNOSIS_MARKER_END = "<!-- /wing-commander-diagnosis -->"
+
+
+def stale_report_rows(snap, now_at):
+    """One "Waiting on you" row per collapsed report whose last good build is
+    more than STALE_REPORT_DAYS old. A builder whose switch is set (status
+    "paused") and a history that could not be read ("unknown") are not
+    called stale."""
+    out = []
+    for key, label in STALE_REPORTS:
+        rep = snap.get(key)
+        if not rep or rep.get("status") == "paused":
+            continue
+        last = rep.get("last_good_at") or "unknown"
+        if last == "unknown":
+            continue
+        if last.startswith("never") or last.startswith("not found"):
+            when = "no good build found ({0})".format(last)
+        else:
+            try:
+                at = datetime.datetime.strptime(last[:19], "%Y-%m-%dT%H:%M:%S")
+            except ValueError:
+                continue
+            if now_at - at <= datetime.timedelta(days=STALE_REPORT_DAYS):
+                continue
+            when = "last good build {0}".format(last[:10])
+        out.append((label, "Its report is stale: {0}; it is diagnosed once the feature diagnosis sees it".format(when),
+                    "—"))
+    return out
+
+
+def diagnosis_block(ds):
+    """The diagnosis block from the status artifact (data-model.md): one line
+    per open episode, plus the skipped, paused and cause-not-worked-out
+    notices. Spec 126's section is not touched."""
+    out = [DIAGNOSIS_MARKER, "### Feature diagnosis", ""]
+    if ds.get("status") == "unreadable":
+        out.append("The feature diagnosis's latest status could not be read.")
+    else:
+        data = ds.get("data") or {}
+        if data.get("paused"):
+            out.append("The feature diagnosis is paused (`WING_COMMANDER_FEATURE_DIAGNOSIS_PAUSED`).")
+        skip = data.get("skipped")
+        if skip:
+            out.append("The feature diagnosis was skipped: {0} (last good run: {1}).".format(
+                skip.get("why"), skip.get("last_good_run") or "none"))
+        if data.get("cause_not_worked_out"):
+            out.append("Cause not worked out for: {0}.".format(", ".join(
+                "`{0}`".format(n) for n in data["cause_not_worked_out"])))
+        eps = data.get("episodes") or {}
+        for name, ep in sorted(eps.items()):
+            out.append("- `{0}` — {1} — {2}".format(
+                name, ep.get("state"), "[record]({0})".format(ep["record_url"]) if ep.get("record_url")
+                else "not yet diagnosed"))
+        if not eps and len(out) == 3:
+            out.append("No open episodes.")
+    out.append(DIAGNOSIS_MARKER_END)
+    return "\n".join(out) + "\n"
+
+
+def diagnosis_snapshot(repo, gh_obj=None, download=None):
+    """The newest diagnosis status artifact, or None when the workflow has
+    never produced one; {"status": "unreadable"} when it cannot be read."""
+    gh_obj = gh_obj or _gh_obj
+    try:
+        runs = gh_obj("repos/{0}/actions/workflows/{1}/runs?status=success&per_page=10".format(
+            repo, DIAGNOSIS_WORKFLOW)).get("workflow_runs") or []
+        for run in runs:
+            arts = gh_obj("repos/{0}/actions/runs/{1}/artifacts".format(repo, run["id"])).get("artifacts") or []
+            if not any(a.get("name") == DIAGNOSIS_ARTIFACT and not a.get("expired") for a in arts):
+                continue
+            with tempfile.TemporaryDirectory() as tmp:
+                (download or _download_section)(repo, run["id"], tmp, DIAGNOSIS_ARTIFACT)
+                with open(os.path.join(tmp, "diagnosis-status.json"), encoding="utf-8") as fh:
+                    return {"status": "built", "data": json.load(fh)}
+        return None
+    except (subprocess.CalledProcessError, ValueError, KeyError, OSError, TypeError, AttributeError):
+        return {"status": "unreadable"}
 
 
 def publish(repo, body):

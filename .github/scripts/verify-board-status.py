@@ -1065,6 +1065,10 @@ def _feature_health_switches():
 ONE_RULE_RELAYS = {
     "board-status.yml": frozenset("WING_COMMANDER_" + v for v in bs.SWITCH_ENV.values()),
     "wing-commander-feature-health.yml": _feature_health_switches(),  # wc_feature_health.collect
+    # wc_feature_diagnosis.switch_on, which is wc_board_status._switch_on.
+    "wing-commander-feature-diagnosis.yml": frozenset(
+        "WING_COMMANDER_" + v for v in ("FEATURE_DIAGNOSIS_PAUSED", "FEATURE_HEALTH_PAUSED", "PROOF_LIST_PAUSED",
+                                        "MERGE_EVIDENCE_PAUSED", "BOARD_STATUS_PAUSED")),
     "board-loop.yml": (  # selection_gate
         "BACKLOG_LINES_SWITCH: ${{ vars.WING_COMMANDER_BOARD_BACKLOG_LINES }}",
         "LOOP_PAUSED: ${{ vars.WING_COMMANDER_BOARD_LOOP_PAUSED }}",
@@ -1402,6 +1406,7 @@ def real_readers(root):
         "Board status (switch_set, every reported switch)": board_status,
         "wing-commander-watch-guard pause step": guard,
         "wc_feature_health.collect": feature_health,
+        "wc_feature_diagnosis.switch_on": lambda value: __import__("wc_feature_diagnosis").switch_on(value),
         "board_backlog_lines.selection_gate": backlog,
         "board_backlog_lines.selection_gate (loop paused)": backlog_paused,
         "board-loop.yml merge decision (jq)": jq_merge,
