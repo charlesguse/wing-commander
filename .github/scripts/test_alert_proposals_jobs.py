@@ -1768,8 +1768,8 @@ class Record(unittest.TestCase):
         for bad, says, states in (
                 # T-MF161: a foreign commit or a lost lease is a `failure`.
                 ("failure", "a branch that moved or holds another commit, "
-                 "or an unfinished publish); each is retried once, then "
-                 "settled as needs the owner",
+                 "or an unfinished publish): 1 on a first failure, to be "
+                 "retried once; 0 on a second",
                  {a["class_key"]: "settled", b["class_key"]: "failed"}),
                 ("publish-failed", "(a git or gh call failed); no failure is "
                  "counted",
@@ -1780,7 +1780,7 @@ class Record(unittest.TestCase):
                               for e in record["classes"]}, states)
             self.assertEqual(summ.count("**FAILED**: 1 class(es)"), 1, summ)
             self.assertIn(says, summ)
-            self.assertEqual("then settled" in summ, bad == "failure", summ)
+            self.assertEqual("on a first failure" in summ, bad == "failure", summ)
         for good in ("needs-owner", "settle:shape", "proposed-remediation",
                      "proposed-register", "already-open"):
             _, summ = self._run_record([a], [outcome(a, good)])
@@ -1802,6 +1802,12 @@ class Record(unittest.TestCase):
             # usable proposal, and the failure is counted.
             self.assertIn("an unfinished publish", summ)
             self.assertNotIn("no failure is counted", summ)
+            # The second failure settled the class: no retry is promised.
+            self.assertIn({"failed": "1 on a first failure, to be retried "
+                           "once; 0 on a second",
+                           "settled": "0 on a first failure, to be retried "
+                           "once; 1 on a second, now settled as needs the "
+                           "owner"}[want], summ)
 
     def test_malformed_record_entry_is_dropped_and_reported(self):
         # T-MF120: the record step names a dropped entry in its summary.

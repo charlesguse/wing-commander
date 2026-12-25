@@ -161,11 +161,18 @@ def main(argv=None, env=None):
         if n["failures"] > unpublished:
             # `failure` also covers a branch publish may not push (T-MF161)
             # and a publish that never finished (missing_outcomes).
+            # A second failure has settled the class above: no retry follows.
+            failed = {(o["class_key"], o["fingerprint"]) for o in outcomes
+                      if o["outcome"] == "failure"}
+            spent = sum(e["state"] == "settled" for e in record["classes"]
+                        if (e["class_key"], e["fingerprint"]) in failed)
             note += ("**FAILED**: {0} class(es) counted as failed (no usable "
                      "or proven proposal, a branch that moved or holds "
-                     "another commit, or an unfinished publish); each is "
-                     "retried once, then settled as needs the "
-                     "owner\n".format(n["failures"] - unpublished))
+                     "another commit, or an unfinished publish): {1} on a "
+                     "first failure, to be retried once; {2} on a second, "
+                     "now settled as needs the owner and not "
+                     "retried\n".format(n["failures"] - unpublished,
+                                        len(failed) - spent, spent))
         if unpublished:
             note += ("**FAILED**: {0} class(es) could not be published (a "
                      "git or gh call failed); no failure is counted and "
