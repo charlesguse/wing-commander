@@ -132,3 +132,7 @@ MVP = Phases 1-4 (US1 + US2): a final round with memory that can reach `clean`. 
 ## Phase 14: Maintainer feedback (PR #1671, MF-009)
 
 - [ ] T047 In `.github/workflows/wing-commander-metrics-persist.yml`, remove `.github/workflows/lifecycle-review-gate.yml` from `sweep-workflow-paths`, and correct the two comments (the `workflow_run` comment and the `sweep-workflow-paths` comment) that say it uploads a metrics record; keep Gate 79 green and re-run the gates that read those comments (MF-009, fixes #1670)
+
+## Phase 15: Maintainer feedback (PR #1671, MF-010)
+
+- [ ] T048 In `test_fix_variable_does_not_move_the_final_budget` of `.github/scripts/tests/test_final_budget_and_pause.py`, pass each value (`"2"`, `"9"`, `"junk"`) to the place the budget is read (`sr.round_state([...], kind="final", budget=value)`) instead of looping over a call that never uses it, and assert the final budget stays 5, so a regression that makes `final` rounds honour `WING_COMMANDER_SHARED_REVIEW_ROUND_BUDGET` fails the test (MF-010, FR-011, fixes #1668)
