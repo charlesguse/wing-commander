@@ -690,6 +690,75 @@ def evaluate(records, current, base, cwd, resolved=None, budget=None,
     return decision
 
 
+SHARED_OPEN = ("upheld", "reopened")
+
+
+def shared_final_rounds(records, fold_checked=()):
+    """A `final` PR's confirmed shared round records (spec 151 FR-008) as
+    this module's rounds, plus each round's recurrence ids. Round numbers
+    are the shared rounds' own, from 1. A round's findings are its in-scope
+    findings that are NEWLY upheld or reopened: one already open in the
+    round before is a repeat and is not counted again, whatever its
+    wording; reopened from `dismissed` counts as new; reopened from
+    `resolved`, or still open after its fold task was checked
+    (`fold_checked`: finding or requirement ids), is a recurrence and is
+    counted. Attribution reads the same findings. diff_lines/diff_fp are
+    carried for growth and re-arm; a record without them falls back as an
+    old-gate record does (recorded size, else "head moved")."""
+    fold_checked = set(fold_checked or ())
+    recs = [r for r in records or [] if isinstance(r, dict) and isinstance(r.get("round"), int)
+            and not isinstance(r.get("round"), bool) and r["round"] >= 1]
+    detail, before, rounds, recurrences = {}, {}, [], []
+    for rec in sorted(recs, key=lambda r: r["round"]):
+        now = {}
+        for f in (rec.get("findings") or []) + (rec.get("open_set") or []):
+            if isinstance(f, dict) and isinstance(f.get("id"), str) and f["id"]:
+                detail[f["id"]] = dict(detail.get(f["id"]) or {}, **f)
+                now[f["id"]] = f.get("status")
+        entries, recur = [], []
+        for fid, status in now.items():
+            f = detail[fid]
+            if status not in SHARED_OPEN or f.get("in_scope") is not True:
+                continue
+            prev = before.get(fid)
+            if prev == "resolved" or (prev in SHARED_OPEN and fid in fold_checked):
+                recur.append(fid)
+            elif prev in SHARED_OPEN:
+                continue
+            line = f.get("line")
+            entries.append({"fingerprint": fid, "file": str(f.get("file") or "")[:MAX_RECORDED_PATH],
+                            "line": line if isinstance(line, int) and not isinstance(line, bool) else None})
+        before.update(now)
+        rnd = {"round": rec["round"], "head_sha": rec.get("head_sha") or "", "count": len(entries),
+               "findings": entries}
+        for key in ("diff_lines", "diff_fp"):
+            if rec.get(key) is not None:
+                rnd[key] = rec[key]
+        rounds.append(rnd)
+        recurrences.append(sorted(recur))
+    return rounds, recurrences
+
+
+def evaluate_shared(records, base, cwd, fold_checked=(), budget=None):
+    """The not-converging decision for a `final` PR, read from its confirmed
+    shared round records only (FR-008, FR-009): the same rules (decide) and
+    thresholds as every loop, on shared_final_rounds' counts. The open
+    findings are the latest round's open in-scope ids."""
+    rounds, recur = shared_final_rounds(records, fold_checked)
+    if not rounds:
+        return _annotated(decide([]), [])
+    history = compute_history(base, rounds, {}, cwd)
+    for row, ids in zip(history, recur):
+        row["recurrences"] = list(ids)
+    decision = _annotated(decide(history, budget=budget), history)
+    latest = max((r for r in records if isinstance(r, dict) and isinstance(r.get("round"), int)),
+                 key=lambda r: r["round"])
+    decision["open_findings"] = [
+        {"fingerprint": f.get("id"), "file": f.get("file"), "line": f.get("line")}
+        for f in latest.get("open_set") or [] if isinstance(f, dict) and f.get("in_scope") is True]
+    return decision
+
+
 def _annotated(decision, history):
     """decision plus what render_handoff reads off the history: the latest
     round's recurrences, and which git-derived signals could be computed."""

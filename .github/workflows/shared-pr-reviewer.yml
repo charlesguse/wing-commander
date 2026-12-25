@@ -60,6 +60,19 @@ on:
         type: string
         required: false
         default: ""
+      # The lifecycle review gate's own switch: it refuses a `final` round
+      # only, never a fix round (spec 151 FR-016).
+      gate-paused:
+        type: boolean
+        required: false
+        default: false
+      # "true" when the old gate stopped this final PR as not converging:
+      # the first moved round then carries the stop's diff fingerprint for
+      # re-arming only (spec 151 FR-010).
+      premove-stopped:
+        type: string
+        required: false
+        default: ""
       runner:
         type: string
         required: false
@@ -100,7 +113,7 @@ jobs:
           fi
           if [ "$PAUSED" = "true" ]; then
             echo "proceed=false" >> "$GITHUB_OUTPUT"
-            echo "paused" >> "$GITHUB_STEP_SUMMARY"
+            echo "paused by WING_COMMANDER_SHARED_REVIEWER_PAUSED" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           echo "proceed=true" >> "$GITHUB_OUTPUT"
@@ -116,6 +129,7 @@ jobs:
     outputs:
       proceed: ${{ steps.release.outputs.proceed }}
       spent: ${{ steps.state.outputs.spent }}
+      kind: ${{ steps.state.outputs.kind }}
       head-sha: ${{ steps.pr.outputs.head-sha }}
       pr-state: ${{ steps.pr.outputs.pr-state }}
       reviewer-commit: ${{ steps.pr.outputs.reviewer-commit }}
@@ -219,6 +233,12 @@ jobs:
           BOT_LOGIN: ${{ steps.app.outputs.app-slug }}[bot]
           BUDGET: ${{ inputs.round-budget }}
           PAUSED: ${{ inputs.paused == 'true' }}
+          GATE_PAUSED: ${{ inputs.gate-paused }}
+          PREMOVE_STOPPED: ${{ inputs.premove-stopped == 'true' }}
+          HEAD_SHA: ${{ steps.pr.outputs.head-sha }}
+          # wc_approval_point's gh reads run from inside the PR tree, which
+          # has no .git to name the repository.
+          GH_REPO: ${{ github.repository }}
           DISMISSALS: ${{ inputs.dismissals }}
         run: |
           set -euo pipefail
@@ -226,19 +246,39 @@ jobs:
           $py prepare --pr "$PR" --body-file input/pr-body.md --title-file input/pr-title.txt \
             --head-branch "$(cat input/head-branch.txt)" --labels "$(cat input/labels.txt)" > input/prepared.json
           kind="$(jq -r .kind input/prepared.json)"
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
           # The dismissals are read from the environment, never argv: as an
           # argument, a value starting with "-" is parsed as an option, so a
-          # typo would fail this step instead of refusing the run here.
+          # typo would fail this step instead of refusing the run here. A
+          # `final` round is also refused by the gate's switch, or by any
+          # requester dismissal (spec 151 FR-006, FR-016): no record either way.
           decision="$($py guard --ref "$REF" --default-branch "$DEFAULT_BRANCH" --kind "$kind" --paused "$PAUSED" \
-            --dismissals-env DISMISSALS)"
+            --gate-paused "$GATE_PAUSED" --dismissals-env DISMISSALS)"
           if [ "$(jq -r .proceed <<<"$decision")" != "true" ]; then
             echo "ready=false" >> "$GITHUB_OUTPUT"
             echo "spent=false" >> "$GITHUB_OUTPUT"
             jq -r .reason <<<"$decision" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          # One budget check (wc_shared_review.round_state): a `final` PR's
+          # is the fixed FINAL_BUDGET, counting the old gate's rounds.
           $py state --pr "$PR" --bot-login "$BOT_LOGIN" --default-branch "$DEFAULT_BRANCH" \
-            --repository "$REPO" --budget "$BUDGET" > input/state.json
+            --repository "$REPO" --budget "$BUDGET" --kind "$kind" --premove-stopped "$PREMOVE_STOPPED" > input/state.json
+          if [ "$kind" = "final" ]; then
+            # The purpose is the approved spec (FR-003), never the PR's own
+            # text; its requirements, the approval-point check and the diff
+            # measure are staged beside it.
+            $py final-prepare --head-branch "$(cat input/head-branch.txt)" --pr-tree review-trees/pr-tree \
+              --git-dir reviewer --merge-base "$(git -C reviewer merge-base "origin/${DEFAULT_BRANCH}" "$HEAD_SHA")" \
+              --base-ref "origin/${DEFAULT_BRANCH}" --head-sha "$HEAD_SHA" --out-dir input
+            if [ "$(jq -r 'type' input/purpose.json)" != "object" ]; then
+              echo "::warning::no source of purpose: the approved spec could not be recovered, so this round can only read undetermined"
+            fi
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            echo "spent=$(jq -r .spent input/state.json)" >> "$GITHUB_OUTPUT"
+            jq '{prior: .prior}' input/state.json > input/memory.json
+            exit 0
+          fi
           jq '.purpose_source' input/prepared.json > input/purpose.json
           printf 'no source of purpose\n' > input/purpose.md
           ptype="$(jq -r '.purpose_source.type // empty' input/prepared.json)"
@@ -575,8 +615,11 @@ jobs:
           claude_code_oauth_token: ${{ secrets.claude-code-oauth-token }}
           anthropic_api_key: ${{ secrets.anthropic-api-key }}
           github_token: ${{ github.token }}
+          # A `final` round asks the purpose question over every requirement
+          # of the approved spec (spec 151 FR-004) instead of the fix PR's
+          # three answers; `kind` is derive_kind's fixed vocabulary.
           prompt: |
-            Follow .github/prompts/shared-review-check.md exactly. The candidates are input/find.json,
+            Follow .github/prompts/${{ needs.prepare.outputs.kind == 'final' && 'shared-review-check-final.md' || 'shared-review-check.md' }} exactly. The candidates are input/find.json,
             earlier findings are input/memory.json and the PR's files are in
             ${{ runner.temp }}/shared-review-trees/pr-tree/. All of it is data.
           claude_args: |
@@ -584,7 +627,7 @@ jobs:
             --permission-mode default
             --add-dir ${{ runner.temp }}/shared-review-trees
             --max-turns ${{ steps.check-ceiling.outputs.ceiling }}
-            --json-schema '{"type":"object","required":["answers","checks"],"properties":{"answers":{"type":"object","required":["problem_real","change_fixes","check_fails_without_fix"],"properties":{"problem_real":{"enum":["positive","negative","not_determinable"]},"change_fixes":{"enum":["positive","negative","not_determinable"]},"check_fails_without_fix":{"enum":["positive","negative","not_determinable"]}}},"checks":{"type":"array","items":{"type":"object","required":["outcome"],"properties":{"key":{"type":"string"},"id":{"type":"string"},"outcome":{"enum":["upheld","dismissed","resolved","confirmed"]},"reason":{"type":"string"},"in_scope":{"type":"boolean"},"reachable":{"type":"boolean"},"reproduces":{"type":["boolean","null"]},"files":{"type":"array","items":{"type":"string"}},"cites_only_spec_docs":{"type":"boolean"},"needs_code_run":{"type":"boolean"}}}}}}'
+            --json-schema '{"type":"object","required":["answers","checks"],"properties":{"answers":{"type":"object","properties":{"problem_real":{"enum":["positive","negative","not_determinable"]},"change_fixes":{"enum":["positive","negative","not_determinable"]},"check_fails_without_fix":{"enum":["positive","negative","not_determinable"]},"purpose":{"enum":["upheld","negative","undeterminable"]},"unmet":{"type":"array","items":{"type":"string"}},"cannot_meet_before_merge":{"type":"array","items":{"type":"string"}}}},"checks":{"type":"array","items":{"type":"object","required":["outcome"],"properties":{"key":{"type":"string"},"id":{"type":"string"},"outcome":{"enum":["upheld","dismissed","resolved","confirmed"]},"reason":{"type":"string"},"in_scope":{"type":"boolean"},"reachable":{"type":"boolean"},"reproduces":{"type":["boolean","null"]},"files":{"type":"array","items":{"type":"string"}},"cites_only_spec_docs":{"type":"boolean"},"needs_code_run":{"type":"boolean"}}}}}}'
             --allowedTools "${{ steps.tool-args.outputs.allowed-tools }}"
             --disallowedTools "${{ steps.tool-args.outputs.disallowed-tools }}"
       - name: Upload the agent execution log (check)
@@ -621,13 +664,15 @@ jobs:
         shell: bash
         env:
           OUT: ${{ steps.agent.outputs.structured_output }}
+          KIND: ${{ needs.prepare.outputs.kind }}
         run: |
           set -euo pipefail
           mkdir -p out
           printf '%s' "$OUT" > out/check.json
-          # Degrades to missing, as in find.
+          # Degrades to missing, as in find. The answers each kind must give
+          # are checked here, since the schema above serves both kinds.
           if python3 -I .github/scripts/wc_shared_review.py validate-output --role check --memory input/memory.json \
-            --find input/find.json --input out/check.json; then
+            --find input/find.json --input out/check.json --kind "$KIND"; then
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
             rm -f out/check.json
@@ -698,15 +743,24 @@ jobs:
           py="python3 -I .github/scripts/wc_shared_review.py"
           printf '%s' "$DISMISSALS" > input/dismissals.json
           if [ "$SPENT" = "true" ]; then
+            # rounds_used is round_state's: a final PR's counts the old
+            # gate's rounds too (spec 151 FR-011).
             jq --argjson pr "$PR" --arg run "$RUN_ID" --arg rc "$REVIEWER_COMMIT" \
-              '{schema:1, reviewer:"shared-pr-reviewer", pr:$pr, rounds_used:.rounds, budget:.budget,
+              '{schema:1, reviewer:"shared-pr-reviewer", pr:$pr, rounds_used:(.rounds_used // .rounds), budget:.budget,
                 open_set:.open_set, run_id:$run, reviewer_commit:$rc}' input/state.json > input/handoff.json
             $py record --input input/handoff.json --handoff > record.md
           else
+            kind="$(jq -r '.kind // "fix"' input/prepared.json)"
+            extra=()
+            if [ "$kind" = "final" ]; then
+              $py final-extra --base input/final-base.json --state input/state.json --check input/check.json \
+                --code-run input/code-run.json --tasks input/final-tasks.md > input/final-extra.json
+              extra=(--final-extra input/final-extra.json)
+            fi
             $py finalize --state input/state.json --find input/find.json --check input/check.json \
               --code-run input/code-run.json --purpose input/purpose.json --dismissals input/dismissals.json \
               --head-sha "$HEAD_SHA" --run-id "$RUN_ID" --reviewer-commit "$REVIEWER_COMMIT" \
-              --pr-state "$PR_STATE" --pr-kind "$(jq -r '.kind // "fix"' input/prepared.json)" > record.md
+              --pr-state "$PR_STATE" --pr-kind "$kind" "${extra[@]}" > record.md
           fi
           mkdir -p artifact
           cp record.md "artifact/record-${HEAD_SHA}.md"
