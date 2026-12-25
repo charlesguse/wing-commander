@@ -760,8 +760,13 @@ def _recover_lines(lines, by_id, markers, request, issue, out):
                 # Only a prove-job marker (prove, proven) shows a proof ran; a
                 # "merged" marker shows only that the merge job ran, so its
                 # line is ticked with a recovery proof requested (rule 3).
-                out["recover"].append({"line_id": line_id, "pr": pr, "action": "tick",
-                                       "proof": step not in PROOF_STEPS})
+                # A "prove" marker's outcome is why the fix is not proven. The
+                # prove job could not note it on a line still unticked, so the
+                # tick carries it (specs/121 FR-011).
+                entry = {"line_id": line_id, "pr": pr, "action": "tick", "proof": step not in PROOF_STEPS}
+                if step == "prove" and marker.get("outcome_reason"):
+                    entry["not_proven"] = marker["outcome_reason"]
+                out["recover"].append(entry)
         else:
             # An open PR on a line the loop still works (resumed, awaiting a
             # merge) is routine and noted nowhere; a held line waiting on its
@@ -829,7 +834,8 @@ def decide_line_item(request):
     The 139 outputs, empty by default: `claimed_outside` (an unchecked
     in-progress line no qualifying loop marker names -- never resumed,
     selected, held, ticked or edited), `recover` ({line_id, pr, action
-    release|tick, proof}), `unrecorded_holds` (held-step markers naming no
+    release|tick, proof, and not_proven (the proof run's recorded reason) when
+    it did not succeed}), `unrecorded_holds` (held-step markers naming no
     PR) and `notes` (one line each, naming line and PR, no closing keyword).
 
     Returns {"action", "issue", "line_id", "text", "reason", "stand_down",
@@ -1326,8 +1332,13 @@ def main():
                                      request.get("url", ""))
             apply_fn, verify = bbe._operations(op, request["line_id"], detail,
                                                request.get("url", ""))
-            result = bbe.edit(request["issue"], apply_fn, verify,
-                              fetch=bbe.gh_fetch, write=bbe.gh_write)
+            try:
+                result = bbe.edit(request["issue"], apply_fn, verify,
+                                  fetch=bbe.gh_fetch, write=bbe.gh_write)
+            except bbe.BodyTooLarge as exc:
+                if not request.get("quiet"):
+                    bbe.report_refusal(request["issue"], op, request["line_id"], exc)
+                raise
             if not request.get("quiet"):
                 bbe.report(request["issue"], op, request["line_id"], result)
         else:

@@ -227,6 +227,10 @@ def render_half():
           stuck_rows(moving) == [] and "is working line `bl-0a1b2c3d`" in bs.render(moving), bs.render(moving))
     check("a paused loop's line is not listed as stuck",
           stuck_rows(loop_line("2026-09-30T01:22:50Z", board_loop_paused="true")) == [])
+    for step in ("awaiting-merge", "handed-over"):
+        waiting = loop_line("2026-09-30T01:22:50Z", step=step)
+        check("a line at {0} waits for its PR's merge, not for a stuck loop".format(step),
+              stuck_rows(waiting) == [] and "has not moved since" not in bs.render(waiting), bs.render(waiting))
     check("a line with no readable marker time is not listed as stuck",
           stuck_rows(loop_line(None)) == [] and stuck_rows(loop_line("soon")) == [])
     import board_backlog_edit as bbe
@@ -449,6 +453,17 @@ def runtime_half():
               snap["maintenance"].get("current") == [
                   {"id": "bl-0a1b2c3d", "text": "d", "detail": "PR #7", "last_step": "prove",
                    "last_step_at": "2026-10-01T02:00:00Z"}], snap["maintenance"])
+        # board_now.py (the whats-on-me skill) passes the switches alone and
+        # runs with no BOT_LOGIN set.
+        saved_login = os.environ.pop("BOT_LOGIN", None)
+        try:
+            live = bs.snapshot(repo, bs.switches_from({"BOT_LOGIN": "app[bot]"}.get))
+        finally:
+            if saved_login is not None:
+                os.environ["BOT_LOGIN"] = saved_login
+        check("snapshot given only the switches still names the newest marker's step and time (#889)",
+              [line.get("last_step_at") for line in live["maintenance"]["current"]] == ["2026-10-01T02:00:00Z"],
+              live["maintenance"])
         check("snapshot measures the backlog body in bytes",
               snap["maintenance"].get("bytes") == len(BACKLOG_BODY.encode("utf-8")) > len(BACKLOG_BODY),
               snap["maintenance"].get("bytes"))
@@ -523,12 +538,14 @@ def switches_half():
           passed == {env: env for env in bs.SWITCH_ENV.values()}, (passed, bs.SWITCH_ENV))
     # specs/139 FR-003 (the round-4 review of #1517): Board status reads the
     # loop's login from the variable merge evidence reads, with its default.
-    check("board-status.yml passes the loop's login as BOT_LOGIN",
-          re.search(r"^\s+BOT_LOGIN: \$\{\{ vars\.WING_COMMANDER_BOT_LOGIN \|\| '[a-z0-9-]+\[bot\]' \}\}\s*$",
-                    text, re.M) is not None)
+    login = re.search(r"^\s+BOT_LOGIN: \$\{\{ vars\.WING_COMMANDER_BOT_LOGIN \|\| '([a-z0-9-]+\[bot\])' \}\}\s*$",
+                      text, re.M)
+    check("board-status.yml passes the loop's login as BOT_LOGIN, with DEFAULT_BOT_LOGIN as its default",
+          login is not None and login.group(1) == bs.DEFAULT_BOT_LOGIN)
     got = bs.switches_from({"TASKS_REVIEW": " Required "}.get)
     check("switches_from fills every switch and normalises tasks_review",
-          got == dict({k: "" for k in bs.SWITCH_ENV}, tasks_review="required"), got)
+          got == dict({k: "" for k in bs.SWITCH_ENV}, tasks_review="required",
+                      bot_login=bs.DEFAULT_BOT_LOGIN), got)
 
     # When gh can't list the variables (a Claude Code session's proxy
     # refuses them), board_now.py must stop rather than render every switch

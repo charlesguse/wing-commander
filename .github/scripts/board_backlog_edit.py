@@ -21,11 +21,21 @@ import board_backlog_lines as bbl  # noqa: E402
 APPLIED = "applied"
 STAND_DOWN = "stand_down"
 FAILED = "failed"
+TOO_LARGE = "too_large"  # report_text()'s result for a write gh_write refused
 # The largest issue body GitHub keeps. A larger PATCH answers 200 and saves
 # nothing, so the read-back in edit() reads it as a concurrent writer
 # dropping the change, on every attempt (#889, 2026-12-22: the board loop's
 # tick for a merged line was lost that way and the loop stood still).
 BODY_LIMIT_BYTES = 262144
+
+
+class BodyTooLarge(RuntimeError):
+    """gh_write() refused a body over BODY_LIMIT_BYTES."""
+
+
+def failure_of(exc):
+    """The report_text() result for an edit that ended in `exc`."""
+    return TOO_LARGE if isinstance(exc, BodyTooLarge) else FAILED
 
 
 def edit(issue, apply_fn, verify_fn, *, fetch, write, max_attempts=5):
@@ -194,7 +204,7 @@ def gh_fetch(issue):
 def gh_write(issue, body):
     size = len(body.encode("utf-8"))
     if size > BODY_LIMIT_BYTES:
-        raise RuntimeError("the body of #{0} would be {1} bytes, over the {2} GitHub keeps, and GitHub drops "
+        raise BodyTooLarge("the body of #{0} would be {1} bytes, over the {2} GitHub keeps, and GitHub drops "
                            "such a write without an error -- move finished lines to an archive issue "
                            "first".format(issue, size, BODY_LIMIT_BYTES))
     _gh(["api", "-X", "PATCH", _issue_path(issue), "--input", "-"],
@@ -218,6 +228,10 @@ def report_text(op, line_id, result):
         return ("Board loop: could not apply `{0}` to backlog line `{1}` -- concurrent edits "
                 "kept dropping it, so the body was left as it is. A maintainer should check "
                 "the line.".format(op, line_id))
+    if result == TOO_LARGE:
+        return ("Board loop: could not apply `{0}` to backlog line `{1}` -- the issue body would pass "
+                "the {2} bytes GitHub keeps, so nothing was written. A maintainer should move finished "
+                "lines to an archive issue.".format(op, line_id, BODY_LIMIT_BYTES))
     return None
 
 
@@ -232,6 +246,22 @@ def report(issue, op, line_id, result, comment=None):
     except (RuntimeError, OSError) as exc:
         print("::warning::board_backlog_edit: could not report on #{0}: {1}".format(issue, exc),
               file=sys.stderr)
+
+
+def report_refusal(issue, op, line_id, exc):
+    """FR-015's report for an edit that ended in `exc`, when that was
+    gh_write()'s size refusal: once per op and line, since the hourly recovery
+    retries it. A claim is left out: it mints a new id every run, and
+    select-line.sh ends that run red."""
+    if failure_of(exc) != TOO_LARGE or op in ("claim", "progress"):
+        return
+    text = report_text(op, line_id, TOO_LARGE)
+    try:
+        if any((c.get("body") or "").strip() == text for c in gh_comments(issue)):
+            return
+    except (RuntimeError, OSError, ValueError):
+        pass  # unreadable comments: a repeated report beats a lost one
+    report(issue, op, line_id, TOO_LARGE)
 
 
 def main():
@@ -259,6 +289,7 @@ def main():
     except (RuntimeError, ValueError, OSError) as exc:
         print("::error::board_backlog_edit: {0} failed, nothing was written -- {1}".format(args.op, exc),
               file=sys.stderr)
+        report_refusal(args.issue, args.op, args.line_id, exc)
         sys.exit(1)
     report(args.issue, args.op, args.line_id, result)
     print(result)

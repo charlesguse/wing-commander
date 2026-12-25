@@ -50,7 +50,7 @@ The step continues on error (FR-020), but its failure is never read as "no line 
 ## `board_backlog_edit.py`
 
 ### `edit(issue, apply_fn, verify_fn, *, fetch, write, max_attempts=5) -> Result`
-1. fetch body; 2. `new = apply_fn(body)`; `None` → `Result.stand_down`; 3. write; 4. fetch; `verify_fn(post_body)` true → `Result.ok`; false → loop. Exhausted → body left as last fetched (no forced write), `Result.failed`. `fetch` and `write` are injected so fixtures interleave concurrent writers. The shipped `write` refuses a body over `BODY_LIMIT_BYTES` (262,144) before it is sent, with the size in the error: GitHub answers 200 to a larger one and saves nothing.
+1. fetch body; 2. `new = apply_fn(body)`; `None` → `Result.stand_down`; 3. write; 4. fetch; `verify_fn(post_body)` true → `Result.ok`; false → loop. Exhausted → body left as last fetched (no forced write), `Result.failed`. `fetch` and `write` are injected so fixtures interleave concurrent writers. The shipped `write` refuses a body over `BODY_LIMIT_BYTES` (262,144) before it is sent, with the size in the error: GitHub answers 200 to a larger one and saves nothing. The refusal is reported on the issue once per op and line, with that reason (a refused claim is not: it ends the run red).
 
 ### CLI
 `board_backlog_edit.py --issue N --op <name> --line-id ID [--detail TEXT]`. This is the only sanctioned way for a local session to edit the backlog body (CLAUDE.md, "Working the issue board"). No other script or workflow runs `gh issue edit` with a body for the backlog (gate-enforced).

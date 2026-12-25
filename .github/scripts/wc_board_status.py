@@ -185,8 +185,13 @@ def bump_pr_for(issue, prs, bot_login=""):
 
 def line_stuck(line, now):
     """True when the board loop holds `line` (a current_lines() row) and wrote
-    no marker for it in STUCK_LINE_HOURS. A line with no readable marker time
-    is never called stuck."""
+    no marker for it in STUCK_LINE_HOURS. A line whose ready PR waits for a
+    merge has let go of the board, however long the merge takes, so it is not
+    stuck; nor is a line with no readable marker time."""
+    _scripts_on_path()
+    from board_eligibility import AWAITING_MERGE_STEP, HANDED_OVER_STEP
+    if line.get("last_step") in (AWAITING_MERGE_STEP, HANDED_OVER_STEP):
+        return False
     try:
         at = datetime.datetime.strptime((line.get("last_step_at") or "")[:19], "%Y-%m-%dT%H:%M:%S")
     except ValueError:
@@ -791,7 +796,7 @@ def asked_lines(body, repo, issue_number, comments=None):
 
 def snapshot(repo, switches, bot_login=None):
     if bot_login is None:
-        bot_login = os.environ.get("BOT_LOGIN", "")
+        bot_login = os.environ.get("BOT_LOGIN") or switches.get("bot_login") or ""
     item_jq = ('.[] | {number, title, created_at, pull_request: (.pull_request != null), '
                'labels: [.labels[].name], body: (.body // ""), user_type: .user.type, user_login: .user.login}')
     items = _gh_lines("repos/{0}/issues?state=open&per_page=100".format(repo), item_jq)
@@ -1056,10 +1061,18 @@ SWITCH_ENV = {
 }
 
 
+# The board loop's login when WING_COMMANDER_BOT_LOGIN is unset: the default
+# board-status.yml gives BOT_LOGIN (verify-board-status.py compares the two).
+DEFAULT_BOT_LOGIN = "wing-commander-bot[bot]"
+
+
 def switches_from(get):
-    """The switches dict snapshot() takes, with get(env_name) -> raw value."""
+    """The switches dict snapshot() takes, with get(env_name) -> raw value.
+    It carries the loop's login too, so a reader that passes only this dict
+    (board_now.py) still sees a stuck line (#889)."""
     switches = {key: get(env) or "" for key, env in SWITCH_ENV.items()}
     switches["tasks_review"] = switches["tasks_review"].strip().lower()
+    switches["bot_login"] = get("BOT_LOGIN") or DEFAULT_BOT_LOGIN
     return switches
 
 
