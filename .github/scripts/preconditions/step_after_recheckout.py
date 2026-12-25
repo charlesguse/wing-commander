@@ -22,7 +22,8 @@ Exit 0 only when all of this holds in the named job:
 3. Neither the agent nor the workflow's own event expressions name what is
    fetched: `repository` is one `inputs.` expression and `ref` is one
    `steps.ID.outputs.` expression. Step ID is a `run:` step with no `if:` or
-   `continue-on-error:`, and only checkouts run before it.
+   `continue-on-error:`, only checkouts run before it, and DIR is first
+   checked out after it (before, its output is still empty).
    The checkouts hold no input but the ones in _CHECKOUT_INPUTS: another
    could name a server or keep old files.
 4. The named step's `if:` is a plain `&&` list that requires both steps'
@@ -313,7 +314,7 @@ def verdict(text, job, step, root=None):
             for i in made + [last + 2]):
         return UNPROVEN_EXIT
     if not _REPOSITORY.fullmatch(_with(redo_lines, "repository") or "") \
-            or not _fixed_ref(_with(redo_lines, "ref"), steps):
+            or not _fixed_ref(_with(redo_lines, "ref"), steps[:made[0]]):
         return UNPROVEN_EXIT
     for name in ("repository", "ref"):
         if any(_with(sba._lines(steps[i]["text"]), name)

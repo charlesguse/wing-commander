@@ -1403,6 +1403,15 @@ class StepAfterRecheckout(unittest.TestCase):
             '        run: echo "ref=abc" >> "$GITHUB_OUTPUT"\n',
             "        uses: some/agent@v1\n")), 3)
 
+    def test_checkout_before_the_ref_step_is_unproven(self):
+        # there the ref is still empty, so the first checkout takes the
+        # event's own commit and the second one another
+        ref = ("      - name: Resolve pipeline ref\n"
+               "        id: pipeline-ref\n"
+               '        run: echo "ref=abc" >> "$GITHUB_OUTPUT"\n')
+        agent = "      - name: Agent\n"
+        self.assertEqual(self.judged((ref, ""), (agent, ref + agent)), 3)
+
     def test_step_that_runs_beside_the_others_is_unproven(self):
         # GitHub's `background:` and `parallel:` steps: the agent may still
         # run after the second checkout
