@@ -3776,7 +3776,7 @@ jobs:
       # cannot reach the sweep. And (#889) every workflow that uploads a
       # metrics-record artifact, directly, through a composite, or through
       # a reusable workflow it calls, is in the sweep's workflow paths and,
-      # unless sweep-only (watchdog, board-loop, lifecycle-review-gate),
+      # unless sweep-only (watchdog, board-loop),
       # the completion trigger --
       # board-loop.yml was in neither, so its records expired unpersisted.
       - name: Gate 79 — the metrics wrapper drops the watchdog trigger and its sweep cron stands alone
@@ -5587,6 +5587,17 @@ jobs:
       - name: Gate 171 wiring self-test — each mutation fails
         if: "!cancelled()"
         run: python3 .github/scripts/verify-shared-review-wiring.py --self-test
+
+      # Gate 207 — specs/151-gate-shared-reviewer-memory (FR-009, SC-005).
+      # The lifecycle review gate reads the shared reviewer's confirmed
+      # rounds and keeps no identity, round record, ledger or reviewer agent
+      # of its own; a reintroduced one fails here.
+      - name: Gate 207 — the lifecycle review gate has one memory, the shared reviewer's
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-lifecycle-gate-single-memory.py
+      - name: Gate 207 self-test — each reintroduced form fails
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-lifecycle-gate-single-memory.py --self-test
 
       # Gate 190 — specs/115-board-loop-self-merge (FR-013, FR-015): every
       # merge-blocking condition and every refusal branch of board_merge.py

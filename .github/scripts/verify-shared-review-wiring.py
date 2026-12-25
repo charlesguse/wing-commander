@@ -36,6 +36,9 @@ CALLABLE = os.path.join(ROOT, ".github", "workflows", "shared-pr-reviewer.yml")
 WRAPPER = os.path.join(ROOT, ".github", "workflows", "wing-commander-shared-pr-reviewer.yml")
 SHARED_REVIEW_SCRIPT = os.path.join(HERE, "wc_shared_review.py")
 OWN = {"shared-pr-reviewer.yml", "wing-commander-shared-pr-reviewer.yml"}
+# The one workflow spec 151 (FR-009) lets read the shared verdict: the
+# lifecycle review gate, whose final round IS the shared reviewer's.
+SANCTIONED_READERS = {"lifecycle-review-gate.yml"}
 
 
 def callable_problems(wf):
@@ -371,6 +374,13 @@ def readers_problems(root=ROOT):
         if os.path.basename(path) == "lint-workflows.yml":
             continue  # the gate registry names the gates, it reads no verdict
         text = open(path, encoding="utf-8", errors="replace").read()
+        if os.path.basename(path) in SANCTIONED_READERS:
+            # Its reads go through wc_lifecycle_final_round (confirmed
+            # records only, Gate 207); it never parses the marker itself.
+            if "wing-commander-shared-review-round" in text:
+                problems.append("{0} parses the shared reviewer's marker itself".format(
+                    os.path.relpath(path, root)))
+            continue
         if any(n in text for n in needles):
             problems.append("{0} reads the shared reviewer's output".format(os.path.relpath(path, root)))
     return problems

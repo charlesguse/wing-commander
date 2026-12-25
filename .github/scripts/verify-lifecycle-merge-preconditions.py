@@ -954,7 +954,7 @@ def self_test():
     # pipefail dropped from select's and review's reader steps.
     for job_id, step_name in (
             ("select", "Fetch open PRs and select the next lifecycle review candidate"),
-            ("review", "Gather review inputs (diff, commit messages, PR title/body)")):
+            ("review", "Read the review_gate marker")):
         doc = copy.deepcopy(shipped)
         hit = 0
         for step in doc["jobs"][job_id]["steps"]:

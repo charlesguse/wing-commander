@@ -43,8 +43,8 @@ import json
 import os
 import sys
 
-# `python3 -I` (the pristine-snapshot invocation shape `review`'s own
-# "Gather review inputs" step uses, T073) excludes this script's own
+# `python3 -I` (the trusted-copy invocation shape `review`'s own
+# "Read the review_gate marker" step uses, T073) excludes this script's own
 # directory from sys.path, so the sibling import below would otherwise
 # raise ModuleNotFoundError -- board_item_marker.py's own main() documents
 # the identical fix for its `-I`-invoked callers. The snapshot directory is
