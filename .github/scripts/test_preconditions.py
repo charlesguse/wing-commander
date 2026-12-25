@@ -1091,6 +1091,11 @@ class StepBeforeAgent(unittest.TestCase):
             "- uses: actions/checkout@v5"))
         self.assertTrue(order.redoes("- uses: actions/checkout@v5",
                                      "- uses: actions/checkout@v5"))
+        expr = ("- uses: actions/checkout@v5\n  with:\n"
+                "    ref: ${{ env.REF }}\n")
+        self.assertTrue(order.redoes(expr, expr))
+        self.assertFalse(order.redoes(
+            expr + "  env:\n    REF: b\n", expr + "  env:\n    REF: a\n"))
 
     def _composite_root(self, actions):
         """A temp root with `.github/actions/<name>/action.yml` = text for
