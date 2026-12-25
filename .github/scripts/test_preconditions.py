@@ -716,6 +716,18 @@ class RefWrittenByMaintainers(unittest.TestCase):
             self.assertEqual(refs.verdict(text), 1, event)
 
 
+    def test_quoted_key_and_multiline_flow_list(self):
+        # a quoted event key and an `on: [` list that runs onto the next
+        # line are read, not dropped
+        self.assertEqual(refs.verdict(
+            'on:\n  "pull_request_target":\n  workflow_dispatch:\n'
+            'jobs: {}\n'), 1)
+        self.assertEqual(refs.verdict(
+            "on: [push,\n  pull_request_target]\njobs: {}\n"), 1)
+        self.assertEqual(refs.verdict(
+            "on: [workflow_dispatch,\n  'push'\n]\njobs: {}\n"), 0)
+        self.assertEqual(refs.verdict("on: [push,\njobs: {}\n"), 2)
+
     def test_issue_events_are_not_safe(self):
         # T-MF57/58: anyone who can open an issue or comment fires these.
         for event in ("issues", "issue_comment"):
