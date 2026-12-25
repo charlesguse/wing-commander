@@ -18,8 +18,13 @@ evaluate(records, current, base, cwd, resolved=None, budget=None,
          resolved_from_history=False, pending=None, dismissed=None)
     -> decision + {recurrences, git_ok, growth_recorded, baseline_missing, open_findings}
 decide_history(base, rounds, ledger, cwd) -> decision                 # `decide --history`, and the skill's --history
+shared_final_rounds(records, fold_checked=()) -> (rounds, recurrences) # a final PR's shared round records (spec 151)
+evaluate_shared(records, base, cwd, fold_checked=(), budget=None)
+    -> decision + {recurrences, git_ok, growth_recorded, baseline_missing, open_findings}
 render_handoff(decision) -> markdown
 ```
+
+A lifecycle final PR's not-converging input is its confirmed shared reviewer round records (spec 127's marker, spec 151 FR-008), never this module's own round records: `evaluate_shared` applies the same `decide` rules and `THRESHOLDS`. A round's count is its in-scope findings newly `upheld` or `reopened` (one already open the round before is a repeat, whatever its wording); reopened from `dismissed` counts as new; reopened from `resolved`, or still open once its fold task is checked (`fold_checked`, by shared finding id or requirement id), is a recurrence. Attribution reads the counted findings. Round numbers are the shared rounds', from 1. Growth and re-arm read the records' `diff_lines`/`diff_fp`, measured by `recorded_diff_lines`/`diff_fingerprint` when the round is prepared, and fall back as below when a record has none.
 `THRESHOLDS = {min_round: 3, self_inflicted_share: 0.5, consecutive_churn_rounds: 2, growth_ratio: 0.5}` — the only place these numbers live.
 
 `budget` is the loop's own budget-stop round: a trip on that round names the budget (`reason: budget-spent`) and still lists the tripped signals; the budget alone never makes `decide` stop (the loop's own check does, FR-009).
