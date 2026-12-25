@@ -1363,7 +1363,9 @@ def main():
                 detail = tick_record(request["pr"], request.get("decided", "merged"),
                                      request.get("url", ""))
             apply_fn, verify = bbe._operations(op, request["line_id"], detail,
-                                               request.get("url", ""))
+                                               request.get("url", ""),
+                                               not_proven=request.get("not_proven") or "",
+                                               proof_url=request.get("proof_url") or "")
             try:
                 result = bbe.edit(request["issue"], apply_fn, verify,
                                   fetch=bbe.gh_fetch, write=bbe.gh_write)

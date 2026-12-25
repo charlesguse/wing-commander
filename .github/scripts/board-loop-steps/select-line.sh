@@ -292,8 +292,10 @@ for rec in "${recoveries[@]}"; do
       fi
       ;;
     tick)
-      tick_out="$(jq -n --argjson issue "$backlog" --arg id "$rid" --argjson pr "$rpr" \
-          '{op: "tick-fixed", issue: $issue, line_id: $id, pr: $pr, decided: "merged; the merge run did not tick it"}' \
+      # A proof outcome already recorded goes on in the same write as the
+      # tick (specs/121 FR-011): a ticked line is never looked at again.
+      tick_out="$(jq -n --argjson issue "$backlog" --arg id "$rid" --argjson pr "$rpr" --arg why "$rnot_proven" --arg url "$rproof_url" \
+          '{op: "tick-fixed", issue: $issue, line_id: $id, pr: $pr, decided: "merged; the merge run did not tick it", not_proven: $why, proof_url: $url}' \
           | python3 .github/scripts/board_backlog_lines.py)" || tick_out=failed
       if [ "$tick_out" != '"applied"' ]; then
         echo "::error::board-loop: backlog line $rid's merged PR #$rpr could not be ticked this run ($tick_out) -- no proof run is driven; the next run retries (specs/139 FR-009)."
@@ -311,11 +313,6 @@ for rec in "${recoveries[@]}"; do
           '{op: "note-proof", issue: $issue, line_id: $id, detail: $detail}' \
           | python3 .github/scripts/board_backlog_lines.py >/dev/null \
           || echo "::warning::board-loop: backlog line $rid's proof note for PR #$rpr could not be recorded (specs/139 FR-010)."
-      elif [ -n "$rnot_proven" ]; then
-        jq -n --argjson issue "$backlog" --arg id "$rid" --arg detail "$rnot_proven" --arg url "$rproof_url" \
-          '{op: "note-proof", issue: $issue, line_id: $id, detail: $detail, url: $url}' \
-          | python3 .github/scripts/board_backlog_lines.py >/dev/null \
-          || echo "::warning::board-loop: backlog line $rid is ticked but its proof outcome ($rnot_proven) for PR #$rpr could not be recorded (specs/121 FR-011)."
       fi
       ;;
   esac

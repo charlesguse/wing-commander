@@ -1333,6 +1333,41 @@ def recovery_case_block(path=BOARD_LOOP):
     return None
 
 
+def recovery_tick_writes(requests):
+    """The backlog bodies written when the select job's logged JSON
+    `requests` run through this script's own main(), in order, against a
+    backlog holding the one claimed line; the last body is run once more, as a
+    retry would, and must be written no further."""
+    import contextlib
+    import io
+    import board_backlog_edit as bbe
+    parsed, decoder, rest = [], json.JSONDecoder(), requests.strip()
+    while rest.startswith("{"):
+        request, end = decoder.raw_decode(rest)
+        parsed.append(request)
+        rest = rest[end:].strip()
+    writes, store = [], {"body": "- [ ] a [wc:bl-0a1b2c3d in-progress]"}
+    saved = (bbe.gh_fetch, bbe.gh_write, bbe.gh_comment, sys.argv, sys.stdin)
+
+    def write(_issue, body):
+        store["body"] = body
+        writes.append(body)
+
+    bbe.gh_fetch, bbe.gh_write, bbe.gh_comment = lambda _i: store["body"], write, lambda _i, _b: None
+    sys.argv = ["board_backlog_lines.py"]
+    try:
+        for request in parsed + parsed[-1:]:
+            sys.stdin = io.StringIO(json.dumps(request))
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    bbl.main()
+                except SystemExit as exc:
+                    writes.append("exit {0}".format(exc.code))
+    finally:
+        bbe.gh_fetch, bbe.gh_write, bbe.gh_comment, sys.argv, sys.stdin = saved
+    return writes
+
+
 def tick_dispatch_errors(block=None):
     """Round 2 and the round-3 review of #1517: the recovery tick drives its
     proof run only when the tick printed "applied". Runs the select job's
@@ -1354,7 +1389,8 @@ def tick_dispatch_errors(block=None):
         'for _once in 1; do\n')
     errors = []
     # specs/121 FR-011: a tick recovered from a prove marker carries the
-    # outcome the prove job could not note; a proven one gets no note.
+    # outcome the prove job could not note, in the tick's own write; a proven
+    # one gets no note.
     noting = prelude.replace("cat >/dev/null;", 'cat >> "$CALLS";').replace("rproof=true", "rproof=false")
     for reason in ("nothing-reaches", ""):
         with tempfile.TemporaryDirectory(prefix="bbl-note-") as tmp:
@@ -1366,10 +1402,14 @@ def tick_dispatch_errors(block=None):
                             + block + "done\n"], env=env, capture_output=True, text=True, timeout=60)
             with open(calls, encoding="utf-8") as fh:
                 log = fh.read()
-        if (("note-proof" in log) != bool(reason) or reason not in log or "gh workflow run" in log
-                or ('"url": "https://run/1"' in log) != bool(reason)):
-            errors.append("board-loop.yml's recovery tick with a recorded proof outcome {0!r} asked for: "
-                          "{1!r}".format(reason, log[-300:]))
+        # One write carries both: a note written after the tick can fail, and
+        # a ticked line is never looked at again.
+        want = "- [x] a [wc:bl-0a1b2c3d fixed by #7 decided: merged; the merge run did not tick it{0}]{1}".format(
+            " not-proven: " + reason if reason else "", " [run](https://run/1)" if reason else "")
+        writes = recovery_tick_writes(log)
+        if writes != [want] or "gh workflow run" in log:
+            errors.append("board-loop.yml's recovery tick with a recorded proof outcome {0!r} wrote {1!r}, "
+                          "want the one write {2!r}; it asked for {3!r}".format(reason, writes, want, log[-400:]))
     for tick_out, want in (('"stand_down"', 0), ('"failed"', 0), ('"applied"', 1)):
         with tempfile.TemporaryDirectory(prefix="bbl-tick-") as tmp:
             calls = os.path.join(tmp, "calls")

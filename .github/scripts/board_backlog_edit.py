@@ -96,9 +96,18 @@ def _restore_args(spec):
     return option, int(answer) if answer.isdigit() else 0
 
 
-def _operations(op, line_id, detail, url="", marker=None):
+def _operations(op, line_id, detail, url="", marker=None, not_proven="", proof_url=""):
     """(apply_fn, verify_fn) for a named CLI operation. `marker` is the
-    line's newest loop marker, read by `release` (FR-015)."""
+    line's newest loop marker, read by `release` (FR-015). `not_proven` and
+    `proof_url` go with `tick-fixed`: a proof outcome already known is written
+    with the tick, because a ticked line is never looked at again and a
+    separate note that failed would leave it reading as proven (FR-011)."""
+    def tick_fixed(body):
+        ticked = bbl.tick(body, line_id, "fixed", detail)
+        if ticked is None or not not_proven:
+            return ticked
+        return bbl.note_proof(ticked, line_id, not_proven, proof_url)
+
     def release(body):
         if released(body):
             return body
@@ -131,7 +140,7 @@ def _operations(op, line_id, detail, url="", marker=None):
         "hold": (lambda b: bbl.annotate(b, line_id, "held", detail), "held", False),
         "route-proposal": (lambda b: bbl.annotate(b, line_id, "proposal", detail), "proposal", False),
         "tick-evidence": (lambda b: bbl.tick(b, line_id, "evidence", detail), "evidence", True),
-        "tick-fixed": (lambda b: bbl.tick(b, line_id, "fixed", detail), "fixed", True),
+        "tick-fixed": (tick_fixed, "fixed", True),
         "note-proof": (lambda b: bbl.note_proof(b, line_id, detail, url), "fixed", True),
         "release": (release, None, False),
         "recover-release": (recover_release, None, False),
@@ -167,8 +176,10 @@ def _operations(op, line_id, detail, url="", marker=None):
             return (line["detail"] or "") == bbl._sanitise(url)
         if op in ("answer", "ask-claimed"):
             return (line["detail"] or "") == bbl._sanitise(detail)
-        if op in ("progress", "hold", "route-proposal", "tick-evidence", "tick-fixed"):
+        if op in ("progress", "hold", "route-proposal", "tick-evidence"):
             return (line["detail"] or "") == bbl._sanitise(detail)
+        if op == "tick-fixed":
+            return (line["detail"] or "") == bbl.fixed_detail(bbl._sanitise(detail), not_proven)
         if op == "note-proof":
             # Only the note is ours to check; the `by #PR` part is kept.
             reason = bbl._sanitise(detail)
