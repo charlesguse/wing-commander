@@ -222,3 +222,8 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
 - [ ] MF-032 Change `quiet_days` from 2 to 3. Add a comment or test that states the roughly 47 hour age on a good day (feature health builds about 06:37 and reads the Board status body from 07:17 the day before, which carries the diagnosis built at 07:53 the day before that).
 - [ ] MF-033 Add a case in `verify-feature-diagnosis.py` that fails without the MF-032 change.
+
+## Phase 23: Maintainer Feedback (round 14)
+
+- [ ] MF-034 (FR-004) Change `diagnosis_snapshot()` to read completed runs of the default branch that carry the artifact, not only `status=success` runs. Then the records of runs that ended red but uploaded are linked, and the `Upload the status` comment is true. Re-check the comment wording.
+- [ ] MF-035 Add a case in `verify-feature-diagnosis.py` that fails without the MF-034 change.
