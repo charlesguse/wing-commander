@@ -170,3 +170,8 @@ MVP = Phases 1-4 (US1 + US2): a final round with memory that can reach `clean`. 
   An unexpected exception in compute() or review_finding() fails the whole prepare step instead of producing the failing approval-point finding the docstring promises.
 
   - .github/scripts/wc_approval_point.py
+
+## Phase 16: Convergence
+
+- [ ] T049 In job 5 (`disposition`) of `specs/062-lifecycle-review-gate/contracts/lifecycle-review-gate-workflow.md`, replace "files out-of-scope findings first raised this round" with the current rule: every outcome (clean, findings, undetermined, not-converging, budget-exhausted) files at most 3 open out-of-scope findings no earlier round filed, which ids earlier rounds filed is replayed from the confirmed records (`wc_lifecycle_final_round.to_file`), and the rest are filed by the next round; also say that recurrences read each round's fold state at that round's head per FR-012 (contradicts)
+- [ ] T050 In job 4 (`review`) of the same contract, state that when the read of an earlier round already reports `budget-exhausted` the shared reviewer is not dispatched and the PR goes to a person per FR-011 (partial)
