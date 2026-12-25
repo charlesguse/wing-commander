@@ -340,6 +340,13 @@ def removes(step_text, wanted):
     shell = _key(lines, "shell")
     if shell is not None and shell.strip("'\" ") not in _FAILING_SHELLS:
         guarded = True
+    # A relative target means the checkout only from the workspace root: a
+    # `working-directory:` elsewhere, or a `cd`/`pushd`/`popd` before the
+    # `rm`, makes it UNPROVEN, never REMOVES.
+    wd = _key(lines, "working-directory")
+    moved = wd is not None and _norm_target(_WS_SPELLINGS.sub(
+        WORKSPACE, wd.strip("'\" "))) not in (".", WORKSPACE)
+    absolute = {w for w in wanted if w.startswith((WORKSPACE, "/"))}
     found, depth, opaque = None, 0, False
     for line in _logical_lines(_run_script(lines)):
         parsed = _commands(_WS_SPELLINGS.sub(WORKSPACE, line))
@@ -362,7 +369,12 @@ def removes(step_text, wanted):
             if toks[:1] == ["set"] and (
                     "+e" in toks or ("+o" in toks and "errexit" in toks)):
                 opaque = True
+            if toks[:1] in (["cd"], ["pushd"], ["popd"]):
+                moved = True
             if not _is_target_rm(toks, wanted):
+                continue
+            if moved and not _is_target_rm(toks, absolute):
+                found = UNPROVEN
                 continue
             if not (guarded or opaque or depth or ops):
                 return REMOVES

@@ -784,6 +784,17 @@ class StepBeforeAgent(unittest.TestCase):
             '- run: |\n    rm -fr "${GITHUB_WORKSPACE}/work"', wanted),
             order.REMOVES)
 
+    def test_relative_removal_after_a_move_is_unproven(self):
+        wanted = order.targets("- uses: actions/checkout@v5\n  with:\n"
+                               "    path: work")
+        for text in ("- run: rm -rf work\n  working-directory: /tmp",
+                     "- run: |\n    cd /tmp\n    rm -rf work"):
+            self.assertEqual(order.removes(text, wanted), order.UNPROVEN,
+                             text)
+        self.assertEqual(order.removes(
+            "- run: |\n    cd /tmp\n    rm -rf $GITHUB_WORKSPACE/work",
+            wanted), order.REMOVES)
+
     def test_uses_text_in_a_string_is_not_a_checkout(self):
         # T-MF23 (c): only a real `uses:` key at the step's key column.
         self.assertEqual(self._evasion("string-uses"), 1)
