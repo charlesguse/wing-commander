@@ -1614,7 +1614,9 @@ def self_test():
     # a claim whose failed write ends the step green.
     pr_named = "board_item_marker.py --step prove \\\n  --outcome-reason x \\\n  --pr 7)\"\n"
     nested = "board_item_marker.py --step prove --outcome-reason \"$(jq -r .r)\" --pr 7)\"\n"
-    quoted = "board_item_marker.py\" --step prove --pr 7)\"\n"
+    # Beside a plain render, as in board-loop.yml, so only the misread fails.
+    quoted = ("board_item_marker.py --step proven)\"\n"
+              "board_item_marker.py\" --step prove --pr 7)\"\n")
     if not prove_marker_errors(quoted):
         print("::error::verify-board-backlog-lines --self-test: a snapshot-path prove render is not read")
         return 1
