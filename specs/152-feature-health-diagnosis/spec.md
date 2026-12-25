@@ -66,7 +66,7 @@ The diagnosis reads and records. It never re-runs, cancels, unpauses, labels, cl
 
 **Why this priority**: A watcher that acts on what it watches can make a stall worse, and Principle IX puts every durable write behind deterministic code.
 
-**Independent Test**: Run the diagnosis against fixtures with a called-out feature and confirm that the only writes it makes are the record and backlog line of FR-009, and that a fixture asking it to perform any other write is refused by the check of SC-005.
+**Independent Test**: Run the diagnosis against fixtures with a called-out feature and confirm that the only writes it makes are those FR-010 allows (the record and backlog line of FR-009, the episode record of FR-007 and the staleness comments of FR-015), and that a fixture asking it to perform any other write is refused by the check of SC-005.
 
 **Acceptance Scenarios**:
 
@@ -201,3 +201,6 @@ When feature health itself stops building, nothing is called out and nothing is 
 - Q: How does the record link appear on Board status? → A: A diagnosis block of Board status's own, written by its one writer, one line per feature with an open episode linking the newest record, also carrying the skipped, paused and cause-not-worked-out notices; spec 126's section and contract unchanged (FR-009).
 - Q: Does FR-012 depend on the #1654 row, and which threshold? → A: FR-012 owns the call-out at cadence plus one interval since the last good build (more than 2 days for a daily report), as one "Waiting on you" row per stale report, built only if not already on main and never a second one (FR-012).
 - Q: Does the diagnosis's kill switch stop the FR-015 check? → A: No; only `WING_COMMANDER_BOARD_STATUS_PAUSED` does. The check is its own job in the diagnosis's workflow (FR-013, FR-015, SC-008).
+
+[NEEDS CLARIFICATION: When the daily agent budget cannot cover every due feature, are the uncovered features' whole records deferred (with a 'deferred' notice in the Board status diagnosis block), or are their evidence records written the same day as cause-not-worked-out?]
+[NEEDS CLARIFICATION: Should FR-005 require that the agent's inputs are framed as untrusted data and that deterministic code validates its output before writing it into the record?]
