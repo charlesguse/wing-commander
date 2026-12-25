@@ -166,3 +166,9 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 - [ ] MF-005 (FR-004, FR-012) In `gather_one()`, stop dropping `cancelled` runs for a stale builder; any run after the last good build that did not build the report is the bad run; derive first bad run and commit range from it.
 - [ ] MF-006 Use the merge evidence audit's run titles so an hourly verdict run is not taken for the audit.
 - [ ] MF-007 Add a case with nightly cancelled runs that fails without the fix.
+
+## Phase 13: Maintainer Feedback (round 4)
+
+- [ ] MF-008 (FR-012) In `compute_due()`, do not set state to `quiet` for a stale builder even when the newest report says quiet.
+- [ ] MF-009 Stale builder with a run since its last good build carries failing evidence; without one, not-running evidence.
+- [ ] MF-010 Add a failing-without-fix case (merge evidence audit reported quiet while stale).
