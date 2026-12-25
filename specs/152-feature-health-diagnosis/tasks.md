@@ -172,3 +172,9 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 - [ ] MF-008 (FR-012) In `compute_due()`, do not set state to `quiet` for a stale builder even when the newest report says quiet.
 - [ ] MF-009 Stale builder with a run since its last good build carries failing evidence; without one, not-running evidence.
 - [ ] MF-010 Add a failing-without-fix case (merge evidence audit reported quiet while stale).
+
+## Phase 14: Maintainer Feedback (round 5)
+
+- [ ] MF-011 (FR-004) For `quiet`, read commits since the last output signal, not the last run.
+- [ ] MF-012 (FR-004) For `quiet` and `not running`, limit commit reads to the feature's own workflow or script files.
+- [ ] MF-013 Add cases: hourly loop silent for three days lists the breaking commit; unrelated commits are excluded.
