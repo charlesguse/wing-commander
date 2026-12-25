@@ -122,3 +122,9 @@ MVP = Phases 1-4 (US1 + US2): a final round with memory that can reach `clean`. 
 ## Phase 12: Maintainer feedback (PR #1671, MF-005)
 
 - [ ] T043 In `finalize_round` of `.github/scripts/wc_shared_review.py`, for kind `final`, read a `negative` purpose answer as `upheld` when every requirement the checking job named (in `unmet` / `cannot_meet_before_merge`) was moved to `deferred`, and add a note to the round record saying so. A `negative` answer that names no requirement stays `findings`. Add tests for both cases, the first failing on the current code (MF-005, FR-004, FR-005)
+
+## Phase 13: Maintainer feedback (PR #1671, MF-006 to MF-008)
+
+- [ ] T044 In `.github/workflows/shared-pr-reviewer.yml`, run `wing-commander-metrics-summary` after the find agent and after the check agent, for every kind and also when the agent failed (`!cancelled()`), and upload each record under its own `metrics-record-...` artifact name, with `continue-on-error: true` so metrics never change a round's result (MF-006)
+- [ ] T045 Add `.github/workflows/shared-pr-reviewer.yml` to `sweep-workflow-paths` in `.github/workflows/wing-commander-metrics-persist.yml`; keep Gate 79 green and make sure the `SWEEP_ONLY` comment in `.github/scripts/verify-metrics-wrapper-trigger-drops-watchdog.py` matches (MF-007)
+- [ ] T046 Correct the `report` cost line ("Cost: in the shared reviewer's run") so it points at the cost that run now records, and run the `review-step-gating` skill on the steps T044 adds (MF-008)
