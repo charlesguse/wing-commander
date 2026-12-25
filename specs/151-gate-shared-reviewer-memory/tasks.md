@@ -77,7 +77,7 @@ Guidance (prose, not tasks): the implement stage runs only the gates for the fil
 - [x] T028 [US4] Make `wc_convergence` read shared round records for `final` PRs with the FR-008 counting rules and carry `diff_lines`/`diff_fp` into the final round record, measured by `wc_convergence`'s own functions, in `.github/scripts/wc_convergence.py` and `.github/scripts/wc_shared_review.py`
 - [ ] T029 [US4] Implement the single-sourced budget check (hand-off record, no agent run) used by `prepare`, the hand-off and the gate's re-selection, in `.github/scripts/wc_shared_review.py`, `.github/workflows/shared-pr-reviewer.yml` and `.github/workflows/lifecycle-review-gate.yml` (FR-011)
 - [ ] T030 [US4] Refuse `final` rounds in `prepare` while `WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED` or `WING_COMMANDER_SHARED_REVIEWER_PAUSED` is set, naming the switch; the gate treats the PR as paused, in `.github/workflows/shared-pr-reviewer.yml`, `.github/workflows/wing-commander-shared-pr-reviewer.yml` and `.github/workflows/lifecycle-review-gate.yml` (FR-016)
-- [ ] T031 [US4] Point `final` rounds at the shared find/check model and turn variables (Sonnet, 40 turns) and remove every read of `WING_COMMANDER_LIFECYCLE_REVIEW_GATE_MODEL` from `.github/workflows/lifecycle-review-gate.yml`; amend the model and turn lines of `specs/062-lifecycle-review-gate/contracts/review-and-findings.md` (FR-017)
+- [x] T031 [US4] Point `final` rounds at the shared find/check model and turn variables (Sonnet, 40 turns) and remove every read of `WING_COMMANDER_LIFECYCLE_REVIEW_GATE_MODEL` from `.github/workflows/lifecycle-review-gate.yml`; amend the model and turn lines of `specs/062-lifecycle-review-gate/contracts/review-and-findings.md` (FR-017)
 
 ## Phase 7: Polish and cross-cutting
 

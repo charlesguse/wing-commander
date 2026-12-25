@@ -839,14 +839,16 @@ jobs:
         id: review-ceiling
         uses: ./.wc-pristine-repo/.github/actions/wing-commander-turn-ceiling
         with:
-          intended-turns: 30
+          intended-turns: ${{ vars.WING_COMMANDER_SHARED_REVIEW_FIND_MAX_TURNS || '40' }}
 
       # contracts/review-and-findings.md: constitution II -- implementation
-      # weight, not the specification premium tier.
+      # weight, not the specification premium tier. A final PR's round uses
+      # the shared reviewer's find model and turn variables (spec 151
+      # FR-017); WING_COMMANDER_LIFECYCLE_REVIEW_GATE_MODEL is retired.
       - name: Resolve reviewer model
         id: model
         env:
-          MODEL_VAR: ${{ vars.WING_COMMANDER_LIFECYCLE_REVIEW_GATE_MODEL }}
+          MODEL_VAR: ${{ vars.WING_COMMANDER_SHARED_REVIEW_FIND_MODEL }}
         run: |
           set -uo pipefail
           echo "model=${MODEL_VAR:-claude-sonnet-5-5}" >> "$GITHUB_OUTPUT"
@@ -982,7 +984,7 @@ jobs:
         if: always() && steps.reviewer.outcome != 'skipped'
         uses: ./.wc-pristine-repo/.github/actions/wing-commander-agent-verdict
         with:
-          intended-turns: 30
+          intended-turns: ${{ vars.WING_COMMANDER_SHARED_REVIEW_FIND_MAX_TURNS || '40' }}
           run-label: reviewer
 
       - name: Agent run metrics summary (reviewer)
@@ -992,7 +994,7 @@ jobs:
         uses: ./.wc-pristine-repo/.github/actions/wing-commander-metrics-summary
         with:
           model: ${{ steps.model.outputs.model }}
-          max-turns: 30
+          max-turns: ${{ vars.WING_COMMANDER_SHARED_REVIEW_FIND_MAX_TURNS || '40' }}
           ceiling: ${{ steps.review-ceiling.outputs.ceiling }}
           run-label: reviewer
           verdict: ${{ steps.review-verdict.outputs.verdict }}

@@ -2,13 +2,14 @@
 
 ## Reviewer step
 
-- **Model**: `vars.WING_COMMANDER_LIFECYCLE_REVIEW_GATE_MODEL`, default
-  `claude-sonnet-5` (constitution II — implementation-weight; the review
-  elaborates an already-implemented PR, the same weight class planning
-  and task generation occupy, not the specification premium tier).
-- **Turn budget**: `wing-commander-turn-ceiling`, `intended-turns: 30`
-  (matching `board-loop.yml`'s reviewer — no reason for a different
-  ceiling; FR-009).
+- **Model**: the shared reviewer's find model,
+  `vars.WING_COMMANDER_SHARED_REVIEW_FIND_MODEL`, default
+  `claude-sonnet-5-5` (constitution II — implementation-weight; spec 151
+  FR-017). `WING_COMMANDER_LIFECYCLE_REVIEW_GATE_MODEL` is retired: nothing
+  reads it.
+- **Turn budget**: `wing-commander-turn-ceiling`, `intended-turns` from
+  `vars.WING_COMMANDER_SHARED_REVIEW_FIND_MAX_TURNS`, default 40 (the
+  shared reviewer's; spec 151 FR-017).
 - **Tool allowlist**: `Skill,Read,Grep,Glob,Bash(python3 -I
   <pristine>/scripts/git_read.py:*),Bash(cat:*)`;
   disallowed: `WebSearch,WebFetch,Write,Edit,Bash(git:*),Bash(cd:*),
