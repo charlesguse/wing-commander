@@ -672,6 +672,77 @@ def check_board_status(problems):
             problems.append("board-status/diagnosis-block: lacks {0}".format(needle))
 
 
+def check_round_fixes(problems):
+    """MF-028..MF-035: stale evidence read back to the last good build, script
+    paths from the workflows, the diagnosis's quiet_days, completed runs."""
+    import wc_board_status as bs
+
+    # MF-028/MF-029: the last good run is on page 2; a bound hit is labelled.
+    def run(i, day, conclusion):
+        t = "2026-12-{0:02d}T05:00:00Z".format(day)
+        return {"id": i, "html_url": "https://example.test/runs/{0}".format(i), "created_at": t,
+                "run_started_at": t, "conclusion": conclusion}
+    entry = {"workflows": [{"file": "w.yml"}]}
+    due = {"feature": "demo", "state": "stale", "called_out_since": "2026-12-25", "last_good_at": "2026-12-01T05:00:00Z"}
+    now = datetime.datetime(2026, 12, 25)
+    pages = {1: [run(10 + d, d, "failure") for d in range(20, 2, -1)], 2: [run(2, 2, "failure"), run(1, 1, "success")]}
+
+    def paged(path, method=None, fields=None):
+        if "/runs?" in path:
+            page = int(path.split("&page=")[1]) if "&page=" in path else 1
+            return {"workflow_runs": pages.get(page, [])}
+        if "/jobs" in path:
+            return {"jobs": []}
+        return []
+    ev = fd.gather_one(entry, due, "own/repo", now, paged)
+    if (ev.get("last_good") or {}).get("id") != 1 or (ev.get("first_bad") or {}).get("id") != 2:
+        problems.append("round-fixes/stale-paging: last good {0}, first bad {1}; want runs 1 and 2 read from page 2".format(
+            (ev.get("last_good") or {}).get("id"), (ev.get("first_bad") or {}).get("id")))
+    pages[2] = [run(2, 2, "failure")]  # the last good run is never reached
+    ev = fd.gather_one(entry, due, "own/repo", now, paged)
+    text = "\n".join(fd.render_evidence(ev))
+    if "Oldest failing run read" not in text or "First bad run" in text:
+        problems.append("round-fixes/stale-bound: a bound hit before the last good run must say 'Oldest failing run read'")
+
+    # MF-030/MF-031: the script list comes from the workflow files.
+    got = fd.workflow_scripts(["wing-commander-feature-diagnosis.yml"])
+    if ".github/scripts/wc_feature_diagnosis.py" not in got:
+        problems.append("round-fixes/scripts: workflow_scripts() missed a script the workflow runs: {0}".format(got))
+    asked = []
+
+    def quiet_gh(path, method=None, fields=None):
+        if "/runs" in path:
+            return {"workflow_runs": [run(9, 24, "success")]}
+        if "/commits" in path:
+            asked.append(path)
+            return []
+        return []
+    fd.gather_one({"workflows": [{"file": "wing-commander-feature-diagnosis.yml"}]},
+                  {"feature": "demo", "state": "not running", "last_signal": "last output 2026-12-22"},
+                  "own/repo", now, quiet_gh)
+    if not any("path=.github/scripts/wc_feature_diagnosis.py" in p for p in asked):
+        problems.append("round-fixes/scripts: a not-running feature's script commits were not read")
+
+    # MF-032/MF-033: about 47 hours old on a good day (feature health builds
+    # ~06:37, reads Board status from 07:17 the day before, which carries the
+    # diagnosis built ~07:53 the day before that), so 2 days would flap.
+    registry = json.loads(open(os.path.join(HERE, "feature-health-registry.json"), encoding="utf-8").read())
+    diag = next((e for e in registry if e["name"] == "feature diagnosis"), {})
+    if diag.get("quiet_days") != 3:
+        problems.append("round-fixes/quiet-days: the diagnosis's quiet_days is {0}, want 3 (a good day's signal is ~47 hours old)".format(
+            diag.get("quiet_days")))
+
+    # MF-034/MF-035: completed runs, so a run that ended red after uploading is read.
+    urls = []
+
+    def snap_gh(path, method=None, fields=None):
+        urls.append(path)
+        return {"workflow_runs": []}
+    bs.diagnosis_snapshot("own/repo", gh_obj=snap_gh)
+    if not urls or "status=completed" not in urls[0] or "status=success" in urls[0]:
+        problems.append("round-fixes/snapshot: diagnosis_snapshot() must read completed runs, got {0}".format(urls[:1]))
+
+
 def check_workflow_text(text, problems, label):
     doc = yaml.safe_load(text)
     for job, allowed in ALLOWED_WRITES.items():
@@ -767,7 +838,7 @@ def self_check(problems):
 def main():
     problems = []
     for check in (check_sequences, check_evidence, check_stale_evidence, check_episodes, check_agent, check_stale,
-                  check_enrich, check_runtime, check_builder_reading, check_quiet_commits, check_diagnosis_signal, check_record_limits, check_backlog_result, check_single_home, check_board_status, check_workflow, self_check):
+                  check_enrich, check_runtime, check_builder_reading, check_quiet_commits, check_diagnosis_signal, check_record_limits, check_backlog_result, check_single_home, check_board_status, check_round_fixes, check_workflow, self_check):
         try:
             check(problems)
         except Exception as exc:  # noqa: BLE001 -- a crashing check is a finding

@@ -28,6 +28,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+STALE_MAX_PAGES = 5  # run pages read back to a stale builder's last good build
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
@@ -346,8 +347,9 @@ def render_evidence(ev):
         out.append("- Last good run: [{0}]({1}) started {2}".format(ev["last_good"]["id"], ev["last_good"]["url"],
                                                                      ev["last_good"]["start"]))
     if ev.get("first_bad"):
-        out.append("- First bad run: [{0}]({1}) started {2}".format(ev["first_bad"]["id"], ev["first_bad"]["url"],
-                                                                     ev["first_bad"]["start"]))
+        out.append("- {0}: [{1}]({2}) started {3}".format(
+            "Oldest failing run read" if ev.get("oldest_failing_read") else "First bad run",
+            ev["first_bad"]["id"], ev["first_bad"]["url"], ev["first_bad"]["start"]))
     for key, label in (("jobs_good", "Jobs, last good run"), ("jobs_bad", "Jobs, first bad run")):
         if ev.get(key):
             out.append("- {0}: ".format(label) + "; ".join(
@@ -555,6 +557,31 @@ def _run_ref(run):
             "conclusion": run.get("conclusion") or "other"}
 
 
+_SCRIPT_REF = re.compile(r"(?:\./)?\.github/(scripts|actions)/([A-Za-z0-9_./-]+)")
+
+
+def workflow_scripts(workflows, root=None):
+    """Every `.github/scripts/<name>` and `./.github/actions/<name>` the
+    feature's workflow files in the checkout reference (FR-004). The list is
+    read from the workflows, so the registry carries no second hand-kept one."""
+    root = root or os.path.dirname(os.path.dirname(HERE))
+    found = []
+    for w in workflows:
+        try:
+            with open(os.path.join(root, ".github", "workflows", w), encoding="utf-8") as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        for kind, rest in _SCRIPT_REF.findall(text):
+            rest = rest.rstrip("./-")
+            if kind == "actions":
+                rest = "/".join(rest.split("/")[:1])
+            path = ".github/{0}/{1}".format(kind, rest)
+            if path not in found:
+                found.append(path)
+    return found
+
+
 def gather_one(entry, due, repo, now, gh, default_branch="main"):
     """Evidence for one due feature, using only the workflow that made the
     feature called out (spec 126 FR-018). Each failed read becomes an
@@ -587,6 +614,27 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
             file = f
     ev["workflow"] = file
     runs = runs_by_file.get(file, [])
+    good_at = due.get("last_good_at")
+    if state == "stale" and good_at and runs:
+        # Read further pages back to the builder's last good build, bounded
+        # (FR-004, FR-012); past the bound the first bad run is only the
+        # oldest failing run read.
+        def started(r):
+            return r.get("run_started_at") or r["created_at"]
+        seen = {r["id"] for r in runs}
+        page = 1
+        while started(runs[-1]) > good_at and page < STALE_MAX_PAGES:
+            page += 1
+            more = attempt("runs of {0}, page {1}".format(file, page), lambda p=page: gh(
+                "repos/{0}/actions/workflows/{1}/runs?status=completed&per_page=100&page={2}".format(
+                    repo, file, p)).get("workflow_runs") or [], [])
+            more = [r for r in more if r["id"] not in seen]
+            if not more:
+                break
+            seen.update(r["id"] for r in more)
+            runs = sorted(runs + more, key=started, reverse=True)
+        if started(runs[-1]) > good_at:
+            ev["oldest_failing_read"] = True
     qualifying = [r for r in runs if r.get("conclusion") not in ("skipped", "cancelled", "neutral")]
     commits_since = None
     if state == "stale":
@@ -650,7 +698,7 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
             path += "&until={0}".format(commits_until)
         if state in ("quiet", "not running"):
             # Only commits to the feature's own workflow or script files (FR-004).
-            own_files = [".github/workflows/" + w for w in workflows] + list(entry.get("scripts") or [])
+            own_files = [".github/workflows/" + w for w in workflows] + workflow_scripts(workflows)
 
             def own_commits():
                 seen, merged = set(), []
@@ -857,6 +905,9 @@ def cmd_due(a, repo, environ):
     for d in plan["due"]:
         d["workflow_or_stage"] = next((w["file"] for e in registry if e["name"] == d["feature"] for w in e["workflows"]), "")
     enrich_due(plan["due"], sorted((r for r in reports if r), key=lambda r: r["date"], reverse=True))
+    for d in plan["due"]:
+        if d.get("state") == "stale" and stale.get(d["feature"]):
+            d["last_good_at"] = stale[d["feature"]]
     plan["agent_features"] = pick(plan["due"])
     plan["agent_may_run"] = bool(plan["due"]) and not plan["paused"]
     if plan["agent_may_run"]:

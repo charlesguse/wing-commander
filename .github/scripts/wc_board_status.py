@@ -1132,10 +1132,12 @@ def diagnosis_block(ds):
 
 def diagnosis_snapshot(repo, gh_obj=None, download=None):
     """The newest diagnosis status artifact, or None when the workflow has
-    never produced one; {"status": "unreadable"} when it cannot be read."""
+    never produced one; {"status": "unreadable"} when it cannot be read.
+    Reads completed runs, not only successful ones: a run that ended red after
+    uploading the status still carries the records that landed (MF-034)."""
     gh_obj = gh_obj or _gh_obj
     try:
-        runs = gh_obj("repos/{0}/actions/workflows/{1}/runs?status=success&per_page=10".format(
+        runs = gh_obj("repos/{0}/actions/workflows/{1}/runs?status=completed&per_page=10".format(
             repo, DIAGNOSIS_WORKFLOW)).get("workflow_runs") or []
         for run in runs:
             arts = gh_obj("repos/{0}/actions/runs/{1}/artifacts".format(repo, run["id"])).get("artifacts") or []
