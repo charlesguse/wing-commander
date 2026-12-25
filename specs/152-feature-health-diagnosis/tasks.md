@@ -189,3 +189,8 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 - [ ] MF-016 (FR-005, FR-008) Cap list lengths so a record stays under 65,536 characters, stating how many items were left out.
 - [ ] MF-017 `post_records()` continues with remaining records when one cannot be posted, saves the episode record, and ends the run red.
 - [ ] MF-018 Add cases for an oversized record and a refused post followed by a good record.
+
+## Phase 17: Maintainer Feedback (round 8)
+
+- [ ] MF-019 Replace `"signal": null` on the diagnosis's registry entry with a signal only the diagnosis produces (e.g. date of the status it last built, shown in the diagnosis block) and a short `quiet_days`.
+- [ ] MF-020 Add a case where the diagnosis stops building while the staleness run stays green; it must read as quiet.
