@@ -56,6 +56,14 @@ class StepIdent(unittest.TestCase):
                          [("one", "a"), ("two", "b")])
 
 
+class ReusableCall(unittest.TestCase):
+    def test_matrix_steps_key_is_not_a_step_list(self):
+        text = ("on: push\njobs:\n  call:\n    uses: ./.github/workflows/x.yml\n"
+                "    strategy:\n      matrix:\n        steps:\n"
+                "          - a\n          - b\n")
+        self.assertIsNone(loc.job_steps(text, "call"))
+
+
 class JobKeysAfterSteps(unittest.TestCase):
     # T-MF141: a job-level key written after `steps:` is the job's.
     TEXT = ("on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n"
