@@ -165,3 +165,6 @@ The owner keeps the guard that stops a final PR from consuming rounds without pr
 - Old gate round records are not migrated (FR-010): their fingerprint identity cannot be mapped onto the shared reviewer's identity reliably, and a fresh memory per PR costs at most one round.
 - Turning on `WING_COMMANDER_LIFECYCLE_AUTO_MERGE` remains the owner's decision after this lands; this feature only removes the blocker.
 - Spec, plan and board-loop review moves remain separate proposals.
+
+[NEEDS CLARIFICATION: On a final PR, which findings does the not-converging self-inflicted (attribution) rule read: only the round's newly upheld or reopened in-scope findings, the same set as the count, or every open in-scope finding after the round?]
+[NEEDS CLARIFICATION: After the move, which model and turn limits does a final-PR round use, and what becomes of WING_COMMANDER_LIFECYCLE_REVIEW_GATE_MODEL?]
