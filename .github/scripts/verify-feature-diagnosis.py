@@ -168,6 +168,28 @@ def check_evidence(problems):
             problems.append("evidence/unreadable: no last readable build")
 
 
+def check_stale_evidence(problems):
+    """FR-004, FR-012 (MF-005, MF-007, MF-009): a stale builder whose nightly
+    runs were all cancelled carries failing evidence naming the first
+    cancelled run after the last good build; with no run since, not-running."""
+    def run(i, day, conclusion):
+        return {"id": i, "html_url": "https://example.test/runs/{0}".format(i), "created_at": "2026-12-{0:02d}T05:00:00Z".format(day),
+                "run_started_at": "2026-12-{0:02d}T05:00:00Z".format(day), "conclusion": conclusion}
+    entry = {"workflows": [{"file": "w.yml"}]}
+    due = {"feature": "demo", "state": "stale", "called_out_since": "2026-12-25"}
+    now = datetime.datetime(2026, 12, 25)
+    base = {"/jobs": {"jobs": []}, "/commits": [], "/pulls": []}
+    since = dict(base, **{"workflows/w.yml/runs": {"workflow_runs": [run(1, 1, "success"), run(2, 10, "cancelled"), run(3, 11, "cancelled")]}})
+    ev = fd.gather_one(entry, due, "own/repo", now, stub_gh(since))
+    if (ev.get("first_bad") or {}).get("id") != 2 or (ev.get("last_good") or {}).get("id") != 1:
+        problems.append("stale-evidence/cancelled: first bad {0}, last good {1}; want run 2 after run 1".format(
+            (ev.get("first_bad") or {}).get("id"), (ev.get("last_good") or {}).get("id")))
+    none_since = dict(base, **{"workflows/w.yml/runs": {"workflow_runs": [run(1, 1, "success")]}})
+    ev = fd.gather_one(entry, due, "own/repo", now, stub_gh(none_since))
+    if ev.get("first_bad") or not ev.get("missed_cadence"):
+        problems.append("stale-evidence/no-run-since: want not-running evidence")
+
+
 def check_episodes(problems):
     for name, case in load("episodes", "cases.json").items():
         eps, status = fd.read_episodes(case["raw"], case["markers"])
@@ -202,6 +224,24 @@ def check_episodes(problems):
     fd.post_records(plan["due"], {}, None, "owner", io, plan["episodes"], agent_ran=False)
     if not io.saves or "demo" not in io.saved:
         problems.append("episodes/first-run: the episode record was not saved")
+    # FR-002 (MF-021): a manual build after the scheduled one is one day.
+    manual = {"date": "2026-12-24", "states": {"demo": {"state": "failing", "reason": ""}}}
+    same_day = fd.plan_run(None, "none", [manual, dict(manual)], set())
+    if same_day["due"]:
+        problems.append("episodes/same-day: two builds on one day were counted as two consecutive daily builds")
+    # FR-012 (MF-008, MF-010): a stale builder read quiet is still stale.
+    quiet = {"date": "2026-12-24", "states": {"merge evidence audit": {"state": "quiet", "reason": "no output"}}}
+    quiet2 = {"date": "2026-12-23", "states": {"merge evidence audit": {"state": "quiet", "reason": "no output"}}}
+    sq = fd.plan_run(None, "none", [quiet, quiet2], {"merge evidence audit"}, today="2026-12-25")
+    if [d["state"] for d in sq["due"]] != ["stale"]:
+        problems.append("episodes/stale-quiet: a stale builder reported quiet must be diagnosed as stale, got {0}".format(
+            [d["state"] for d in sq["due"]]))
+    # FR-004 (MF-022): a stale builder's episode starts the day it was first seen stale.
+    old = {"date": "2026-12-20", "states": {}}
+    seen = fd.plan_run(None, "none", [old], {"feature health"}, today="2026-12-25")
+    if [d["called_out_since"] for d in seen["due"]] != ["2026-12-25"]:
+        problems.append("episodes/stale-start: the episode did not start on the day the builder was first seen stale: {0}".format(
+            seen["due"]))
     # an evidence item that cannot be read never reads as complete
     ev = {"unreadable_items": [{"item": "commits", "reason": "refused"}]}
     if "unreadable: commits — refused" not in fd.render_record(
@@ -621,7 +661,7 @@ def self_check(problems):
 
 def main():
     problems = []
-    for check in (check_sequences, check_evidence, check_episodes, check_agent, check_stale,
+    for check in (check_sequences, check_evidence, check_stale_evidence, check_episodes, check_agent, check_stale,
                   check_enrich, check_runtime, check_record_limits, check_backlog_result, check_single_home, check_board_status, check_workflow, self_check):
         try:
             check(problems)

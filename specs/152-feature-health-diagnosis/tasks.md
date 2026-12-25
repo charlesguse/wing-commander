@@ -163,15 +163,15 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
 ## Phase 12: Maintainer Feedback (round 3)
 
-- [ ] MF-005 (FR-004, FR-012) In `gather_one()`, stop dropping `cancelled` runs for a stale builder; any run after the last good build that did not build the report is the bad run; derive first bad run and commit range from it.
+- [x] MF-005 (FR-004, FR-012) In `gather_one()`, stop dropping `cancelled` runs for a stale builder; any run after the last good build that did not build the report is the bad run; derive first bad run and commit range from it.
 - [ ] MF-006 Use the merge evidence audit's run titles so an hourly verdict run is not taken for the audit.
-- [ ] MF-007 Add a case with nightly cancelled runs that fails without the fix.
+- [x] MF-007 Add a case with nightly cancelled runs that fails without the fix.
 
 ## Phase 13: Maintainer Feedback (round 4)
 
-- [ ] MF-008 (FR-012) In `compute_due()`, do not set state to `quiet` for a stale builder even when the newest report says quiet.
-- [ ] MF-009 Stale builder with a run since its last good build carries failing evidence; without one, not-running evidence.
-- [ ] MF-010 Add a failing-without-fix case (merge evidence audit reported quiet while stale).
+- [x] MF-008 (FR-012) In `compute_due()`, do not set state to `quiet` for a stale builder even when the newest report says quiet.
+- [x] MF-009 Stale builder with a run since its last good build carries failing evidence; without one, not-running evidence.
+- [x] MF-010 Add a failing-without-fix case (merge evidence audit reported quiet while stale).
 
 ## Phase 14: Maintainer Feedback (round 5)
 
@@ -197,9 +197,9 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
 ## Phase 18: Maintainer Feedback (round 9)
 
-- [ ] MF-021 (FR-002) `read_reports()` keeps the newest report per day so a manual build after the scheduled one is not counted as two consecutive daily builds.
-- [ ] MF-022 (FR-004) A stale builder's episode starts on the day the diagnosis first saw it stale, not the older report's date.
-- [ ] MF-023 Add cases for both that fail without the fixes.
+- [x] MF-021 (FR-002) `read_reports()` keeps the newest report per day so a manual build after the scheduled one is not counted as two consecutive daily builds.
+- [x] MF-022 (FR-004) A stale builder's episode starts on the day the diagnosis first saw it stale, not the older report's date.
+- [x] MF-023 Add cases for both that fail without the fixes.
 
 ## Phase 19: Maintainer Feedback (round 10)
 

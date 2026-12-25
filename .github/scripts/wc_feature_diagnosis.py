@@ -122,7 +122,7 @@ def dump_episodes(episodes):
     return json.dumps({"version": 1, "episodes": episodes}, indent=1, sort_keys=True) + "\n"
 
 
-def apply_build(episodes, report, stale):
+def apply_build(episodes, report, stale, today=None):
     """One build's effect on the episodes (FR-006), in place. Idempotent per
     build date through `last_build`. `stale` is the set of features whose
     builder is stale: staleness counts as called out and its builds do not
@@ -136,7 +136,9 @@ def apply_build(episodes, report, stale):
             continue
         if name in stale:
             if ep is None:
-                ep = episodes[name] = new_episode(date, "stale")
+                # The episode starts the day the diagnosis first saw the
+                # builder stale, not on an older report's date (FR-004).
+                ep = episodes[name] = new_episode(today or date, "stale")
             ep.update(stale=True, clean_builds=0, last_build=date)
             continue
         if ep is not None:
@@ -178,8 +180,15 @@ def compute_due(episodes, reports, stale, fresh=False):
         twice = (len(newest) == 2 and all(called_out(r, name) in DIAGNOSABLE for r in newest))
         if not (is_stale or twice):
             continue
-        state = called_out(newest[0], name) if newest and called_out(newest[0], name) in DIAGNOSABLE else (
-            "stale" if is_stale else ep["state"])
+        # A stale builder is "stale" even when its newest report says quiet:
+        # the report is old, and "quiet" would send the evidence to the wrong
+        # reading (FR-012).
+        if is_stale:
+            state = "stale"
+        elif newest and called_out(newest[0], name) in DIAGNOSABLE:
+            state = called_out(newest[0], name)
+        else:
+            state = ep["state"]
         due.append({"feature": name, "state": state, "called_out_since": ep["start"],
                     "reason": "stale" if is_stale and not twice else "two-build", "fresh": bool(fresh)})
     return due
@@ -218,12 +227,15 @@ def plan_run(raw_episodes, markers_status, reports, stale, paused=False, fresh=F
         return {"skip": {"why": status, "last_good_run": last_good_run}, "paused": False,
                 "due": [], "episodes": None}
     reports = [r for r in reports if r]
-    reports.sort(key=lambda r: r["date"], reverse=True)
+    reports.sort(key=lambda r: r["date"], reverse=True)  # stable: newest run first within a day
+    # One build per day: a manual build after the scheduled one is the same
+    # day's reading, not a second consecutive daily build (FR-002).
+    reports = list({r["date"]: r for r in reversed(reports)}.values())[::-1]
     reports_ok = len(reports) >= 1
     eps = json.loads(json.dumps(eps))
     if reports_ok:
         for report in reversed(reports[:2]):
-            apply_build(eps, report, stale)
+            apply_build(eps, report, stale, today)
         due = compute_due(eps, reports, stale, fresh)
         skip = None
     else:
@@ -573,6 +585,11 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
     runs = runs_by_file.get(file, [])
     qualifying = [r for r in runs if r.get("conclusion") not in ("skipped", "cancelled", "neutral")]
     commits_since = None
+    if state == "stale":
+        # A stale builder's nightly runs may all be cancelled; a run after the
+        # last good build that did not build the report is the bad run, so
+        # cancelled and skipped runs stay in (FR-004, FR-012).
+        qualifying = [r for r in runs if r.get("conclusion") is not None]
     if state == "failing" or (state == "stale" and qualifying and (qualifying[0].get("conclusion") != "success")):
         good = next((r for r in qualifying if r["conclusion"] == "success"), None)
         bad = [r for r in qualifying if r["conclusion"] != "success"]
@@ -734,8 +751,8 @@ def read_reports(gh, repo, limit=2):
         import zipfile
         with zipfile.ZipFile(io.BytesIO(r.stdout)) as z:
             report = parse_report(z.read(z.namelist()[0]).decode("utf-8"))
-        if report:
-            out.append(report)
+        if report and report["date"] not in {r["date"] for r in out}:
+            out.append(report)  # runs come newest first: the first of a day is its newest
         if len(out) >= limit:
             break
     return out
