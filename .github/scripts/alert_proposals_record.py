@@ -155,28 +155,9 @@ def main(argv=None, env=None):
     n = counts(sel["skipped"], outcomes)
     if n["failures"]:
         # FR-012b: the record above is kept, so the retry count survives.
-        # A publish-failed class changes no record, so it never settles.
+        # What the next run does with each class is in docs/reference.md.
         status = 1
-        unpublished = sum(o["outcome"] == "publish-failed" for o in outcomes)
-        if n["failures"] > unpublished:
-            # `failure` also covers a branch publish may not push (T-MF161)
-            # and a publish that never finished (missing_outcomes).
-            # A second failure has settled the class above: no retry follows.
-            failed = {(o["class_key"], o["fingerprint"]) for o in outcomes
-                      if o["outcome"] == "failure"}
-            spent = sum(e["state"] == "settled" for e in record["classes"]
-                        if (e["class_key"], e["fingerprint"]) in failed)
-            note += ("**FAILED**: {0} class(es) counted as failed (no usable "
-                     "or proven proposal, a branch that moved or holds "
-                     "another commit, or an unfinished publish): {1} on a "
-                     "first failure, to be retried once; {2} on a second, "
-                     "now settled as needs the owner and not "
-                     "retried\n".format(n["failures"] - unpublished,
-                                        len(failed) - spent, spent))
-        if unpublished:
-            note += ("**FAILED**: {0} class(es) could not be published (a "
-                     "git or gh call failed); no failure is counted and "
-                     "each is retried on the next run\n".format(unpublished))
+        note += "**FAILED**: {0} class(es) failed\n".format(n["failures"])
     emit(alert_proposal.assert_no_alert_numbers(
         render(n, sel["skipped"]) + note), env)
     return status

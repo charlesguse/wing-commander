@@ -1763,24 +1763,16 @@ class Record(unittest.TestCase):
         def outcome(c, out):
             return {"class_key": c["class_key"],
                     "fingerprint": c["fingerprint"], "outcome": out}
-        # The summary's promise matches the record: a `failure` is counted
-        # and settles on the second; a `publish-failed` changes no record.
-        for bad, says, states in (
-                # T-MF161: a foreign commit or a lost lease is a `failure`.
-                ("failure", "a branch that moved or holds another commit, "
-                 "or an unfinished publish): 1 on a first failure, to be "
-                 "retried once; 0 on a second",
+        # A `failure` is counted in the record; a `publish-failed` is not.
+        for bad, states in (
+                ("failure",
                  {a["class_key"]: "settled", b["class_key"]: "failed"}),
-                ("publish-failed", "(a git or gh call failed); no failure is "
-                 "counted",
-                 {a["class_key"]: "settled"})):
+                ("publish-failed", {a["class_key"]: "settled"})):
             record, summ = self._run_record(
                 [a, b], [outcome(a, "needs-owner"), outcome(b, bad)], rc=1)
             self.assertEqual({e["class_key"]: e["state"]
                               for e in record["classes"]}, states)
-            self.assertEqual(summ.count("**FAILED**: 1 class(es)"), 1, summ)
-            self.assertIn(says, summ)
-            self.assertEqual("on a first failure" in summ, bad == "failure", summ)
+            self.assertIn("**FAILED**: 1 class(es) failed", summ)
         for good in ("needs-owner", "settle:shape", "proposed-remediation",
                      "proposed-register", "already-open"):
             _, summ = self._run_record([a], [outcome(a, good)])
@@ -1798,16 +1790,6 @@ class Record(unittest.TestCase):
                               for e in record["classes"]],
                              [(c["class_key"], want)])
             self.assertIn("- failures: 1", summ)
-            # The summary names this cause: the class may well have had a
-            # usable proposal, and the failure is counted.
-            self.assertIn("an unfinished publish", summ)
-            self.assertNotIn("no failure is counted", summ)
-            # The second failure settled the class: no retry is promised.
-            self.assertIn({"failed": "1 on a first failure, to be retried "
-                           "once; 0 on a second",
-                           "settled": "0 on a first failure, to be retried "
-                           "once; 1 on a second, now settled as needs the "
-                           "owner"}[want], summ)
 
     def test_malformed_record_entry_is_dropped_and_reported(self):
         # T-MF120: the record step names a dropped entry in its summary.
