@@ -322,6 +322,22 @@ def compute_verdict(agent_ok, open_set, answers, code_run_status, has_purpose=Tr
     return "clean"
 
 
+_UNCHECKED_MAINTAINER_RE = re.compile(r"^\s*- \[ \] .*\[maintainer\].*$", re.M)
+
+
+def classify_requirements(unmet_ids, tasks_text, checker_agrees):
+    """FR-004 deferral rule: an unmet requirement is `deferred` only when an
+    unchecked `[maintainer]` task in tasks.md names its id AND the checker
+    agrees (`checker_agrees` is a set of ids). The tag alone, or a requirement
+    no such task names, stays `unmet`. Returns (deferred, unmet), both sorted."""
+    lines = _UNCHECKED_MAINTAINER_RE.findall(tasks_text or "")
+    deferred, unmet = [], []
+    for rid in sorted({str(r) for r in unmet_ids}):
+        named = any(re.search(r"(?<![\w-])" + re.escape(rid) + r"(?![\w-])", ln) for ln in lines)
+        (deferred if named and rid in set(checker_agrees or ()) else unmet).append(rid)
+    return deferred, unmet
+
+
 def _overlaps(a, b):
     if not a.get("file") or a.get("file") != b.get("file"):
         return False

@@ -103,5 +103,18 @@ class FinalRound(unittest.TestCase):
         self.assertEqual(self.run_round(approval={"ok": True}, extra={"unmet": ["FR-002"]})["verdict"], "findings")
 
 
+class Deferral(unittest.TestCase):
+    TASKS = "- [ ] T035 [maintainer] prove FR-004 after merge\n- [ ] T036 other FR-005\n- [x] T037 [maintainer] FR-006\n"
+
+    def test_named_by_maintainer_task_and_checker_agrees_is_deferred(self):
+        self.assertEqual(sr.classify_requirements(["FR-004"], self.TASKS, {"FR-004"}), (["FR-004"], []))
+
+    def test_tag_alone_or_unnamed_or_checked_task_is_unmet(self):
+        self.assertEqual(sr.classify_requirements(["FR-004"], self.TASKS, set()), ([], ["FR-004"]))
+        self.assertEqual(sr.classify_requirements(["FR-005"], self.TASKS, {"FR-005"}), ([], ["FR-005"]))
+        self.assertEqual(sr.classify_requirements(["FR-006"], self.TASKS, {"FR-006"}), ([], ["FR-006"]))
+        self.assertEqual(sr.classify_requirements(["FR-0041"], self.TASKS, {"FR-0041"}), ([], ["FR-0041"]))
+
+
 if __name__ == "__main__":
     unittest.main()
