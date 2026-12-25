@@ -10,12 +10,12 @@ Guidance (prose, not tasks): the implement stage runs only the gates for the fil
 
 ## Phase 1: Setup
 
-- [ ] T001 Read `.github/scripts/wc_shared_review.py`, `.github/scripts/wc_convergence.py`, `.github/scripts/wc_approval_point.py`, `.github/workflows/lifecycle-review-gate.yml` and `.github/workflows/shared-pr-reviewer.yml`, and list in `specs/151-gate-shared-reviewer-memory/research.md` (append a "Touch points" section) every function and step that computes finding identity, round records or budget for the gate
+- [x] T001 Read `.github/scripts/wc_shared_review.py`, `.github/scripts/wc_convergence.py`, `.github/scripts/wc_approval_point.py`, `.github/workflows/lifecycle-review-gate.yml` and `.github/workflows/shared-pr-reviewer.yml`, and list in `specs/151-gate-shared-reviewer-memory/research.md` (append a "Touch points" section) every function and step that computes finding identity, round records or budget for the gate
 
 ## Phase 2: Foundational (blocks all stories)
 
-- [ ] T002 Add `FINAL_BUDGET = 5` as the single constant for the `final` kind and `final` to `RUNNABLE_KINDS` in `.github/scripts/wc_shared_review.py`, keeping `WING_COMMANDER_SHARED_REVIEW_ROUND_BUDGET` fix-only (FR-001, FR-011; data-model.md `Round budget`)
-- [ ] T003 Extend the round-record writer/reader in `.github/scripts/wc_shared_review.py` with the final-kind fields from data-model.md: `Round record (final).purpose`, `purpose_version`, `gate_suite`, `fresh_memory`, `premove_rounds`, `premove_stop_fp`, with `verdict` values and finding `status` values as defined in data-model.md; fix-PR records unchanged
+- [x] T002 Add `FINAL_BUDGET = 5` as the single constant for the `final` kind and `final` to `RUNNABLE_KINDS` in `.github/scripts/wc_shared_review.py`, keeping `WING_COMMANDER_SHARED_REVIEW_ROUND_BUDGET` fix-only (FR-001, FR-011; data-model.md `Round budget`)
+- [x] T003 Extend the round-record writer/reader in `.github/scripts/wc_shared_review.py` with the final-kind fields from data-model.md: `Round record (final).purpose`, `purpose_version`, `gate_suite`, `fresh_memory`, `premove_rounds`, `premove_stop_fp`, with `verdict` values and finding `status` values as defined in data-model.md; fix-PR records unchanged
 
 **Checkpoint**: final kind is runnable and its record can be carried.
 
@@ -25,11 +25,11 @@ Guidance (prose, not tasks): the implement stage runs only the gates for the fil
 
 **Independent Test**: Seeded replay of #1557's three findings gives one identity; uncited overlapping-range variant gets a new id with "possible repeat of <id>".
 
-- [ ] T004 [P] [US1] Write failing test for the #1557 replay (cited → one identity in 3 records; uncited overlapping range → new id plus possible-repeat flag) in `.github/scripts/tests/test_shared_review_final_memory.py` (SC-001)
-- [ ] T005 [P] [US1] Write failing tests for dismissed-stays-dismissed on re-raise, resolved-not-dropped, and dismissal-shaped PR comments leaving the open set unchanged, in `.github/scripts/tests/test_shared_review_final_memory.py` (SC-004, FR-002)
-- [ ] T006 [US1] Make the shared reviewer's carry-forward, identity, TRANSITIONS and dismissal handling apply to kind `final` in `.github/scripts/wc_shared_review.py` (FR-002)
+- [x] T004 [P] [US1] Write failing test for the #1557 replay (cited → one identity in 3 records; uncited overlapping range → new id plus possible-repeat flag) in `.github/scripts/tests/test_shared_review_final_memory.py` (SC-001)
+- [x] T005 [P] [US1] Write failing tests for dismissed-stays-dismissed on re-raise, resolved-not-dropped, and dismissal-shaped PR comments leaving the open set unchanged, in `.github/scripts/tests/test_shared_review_final_memory.py` (SC-004, FR-002)
+- [x] T006 [US1] Make the shared reviewer's carry-forward, identity, TRANSITIONS and dismissal handling apply to kind `final` in `.github/scripts/wc_shared_review.py` (FR-002)
 - [ ] T007 [US1] Add the checking-job-only dismissal rule and the refusal of a non-empty `dismissals` input for `final` in `prepare` of `.github/workflows/shared-pr-reviewer.yml`, with a run-summary line, no agent run, no record (FR-006)
-- [ ] T008 [US1] Dismiss findings citing only the lifecycle's own spec.md/plan.md/tasks.md/research.md (contracts excluded) in `.github/scripts/wc_shared_review.py`, exempting the approval-point finding (spec Edge Cases, FR-014)
+- [x] T008 [US1] Dismiss findings citing only the lifecycle's own spec.md/plan.md/tasks.md/research.md (contracts excluded) in `.github/scripts/wc_shared_review.py`, exempting the approval-point finding (spec Edge Cases, FR-014)
 
 **Checkpoint**: US1 tests pass.
 
@@ -39,13 +39,13 @@ Guidance (prose, not tasks): the implement stage runs only the gates for the fil
 
 **Independent Test**: Seeded PR with met requirements and no defect yields `clean` in one round.
 
-- [ ] T009 [P] [US2] Write failing verdict-order tests for both `fix` and `final` kinds (unmet requirement → `findings` before missing code run → `incomplete`; failed agent job → `incomplete` first) in `.github/scripts/tests/test_shared_review_verdict.py` (FR-015)
+- [x] T009 [P] [US2] Write failing verdict-order tests for both `fix` and `final` kinds (unmet requirement → `findings` before missing code run → `incomplete`; failed agent job → `incomplete` first) in `.github/scripts/tests/test_shared_review_verdict.py` (FR-015)
 - [ ] T010 [P] [US2] Write failing tests for the `final` clean rule (upheld purpose and zero open in-scope → `clean`; one open `upheld` or `reopened` finding → `findings`; unreadable spec → `undetermined`; no purpose source never `clean`), deferral rules (`[maintainer]` unchecked task plus checker agreement → deferred; tag alone or unnamed requirement → unmet) and gate-suite result recorded, in `.github/scripts/tests/test_shared_review_verdict.py` (SC-002, FR-004, FR-005)
 - [ ] T011 [P] [US2] Write failing tests for the approval-point finding: stable id, open while check fails (including unrecoverable text), not dismissible or resolvable by agent output, folded once per unchecked task and again on recurrence, in `.github/scripts/tests/test_final_approval_point_finding.py` (FR-014, FR-007)
-- [ ] T012 [US2] Correct `compute_verdict` order for every kind and add the `final` clean rule per contracts/final-round.md in `.github/scripts/wc_shared_review.py` (FR-005, FR-015)
+- [x] T012 [US2] Correct `compute_verdict` order for every kind and add the `final` clean rule per contracts/final-round.md in `.github/scripts/wc_shared_review.py` (FR-005, FR-015)
 - [ ] T013 [US2] Implement purpose-source recovery in `.github/scripts/wc_shared_review.py`: series layout via `wc_approval_point.py` verification of the merged draft spec PR, main layout via the merge base; record `Round record (final).purpose_version`; PR description presented only as the author's claim (FR-003)
 - [ ] T014 [US2] Build the purpose question over every functional requirement of the approved spec, including the deferral rule and the record's `deferred[]`/`unmet[]`, in `.github/scripts/wc_shared_review.py` and the reviewer prompt used by `.github/workflows/shared-pr-reviewer.yml` (FR-004)
-- [ ] T015 [US2] Add the deterministic approval-point finding (fixed id, blocking, in scope, agent-immutable) to the round in `.github/scripts/wc_shared_review.py` using `.github/scripts/wc_approval_point.py` (FR-014)
+- [x] T015 [US2] Add the deterministic approval-point finding (fixed id, blocking, in scope, agent-immutable) to the round in `.github/scripts/wc_shared_review.py` using `.github/scripts/wc_approval_point.py` (FR-014)
 - [ ] T016 [US2] Record the gate suite's result on the reviewed head and make a missing code run `incomplete` (only after the `findings` check) in `.github/workflows/shared-pr-reviewer.yml` and `.github/scripts/wc_shared_review.py` (FR-005)
 - [ ] T017 [US2] Fold unmet requirements (keyed by requirement id) into `tasks.md` like in-scope findings, with pending folds not re-folded, in the gate's `disposition` step of `.github/workflows/lifecycle-review-gate.yml` and the fold helper it calls (FR-007, FR-012)
 - [ ] T018 [US2] Amend the review-finding line of `specs/137-spec-off-main/contracts/approval-point.md` to drop the round number from the title (FR-014)

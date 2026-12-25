@@ -52,7 +52,17 @@ DEFAULT_BUDGET = 5
 VERDICTS = ("clean", "findings", "undetermined", "incomplete")
 OPEN_STATUSES = ("upheld", "reopened")
 KINDS = ("fix", "spec", "plan", "final", "board-fix")
-RUNNABLE_KINDS = ("fix", "board-fix")
+RUNNABLE_KINDS = ("fix", "board-fix", "final")
+# The `final` kind's round budget, one constant (spec 151 FR-011): it is not
+# read from WING_COMMANDER_SHARED_REVIEW_ROUND_BUDGET, which stays fix-only.
+FINAL_BUDGET = 5
+# The deterministic approval-point finding's fixed identity (FR-014): code
+# adds it, and no agent output or dismissal can change it.
+APPROVAL_POINT_ID = "approval-point"
+FINAL_PURPOSE_VALUES = ("upheld", "negative", "undeterminable")
+# Round-record fields only a `final` record carries (data-model.md).
+FINAL_RECORD_FIELDS = ("purpose_version", "gate_suite", "fresh_memory", "premove_rounds",
+                       "premove_stop_fp", "diff_lines", "diff_fp")
 POSITIVE, NEGATIVE, UNDETERMINABLE = "positive", "negative", "not_determinable"
 ANSWER_KEYS = ("problem_real", "change_fixes", "check_fails_without_fix")
 NOT_RECHECKED = "not re-checked: code-run results missing"
@@ -277,16 +287,33 @@ def non_blocking_rule(finding):
     return None
 
 
-def compute_verdict(agent_ok, open_set, answers, code_run_status, has_purpose=True):
-    """FR-014 order. An earlier round's still-open blocking finding is in
-    `open_set`, so it counts. A negative purpose answer is a determined
-    failure of the change: `findings`."""
+def compute_verdict(agent_ok, open_set, answers, code_run_status, has_purpose=True, kind="fix",
+                    unmet=()):
+    """FR-014 order, the same for every kind (spec 151 FR-015): a failed
+    agent job is `incomplete`; an open blocking finding or an unmet
+    requirement is `findings`, decided before a missing code run can make the
+    round `incomplete`; then the code run; then the purpose. An earlier
+    round's still-open blocking finding is in `open_set`, so it counts. A
+    negative purpose answer is a determined failure: `findings`.
+
+    For kind `final`, `answers` is {"purpose": upheld|negative|undeterminable}
+    over every functional requirement: clean needs it upheld and no open
+    in-scope finding (the approval-point finding is in scope)."""
     if not agent_ok:
         return "incomplete"
-    if any(is_blocking(f) for f in open_set or []):
+    if any(is_blocking(f) for f in open_set or []) or unmet:
         return "findings"
     if code_run_status != "staged":
         return "incomplete"
+    if kind == "final":
+        purpose = (answers or {}).get("purpose")
+        if purpose == "negative":
+            return "findings"
+        if not has_purpose or purpose != "upheld":
+            return "undetermined"
+        if any(f.get("status") in OPEN_STATUSES and f.get("in_scope") is True for f in open_set or []):
+            return "findings"
+        return "clean"
     values = [(answers or {}).get(k) for k in ANSWER_KEYS]
     if NEGATIVE in values:
         return "findings"
@@ -327,6 +354,9 @@ def apply_dismissals(prior, dismissals):
             continue
         fid = d.get("id")
         f = by_id.get(fid)
+        if fid == APPROVAL_POINT_ID:
+            notes.append("dismissal of {0} dropped: only code changes it".format(fid))
+            continue
         if f is None or f.get("status") not in OPEN_STATUSES or not (d.get("reason") or "").strip():
             notes.append("dismissal of {0} dropped: not open at round start or no reason".format(fid))
             continue
@@ -466,6 +496,9 @@ def validate_request(pr, kind, dismissals):
         return False, "refused: pull request kind {0!r} is not a fix PR".format(kind)
     if dismissals is not None and not isinstance(dismissals, list):
         return False, "refused: dismissals is not a list"
+    if kind == "final" and dismissals:
+        # Only the checking job dismisses on a final PR (spec 151 FR-006).
+        return False, "refused: a final round takes no requester dismissals"
     for d in dismissals or []:
         if not (isinstance(d, dict) and _nonempty_str(d.get("id")) and _nonempty_str(d.get("reason"))):
             return False, "refused: each dismissal is an object with an id and a reason"
@@ -544,12 +577,16 @@ def _purpose_source_in(pr_number, body, repository):
     return None
 
 
-def guard(ref, default_branch, kind, paused, dismissals=None):
-    """The guard job's decision: (proceed, reason). Never a record."""
+def guard(ref, default_branch, kind, paused, dismissals=None, gate_paused=""):
+    """The guard job's decision: (proceed, reason). Never a record. A
+    `final` round is also refused while the lifecycle gate's own switch is
+    on, naming it (spec 151 FR-016); that switch never stops a fix round."""
     if not default_branch or ref != "refs/heads/{0}".format(default_branch):
         return False, "refused: not run from the default branch ({0})".format(ref)
     if _switch_on(paused):
-        return False, "paused"
+        return False, "paused" if kind != "final" else "paused by WING_COMMANDER_SHARED_REVIEWER_PAUSED"
+    if kind == "final" and _switch_on(gate_paused):
+        return False, "paused by WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED"
     ok, reason = validate_request(0, kind, dismissals)
     if not ok:
         return False, reason
@@ -564,6 +601,21 @@ def next_round(confirmed_rounds):
     so the count can fall back onto a round number already used, and its
     F{round}-{n} ids would then overwrite that round's findings (round 6)."""
     return max([r["round"] for r in confirmed_rounds or []] or [0]) + 1
+
+
+def final_budget_used(confirmed_rounds, premove_rounds=0):
+    """Rounds a `final` PR has used: the old gate's completed rounds (read
+    once, carried in the first moved round's `premove_rounds`) plus the
+    confirmed shared rounds. Refused rounds write no record, so add nothing."""
+    carried = max([r.get("premove_rounds") for r in confirmed_rounds or []
+                   if isinstance(r.get("premove_rounds"), int) and not isinstance(r.get("premove_rounds"), bool)]
+                  or [premove_rounds or 0])
+    return carried + len(confirmed_rounds or [])
+
+
+def final_budget_spent(confirmed_rounds, premove_rounds=0):
+    """(spent, FINAL_BUDGET): the fixed budget, never the fix variable."""
+    return final_budget_used(confirmed_rounds, premove_rounds) >= FINAL_BUDGET, FINAL_BUDGET
 
 
 def budget_spent(confirmed_rounds, budget=DEFAULT_BUDGET):
@@ -596,7 +648,7 @@ def _opt(value, kinds):
     return value is None or (isinstance(value, kinds) and not isinstance(value, bool))
 
 
-def validate_output(data, role, prior=None, candidates=None):
+def validate_output(data, role, prior=None, candidates=None, kind="fix"):
     """Problems with one agent job's output, [] when it is well-formed.
 
     `role` is "find" or "check"; each has its own schema, the same one its
@@ -639,8 +691,10 @@ def validate_output(data, role, prior=None, candidates=None):
                 problems.append("candidate {0} cites is not a string".format(n))
         return problems
     answers = data.get("answers") if isinstance(data.get("answers"), dict) else {}
-    for k in ANSWER_KEYS:
-        if answers.get(k) not in ANSWER_VALUES:
+    for k in (("purpose",) if kind == "final" else ANSWER_KEYS):
+        if kind == "final" and answers.get(k) not in FINAL_PURPOSE_VALUES:
+            problems.append("purpose answer {0} is not one of {1}".format(k, "/".join(FINAL_PURPOSE_VALUES)))
+        elif kind != "final" and answers.get(k) not in ANSWER_VALUES:
             problems.append("purpose answer {0} is not one of {1}".format(k, "/".join(ANSWER_VALUES)))
     items = data.get("checks")
     if not isinstance(items, list):
@@ -681,7 +735,8 @@ def validate_output(data, role, prior=None, candidates=None):
         if _nonempty_str(c.get("id")):
             evaluated.add(c["id"])
     for f in prior or []:
-        if isinstance(f, dict) and f.get("status") in OPEN_STATUSES and f.get("id") not in evaluated:
+        if (isinstance(f, dict) and f.get("status") in OPEN_STATUSES and f.get("id") not in evaluated
+                and f.get("id") != APPROVAL_POINT_ID):
             problems.append("open finding {0} was not evaluated (FR-010)".format(f.get("id")))
     keys = {c.get("key") for c in items if isinstance(c, dict) and _nonempty_str(c.get("key"))}
     # A candidate is new, so its check upholds or dismisses it (data-model
@@ -706,7 +761,7 @@ def validate_output(data, role, prior=None, candidates=None):
 
 
 def finalize_round(state, find_out, check_out, code_run, purpose, head_sha, dismissals,
-                   run_id, reviewer_commit, pr_state, agent_ok=True, pr_kind="fix"):
+                   run_id, reviewer_commit, pr_state, agent_ok=True, pr_kind="fix", final_extra=None):
     """One round's whole record, from staged data only. Agent output is
     read as data; every status, blocking flag and the verdict is code's."""
     round_no = int(state.get("round") or 1)
@@ -714,7 +769,8 @@ def finalize_round(state, find_out, check_out, code_run, purpose, head_sha, dism
     # a malformed output is read as missing, so the round is `incomplete`.
     if validate_output(find_out, "find"):
         find_out = None
-    if validate_output(check_out, "check", state.get("prior"), (find_out or {}).get("candidates")):
+    if validate_output(check_out, "check", state.get("prior"), (find_out or {}).get("candidates"),
+                       kind="final" if pr_kind == "final" else "fix"):
         check_out = None
     prior, applied, notes = apply_dismissals(state.get("prior") or [], dismissals)
     # New ids are F{round}-{n}: a round whose number an earlier finding
@@ -731,7 +787,7 @@ def finalize_round(state, find_out, check_out, code_run, purpose, head_sha, dism
     findings, more = process_round(prior, (find_out or {}).get("candidates") or [],
                                    (check_out or {}).get("checks") or [], round_no, code_status)
     answers = dict((check_out or {}).get("answers") or {})
-    if check_out is not None:
+    if check_out is not None and pr_kind != "final":
         # FR-008(c) is answered from the staged results where code can
         # decide it, whatever the agent said.
         decided, why = check_fails_without_fix(code_run)
@@ -741,17 +797,60 @@ def finalize_round(state, find_out, check_out, code_run, purpose, head_sha, dism
             answers["check_fails_without_fix"] = decided
         elif why:
             more.append("check_fails_without_fix left to the checking job: " + why)
+    final = pr_kind == "final"
+    unmet = []
+    if final:
+        findings = apply_approval_point(findings, (final_extra or {}).get("approval_point"), round_no)
+        unmet = [str(x) for x in (final_extra or {}).get("unmet") or []]
     opened = open_set(findings)
     for f in opened:
         f["blocking"] = is_blocking(f)
         f["non_blocking_rule"] = non_blocking_rule(f)
-    verdict = compute_verdict(agent_ok, opened, answers, code_status, has_purpose=bool(purpose))
+    verdict = compute_verdict(agent_ok, opened, answers, code_status, has_purpose=bool(purpose),
+                              kind="final" if final else "fix", unmet=unmet)
+    record = _finalize_record(round_no, pr_kind, head_sha, verdict, pr_state, purpose, answers, opened,
+                              findings, applied, notes + more, reviewer_commit, run_id)
+    if final:
+        extra = final_extra or {}
+        record["purpose"]["unmet"], record["purpose"]["deferred"] = unmet, list(extra.get("deferred") or [])
+        for key in FINAL_RECORD_FIELDS:
+            if extra.get(key) is not None:
+                record[key] = extra[key]
+        record["kind"] = "final"
+    return record
+
+
+APPROVAL_POINT_TITLE = "Approval point check fails"
+
+
+def apply_approval_point(findings, check, round_no):
+    """The deterministic approval-point finding (FR-014): fixed id, in
+    scope and reachable, open while `check` says the approval-point check
+    fails, resolved once it passes. Whatever an agent wrote under that id is
+    discarded, so no agent output can dismiss or resolve it. `check` is
+    None when it was not run (nothing is added), else {"ok": bool,
+    "detail": str}; unrecoverable text is a failure, passed as ok False."""
+    kept = [f for f in findings if f.get("id") != APPROVAL_POINT_ID]
+    if not isinstance(check, dict):
+        return kept
+    failing = check.get("ok") is not True
+    kept.append({"id": APPROVAL_POINT_ID, "title": APPROVAL_POINT_TITLE, "file": "spec-meta.json",
+                 "status": "upheld" if failing else "resolved",
+                 "reason": str(check.get("detail") or ("approval-point check fails" if failing else "check passes")),
+                 "in_scope": True, "reachable": True, "claim": None, "line": None, "line_end": None,
+                 "failing_case": None, "fingerprint": None, "cites": None, "possible_repeat_of": None,
+                 "note": None})
+    return kept
+
+
+def _finalize_record(round_no, pr_kind, head_sha, verdict, pr_state, purpose, answers, opened, findings,
+                     applied, notes, reviewer_commit, run_id):
     return {"schema": SCHEMA, "reviewer": REVIEWER, "pr_kind": pr_kind or "fix", "round": round_no,
             "head_sha": head_sha, "verdict": verdict, "pr_state": pr_state,
             "purpose": {"source": purpose, "version_used": (purpose or {}).get("version_used", "current"),
                         "answers": answers},
             "open_set": opened, "findings": [f for f in findings if f not in opened],
-            "dismissals": applied, "notes": notes + more,
+            "dismissals": applied, "notes": notes,
             "reviewer_commit": reviewer_commit, "run_id": str(run_id)}
 
 
@@ -1386,6 +1485,7 @@ def main(argv=None):
     g = sub.add_parser("guard")
     g.add_argument("--ref"); g.add_argument("--default-branch"); g.add_argument("--kind")
     g.add_argument("--paused", default="")
+    g.add_argument("--gate-paused", default="")
     g.add_argument("--dismissals", default=None)
     # The workflow's form: the name of an environment variable holding the
     # dismissals, so no value is ever parsed as an option (pass 2 of #1219).
@@ -1417,6 +1517,7 @@ def main(argv=None):
     f.add_argument("--head-sha", required=True); f.add_argument("--run-id", required=True)
     f.add_argument("--reviewer-commit", required=True); f.add_argument("--pr-state", default="open")
     f.add_argument("--pr-kind", default="fix")
+    f.add_argument("--final-extra", default=None)
     da = sub.add_parser("defuse-agent-config")
     da.add_argument("--root", required=True)
     nl = sub.add_parser("neutralise-links")
@@ -1431,7 +1532,7 @@ def main(argv=None):
         dismissals, refusal = parse_dismissals(
             os.environ.get(args.dismissals_env) if args.dismissals_env else args.dismissals)
         ok, reason = (False, refusal) if refusal else guard(args.ref, args.default_branch, args.kind,
-                                                            args.paused, dismissals)
+                                                            args.paused, dismissals, args.gate_paused)
         print(json.dumps({"proceed": ok, "reason": reason}))
         # A refusal is a decision, not a failure: the workflow reads `proceed`.
         return 0
@@ -1459,7 +1560,7 @@ def main(argv=None):
                                 opt(args.purpose), args.head_sha,
                                 (lambda d: d if isinstance(d, list) else [])(opt(args.dismissals)),
                                 args.run_id, args.reviewer_commit, args.pr_state,
-                                pr_kind=args.pr_kind)
+                                pr_kind=args.pr_kind, final_extra=opt(args.final_extra))
         print(build_record(record))
         return 0
     if args.cmd == "state":

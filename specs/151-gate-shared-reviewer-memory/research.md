@@ -54,5 +54,15 @@ No `[NEEDS CLARIFICATION]` markers remain in spec.md; the 20 clarifications sett
 - Decision: new `verify-lifecycle-gate-single-memory.py` fails if the gate workflow imports `wc_review_finding_fingerprint`, uses `folded_fingerprints` identity dedupe, calls `round_record_marker`/`read_round_records`, or evaluates convergence outside the shared records. Registered in `run-local-gates.py` and `lint-workflows.yml`.
 - Rationale: FR-009, SC-005; per CLAUDE.md a rule needs a gate.
 
+## Touch points (T001)
+
+In `.github/scripts/wc_shared_review.py` (the shared home after this feature):
+- identity: `process_round` (id `F{round}-{n}`, `possible_repeat_of` via `_overlaps`), `fold_open_set`, `TRANSITIONS`, `apply_dismissals`;
+- verdict: `compute_verdict` (now kind-aware), `is_blocking`, `finalize_round`, `apply_approval_point`;
+- budget: `FINAL_BUDGET`, `final_budget_used`, `final_budget_spent` (fix rounds keep `budget_spent`/`DEFAULT_BUDGET`);
+- request: `validate_request`, `guard` (pause switches), `RUNNABLE_KINDS`.
+
+Still the gate's own, to be moved or deleted (US3/US4), in `.github/workflows/lifecycle-review-gate.yml`: the reviewer step and its fingerprint identity (`wc_review_finding_fingerprint`), round records via `wc_convergence` round markers, the `folded_fingerprints` ledger, `LIFECYCLE_REVIEW_ROUND_BUDGET` and `WING_COMMANDER_LIFECYCLE_REVIEW_GATE_MODEL`. `wc_convergence.py` keeps the not-converging rules and `diff_size`/`diff_fingerprint`; `read_round_records` must still never return a shared record. `shared-pr-reviewer.yml` `prepare`/guard and the wrapper carry the pause and dismissal refusals.
+
 ## D14. Rollout
 - Decision: one PR on main; the old gate keeps running until it merges (FR-011). SC-003 is checked after merge via `prove-after-merge`.
