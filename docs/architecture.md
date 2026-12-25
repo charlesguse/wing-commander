@@ -790,39 +790,42 @@ of those, the oldest whose checks and mergeability `lifecycle_readiness.py`'s
 `select_prefilter()` accepts, else the oldest) →
 `readiness` (`lifecycle_readiness.py`: checks green, the gate suite green,
 mergeable, not yet reviewed at this head, kill switch clear) → `review`
-(Claude Code's `code-review` capability via the `Skill` tool, an explicit
-model and turn ceiling, a `COMMENT`-only posted review) → `disposition`
-(deterministic: partitions findings by scope, dedupes against the prior
-round's fingerprints, files out-of-scope survivors, folds in-scope
-survivors through the same `wing-commander-fold-commit` /
-`wing-commander-fold-dispatch` composites `pr-conversation.yml`'s own fold
-route uses) → `report` (posts the round's outcome and cost line to the
-lifecycle issue) → `merge` (only when `WING_COMMANDER_LIFECYCLE_AUTO_MERGE`
+(spec 151: no agent of its own; it dispatches the shared PR reviewer's
+`final` round through `wing-commander-dispatch-and-wait`, waits, and reads
+the confirmed shared round at the head, `wc_lifecycle_final_round.py read`)
+→ `disposition` (deterministic, `wc_lifecycle_final_round.py dispose`:
+folds open in-scope findings and unmet requirements keyed by shared
+finding id or requirement id, files new out-of-scope findings, through the
+same `wing-commander-fold-commit` / `wing-commander-fold-dispatch`
+composites `pr-conversation.yml`'s own fold route uses) → `report` (posts
+the round's outcome to the lifecycle issue, with a cost line pointing at
+the shared reviewer's run) → `merge` (only when `WING_COMMANDER_LIFECYCLE_AUTO_MERGE`
 is `true`; `lifecycle_merge_preconditions.py` re-derives every
 condition fresh and squash-merges on `may_merge: true`, never `--admin`
 or a second merge method).
 
-**Round budget**: `env.LIFECYCLE_REVIEW_ROUND_BUDGET` (a PR-reviewed
-constant, currently `5`). On exhaustion the run states the reason and the
-still-open findings on the lifecycle issue, and `select` does not pick that
-pull request again until its diff against main changes: a rebase or a merge
-of main that leaves its own changes as they were does not re-select it (the
-same rule a `not-converging` stop follows, below). Once the round budget is
-raised past the exhausted round the PR is no longer stopped, and a moved head
-alone re-selects it.
+**Round budget**: the shared reviewer's fixed `FINAL_BUDGET` (`5`,
+`wc_shared_review.py`; spec 151), counting the rounds this gate ran before
+the move. No variable changes it. Once it is spent, the shared reviewer
+writes a hand-off and runs no agent, the run states the reason and the
+still-open count on the lifecycle issue, and `select` does not pick that
+pull request again; a human takes it from there.
 
 **Convergence and the `not-converging` stop**
 (`specs/116-review-convergence-analyze/`): a round is no longer read as
 clean just because its findings were folded before. `disposition` keeps
-an in-scope finding whose fingerprint an earlier round already folded,
-folds it again as a *recurring* finding and keeps the round non-clean;
-`report` names it on the lifecycle issue. Every round also computes
-convergence signals in deterministic code — the in-scope count per round,
+an in-scope finding or unmet requirement whose fold task is already
+checked in tasks.md and is still open, folds it again as a *recurring*
+item and keeps the round non-clean; `report` names it on the lifecycle
+issue. Every round also computes
+convergence signals in deterministic code — the in-scope count per round
+(findings newly upheld or reopened that round),
 the share of findings on lines the loop's own commits wrote after round
 1's head (by blame at the reviewed head, merges from `main` excluded),
 churn (a round rewriting an earlier round's lines), diff growth against
-round 1's head, and recurrence — from round records the `review` job
-appends to its own posted review (`wc_convergence.read_round_records`).
+round 1's head, and recurrence — from the shared reviewer's confirmed
+round records (`wc_convergence.evaluate_shared`, spec 151; the gate
+writes no round records of its own).
 Each record also stores its head's diff size, so growth survives a rebase
 of the branch; self-inflicted share and churn cannot, and read n/a once
 an earlier head is gone, which the hand-off says.
@@ -844,8 +847,8 @@ The arithmetic, the rules and their thresholds have one home,
 local `review-until-clean` skill's `thrash_signals.py`.
 
 **Where gate state lives**: `review_gate` (round, reviewed head SHA,
-outcome, open finding count, the folded/filed fingerprint sets FR-021's
-dedup needs) is never a `spec-meta.json` field and never a commit to the
+outcome, open finding count; since spec 151 no fingerprint sets, because
+dedup keys on the shared reviewer's finding and requirement ids) is never a `spec-meta.json` field and never a commit to the
 reviewed branch — an earlier design that committed it there made
 auto-merge unreachable, since the recording push always moved the branch's
 real head past the SHA it had just reviewed. It lives on the lifecycle
@@ -878,7 +881,9 @@ Gate 125 enforces this unconditionally, file-wide.
 fails if the merge code exists while the constitution does not name the
 third bot-mergeable class), 125 (trusted-copy composite/script
 provenance, above), 165 (the convergence arithmetic has one home, plus
-`wc_convergence_tests/`).
+`wc_convergence_tests/`), 207 (`verify-lifecycle-gate-single-memory.py`:
+the gate keeps no fingerprint identity, round records or reviewer agent
+of its own, and reads its rounds from the shared reviewer, spec 151).
 
 ## Stage 9 — Watchdog (`watchdog.yml`, wrapper `wing-commander-8-watchdog.yml`)
 
