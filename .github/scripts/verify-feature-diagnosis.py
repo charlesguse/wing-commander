@@ -487,6 +487,12 @@ def check_workflow_text(text, problems, label):
             problems.append("{0}: the agent step allows web tools".format(label))
         if "default-disallowed-tools" in with_ and not re.search(r"WebFetch", with_["default-disallowed-tools"]):
             problems.append("{0}: the agent step does not disallow web tools".format(label))
+        if re.search(r"Write\(", str(with_.get("default-allowed-tools", ""))):
+            problems.append("{0}: the agent step allows a Write(<path>) rule, which Claude Code never matches".format(label))
+        if "actions/upload-artifact" in str(step.get("uses", "")) and with_.get("name") == "diagnosis-agent":
+            cond = str(step.get("if", ""))
+            if "agent-verdict.outputs.verdict == 'healthy'" not in cond:
+                problems.append("{0}: the agent output upload is not conditioned on a healthy agent verdict".format(label))
 
 
 def check_workflow(problems):

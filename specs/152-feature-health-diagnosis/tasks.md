@@ -203,7 +203,7 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
 ## Phase 19: Maintainer Feedback (round 10)
 
-- [ ] MF-024 (FR-005) In `wing-commander-feature-diagnosis.yml`, replace the agent's `Write(/${{ steps.out.outputs.path }})` allow rule with `Edit(/${{ steps.out.outputs.path }})`, keep the bare `Edit` in the disallowed list, and point the comment at `propose-alert-resolutions.yml`'s canonical comment instead of copying it (Gate 47 pointers).
-- [ ] MF-025 (FR-005) Gate the agent-output upload step on `steps.agent-verdict.outputs.verdict == 'healthy'`, so an agent that wrote its file and then failed produces no cause (run the `review-step-gating` skill on this `if:` change).
-- [ ] MF-026 Extend `verify-feature-diagnosis.py` to fail on a `Write(<path>)` allow rule and on an upload not conditioned on a healthy agent verdict, with tests that fail without the fix.
-- [ ] MF-027 Confirm the `stage-interfaces.md` contract row already says `Edit(...)` and matches; fix `lint-shard-2` (Gate 27) red on 6a1e1fd6 and run the affected gates by name.
+- [x] MF-024 (FR-005) In `wing-commander-feature-diagnosis.yml`, replace the agent's `Write(/${{ steps.out.outputs.path }})` allow rule with `Edit(/${{ steps.out.outputs.path }})`, keep the bare `Edit` in the disallowed list, and point the comment at `propose-alert-resolutions.yml`'s canonical comment instead of copying it (Gate 47 pointers).
+- [x] MF-025 (FR-005) Gate the agent-output upload step on `steps.agent-verdict.outputs.verdict == 'healthy'`, so an agent that wrote its file and then failed produces no cause (run the `review-step-gating` skill on this `if:` change).
+- [x] MF-026 Extend `verify-feature-diagnosis.py` to fail on a `Write(<path>)` allow rule and on an upload not conditioned on a healthy agent verdict, with tests that fail without the fix.
+- [x] MF-027 Confirm the `stage-interfaces.md` contract row already says `Edit(...)` and matches; fix `lint-shard-2` (Gate 27) red on 6a1e1fd6 and run the affected gates by name.

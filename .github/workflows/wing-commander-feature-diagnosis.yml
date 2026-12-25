@@ -173,7 +173,9 @@ jobs:
         id: tool-args
         uses: ./.github/actions/wing-commander-tool-args
         with:
-          default-allowed-tools: "Read(./diagnosis/**),Write(/${{ steps.out.outputs.path }})"
+          # The one file the agent may write is allowed with an Edit(<path>)
+          # rule -- see propose-alert-resolutions.yml.
+          default-allowed-tools: "Read(./diagnosis/**),Edit(/${{ steps.out.outputs.path }})"
           default-disallowed-tools: "WebSearch,WebFetch,ScheduleWakeup,Monitor,SendMessage,Bash,Edit,Read(//proc/**),Read(//sys/**),Read(//dev/**)"
           step-label: "feature-diagnosis.agent"
 
@@ -240,7 +242,7 @@ jobs:
           step-index: '0'
 
       - name: Upload the agent output
-        if: "!cancelled()"
+        if: "!cancelled() && steps.agent-verdict.outputs.verdict == 'healthy'"
         uses: actions/upload-artifact@v7
         with:
           name: diagnosis-agent
