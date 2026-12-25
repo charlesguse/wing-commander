@@ -2,8 +2,8 @@
   "issue": 1653,
   "spec_dir": "specs/152-feature-health-diagnosis",
   "feature_num": "152",
-  "stage": "tasks",
-  "iteration": 0,
+  "stage": "implement",
+  "iteration": 1,
   "layout": "series",
   "spec_branch": "spec/152-feature-health-diagnosis",
   "approval": {
