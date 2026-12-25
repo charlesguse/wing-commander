@@ -222,7 +222,7 @@ jobs:
       # The proposal file's path is computed once, here, and the file
       # allowance, the prompt and the upload all read this one output, so
       # the agent is never told to write a file it may not (T-MF94). It is
-      # the first step so the `!cancelled()` upload always has a path.
+      # the first step so the `!cancelled()` digest always has a path.
       - name: Compute the proposal path
         id: proposal
         shell: bash
@@ -356,8 +356,11 @@ jobs:
           PROPOSAL_PATH: ${{ steps.proposal.outputs.path }}
         run: python3 .github/scripts/alert_artifact_digest.py "sha256=$PROPOSAL_PATH"
 
+      # FR-012b: a run that errored or hit the hard stop gets no proposal,
+      # even when the agent wrote its file first. With nothing uploaded,
+      # publish counts a failure and the class is retried once.
       - name: Upload the proposal
-        if: "!cancelled()"
+        if: "!cancelled() && steps.agent-verdict.outputs.verdict == 'healthy'"
         uses: actions/upload-artifact@v7
         with:
           name: proposal-${{ matrix.cls.key }}

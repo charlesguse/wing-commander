@@ -785,6 +785,23 @@ class Publish(unittest.TestCase):
                                        b: "proposed-remediation"}, tamper)
                 self.assertEqual(len(git.opened), 1)
 
+    def test_proposal_withheld_by_an_unhealthy_run_is_a_failure(self):
+        # FR-012b: the agent job records the file's digest but uploads
+        # nothing after a run that errored or hit the hard stop. That class
+        # is a retryable failure with no PR; the other still publishes.
+        a, b = "a" * 16, "c" * 16
+        with tempfile.TemporaryDirectory() as d, \
+                tempfile.TemporaryDirectory() as props:
+            self._setup(d, props, [a, b])
+            env = handoff_env(d, props, [a, b])
+            os.remove(os.path.join(props, a + ".json"))
+            git = FakeGit()
+            self.assertEqual(self._main(d, props, env, None, git), 0)
+            got = {o["class_key"]: o["outcome"] for o in json.load(
+                open(os.path.join(d, "outcomes.json")))["outcomes"]}
+            self.assertEqual(got, {a: "failure", b: "proposed-remediation"})
+            self.assertEqual(len(git.opened), 1)
+
     def test_tampered_or_undigested_selection_publishes_nothing(self):
         # T-MF149: the selection must match select's digest; otherwise no
         # class is attempted and no outcomes.json is written.

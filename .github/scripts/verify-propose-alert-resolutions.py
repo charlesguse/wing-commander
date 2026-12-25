@@ -12,7 +12,8 @@ FR-010, FR-015, US4). Asserts, on the parsed workflow:
     ceiling output; its Read is scoped to the workspace, Grep and Glob have
     no allow rule, /proc, /sys and /dev are denied and the agent step pins
     `--permission-mode default` (T-MF63); its one file allowance, its
-    prompt and its proposal upload read one step output (T-MF94/95);
+    prompt and its proposal upload read one step output (T-MF94/95), and
+    the proposal is uploaded only after a healthy agent run (FR-012b);
   - `precondition` has no token, secret, id-token or `environment:`, and
     writes no verdict (it only plans the sandbox);
   - `sandbox` (T-MF123 to T-MF125) has permissions `contents: read` alone
@@ -615,6 +616,22 @@ def proposal_path_ok(job):
                                  for u in uploads)
 
 
+def proposal_upload_ok(job):
+    """True when the proposal is uploaded only after a healthy agent run
+    (FR-012b): a run that errored or hit the hard stop gets no draft, even
+    when the agent wrote its file first."""
+    ids = [s.get("id") for s in _steps(job) if str(s.get("uses", ""))
+           .endswith("wing-commander-agent-verdict")]
+    uploads = [s for s in _steps(job)
+               if str(s.get("uses", "")).startswith("actions/upload-artifact")
+               and str((s.get("with") or {}).get("name", ""))
+               .startswith("proposal-")]
+    want = _flat("!cancelled() && steps.{0}.outputs.verdict == 'healthy'"
+                 .format(ids[0])) if len(ids) == 1 and ids[0] else None
+    return bool(uploads) and all(_flat(s.get("if", "")) == want
+                                 for s in uploads)
+
+
 def check_job(name, job, wf_text=""):
     """Problems (check names) for one job dict."""
     out, text = [], _text(job)
@@ -639,6 +656,8 @@ def check_job(name, job, wf_text=""):
             out.append("agent-tool-scope")
         if not proposal_path_ok(job):
             out.append("agent-proposal-path")
+        if not proposal_upload_ok(job):
+            out.append("agent-proposal-verdict")
     if name == "precondition":
         if timeout_problem(job.get("timeout-minutes")):
             out.append("precondition-timeout")

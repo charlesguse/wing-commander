@@ -205,6 +205,29 @@ class Gate(unittest.TestCase):
         self.assertIn("agent-proposal-path", gate.fixture_problems(
             os.path.join(gate.FIXTURES, "agent-proposal-path-split.yml")))
 
+    def test_unhealthy_agent_run_uploads_no_proposal(self):
+        # FR-012b: an agent that wrote its file and then errored or hit the
+        # hard stop gets no draft, so the upload waits on the verdict.
+        real = gate.load(gate.WORKFLOW)["jobs"]["agent"]
+        self.assertNotIn("agent-proposal-verdict",
+                         gate.check_job("agent", real))
+        healthy = "steps.v.outputs.verdict == 'healthy'"
+
+        def job(cond, vid="v"):
+            return {"steps": [
+                {"id": vid,
+                 "uses": "./.github/actions/wing-commander-agent-verdict"},
+                {"if": cond, "uses": "actions/upload-artifact@v7",
+                 "with": {"name": "proposal-k", "path": "p"}}]}
+        self.assertTrue(gate.proposal_upload_ok(
+            job("!cancelled() && " + healthy)))
+        for bad in (job("!cancelled()"), job("!cancelled() || " + healthy),
+                    job("!cancelled() && steps.v.outputs.verdict != 'failed'"),
+                    job("!cancelled() && " + healthy, vid="other"),
+                    {"steps": []}):
+            self.assertIn("agent-proposal-verdict",
+                          gate.check_job("agent", bad), bad)
+
     def test_triggers(self):
         self.assertEqual(gate.check_triggers(
             {"on": {"schedule": [], "workflow_dispatch": {}}}), [])
