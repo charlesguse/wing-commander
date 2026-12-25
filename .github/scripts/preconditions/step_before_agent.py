@@ -321,7 +321,33 @@ def _is_target_rm(toks, wanted):
         _norm_target(a) in wanted for a in args if not a.startswith("-"))
 
 
-def removes(step_text, wanted):
+def _default_shell_fails_open(text):
+    """True when the workflow text sets a `defaults: run: shell:` that is
+    not a failing shell. Any such default anywhere (workflow or job level)
+    counts: a step without its own `shell:` may inherit it, so a removal
+    there is never proven."""
+    lines = _workflow.split_lines(text)
+    for i, line in enumerate(lines):
+        if line.strip() != "defaults:":
+            continue
+        base = len(line) - len(line.lstrip())
+        in_run = False
+        for nxt in lines[i + 1:]:
+            if not nxt.strip() or nxt.lstrip().startswith("#"):
+                continue
+            if len(nxt) - len(nxt.lstrip()) <= base:
+                break
+            word = nxt.strip()
+            if word == "run:":
+                in_run = True
+            elif in_run and word.startswith("shell:"):
+                val = word[len("shell:"):].split(" #")[0].strip("'\" ")
+                if val not in _FAILING_SHELLS:
+                    return True
+    return False
+
+
+def removes(step_text, wanted, default_unsafe=False):
     """REMOVES when the step unconditionally removes one of `wanted` with
     an `rm` carrying -r and -f; UNPROVEN when it has such an `rm` that may
     not run or may not finish; None when it has none.
@@ -340,6 +366,8 @@ def removes(step_text, wanted):
     shell = _key(lines, "shell")
     if shell is not None and shell.strip("'\" ") not in _FAILING_SHELLS:
         guarded = True
+    elif shell is None and default_unsafe:
+        guarded = True  # inherits a `defaults.run.shell` without `-e`
     # A relative target means the checkout only from the workspace root: a
     # `working-directory:` elsewhere, or a `cd`/`pushd`/`popd` before the
     # `rm`, makes it UNPROVEN, never REMOVES.
@@ -432,9 +460,10 @@ def _verdict(text, job, step, root):
     named = steps[at]["text"]
     wanted = targets(named)
     doubt = False
+    default_unsafe = _default_shell_fails_open(text)
     # remove-and-redo between the step and the first agent step
     for i in range(at + 1, first):
-        removal = removes(steps[i]["text"], wanted)
+        removal = removes(steps[i]["text"], wanted, default_unsafe)
         if removal == UNPROVEN:
             # A removal that may not run or finish proves nothing either
             # way (T-MF90); an unconditional one later can still prove.
