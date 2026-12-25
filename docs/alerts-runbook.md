@@ -59,14 +59,23 @@ different or unknown commit, or a patch that fails `git apply --check`
 there, is also a retryable failure, never a draft. A class that needs no
 precondition is still published when the sandbox faults.
 
-## Rule: actions/cache-poisoning/direct-cache
+## Rule: actions/cache-poisoning/poisonable-step
 
-- **Claim**: a workflow restores a cache an attacker could have poisoned.
+- **Claim**: a job runs code it did not write, and that code could write an
+  Actions cache entry that a later, more privileged run restores.
 - **Diagnosis**: answer question 3. Does any workflow or composite action in
   the repository restore or save an Actions cache?
 - **Action**: when none does, register the case (false positive) with the
   no-Actions-cache precondition; otherwise remove the cache use.
 - **Dismissal note**: `no-actions-cache: no workflow in this repository restores or saves an Actions cache; the gate proves it on main.`
+
+## Rule: actions/cache-poisoning/direct-cache
+
+- **Claim**: a job itself saves files an outsider can write to an Actions
+  cache.
+- **Diagnosis**: the alert names the step that writes the cache. The rule
+  fires only when there is one, so "no workflow uses a cache" never holds.
+- **Action**: remediate by removing the cache use. Never register it.
 
 ## Rule: actions/untrusted-checkout/critical
 
