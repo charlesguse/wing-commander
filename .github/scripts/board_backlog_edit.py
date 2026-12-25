@@ -21,6 +21,21 @@ import board_backlog_lines as bbl  # noqa: E402
 APPLIED = "applied"
 STAND_DOWN = "stand_down"
 FAILED = "failed"
+TOO_LARGE = "too_large"  # report_text()'s result for a write gh_write refused
+# The largest issue body GitHub keeps. A larger PATCH answers 200 and saves
+# nothing, so the read-back in edit() reads it as a concurrent writer
+# dropping the change, on every attempt (#889, 2026-12-22: the board loop's
+# tick for a merged line was lost that way and the loop stood still).
+BODY_LIMIT_BYTES = 262144
+
+
+class BodyTooLarge(RuntimeError):
+    """gh_write() refused a body over BODY_LIMIT_BYTES."""
+
+
+def failure_of(exc):
+    """The report_text() result for an edit that ended in `exc`."""
+    return TOO_LARGE if isinstance(exc, BodyTooLarge) else FAILED
 
 
 def edit(issue, apply_fn, verify_fn, *, fetch, write, max_attempts=5):
@@ -81,9 +96,18 @@ def _restore_args(spec):
     return option, int(answer) if answer.isdigit() else 0
 
 
-def _operations(op, line_id, detail, url="", marker=None):
+def _operations(op, line_id, detail, url="", marker=None, not_proven="", proof_url=""):
     """(apply_fn, verify_fn) for a named CLI operation. `marker` is the
-    line's newest loop marker, read by `release` (FR-015)."""
+    line's newest loop marker, read by `release` (FR-015). `not_proven` and
+    `proof_url` go with `tick-fixed`: a proof outcome already known is written
+    with the tick, because a ticked line is never looked at again and a
+    separate note that failed would leave it reading as proven (FR-011)."""
+    def tick_fixed(body):
+        ticked = bbl.tick(body, line_id, "fixed", detail)
+        if ticked is None or not not_proven:
+            return ticked
+        return bbl.note_proof(ticked, line_id, not_proven, proof_url)
+
     def release(body):
         if released(body):
             return body
@@ -116,7 +140,7 @@ def _operations(op, line_id, detail, url="", marker=None):
         "hold": (lambda b: bbl.annotate(b, line_id, "held", detail), "held", False),
         "route-proposal": (lambda b: bbl.annotate(b, line_id, "proposal", detail), "proposal", False),
         "tick-evidence": (lambda b: bbl.tick(b, line_id, "evidence", detail), "evidence", True),
-        "tick-fixed": (lambda b: bbl.tick(b, line_id, "fixed", detail), "fixed", True),
+        "tick-fixed": (tick_fixed, "fixed", True),
         "note-proof": (lambda b: bbl.note_proof(b, line_id, detail, url), "fixed", True),
         "release": (release, None, False),
         "recover-release": (recover_release, None, False),
@@ -152,8 +176,10 @@ def _operations(op, line_id, detail, url="", marker=None):
             return (line["detail"] or "") == bbl._sanitise(url)
         if op in ("answer", "ask-claimed"):
             return (line["detail"] or "") == bbl._sanitise(detail)
-        if op in ("progress", "hold", "route-proposal", "tick-evidence", "tick-fixed"):
+        if op in ("progress", "hold", "route-proposal", "tick-evidence"):
             return (line["detail"] or "") == bbl._sanitise(detail)
+        if op == "tick-fixed":
+            return (line["detail"] or "") == bbl.fixed_detail(bbl._sanitise(detail), not_proven)
         if op == "note-proof":
             # Only the note is ours to check; the `by #PR` part is kept.
             reason = bbl._sanitise(detail)
@@ -187,6 +213,11 @@ def gh_fetch(issue):
 
 
 def gh_write(issue, body):
+    size = len(body.encode("utf-8"))
+    if size > BODY_LIMIT_BYTES:
+        raise BodyTooLarge("the body of #{0} would be {1} bytes, over the {2} GitHub keeps, and GitHub drops "
+                           "such a write without an error -- move finished lines to an archive issue "
+                           "first".format(issue, size, BODY_LIMIT_BYTES))
     _gh(["api", "-X", "PATCH", _issue_path(issue), "--input", "-"],
         stdin=json.dumps({"body": body}))
 
@@ -208,20 +239,41 @@ def report_text(op, line_id, result):
         return ("Board loop: could not apply `{0}` to backlog line `{1}` -- concurrent edits "
                 "kept dropping it, so the body was left as it is. A maintainer should check "
                 "the line.".format(op, line_id))
+    if result == TOO_LARGE:
+        return ("Board loop: could not apply `{0}` to backlog line `{1}` -- the issue body would pass "
+                "the {2} bytes GitHub keeps, so nothing was written. A maintainer should move finished "
+                "lines to an archive issue.".format(op, line_id, BODY_LIMIT_BYTES))
     return None
 
 
 def report(issue, op, line_id, result, comment=None):
     """Posts report_text() on the backlog issue; never raises (the caller
-    already fails on the result itself)."""
+    already fails on the result itself). A size refusal is reported once per op
+    and line, since the hourly run retries it."""
     text = report_text(op, line_id, result)
     if text is None:
         return
+    if result == TOO_LARGE:
+        try:
+            if any((c.get("body") or "").strip() == text for c in gh_comments(issue)):
+                return
+        except (RuntimeError, OSError, ValueError):
+            pass  # unreadable comments: a repeated report beats a lost one
     try:
         (comment or gh_comment)(issue, text)
     except (RuntimeError, OSError) as exc:
         print("::warning::board_backlog_edit: could not report on #{0}: {1}".format(issue, exc),
               file=sys.stderr)
+
+
+def report_refusal(issue, op, line_id, exc):
+    """FR-015's report for an edit that ended in `exc`, when that was
+    gh_write()'s size refusal. A claim is left out: it mints a new id every
+    run, and select-line.sh ends that run red. A `progress` is not: the fix
+    job only warns when it cannot put its PR on the line."""
+    if failure_of(exc) != TOO_LARGE or op == "claim":
+        return
+    report(issue, op, line_id, TOO_LARGE)
 
 
 def main():
@@ -249,6 +301,7 @@ def main():
     except (RuntimeError, ValueError, OSError) as exc:
         print("::error::board_backlog_edit: {0} failed, nothing was written -- {1}".format(args.op, exc),
               file=sys.stderr)
+        report_refusal(args.issue, args.op, args.line_id, exc)
         sys.exit(1)
     report(args.issue, args.op, args.line_id, result)
     print(result)

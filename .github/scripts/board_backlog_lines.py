@@ -592,15 +592,64 @@ STOOD_DOWN_STEP = "stood-down"
 
 
 def _line_markers(comments, bot_login):
-    """{line_id: newest loop-authored line marker} on the backlog issue."""
+    """{line_id: newest loop-authored line marker} on the backlog issue.
+
+    The prove job's markers name no PR (board-loop.yml writes `pr` null on
+    them), so a prove or proven marker takes the last PR a qualifying marker
+    named since the line's last let-go step; a hold in between may name none.
+    Without that a merged line whose tick was lost could never be
+    recovered: from 2026-12-22 the loop resumed one such line every hour, at
+    a step no job works, and every run ended green (#889)."""
     import os
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import board_item_marker as bim
-    newest = {}
+    newest, named = {}, {}
     for created_at, marker in bim.find_markers_matching(
             comments, bot_login, bim.is_line_marker, include_line=True):
-        newest[marker["line"]] = marker  # oldest first, so the last wins
+        line_id = marker["line"]
+        if marker_class(marker) != "qualifying":
+            named.pop(line_id, None)
+        elif marker.get("pr") is not None:
+            named[line_id] = marker["pr"]
+        elif marker.get("step") in PROOF_STEPS:
+            marker = dict(marker, pr=named.get(line_id))
+        newest[line_id] = marker  # oldest first, so the last wins
     return newest
+
+
+# The proof outcomes whose run the prove job links (specs/121 FR-011); the
+# others dispatched or correlated no run, so their note has the reason alone.
+LINKED_PROOF_REASONS = ("failure", "not-started", "unfinished")
+
+
+def _proof_run_url(comments, bot_login, line_id):
+    """The proof run linked by the loop's newest prove comment for `line_id`,
+    or "". The marker does not carry the link; the comment around it does
+    (board-loop.yml's "Record the proof outcome")."""
+    import board_item_marker as bim
+    from board_triage import any_run_url_pattern
+    newest = ("", "")
+    for comment in comments or []:
+        if not bim.is_loop_marker_author(comment, bot_login):
+            continue
+        body = comment.get("body") or ""
+        marker = bim.read_marker_payload(body)
+        if (marker and marker.get("line") == line_id and marker.get("step") == "prove"
+                and (comment.get("created_at") or "") >= newest[0]):
+            newest = (comment.get("created_at") or "", body)
+    link = re.search(any_run_url_pattern(), newest[1])
+    return link.group(0) if link else ""
+
+
+def newest_line_steps(comments, bot_login):
+    """{line_id: {"last_step", "last_step_at"}} of each line's newest
+    loop-authored marker, for the Board status report's stuck-line test."""
+    import os
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import board_item_marker as bim
+    return {marker["line"]: {"last_step": marker.get("step"), "last_step_at": created_at}
+            for created_at, marker in bim.find_markers_matching(
+                comments, bot_login, bim.is_line_marker, include_line=True)}
 
 
 def loop_bot_login(comments):
@@ -710,6 +759,12 @@ def _recover_lines(lines, by_id, markers, request, issue, out):
             if step == STALLED_STEP:
                 out["unrecorded_holds"].append(line_id)
                 skip.add(line_id)
+            elif step in PROOF_STEPS:
+                # No job works a line at these steps, so resuming it would
+                # hold the board every run and do nothing (rule 5).
+                out["notes"].append("line {0}: its newest marker is {1} and none names a PR -- not resumed; "
+                                    "a person ticks the line".format(line_id, step))
+                skip.add(line_id)
             continue
         state = _pr_state(pr_states, pr)
         if state == "closed":
@@ -733,8 +788,17 @@ def _recover_lines(lines, by_id, markers, request, issue, out):
                 # Only a prove-job marker (prove, proven) shows a proof ran; a
                 # "merged" marker shows only that the merge job ran, so its
                 # line is ticked with a recovery proof requested (rule 3).
-                out["recover"].append({"line_id": line_id, "pr": pr, "action": "tick",
-                                       "proof": step not in PROOF_STEPS})
+                # A "prove" marker's outcome is why the fix is not proven. The
+                # prove job could not note it on a line still unticked, so the
+                # tick carries it (specs/121 FR-011).
+                entry = {"line_id": line_id, "pr": pr, "action": "tick", "proof": step not in PROOF_STEPS}
+                if step == "prove" and marker.get("outcome_reason"):
+                    entry["not_proven"] = marker["outcome_reason"]
+                    url = (_proof_run_url(request.get("comments"), request.get("bot_login") or "", line_id)
+                           if marker["outcome_reason"] in LINKED_PROOF_REASONS else "")
+                    if url:
+                        entry["proof_url"] = url
+                out["recover"].append(entry)
         else:
             # An open PR on a line the loop still works (resumed, awaiting a
             # merge) is routine and noted nowhere; a held line waiting on its
@@ -742,7 +806,10 @@ def _recover_lines(lines, by_id, markers, request, issue, out):
             if state == "unreadable" or step == STALLED_STEP or line["state"] == "held":
                 out["notes"].append("line {0}: PR #{1} is {2} -- nothing changes".format(
                     line_id, pr, "unreadable" if state == "unreadable" else "open"))
-            if step == STALLED_STEP:
+            # Nor is a line past its merge resumed because the PR read failed:
+            # no job works it, and after a proven marker resume would triage
+            # the merged fix again (rule 5).
+            if step == STALLED_STEP or step in PROOF_STEPS:
                 skip.add(line_id)
     return skip
 
@@ -802,7 +869,8 @@ def decide_line_item(request):
     The 139 outputs, empty by default: `claimed_outside` (an unchecked
     in-progress line no qualifying loop marker names -- never resumed,
     selected, held, ticked or edited), `recover` ({line_id, pr, action
-    release|tick, proof}), `unrecorded_holds` (held-step markers naming no
+    release|tick, proof, and not_proven (the proof run's recorded reason) and
+    proof_url (its run, when linked) when it did not succeed}), `unrecorded_holds` (held-step markers naming no
     PR) and `notes` (one line each, naming line and PR, no closing keyword).
 
     Returns {"action", "issue", "line_id", "text", "reason", "stand_down",
@@ -1298,9 +1366,16 @@ def main():
                 detail = tick_record(request["pr"], request.get("decided", "merged"),
                                      request.get("url", ""))
             apply_fn, verify = bbe._operations(op, request["line_id"], detail,
-                                               request.get("url", ""))
-            result = bbe.edit(request["issue"], apply_fn, verify,
-                              fetch=bbe.gh_fetch, write=bbe.gh_write)
+                                               request.get("url", ""),
+                                               not_proven=request.get("not_proven") or "",
+                                               proof_url=request.get("proof_url") or "")
+            try:
+                result = bbe.edit(request["issue"], apply_fn, verify,
+                                  fetch=bbe.gh_fetch, write=bbe.gh_write)
+            except bbe.BodyTooLarge as exc:
+                if not request.get("quiet"):
+                    bbe.report_refusal(request["issue"], op, request["line_id"], exc)
+                raise
             if not request.get("quiet"):
                 bbe.report(request["issue"], op, request["line_id"], result)
         else:

@@ -257,6 +257,8 @@ for rec in "${recoveries[@]}"; do
   rpr="$(jq -r '.pr' <<<"$rec")"
   ract="$(jq -r '.action' <<<"$rec")"
   rproof="$(jq -r '.proof' <<<"$rec")"
+  rnot_proven="$(jq -r '.not_proven // empty' <<<"$rec")"
+  rproof_url="$(jq -r '.proof_url // empty' <<<"$rec")"
   case "$ract" in
     release)
       # The round-4 review of #1517: a failed render names why (#786)
@@ -290,8 +292,10 @@ for rec in "${recoveries[@]}"; do
       fi
       ;;
     tick)
-      tick_out="$(jq -n --argjson issue "$backlog" --arg id "$rid" --argjson pr "$rpr" \
-          '{op: "tick-fixed", issue: $issue, line_id: $id, pr: $pr, decided: "merged; the merge run did not tick it"}' \
+      # A proof outcome already recorded goes on in the same write as the
+      # tick (specs/121 FR-011): a ticked line is never looked at again.
+      tick_out="$(jq -n --argjson issue "$backlog" --arg id "$rid" --argjson pr "$rpr" --arg why "$rnot_proven" --arg url "$rproof_url" \
+          '{op: "tick-fixed", issue: $issue, line_id: $id, pr: $pr, decided: "merged; the merge run did not tick it", not_proven: $why, proof_url: $url}' \
           | python3 .github/scripts/board_backlog_lines.py)" || tick_out=failed
       if [ "$tick_out" != '"applied"' ]; then
         echo "::error::board-loop: backlog line $rid's merged PR #$rpr could not be ticked this run ($tick_out) -- no proof run is driven; the next run retries (specs/139 FR-009)."
@@ -335,6 +339,22 @@ case "$action" in
       claim="$(jq -n --argjson issue "$backlog" --arg id "$line_id" --arg text "$text" \
         '{op: "claim", issue: $issue, line_id: $id, detail: $text}' \
         | python3 .github/scripts/board_backlog_lines.py)" || claim="failed"
+    fi
+    # A claim that could not be written fails the step, as a failed line
+    # read does (#557): a green run that takes nothing, hour after hour,
+    # looks the same as an empty backlog. The write can have landed with only
+    # its read-back failing, and a claim with no loop marker is never moved
+    # again (specs/139 FR-005), so a fresh claim is released first. A release
+    # would drop an answered line's answer, so it is left: a later run resumes
+    # it, unless its newest marker is still an earlier hold's.
+    if [ "$claim" = "failed" ]; then
+      if [ "$(jq -r '.answered != null' <<<"$decision")" = "true" ]; then
+        echo "::error::board-loop: answered backlog line $line_id on #$backlog may be left claimed -- if it is and the next run does not resume it, a person sets its token back to: answered $(jq -r '"\(.answered.option) \(.answered.answer)"' <<<"$decision") (specs/149 FR-005c)."
+      elif ! unclaim "$line_id"; then
+        echo "::error::board-loop: backlog line $line_id on #$backlog may be left claimed with no loop marker -- if it is, a person releases it with board_backlog_edit.py --op release (specs/139 FR-005)."
+      fi
+      echo "::error::board-loop: backlog line $line_id on #$backlog could not be claimed -- nothing is taken this run (specs/121 FR-015)."
+      exit 1
     fi
     if [ "$claim" != '"applied"' ]; then
       echo "board-loop: could not claim a backlog line on #$backlog ($claim) -- nothing is taken this run (specs/121 FR-015)." >> "$GITHUB_STEP_SUMMARY"

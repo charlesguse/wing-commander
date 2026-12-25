@@ -1,0 +1,18 @@
+{
+  "body": "- [ ] first [wc:bl-0a1b2c3d in-progress]\n- [ ] second\n",
+  "pr_states": {"7": "closed"},
+  "active_runs": [],
+  "markers": [
+    ["review", "bl-0a1b2c3d", 7],
+    ["recovered", "bl-0a1b2c3d", 7],
+    ["prove", "bl-0a1b2c3d"]
+  ],
+  "expect": {
+    "action": "claim",
+    "text": "second",
+    "line_id": null,
+    "line_id_minted": true,
+    "recover": []
+  },
+  "op": "line-item"
+}

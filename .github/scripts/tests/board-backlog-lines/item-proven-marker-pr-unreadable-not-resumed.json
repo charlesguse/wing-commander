@@ -1,0 +1,18 @@
+{
+  "body": "- [ ] first [wc:bl-0a1b2c3d in-progress]\n- [ ] second\n",
+  "pr_states": {"7": "unreadable"},
+  "active_runs": [],
+  "markers": [
+    ["merged", "bl-0a1b2c3d", 7],
+    ["proven", "bl-0a1b2c3d"]
+  ],
+  "expect": {
+    "action": "claim",
+    "text": "second",
+    "line_id": null,
+    "line_id_minted": true,
+    "recover": [],
+    "notes": ["line bl-0a1b2c3d: PR #7 is unreadable -- nothing changes"]
+  },
+  "op": "line-item"
+}

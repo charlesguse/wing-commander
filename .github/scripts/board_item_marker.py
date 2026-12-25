@@ -701,7 +701,7 @@ def _hold_line(issue_number, line_id, reason):
         result = bbe.edit(issue_number, apply_fn, verify, fetch=bbe.gh_fetch, write=bbe.gh_write)
     except (RuntimeError, OSError) as exc:
         print(exc, file=sys.stderr)
-        result = bbe.FAILED
+        result = bbe.failure_of(exc)
     if result != bbe.APPLIED:
         bbe.report(issue_number, "hold", line_id, result)
         print("::error::board_item_marker: could not hold backlog line {0} on #{1} ({2}) -- no "
