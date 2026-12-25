@@ -3,7 +3,7 @@
   "spec_dir": "specs/151-gate-shared-reviewer-memory",
   "feature_num": "151",
   "stage": "implement",
-  "iteration": 4,
+  "iteration": 5,
   "layout": "series",
   "spec_branch": "spec/151-gate-shared-reviewer-memory",
   "approval": {

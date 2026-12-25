@@ -48,7 +48,7 @@ Guidance (prose, not tasks): the implement stage runs only the gates for the fil
 - [x] T015 [US2] Add the deterministic approval-point finding (fixed id, blocking, in scope, agent-immutable) to the round in `.github/scripts/wc_shared_review.py` using `.github/scripts/wc_approval_point.py` (FR-014)
 - [ ] T016 [US2] Record the gate suite's result on the reviewed head and make a missing code run `incomplete` (only after the `findings` check) in `.github/workflows/shared-pr-reviewer.yml` and `.github/scripts/wc_shared_review.py` (FR-005)
 - [ ] T017 [US2] Fold unmet requirements (keyed by requirement id) into `tasks.md` like in-scope findings, with pending folds not re-folded, in the gate's `disposition` step of `.github/workflows/lifecycle-review-gate.yml` and the fold helper it calls (FR-007, FR-012)
-- [ ] T018 [US2] Amend the review-finding line of `specs/137-spec-off-main/contracts/approval-point.md` to drop the round number from the title (FR-014)
+- [x] T018 [US2] Amend the review-finding line of `specs/137-spec-off-main/contracts/approval-point.md` to drop the round number from the title (FR-014)
 
 **Checkpoint**: US1 and US2 deliver a clean-capable final round (MVP).
 

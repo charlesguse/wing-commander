@@ -287,20 +287,20 @@ def cmd_find_pr(a):
 
 def review_finding(v, spec_dir, rnd):
     """The lifecycle review gate's in-scope finding for a verdict that is not
-    clear (FR-008, FR-009), or None. The round is in the title, so the
-    finding is never deduplicated as "already folded" by a later round: it
-    stays open, and the round stays not clean, for as long as the verdict
-    does."""
+    clear (FR-008, FR-009), or None. The title carries no round number (spec
+    151, FR-014): the shared reviewer gives the finding one stable identity,
+    and it stays open, and the round stays not clean, for as long as the
+    verdict does."""
     if CODES[v["state"]] == 0:
         return None
     cur = (v.get("current_sha256") or "unknown")[:12]
     if v["state"] == "changed-open":
-        title = f"spec.md changed since approval, no justification covers {cur} (round {rnd})"
+        title = f"spec.md changed since approval, no justification covers {cur}"
         what = ("spec.md differs from the approved version and no approval-justifications.json "
                 "entry covers its current content; restore it or add a justification (FR-008).")
         basis = f"{spec_dir}/spec.md"
     else:
-        title = f"Approval point is {v['state']}: spec change since approval unknown (round {rnd})"
+        title = f"Approval point is {v['state']}: spec change since approval unknown"
         what = ("The recorded approval point is missing, unreadable or disagrees with GitHub's "
                 "record of the merged draft spec PR (" + "; ".join(v.get("reasons") or []) +
                 "); restore it, or a maintainer merges by hand (FR-009).")
