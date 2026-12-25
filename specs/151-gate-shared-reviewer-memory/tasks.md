@@ -117,7 +117,7 @@ MVP = Phases 1-4 (US1 + US2): a final round with memory that can reach `clean`. 
 
 ## Phase 11: Maintainer feedback (PR #1671, MF-004)
 
-- [ ] T042 In `.github/scripts/wc_convergence.py`, leave `incomplete` rounds (agent job failed) out of the rows `shared_final_rounds` returns, and count only the remaining rounds toward the three the not-converging rules wait for. Add a test that fails on the current behaviour: a findings history of 4 → incomplete → 2 must not stop as `count-not-falling`, and must give the same result as the same history without the incomplete round (MF-004, FR-011)
+- [x] T042 In `.github/scripts/wc_convergence.py`, leave `incomplete` rounds (agent job failed) out of the rows `shared_final_rounds` returns, and count only the remaining rounds toward the three the not-converging rules wait for. Add a test that fails on the current behaviour: a findings history of 4 → incomplete → 2 must not stop as `count-not-falling`, and must give the same result as the same history without the incomplete round (MF-004, FR-011)
 
 ## Phase 12: Maintainer feedback (PR #1671, MF-005)
 

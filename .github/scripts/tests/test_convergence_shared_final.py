@@ -85,6 +85,23 @@ class SharedFinalRounds(unittest.TestCase):
         self.assertEqual([r["round"] for r in rounds], [1, 2])
         self.assertFalse(decide(records)["stop"])
 
+    def test_incomplete_round_is_left_out_of_the_history(self):
+        # MF-004: 4 -> incomplete -> 2 is not count-not-falling; the
+        # incomplete round is no zero-count row, and the result is the same
+        # as the history without it.
+        first = [f("F1-%d" % n, "upheld", n) for n in range(1, 5)]
+        resolved = [f("F1-%d" % n, "resolved", n) for n in range(1, 5)]
+        r1 = rec(1, first)
+        r2 = rec(2, first, verdict="incomplete")
+        r3 = rec(3, [f("F3-1", "upheld", 20), f("F3-2", "upheld", 30)], resolved)
+        rounds, _ = wc.shared_final_rounds([r1, r2, r3])
+        self.assertEqual([(r["round"], r["count"]) for r in rounds], [(1, 4), (2, 2)])
+        got, without = decide([r1, r2, r3]), decide([r1, r3])
+        self.assertNotIn("count-not-falling", got["tripped"])
+        self.assertFalse(got["stop"])
+        self.assertEqual((got["stop"], got["tripped"], got["reason"]),
+                         (without["stop"], without["tripped"], without["reason"]))
+
     def test_growth_reads_the_recorded_diff_lines(self):
         records = [rec(1, [f("F1-1", "upheld")], diff_lines=100),
                    rec(2, [f("F1-1", "upheld")], diff_lines=120),

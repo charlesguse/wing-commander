@@ -704,12 +704,19 @@ def shared_final_rounds(records, fold_checked=()):
     (`fold_checked`: finding or requirement ids), is a recurrence and is
     counted. Attribution reads the same findings. diff_lines/diff_fp are
     carried for growth and re-arm; a record without them falls back as an
-    old-gate record does (recorded size, else "head moved")."""
+    old-gate record does (recorded size, else "head moved").
+
+    An `incomplete` round (its agent job failed: it reviewed nothing) is
+    left out (MF-004, spec Edge Cases): it is no zero-count row, and the
+    rounds that remain are numbered 1..n in order, so only they count
+    toward the rounds the not-converging rules wait for. It still uses a
+    round of the budget (wc_shared_review.final_budget_used)."""
     fold_checked = set(fold_checked or ())
     recs = [r for r in records or [] if isinstance(r, dict) and isinstance(r.get("round"), int)
-            and not isinstance(r.get("round"), bool) and r["round"] >= 1]
+            and not isinstance(r.get("round"), bool) and r["round"] >= 1
+            and r.get("verdict") != "incomplete"]
     detail, before, rounds, recurrences = {}, {}, [], []
-    for rec in sorted(recs, key=lambda r: r["round"]):
+    for number, rec in enumerate(sorted(recs, key=lambda r: r["round"]), start=1):
         now = {}
         for f in (rec.get("findings") or []) + (rec.get("open_set") or []):
             if isinstance(f, dict) and isinstance(f.get("id"), str) and f["id"]:
@@ -729,7 +736,7 @@ def shared_final_rounds(records, fold_checked=()):
             entries.append({"fingerprint": fid, "file": str(f.get("file") or "")[:MAX_RECORDED_PATH],
                             "line": line if isinstance(line, int) and not isinstance(line, bool) else None})
         before.update(now)
-        rnd = {"round": rec["round"], "head_sha": rec.get("head_sha") or "", "count": len(entries),
+        rnd = {"round": number, "head_sha": rec.get("head_sha") or "", "count": len(entries),
                "findings": entries}
         for key in ("diff_lines", "diff_fp"):
             if rec.get(key) is not None:
