@@ -276,8 +276,10 @@ def inert(text):
     t = t.replace("<!--", "&lt;!--").replace("-->", "--&gt;")
     t = re.sub(r"@(?=[A-Za-z0-9_])", "@\u200b", t)
     t = re.sub(r"\b(wing-commander|wc)-([a-z][a-z-]*)(?=:)", lambda m: m.group(1) + "\u200b-" + m.group(2), t)
-    t = re.sub(r"\b((?:fix|close|resolve)(?:s|es|d|ed)?)(\W{0,3})((?:[\w.-]+/[\w.-]+)?)#(?=\d)",
-               lambda m: m.group(1) + m.group(2) + m.group(3) + "#\u200b", t, flags=re.I)
+    # Every `#N` and `GH-N` is broken, not only those after a keyword: the
+    # closing-keyword pattern has one home (board_backlog_lines.CLOSING_RE).
+    t = re.sub(r"#(?=\d)", "#\u200b", t)
+    t = re.sub(r"\bGH-(?=\d)", "GH-\u200b", t, flags=re.I)
     return t
 
 
