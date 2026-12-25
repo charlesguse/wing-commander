@@ -158,13 +158,13 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
 ## Phase 11: Maintainer Feedback (round 2)
 
-- [ ] MF-003 (FR-012) Replace the newest `status=success` run in `read_builders()` with the Board status reading (`section_snapshot()` + `_build_step_ok()` + audit run titles, via `proof_list_snapshot`, `merge_evidence_snapshot`, `feature_health_snapshot` or their `last_good_at`).
-- [ ] MF-004 Add a verify-feature-diagnosis.py case where hourly green verdict runs exist but the audit has not built since 2026-12-01; it must fail without the fix.
+- [x] MF-003 (FR-012) Replace the newest `status=success` run in `read_builders()` with the Board status reading (`section_snapshot()` + `_build_step_ok()` + audit run titles, via `proof_list_snapshot`, `merge_evidence_snapshot`, `feature_health_snapshot` or their `last_good_at`).
+- [x] MF-004 Add a verify-feature-diagnosis.py case where hourly green verdict runs exist but the audit has not built since 2026-12-01; it must fail without the fix.
 
 ## Phase 12: Maintainer Feedback (round 3)
 
 - [x] MF-005 (FR-004, FR-012) In `gather_one()`, stop dropping `cancelled` runs for a stale builder; any run after the last good build that did not build the report is the bad run; derive first bad run and commit range from it.
-- [ ] MF-006 Use the merge evidence audit's run titles so an hourly verdict run is not taken for the audit.
+- [x] MF-006 Use the merge evidence audit's run titles so an hourly verdict run is not taken for the audit.
 - [x] MF-007 Add a case with nightly cancelled runs that fails without the fix.
 
 ## Phase 13: Maintainer Feedback (round 4)
@@ -175,9 +175,9 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
 ## Phase 14: Maintainer Feedback (round 5)
 
-- [ ] MF-011 (FR-004) For `quiet`, read commits since the last output signal, not the last run.
-- [ ] MF-012 (FR-004) For `quiet` and `not running`, limit commit reads to the feature's own workflow or script files.
-- [ ] MF-013 Add cases: hourly loop silent for three days lists the breaking commit; unrelated commits are excluded.
+- [x] MF-011 (FR-004) For `quiet`, read commits since the last output signal, not the last run.
+- [x] MF-012 (FR-004) For `quiet` and `not running`, limit commit reads to the feature's own workflow or script files.
+- [x] MF-013 Add cases: hourly loop silent for three days lists the breaking commit; unrelated commits are excluded.
 
 ## Phase 15: Maintainer Feedback (round 6)
 
@@ -192,8 +192,8 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
 ## Phase 17: Maintainer Feedback (round 8)
 
-- [ ] MF-019 Replace `"signal": null` on the diagnosis's registry entry with a signal only the diagnosis produces (e.g. date of the status it last built, shown in the diagnosis block) and a short `quiet_days`.
-- [ ] MF-020 Add a case where the diagnosis stops building while the staleness run stays green; it must read as quiet.
+- [x] MF-019 Replace `"signal": null` on the diagnosis's registry entry with a signal only the diagnosis produces (e.g. date of the status it last built, shown in the diagnosis block) and a short `quiet_days`.
+- [x] MF-020 Add a case where the diagnosis stops building while the staleness run stays green; it must read as quiet.
 
 ## Phase 18: Maintainer Feedback (round 9)
 

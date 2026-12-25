@@ -150,7 +150,8 @@
     "workflows": [{"file": "wing-commander-feature-diagnosis.yml", "cadence": "schedule"}],
     "kill_switch": "WING_COMMANDER_FEATURE_DIAGNOSIS_PAUSED",
     "requires_var": null,
-    "signal": null
+    "quiet_days": 2,
+    "signal": {"kind": "issue_section", "label": "diagnosis status block", "title": "Board status", "marker": "wing-commander-diagnosis"}
   },
   {
     "name": "private-image dogfood",

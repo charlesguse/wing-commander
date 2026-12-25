@@ -452,9 +452,10 @@ def recovered_after(seen):
     return seen.rfind("<!-- {0}:".format(RECOVERED_MARKER)) > last_stale
 
 
-def status_block(episodes, plan, no_cause_features):
-    """The data the Board status diagnosis block reads (diagnosis-status.json)."""
-    return {"skipped": plan.get("skip"), "paused": bool(plan.get("paused")),
+def status_block(episodes, plan, no_cause_features, built_at=None):
+    """The data the Board status diagnosis block reads (diagnosis-status.json).
+    `built_at` (ISO, UTC) is the registry signal of the feature diagnosis."""
+    return {"built_at": built_at, "skipped": plan.get("skip"), "paused": bool(plan.get("paused")),
             "cause_not_worked_out": sorted(no_cause_features),
             "episodes": {n: {"state": e["state"], "record_url": e.get("record_url")}
                          for n, e in sorted((episodes or {}).items())}}
@@ -575,6 +576,9 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
     for f in workflows:
         runs = attempt("runs of {0}".format(f), lambda f=f: gh(
             "repos/{0}/actions/workflows/{1}/runs?status=completed&per_page=100".format(repo, f)).get("workflow_runs") or [], [])
+        if f == "wing-commander-merge-evidence.yml":
+            # Only the daily audit's runs build the report; an hourly verdict run is not the audit (FR-012).
+            runs = [r for r in runs if r.get("display_title") in wc_board_status.MERGE_EVIDENCE_AUDIT_TITLES]
         runs_by_file[f] = sorted(runs, key=lambda r: r.get("run_started_at") or r["created_at"], reverse=True)
         if state == "failing" and runs and runs_by_file[f][0].get("conclusion") not in ("success", None):
             file = f
@@ -629,6 +633,13 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
         if state == "quiet":
             ev["last_signal"] = due.get("last_signal") or "see the feature health report"
             ev["runs"] = [_run_ref(r) for r in runs[:5]]
+            # Commits since the last output signal, not since the last run: a
+            # loop that ran green for days without output broke earlier (FR-004).
+            day = re.search(r"\d{4}-\d\d-\d\d", ev["last_signal"])
+            if day:
+                commits_since = day.group(0) + "T00:00:00Z"
+            elif runs:
+                commits_since = min(r.get("run_started_at") or r["created_at"] for r in runs)
         if state == "unreadable":
             ev["reason"] = due.get("reason_text") or "not recorded"
             ev["last_readable_build"] = due.get("last_readable_build") or "not known"
@@ -637,7 +648,21 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
         path = "repos/{0}/commits?sha={1}&since={2}&per_page=100".format(repo, default_branch, commits_since)
         if commits_until:
             path += "&until={0}".format(commits_until)
-        got = attempt("commits", lambda: list_pages(gh, path), [])
+        if state in ("quiet", "not running"):
+            # Only commits to the feature's own workflow or script files (FR-004).
+            own_files = [".github/workflows/" + w for w in workflows] + list(entry.get("scripts") or [])
+
+            def own_commits():
+                seen, merged = set(), []
+                for f in own_files:
+                    for c in list_pages(gh, path + "&path=" + f):
+                        if c["sha"] not in seen:
+                            seen.add(c["sha"])
+                            merged.append(c)
+                return merged
+            got = attempt("commits", own_commits, [])
+        else:
+            got = attempt("commits", lambda: list_pages(gh, path), [])
         ev["commits"] = [{"sha": c["sha"], "url": c["html_url"],
                           "subject": (c["commit"]["message"].splitlines() or [""])[0]} for c in got]
     own = entry.get("records")
@@ -758,15 +783,30 @@ def read_reports(gh, repo, limit=2):
     return out
 
 
-def read_builders(gh, repo, environ):
+def read_builders(gh, repo, environ, snapshots=None):
+    """Each builder's last good build, from the Board status reading
+    (section_snapshot: the run's build step succeeded, and for the merge
+    evidence audit only the daily audit's titles count), never from the newest
+    green run: hourly verdict runs are green without building the audit
+    (FR-012). `snapshots` maps a builder file to a snapshot, for the gate."""
+    if snapshots is None:
+        switches = {"feature_health_paused": environ.get("FEATURE_HEALTH_PAUSED"),
+                    "proof_list_paused": environ.get("PROOF_LIST_PAUSED"),
+                    "merge_evidence_paused": environ.get("MERGE_EVIDENCE_PAUSED")}
+        snapshots = {
+            "wing-commander-feature-health.yml": wc_board_status.feature_health_snapshot(repo, switches),
+            "wing-commander-proof-list.yml": wc_board_status.proof_list_snapshot(repo, switches),
+            "wing-commander-merge-evidence.yml": wc_board_status.merge_evidence_snapshot(repo, switches)}
     readings = {}
     for file, (_feature, switch) in BUILDERS.items():
-        env = switch[len("WING_COMMANDER_"):]
-        on = switch_on(environ.get(env))
-        got = gh("repos/{0}/actions/workflows/{1}/runs?status=success&per_page=1".format(repo, file))
-        runs = got.get("workflow_runs") or []
-        readings[file] = {"last_good": (runs[0].get("run_started_at") or runs[0]["created_at"]) if runs else None,
-                          "kill_switch": on}
+        on = switch_on(environ.get(switch[len("WING_COMMANDER_"):]))
+        snap = snapshots.get(file) or {}
+        last = str(snap.get("last_good_at") or "")
+        if re.match(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", last):
+            readings[file] = {"last_good": last, "kill_switch": on}
+        elif last == "never" or last.startswith("not found"):
+            readings[file] = {"last_good": None, "kill_switch": on}
+        # "unknown": the history could not be read; not said to be stale.
     return readings
 
 
@@ -861,7 +901,7 @@ def cmd_validate(a, repo, environ):
 def cmd_post(a, repo, environ):
     plan = _read_json(a["--due"])
     if plan.get("paused") or (plan.get("skip") and not plan.get("due")) or plan.get("episodes") is None:
-        _write_json(a["--status"], status_block(plan.get("episodes"), plan, []))
+        _write_json(a["--status"], status_block(plan.get("episodes"), plan, [], built_at=utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")))
         return 0
     evidence = _read_json(a["--evidence"]) if os.path.exists(a["--evidence"]) else {}
     agent = _read_json(a["--agent"]) if os.path.exists(a["--agent"]) else {"valid": {}, "invalid": {}}
@@ -872,7 +912,7 @@ def cmd_post(a, repo, environ):
     failures = []
     no_cause = post_records(plan["due"], evidence, agent, environ.get("GITHUB_REPOSITORY_OWNER", "owner"),
                             io, episodes, limit, agent_ran=bool(plan.get("agent_may_run")), failures=failures)
-    _write_json(a["--status"], status_block(episodes, plan, no_cause))
+    _write_json(a["--status"], status_block(episodes, plan, no_cause, built_at=utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")))
     for f in failures:
         print("::error::diagnosis: {0}".format(f))
     return 1 if failures else 0

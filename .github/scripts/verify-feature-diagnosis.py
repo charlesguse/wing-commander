@@ -422,8 +422,9 @@ def check_runtime(problems):
     failing = {"feature": {"state": "failing", "reason": ""}}
     failing = {feature: failing["feature"]}
     reports = [{"date": "2026-12-25", "states": failing}, {"date": "2026-12-24", "states": failing}]
-    saved = (fd.gh_json, fd.read_reports, fd.utcnow, bbe.gh_fetch, bbe.gh_write)
+    saved = (fd.gh_json, fd.read_reports, fd.utcnow, bbe.gh_fetch, bbe.gh_write, fd.read_builders)
     fd.gh_json, fd.read_reports = gh, lambda g, r, limit=2: reports
+    fd.read_builders = lambda g, r, environ, snapshots=None: {}
     fd.utcnow = lambda: datetime.datetime(2026, 12, 25, 12, 0)
     bbe.gh_fetch = lambda issue: state["backlog"]
     bbe.gh_write = lambda issue, body: state.__setitem__("backlog", body)
@@ -454,7 +455,111 @@ def check_runtime(problems):
             if len(stale) != 1:
                 problems.append("runtime/stale-check: {0} Roadmap comment(s), want exactly 1".format(len(stale)))
     finally:
-        fd.gh_json, fd.read_reports, fd.utcnow, bbe.gh_fetch, bbe.gh_write = saved
+        fd.gh_json, fd.read_reports, fd.utcnow, bbe.gh_fetch, bbe.gh_write, fd.read_builders = saved
+
+
+def check_builder_reading(problems):
+    """FR-012 (MF-003, MF-004, MF-006): a builder's last good build is the
+    Board status reading, so hourly green verdict runs of the merge evidence
+    workflow do not make the daily audit look fresh."""
+    import wc_board_status as bs
+    now = datetime.datetime(2026, 12, 25, 12, 0)
+
+    def run(i, day, hour, title, conclusion="success"):
+        stamp = "2026-12-{0:02d}T{1:02d}:00:00Z".format(day, hour)
+        return {"id": i, "created_at": stamp, "run_started_at": stamp, "conclusion": conclusion, "event": "schedule", "html_url": "https://example.test/runs/{0}".format(i),
+                "display_title": title, "head_repository": {"full_name": "own/repo"}}
+    runs = [run(100 + h, 25, h, "merge-evidence verdict") for h in range(11, -1, -1)]
+    runs.append(run(1, 1, 3, "merge-evidence audit"))
+
+    def gh(path, method=None, fields=None):
+        if path == "repos/own/repo":
+            return {"default_branch": "main"}
+        if "/runs" in path:
+            return {"workflow_runs": runs}
+        raise AssertionError(path)
+    env = {}
+    saved = (bs.merge_evidence_snapshot, bs.proof_list_snapshot, bs.feature_health_snapshot)
+    orig = bs.section_snapshot
+    try:
+        bs.merge_evidence_snapshot = lambda repo, switches: orig(
+            repo, switches, bs.MERGE_EVIDENCE_WORKFLOW, bs.MERGE_EVIDENCE_ARTIFACT, "merge_evidence_paused",
+            datetime.datetime(2026, 12, 25, 12, 0, tzinfo=datetime.timezone.utc), gh, lambda rid: True, None,
+            titles=bs.MERGE_EVIDENCE_AUDIT_TITLES, filename=bs.MERGE_EVIDENCE_FILE)
+        fresh = {"status": "built", "last_good_at": "2026-12-25T05:00:00Z"}
+        bs.proof_list_snapshot = lambda repo, switches: fresh
+        bs.feature_health_snapshot = lambda repo, switches: fresh
+        readings = fd.read_builders(gh, "own/repo", env)
+    finally:
+        bs.merge_evidence_snapshot, bs.proof_list_snapshot, bs.feature_health_snapshot = saved
+    got = fd.stale_features(readings, now)
+    if list(got) != ["merge evidence audit"]:
+        problems.append("builders/hourly-green: stale builders {0}; the audit last built 2026-12-01 and hourly verdict runs must not hide it".format(list(got)))
+    # snapshots that cannot be read are not called stale; "never" is.
+    r = fd.read_builders(None, "own/repo", env, snapshots={
+        "wing-commander-feature-health.yml": {"status": "unreadable", "last_good_at": "unknown"},
+        "wing-commander-proof-list.yml": {"status": "never", "last_good_at": "never"},
+        "wing-commander-merge-evidence.yml": {"status": "failed", "last_good_at": "not found within the newest 1000 runs"}})
+    got = fd.stale_features(r, now)
+    if sorted(got) != ["merge evidence audit", "proof list"]:
+        problems.append("builders/unknown-never: {0}".format(sorted(got)))
+
+    # MF-006: the evidence for the audit leaves the hourly verdict runs out.
+    entry = {"workflows": [{"file": "wing-commander-merge-evidence.yml"}]}
+    ev = fd.gather_one(entry, {"feature": "merge evidence audit", "state": "stale"}, "own/repo", now,
+                       stub_gh({"/jobs": {"jobs": []}, "/commits": [], "/pulls": [], "/runs": {"workflow_runs": runs}}))
+    if (ev.get("last_run") or {}).get("id") != 1:
+        problems.append("builders/audit-titles: evidence took run {0} for the audit".format((ev.get("last_run") or {}).get("id")))
+
+
+def check_quiet_commits(problems):
+    """FR-004 (MF-011, MF-012, MF-013): a quiet feature lists the commits to its
+    own files since the last output signal, not since its last run."""
+    asked = []
+
+    def gh(path, method=None, fields=None):
+        if "/runs" in path:
+            return {"workflow_runs": [{"id": 9, "html_url": "u", "created_at": "2026-12-25T01:00:00Z",
+                                       "run_started_at": "2026-12-25T01:00:00Z", "conclusion": "success"}]}
+        if "/commits" in path:
+            asked.append(path)
+            if "path=.github/workflows/loop.yml" in path:
+                return [{"sha": "a1", "html_url": "https://example.test/a1", "commit": {"message": "break the loop"}}]
+            return [{"sha": "zz", "html_url": "https://example.test/zz", "commit": {"message": "unrelated"}}]
+        if "/pulls" in path:
+            return []
+        raise AssertionError(path)
+    entry = {"workflows": [{"file": "loop.yml"}]}
+    due = {"feature": "demo", "state": "quiet", "last_signal": "last output 2026-12-22"}
+    ev = fd.gather_one(entry, due, "own/repo", datetime.datetime(2026, 12, 25), gh)
+    if [c["sha"] for c in ev.get("commits") or []] != ["a1"]:
+        problems.append("quiet-commits/own-files: commits {0}, want only the one to the loop's own workflow".format(
+            [c["sha"] for c in ev.get("commits") or []]))
+    if not any("since=2026-12-22" in p for p in asked):
+        problems.append("quiet-commits/since-signal: commits were read since {0}, want the signal date".format(asked))
+
+
+def check_diagnosis_signal(problems):
+    """FR-012 (MF-019, MF-020): the diagnosis's registry signal is its own
+    build time, so a green staleness run cannot make it read healthy."""
+    import wc_board_status as bs
+    import wc_feature_health as fh
+    registry = json.loads(open(os.path.join(HERE, "feature-health-registry.json"), encoding="utf-8").read())
+    entry = next((e for e in registry if e["name"] == "feature diagnosis"), {})
+    if not entry.get("signal") or not entry.get("quiet_days"):
+        problems.append("diagnosis-signal: the registry entry has no signal of its own and a short quiet_days")
+        return
+    now = datetime.datetime(2026, 12, 25, 12, 0)
+    body = ("Updated 2026-12-25 07:00 UTC by the daily `board-status` job\n"
+            + bs.diagnosis_block({"status": "built", "data": {"built_at": "2026-12-20T07:53:00Z", "episodes": {}}}))
+    at = fh.section_built_at(body, entry["signal"]["marker"])
+    if at != "2026-12-20T07:53:00Z":
+        problems.append("diagnosis-signal: the signal read {0!r}, want the diagnosis's own build time".format(at))
+    state = fh.signal_state(entry, {"signal_at": at}, now)
+    if state != "quiet":
+        problems.append("diagnosis-signal: stopped diagnosis with a green staleness run reads {0!r}, want quiet".format(state))
+    if "built=" in bs.diagnosis_block({"status": "unreadable"}):
+        problems.append("diagnosis-signal: an unreadable status claims a build time")
 
 
 def check_record_limits(problems):
@@ -662,7 +767,7 @@ def self_check(problems):
 def main():
     problems = []
     for check in (check_sequences, check_evidence, check_stale_evidence, check_episodes, check_agent, check_stale,
-                  check_enrich, check_runtime, check_record_limits, check_backlog_result, check_single_home, check_board_status, check_workflow, self_check):
+                  check_enrich, check_runtime, check_builder_reading, check_quiet_commits, check_diagnosis_signal, check_record_limits, check_backlog_result, check_single_home, check_board_status, check_workflow, self_check):
         try:
             check(problems)
         except Exception as exc:  # noqa: BLE001 -- a crashing check is a finding

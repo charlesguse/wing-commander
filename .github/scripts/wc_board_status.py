@@ -1100,7 +1100,12 @@ def diagnosis_block(ds):
     """The diagnosis block from the status artifact (data-model.md): one line
     per open episode, plus the skipped, paused and cause-not-worked-out
     notices. Spec 126's section is not touched."""
-    out = [DIAGNOSIS_MARKER, "### Feature diagnosis", ""]
+    # The opener carries the time the diagnosis last built its status, the
+    # signal only the diagnosis produces (registry "feature diagnosis", MF-019);
+    # a green staleness run never moves it.
+    built = (ds.get("data") or {}).get("built_at") if ds.get("status") != "unreadable" else None
+    opener = DIAGNOSIS_MARKER if not built else '<!-- wing-commander-diagnosis status="built" built="{0}" -->'.format(built)
+    out = [opener, "### Feature diagnosis", ""]
     if ds.get("status") == "unreadable":
         out.append("The feature diagnosis's latest status could not be read.")
     else:
