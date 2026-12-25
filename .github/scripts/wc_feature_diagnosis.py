@@ -710,6 +710,7 @@ def cmd_due(a, repo, environ):
     paused = switch_on(environ.get("FEATURE_DIAGNOSIS_PAUSED"))
     fresh = environ.get("FRESH_EPISODE_RECORD") == "true" and environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
     board = board_status_issue(gh_json, repo)
+    comments = []
     try:
         comments = list_pages(gh_json, "repos/{0}/issues/{1}/comments".format(repo, board["number"]))
         markers = "some" if any("<!-- {0}:".format(RECORD_MARKER) in (c.get("body") or "") for c in comments) else "none"
