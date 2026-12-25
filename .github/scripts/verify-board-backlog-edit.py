@@ -186,7 +186,8 @@ def body_limit_errors():
         import board_backlog_lines as bbl
         import board_item_marker as bim
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            for op, line_id in (("tick-fixed", "bl-1"), ("tick-evidence", "bl-1"), ("claim", "bl-2")):
+            for op, line_id in (("tick-fixed", "bl-1"), ("tick-evidence", "bl-1"), ("progress", "bl-1"),
+                                ("claim", "bl-2")):
                 sys.argv = ["board_backlog_lines.py"]
                 sys.stdin = io.StringIO(json.dumps({
                     "op": op, "issue": 889, "line_id": line_id, "detail": "b" if op == "claim" else "by #7 decided: merged"}))
@@ -199,9 +200,14 @@ def body_limit_errors():
                     if exc.code != 1:
                         errors.append("{0} past the limit ended {1}".format(op, exc.code))
             bbe.gh_fetch = lambda _issue: head + "x" * (limit - len(head))
+            # Twice: the next hourly run resumes the line and meets the same refusal.
             bim._hold_line(889, "bl-1", "a reason long enough to grow the line")
+            bim._hold_line(889, "bl-1", "a reason long enough to grow the line")
+            import board_duplicate_disposition as bdd
+            for _run in range(2):
+                bdd.route_line(889, "bl-1", 123456789, "u", "r", repository="o/r")
         ops = [text.split("`")[1] for text in posted]
-        if ops != ["tick-fixed", "tick-evidence", "hold"] or any(
+        if ops != ["tick-fixed", "tick-evidence", "progress", "hold", "route-proposal"] or any(
                 "concurrent" in text or str(limit) not in text for text in posted):
             errors.append("refused writes were reported as {0!r}".format(posted))
     finally:

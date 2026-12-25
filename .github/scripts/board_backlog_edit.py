@@ -237,10 +237,17 @@ def report_text(op, line_id, result):
 
 def report(issue, op, line_id, result, comment=None):
     """Posts report_text() on the backlog issue; never raises (the caller
-    already fails on the result itself)."""
+    already fails on the result itself). A size refusal is reported once per op
+    and line, since the hourly run retries it."""
     text = report_text(op, line_id, result)
     if text is None:
         return
+    if result == TOO_LARGE:
+        try:
+            if any((c.get("body") or "").strip() == text for c in gh_comments(issue)):
+                return
+        except (RuntimeError, OSError, ValueError):
+            pass  # unreadable comments: a repeated report beats a lost one
     try:
         (comment or gh_comment)(issue, text)
     except (RuntimeError, OSError) as exc:
@@ -250,17 +257,11 @@ def report(issue, op, line_id, result, comment=None):
 
 def report_refusal(issue, op, line_id, exc):
     """FR-015's report for an edit that ended in `exc`, when that was
-    gh_write()'s size refusal: once per op and line, since the hourly recovery
-    retries it. A claim is left out: it mints a new id every run, and
-    select-line.sh ends that run red."""
-    if failure_of(exc) != TOO_LARGE or op in ("claim", "progress"):
+    gh_write()'s size refusal. A claim is left out: it mints a new id every
+    run, and select-line.sh ends that run red. A `progress` is not: the fix
+    job only warns when it cannot put its PR on the line."""
+    if failure_of(exc) != TOO_LARGE or op == "claim":
         return
-    text = report_text(op, line_id, TOO_LARGE)
-    try:
-        if any((c.get("body") or "").strip() == text for c in gh_comments(issue)):
-            return
-    except (RuntimeError, OSError, ValueError):
-        pass  # unreadable comments: a repeated report beats a lost one
     report(issue, op, line_id, TOO_LARGE)
 
 

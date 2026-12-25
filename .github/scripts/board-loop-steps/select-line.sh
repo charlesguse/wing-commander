@@ -258,6 +258,7 @@ for rec in "${recoveries[@]}"; do
   ract="$(jq -r '.action' <<<"$rec")"
   rproof="$(jq -r '.proof' <<<"$rec")"
   rnot_proven="$(jq -r '.not_proven // empty' <<<"$rec")"
+  rproof_url="$(jq -r '.proof_url // empty' <<<"$rec")"
   case "$ract" in
     release)
       # The round-4 review of #1517: a failed render names why (#786)
@@ -311,8 +312,8 @@ for rec in "${recoveries[@]}"; do
           | python3 .github/scripts/board_backlog_lines.py >/dev/null \
           || echo "::warning::board-loop: backlog line $rid's proof note for PR #$rpr could not be recorded (specs/139 FR-010)."
       elif [ -n "$rnot_proven" ]; then
-        jq -n --argjson issue "$backlog" --arg id "$rid" --arg detail "$rnot_proven" \
-          '{op: "note-proof", issue: $issue, line_id: $id, detail: $detail}' \
+        jq -n --argjson issue "$backlog" --arg id "$rid" --arg detail "$rnot_proven" --arg url "$rproof_url" \
+          '{op: "note-proof", issue: $issue, line_id: $id, detail: $detail, url: $url}' \
           | python3 .github/scripts/board_backlog_lines.py >/dev/null \
           || echo "::warning::board-loop: backlog line $rid is ticked but its proof outcome ($rnot_proven) for PR #$rpr could not be recorded (specs/121 FR-011)."
       fi
@@ -346,10 +347,13 @@ case "$action" in
     # read does (#557): a green run that takes nothing, hour after hour,
     # looks the same as an empty backlog. The write can have landed with only
     # its read-back failing, and a claim with no loop marker is never moved
-    # again (specs/139 FR-005), so a fresh claim is released first. An
-    # answered line keeps its id and its markers, so a later run resumes it.
+    # again (specs/139 FR-005), so a fresh claim is released first. A release
+    # would drop an answered line's answer, so it is left: a later run resumes
+    # it, unless its newest marker is still an earlier hold's.
     if [ "$claim" = "failed" ]; then
-      if [ "$(jq -r '.answered == null' <<<"$decision")" = "true" ] && ! unclaim "$line_id"; then
+      if [ "$(jq -r '.answered != null' <<<"$decision")" = "true" ]; then
+        echo "::error::board-loop: answered backlog line $line_id on #$backlog may be left claimed -- if it is and the next run does not resume it, a person sets its token back to: answered $(jq -r '"\(.answered.option) \(.answered.answer)"' <<<"$decision") (specs/149 FR-005c)."
+      elif ! unclaim "$line_id"; then
         echo "::error::board-loop: backlog line $line_id on #$backlog may be left claimed with no loop marker -- if it is, a person releases it with board_backlog_edit.py --op release (specs/139 FR-005)."
       fi
       echo "::error::board-loop: backlog line $line_id on #$backlog could not be claimed -- nothing is taken this run (specs/121 FR-015)."

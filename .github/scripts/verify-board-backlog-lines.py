@@ -538,7 +538,8 @@ def run_line_item(case):
     base["tracking_issues"] = base["tracking_issues"] + case.get("extra_issues", [])
     base["comments"] = [
         {"created_at": "2026-01-0{0}T00:00:00Z".format(n + 1),
-         "body": bim.write_marker(entry[0], 0, entry[2] if len(entry) > 2 else None, None, None,
+         # The sentence around a marker, when the fixture gives one.
+         "body": (entry[4] + "\n\n" if len(entry) > 4 else "") + bim.write_marker(entry[0], 0, entry[2] if len(entry) > 2 else None, None, None,
                                   line=entry[1], outcome_reason=entry[3] if len(entry) > 3 else None),
          "user": {"login": base["bot_login"], "type": "Bot"}}
         for n, entry in enumerate(case.get("markers", []))]
@@ -1349,7 +1350,7 @@ def tick_dispatch_errors(block=None):
         '  cat >/dev/null; printf \'%s\\n\' "$STUB_TICK"\n'
         '}\n'
         'gh() { printf \'gh %s\\n\' "$*" >> "$CALLS"; }\n'
-        'backlog=889; rid=bl-0a1b2c3d; rpr=7; ract=tick; rproof=true; rnot_proven=\n'
+        'backlog=889; rid=bl-0a1b2c3d; rpr=7; ract=tick; rproof=true; rproof_url=https://run/1; rnot_proven=\n'
         'for _once in 1; do\n')
     errors = []
     # specs/121 FR-011: a tick recovered from a prove marker carries the
@@ -1365,7 +1366,8 @@ def tick_dispatch_errors(block=None):
                             + block + "done\n"], env=env, capture_output=True, text=True, timeout=60)
             with open(calls, encoding="utf-8") as fh:
                 log = fh.read()
-        if ("note-proof" in log) != bool(reason) or reason not in log or "gh workflow run" in log:
+        if (("note-proof" in log) != bool(reason) or reason not in log or "gh workflow run" in log
+                or ('"url": "https://run/1"' in log) != bool(reason)):
             errors.append("board-loop.yml's recovery tick with a recorded proof outcome {0!r} asked for: "
                           "{1!r}".format(reason, log[-300:]))
     for tick_out, want in (('"stand_down"', 0), ('"failed"', 0), ('"applied"', 1)):
@@ -1392,11 +1394,25 @@ def prove_marker_errors(text=None):
     Every render of the two steps in board-loop.yml, read whole across its
     continued lines, must still name no PR."""
     text = read_workflow_text(BOARD_LOOP) if text is None else text
-    calls = re.findall(r"board_item_marker\.py --step (?:prove|proven)\b(?:[^\n]*\\\n)*[^\n]*", text)
+    calls = re.findall(r"board_item_marker\.py\"? --step (?:prove|proven)\b(?:[^\n]*\\\n)*[^\n]*", text)
     if not calls:
         return ["board-loop.yml renders no prove or proven marker, so nothing ties the fixtures to it"]
     return ["board-loop.yml writes a PR on a prove-job marker: {0!r}".format(" ".join(call.split())[:160])
             for call in calls if re.search(r"--pr\b", call)]
+
+
+def proof_link_errors(text=None):
+    """specs/121 FR-011: _proof_run_url() reads the proof run's link from the
+    prove job's own comment, so each arm of "Record the proof outcome" named
+    in LINKED_PROOF_REASONS must post $RUN_URL ahead of its marker."""
+    text = read_workflow_text(BOARD_LOOP) if text is None else text
+    errors = []
+    for reason in bbl.LINKED_PROOF_REASONS:
+        arm = re.search(r"(?ms)^ *{0}\)\n(.*?)^ *;;$".format(re.escape(reason)), text)
+        if not arm or not re.search(r'"\$RUN_URL" "\$marker"', arm.group(1)):
+            errors.append("board-loop.yml's {0} proof comment does not link the proof run before its "
+                          "marker".format(reason))
+    return errors
 
 
 def claim_write_errors(script=None):
@@ -1428,6 +1444,7 @@ def claim_write_errors(script=None):
     answered = '{"text": "a line", "answered": {"option": "a", "answer": 5}}'
     # `released`: a failed fresh claim may have landed unread, so it is
     # released (specs/139 FR-005); an answered line's would lose its answer.
+    # Its error names the answer instead.
     for claim, rc, want_exit, handed_on, decision, unclaim_rc, released in (
             ('"failed"', 1, 1, False, fresh, 0, True), ("", 1, 1, False, fresh, 0, True),
             ("", 1, 1, False, fresh, 1, True), ("", 1, 1, False, answered, 0, False),
@@ -1452,7 +1469,8 @@ def claim_write_errors(script=None):
                           "on {3}; want exit {4}, {5}: {6}".format(
                               claim, rc, proc.returncode, got, want_exit, handed_on, proc.stderr.strip()[-200:]))
         if ("unclaimed bl-0a1b2c3d" in proc.stdout) != released or \
-                ("may be left claimed" in proc.stdout) != bool(unclaim_rc):
+                ("may be left claimed" in proc.stdout) != bool(unclaim_rc or (rc and decision == answered)) or \
+                ("answered a 5" in proc.stdout) != bool(rc and decision == answered):
             errors.append("select-line.sh with a claim that printed {0!r} for {1} (release exit {2}) said: "
                           "{3!r}".format(claim, decision, unclaim_rc, proc.stdout[-300:]))
     return errors
@@ -1509,7 +1527,7 @@ def run(fixtures=None, verbose=True):
         for error in (release_render_errors() + close_guard_errors() + prove_gate_dispatch_errors()):
             failures += 1
             print("::error::verify-board-backlog-lines: {0}".format(error))
-        for error in tick_dispatch_errors() + prove_marker_errors() + claim_write_errors():
+        for error in tick_dispatch_errors() + prove_marker_errors() + proof_link_errors() + claim_write_errors():
             failures += 1
             print("::error::verify-board-backlog-lines: {0}".format(error))
     paths = sorted(glob.glob(FIXTURES)) if fixtures is None else fixtures
@@ -1596,6 +1614,13 @@ def self_test():
     # a claim whose failed write ends the step green.
     pr_named = "board_item_marker.py --step prove \\\n  --outcome-reason x \\\n  --pr 7)\"\n"
     nested = "board_item_marker.py --step prove --outcome-reason \"$(jq -r .r)\" --pr 7)\"\n"
+    quoted = "board_item_marker.py\" --step prove --pr 7)\"\n"
+    if not prove_marker_errors(quoted):
+        print("::error::verify-board-backlog-lines --self-test: a snapshot-path prove render is not read")
+        return 1
+    if not proof_link_errors(read_workflow_text(BOARD_LOOP).replace('"$RUN_URL" "$marker"', '"$marker"')):
+        print("::error::verify-board-backlog-lines --self-test: a proof comment with no run link passes")
+        return 1
     if not prove_marker_errors(pr_named) or not prove_marker_errors(nested) or prove_marker_errors(pr_named.replace("  --pr 7", "  -y")) \
             or not prove_marker_errors("nothing"):
         print("::error::verify-board-backlog-lines --self-test: the prove-marker check misreads a render")

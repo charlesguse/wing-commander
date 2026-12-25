@@ -266,8 +266,8 @@ def classify(snap):
             if line_stuck(line, now):
                 owner.append(("backlog line `{0}` on #{1}: {2}".format(
                     line["id"], maintenance.get("number"), _title(line.get("text", ""))),
-                    "find out why the board loop stopped: it holds this line, and its last step (`{0}`) "
-                    "was {1} UTC".format(line.get("last_step"), line["last_step_at"][:16].replace("T", " ")),
+                    "find out why the board loop has not moved this line since its last step (`{0}`), "
+                    "{1} UTC".format(line.get("last_step"), line["last_step_at"][:16].replace("T", " ")),
                     _days(now, line["last_step_at"])))
     _scripts_on_path()
     from board_backlog_edit import BODY_LIMIT_BYTES

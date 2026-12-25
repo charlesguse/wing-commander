@@ -595,22 +595,50 @@ def _line_markers(comments, bot_login):
     """{line_id: newest loop-authored line marker} on the backlog issue.
 
     The prove job's markers name no PR (board-loop.yml writes `pr` null on
-    them), so a prove or proven marker takes the PR of the qualifying marker
-    before it. Without that a merged line whose tick was lost could never be
+    them), so a prove or proven marker takes the last PR a qualifying marker
+    named since the line's last let-go step; a hold in between may name none.
+    Without that a merged line whose tick was lost could never be
     recovered: from 2026-12-22 the loop resumed one such line every hour, at
     a step no job works, and every run ended green (#889)."""
     import os
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import board_item_marker as bim
-    newest = {}
+    newest, named = {}, {}
     for created_at, marker in bim.find_markers_matching(
             comments, bot_login, bim.is_line_marker, include_line=True):
-        previous = newest.get(marker["line"])
-        if (marker.get("step") in PROOF_STEPS and marker.get("pr") is None
-                and marker_class(previous) == "qualifying"):
-            marker = dict(marker, pr=previous.get("pr"))
-        newest[marker["line"]] = marker  # oldest first, so the last wins
+        line_id = marker["line"]
+        if marker_class(marker) != "qualifying":
+            named.pop(line_id, None)
+        elif marker.get("pr") is not None:
+            named[line_id] = marker["pr"]
+        elif marker.get("step") in PROOF_STEPS:
+            marker = dict(marker, pr=named.get(line_id))
+        newest[line_id] = marker  # oldest first, so the last wins
     return newest
+
+
+# The proof outcomes whose run the prove job links (specs/121 FR-011); the
+# others dispatched or correlated no run, so their note has the reason alone.
+LINKED_PROOF_REASONS = ("failure", "not-started", "unfinished")
+
+
+def _proof_run_url(comments, bot_login, line_id):
+    """The proof run linked by the loop's newest prove comment for `line_id`,
+    or "". The marker does not carry the link; the comment around it does
+    (board-loop.yml's "Record the proof outcome")."""
+    import board_item_marker as bim
+    from board_triage import any_run_url_pattern
+    newest = ("", "")
+    for comment in comments or []:
+        if not bim.is_loop_marker_author(comment, bot_login):
+            continue
+        body = comment.get("body") or ""
+        marker = bim.read_marker_payload(body)
+        if (marker and marker.get("line") == line_id and marker.get("step") == "prove"
+                and (comment.get("created_at") or "") >= newest[0]):
+            newest = (comment.get("created_at") or "", body)
+    link = re.search(any_run_url_pattern(), newest[1])
+    return link.group(0) if link else ""
 
 
 def newest_line_steps(comments, bot_login):
@@ -766,6 +794,10 @@ def _recover_lines(lines, by_id, markers, request, issue, out):
                 entry = {"line_id": line_id, "pr": pr, "action": "tick", "proof": step not in PROOF_STEPS}
                 if step == "prove" and marker.get("outcome_reason"):
                     entry["not_proven"] = marker["outcome_reason"]
+                    url = (_proof_run_url(request.get("comments"), request.get("bot_login") or "", line_id)
+                           if marker["outcome_reason"] in LINKED_PROOF_REASONS else "")
+                    if url:
+                        entry["proof_url"] = url
                 out["recover"].append(entry)
         else:
             # An open PR on a line the loop still works (resumed, awaiting a
@@ -834,8 +866,8 @@ def decide_line_item(request):
     The 139 outputs, empty by default: `claimed_outside` (an unchecked
     in-progress line no qualifying loop marker names -- never resumed,
     selected, held, ticked or edited), `recover` ({line_id, pr, action
-    release|tick, proof, and not_proven (the proof run's recorded reason) when
-    it did not succeed}), `unrecorded_holds` (held-step markers naming no
+    release|tick, proof, and not_proven (the proof run's recorded reason) and
+    proof_url (its run, when linked) when it did not succeed}), `unrecorded_holds` (held-step markers naming no
     PR) and `notes` (one line each, naming line and PR, no closing keyword).
 
     Returns {"action", "issue", "line_id", "text", "reason", "stand_down",
