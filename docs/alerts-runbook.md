@@ -64,10 +64,12 @@ precondition is still published when the sandbox faults.
 - **Claim**: a job runs code it did not write, and that code could write an
   Actions cache entry that a later, more privileged run restores.
 - **Diagnosis**: answer question 3. Does any workflow or composite action in
-  the repository restore or save an Actions cache?
+  the repository restore or save an Actions cache? CodeQL's default setup
+  keeps a cache of its own and has no workflow file here; the owner decided
+  (spec 150 FR-004) that one does not count.
 - **Action**: when none does, register the case (false positive) with the
   no-Actions-cache precondition; otherwise remove the cache use.
-- **Dismissal note**: `no-actions-cache: no workflow in this repository restores or saves an Actions cache; the gate proves it on main.`
+- **Dismissal note**: `no-actions-cache: no workflow file in this repository restores or saves an Actions cache; a precondition proves it on main. CodeQL's default setup keeps its own cache, which this does not cover. Revisit if a cache is added.`
 
 ## Rule: actions/cache-poisoning/direct-cache
 
