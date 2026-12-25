@@ -136,3 +136,37 @@ MVP = Phases 1-4 (US1 + US2): a final round with memory that can reach `clean`. 
 ## Phase 15: Maintainer feedback (PR #1671, MF-010)
 
 - [x] T048 In `test_fix_variable_does_not_move_the_final_budget` of `.github/scripts/tests/test_final_budget_and_pause.py`, pass each value (`"2"`, `"9"`, `"junk"`) to the place the budget is read (`sr.round_state([...], kind="final", budget=value)`) instead of looping over a call that never uses it, and assert the final budget stays 5, so a regression that makes `final` rounds honour `WING_COMMANDER_SHARED_REVIEW_ROUND_BUDGET` fails the test (MF-010, FR-011, fixes #1668)
+
+## Review Gate Round 1 Findings
+
+- [ ] Review finding: dispose() skips filing out-of-scope findings on clean/undetermined/not-converging/budget-exhausted rounds
+
+  dispose() returns early for those verdicts, and findings are only eligible in the round matching their F{round}- id prefix, so out-of-scope findings from such rounds are never filed.
+
+  - .github/scripts/wc_lifecycle_final_round.py
+
+  Detail: The old gate filed out-of-scope findings on clean rounds. No test covers a clean round carrying an open out-of-scope finding.
+
+- [ ] Review finding: MAX_FILED=3 cap drops overflow findings permanently under the per-round prefix rule
+
+  The old fingerprint ledger re-filed the remainder next round; now findings past the third are never filed because only the round whose number prefixes their id may file them.
+
+  - .github/scripts/wc_lifecycle_final_round.py
+
+- [ ] Review finding: shared_final_rounds applies the final tasks.md fold_checked set to every earlier round
+
+  A finding can be counted as a recurrence one round early, which can trip the not-converging stop early.
+
+  - .github/scripts/wc_lifecycle_final_round.py
+
+- [ ] Review finding: Gate review job dispatches a full shared-reviewer run even when the read step reports the budget spent
+
+  The review job waits up to 150 minutes for a run that the read step already shows cannot proceed.
+
+  - .github/workflows/lifecycle-review-gate.yml
+
+- [ ] Review finding: approval_view wraps only layout detection in try/except
+
+  An unexpected exception in compute() or review_finding() fails the whole prepare step instead of producing the failing approval-point finding the docstring promises.
+
+  - .github/scripts/wc_approval_point.py
