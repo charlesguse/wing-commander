@@ -806,7 +806,10 @@ def _recover_lines(lines, by_id, markers, request, issue, out):
             if state == "unreadable" or step == STALLED_STEP or line["state"] == "held":
                 out["notes"].append("line {0}: PR #{1} is {2} -- nothing changes".format(
                     line_id, pr, "unreadable" if state == "unreadable" else "open"))
-            if step == STALLED_STEP:
+            # Nor is a line past its merge resumed because the PR read failed:
+            # no job works it, and after a proven marker resume would triage
+            # the merged fix again (rule 5).
+            if step == STALLED_STEP or step in PROOF_STEPS:
                 skip.add(line_id)
     return skip
 

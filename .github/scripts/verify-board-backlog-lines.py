@@ -1452,6 +1452,12 @@ def proof_link_errors(text=None):
         if not arm or not re.search(r'"\$RUN_URL" "\$marker"', arm.group(1)):
             errors.append("board-loop.yml's {0} proof comment does not link the proof run before its "
                           "marker".format(reason))
+    # The same step's `url=` arm is the other list of linked outcomes; an
+    # outcome added to one alone loses its link on a recovered line.
+    arm = re.search(r'case "\$reason" in ([a-z|-]+)\) url="\$RUN_URL"', text)
+    if not arm or sorted(arm.group(1).split("|")) != sorted(bbl.LINKED_PROOF_REASONS):
+        errors.append("board-loop.yml links the proof run for {0}, LINKED_PROOF_REASONS names {1}".format(
+            arm.group(1) if arm else "no outcome", "|".join(bbl.LINKED_PROOF_REASONS)))
     return errors
 
 
@@ -1662,6 +1668,11 @@ def self_test():
         return 1
     if not proof_link_errors(read_workflow_text(BOARD_LOOP).replace('"$RUN_URL" "$marker"', '"$marker"')):
         print("::error::verify-board-backlog-lines --self-test: a proof comment with no run link passes")
+        return 1
+    if not proof_link_errors(read_workflow_text(BOARD_LOOP).replace(
+            "failure|not-started|unfinished) url=", "failure|not-started|unfinished|displaced) url=")):
+        print("::error::verify-board-backlog-lines --self-test: a linked proof outcome the reader does not "
+              "know passes")
         return 1
     if not prove_marker_errors(pr_named) or not prove_marker_errors(nested) or prove_marker_errors(pr_named.replace("  --pr 7", "  -y")) \
             or not prove_marker_errors("nothing"):
