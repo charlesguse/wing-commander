@@ -212,21 +212,27 @@ def stopped_reports(snap, now):
     return out
 
 
-def line_awaits_merge(line):
-    """True when the ready PR of `line` (a current_lines() row) waits for a
-    person to merge it. The line has let go of the board, so the loop is not
-    working it."""
+def line_handed_off(line):
+    """True when the loop left the ready PR of `line` (a current_lines() row)
+    for a person to merge. The line has let go of the board."""
     _scripts_on_path()
     from board_eligibility import AWAITING_MERGE_STEP, HANDED_OVER_STEP
     return line.get("last_step") in (AWAITING_MERGE_STEP, HANDED_OVER_STEP)
 
 
+def line_awaits_merge(line, prs):
+    """True when line_handed_off() and that PR is still one of the open
+    `prs`. Once it is merged or closed the marker stays until the loop's next
+    tick, and nothing is left for a person to merge."""
+    return line_handed_off(line) and line.get("last_pr") in [p["number"] for p in prs]
+
+
 def line_stuck(line, now):
     """True when the board loop holds `line` (a current_lines() row) and wrote
-    no marker for it in STUCK_LINE_HOURS. A line that line_awaits_merge() is
+    no marker for it in STUCK_LINE_HOURS. A line_handed_off() line is
     not stuck, however long the merge takes; nor is a line with no readable
     marker time."""
-    if line_awaits_merge(line):
+    if line_handed_off(line):
         return False
     try:
         at = datetime.datetime.strptime((line.get("last_step_at") or "")[:19], "%Y-%m-%dT%H:%M:%S")
@@ -298,11 +304,11 @@ def classify(snap):
     # run green, while this report said it was "working" it. A paused loop
     # makes no progress on purpose, though a PR it left ready still waits.
     for line in maintenance.get("current") or []:
-        if line_awaits_merge(line):
+        if line_awaits_merge(line, prs):
             owner.append(("backlog line `{0}` on #{1}: {2}".format(
                 line["id"], maintenance.get("number"), _title(line.get("text", ""))),
-                "merge or close {0}: the board loop is done with it and leaves the merge to you".format(
-                    line.get("detail") or "its pull request"),
+                "merge or close PR #{0}: the board loop is done with it and leaves the merge to you".format(
+                    line["last_pr"]),
                 _days(now, line.get("last_step_at"))))
     if not switch_set(switches, "board_loop_paused"):
         for line in maintenance.get("current") or []:
@@ -409,7 +415,7 @@ def render(snap):
             lines.append("The board loop {4} line `{0}` on #{1}{2}: {3}".format(
                 line["id"], maint["number"],
                 " ({0})".format(line["detail"]) if line.get("detail") else "", line["text"],
-                "waits for a person's merge on" if line_awaits_merge(line) else
+                "waits for a person's merge on" if line_awaits_merge(line, snap.get("prs") or []) else
                 "has not moved since {0} UTC on".format(line["last_step_at"][:16].replace("T", " "))
                 if line_stuck(line, now_at) else "is working"))
         # specs/139 FR-003: a claim no loop marker names is a session's; the

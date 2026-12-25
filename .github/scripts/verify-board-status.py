@@ -207,8 +207,8 @@ def render_half():
     # days with every run green, and this report said it was working it.
     def loop_line(at, step="prove", **switches):
         line = {"id": "bl-0a1b2c3d", "text": "flaky gate", "detail": "PR #7", "last_step": step,
-                "last_step_at": at}
-        return dict(SNAP, switches=dict(SNAP["switches"], **switches),
+                "last_step_at": at, "last_pr": 7}
+        return dict(SNAP, prs=SNAP["prs"] + [{"number": 7, "labels": []}], switches=dict(SNAP["switches"], **switches),
                     maintenance=dict(SNAP["maintenance"], current=[line]))
 
     def stuck_rows(snap):
@@ -236,6 +236,14 @@ def render_half():
               and "has not moved since" not in bs.render(waiting), bs.render(waiting))
         check("a line at {0} waits on the owner while the loop is paused too".format(step),
               len(stuck_rows(loop_line("2026-09-30T01:22:50Z", step=step, board_loop_paused="true"))) == 1)
+        # The marker outlives the merge until the loop's next tick.
+        gone = dict(waiting, prs=SNAP["prs"])
+        check("a line at {0} whose PR is no longer open asks nobody to merge it".format(step),
+              stuck_rows(gone) == [] and "waits for a person's merge" not in bs.render(gone), bs.render(gone))
+        answered = loop_line("2026-09-30T01:22:50Z", step=step)
+        answered["maintenance"]["current"][0]["detail"] = "answered:a 7494985765 PR #7"
+        check("an answered line at {0} is asked for by its PR alone".format(step),
+              "merge or close PR #7:" in stuck_rows(answered)[0][1], stuck_rows(answered))
     check("a line with no readable marker time is not listed as stuck",
           stuck_rows(loop_line(None)) == [] and stuck_rows(loop_line("soon")) == [])
     import board_backlog_edit as bbe
@@ -428,7 +436,7 @@ def runtime_half():
          "body": "x\n\n<!-- wing-commander-board-item: " + json.dumps(
              {"step": step, "round": 0, "pr": pr, "branch": None, "base_sha": None,
               "line": "bl-0a1b2c3d"}) + " -->"}
-        for at, login, step, pr in (("2026-10-01T02:00:00Z", "app[bot]", "prove", None),
+        for at, login, step, pr in (("2026-10-01T02:00:00Z", "app[bot]", "prove", 7),
                                     ("2026-10-01T00:00:00Z", "app[bot]", "review", 7),
                                     ("2026-10-01T03:00:00Z", "other[bot]", "fix", 7))])
     # 741: the bot asked last, then a passer-by commented -- still waiting.
@@ -476,11 +484,11 @@ def runtime_half():
         check("snapshot lists a claim no loop marker names as claimed outside the loop (specs/139 FR-003)",
               snap["maintenance"].get("outside") == [
                   {"id": "bl-0b0b0b0b", "text": "e", "detail": ""}], snap["maintenance"])
-        check("snapshot names the line the board loop holds, with its newest marker's step and time "
+        check("snapshot names the line the board loop holds, with its newest marker's step, time and PR "
               "(specs/121 FR-018, #889)",
               snap["maintenance"].get("current") == [
                   {"id": "bl-0a1b2c3d", "text": "d", "detail": "PR #7", "last_step": "prove",
-                   "last_step_at": "2026-10-01T02:00:00Z"}], snap["maintenance"])
+                   "last_step_at": "2026-10-01T02:00:00Z", "last_pr": 7}], snap["maintenance"])
         # board_now.py (the whats-on-me skill) passes the switches alone and
         # runs with no BOT_LOGIN set.
         saved_login = os.environ.pop("BOT_LOGIN", None)

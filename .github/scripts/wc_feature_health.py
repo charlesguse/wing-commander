@@ -400,7 +400,8 @@ def fetch_runs(gh, repo, filename, start, end, events=None):
     the newest success, the newest failure and the newest FAILING_WINDOW
     qualifying runs are each in one conclusion's newest page, and "every run
     was skipped" holds when no page of another conclusion has a row. A
-    workflow whose window fits one page costs one call."""
+    workflow whose window fits one page costs one call. "Newest" is by
+    creation: a re-run of a run past its conclusion's newest 100 is missed."""
     base = ("repos/{0}/actions/workflows/{1}/runs?created={2}..{3}&per_page=100"
             .format(repo, filename, fmt_time(start), fmt_time(end)))
     out = {}
