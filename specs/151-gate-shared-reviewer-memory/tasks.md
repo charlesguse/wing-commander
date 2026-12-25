@@ -114,3 +114,7 @@ MVP = Phases 1-4 (US1 + US2): a final round with memory that can reach `clean`. 
 - [ ] T039 In the `review` job of `.github/workflows/lifecycle-review-gate.yml` and its `read_round` helper, reuse a confirmed round at the head only when it reached a verdict (`clean`, `findings`, `undetermined`); when the newest round at the head is `incomplete`, dispatch a new round. Add a test that fails on the current behaviour: `read_outputs(read_round([<incomplete round>], head))` must not return `found=true` with `parse-failed=true` (FR-005, FR-011)
 - [ ] T040 When the newest round at the head is `incomplete` and the 5-round budget is spent, make `read_round` return `budget-exhausted` so the PR is handed to a person, and add a test (FR-011)
 - [ ] T041 [P] State in `docs/reference.md` and in `specs/062-lifecycle-review-gate/contracts/lifecycle-review-gate-workflow.md` (job 6, which says a retryable round never counts) that an `incomplete` round uses one of the 5 rounds (FR-011)
+
+## Phase 11: Maintainer feedback (PR #1671, MF-004)
+
+- [ ] T042 In `.github/scripts/wc_convergence.py`, leave `incomplete` rounds (agent job failed) out of the rows `shared_final_rounds` returns, and count only the remaining rounds toward the three the not-converging rules wait for. Add a test that fails on the current behaviour: a findings history of 4 → incomplete → 2 must not stop as `count-not-falling`, and must give the same result as the same history without the incomplete round (MF-004, FR-011)
