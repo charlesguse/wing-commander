@@ -13,6 +13,7 @@ sys.path.insert(0, str(HERE / "preconditions"))
 import expression_is_generated as expr  # noqa: E402
 import no_actions_cache as cache  # noqa: E402
 import ref_written_by_maintainers as refs  # noqa: E402
+import step_after_recheckout as after  # noqa: E402
 import step_before_agent as order  # noqa: E402
 
 FIX = HERE / "fixtures" / "alert-location"
@@ -1275,6 +1276,206 @@ class StepBeforeAgent(unittest.TestCase):
             self.assertEqual(order.main(["--workflow", "w.yml", "--job", "run",
                                          "--step", "Solo", "--root", tmp]), 1)
             # (resolved, so not 2; no agent step follows it, so 1: T-MF59)
+
+
+class StepAfterRecheckout(unittest.TestCase):
+    """step_after_recheckout.py: the named step runs a local action from a
+    checkout deleted and made again after the last agent step."""
+
+    ROOT = str(REPO)
+    RM = "        run: rm -rf -- .wing-commander-pipeline\n"
+    REF = "          ref: ${{ steps.pipeline-ref.outputs.ref }}\n"
+    REPO = "          repository: ${{ inputs.pipeline-repo }}\n"
+    COND = ("steps.pipeline-rm.outcome == 'success' && "
+            "steps.pipeline-recheckout.outcome == 'success'")
+    AGENT = ("      - name: Agent two\n"
+             "        uses: anthropics/claude-code-action@v1\n")
+    USE = "      - name: Use the pipeline\n"
+    AGAIN = "      - name: Checkout pipeline again\n"
+    REMOVE = "      - name: Remove the pipeline checkout\n"
+
+    def judged(self, *swaps, text=None):
+        """The verdict after each (old, new[, which]) swap: `which` is the
+        occurrence replaced, "all" by default."""
+        text = text or _text("precond-recheckout-ok.yml")
+        for old, new, *which in swaps:
+            self.assertIn(old, text)
+            if which:
+                parts = text.split(old)
+                n = which[0] % (len(parts) - 1)
+                text = old.join(parts[:n + 1]) + new + old.join(parts[n + 1:])
+            else:
+                text = text.replace(old, new)
+        return after.verdict(text, "run", "Use the pipeline", self.ROOT)
+
+    def test_passes_when_deleted_and_checked_out_again(self):
+        self.assertEqual(self.judged(), 0)
+        # a second agent step before the pair changes nothing
+        self.assertEqual(self.judged((self.REMOVE, self.AGENT + self.REMOVE)),
+                         0)
+
+    def test_fails_without_the_pair(self):
+        self.assertEqual(
+            after.verdict(_text("precond-recheckout-missing.yml"), "run",
+                          "Use the pipeline", self.ROOT), 1)
+
+    def test_an_agent_after_the_pair_is_never_a_pass(self):
+        for where in (self.USE, self.AGAIN):
+            self.assertEqual(self.judged((where, self.AGENT + where)), 1)
+        # a composite that cannot be told counts as an agent
+        self.assertNotEqual(self.judged((
+            self.USE, "      - uses: ./.github/actions/nowhere\n"
+            + self.USE)), 0)
+
+    def test_step_before_every_agent_is_not_this_case(self):
+        text = _text("precond-recheckout-ok.yml").replace(
+            "anthropics/claude-code-action@v1", "actions/setup-python@v6")
+        self.assertEqual(self.judged(text=text), 1)
+
+    def test_step_that_runs_an_agent_itself_is_unproven(self):
+        self.assertEqual(self.judged(
+            ("wing-commander-agent-verdict", "nowhere")), 3)
+
+    def test_step_must_run_from_the_directory(self):
+        for uses in ("./other/.github/actions/x", "actions/setup-python@v6",
+                     "./.wing-commander-pipeline/../x"):
+            self.assertNotEqual(self.judged((
+                "./.wing-commander-pipeline/.github/actions/"
+                "wing-commander-agent-verdict", uses)), 0, uses)
+
+    def test_removal_must_be_the_plain_command(self):
+        for run in ("rm -rf -- .wing-commander-pipeline || true",
+                    "rm -rf -- .wing-commander-pipeline/sub",
+                    "rm -rf -- other", "echo rm -rf .wing-commander-pipeline",
+                    "true # rm -rf -- .wing-commander-pipeline"):
+            self.assertEqual(self.judged(
+                (self.RM, "        run: " + run + "\n")), 1, run)
+        for key in ("working-directory: sub", "continue-on-error: true",
+                    "shell: python", "env:\n          A: b"):
+            self.assertEqual(self.judged(
+                (self.RM, self.RM + "        " + key + "\n")), 1, key)
+
+    def test_defaults_that_move_the_removal_are_unproven(self):
+        shell = "    shell: bash -e {0}\n"
+        for line in ("    working-directory: sub\n", "    shell: bash {0}\n"):
+            self.assertEqual(self.judged((shell, line)), 3, line)
+        self.assertEqual(self.judged((
+            "    runs-on: ubuntu-latest\n",
+            "    runs-on: ubuntu-latest\n    defaults:\n      run:\n"
+            "        working-directory: sub\n")), 3)
+
+    def test_second_checkout_must_fetch_the_same_thing(self):
+        # only one of the two checkouts changed
+        for old, new in ((self.REF, "          ref: main\n"),
+                         (self.REF, ""), (self.REPO, ""),
+                         (self.REPO, "          repository: a/b\n")):
+            for which in (0, -1):
+                self.assertEqual(self.judged((old, new, which)), 3, new)
+
+    def test_ref_the_event_or_the_agent_names_is_unproven(self):
+        # both checkouts changed alike
+        for ref in ("${{ github.head_ref }}", "${{ env.REF }}",
+                    "${{ steps.agent.outputs.ref }}",
+                    "${{ steps.nowhere.outputs.ref }}",
+                    "x${{ inputs.ref }}"):
+            self.assertEqual(self.judged(
+                (self.REF, "          ref: " + ref + "\n")), 3, ref)
+        for gone in (self.REF, self.REPO):
+            self.assertEqual(self.judged((gone, "")), 3)
+        for ref in ("main", "${{ inputs.pipeline-ref }}"):
+            self.assertEqual(self.judged(
+                (self.REF, "          ref: " + ref + "\n")), 0, ref)
+
+    def test_second_checkout_with_another_key_is_unproven(self):
+        for key in ("continue-on-error: true", "env:\n          A: b"):
+            self.assertEqual(self.judged((
+                "        id: pipeline-recheckout\n",
+                "        id: pipeline-recheckout\n        " + key + "\n")),
+                3, key)
+
+    def test_another_checkout_in_between_is_unproven(self):
+        for extra in ("", "        with:\n          path: other\n"):
+            self.assertEqual(self.judged((
+                self.USE, "      - name: More\n"
+                "        uses: actions/checkout@v7\n" + extra + self.USE)),
+                3)
+
+    def test_another_checkout_the_step_requires_is_unproven(self):
+        # same repository and ref, another directory
+        self.assertEqual(self.judged(
+            (self.USE, "      - name: More\n        id: more\n"
+             "        uses: actions/checkout@v7\n        with:\n"
+             + self.REPO + self.REF + "          path: other\n" + self.USE),
+            (self.COND, self.COND + " && steps.more.outcome == 'success'")),
+            3)
+
+    def test_step_must_require_both_steps(self):
+        rm, redo = self.COND.split(" && ")
+        for cond in (rm, redo, "true",
+                     self.COND.replace("outcome", "conclusion"),
+                     self.COND.replace("==", "!="),
+                     self.COND.replace(" && ", " || "),
+                     self.COND + " || always()",
+                     "!(true && " + self.COND + " && true)",
+                     "'a && " + self.COND.replace("'", "''") + " && b' != ''"):
+            self.assertEqual(self.judged(
+                ("!cancelled() && steps.agent.outcome != 'skipped' && "
+                 + self.COND, cond)), 3, cond)
+        # no `if:` at all: success() is implied, but the pair may be skipped
+        self.assertEqual(self.judged((
+            "        if: \"!cancelled() && steps.agent.outcome != 'skipped' "
+            "&& " + self.COND + "\"\n", "")), 3)
+        self.assertEqual(self.judged(
+            ("!cancelled() && steps.agent.outcome != 'skipped' && "
+             + self.COND, "${{ always() && " + self.COND + " }}")), 0)
+
+    def test_line_that_cannot_be_read_is_unproven(self):
+        self.assertEqual(self.judged(
+            (self.USE, "      - {uses: actions/checkout@v7}\n" + self.USE)),
+            3)
+        # inputs an expression sets, in either checkout
+        for which in (0, -1):
+            self.assertEqual(self.judged((
+                self.REF, self.REF
+                + '          "${{ insert }}": ${{ inputs.x }}\n', which)), 3)
+        # a dash with no key after it, and a quoted `steps:` key
+        self.assertEqual(self.judged(
+            (self.USE, "      -  # note\n        uses: actions/checkout@v7\n"
+             + self.USE)), 3)
+        self.assertEqual(self.judged(
+            ("permissions: {}\n",
+             'permissions: {}\nenv:\n  "steps": x\n')), 3)
+
+    def test_unknown_job_or_step_is_unevaluable(self):
+        ok = _text("precond-recheckout-ok.yml")
+        self.assertEqual(after.verdict(ok, "nope", "Use the pipeline"), 2)
+        self.assertEqual(after.verdict(ok, "run", "nope"), 2)
+        self.assertEqual(after.main(["--workflow", "nope.yml", "--job", "a",
+                                     "--step", "b"]), 2)
+
+    def test_passes_on_the_real_post_agent_steps(self):
+        flows = self.ROOT + "/.github/workflows/"
+        for name, job, step in (
+                ("clarify.yml", "clarify", "Record agent-ran signal"),
+                ("clarify.yml", "clarify", "Compute agent run verdict"),
+                ("clarify.yml", "clarify", "Determine failed post-agent step"),
+                ("auto-update-spec-kit.yml", "evaluate-path",
+                 "Compute agent run verdict"),
+                ("auto-update-spec-kit.yml", "e2e-agent",
+                 "Record agent-ran signal"),
+                ("auto-update-spec-kit.yml", "e2e-agent",
+                 "Compute agent run verdict"),
+                ("auto-update-spec-kit.yml", "comment-reply",
+                 "Compute agent run verdict")):
+            self.assertEqual(after.main([
+                "--workflow", ".github/workflows/" + name, "--job", job,
+                "--step", step]), 0, (name, job, step))
+        # and not once the removal is gone
+        with open(flows + "clarify.yml", encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertEqual(after.verdict(
+            text.replace(self.RM, "        run: true\n"), "clarify",
+            "Record agent-ran signal", self.ROOT), 1)
 
 
 class ExpressionIsGenerated(unittest.TestCase):
