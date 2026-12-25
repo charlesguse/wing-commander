@@ -785,6 +785,23 @@ class Publish(unittest.TestCase):
                                        b: "proposed-remediation"}, tamper)
                 self.assertEqual(len(git.opened), 1)
 
+    def test_proposal_withheld_by_an_unhealthy_run_is_a_failure(self):
+        # FR-012b: the agent job records the file's digest but uploads
+        # nothing after a run that errored or hit the hard stop. That class
+        # is a retryable failure with no PR; the other still publishes.
+        a, b = "a" * 16, "c" * 16
+        with tempfile.TemporaryDirectory() as d, \
+                tempfile.TemporaryDirectory() as props:
+            self._setup(d, props, [a, b])
+            env = handoff_env(d, props, [a, b])
+            os.remove(os.path.join(props, a + ".json"))
+            git = FakeGit()
+            self.assertEqual(self._main(d, props, env, None, git), 0)
+            got = {o["class_key"]: o["outcome"] for o in json.load(
+                open(os.path.join(d, "outcomes.json")))["outcomes"]}
+            self.assertEqual(got, {a: "failure", b: "proposed-remediation"})
+            self.assertEqual(len(git.opened), 1)
+
     def test_tampered_or_undigested_selection_publishes_nothing(self):
         # T-MF149: the selection must match select's digest; otherwise no
         # class is attempted and no outcomes.json is written.
@@ -1748,11 +1765,35 @@ class Record(unittest.TestCase):
             [{"class_key": a["class_key"], "fingerprint": a["fingerprint"],
               "outcome": "proposed-register"}],
             attempted=[{"class_key": k["class_key"],
-                        "fingerprint": k["fingerprint"]} for k in (a, b)])
+                        "fingerprint": k["fingerprint"]} for k in (a, b)],
+            rc=1)
         self.assertEqual([(e["class_key"], e["state"])
                           for e in record["classes"]],
                          [(b["class_key"], "failed")])
         self.assertIn("- failures: 1", summ)
+
+    def test_a_failed_class_ends_the_run_unsuccessful(self):
+        # FR-012b: one failed class turns the run red, with the record
+        # still written; the other outcomes leave it green.
+        a, b = cls("a" * 16), cls("c" * 16)
+
+        def outcome(c, out):
+            return {"class_key": c["class_key"],
+                    "fingerprint": c["fingerprint"], "outcome": out}
+        # A `failure` is counted in the record; a `publish-failed` is not.
+        for bad, states in (
+                ("failure",
+                 {a["class_key"]: "settled", b["class_key"]: "failed"}),
+                ("publish-failed", {a["class_key"]: "settled"})):
+            record, summ = self._run_record(
+                [a, b], [outcome(a, "needs-owner"), outcome(b, bad)], rc=1)
+            self.assertEqual({e["class_key"]: e["state"]
+                              for e in record["classes"]}, states)
+            self.assertIn("**FAILED**: 1 class(es) failed", summ)
+        for good in ("needs-owner", "settle:shape", "proposed-remediation",
+                     "proposed-register", "already-open"):
+            _, summ = self._run_record([a], [outcome(a, good)])
+            self.assertNotIn("**FAILED**", summ)
 
     def test_attempted_without_outcome_twice_settles(self):
         # A class publish began twice and never finished still settles
@@ -1760,7 +1801,8 @@ class Record(unittest.TestCase):
         c = cls()
         record = alert_class.empty_record()
         for want in ("failed", "settled"):
-            record, summ = self._run_record([c], [], record=record)
+            record, summ = self._run_record([c], [], record=record,
+                                            rc=1)
             self.assertEqual([(e["class_key"], e["state"])
                               for e in record["classes"]],
                              [(c["class_key"], want)])

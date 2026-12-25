@@ -9,7 +9,7 @@ jobs:
       - id: tool-args
         uses: ./.github/actions/wing-commander-tool-args
         with:
-          default-allowed-tools: "Read,Grep,Glob,Write(/tmp/proposals/x.json)"
+          default-allowed-tools: "Read,Grep,Glob,Edit(/tmp/proposals/x.json)"
           default-disallowed-tools: "WebSearch,WebFetch,Bash,Edit"
       - uses: anthropics/claude-code-action@v1
         with:

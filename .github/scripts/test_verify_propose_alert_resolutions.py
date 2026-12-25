@@ -137,7 +137,7 @@ class Gate(unittest.TestCase):
         real = gate.load(gate.WORKFLOW)["jobs"]["agent"]
         self.assertTrue(gate.agent_tool_scope_ok(real))
 
-        def job(allowed="Read(./**),Write(/t/p.json)",
+        def job(allowed="Read(./**),Edit(/t/p.json)",
                 denied="Bash,Read(//proc/**),Read(//sys/**),Read(//dev/**)",
                 args="--model m --permission-mode default --max-turns 3"):
             return {"steps": [
@@ -147,7 +147,7 @@ class Gate(unittest.TestCase):
                 {"uses": "anthropics/claude-code-action@v1",
                  "with": {"claude_args": args}}]}
         self.assertTrue(gate.agent_tool_scope_ok(job()))
-        for allowed in ("Read,Write(/t/p.json)", "Read(./**),Grep",
+        for allowed in ("Read,Edit(/t/p.json)", "Read(./**),Grep",
                         "Read(./**),Glob", "Read(//**)", "Grep(./**)"):
             self.assertFalse(gate.agent_tool_scope_ok(job(allowed=allowed)),
                              allowed)
@@ -165,14 +165,14 @@ class Gate(unittest.TestCase):
 
     def test_proposal_path_single_source(self):
         # T-MF94/95/96: the shipped agent job reads one step output for the
-        # Write allowance, the prompt and the upload; each way of splitting
+        # file allowance, the prompt and the upload; each way of splitting
         # them is caught.
         real = gate.load(gate.WORKFLOW)["jobs"]["agent"]
         self.assertTrue(gate.proposal_path_ok(real))
         self.assertNotIn("agent-proposal-path", gate.check_job("agent", real))
         out = "${{ steps.proposal.outputs.path }}"
 
-        def job(allowed="Read(./**),Write(/" + out + ")",
+        def job(allowed="Read(./**),Edit(/" + out + ")",
                 prompt="Write exactly one JSON file at " + out + " now.",
                 upload=out, step_id="proposal"):
             return {"steps": [
@@ -187,7 +187,7 @@ class Gate(unittest.TestCase):
         literal = "${{ runner.temp }}/proposals/${{ matrix.cls.key }}.json"
         for bad in (
                 # the pre-T-MF94 shape: the path spelled out twice
-                job(allowed="Read(./**),Write(/" + literal + ")",
+                job(allowed="Read(./**),Edit(/" + literal + ")",
                     prompt="Write a file at " + literal, upload=literal),
                 # allowance and prompt name different paths
                 job(prompt="Write a file at " + literal),
@@ -195,11 +195,38 @@ class Gate(unittest.TestCase):
                 job(upload=literal),
                 job(step_id="elsewhere"),
                 job(allowed="Read(./**)"),
-                job(allowed="Read(./**),Write(/" + out + "),Write(/t/x)")):
+                job(allowed="Read(./**),Edit(/" + out + "),Edit(/t/x)"),
+                job(allowed="Read(./**),Edit(/" + out + "),Write(/t/x)"),
+                # Claude Code matches no Write(<path>) rule: every proposal
+                # is refused (runs 50684133380 and 50746512782)
+                job(allowed="Read(./**),Write(/" + out + ")")):
             self.assertFalse(gate.proposal_path_ok(bad), bad)
             self.assertIn("agent-proposal-path", gate.check_job("agent", bad))
         self.assertIn("agent-proposal-path", gate.fixture_problems(
             os.path.join(gate.FIXTURES, "agent-proposal-path-split.yml")))
+
+    def test_unhealthy_agent_run_uploads_no_proposal(self):
+        # FR-012b: an agent that wrote its file and then errored or hit the
+        # hard stop gets no draft, so the upload waits on the verdict.
+        real = gate.load(gate.WORKFLOW)["jobs"]["agent"]
+        self.assertNotIn("agent-proposal-verdict",
+                         gate.check_job("agent", real))
+        healthy = "steps.v.outputs.verdict == 'healthy'"
+
+        def job(cond, vid="v"):
+            return {"steps": [
+                {"id": vid,
+                 "uses": "./.github/actions/wing-commander-agent-verdict"},
+                {"if": cond, "uses": "actions/upload-artifact@v7",
+                 "with": {"name": "proposal-k", "path": "p"}}]}
+        self.assertTrue(gate.proposal_upload_ok(
+            job("!cancelled() && " + healthy)))
+        for bad in (job("!cancelled()"), job("!cancelled() || " + healthy),
+                    job("!cancelled() && steps.v.outputs.verdict != 'failed'"),
+                    job("!cancelled() && " + healthy, vid="other"),
+                    {"steps": []}):
+            self.assertIn("agent-proposal-verdict",
+                          gate.check_job("agent", bad), bad)
 
     def test_triggers(self):
         self.assertEqual(gate.check_triggers(

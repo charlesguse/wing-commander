@@ -4,7 +4,8 @@
 Applies each class's outcome to the settled-class record from `select`,
 writes it as `settled-classes.json` (the `alert-settled-classes` artifact)
 into $RECORD_DIR, and writes the run summary: counts only, never an alert
-number. Stdlib only.
+number. Exits 1, after writing the record, when any class failed: such a run
+is visibly unsuccessful (FR-012b). Stdlib only.
 """
 from __future__ import annotations
 
@@ -151,8 +152,14 @@ def main(argv=None, env=None):
         "%Y-%m-%dT%H:%M:%SZ")
     record = apply(record, outcomes, now)
     alert_proposal.write_handoff(os.path.join(rec_dir, RECORD_FILE), record)
+    n = counts(sel["skipped"], outcomes)
+    if n["failures"]:
+        # FR-012b: the record above is kept, so the retry count survives.
+        # What the next run does with each class is in docs/reference.md.
+        status = 1
+        note += "**FAILED**: {0} class(es) failed\n".format(n["failures"])
     emit(alert_proposal.assert_no_alert_numbers(
-        render(counts(sel["skipped"], outcomes), sel["skipped"]) + note), env)
+        render(n, sel["skipped"]) + note), env)
     return status
 
 

@@ -11,8 +11,9 @@ FR-010, FR-015, US4). Asserts, on the parsed workflow:
     wing-commander-turn-ceiling at 40 turns and hands `--max-turns` the
     ceiling output; its Read is scoped to the workspace, Grep and Glob have
     no allow rule, /proc, /sys and /dev are denied and the agent step pins
-    `--permission-mode default` (T-MF63); its one Write allowance, its
-    prompt and its proposal upload read one step output (T-MF94/95);
+    `--permission-mode default` (T-MF63); its one file allowance, its
+    prompt and its proposal upload read one step output (T-MF94/95), and
+    the proposal is uploaded only after a healthy agent run (FR-012b);
   - `precondition` has no token, secret, id-token or `environment:`, and
     writes no verdict (it only plans the sandbox);
   - `sandbox` (T-MF123 to T-MF125) has permissions `contents: read` alone
@@ -575,14 +576,16 @@ def agent_tool_scope_ok(job):
 
 
 # T-MF94/95: the proposal file's path has one source, a step output. The
-# agent's one Write allowance is `Write(/<that output>)`, and the prompt and
+# agent's one file allowance is `Edit(/<that output>)`, and the prompt and
 # the proposal upload name that same output, never a path spelled out.
+# Claude Code matches no `Write(<path>)` rule (an `Edit(<path>)` rule covers
+# every tool that edits files), so a Write rule here refuses every proposal.
 _STEP_OUTPUT = re.compile(r"^\$\{\{\s*steps\.([A-Za-z0-9_-]+)\.outputs\."
                           r"([A-Za-z0-9_-]+)\s*\}\}$")
 
 
 def proposal_path_ok(job):
-    """True when the Write allowance, the agent prompt and the proposal
+    """True when the file allowance, the agent prompt and the proposal
     upload all read one step output that a step of this job computes."""
     steps = [s for s in job.get("steps") or [] if isinstance(s, dict)]
     args = [s.get("with") or {} for s in steps
@@ -592,11 +595,11 @@ def proposal_path_ok(job):
     if len(args) != 1 or not agents:
         return False
     writes = [r for r in _rules(args[0].get("default-allowed-tools"))
-              if r.split("(", 1)[0] == "Write"]
-    if len(writes) != 1 or not writes[0].startswith("Write(/") \
+              if r.split("(", 1)[0] in ("Write", "Edit", "NotebookEdit")]
+    if len(writes) != 1 or not writes[0].startswith("Edit(/") \
             or not writes[0].endswith(")"):
         return False
-    source = writes[0][len("Write(/"):-1]
+    source = writes[0][len("Edit(/"):-1]
     m = _STEP_OUTPUT.match(source)
     if not m or m.group(1) not in {s.get("id") for s in steps}:
         return False
@@ -611,6 +614,22 @@ def proposal_path_ok(job):
                .startswith("proposal-")]
     return bool(uploads) and all(str(u.get("path", "")).strip() == source
                                  for u in uploads)
+
+
+def proposal_upload_ok(job):
+    """True when the proposal is uploaded only after a healthy agent run
+    (FR-012b): a run that errored or hit the hard stop gets no draft, even
+    when the agent wrote its file first."""
+    ids = [s.get("id") for s in _steps(job) if str(s.get("uses", ""))
+           .endswith("wing-commander-agent-verdict")]
+    uploads = [s for s in _steps(job)
+               if str(s.get("uses", "")).startswith("actions/upload-artifact")
+               and str((s.get("with") or {}).get("name", ""))
+               .startswith("proposal-")]
+    want = _flat("!cancelled() && steps.{0}.outputs.verdict == 'healthy'"
+                 .format(ids[0])) if len(ids) == 1 and ids[0] else None
+    return bool(uploads) and all(_flat(s.get("if", "")) == want
+                                 for s in uploads)
 
 
 def check_job(name, job, wf_text=""):
@@ -637,6 +656,8 @@ def check_job(name, job, wf_text=""):
             out.append("agent-tool-scope")
         if not proposal_path_ok(job):
             out.append("agent-proposal-path")
+        if not proposal_upload_ok(job):
+            out.append("agent-proposal-verdict")
     if name == "precondition":
         if timeout_problem(job.get("timeout-minutes")):
             out.append("precondition-timeout")
