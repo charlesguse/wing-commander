@@ -269,7 +269,11 @@ jobs:
           # rule, the way shared-review's find step does it -- see
           # shared-pr-reviewer.yml. The agent step pins
           # --permission-mode default for the same reason.
-          default-allowed-tools: "Read(./**),Write(/${{ steps.proposal.outputs.path }})"
+          # The one file the agent may write is allowed with an Edit(<path>)
+          # rule: Claude Code matches no Write(<path>) rule, so the Write
+          # tool's own path rule refuses every write. The bare Edit deny
+          # only removes the Edit tool.
+          default-allowed-tools: "Read(./**),Edit(/${{ steps.proposal.outputs.path }})"
           default-disallowed-tools: "WebSearch,WebFetch,ScheduleWakeup,Monitor,SendMessage,Bash,Edit,Read(//proc/**),Read(//sys/**),Read(//dev/**)"
           step-label: "propose-alert-resolutions.agent"
 
@@ -662,8 +666,8 @@ jobs:
           python3 .github/scripts/alert_proposals_record.py
 
       # The record step writes the record before it fails on unreadable
-      # outcomes, so the upload still runs; with no record written the
-      # upload errors (if-no-files-found).
+      # outcomes or on a class that failed (FR-012b), so the upload still
+      # runs; with no record written the upload errors (if-no-files-found).
       - name: Upload the settled-class record
         if: "!cancelled()"
         uses: actions/upload-artifact@v7

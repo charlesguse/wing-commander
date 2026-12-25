@@ -575,14 +575,16 @@ def agent_tool_scope_ok(job):
 
 
 # T-MF94/95: the proposal file's path has one source, a step output. The
-# agent's one Write allowance is `Write(/<that output>)`, and the prompt and
+# agent's one file allowance is `Edit(/<that output>)`, and the prompt and
 # the proposal upload name that same output, never a path spelled out.
+# Claude Code matches no `Write(<path>)` rule (an `Edit(<path>)` rule covers
+# every tool that edits files), so a Write rule here refuses every proposal.
 _STEP_OUTPUT = re.compile(r"^\$\{\{\s*steps\.([A-Za-z0-9_-]+)\.outputs\."
                           r"([A-Za-z0-9_-]+)\s*\}\}$")
 
 
 def proposal_path_ok(job):
-    """True when the Write allowance, the agent prompt and the proposal
+    """True when the file allowance, the agent prompt and the proposal
     upload all read one step output that a step of this job computes."""
     steps = [s for s in job.get("steps") or [] if isinstance(s, dict)]
     args = [s.get("with") or {} for s in steps
@@ -592,11 +594,11 @@ def proposal_path_ok(job):
     if len(args) != 1 or not agents:
         return False
     writes = [r for r in _rules(args[0].get("default-allowed-tools"))
-              if r.split("(", 1)[0] == "Write"]
-    if len(writes) != 1 or not writes[0].startswith("Write(/") \
+              if r.split("(", 1)[0] in ("Write", "Edit", "NotebookEdit")]
+    if len(writes) != 1 or not writes[0].startswith("Edit(/") \
             or not writes[0].endswith(")"):
         return False
-    source = writes[0][len("Write(/"):-1]
+    source = writes[0][len("Edit(/"):-1]
     m = _STEP_OUTPUT.match(source)
     if not m or m.group(1) not in {s.get("id") for s in steps}:
         return False

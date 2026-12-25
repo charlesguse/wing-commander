@@ -408,7 +408,9 @@ precondition timeout (`RUN_TIMEOUT` in `alert_proposals_precondition.py`,
 10 minutes). Its verdict is that step's outcome, read only through the
 job's outputs. Anything but `success` (a fail, a timeout, a skipped or
 faulted leg) is not proven: a failure retried on the next run, never a
-draft. A register-entry draft opens only from the same base commit the
+draft. A class that failed (no usable proposal, or a publish that did not
+finish) turns the run red; its second failure settles it as needing the owner
+until its alerts change. A register-entry draft opens only from the same base commit the
 sandbox ran on. Each handoff artifact is read only when its sha256 matches
 the one its producing job recorded in its outputs; a mismatch fails closed.
 A failed fetch of the previous settled-class record selects nothing that

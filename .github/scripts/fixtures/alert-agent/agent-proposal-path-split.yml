@@ -16,7 +16,7 @@ jobs:
       - id: tool-args
         uses: ./.github/actions/wing-commander-tool-args
         with:
-          default-allowed-tools: "Read(./**),Write(/${{ steps.proposal.outputs.path }})"
+          default-allowed-tools: "Read(./**),Edit(/${{ steps.proposal.outputs.path }})"
           default-disallowed-tools: "Bash,Edit,Read(//proc/**),Read(//sys/**),Read(//dev/**)"
       - uses: anthropics/claude-code-action@v1
         with:

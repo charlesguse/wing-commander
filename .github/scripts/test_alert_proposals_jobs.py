@@ -1748,11 +1748,31 @@ class Record(unittest.TestCase):
             [{"class_key": a["class_key"], "fingerprint": a["fingerprint"],
               "outcome": "proposed-register"}],
             attempted=[{"class_key": k["class_key"],
-                        "fingerprint": k["fingerprint"]} for k in (a, b)])
+                        "fingerprint": k["fingerprint"]} for k in (a, b)],
+            rc=1)
         self.assertEqual([(e["class_key"], e["state"])
                           for e in record["classes"]],
                          [(b["class_key"], "failed")])
         self.assertIn("- failures: 1", summ)
+
+    def test_a_failed_class_ends_the_run_unsuccessful(self):
+        # FR-012b: one failed class turns the run red, with the record
+        # still written; the other outcomes leave it green.
+        a, b = cls("a" * 16), cls("c" * 16)
+
+        def outcome(c, out):
+            return {"class_key": c["class_key"],
+                    "fingerprint": c["fingerprint"], "outcome": out}
+        for bad in ("failure", "publish-failed"):
+            record, summ = self._run_record(
+                [a, b], [outcome(a, "needs-owner"), outcome(b, bad)], rc=1)
+            self.assertIn(a["class_key"],
+                          [e["class_key"] for e in record["classes"]])
+            self.assertIn("**FAILED**: 1 class(es)", summ)
+        for good in ("needs-owner", "settle:shape", "proposed-remediation",
+                     "proposed-register", "already-open"):
+            _, summ = self._run_record([a], [outcome(a, good)])
+            self.assertNotIn("**FAILED**", summ)
 
     def test_attempted_without_outcome_twice_settles(self):
         # A class publish began twice and never finished still settles
@@ -1760,7 +1780,8 @@ class Record(unittest.TestCase):
         c = cls()
         record = alert_class.empty_record()
         for want in ("failed", "settled"):
-            record, summ = self._run_record([c], [], record=record)
+            record, summ = self._run_record([c], [], record=record,
+                                            rc=1)
             self.assertEqual([(e["class_key"], e["state"])
                               for e in record["classes"]],
                              [(c["class_key"], want)])
