@@ -43,6 +43,9 @@ AGENT_DAY_MARKER = "wc-diagnosis-agent-day"
 STALE_MARKER = "wc-board-stale"
 RECOVERED_MARKER = "wc-board-recovered"
 BOARD_LOOP = "board loop"
+MAX_RECORD_CHARS = 60000   # a comment holds 65,536; leave room for the fixed text
+LIST_CAP = 25              # items shown per evidence list
+ITEM_CHARS = 400           # characters shown per free-text item
 # The three builders whose own staleness is read from their run history
 # (FR-012): builder workflow file -> (registry feature, kill switch).
 BUILDERS = {
@@ -316,6 +319,15 @@ def render_evidence(ev):
     """The state's evidence section as Markdown lines (FR-004); every item
     carries its link, every unreadable item is named."""
     out = []
+
+    def capped(items):
+        """The first LIST_CAP items; a final line says how many were left out."""
+        items = list(items or [])
+        if len(items) > LIST_CAP:
+            out_left.append(len(items) - LIST_CAP)
+        return items[:LIST_CAP]
+
+    out_left = []
     if ev.get("no_last_good"):
         out.append("- Last good run: none in the window read")
     if ev.get("last_good"):
@@ -328,8 +340,8 @@ def render_evidence(ev):
         if ev.get(key):
             out.append("- {0}: ".format(label) + "; ".join(
                 "{0} {1}".format(inert(j["name"]), inert(j["conclusion"])) for j in ev[key]))
-    for a in ev.get("annotations") or []:
-        out.append("- Annotation: {0}".format(inert(a)))
+    for a in capped(ev.get("annotations")):
+        out.append("- Annotation: {0}".format(inert(a)[:ITEM_CHARS]))
     if ev.get("last_run"):
         out.append("- Last run: [{0}]({1}) started {2}".format(ev["last_run"]["id"], ev["last_run"]["url"],
                                                                ev["last_run"]["start"]))
@@ -337,20 +349,23 @@ def render_evidence(ev):
         out.append("- Missed cadence: {0}".format(inert(ev["missed_cadence"])))
     if ev.get("last_signal"):
         out.append("- Last output signal: {0}".format(inert(ev["last_signal"])))
-    for r in ev.get("runs") or []:
+    for r in capped(ev.get("runs")):
         out.append("- Run since: [{0}]({1}) {2}".format(r["id"], r["url"], inert(r["conclusion"])))
     if ev.get("reason"):
         out.append("- Reason feature health recorded: {0}".format(inert(ev["reason"])))
     if ev.get("last_readable_build"):
         out.append("- Last build in which it was readable: {0}".format(inert(ev["last_readable_build"])))
-    for c in ev.get("commits") or []:
-        out.append("- Commit: [{0}]({1}) {2}".format(c["sha"][:7], c["url"], inert(c["subject"])))
-    for r in ev.get("own_records") or []:
+    for c in capped(ev.get("commits")):
+        out.append("- Commit: [{0}]({1}) {2}".format(c["sha"][:7], c["url"], inert(c["subject"])[:ITEM_CHARS]))
+    for r in capped(ev.get("own_records")):
         out.append("- Own record: {0}".format(_link(r)))
-    for p in ev.get("open_prs") or []:
-        out.append("- Open pull request: [#{0}]({1}) {2}".format(p["number"], p["url"], inert(p["title"])))
-    for u in ev.get("unreadable_items") or []:
-        out.append("- unreadable: {0} — {1}".format(inert(u["item"]), inert(u["reason"])))
+    for p in capped(ev.get("open_prs")):
+        out.append("- Open pull request: [#{0}]({1}) {2}".format(p["number"], p["url"], inert(p["title"])[:ITEM_CHARS]))
+    for u in capped(ev.get("unreadable_items")):
+        out.append("- unreadable: {0} — {1}".format(inert(u["item"])[:ITEM_CHARS], inert(u["reason"])[:ITEM_CHARS]))
+    if out_left:
+        out.append("- {0} more item(s) left out of the lists above (each list shows at most {1})".format(
+            sum(out_left), LIST_CAP))
     return out
 
 
@@ -360,7 +375,21 @@ def render_record(due, ev, cause, no_cause_reason, backlog, owner):
     lines = ["<!-- {0}:{1}:{2} -->".format(RECORD_MARKER, name, start),
              "### Diagnosis: {0} — {1} ({2})".format(inert(name), due["state"], inert(ev.get("workflow") or "no workflow")),
              "", "Called out since: {0}".format(start), "", "**Evidence**"]
-    lines += render_evidence(ev) or ["- nothing gathered"]
+    evidence_lines = render_evidence(ev) or ["- nothing gathered"]
+    # A comment holds 65,536 characters; keep the whole record under
+    # MAX_RECORD_CHARS by dropping evidence lines from the end and saying how
+    # many were left out (FR-005, FR-008).
+    fixed = len("\n".join(lines)) + 2000 + len(cause["cause"] if cause else "") + sum(len(x) + 3 for x in (cause or {}).get("links", []))
+    budget, kept, used = MAX_RECORD_CHARS - fixed, [], 0
+    for ln in evidence_lines:
+        if used + len(ln) + 1 > budget:
+            break
+        kept.append(ln)
+        used += len(ln) + 1
+    if len(kept) < len(evidence_lines):
+        kept.append("- {0} more evidence line(s) left out to keep the record under the comment size limit".format(
+            len(evidence_lines) - len(kept)))
+    lines += kept
     lines.append("")
     if cause:
         lines.append("Likely cause (proposal, not acted on): {0}".format(cause["cause"]))
@@ -419,7 +448,8 @@ def status_block(episodes, plan, no_cause_features):
                          for n, e in sorted((episodes or {}).items())}}
 
 
-def post_records(due, evidence, agent, owner, io, episodes, daily_limit_features=(), agent_ran=True):
+def post_records(due, evidence, agent, owner, io, episodes, daily_limit_features=(), agent_ran=True,
+                failures=None):
     """Write each due feature's record in the safe order (research D3): the
     episode record first, then the comment (its marker is the proof), then
     the backlog line, then the comment's final text. `io` offers
@@ -427,6 +457,7 @@ def post_records(due, evidence, agent, owner, io, episodes, daily_limit_features
     add_backlog(line)->error|None, save_episodes(episodes). Returns the
     features that carry no cause."""
     no_cause = {}
+    failures = failures if failures is not None else []
     posted = io.posted_markers()
     for d in due:
         name = d["feature"]
@@ -444,16 +475,28 @@ def post_records(due, evidence, agent, owner, io, episodes, daily_limit_features
             no_cause[name] = why
         ev = evidence.get(name, {})
         ep["diagnosed"] = False
-        io.save_episodes(episodes)
-        url = io.post_comment(render_record(d, ev, cause, why, "pending", owner))
+        try:
+            io.save_episodes(episodes)
+            url = io.post_comment(render_record(d, ev, cause, why, "pending", owner))
+        except RuntimeError as exc:
+            # One refused post must not hold back the other records (MF-017):
+            # the feature stays undiagnosed, so the next run tries it again.
+            failures.append("{0}: {1}".format(name, exc))
+            continue
         ep.update(diagnosed=True, record_url=url)
         if name == BOARD_LOOP:
             backlog = "none is filed for the board loop"
         else:
             err = io.add_backlog(backlog_line(name, url))
             backlog = "could not be written ({0})".format(inert(err)) if err else backlog_line(name, url)
-        io.patch_comment(url, render_record(d, ev, cause, why, backlog, owner))
+        try:
+            io.patch_comment(url, render_record(d, ev, cause, why, backlog, owner))
+        except RuntimeError as exc:
+            failures.append("{0}: the posted record could not be completed ({1})".format(name, exc))
+    try:
         io.save_episodes(episodes)
+    except RuntimeError as exc:
+        failures.append("episode record: {0}".format(exc))
     return no_cause
 
 
@@ -656,11 +699,13 @@ class GhIo:
             return "no Maintenance backlog issue"
         import board_backlog_edit as bbe
         try:
-            bbe.edit(issue, lambda body: body.rstrip("\n") + "\n" + line + "\n",
-                     lambda body: line in body, fetch=bbe.gh_fetch, write=bbe.gh_write)
+            result = bbe.edit(issue, lambda body: body.rstrip("\n") + "\n" + line + "\n",
+                              lambda body: line in body, fetch=bbe.gh_fetch, write=bbe.gh_write)
         except Exception as exc:  # noqa: BLE001 -- named in the record, never fails it
             return str(exc).splitlines()[0] if str(exc) else "write failed"
-        return None
+        # edit() reports a refused or lost write by its return, not by raising
+        # (FR-009): anything but APPLIED is named, never shown as filed.
+        return None if result == bbe.APPLIED else "the backlog edit returned {0}".format(result)
 
     def save_episodes(self, episodes):
         text, sha = read_file_from_branch(self.gh, self.repo, EPISODES_FILE, self.branch)
@@ -807,11 +852,13 @@ def cmd_post(a, repo, environ):
     limit = {d["feature"] for d in plan["due"] if d["feature"] not in covered}
     io = GhIo(repo, gh_json, board_status_issue(gh_json, repo), metrics_branch())
     episodes = plan["episodes"]
+    failures = []
     no_cause = post_records(plan["due"], evidence, agent, environ.get("GITHUB_REPOSITORY_OWNER", "owner"),
-                            io, episodes, limit, agent_ran=bool(plan.get("agent_may_run")))
-    io.save_episodes(episodes)
+                            io, episodes, limit, agent_ran=bool(plan.get("agent_may_run")), failures=failures)
     _write_json(a["--status"], status_block(episodes, plan, no_cause))
-    return 0
+    for f in failures:
+        print("::error::diagnosis: {0}".format(f))
+    return 1 if failures else 0
 
 
 def cmd_stale_check(a, repo, environ):

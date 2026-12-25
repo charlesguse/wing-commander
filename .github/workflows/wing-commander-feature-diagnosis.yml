@@ -310,6 +310,9 @@ jobs:
           --agent diagnosis/agent-valid.json --status diagnosis-status.json
 
       - name: Upload the status
+        # A refused post ends the step above red after it wrote the status
+        # for the records that did land (MF-017); the board block still reads it.
+        if: "!cancelled()"
         uses: actions/upload-artifact@v7
         with:
           name: diagnosis-status

@@ -417,6 +417,71 @@ def check_runtime(problems):
         fd.gh_json, fd.read_reports, fd.utcnow, bbe.gh_fetch, bbe.gh_write = saved
 
 
+def check_record_limits(problems):
+    """FR-005/FR-008 (MF-016, MF-018): an oversized record stays under the
+    comment limit and says what it left out; a refused post does not stop the
+    records after it, and the run reports the failure."""
+    ev = {"workflow": "w.yml", "commits": [{"sha": "a" * 40, "url": "https://example.test/c", "subject": "s" * 900}] * 3000,
+          "annotations": ["x" * 5000] * 500}
+    due = {"feature": "demo", "state": "failing", "called_out_since": "2026-12-20"}
+    text = fd.render_record(due, ev, None, "failed", "pending", "owner")
+    if len(text) >= 65536:
+        problems.append("record-limits: an oversized record is {0} characters".format(len(text)))
+    if "left out" not in text:
+        problems.append("record-limits: an oversized record does not say what it left out")
+
+    class Io:
+        def __init__(self):
+            self.posted, self.saved = [], 0
+
+        def posted_markers(self):
+            return set()
+
+        def post_comment(self, body):
+            if "demo-bad" in body:
+                raise RuntimeError("HTTP 422: refused")
+            self.posted.append(body)
+            return "https://example.test/c-{0}".format(len(self.posted))
+
+        def patch_comment(self, url, body):
+            pass
+
+        def add_backlog(self, line):
+            return None
+
+        def save_episodes(self, episodes):
+            self.saved += 1
+    io, failures = Io(), []
+    dues = [{"feature": f, "state": "failing", "called_out_since": "2026-12-20", "reason": "two-build"}
+            for f in ("demo-bad", "demo-good")]
+    eps = {}
+    fd.post_records(dues, {}, {}, "owner", io, eps, failures=failures)
+    if len(io.posted) != 1 or "demo-good" not in io.posted[0]:
+        problems.append("record-limits: a refused post stopped the records after it")
+    if not failures:
+        problems.append("record-limits: a refused post is not reported as a failure")
+    if eps["demo-bad"].get("diagnosed") or not eps["demo-good"].get("diagnosed"):
+        problems.append("record-limits: the episode record does not show demo-bad undiagnosed and demo-good diagnosed")
+    if io.saved < 1:
+        problems.append("record-limits: the episode record was not saved after a refused post")
+
+
+def check_backlog_result(problems):
+    """FR-009 (MF-015): board_backlog_edit.edit() reports a lost write by its
+    return value, so a FAILED return is named, never shown as filed."""
+    import board_backlog_edit as bbe
+    saved = bbe.edit
+    io = fd.GhIo("own/repo", lambda path, *a: [{"number": 2, "title": "Maintenance backlog"}], {"number": 1}, "metrics")
+    try:
+        for result, want_error in ((bbe.FAILED, True), (bbe.STAND_DOWN, True), (bbe.APPLIED, False)):
+            bbe.edit = lambda *a, _r=result, **k: _r
+            err = io._backlog_edit("- [ ] diagnosis: x — y")
+            if bool(err) != want_error:
+                problems.append("backlog-result: edit() returned {0} but the error was {1!r}".format(result, err))
+    finally:
+        bbe.edit = saved
+
+
 def check_single_home(problems):
     """Shared logic has one home: the backlog line is written only through
     board_backlog_edit.py, the switch rule is wc_board_status's, and the cost
@@ -557,7 +622,7 @@ def self_check(problems):
 def main():
     problems = []
     for check in (check_sequences, check_evidence, check_episodes, check_agent, check_stale,
-                  check_enrich, check_runtime, check_single_home, check_board_status, check_workflow, self_check):
+                  check_enrich, check_runtime, check_record_limits, check_backlog_result, check_single_home, check_board_status, check_workflow, self_check):
         try:
             check(problems)
         except Exception as exc:  # noqa: BLE001 -- a crashing check is a finding
