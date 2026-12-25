@@ -160,3 +160,9 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
 - [ ] MF-003 (FR-012) Replace the newest `status=success` run in `read_builders()` with the Board status reading (`section_snapshot()` + `_build_step_ok()` + audit run titles, via `proof_list_snapshot`, `merge_evidence_snapshot`, `feature_health_snapshot` or their `last_good_at`).
 - [ ] MF-004 Add a verify-feature-diagnosis.py case where hourly green verdict runs exist but the audit has not built since 2026-12-01; it must fail without the fix.
+
+## Phase 12: Maintainer Feedback (round 3)
+
+- [ ] MF-005 (FR-004, FR-012) In `gather_one()`, stop dropping `cancelled` runs for a stale builder; any run after the last good build that did not build the report is the bad run; derive first bad run and commit range from it.
+- [ ] MF-006 Use the merge evidence audit's run titles so an hourly verdict run is not taken for the audit.
+- [ ] MF-007 Add a case with nightly cancelled runs that fails without the fix.
