@@ -32,5 +32,7 @@
 ## Notes
 
 - The three clarification markers (FR-004 purpose-question scope, FR-005 stand-in for the fails-without-fix check, FR-011 round budget and interim gate operation) were resolved from the reply on #1652 (Q1: C, Q2: C, Q3: A); see the spec's Clarifications section.
+- The five follow-up markers from the spec review (purpose source and approval-point finding, what `clean` requires, missing code run order, not-converging rules, SC-001 testability) were resolved from the second reply on #1652 (Option 1 on each); see Clarifications Q4–Q8 and FR-003, FR-005, FR-008, FR-009, FR-014, FR-015 and SC-001. No [NEEDS CLARIFICATION] markers remain.
+- The reply's plan-level notes (`contracts/approval-point.md` puts the round number in the finding's title and must change with FR-014; shared records need their own reader because `read_round_records` must never return one; the growth rule needs the diff size in the shared record) are for the plan stage, not the spec.
 - The issue's questions 2, 3 and 5 were settled by informed defaults recorded in Assumptions (checking-job-only dismissal per spec 127; folded findings stay open per spec 116 FR-003; not-converging counts only memory-new findings).
 - The spec names repository artefacts (workflows, specs, variables) because the feature is itself repository infrastructure; no language or framework choice is made.

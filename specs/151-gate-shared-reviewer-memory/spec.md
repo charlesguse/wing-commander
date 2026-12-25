@@ -22,6 +22,11 @@
 - Q1: Which requirements does the final PR's purpose question cover? → A: Every functional requirement in the lifecycle's spec.md. A requirement is deferred, not unmet, only when an unchecked `[maintainer]` task names its id and the checking job agrees it cannot be met before the merge; the tag alone never excuses buildable code, a requirement no task names is still asked about, and the round record lists every deferral (FR-004).
 - Q2: What stands in for "check fails without the fix" on a final PR? → A: No third answer. `clean` needs the purpose answer upheld and no open finding; the round's own code run stays, a missing result makes the round `incomplete`, and the record states the gate suite's result on the reviewed head. Auto-merge stays off until the owner turns it on (FR-005, FR-012).
 - Q3: Round budget and interim gate operation? → A: The budget stays at 5 rounds per final PR with two agent jobs per round; today's gate keeps running until the move merges and its findings are still fixed (FR-011).
+- Q4: Under the series layout, which spec version is the purpose source, and does the approval-point finding stay? → A: Under the series layout, the approved `spec.md` recovered from GitHub's record of the merged draft spec PR as `wc_approval_point.py` verifies it, never `spec-meta.json` alone; under the main layout, the final PR's merge base. No recoverable approved text means no purpose source and never `clean`. The approval-point finding stays as a deterministic, open, in-scope, blocking finding with one stable identity that neither agent job may dismiss or resolve, cleared only by a passing check, and exempt from the spec-documents dismissal edge case (FR-003, FR-014).
+- Q5: Does `clean` require no open finding at all, or no open in-scope finding? → A: No in-scope finding open (`upheld` or `reopened`), whether or not its failing case was shown reachable (constitution X's "zero open in-scope findings"); `final` kind only, fix-PR verdicts unchanged (FR-005).
+- Q6: When the code run returns no result, does a blocking finding or unmet requirement still give `findings`? → A: Yes, spec 127 FR-014's order holds: open in-scope finding or unmet requirement gives `findings`, and only then does a missing code run give `incomplete`. The present `compute_verdict` order for a purpose answer is corrected, with a test that fails on the present order (FR-005, FR-015).
+- Q7: Which not-converging rules apply to final PRs, and where are they computed? → A: All five rules and their thresholds, from round 3, computed in `wc_convergence` (their one home) from the shared reviewer's records. The count is in-scope findings newly upheld or reopened in the round; a recurrence is an in-scope finding reopened from `resolved`, or still open after its folded task was checked off; one reopened from `dismissed` counts as new, not a recurrence. FR-009 removes the gate's title-and-file identity and its own round records, not `wc_convergence` (FR-008, FR-009).
+- Q8: How are SC-001 and Story 1 scenario 3 made testable? → A: A seeded replay of #1557's three findings where the later two cite the first's id gives one identity in all three records; an uncited variant seeded with a line range overlapping the first gets a new identity and a "possible repeat of <id>" flag (the recorded findings sit on different single lines, 1252, 1266 and 1255 of `auto-release.yml`, so the variant needs a seeded range) (SC-001).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -37,7 +42,7 @@ The owner watches a lifecycle's final PR go through review rounds. A defect the 
 
 1. **Given** a final PR whose round 1 record holds finding F as `dismissed` with a reason, **When** round 2 re-raises F under a new title citing F's id without showing the dismissal was wrong, **Then** F stays `dismissed` and does not count toward round 2's verdict.
 2. **Given** F was `upheld` in round 1 and its defect is fixed on the new head, **When** round 2 runs, **Then** F is recorded `resolved` under its original identity, not dropped silently and not re-raised as new.
-3. **Given** the same defect as #1557 (three titles over three rounds), **When** it is replayed through the moved gate, **Then** it carries one identity in all three round records.
+3. **Given** a seeded replay of #1557's three findings (three titles over three rounds) in which the later two cite the first one's id, **When** it is replayed through the moved gate, **Then** it carries one identity in all three round records; **and given** an uncited variant seeded so that its line range overlaps the first finding's, **Then** that variant gets a new identity carrying a "possible repeat of <id>" flag.
 4. **Given** a dismissal-shaped comment on the final PR from anyone, the requester or owner included, **When** the next round assembles its earlier findings, **Then** the open set is unchanged (spec 127 FR-018 holds for final PRs).
 
 ---
@@ -52,18 +57,19 @@ A final PR whose remaining findings are all resolved or dismissed, and whose pur
 
 **Acceptance Scenarios**:
 
-1. **Given** a final PR that meets the requirements its purpose question covers and has no upheld or reopened finding, **When** a round runs, **Then** the verdict is `clean`.
+1. **Given** a final PR that meets the requirements its purpose question covers and has no in-scope finding open (`upheld` or `reopened`), whether or not any such finding's failing case was shown reachable, **When** a round runs, **Then** the verdict is `clean`; one open in-scope finding of either kind makes it `findings`.
 2. **Given** a final PR with one requirement in scope of the purpose question not met, **When** a round runs, **Then** the verdict is `findings`, naming that requirement.
 3. **Given** a round in which the purpose question cannot be answered (spec text unreadable, no `tasks.md`), **When** the round ends, **Then** the verdict is `undetermined`, never `clean`.
 4. **Given** a final PR whose only unmet requirement is named by an unchecked `[maintainer]` task and the checking job agrees it cannot be met before the merge, **When** a round runs, **Then** that requirement is recorded as deferred, the round record lists the deferral, and the verdict can be `clean`.
 5. **Given** a final PR with a requirement that carries a `[maintainer]` task but that the branch could have built, or a requirement no task names and the change does not meet, **When** a round runs, **Then** the verdict is `findings`, naming that requirement.
-6. **Given** a round whose own code run returns no result, **When** the round ends, **Then** the verdict is `incomplete`; when the code run does return, the record states the gate suite's result on the head reviewed.
+6. **Given** a round whose own code run returns no result, **When** the round ends, **Then** the verdict is `findings` if an in-scope finding is open or a requirement is unmet, and otherwise `incomplete` (spec 127 FR-014's order); when the code run does return, the record states the gate suite's result on the head reviewed.
+7. **Given** a final PR whose approved spec text cannot be recovered, or whose approval-point check fails, **When** a round runs, **Then** the approval-point finding is open in the round under its one stable identity and the verdict is never `clean`.
 
 ---
 
 ### User Story 3 - The gate's own identity and convergence code is gone (Priority: P2)
 
-A maintainer reading the repository finds one home for review memory. The gate's fingerprint-of-title-and-file identity and its separate convergence count are removed; the gate consumes the shared reviewer's records instead.
+A maintainer reading the repository finds one home for review memory. The gate's fingerprint-of-title-and-file identity and its own round records are removed; `wc_convergence` stays as the one home of the not-converging rules, and the gate feeds it and its verdict from the shared reviewer's records instead.
 
 **Why this priority**: Two memories side by side diverge on the first fix to either (the repository's "shared logic has exactly one home" rule).
 
@@ -88,13 +94,14 @@ The owner keeps the guard that stops a final PR from consuming rounds without pr
 
 1. **Given** rounds whose only findings are repeats the memory matched, **When** the not-converging check runs, **Then** it does not count them as new.
 2. **Given** the round budget is spent, **When** another round would start, **Then** a hand-off record is written instead (spec 127's budget hand-off) and no agent runs.
+3. **Given** an in-scope finding reopened from `resolved`, or still open after its folded task was checked off, **When** the not-converging check runs from round 3, **Then** it counts as a recurrence; a finding reopened from `dismissed` counts as new, not as a recurrence.
 
 ---
 
 ### Edge Cases
 
-- **The purpose source changes after the final PR opens** (spec amended on the feature branch): the round uses the spec as it stood at the final PR's base, and says in its record which version it used.
-- **A finding cites only the lifecycle's own spec.md, plan.md, tasks.md or research.md**: it is not a defect, and is recorded `dismissed` with that reason; contracts under `specs/*/contracts/` stay reviewable.
+- **The purpose source changes after the final PR opens** (spec amended on the feature branch): the round uses the approved spec (FR-003) — under the series layout the text recovered from the merged draft spec PR, under the main layout the final PR's merge base — never the branch's copy, and says in its record which version it used.
+- **A finding cites only the lifecycle's own spec.md, plan.md, tasks.md or research.md**: it is not a defect, and is recorded `dismissed` with that reason; contracts under `specs/*/contracts/` stay reviewable. The approval-point finding (FR-014) is exempt from this dismissal.
 - **An in-scope finding is folded into `tasks.md`**: it stays in the open set until its task is checked off on a later head; it leaves the open set when a round records it `resolved`, never on the fold alone (follows spec 116 FR-003's "pending, open, not folded again").
 - **An out-of-scope finding** is routed as today (filed as its own item) and recorded in the round with that routing; it does not count toward the final PR's verdict.
 - **Either agent job fails or returns malformed output**: the round's verdict is `incomplete`, it writes no dismissal, and it does not advance the not-converging count.
@@ -107,30 +114,33 @@ The owner keeps the guard that stops a final PR from consuming rounds without pr
 
 - **FR-001**: A lifecycle final PR MUST be reviewed by the shared reviewer's `final` kind, which this feature makes runnable. The refusal spec 127 placed on non-fix kinds MUST be lifted for `final` only; spec and plan PRs stay refused.
 - **FR-002**: Each final-PR round MUST carry forward every finding from the PR's earlier confirmed shared-reviewer round records, with identity, status and reasons, exactly as spec 127 FR-015 to FR-018 define for fix PRs, including identity across rewording and the "possible repeat of <id>" flag.
-- **FR-003**: The statement of purpose for a final PR MUST be its lifecycle's spec, read from a version that predates the change under review. The PR description MUST be presented only as the author's claim.
+- **FR-003**: The statement of purpose for a final PR MUST be its lifecycle's approved spec, read from a version that predates the change under review. Under the series layout it MUST be the approved `spec.md` recovered from GitHub's record of the merged draft spec PR, as `wc_approval_point.py` verifies it, never `spec-meta.json` alone (the branch can edit it). Under the main layout it MUST be the spec at the final PR's merge base. When the approved text cannot be recovered there is no purpose source, and the round MUST NOT be `clean`. The PR description MUST be presented only as the author's claim.
 - **FR-004**: The final PR's purpose question MUST ask which requirements the change does not meet, over every functional requirement in the lifecycle's spec.md. A requirement counts as deferred, not unmet, only when an unchecked `[maintainer]` task in the lifecycle's `tasks.md` names its id and the checking job agrees that it cannot be met before the merge (for example, a proof that needs the change on main). The `[maintainer]` tag alone MUST NOT excuse code the branch could have built, and a requirement no task names MUST still be asked about. The round record MUST list every deferral.
-- **FR-005**: A final PR's round MUST have no third answer in place of a fix PR's "check fails without the fix". The verdict is `clean` when the purpose answer is upheld (FR-004) and no finding is open; a final PR's rounds therefore can reach `clean` rather than reading `undetermined` by construction. The round's own code run stays: a missing result from it MUST make the round `incomplete`, and the round record MUST state the gate suite's result on the head it reviewed. The spec 133 post-agent gate verdict is not used as the stand-in (it is bound to the implement cycle's head, and finalize pushes another commit after it), nor is a per-requirement check named in `tasks.md` (a new feature's test fails on the base because the feature's files are absent, which the reviewer already refuses to count).
+- **FR-005**: A final PR's round MUST have no third answer in place of a fix PR's "check fails without the fix". The verdict is `clean` when the purpose answer is upheld (FR-004) and no in-scope finding is open (`upheld` or `reopened`), whether or not its failing case was shown reachable (constitution X's "zero open in-scope findings"); a final PR's rounds therefore can reach `clean` rather than reading `undetermined` by construction. This rule applies to the `final` kind only; fix-PR verdicts do not change. The round's own code run stays, and spec 127 FR-014's order holds: an open in-scope finding or an unmet requirement MUST give `findings`, and only otherwise MUST a missing code-run result make the round `incomplete`. The round record MUST state the gate suite's result on the head it reviewed. The spec 133 post-agent gate verdict is not used as the stand-in (it is bound to the implement cycle's head, and finalize pushes another commit after it), nor is a per-requirement check named in `tasks.md` (a new feature's test fails on the base because the feature's files are absent, which the reviewer already refuses to count).
 - **FR-006**: Only the checking job MAY dismiss a finding on a final PR, as on fix PRs. A maintainer dismissal is out of scope while spec 119's drop action is parked (#1066); the record format MUST stay able to carry one later without a format change.
 - **FR-007**: An in-scope finding folded into `tasks.md` MUST stay in the open set until a later round records it `resolved`; the fold alone MUST NOT remove it. A pending fold MUST NOT be folded again.
-- **FR-008**: The gate's not-converging stop MUST count only findings the memory records as new or reopened in a round; matched repeats, dismissals and resolved findings MUST NOT count. Its threshold is unchanged.
-- **FR-009**: The gate's own finding-identity and convergence code MUST be removed, not kept beside the shared reviewer's. A gate MUST fail if the lifecycle review gate computes finding identity or convergence by another path.
+- **FR-008**: All five of the gate's not-converging rules MUST keep applying to final PRs with their current thresholds, from round 3, computed in `wc_convergence` (their one home, also used by the board loop and the spec PR review) from the shared reviewer's records. The count is the in-scope findings newly upheld or reopened in the round; matched repeats, dismissals and resolved findings MUST NOT count. A recurrence is an in-scope finding reopened from `resolved`, or one still open after its folded task was checked off; a finding reopened from `dismissed` counts as new and MUST NOT count as a recurrence.
+- **FR-009**: The gate's own title-and-file finding identity and its own round records MUST be removed, not kept beside the shared reviewer's; `wc_convergence` stays as the one home of the not-converging rules (FR-008). A gate MUST fail if the lifecycle review gate computes finding identity, or feeds convergence, by any path other than the shared reviewer's records.
 - **FR-010**: Round records written by the gate before the move MUST NOT be read as shared-reviewer memory. The first moved round on a PR MUST say in its record that it starts a fresh memory.
 - **FR-011**: The round budget MUST stay at 5 rounds per final PR, each round now running two agent jobs (finding and checking). The current lifecycle review gate MUST keep running until the move merges, and its findings are still fixed even though none of its rounds has ended clean.
 - **FR-012**: The gate's folding of in-scope findings, its filing of out-of-scope findings and its `WING_COMMANDER_LIFECYCLE_AUTO_MERGE` behaviour MUST keep their current contracts, now fed by the shared reviewer's verdict and open set. This feature does not turn auto-merge on.
 - **FR-013**: `docs/reference.md` MUST be updated for any loop, default, limit or switch this move changes (the gate's round budget, the shared reviewer's runnable kinds, the not-converging count).
+- **FR-014**: The approval-point finding MUST stay in the moved gate. Deterministic code MUST add it to the round as an open, in-scope, blocking finding with one stable identity across rounds whenever the approval-point check does not pass (including when the approved text cannot be recovered). Neither agent job MAY dismiss or resolve it; only a passing check clears it. It is exempt from the edge case that dismisses findings citing only the lifecycle's own spec documents.
+- **FR-015**: The shared reviewer's verdict computation MUST follow FR-005's order for a purpose answer (an unmet requirement gives `findings` before a missing code run gives `incomplete`), correcting the present order that tests the missing code run first, with a test that fails on the present order.
 
 ### Key Entities
 
 - **Final-PR review request**: the final PR number, the `final` kind, the lifecycle issue and spec directory as the purpose source, and the version of the spec used.
 - **Round record (final kind)**: the shared reviewer's round record, carrying the purpose answer for the final PR's requirements with every deferral (FR-004), the gate suite's result on the reviewed head (FR-005), the finding list with identities and statuses, and the verdict (`clean`, `findings`, `undetermined`, `incomplete`).
 - **Open set**: the findings whose status is `upheld` or `reopened` after the last confirmed round, including folded-but-unbuilt ones (FR-007).
-- **Not-converging count**: the per-round count of findings the memory records as new or reopened (FR-008).
+- **Not-converging count**: the per-round count of in-scope findings the memory records as newly upheld or reopened, with recurrences as FR-008 defines them, evaluated by `wc_convergence` (FR-008).
+- **Approval-point finding**: a deterministic, blocking, in-scope finding with one stable identity, present while the approval-point check does not pass (FR-014).
 
 ## Success Criteria *(mandatory)*
 
 ### Measurable Outcomes
 
-- **SC-001**: Replaying #1557's three rounds through the moved gate yields one finding identity for the defect that previously had three fingerprints.
+- **SC-001**: A seeded replay of #1557's three findings, where the later two cite the first one's id, yields one finding identity in all three round records for the defect that previously had three fingerprints; an uncited variant seeded with a line range overlapping the first gets a new identity and a "possible repeat of <id>" flag.
 - **SC-002**: In a seeded test, a final PR with no defect and met requirements reaches a `clean` verdict in one round.
 - **SC-003**: Within the first 10 lifecycle final PRs reviewed after the move, at least one reaches a clean round (against 0 of 30 before it).
 - **SC-004**: In a seeded test, the checking job dismisses at least one candidate on a final PR, and a later round re-raising it under a new title does not count it.
@@ -145,9 +155,3 @@ The owner keeps the guard that stops a final PR from consuming rounds without pr
 - Old gate round records are not migrated (FR-010): their fingerprint identity cannot be mapped onto the shared reviewer's identity reliably, and a fresh memory per PR costs at most one round.
 - Turning on `WING_COMMANDER_LIFECYCLE_AUTO_MERGE` remains the owner's decision after this lands; this feature only removes the blocker.
 - Spec, plan and board-loop review moves remain separate proposals.
-
-[NEEDS CLARIFICATION: Under the series layout, which spec version is the final PR's purpose source, and does the approval-point finding stay in the moved gate?]
-[NEEDS CLARIFICATION: Does a final PR's clean verdict require no open finding at all, or no open in-scope (blocking) finding?]
-[NEEDS CLARIFICATION: When a final PR's code run returns no result, does a blocking finding or an unmet requirement still give findings (spec 127 FR-014's order), or is the round always incomplete?]
-[NEEDS CLARIFICATION: Which not-converging rules apply to final PRs after the move, and where are they computed?]
-[NEEDS CLARIFICATION: How should SC-001 and Story 1 scenario 3 be made testable, given identity carries over only on a verified citation?]
