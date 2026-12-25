@@ -178,3 +178,8 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 - [ ] MF-011 (FR-004) For `quiet`, read commits since the last output signal, not the last run.
 - [ ] MF-012 (FR-004) For `quiet` and `not running`, limit commit reads to the feature's own workflow or script files.
 - [ ] MF-013 Add cases: hourly loop silent for three days lists the breaking commit; unrelated commits are excluded.
+
+## Phase 15: Maintainer Feedback (round 6)
+
+- [ ] MF-014 (FR-009) `_backlog_edit()` must inspect the return of `board_backlog_edit.edit()`; anything other than `APPLIED` is named in the record rather than shown as filed.
+- [ ] MF-015 Add a case where edit() returns FAILED without raising; it must fail without the fix.
