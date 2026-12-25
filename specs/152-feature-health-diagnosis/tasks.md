@@ -194,3 +194,9 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
 - [ ] MF-019 Replace `"signal": null` on the diagnosis's registry entry with a signal only the diagnosis produces (e.g. date of the status it last built, shown in the diagnosis block) and a short `quiet_days`.
 - [ ] MF-020 Add a case where the diagnosis stops building while the staleness run stays green; it must read as quiet.
+
+## Phase 18: Maintainer Feedback (round 9)
+
+- [ ] MF-021 (FR-002) `read_reports()` keeps the newest report per day so a manual build after the scheduled one is not counted as two consecutive daily builds.
+- [ ] MF-022 (FR-004) A stale builder's episode starts on the day the diagnosis first saw it stale, not the older report's date.
+- [ ] MF-023 Add cases for both that fail without the fixes.
