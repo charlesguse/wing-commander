@@ -629,6 +629,24 @@ def final_budget_used(confirmed_rounds, premove_rounds=0):
     return carried + len(confirmed_rounds or [])
 
 
+def premove_state(old_comments, bot_login, confirmed_rounds, stopped=False):
+    """What a `final` PR carries over from the old gate (FR-010): only the
+    COUNT of its completed rounds, never its findings as memory. Once a
+    confirmed shared round carries `premove_rounds` that value stays the
+    answer, so the count remains readable after the first moved round.
+    Returns {"fresh_memory", "premove_rounds", "premove_stop_fp"}; the stop
+    fingerprint (a stopped PR's last old `diff_fp`) is for re-arming only."""
+    from wc_convergence import read_round_records  # old-gate records, read for a count only
+    for rec in sorted(confirmed_rounds or [], key=lambda r: r.get("round", 0)):
+        count = rec.get("premove_rounds")
+        if isinstance(count, int) and not isinstance(count, bool):
+            return {"fresh_memory": bool(rec.get("fresh_memory", True)), "premove_rounds": count,
+                    "premove_stop_fp": rec.get("premove_stop_fp")}
+    old = read_round_records(old_comments, bot_login)
+    stop_fp = old[-1].get("diff_fp") if stopped and old else None
+    return {"fresh_memory": True, "premove_rounds": len(old), "premove_stop_fp": stop_fp}
+
+
 def final_budget_spent(confirmed_rounds, premove_rounds=0):
     """(spent, FINAL_BUDGET): the fixed budget, never the fix variable."""
     return final_budget_used(confirmed_rounds, premove_rounds) >= FINAL_BUDGET, FINAL_BUDGET
