@@ -145,3 +145,9 @@ The owner keeps the guard that stops a final PR from consuming rounds without pr
 - Old gate round records are not migrated (FR-010): their fingerprint identity cannot be mapped onto the shared reviewer's identity reliably, and a fresh memory per PR costs at most one round.
 - Turning on `WING_COMMANDER_LIFECYCLE_AUTO_MERGE` remains the owner's decision after this lands; this feature only removes the blocker.
 - Spec, plan and board-loop review moves remain separate proposals.
+
+[NEEDS CLARIFICATION: Under the series layout, which spec version is the final PR's purpose source, and does the approval-point finding stay in the moved gate?]
+[NEEDS CLARIFICATION: Does a final PR's clean verdict require no open finding at all, or no open in-scope (blocking) finding?]
+[NEEDS CLARIFICATION: When a final PR's code run returns no result, does a blocking finding or an unmet requirement still give findings (spec 127 FR-014's order), or is the round always incomplete?]
+[NEEDS CLARIFICATION: Which not-converging rules apply to final PRs after the move, and where are they computed?]
+[NEEDS CLARIFICATION: How should SC-001 and Story 1 scenario 3 be made testable, given identity carries over only on a verified citation?]
