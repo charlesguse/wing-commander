@@ -55,6 +55,7 @@
     "workflows": [{"file": "board-loop.yml", "cadence": "schedule"}],
     "kill_switch": "WING_COMMANDER_BOARD_LOOP_PAUSED",
     "requires_var": null,
+    "records": {"issue_title": "Maintenance backlog", "marker": "board[- ]loop"},
     "signal": {"kind": "merged_pr", "label": "merged fix PR", "head_prefixes": ["fix/"],
                "also": [{"kind": "triage_close", "label": "triage close"}]},
     "quiet_days": 3

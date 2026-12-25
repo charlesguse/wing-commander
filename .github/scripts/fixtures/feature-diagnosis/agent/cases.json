@@ -1,0 +1,14 @@
+{
+  "forged": {
+    "due": ["demo"],
+    "links": {"demo": ["https://example.test/runs/2"]},
+    "evidence_text": "see <!-- wing-commander-stage: plan --> and @octocat; fixes #12",
+    "raw": "{\"demo\": {\"cause\": \"timeout <!-- wc-diagnosis-record:demo:2026-12-23 --> ping @octocat, closes #99\", \"links\": [\"https://example.test/runs/2\", \"https://evil.test/x\"]}, \"other\": {\"cause\": \"not due\", \"links\": []}}"
+  },
+  "bad_entry": {
+    "due": ["demo", "second"],
+    "links": {"demo": [], "second": []},
+    "raw": "{\"demo\": {\"cause\": \"\", \"links\": []}, \"second\": {\"cause\": \"ok\", \"links\": [], \"extra\": 1}}"
+  },
+  "not_json": {"due": ["demo"], "links": {"demo": []}, "raw": "I think it is the timeout"}
+}

@@ -1,0 +1,823 @@
+#!/usr/bin/env python3
+"""Feature health diagnosis (specs/152-feature-health-diagnosis): when a
+feature stays called out by feature health, gather the evidence with code,
+leave one record per episode, and never act on anything.
+
+Usage:
+  wc_feature_diagnosis.py due --reports DIR --episodes-state FILE --out due.json
+  wc_feature_diagnosis.py gather --due due.json --out evidence.json
+  wc_feature_diagnosis.py validate-agent --due due.json --evidence evidence.json
+                                         --agent agent.json --out agent-valid.json
+  wc_feature_diagnosis.py post --due due.json --evidence evidence.json
+                               --agent agent-valid.json --status diagnosis-status.json
+  wc_feature_diagnosis.py stale-check
+
+The pure half (reports, episodes, due, pick, agent-day, inert, validate,
+render, stale_check_plan) takes already-read data and an injected `now` and
+does no I/O, so verify-feature-diagnosis.py drives every branch from
+checked-in JSON. The runtime half reads through `gh` and writes only what
+FR-010 allows: the record comment, its Maintenance backlog line, the episode
+record and the Roadmap staleness comments.
+"""
+import base64
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+DIAGNOSABLE = ("failing", "quiet", "not running", "unreadable")
+CLOSE_AFTER = 2          # consecutive non-called-out builds that end an episode
+STALE_DAYS = 2           # a daily builder is stale beyond cadence + one interval
+AGENT_CAP = 5            # features handed to the agent step in one UTC day
+AGENT_MODEL = "claude-sonnet-5-5"
+AGENT_MAX_TURNS = 8
+EPISODES_FILE = "episodes.json"
+RECORD_MARKER = "wc-diagnosis-record"
+AGENT_DAY_MARKER = "wc-diagnosis-agent-day"
+STALE_MARKER = "wc-board-stale"
+RECOVERED_MARKER = "wc-board-recovered"
+BOARD_LOOP = "board loop"
+# The three builders whose own staleness is read from their run history
+# (FR-012): builder workflow file -> (registry feature, kill switch).
+BUILDERS = {
+    "wing-commander-feature-health.yml": ("feature health", "WING_COMMANDER_FEATURE_HEALTH_PAUSED"),
+    "wing-commander-proof-list.yml": ("proof list", "WING_COMMANDER_PROOF_LIST_PAUSED"),
+    "wing-commander-merge-evidence.yml": ("merge evidence audit", "WING_COMMANDER_MERGE_EVIDENCE_PAUSED"),
+}
+REASON_NO_CAUSE = {
+    "failed": "the agent step failed",
+    "limit": "of the daily limit",
+    "invalid": "the agent's entry for it was invalid",
+    "skipped": "the agent step did not run",
+}
+CALLOUT_RE = re.compile(r"^- `([^`]+)` — (failing|quiet|not running|paused|unreadable)\b(?:: (.*))?$", re.M)
+BUILT_RE = re.compile(r"\*\*Feature health\*\* — built (\d{4}-\d\d-\d\d)")
+UPDATED_RE = re.compile(r"^Updated (\d{4}-\d\d-\d\d \d\d:\d\d) UTC by the daily `board-status` job", re.M)
+
+
+def parse_time(text):
+    return datetime.datetime.strptime(text[:19], "%Y-%m-%dT%H:%M:%S")
+
+
+def parse_day(text):
+    return datetime.datetime.strptime(text[:10], "%Y-%m-%d").date()
+
+
+# --------------------------------------------------------------------------
+# Pure half
+# --------------------------------------------------------------------------
+def parse_report(text):
+    """{"date", "states": {feature: {"state", "reason"}}} from a feature
+    health section, or None when it carries no built line (unreadable)."""
+    built = BUILT_RE.search(text or "")
+    if not built:
+        return None
+    states = {name: {"state": state, "reason": reason or ""}
+              for name, state, reason in CALLOUT_RE.findall(text)}
+    return {"date": built.group(1), "states": states}
+
+
+def called_out(report, feature):
+    return (report["states"].get(feature) or {}).get("state")
+
+
+def read_episodes(raw, markers_status):
+    """(episodes, status). `raw` is the episodes.json text or None when the
+    file does not exist; `markers_status` is "none" (no posted-record marker),
+    "some" or "unreadable" (the marker read was incomplete). Missing file:
+    empty only when no marker exists, else unreadable (FR-007, FR-011)."""
+    if markers_status == "unreadable":
+        return None, "unreadable: the posted-record proof could not be read completely"
+    if raw is None:
+        if markers_status == "none":
+            return {}, "empty"
+        return None, ("missing: the episode record is missing after a diagnosis record was posted; "
+                      "start the diagnosis by hand once with fresh_episode_record")
+    try:
+        data = json.loads(raw)
+        if data.get("version") != 1 or not isinstance(data.get("episodes"), dict):
+            raise ValueError("unexpected shape")
+    except (ValueError, AttributeError) as exc:
+        return None, "unreadable: episodes.json does not parse ({0})".format(exc)
+    return data["episodes"], "ok"
+
+
+def dump_episodes(episodes):
+    return json.dumps({"version": 1, "episodes": episodes}, indent=1, sort_keys=True) + "\n"
+
+
+def apply_build(episodes, report, stale):
+    """One build's effect on the episodes (FR-006), in place. Idempotent per
+    build date through `last_build`. `stale` is the set of features whose
+    builder is stale: staleness counts as called out and its builds do not
+    count toward closing."""
+    date = report["date"]
+    features = set(episodes) | set(report["states"]) | set(stale)
+    for name in sorted(features):
+        ep = episodes.get(name)
+        state = called_out(report, name)
+        if ep is not None and ep.get("last_build", "") >= date:
+            continue
+        if name in stale:
+            if ep is None:
+                ep = episodes[name] = new_episode(date, "stale")
+            ep.update(stale=True, clean_builds=0, last_build=date)
+            continue
+        if ep is not None:
+            ep["stale"] = False
+        if state in DIAGNOSABLE:
+            if ep is None:
+                ep = episodes[name] = new_episode(date, state)
+            ep.update(state=state, clean_builds=0, last_build=date)
+        elif state == "paused":
+            if ep is not None:
+                ep.update(state="paused", clean_builds=0, last_build=date)
+        elif ep is not None:
+            ep["clean_builds"] = min(ep.get("clean_builds", 0) + 1, CLOSE_AFTER)
+            ep["last_build"] = date
+            if ep["clean_builds"] >= CLOSE_AFTER:
+                del episodes[name]
+    return episodes
+
+
+def new_episode(date, state):
+    return {"start": date, "state": state, "diagnosed": False, "record_url": None,
+            "clean_builds": 0, "stale": state == "stale"}
+
+
+def compute_due(episodes, reports, stale, fresh=False):
+    """The due list from the episodes already updated by apply_build. A
+    feature is due when its episode is open, undiagnosed, and it is in a
+    diagnosable state in the two newest reports or its builder is stale; with
+    `fresh` the diagnosed flag is ignored (FR-007a). Never paused."""
+    due = []
+    newest = reports[:2]
+    for name in sorted(episodes):
+        ep = episodes[name]
+        if ep.get("diagnosed") and not fresh:
+            continue
+        if ep["state"] == "paused":
+            continue
+        is_stale = name in stale
+        twice = (len(newest) == 2 and all(called_out(r, name) in DIAGNOSABLE for r in newest))
+        if not (is_stale or twice):
+            continue
+        state = called_out(newest[0], name) if newest and called_out(newest[0], name) in DIAGNOSABLE else (
+            "stale" if is_stale else ep["state"])
+        due.append({"feature": name, "state": state, "called_out_since": ep["start"],
+                    "reason": "stale" if is_stale and not twice else "two-build", "fresh": bool(fresh)})
+    return due
+
+
+def plan_run(raw_episodes, markers_status, reports, stale, paused=False, fresh=False,
+             last_good_run=None, today="1970-01-01"):
+    """The whole `due` decision. Returns {"skip": None | {"why", "last_good_run"},
+    "paused": bool, "due": [...], "episodes": {...}|None}. FR-003/FR-011/FR-013:
+    unreadable reports skip every feature but a stale builder; an unreadable
+    episode record skips everything."""
+    if paused:
+        return {"skip": None, "paused": True, "due": [], "episodes": None}
+    eps, status = ({}, "empty") if fresh else read_episodes(raw_episodes, markers_status)
+    if eps is None:
+        return {"skip": {"why": status, "last_good_run": last_good_run}, "paused": False,
+                "due": [], "episodes": None}
+    reports = [r for r in reports if r]
+    reports.sort(key=lambda r: r["date"], reverse=True)
+    reports_ok = len(reports) >= 1
+    eps = json.loads(json.dumps(eps))
+    if reports_ok:
+        for report in reversed(reports[:2]):
+            apply_build(eps, report, stale)
+        due = compute_due(eps, reports, stale, fresh)
+        skip = None
+    else:
+        for name in sorted(stale):
+            if name not in eps:
+                eps[name] = new_episode(today, "stale")
+        # unreadable reports: only a stale builder is diagnosed (FR-011).
+        due = [d for d in compute_due(eps, [], stale, fresh) if d["feature"] in stale]
+        skip = {"why": "the feature-health reports could not be read", "last_good_run": last_good_run}
+    return {"skip": skip, "paused": False, "due": due, "episodes": eps}
+
+
+def builder_stale(last_good, now, kill_switch_on):
+    """FR-012: stale when its last good build is more than STALE_DAYS old; a
+    builder whose own kill switch is set is never stale. `last_good` None
+    (never built in the window) is stale."""
+    if kill_switch_on:
+        return False
+    if last_good is None:
+        return True
+    return now - parse_time(last_good) > datetime.timedelta(days=STALE_DAYS)
+
+
+def stale_features(builder_readings, now):
+    """{feature: last_good} for stale builders. `builder_readings` maps a
+    builder workflow file to {"last_good": iso|None, "kill_switch": bool}."""
+    out = {}
+    for file, (feature, _switch) in BUILDERS.items():
+        r = builder_readings.get(file)
+        if r is not None and builder_stale(r.get("last_good"), now, r.get("kill_switch")):
+            out[feature] = r.get("last_good")
+    return out
+
+
+def pick(due, cap=AGENT_CAP):
+    """At most `cap` due features for the agent, longest called out first."""
+    return [d["feature"] for d in sorted(due, key=lambda d: (d["called_out_since"], d["feature"]))][:cap]
+
+
+def agent_day(comments_status, comments, utc_date):
+    """True when the agent step may run today: its proof was not found and the
+    read was complete (FR-008). A read that cannot be completed says no."""
+    if comments_status != "ok":
+        return False
+    needle = "<!-- {0}:{1} -->".format(AGENT_DAY_MARKER, utc_date)
+    return not any(needle in (c or "") for c in comments)
+
+
+def inert(text):
+    """Neutralise what is not the script's own: mentions, HTML comments,
+    pipeline markers and closing keywords before #N (FR-005, SC-010)."""
+    t = str(text if text is not None else "")
+    t = t.replace("<!--", "&lt;!--").replace("-->", "--&gt;")
+    t = re.sub(r"@(?=[A-Za-z0-9_])", "@\u200b", t)
+    t = re.sub(r"\b(wing-commander|wc)-([a-z][a-z-]*)(?=:)", lambda m: m.group(1) + "\u200b-" + m.group(2), t)
+    t = re.sub(r"\b((?:fix|close|resolve)(?:s|es|d|ed)?)(\W{0,3})((?:[\w.-]+/[\w.-]+)?)#(?=\d)",
+               lambda m: m.group(1) + m.group(2) + m.group(3) + "#\u200b", t, flags=re.I)
+    return t
+
+
+def validate_agent(raw, due_names, links_by_feature):
+    """({feature: {"cause", "links"}}, {feature: reason}) from the agent's raw
+    text: strict JSON, given features only, links kept only when gathered; a
+    bad entry loses only that feature's cause (data-model.md AgentResult)."""
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("not an object")
+    except (ValueError, TypeError):
+        return {}, {n: "invalid" for n in due_names}
+    ok, bad = {}, {}
+    for name in due_names:
+        entry = data.get(name)
+        if (not isinstance(entry, dict) or set(entry) - {"cause", "links"}
+                or not isinstance(entry.get("cause"), str) or not entry["cause"].strip()
+                or not isinstance(entry.get("links", []), list)
+                or not all(isinstance(x, str) for x in entry.get("links", []))):
+            bad[name] = "invalid"
+            continue
+        allowed = set(links_by_feature.get(name, []))
+        ok[name] = {"cause": inert(entry["cause"].strip()),
+                    "links": [x for x in entry.get("links", []) if x in allowed]}
+    return ok, bad
+
+
+def _link(item):
+    return "[{0}]({1})".format(inert(item.get("label") or item["url"]), item["url"]) if item.get("url") else inert(item.get("label", ""))
+
+
+def render_evidence(ev):
+    """The state's evidence section as Markdown lines (FR-004); every item
+    carries its link, every unreadable item is named."""
+    out = []
+    if ev.get("no_last_good"):
+        out.append("- Last good run: none in the window read")
+    if ev.get("last_good"):
+        out.append("- Last good run: [{0}]({1}) started {2}".format(ev["last_good"]["id"], ev["last_good"]["url"],
+                                                                     ev["last_good"]["start"]))
+    if ev.get("first_bad"):
+        out.append("- First bad run: [{0}]({1}) started {2}".format(ev["first_bad"]["id"], ev["first_bad"]["url"],
+                                                                     ev["first_bad"]["start"]))
+    for key, label in (("jobs_good", "Jobs, last good run"), ("jobs_bad", "Jobs, first bad run")):
+        if ev.get(key):
+            out.append("- {0}: ".format(label) + "; ".join(
+                "{0} {1}".format(inert(j["name"]), inert(j["conclusion"])) for j in ev[key]))
+    for a in ev.get("annotations") or []:
+        out.append("- Annotation: {0}".format(inert(a)))
+    if ev.get("last_run"):
+        out.append("- Last run: [{0}]({1}) started {2}".format(ev["last_run"]["id"], ev["last_run"]["url"],
+                                                               ev["last_run"]["start"]))
+    if ev.get("missed_cadence"):
+        out.append("- Missed cadence: {0}".format(inert(ev["missed_cadence"])))
+    if ev.get("last_signal"):
+        out.append("- Last output signal: {0}".format(inert(ev["last_signal"])))
+    for r in ev.get("runs") or []:
+        out.append("- Run since: [{0}]({1}) {2}".format(r["id"], r["url"], inert(r["conclusion"])))
+    if ev.get("reason"):
+        out.append("- Reason feature health recorded: {0}".format(inert(ev["reason"])))
+    if ev.get("last_readable_build"):
+        out.append("- Last build in which it was readable: {0}".format(inert(ev["last_readable_build"])))
+    for c in ev.get("commits") or []:
+        out.append("- Commit: [{0}]({1}) {2}".format(c["sha"][:7], c["url"], inert(c["subject"])))
+    for r in ev.get("own_records") or []:
+        out.append("- Own record: {0}".format(_link(r)))
+    for p in ev.get("open_prs") or []:
+        out.append("- Open pull request: [#{0}]({1}) {2}".format(p["number"], p["url"], inert(p["title"])))
+    for u in ev.get("unreadable_items") or []:
+        out.append("- unreadable: {0} — {1}".format(inert(u["item"]), inert(u["reason"])))
+    return out
+
+
+def render_record(due, ev, cause, no_cause_reason, backlog, owner):
+    """The record comment (contracts/diagnosis-record.md items 1 to 7)."""
+    name, start = due["feature"], due["called_out_since"]
+    lines = ["<!-- {0}:{1}:{2} -->".format(RECORD_MARKER, name, start),
+             "### Diagnosis: {0} — {1} ({2})".format(inert(name), due["state"], inert(ev.get("workflow") or "no workflow")),
+             "", "Called out since: {0}".format(start), "", "**Evidence**"]
+    lines += render_evidence(ev) or ["- nothing gathered"]
+    lines.append("")
+    if cause:
+        lines.append("Likely cause (proposal, not acted on): {0}".format(cause["cause"]))
+        lines += ["- {0}".format(x) for x in cause["links"]]
+    else:
+        lines.append("Likely cause (proposal, not acted on): cause not worked out — {0}".format(
+            REASON_NO_CAUSE.get(no_cause_reason, "the agent step did not run")))
+    lines += ["", "Backlog line: {0}".format(backlog), "", "cc @{0}".format(owner)]
+    return "\n".join(lines) + "\n"
+
+
+def backlog_line(feature, url):
+    return "- [ ] diagnosis: {0} — {1}".format(feature, url)
+
+
+def stale_check_plan(body, comments, now, paused):
+    """The Roadmap comments the staleness check writes (FR-015): a list of
+    comment bodies, empty when there is nothing to say. Reads the body's
+    Updated line, never updated_at."""
+    if paused:
+        return []
+    m = UPDATED_RE.search(body or "")
+    if not m:
+        return []
+    updated = parse_time(m.group(1).replace(" ", "T") + ":00")
+    day = updated.strftime("%Y-%m-%d")
+    stale_tag = "<!-- {0}:{1} -->".format(STALE_MARKER, day)
+    recovered_tag = "<!-- {0}:{1} -->".format(RECOVERED_MARKER, day)
+    seen = "\n".join(comments or [])
+    if now - updated > datetime.timedelta(days=STALE_DAYS):
+        if stale_tag in seen:
+            return []
+        return [stale_tag + "\nBoard status has not been rewritten since {0} UTC (more than {1} days).".format(
+            updated.strftime("%Y-%m-%d %H:%M"), STALE_DAYS)]
+    if stale_tag_any(seen) and not recovered_after(seen):
+        return [recovered_tag + "\nBoard status is being rewritten again (updated {0} UTC).".format(
+            updated.strftime("%Y-%m-%d %H:%M"))]
+    return []
+
+
+def stale_tag_any(seen):
+    return "<!-- {0}:".format(STALE_MARKER) in seen
+
+
+def recovered_after(seen):
+    """True when the newest stale marker already has a recovery after it."""
+    last_stale = seen.rfind("<!-- {0}:".format(STALE_MARKER))
+    return seen.rfind("<!-- {0}:".format(RECOVERED_MARKER)) > last_stale
+
+
+def status_block(episodes, plan, no_cause_features):
+    """The data the Board status diagnosis block reads (diagnosis-status.json)."""
+    return {"skipped": plan.get("skip"), "paused": bool(plan.get("paused")),
+            "cause_not_worked_out": sorted(no_cause_features),
+            "episodes": {n: {"state": e["state"], "record_url": e.get("record_url")}
+                         for n, e in sorted((episodes or {}).items())}}
+
+
+def post_records(due, evidence, agent, owner, io, episodes, daily_limit_features=(), agent_ran=True):
+    """Write each due feature's record in the safe order (research D3): the
+    episode record first, then the comment (its marker is the proof), then
+    the backlog line, then the comment's final text. `io` offers
+    posted_markers(), post_comment(body)->url, patch_comment(url, body),
+    add_backlog(line)->error|None, save_episodes(episodes). Returns the
+    features that carry no cause."""
+    no_cause = {}
+    posted = io.posted_markers()
+    for d in due:
+        name = d["feature"]
+        ep = episodes.setdefault(name, new_episode(d["called_out_since"], d["state"]))
+        ep.update(state=d["state"], stale=d["reason"] == "stale")
+        marker = "{0}:{1}:{2}".format(RECORD_MARKER, name, d["called_out_since"])
+        if marker in posted and not d.get("fresh"):
+            ep["diagnosed"] = True
+            continue
+        cause = (agent or {}).get("valid", {}).get(name)
+        why = None
+        if not cause:
+            why = ((agent or {}).get("invalid", {}).get(name)
+                   or ("limit" if name in daily_limit_features or not agent_ran else "failed"))
+            no_cause[name] = why
+        ev = evidence.get(name, {})
+        ep["diagnosed"] = False
+        io.save_episodes(episodes)
+        url = io.post_comment(render_record(d, ev, cause, why, "pending", owner))
+        ep.update(diagnosed=True, record_url=url)
+        if name == BOARD_LOOP:
+            backlog = "none is filed for the board loop"
+        else:
+            err = io.add_backlog(backlog_line(name, url))
+            backlog = "could not be written ({0})".format(inert(err)) if err else backlog_line(name, url)
+        io.patch_comment(url, render_record(d, ev, cause, why, backlog, owner))
+        io.save_episodes(episodes)
+    return no_cause
+
+
+# --------------------------------------------------------------------------
+# Runtime half
+# --------------------------------------------------------------------------
+def gh_json(path, method=None, fields=None):
+    cmd = ["gh", "api", path]
+    if method:
+        cmd += ["--method", method]
+    for k, v in (fields or {}).items():
+        cmd += ["-f", "{0}={1}".format(k, v)]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(((r.stderr or r.stdout).strip().splitlines() or ["gh api failed"])[-1])
+    return json.loads(r.stdout) if r.stdout.strip() else {}
+
+
+def list_pages(gh, path, max_pages=20):
+    """Every item of a list endpoint, or RuntimeError when it cannot be
+    completed (an incomplete read is an unreadable one)."""
+    items = []
+    for page in range(1, max_pages + 1):
+        got = gh("{0}{1}per_page=100&page={2}".format(path, "&" if "?" in path else "?", page))
+        items.extend(got)
+        if len(got) < 100:
+            return items
+    raise RuntimeError("more than {0} items".format(max_pages * 100))
+
+
+def link_set(ev):
+    urls = []
+    for key in ("last_good", "first_bad", "last_run"):
+        if ev.get(key):
+            urls.append(ev[key]["url"])
+    for key in ("runs", "commits", "open_prs", "own_records"):
+        urls += [x["url"] for x in ev.get(key) or [] if x.get("url")]
+    return sorted(set(urls))
+
+
+def _run_ref(run):
+    return {"id": run["id"], "url": run["html_url"], "start": run.get("run_started_at") or run["created_at"],
+            "conclusion": run.get("conclusion") or "other"}
+
+
+def gather_one(entry, due, repo, now, gh, default_branch="main"):
+    """Evidence for one due feature, using only the workflow that made the
+    feature called out (spec 126 FR-018). Each failed read becomes an
+    unreadable item; nothing here writes."""
+    ev = {"unreadable_items": [], "workflow": None}
+
+    def attempt(item, fn, default=None):
+        try:
+            return fn()
+        except (RuntimeError, KeyError, ValueError, TypeError, OSError) as exc:
+            ev["unreadable_items"].append({"item": item, "reason": str(exc) or "read failed"})
+            return default
+
+    state = due["state"]
+    ev["state"] = state
+    workflows = [w["file"] for w in entry["workflows"]]
+    file = workflows[0]
+    runs_by_file = {}
+    for f in workflows:
+        runs = attempt("runs of {0}".format(f), lambda f=f: gh(
+            "repos/{0}/actions/workflows/{1}/runs?status=completed&per_page=100".format(repo, f)).get("workflow_runs") or [], [])
+        runs_by_file[f] = sorted(runs, key=lambda r: r.get("run_started_at") or r["created_at"], reverse=True)
+        if state == "failing" and runs and runs_by_file[f][0].get("conclusion") not in ("success", None):
+            file = f
+            break
+        if state == "not running" and not runs_by_file[f]:
+            file = f
+    ev["workflow"] = file
+    runs = runs_by_file.get(file, [])
+    qualifying = [r for r in runs if r.get("conclusion") not in ("skipped", "cancelled", "neutral")]
+    commits_since = None
+    if state == "failing" or (state == "stale" and qualifying and (qualifying[0].get("conclusion") != "success")):
+        good = next((r for r in qualifying if r["conclusion"] == "success"), None)
+        bad = [r for r in qualifying if r["conclusion"] != "success"]
+        first_bad = None
+        for r in reversed(bad):
+            if good is None or (r.get("run_started_at") or r["created_at"]) > (good.get("run_started_at") or good["created_at"]):
+                first_bad = r
+                break
+        if good:
+            ev["last_good"] = _run_ref(good)
+        else:
+            ev["no_last_good"] = True
+        if first_bad:
+            ev["first_bad"] = _run_ref(first_bad)
+        for key, run in (("jobs_good", good), ("jobs_bad", first_bad)):
+            if run:
+                jobs = attempt("jobs of run {0}".format(run["id"]), lambda run=run: gh(
+                    "repos/{0}/actions/runs/{1}/jobs?per_page=100".format(repo, run["id"])).get("jobs") or [], [])
+                ev[key] = [{"name": j["name"], "conclusion": j.get("conclusion") or "other"} for j in jobs]
+                if key == "jobs_bad":
+                    ann = []
+                    for j in jobs:
+                        got = attempt("annotations of job {0}".format(j["id"]), lambda j=j: gh(
+                            "repos/{0}/check-runs/{1}/annotations?per_page=100".format(repo, j["id"])) or [], [])
+                        ann += ["{0}: {1}".format(j["name"], a.get("message", "")) for a in got
+                                if a.get("annotation_level") == "failure"]
+                    ev["annotations"] = ann
+        commits_since = (ev.get("last_good") or {}).get("start")
+        commits_until = (ev.get("first_bad") or {}).get("start")
+    else:
+        ev_run = qualifying[0] if qualifying else (runs[0] if runs else None)
+        if ev_run:
+            ev["last_run"] = _run_ref(ev_run)
+            commits_since = ev["last_run"]["start"]
+        if state in ("not running", "stale"):
+            ev["missed_cadence"] = "no run since {0}".format((ev.get("last_run") or {}).get("start", "the window"))
+        if state == "quiet":
+            ev["last_signal"] = due.get("last_signal") or "see the feature health report"
+            ev["runs"] = [_run_ref(r) for r in runs[:5]]
+        if state == "unreadable":
+            ev["reason"] = due.get("reason_text") or "not recorded"
+            ev["last_readable_build"] = due.get("last_readable_build") or "not known"
+        commits_until = None
+    if commits_since:
+        path = "repos/{0}/commits?sha={1}&since={2}&per_page=100".format(repo, default_branch, commits_since)
+        if commits_until:
+            path += "&until={0}".format(commits_until)
+        got = attempt("commits", lambda: list_pages(gh, path), [])
+        ev["commits"] = [{"sha": c["sha"], "url": c["html_url"],
+                          "subject": (c["commit"]["message"].splitlines() or [""])[0]} for c in got]
+    own = entry.get("records")
+    ev["own_records"] = []
+    if own:
+        def own_comments():
+            issues = list_pages(gh, "repos/{0}/issues?state=open&labels=disposition:tracking".format(repo))
+            num = next(i["number"] for i in issues if (i.get("title") or "").startswith(own["issue_title"]))
+            return list_pages(gh, "repos/{0}/issues/{1}/comments".format(repo, num))
+        got = attempt("own records", own_comments, [])
+        pat = re.compile(own["marker"])
+        ev["own_records"] = [{"label": (c.get("body") or "").splitlines()[0][:100], "url": c["html_url"]}
+                             for c in got if pat.search(c.get("body") or "")][-5:]
+    stems = {os.path.splitext(w)[0] for w in workflows}
+    prs = attempt("open pull requests", lambda: list_pages(gh, "repos/{0}/pulls?state=open".format(repo)), [])
+    ev["open_prs"] = [{"number": p["number"], "url": p["html_url"], "title": p["title"]} for p in prs
+                      if any(s in (p["title"] or "") or s in p["head"]["ref"] for s in stems)]
+    ev["links"] = link_set(ev)
+    return ev
+
+
+def metrics_branch():
+    return os.environ.get("METRICS_BRANCH") or "metrics"
+
+
+def read_file_from_branch(gh, repo, path, branch):
+    """The text of `path` on `branch`, None when it does not exist (404)."""
+    try:
+        got = gh("repos/{0}/contents/{1}?ref={2}".format(repo, path, branch))
+    except RuntimeError as exc:
+        if "404" in str(exc) or "Not Found" in str(exc):
+            return None, None
+        raise
+    return base64.b64decode(got["content"]).decode("utf-8"), got["sha"]
+
+
+def board_status_issue(gh, repo):
+    for i in list_pages(gh, "repos/{0}/issues?state=open&labels=disposition:tracking".format(repo)):
+        if (i.get("title") or "").startswith("Board status"):
+            return i
+    raise RuntimeError("no open Board status issue")
+
+
+class GhIo:
+    """The writes of FR-010, each through `gh`."""
+
+    def __init__(self, repo, gh, board, branch):
+        self.repo, self.gh, self.board, self.branch = repo, gh, board, branch
+        self._sha = None
+
+    def posted_markers(self):
+        got = list_pages(self.gh, "repos/{0}/issues/{1}/comments".format(self.repo, self.board["number"]))
+        return set(re.findall(r"<!-- ({0}:[^>]+?) -->".format(RECORD_MARKER), "\n".join(c.get("body") or "" for c in got)))
+
+    def post_comment(self, body):
+        return self.gh("repos/{0}/issues/{1}/comments".format(self.repo, self.board["number"]), "POST",
+                       {"body": body})["html_url"]
+
+    def patch_comment(self, url, body):
+        cid = url.rsplit("-", 1)[-1]
+        self.gh("repos/{0}/issues/comments/{1}".format(self.repo, cid), "PATCH", {"body": body})
+
+    def add_backlog(self, line):
+        r = subprocess.run([sys.executable, os.path.join(HERE, "board_backlog_edit.py"), "--help"],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            return "board_backlog_edit.py unavailable"
+        return self._backlog_edit(line)
+
+    def _backlog_edit(self, line):
+        issue = None
+        for i in list_pages(self.gh, "repos/{0}/issues?state=open&labels=disposition:tracking".format(self.repo)):
+            if (i.get("title") or "").startswith("Maintenance backlog"):
+                issue = i["number"]
+        if issue is None:
+            return "no Maintenance backlog issue"
+        import board_backlog_edit as bbe
+        try:
+            bbe.edit(issue, lambda body: body.rstrip("\n") + "\n" + line + "\n",
+                     lambda body: line in body, fetch=bbe.gh_fetch, write=bbe.gh_write)
+        except Exception as exc:  # noqa: BLE001 -- named in the record, never fails it
+            return str(exc).splitlines()[0] if str(exc) else "write failed"
+        return None
+
+    def save_episodes(self, episodes):
+        text, sha = read_file_from_branch(self.gh, self.repo, EPISODES_FILE, self.branch)
+        fields = {"message": "diagnosis: update episode record", "branch": self.branch,
+                  "content": base64.b64encode(dump_episodes(episodes).encode()).decode()}
+        if sha:
+            fields["sha"] = sha
+        self.gh("repos/{0}/contents/{1}".format(self.repo, EPISODES_FILE), "PUT", fields)
+
+
+def read_reports(gh, repo, limit=2):
+    """The newest `limit` feature-health reports that exist, from the
+    `feature-health-section` artifact of successful scheduled runs."""
+    runs = gh("repos/{0}/actions/workflows/wing-commander-feature-health.yml/runs?status=success&per_page=10".format(repo))
+    out = []
+    for run in runs.get("workflow_runs") or []:
+        arts = gh("repos/{0}/actions/runs/{1}/artifacts".format(repo, run["id"])).get("artifacts") or []
+        art = next((a for a in arts if a["name"] == "feature-health-section" and not a.get("expired")), None)
+        if not art:
+            continue
+        r = subprocess.run(["gh", "api", "repos/{0}/actions/artifacts/{1}/zip".format(repo, art["id"])],
+                           capture_output=True)
+        if r.returncode != 0:
+            continue
+        import io
+        import zipfile
+        with zipfile.ZipFile(io.BytesIO(r.stdout)) as z:
+            report = parse_report(z.read(z.namelist()[0]).decode("utf-8"))
+        if report:
+            out.append(report)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def read_builders(gh, repo, environ):
+    readings = {}
+    for file, (_feature, switch) in BUILDERS.items():
+        env = switch[len("WING_COMMANDER_"):]
+        on = (environ.get(env) or "").strip().lower() in ("1", "true", "yes", "on", "paused")
+        got = gh("repos/{0}/actions/workflows/{1}/runs?status=success&per_page=1".format(repo, file))
+        runs = got.get("workflow_runs") or []
+        readings[file] = {"last_good": (runs[0].get("run_started_at") or runs[0]["created_at"]) if runs else None,
+                          "kill_switch": on}
+    return readings
+
+
+def _write_json(path, data):
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=1, sort_keys=True)
+        fh.write("\n")
+
+
+def _read_json(path):
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def _args(argv):
+    return dict(zip(argv[2::2], argv[3::2]))
+
+
+def utcnow():
+    return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0, tzinfo=None)
+
+
+def cmd_due(a, repo, environ):
+    now = utcnow()
+    paused = (environ.get("FEATURE_DIAGNOSIS_PAUSED") or "").strip().lower() in ("1", "true", "yes", "on", "paused")
+    fresh = environ.get("FRESH_EPISODE_RECORD") == "true" and environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+    board = board_status_issue(gh_json, repo)
+    try:
+        comments = list_pages(gh_json, "repos/{0}/issues/{1}/comments".format(repo, board["number"]))
+        markers = "some" if any("<!-- {0}:".format(RECORD_MARKER) in (c.get("body") or "") for c in comments) else "none"
+    except RuntimeError:
+        markers = "unreadable"
+    raw, _sha = None, None
+    try:
+        raw, _sha = read_file_from_branch(gh_json, repo, EPISODES_FILE, metrics_branch())
+    except RuntimeError:
+        markers = "unreadable"
+    try:
+        reports = read_reports(gh_json, repo)
+    except RuntimeError:
+        reports = []
+    stale = stale_features(read_builders(gh_json, repo, environ), now)
+    plan = plan_run(raw, markers, reports, set(stale), paused, fresh,
+                    last_good_run=(reports[0]["date"] if reports else None),
+                    today=now.strftime("%Y-%m-%d"))
+    registry = _read_json(os.path.join(HERE, "feature-health-registry.json"))
+    for d in plan["due"]:
+        d["workflow_or_stage"] = next((w["file"] for e in registry if e["name"] == d["feature"] for w in e["workflows"]), "")
+        for r in reports[:1]:
+            d["reason_text"] = (r["states"].get(d["feature"]) or {}).get("reason", "")
+    plan["agent_features"] = pick(plan["due"])
+    plan["agent_may_run"] = bool(plan["due"]) and not plan["paused"]
+    if plan["agent_may_run"]:
+        plan["agent_may_run"] = agent_day("ok" if markers != "unreadable" else "unreadable",
+                                          [c.get("body") for c in comments] if markers != "unreadable" else [],
+                                          now.strftime("%Y-%m-%d"))
+    _write_json(a["--out"], plan)
+    print("diagnosis: {0} due, skip={1}, paused={2}".format(len(plan["due"]), bool(plan["skip"]), plan["paused"]))
+    return 0
+
+
+def cmd_gather(a, repo, environ):
+    plan = _read_json(a["--due"])
+    registry = {e["name"]: e for e in _read_json(os.path.join(HERE, "feature-health-registry.json"))}
+    evidence = {}
+    for d in plan["due"]:
+        evidence[d["feature"]] = gather_one(registry[d["feature"]], d, repo, utcnow(), gh_json)
+    _write_json(a["--out"], evidence)
+    print("diagnosis: gathered {0} feature(s)".format(len(evidence)))
+    return 0
+
+
+def cmd_validate(a, repo, environ):
+    plan = _read_json(a["--due"])
+    evidence = _read_json(a["--evidence"])
+    names = plan.get("agent_features") or []
+    try:
+        with open(a["--agent"], encoding="utf-8") as fh:
+            raw = fh.read()
+    except OSError:
+        raw = ""
+    valid, bad = validate_agent(raw, names, {n: e.get("links", []) for n, e in evidence.items()})
+    if not plan.get("agent_may_run"):
+        valid, bad = {}, {}  # the agent step did not run: the daily limit says why
+    elif not raw:
+        bad = {n: "failed" for n in names}
+    _write_json(a["--out"], {"valid": valid, "invalid": bad})
+    print("diagnosis: {0} cause(s) kept, {1} dropped".format(len(valid), len(bad)))
+    return 0
+
+
+def cmd_post(a, repo, environ):
+    plan = _read_json(a["--due"])
+    if plan.get("paused") or (plan.get("skip") and not plan.get("due")) or plan.get("episodes") is None:
+        _write_json(a["--status"], status_block(plan.get("episodes"), plan, []))
+        return 0
+    evidence = _read_json(a["--evidence"]) if os.path.exists(a["--evidence"]) else {}
+    agent = _read_json(a["--agent"]) if os.path.exists(a["--agent"]) else {"valid": {}, "invalid": {}}
+    covered = set(plan.get("agent_features") or [])
+    limit = {d["feature"] for d in plan["due"] if d["feature"] not in covered}
+    io = GhIo(repo, gh_json, board_status_issue(gh_json, repo), metrics_branch())
+    episodes = plan["episodes"]
+    no_cause = post_records(plan["due"], evidence, agent, environ.get("GITHUB_REPOSITORY_OWNER", "owner"),
+                            io, episodes, limit, agent_ran=bool(plan.get("agent_may_run")))
+    io.save_episodes(episodes)
+    _write_json(a["--status"], status_block(episodes, plan, no_cause))
+    return 0
+
+
+def cmd_stale_check(a, repo, environ):
+    paused = (environ.get("BOARD_STATUS_PAUSED") or "").strip().lower() in ("1", "true", "yes", "on", "paused")
+    board = board_status_issue(gh_json, repo)
+    roadmap = next(i for i in list_pages(gh_json, "repos/{0}/issues?state=open&labels=disposition:tracking".format(repo))
+                   if (i.get("title") or "").startswith("Roadmap"))
+    comments = [c.get("body") or "" for c in list_pages(gh_json, "repos/{0}/issues/{1}/comments".format(repo, roadmap["number"]))]
+    for body in stale_check_plan(board.get("body"), comments, utcnow(), paused):
+        gh_json("repos/{0}/issues/{1}/comments".format(repo, roadmap["number"]), "POST", {"body": body})
+    return 0
+
+
+def cmd_claim(a, repo, environ):
+    """Post the agent-day proof before the agent starts (FR-008)."""
+    board = board_status_issue(gh_json, repo)
+    today = utcnow().strftime("%Y-%m-%d")
+    comments = [c.get("body") or "" for c in list_pages(gh_json, "repos/{0}/issues/{1}/comments".format(repo, board["number"]))]
+    if not agent_day("ok", comments, today):
+        raise SystemExit("diagnosis: an agent invocation already started on {0}".format(today))
+    gh_json("repos/{0}/issues/{1}/comments".format(repo, board["number"]), "POST",
+            {"body": "<!-- {0}:{1} -->\nFeature diagnosis agent step started for {1} UTC.".format(AGENT_DAY_MARKER, today)})
+    return 0
+
+
+COMMANDS = {"claim-agent-day": cmd_claim, "due": cmd_due, "gather": cmd_gather, "validate-agent": cmd_validate,
+            "post": cmd_post, "stale-check": cmd_stale_check}
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1] not in COMMANDS:
+        sys.stderr.write(__doc__)
+        return 2
+    return COMMANDS[argv[1]](_args(argv), os.environ.get("GITHUB_REPOSITORY", ""), os.environ)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

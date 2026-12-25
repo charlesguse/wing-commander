@@ -1,0 +1,423 @@
+#!/usr/bin/env python3
+"""Gate (unnumbered) -- the feature health diagnosis observes and records
+once per episode, and writes nothing else (specs/152-feature-health-diagnosis,
+SC-001 to SC-010).
+
+Checks (fixtures under fixtures/feature-diagnosis/):
+  sequences  reports/sequences.json driven build by build: one record per
+             episode (SC-001), none on a second run (SC-004)
+  evidence   runs/failing.json through gather_one: every FR-004 item, the
+             no-last-good case, an unreadable item (SC-002, SC-007)
+  episodes   episodes/cases.json: first run, lost record, unreadable proof,
+             reports unreadable, kill switch (SC-007)
+  agent      agent/cases.json: forged markers, mentions, ungathered links,
+             an entry for a feature not due (SC-010); agent failure, the
+             board loop, the daily cap and the agent-day rule (SC-009)
+  stale      builder staleness and the Board status staleness check
+             (SC-006, SC-008) from board-body/cases.json
+  workflow   wing-commander-feature-diagnosis.yml holds only the writes of
+             FR-010 and gives the agent no write token (SC-005); workflow/
+             cases.json are the negative fixtures
+A self-check changes the code's input and confirms the fixtures notice.
+"""
+import datetime
+import json
+import os
+import re
+import sys
+import traceback
+
+import yaml
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import wc_feature_diagnosis as fd  # noqa: E402
+
+FIXTURES = os.path.join(HERE, "fixtures", "feature-diagnosis")
+WORKFLOW = os.path.join(REPO, ".github", "workflows", "wing-commander-feature-diagnosis.yml")
+# FR-010: the writes each job may hold, and nothing else.
+ALLOWED_WRITES = {"gather": set(), "claim": {"issues"}, "agent": set(), "post": {"issues", "contents"}, "staleness": {"issues"}}
+DISALLOWED_COMMANDS = ("gh workflow run", "gh run rerun", "gh run cancel", "gh pr merge", "gh pr close",
+                       "gh pr edit", "gh issue close", "gh issue edit", "gh label", "gh variable set",
+                       "git push", "gh api -X DELETE", "gh api --method DELETE")
+
+
+def load(*parts):
+    with open(os.path.join(FIXTURES, *parts), encoding="utf-8") as fp:
+        return json.load(fp)
+
+
+class StubIo:
+    def __init__(self, backlog_error=None):
+        self.comments, self.backlog, self.saves, self.backlog_error = [], [], 0, backlog_error
+        self.episodes_before_post = None
+
+    def posted_markers(self):
+        out = set()
+        for body in self.comments:
+            out |= set(re.findall(r"<!-- ({0}:[^>]+?) -->".format(fd.RECORD_MARKER), body))
+        return out
+
+    def post_comment(self, body):
+        self.comments.append(body)
+        return "https://example.test/c/{0}".format(len(self.comments))
+
+    def patch_comment(self, url, body):
+        self.comments[int(url.rsplit("/", 1)[-1]) - 1] = body
+
+    def add_backlog(self, line):
+        if self.backlog_error:
+            return self.backlog_error
+        self.backlog.append(line)
+        return None
+
+    def save_episodes(self, episodes):
+        self.saves += 1
+        self.saved = json.loads(json.dumps(episodes))
+
+
+def sequence(case):
+    """Drive one fixture day by day through plan_run and post_records the way
+    the workflow does; returns (records, io)."""
+    start = datetime.date.fromisoformat(case["start"])
+    reports, io, raw = [], StubIo(), None
+    for i, state in enumerate(case["builds"]):
+        date = (start + datetime.timedelta(days=i)).isoformat()
+        if state is not None:
+            states = {case["feature"]: {"state": state, "reason": ""}} if state not in ("healthy", "idle") else {}
+            reports.insert(0, {"date": date, "states": states})
+        markers = "some" if io.comments else "none"
+        plan = fd.plan_run(raw, markers, reports[:2], set(), today=date)
+        if plan["episodes"] is None:
+            raise AssertionError("episodes unreadable on {0}: {1}".format(date, plan["skip"]))
+        fd.post_records(plan["due"], {}, {"valid": {}, "invalid": {}}, "owner", io, plan["episodes"],
+                        agent_ran=False)
+        raw = fd.dump_episodes(plan["episodes"])
+    return io, raw
+
+
+def check_sequences(problems):
+    for name, case in load("reports", "sequences.json").items():
+        io, raw = sequence(case)
+        starts = [re.search(r"{0}:[^:]+:(\S+) -->".format(fd.RECORD_MARKER), c).group(1) for c in io.comments]
+        if len(io.comments) != case["expect_records"] or starts != case["expect_starts"]:
+            problems.append("sequences/{0}: records {1}, want {2} at {3}".format(
+                name, starts, case["expect_records"], case["expect_starts"]))
+    # SC-004: a second run over the same reports and episode record posts nothing.
+    case = load("reports", "sequences.json")["sc001"]
+    io, raw = sequence(case)
+    before = len(io.comments)
+    again = fd.plan_run(raw, "some", [{"date": "2026-12-10", "states": {"demo": {"state": "failing", "reason": ""}}},
+                                      {"date": "2026-12-09", "states": {"demo": {"state": "failing", "reason": ""}}}],
+                        set(), today="2026-12-10")
+    if again["due"]:
+        problems.append("sc004: a second run over the same inputs produced {0}".format(again["due"]))
+    del before
+
+
+def stub_gh(responses, refuse=None, drop_run=None):
+    def gh(path, method=None, fields=None):
+        if refuse and refuse in path:
+            raise RuntimeError("HTTP 403: refused")
+        for key, body in responses.items():
+            if key in path:
+                if drop_run and key.endswith("/runs"):
+                    body = {"workflow_runs": [r for r in body["workflow_runs"] if r["id"] != drop_run]}
+                return body
+        raise AssertionError("fixture has no response for {0}".format(path))
+    return gh
+
+
+def check_evidence(problems):
+    fx = load("runs", "failing.json")
+    ev = fd.gather_one(fx["entry"], fx["due"], "own/repo", datetime.datetime(2026, 12, 25), stub_gh(fx["responses"]))
+    want = fx["expect"]
+    got = {"last_good": ev.get("last_good", {}).get("id"), "first_bad": ev.get("first_bad", {}).get("id"),
+           "jobs_good": len(ev.get("jobs_good") or []), "jobs_bad": len(ev.get("jobs_bad") or []),
+           "annotations": len(ev.get("annotations") or []), "commits": len(ev.get("commits") or []),
+           "open_prs": len(ev.get("open_prs") or []), "own_records": len(ev.get("own_records") or []),
+           "unreadable": len(ev["unreadable_items"])}
+    if got != want:
+        problems.append("evidence/failing: got {0}, want {1}".format(got, want))
+    text = "\n".join(fd.render_evidence(ev))
+    for needle in ("runs/1", "runs/2", "Raise the timeout", "exit code 1", "pull/7", "c/1"):
+        if needle not in text:
+            problems.append("evidence/failing: rendered record lacks {0}".format(needle))
+    ev = fd.gather_one(fx["entry"], fx["due"], "own/repo", datetime.datetime(2026, 12, 25),
+                       stub_gh(fx["responses"], drop_run=fx["no_last_good"]["drop_run"]))
+    if not ev.get(fx["no_last_good"]["expect_flag"]) or ev.get("last_good"):
+        problems.append("evidence/no_last_good: the record invents or hides the missing last good run")
+    ev = fd.gather_one(fx["entry"], fx["due"], "own/repo", datetime.datetime(2026, 12, 25),
+                       stub_gh(fx["responses"], refuse=fx["unreadable_item"]["refuse"]))
+    items = [u["item"] for u in ev["unreadable_items"]]
+    if items != [fx["unreadable_item"]["expect_item"]]:
+        problems.append("evidence/unreadable_item: {0}".format(items))
+    rendered = fd.render_record({"feature": "demo", "state": "failing", "called_out_since": "2026-12-23"},
+                                ev, None, "failed", "x", "owner")
+    if "unreadable: annotations of job 21 — " not in rendered:
+        problems.append("evidence/unreadable_item: the record does not name the unreadable item")
+    for state in ("not running", "quiet", "unreadable"):
+        e = fd.gather_one(fx["entry"], dict(fx["due"], state=state), "own/repo",
+                          datetime.datetime(2026, 12, 25), stub_gh(fx["responses"]))
+        if state == "not running" and not e.get("missed_cadence"):
+            problems.append("evidence/not running: no missed cadence")
+        if state == "quiet" and not e.get("runs"):
+            problems.append("evidence/quiet: no runs since the signal")
+        if state == "unreadable" and not e.get("last_readable_build"):
+            problems.append("evidence/unreadable: no last readable build")
+
+
+def check_episodes(problems):
+    for name, case in load("episodes", "cases.json").items():
+        eps, status = fd.read_episodes(case["raw"], case["markers"])
+        if not status.startswith(case["expect_status"]):
+            problems.append("episodes/{0}: status {1!r}".format(name, status))
+        if case.get("expect_notice") and case["expect_notice"] not in status:
+            problems.append("episodes/{0}: the notice does not name the way back".format(name))
+    report = {"date": "2026-12-24", "states": {"demo": {"state": "failing", "reason": ""}}}
+    older = {"date": "2026-12-23", "states": {"demo": {"state": "failing", "reason": ""}}}
+    skip = fd.plan_run(None, "some", [report, older], set())
+    if skip["due"] or not skip["skip"] or "fresh_episode_record" not in skip["skip"]["why"]:
+        problems.append("episodes/lost: a lost record must skip every feature and name the way back")
+    fresh = fd.plan_run(None, "some", [report, older], set(), fresh=True)
+    if [d["feature"] for d in fresh["due"]] != ["demo"]:
+        problems.append("episodes/fresh: a fresh episode record must write one record for the due feature")
+    unreadable = fd.plan_run("{}", "some", [], set())
+    if unreadable["due"] or not unreadable["skip"]:
+        problems.append("episodes/unreadable-file: must skip")
+    no_reports = fd.plan_run(fd.dump_episodes({}), "some", [], {"feature health"}, last_good_run="2026-12-01",
+                             today="2026-12-25")
+    if [d["feature"] for d in no_reports["due"]] != ["feature health"] or not no_reports["skip"]:
+        problems.append("episodes/reports-unreadable: only a stale builder is diagnosed, with the skip noticed")
+    both = fd.plan_run(None, "some", [], {"feature health"})
+    if both["due"]:
+        problems.append("episodes/reports-and-record-unreadable: nothing may be diagnosed")
+    paused = fd.plan_run(None, "none", [report, older], set(), paused=True)
+    if paused["due"] or not paused["paused"] or paused["episodes"] is not None:
+        problems.append("episodes/paused: the kill switch must stop every write")
+    # SC-007: the episode record is created before any diagnosis record is posted.
+    io = StubIo()
+    plan = fd.plan_run(None, "none", [report, older], set())
+    fd.post_records(plan["due"], {}, None, "owner", io, plan["episodes"], agent_ran=False)
+    if not io.saves or "demo" not in io.saved:
+        problems.append("episodes/first-run: the episode record was not saved")
+    # an evidence item that cannot be read never reads as complete
+    ev = {"unreadable_items": [{"item": "commits", "reason": "refused"}]}
+    if "unreadable: commits — refused" not in fd.render_record(
+            {"feature": "demo", "state": "failing", "called_out_since": "2026-12-23"}, ev, None, "failed", "x", "o"):
+        problems.append("episodes/unreadable-evidence: record does not name the item")
+
+
+def due_names(n):
+    return [{"feature": "f{0}".format(i), "state": "failing", "called_out_since": "2026-12-{0:02d}".format(i + 1),
+             "reason": "two-build", "fresh": False} for i in range(n)]
+
+
+def check_agent(problems):
+    cases = load("agent", "cases.json")
+    f = cases["forged"]
+    ok, bad = fd.validate_agent(f["raw"], f["due"], f["links"])
+    cause = ok.get("demo", {})
+    text = json.dumps(cause)
+    if "other" in ok or "evil.test" in text or "<!--" in text or "@octocat" in text.replace("@\\u200b", ""):
+        problems.append("agent/forged: an unsafe element survived validation: {0}".format(text))
+    if "#99" in cause.get("cause", "") and "closes #99" in cause["cause"]:
+        problems.append("agent/forged: a closing keyword is live")
+    if cause.get("links") != ["https://example.test/runs/2"]:
+        problems.append("agent/forged: links {0}".format(cause.get("links")))
+    if "<!--" in fd.inert(f["evidence_text"]) or "fixes #12" in fd.inert(f["evidence_text"]):
+        problems.append("agent/forged: gathered text is not inert")
+    ev = {"unreadable_items": [], "commits": [{"sha": "abcdef12", "url": "https://example.test/c",
+                                               "subject": f["evidence_text"]}]}
+    rec = fd.render_record(due_names(1)[0], ev, ok.get("demo"), None, "none", "owner")
+    live = re.findall(r"(?<!​)@\w+", rec)
+    if live != ["@owner"] or rec.count("<!--") != 1:
+        problems.append("agent/forged: only the code-added owner mention and first marker may be live: {0}".format(live))
+    ok, bad = fd.validate_agent(cases["bad_entry"]["raw"], cases["bad_entry"]["due"], cases["bad_entry"]["links"])
+    if ok or set(bad) != {"demo", "second"}:
+        problems.append("agent/bad_entry: {0} {1}".format(ok, bad))
+    ok, bad = fd.validate_agent(cases["not_json"]["raw"], ["demo"], {})
+    if ok or "demo" not in bad:
+        problems.append("agent/not_json: prose must lose every cause")
+    # SC-009: agent failure still writes the record; the board loop gets no backlog line; cap of 5.
+    due = due_names(7)
+    io = StubIo()
+    eps = {d["feature"]: fd.new_episode(d["called_out_since"], "failing") for d in due}
+    picked = fd.pick(due)
+    if len(picked) != fd.AGENT_CAP or picked != ["f0", "f1", "f2", "f3", "f4"]:
+        problems.append("agent/cap: picked {0}".format(picked))
+    limit = {d["feature"] for d in due if d["feature"] not in picked}
+    no_cause = fd.post_records(due, {}, {"valid": {}, "invalid": {}}, "owner", io, eps, limit, agent_ran=True)
+    if len(io.comments) != 7 or len(no_cause) != 7:
+        problems.append("agent/failure: every due feature needs a record saying no cause")
+    if sum("because of the daily limit" in c or "of the daily limit" in c for c in io.comments) != 2:
+        problems.append("agent/cap: uncovered records must say the daily limit")
+    if sum("the agent step failed" in c for c in io.comments) != 5:
+        problems.append("agent/failure: covered records must say the agent step failed")
+    io = StubIo()
+    loop = [{"feature": fd.BOARD_LOOP, "state": "failing", "called_out_since": "2026-12-01", "reason": "two-build",
+             "fresh": False}]
+    fd.post_records(loop, {}, None, "owner", io, {}, agent_ran=False)
+    if io.backlog or "none is filed for the board loop" not in io.comments[0]:
+        problems.append("agent/board-loop: a backlog line was filed for the board loop")
+    io = StubIo(backlog_error="body too large")
+    fd.post_records(due_names(1), {}, None, "owner", io, {}, agent_ran=False)
+    if "could not be written (body too large)" not in io.comments[0]:
+        problems.append("agent/backlog-failure: the record does not name the failed line")
+    # the agent-day rule
+    if not fd.agent_day("ok", ["unrelated"], "2026-12-25"):
+        problems.append("agent-day: a day with no proof must run")
+    if fd.agent_day("ok", ["<!-- wc-diagnosis-agent-day:2026-12-25 -->"], "2026-12-25"):
+        problems.append("agent-day: a started invocation must stop a second run")
+    if fd.agent_day("unreadable", [], "2026-12-25"):
+        problems.append("agent-day: an unreadable proof must not run the agent")
+    # idempotence: a marker already posted repairs the entry and posts nothing
+    io = StubIo()
+    d = due_names(1)
+    io.comments.append("<!-- {0}:f0:{1} -->".format(fd.RECORD_MARKER, d[0]["called_out_since"]))
+    eps = {}
+    fd.post_records(d, {}, None, "owner", io, eps, agent_ran=False)
+    if len(io.comments) != 1 or not eps["f0"]["diagnosed"]:
+        problems.append("idempotence: a posted marker must repair the entry without a second record")
+
+
+def check_stale(problems):
+    now = datetime.datetime(2026, 12, 25, 12, 0)
+    readings = {"wing-commander-feature-health.yml": {"last_good": "2026-12-06T06:00:00", "kill_switch": False},
+                "wing-commander-proof-list.yml": {"last_good": "2026-12-25T01:00:00", "kill_switch": False},
+                "wing-commander-merge-evidence.yml": {"last_good": "2026-12-01T01:00:00", "kill_switch": True}}
+    got = fd.stale_features(readings, now)
+    if list(got) != ["feature health"]:
+        problems.append("stale/builders: {0}; a switched-off builder and a fresh one are not stale".format(got))
+    # a builder stale five days while its feature reads idle: exactly one record
+    io, raw = StubIo(), None
+    start = datetime.date(2026, 12, 1)
+    for i in range(5):
+        date = (start + datetime.timedelta(days=i)).isoformat()
+        reports = [{"date": (start + datetime.timedelta(days=j)).isoformat(), "states": {}} for j in range(i + 1)][::-1]
+        plan = fd.plan_run(raw, "some" if io.comments else "none", reports[:2], {"feature health"}, today=date)
+        fd.post_records(plan["due"], {}, None, "owner", io, plan["episodes"], agent_ran=False)
+        raw = fd.dump_episodes(plan["episodes"])
+    if len(io.comments) != 1:
+        problems.append("stale/five-days: {0} records, want 1".format(len(io.comments)))
+    cases = load("board-body", "cases.json")
+    when = fd.parse_time(cases["now"])
+    for name, c in cases.items():
+        if name == "now":
+            continue
+        body = "Updated {0} UTC by the daily `board-status` job\n".format(c["updated"])
+        out = fd.stale_check_plan(body, c["comments"], when, c["paused"])
+        if len(out) != c["expect"] or (out and c["expect_marker"] not in out[0]):
+            problems.append("stale/{0}: {1}".format(name, out))
+    if fd.stale_check_plan("no updated line", [], when, False):
+        problems.append("stale/no-updated-line: must not guess from updated_at")
+
+
+def check_workflow_text(text, problems, label):
+    doc = yaml.safe_load(text)
+    for job, allowed in ALLOWED_WRITES.items():
+        j = (doc.get("jobs") or {}).get(job)
+        if j is None:
+            problems.append("{0}: job {1} is missing".format(label, job))
+            continue
+        perms = j.get("permissions")
+        if perms is None:
+            problems.append("{0}: job {1} has no permissions of its own".format(label, job))
+            continue
+        for scope, level in (perms or {}).items():
+            if level == "write" and scope not in allowed:
+                problems.append("{0}: job {1} holds {2}: write".format(label, job, scope))
+    for job, j in (doc.get("jobs") or {}).items():
+        for step in j.get("steps") or []:
+            run = step.get("run") or ""
+            for cmd in DISALLOWED_COMMANDS:
+                if cmd in run:
+                    problems.append("{0}: job {1} runs `{2}`".format(label, job, cmd))
+    agent = (doc.get("jobs") or {}).get("agent") or {}
+    for step in agent.get("steps") or []:
+        env = json.dumps(step.get("env") or {}) + json.dumps(step.get("with") or {})
+        # The action's own github_token is the job's token, which holds contents: read only.
+        secrets = set(re.findall(r"secrets\.(\w+)", env)) - {"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"}
+        if "app-token" in env.lower() or "GH_TOKEN" in env or secrets:
+            problems.append("{0}: the agent step is given a write token".format(label))
+        with_ = step.get("with") or {}
+        if "default-allowed-tools" in with_ and re.search(r"Web(Fetch|Search)", with_["default-allowed-tools"]):
+            problems.append("{0}: the agent step allows web tools".format(label))
+        if "default-disallowed-tools" in with_ and not re.search(r"WebFetch", with_["default-disallowed-tools"]):
+            problems.append("{0}: the agent step does not disallow web tools".format(label))
+
+
+def check_workflow(problems):
+    if not os.path.exists(WORKFLOW):
+        problems.append("workflow: wing-commander-feature-diagnosis.yml is missing")
+        return
+    with open(WORKFLOW, encoding="utf-8") as fh:
+        text = fh.read()
+    check_workflow_text(text, problems, "workflow")
+    doc = yaml.safe_load(text)
+    on = doc.get("on", doc.get(True)) or {}
+    inputs = ((on.get("workflow_dispatch") or {}).get("inputs") or {})
+    if "fresh_episode_record" not in inputs:
+        problems.append("workflow: no fresh_episode_record input")
+    if "if" in ((doc.get("jobs") or {}).get("staleness") or {}) and "FEATURE_DIAGNOSIS_PAUSED" in str(doc["jobs"]["staleness"]["if"]):
+        problems.append("workflow: the diagnosis kill switch must not gate the staleness job")
+    if (doc["jobs"]["staleness"].get("needs")):
+        problems.append("workflow: the staleness job must depend on neither report")
+    for token in ("claude-sonnet-5-5", "intended-turns: '8'","47 17 * * *", "53 7 * * *"):
+        if token not in text:
+            problems.append("workflow: lacks {0}".format(token))
+    for name, case in load("workflow", "cases.json").items():
+        found = []
+        check_workflow_text(case["yaml"], found, name)
+        if not any(case["expect_problem"] in p for p in found):
+            problems.append("workflow/{0}: the check does not notice ({1})".format(name, case["expect_problem"]))
+
+
+def self_check(problems):
+    """Change the code's input and confirm a fixture notices (a gate that
+    cannot fail its subject proves nothing)."""
+    saved = fd.CLOSE_AFTER
+    try:
+        fd.CLOSE_AFTER = 3
+        found = []
+        io, _raw = sequence(load("reports", "sequences.json")["sc001"])
+        if len(io.comments) == 2:
+            found.append("a changed close rule did not change the fixture's record count")
+        if not found:
+            return
+        problems.extend("self-check: " + p for p in found)
+    finally:
+        fd.CLOSE_AFTER = saved
+    saved_inert = fd.inert
+    fd.inert = lambda t: str(t)
+    try:
+        ok, _bad = fd.validate_agent(load("agent", "cases.json")["forged"]["raw"], ["demo"],
+                                     {"demo": ["https://example.test/runs/2"]})
+        if "<!--" not in json.dumps(ok):
+            problems.append("self-check: removing inert text did not show a live marker")
+    finally:
+        fd.inert = saved_inert
+
+
+def main():
+    problems = []
+    for check in (check_sequences, check_evidence, check_episodes, check_agent, check_stale,
+                  check_workflow, self_check):
+        try:
+            check(problems)
+        except Exception as exc:  # noqa: BLE001 -- a crashing check is a finding
+            where = traceback.extract_tb(exc.__traceback__)[-1]
+            problems.append("{0} crashed: {1!r} at {2}:{3}".format(
+                check.__name__, exc, os.path.basename(where.filename), where.lineno))
+    if problems:
+        print("verify-feature-diagnosis: FAIL")
+        for p in problems:
+            print("  - " + p)
+        return 1
+    print("verify-feature-diagnosis: ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,14 @@
+{
+  "extra_write_permission": {
+    "yaml": "name: x\non:\n  workflow_dispatch: {}\npermissions:\n  contents: read\njobs:\n  gather:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n      pull-requests: write\n    steps:\n      - run: echo hi\n  agent:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - run: echo hi\n  post:\n    runs-on: ubuntu-latest\n    permissions:\n      issues: write\n    steps:\n      - run: echo hi\n  staleness:\n    runs-on: ubuntu-latest\n    permissions:\n      issues: write\n    steps:\n      - run: echo hi\n",
+    "expect_problem": "pull-requests: write"
+  },
+  "agent_write_token": {
+    "yaml": "name: x\non:\n  workflow_dispatch: {}\npermissions:\n  contents: read\njobs:\n  gather:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - run: echo hi\n  agent:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n      issues: write\n    steps:\n      - run: echo hi\n  post:\n    runs-on: ubuntu-latest\n    permissions:\n      issues: write\n    steps:\n      - run: echo hi\n  staleness:\n    runs-on: ubuntu-latest\n    permissions:\n      issues: write\n    steps:\n      - run: echo hi\n",
+    "expect_problem": "agent"
+  },
+  "disallowed_write": {
+    "yaml": "name: x\non:\n  workflow_dispatch: {}\npermissions:\n  contents: read\njobs:\n  gather:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - run: gh workflow run other.yml\n  agent:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - run: echo hi\n  post:\n    runs-on: ubuntu-latest\n    permissions:\n      issues: write\n    steps:\n      - run: echo hi\n  staleness:\n    runs-on: ubuntu-latest\n    permissions:\n      issues: write\n    steps:\n      - run: echo hi\n",
+    "expect_problem": "gh workflow run"
+  }
+}
