@@ -70,7 +70,7 @@ The diagnosis reads and records. It never re-runs, cancels, unpauses, labels, cl
 
 **Acceptance Scenarios**:
 
-1. **Given** any called-out feature, **When** the diagnosis runs, **Then** it starts no workflow run and makes no write other than the record and its backlog line (FR-010).
+1. **Given** any called-out feature, **When** the diagnosis runs, **Then** it starts no workflow run and makes no write other than the record, its backlog line and the episode record (FR-010).
 3. **Given** the agent step fails or is rate-limited, **When** the diagnosis runs, **Then** the evidence record is still written and says the cause was not worked out (FR-005).
 4. **Given** the called-out feature is the board loop, **When** its record is written, **Then** no Maintenance backlog line is filed for it (FR-009).
 5. **Given** the diagnosis's kill switch is set, **When** its schedule fires, **Then** it stands down, writes nothing and Board status says it is paused.
@@ -187,3 +187,9 @@ When feature health itself stops building, nothing is called out and nothing is 
 - Changing how spec 126 decides a feature's state, its call-outs, or its registry beyond naming, per entry, where the feature's own records can be read (FR-004).
 - Diagnosing a step that failed inside a run that ended green (spec 126 leaves this out of scope too).
 - Health or diagnosis for an adopter's wrappers.
+
+[NEEDS CLARIFICATION: When the stalled builder is feature health itself, what counts as the two consecutive builds that start a diagnosis and end its episode, and does FR-011 still skip it?]
+[NEEDS CLARIFICATION: When a stale builder is also a registry feature, does its FR-012 staleness share that feature's episode or open a separate one?]
+[NEEDS CLARIFICATION: How should the record link appear on Board status, given spec 126's call-out layout is a live contract the spec says it leaves unchanged?]
+[NEEDS CLARIFICATION: Should FR-012 depend on the unmerged #1654 follow-up row, and which threshold wins: 3 days or cadence plus one interval?]
+[NEEDS CLARIFICATION: Does the diagnosis's own kill switch (FR-013) also stop the Board status staleness check of FR-015?]
