@@ -490,6 +490,11 @@ def redoes(checkout_text, named_text):
         if value != _plain(_with_value(theirs, k)) \
                 or (value or "").startswith(("|", ">")):
             return False
+        # The same expression reads the step's own `env:`: with an `env:`
+        # on either step the same text can name two different refs.
+        if "${{" in (value or "") and (_key(mine, "env") is not None
+                                       or _key(theirs, "env") is not None):
+            return False
     return True
 
 
