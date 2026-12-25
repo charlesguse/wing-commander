@@ -19,6 +19,17 @@ from wc_alert_location import (  # noqa: E402,F401
     _KEY_RE, _blank, _indent, find_step, job_steps)
 
 
+_QUOTED_STEPS = re.compile(r"^\s*['\"]steps['\"]\s*:")
+
+
+def has_quoted_steps(lines):
+    """True when a line holds a quoted `"steps":` key. job_steps() reads a
+    plain `steps:` key only, so beside one it judges the job from a script's
+    own `steps:` text: a file with this key proves nothing from job_steps().
+    The one home of this check for the preconditions."""
+    return any(map(_QUOTED_STEPS.match, lines))
+
+
 def _key_column(line):
     """Column where a mapping's keys start on `line`: its indentation, or,
     on a `- ` list-item line, the column after the dash and its spaces.

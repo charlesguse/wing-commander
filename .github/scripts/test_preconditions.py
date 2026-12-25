@@ -840,6 +840,17 @@ class StepBeforeAgent(unittest.TestCase):
             + tail[first:]
         self.assertEqual(order.verdict(text, "redo", "Check out head"), 0)
 
+    def test_quoted_steps_key_is_never_a_pass(self):
+        # job_steps() reads a plain `steps:` key only: a quoted key beside a
+        # script holding a `steps:` list is judged from the script's text.
+        ok = _text("precond-agent-ok.yml")
+        self.assertEqual(order.verdict(ok, "redo", "Check out head"), 0)
+        text = ok.rstrip("\n") + (
+            '\n  other:\n    "steps":\n      - run: |\n'
+            "          steps:\n            - x\n")
+        self.assertEqual(order.verdict(text, "redo", "Check out head"),
+                         UNPROVEN)
+
     def test_step_with_no_key_after_its_dash_is_never_a_pass(self):
         # The key column comes from the step's first line, so the keys below
         # a bare or commented dash go unseen, an agent's `uses` included.
