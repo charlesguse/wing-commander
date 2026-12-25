@@ -128,3 +128,7 @@ MVP = Phases 1-4 (US1 + US2): a final round with memory that can reach `clean`. 
 - [ ] T044 In `.github/workflows/shared-pr-reviewer.yml`, run `wing-commander-metrics-summary` after the find agent and after the check agent, for every kind and also when the agent failed (`!cancelled()`), and upload each record under its own `metrics-record-...` artifact name, with `continue-on-error: true` so metrics never change a round's result (MF-006)
 - [ ] T045 Add `.github/workflows/shared-pr-reviewer.yml` to `sweep-workflow-paths` in `.github/workflows/wing-commander-metrics-persist.yml`; keep Gate 79 green and make sure the `SWEEP_ONLY` comment in `.github/scripts/verify-metrics-wrapper-trigger-drops-watchdog.py` matches (MF-007)
 - [ ] T046 Correct the `report` cost line ("Cost: in the shared reviewer's run") so it points at the cost that run now records, and run the `review-step-gating` skill on the steps T044 adds (MF-008)
+
+## Phase 14: Maintainer feedback (PR #1671, MF-009)
+
+- [ ] T047 In `.github/workflows/wing-commander-metrics-persist.yml`, remove `.github/workflows/lifecycle-review-gate.yml` from `sweep-workflow-paths`, and correct the two comments (the `workflow_run` comment and the `sweep-workflow-paths` comment) that say it uploads a metrics record; keep Gate 79 green and re-run the gates that read those comments (MF-009, fixes #1670)
