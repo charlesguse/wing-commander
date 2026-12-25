@@ -275,8 +275,11 @@ def render_half():
           and len(report_rows("failed", "not found in the last 31 days")) == 1
           and "stopped: no good build in the last 31 days," in report_rows(
               "failed", "not found in the last 31 days")[0][1])
+    check("a report whose every run failed, in a history read whole, is listed too",
+          len(report_rows("failed", "never")) == 1
+          and "stopped: no run of it has built the report," in report_rows("failed", "never")[0][1])
     check("a second bad night in a row is listed", len(report_rows("failed", "2026-09-29T06:29:00Z")) == 1)
-    check("one bad night, a paused, built or never-built report and an unread history are not listed",
+    check("one bad night, a paused, built or never-run report and an unread history are not listed",
           not any(report_rows(*case) for case in (
               ("failed", "2026-09-30T06:29:00Z"), ("paused", "2026-09-20T06:29:00Z"),
               ("built", "2026-09-20T06:29:00Z"), ("never", "never"), ("unreadable", "unknown"))))

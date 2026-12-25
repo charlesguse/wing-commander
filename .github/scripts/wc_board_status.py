@@ -190,7 +190,7 @@ def stopped_reports(snap, now):
     """[(name, workflow, last good build's day or None, what to say of it)]
     of the watching reports that no longer build. Feature health calls out the other two, but
     not itself: from 2026-12-07 it did not build and its notice sat at the
-    end of this report, unread (#889). A paused report, one never built, and
+    end of this report, unread (#889). A paused report, one never run, and
     one whose history could not be read are not listed."""
     out = []
     for key, name, workflow in (("feature_health", "feature health", FEATURE_HEALTH_WORKFLOW),
@@ -203,8 +203,11 @@ def stopped_reports(snap, now):
         try:
             at = datetime.datetime.strptime(last[:19], "%Y-%m-%dT%H:%M:%S")
         except ValueError:
-            # section_snapshot()'s own words: no good build in all it read.
-            if last.startswith("not found"):
+            # section_snapshot()'s own words: no good build in all it read,
+            # or none in the workflow's whole history.
+            if last == "never":
+                out.append((name, workflow, None, "no run of it has built the report"))
+            elif last.startswith("not found"):
                 out.append((name, workflow, None, last.replace("not found", "no good build", 1)))
             continue
         if now - at > datetime.timedelta(days=REPORT_STOPPED_DAYS):
