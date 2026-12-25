@@ -403,7 +403,7 @@ def render(snap):
                 lines.append("| {0} | {1} | {2} |".format(ref, what, age))
         lines.append("")
 
-    table("Waiting on you", "What it needs", rows["owner"] + stale_report_rows(snap, now_at))
+    table("Waiting on you", "What it needs", rows["owner"])
     table("In the pipeline", "Where it is", rows["pipeline"])
 
     maint = snap.get("maintenance")
@@ -1086,47 +1086,14 @@ def feature_health_snapshot(repo, switches, now=None, gh_obj=None, build_ok=None
 
 
 # --------------------------------------------------------------------------
-# Stale reports (specs/152-feature-health-diagnosis FR-012) and the feature
-# diagnosis block (FR-009). The "Waiting on you" row is built here once per
-# stale report, from the report's last good build as section_snapshot read it
-# from the builder's own run history; a switched-off builder is "paused", not
-# stale.
+# The feature diagnosis block (specs/152-feature-health-diagnosis FR-009). The
+# one "Waiting on you" row per stopped report is stopped_reports()'s (FR-012);
+# nothing here adds a second.
 # --------------------------------------------------------------------------
-STALE_REPORT_DAYS = 2
-STALE_REPORTS = (("proof_list", "The proof list"), ("merge_evidence", "The merge evidence audit"),
-                 ("feature_health", "Feature health"))
 DIAGNOSIS_WORKFLOW = "wing-commander-feature-diagnosis.yml"
 DIAGNOSIS_ARTIFACT = "diagnosis-status"
 DIAGNOSIS_MARKER = "<!-- wing-commander-diagnosis -->"
 DIAGNOSIS_MARKER_END = "<!-- /wing-commander-diagnosis -->"
-
-
-def stale_report_rows(snap, now_at):
-    """One "Waiting on you" row per collapsed report whose last good build is
-    more than STALE_REPORT_DAYS old. A builder whose switch is set (status
-    "paused") and a history that could not be read ("unknown") are not
-    called stale."""
-    out = []
-    for key, label in STALE_REPORTS:
-        rep = snap.get(key)
-        if not rep or rep.get("status") == "paused":
-            continue
-        last = rep.get("last_good_at") or "unknown"
-        if last == "unknown":
-            continue
-        if last.startswith("never") or last.startswith("not found"):
-            when = "no good build found ({0})".format(last)
-        else:
-            try:
-                at = datetime.datetime.strptime(last[:19], "%Y-%m-%dT%H:%M:%S")
-            except ValueError:
-                continue
-            if now_at - at <= datetime.timedelta(days=STALE_REPORT_DAYS):
-                continue
-            when = "last good build {0}".format(last[:10])
-        out.append((label, "Its report is stale: {0}; it is diagnosed once the feature diagnosis sees it".format(when),
-                    "—"))
-    return out
 
 
 def diagnosis_block(ds):

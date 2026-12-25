@@ -153,8 +153,8 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
 ## Phase 10: Maintainer Feedback
 
-- [ ] MF-001 (FR-012, SC-006) Remove `stale_report_rows()`, `STALE_REPORT_DAYS` and `STALE_REPORTS`; rely on `stopped_reports()` from #1664.
-- [ ] MF-002 Make the SC-006 fixture count the rows in the rendered body so a second row fails (case in verify-feature-diagnosis.py or verify-board-status.py).
+- [x] MF-001 (FR-012, SC-006) Remove `stale_report_rows()`, `STALE_REPORT_DAYS` and `STALE_REPORTS`; rely on `stopped_reports()` from #1664.
+- [x] MF-002 Make the SC-006 fixture count the rows in the rendered body so a second row fails (case in verify-feature-diagnosis.py or verify-board-status.py).
 
 ## Phase 11: Maintainer Feedback (round 2)
 

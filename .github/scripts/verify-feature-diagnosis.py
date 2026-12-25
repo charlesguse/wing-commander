@@ -435,14 +435,21 @@ def check_board_status(problems):
     """FR-012: exactly one "Waiting on you" row per stale report; FR-009: the
     diagnosis block (SC-006)."""
     import wc_board_status as bs
-    now = datetime.datetime(2026, 12, 25, 12, 0)
-    snap = {"feature_health": {"status": "failed", "last_good_at": "2026-12-06T06:29:00Z"},
+    snap = {"now": "2026-12-25T12:00:00Z", "issues": [], "prs": [], "maintenance": {},
+            "feature_health": {"status": "failed", "last_good_at": "2026-12-06T06:29:00Z"},
             "proof_list": {"status": "built", "last_good_at": "2026-12-25T01:00:00Z"},
             "merge_evidence": {"status": "paused", "last_good_at": "2026-12-01T01:00:00Z"}}
-    rows = bs.stale_report_rows(snap, now)
-    if [r[0] for r in rows] != ["Feature health"]:
-        problems.append("board-status/stale-row: {0}".format(rows))
-    if bs.stale_report_rows({"feature_health": {"status": "failed", "last_good_at": "unknown"}}, now):
+    # FR-012 / SC-006: one row per stopped report, counted in the rendered
+    # body so a second row from another code path fails.
+    body = bs.render(snap)
+    n = len([ln for ln in body.splitlines() if ln.startswith("|") and "feature health report" in ln])
+    if n != 1:
+        problems.append("board-status/stale-row: {0} rows for the feature health report, expected exactly 1".format(n))
+    if hasattr(bs, "stale_report_rows"):
+        problems.append("board-status/stale-row: stale_report_rows() is back; stopped_reports() is the one source")
+    quiet = {"now": snap["now"], "issues": [], "prs": [], "maintenance": {},
+             "feature_health": {"status": "failed", "last_good_at": "unknown"}}
+    if "feature health report" in bs.render(quiet):
         problems.append("board-status/stale-row: an unreadable history must not be called stale")
     block = bs.diagnosis_block({"status": "built", "data": {
         "paused": True, "skipped": {"why": "reports unreadable", "last_good_run": "2026-12-20"},
