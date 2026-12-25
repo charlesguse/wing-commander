@@ -118,10 +118,11 @@ class Dispose(unittest.TestCase):
         _, section, _ = dispose(data(rec))
         self.assertTrue(any("[approval-point]" in s for s in section))
 
-    def test_out_of_scope_filed_only_in_the_round_that_raised_it(self):
+    def test_out_of_scope_filed_once_never_again_by_a_later_round(self):
+        r1 = record(round_=1, head="b" * 40, opened=[finding("F1-3", in_scope=False)])
         rec = record(round_=2, opened=[finding("F2-1", in_scope=False), finding("F1-3", in_scope=False),
                                        finding("F2-2")])
-        _, _, filed = dispose(data(rec))
+        _, _, filed = dispose(data(rec, [r1, rec]))
         self.assertEqual(len(filed), 1)
         self.assertIn("pr=12 id=F2-1", filed[0][2])
 

@@ -31,6 +31,7 @@ import base64
 import json
 import os
 import re
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -77,12 +78,80 @@ def unmet_requirements(record):
 
 
 def new_out_of_scope(record):
-    """Open out-of-scope findings first raised in this round (F{round}-n):
-    each is filed once, in the round that raised it, so no ledger of filed
-    ids is kept."""
+    """Open out-of-scope findings first raised in this round (F{round}-n),
+    the count the review job reports."""
     prefix = "F{0}-".format((record or {}).get("round"))
     return [f for f in (record or {}).get("open_set") or [] if _open(f) and f.get("in_scope") is False
             and str(f.get("id") or "").startswith(prefix)]
+
+
+_ID_RE = re.compile(r"^F(\d+)-(\d+)$")
+
+
+def _id_order(f):
+    m = _ID_RE.match(str(f.get("id") or ""))
+    return (0, int(m.group(1)), int(m.group(2)), "") if m else (1, 0, 0, str(f.get("id") or ""))
+
+
+def _fileable(record):
+    """A round's open out-of-scope findings that triage routes to filing,
+    oldest id first."""
+    return sorted((f for f in (record or {}).get("open_set") or [] if _open(f) and f.get("in_scope") is False
+                   and isinstance(f.get("id"), str) and f["id"] and route(f, False)[0] == "record"),
+                  key=_id_order)
+
+
+def to_file(confirmed, record):
+    """The out-of-scope findings this disposition files: at most MAX_FILED
+    of `record`'s fileable findings not filed by an earlier round. Which
+    an earlier round filed is replayed from the confirmed records (each
+    disposed round, oldest first, filed its first MAX_FILED not yet
+    filed), so no ledger of filed ids is kept, a round's overflow is filed
+    by the next round, and a clean, undetermined or stopped round files as
+    a findings round does. `record` None (a spent budget) files what the
+    newest disposed round left over."""
+    done = [r for r in confirmed or [] if isinstance(r, dict) and r.get("verdict") in REUSABLE_VERDICTS
+            and isinstance(r.get("round"), int)]
+    done.sort(key=lambda r: r["round"])
+    if record is not None:
+        done = [r for r in done if r["round"] < record["round"]]
+    elif done:
+        record = done[-1]
+    filed = set()
+    for r in done:
+        filed.update(f["id"] for f in [f for f in _fileable(r) if f["id"] not in filed][:MAX_FILED])
+    return [f for f in _fileable(record) if f["id"] not in filed][:MAX_FILED]
+
+
+def _tasks_at(cwd, head, tasks_path):
+    """tasks.md's text at `head`, or None when git cannot read it."""
+    if not tasks_path or not re.fullmatch(r"[0-9a-f]{40}", str(head or "")):
+        return None
+    rel = os.path.relpath(tasks_path, cwd) if os.path.isabs(tasks_path) else os.path.normpath(tasks_path)
+    if rel.startswith(".."):
+        return None
+    try:
+        proc = subprocess.run(["git", "show", "{0}:{1}".format(head, rel.replace(os.sep, "/"))],
+                              cwd=cwd, capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc.stdout.decode("utf-8", "replace") if proc.returncode == 0 else None
+
+
+def fold_checked_at(head_sha, checked, cwd, tasks_path):
+    """For the not-converging rules: the fold keys checked at a round's
+    head. The deciding head's are `checked` (the tasks.md read now); an
+    earlier round's are read from tasks.md at that round's head, and none
+    when git cannot read it, so a fold checked after round r never makes
+    round r's open finding a recurrence."""
+    cache = {head_sha: set(checked)} if head_sha else {}
+
+    def at(head):
+        if head not in cache:
+            text = _tasks_at(cwd, head, tasks_path)
+            cache[head] = fold_state(text)[1] if text is not None else set()
+        return cache[head]
+    return at
 
 
 def read_round(confirmed, head_sha, premove=None):
@@ -137,9 +206,33 @@ def _render(lead, key, title, what, paths):
     return lines
 
 
-def dispose(data, tasks_text, pr_number, base, cwd):
+def _filed(confirmed, rec, pr_number):
+    filed = []
+    for f in to_file(confirmed, rec):
+        marker = "<!-- wing-commander-lifecycle-review-finding: pr={0} id={1} -->".format(pr_number, f["id"])
+        text = [str(f.get("claim") or f.get("reason") or ""), "", "Evidence:", ""]
+        if f.get("file"):
+            text.append("- {0}".format(f["file"]))
+        note = silent_note(f)
+        if note:
+            text.extend(["", "How it fails silently: {0}".format(note)])
+        body = "\n".join(["Found by the code review of #{0}.".format(pr_number), "", "\n".join(text),
+                          "", marker]) + "\n"
+        filed.append((" ".join(str(f.get("title") or "(untitled)").split()), body, marker))
+    return filed
+
+
+def dispose(data, tasks_text, pr_number, base, cwd, tasks_path=None):
     """The disposition of the deciding round. Returns (outputs, section
-    lines, filed list of (title, body, marker))."""
+    lines, filed list of (title, body, marker)). Out-of-scope findings are
+    filed whatever the outcome (to_file). `tasks_path` (relative to `cwd`)
+    lets the not-converging rules read each earlier round's fold state at
+    that round's head (fold_checked_at)."""
+    out, section = _disposition(data, tasks_text, base, cwd, tasks_path)
+    return out, section, _filed(data.get("confirmed") or [], data.get("record"), pr_number)
+
+
+def _disposition(data, tasks_text, base, cwd, tasks_path):
     rec, verdict = data.get("record"), data.get("verdict")
     confirmed = data.get("confirmed") or []
     latest = sr.latest_round(confirmed) or {}
@@ -149,13 +242,13 @@ def dispose(data, tasks_text, pr_number, base, cwd):
     if verdict == "budget-exhausted":
         out.update({"outcome": "budget-exhausted",
                     "findings-open": str(len(open_in_scope(latest)) + len(unmet_requirements(latest)))})
-        return out, [], []
+        return out, []
     if verdict == "undetermined":
         out["outcome"] = "undetermined"
-        return out, [], []
+        return out, []
     if verdict == "clean":
         out["outcome"] = "clean"
-        return out, [], []
+        return out, []
 
     pending, checked = fold_state(tasks_text)
     items = [(f["id"], "Review finding", f.get("title"), f.get("claim") or f.get("reason"),
@@ -170,14 +263,15 @@ def dispose(data, tasks_text, pr_number, base, cwd):
     waiting = sorted(k for k, *_ in items if k in pending)
     to_fold = [i for i in items if i[0] not in pending]
     recurring = sorted(k for k, *_ in to_fold if k in checked)
-    decision = evaluate_shared(confirmed, base, cwd, fold_checked=checked, budget=sr.FINAL_BUDGET)
+    decision = evaluate_shared(confirmed, base, cwd, budget=sr.FINAL_BUDGET,
+                               fold_checked=fold_checked_at(rec.get("head_sha"), checked, cwd, tasks_path))
     out["convergence-b64"] = base64.b64encode(json.dumps(decision, sort_keys=True).encode("utf-8")).decode("ascii")
     out["recurrences"] = ",".join(recurring)
     out["pending-open"] = str(len(waiting))
     out["findings-open"] = str(len(items))
     if to_fold and decision.get("stop") and decision.get("reason") == "not-converging":
         out["outcome"] = "not-converging"
-        return out, [], []
+        return out, []
     out["outcome"] = "findings"
     section = []
     if to_fold:
@@ -189,21 +283,7 @@ def dispose(data, tasks_text, pr_number, base, cwd):
         if recurring:
             summary += " ({0} recurring)".format(len(recurring))
         out["fold-summary"] = summary
-    filed = []
-    for f in new_out_of_scope(rec):
-        if route(f, False)[0] != "record" or len(filed) >= MAX_FILED:
-            continue
-        marker = "<!-- wing-commander-lifecycle-review-finding: pr={0} id={1} -->".format(pr_number, f["id"])
-        text = [str(f.get("claim") or f.get("reason") or ""), "", "Evidence:", ""]
-        if f.get("file"):
-            text.append("- {0}".format(f["file"]))
-        note = silent_note(f)
-        if note:
-            text.extend(["", "How it fails silently: {0}".format(note)])
-        body = "\n".join(["Found by the code review of #{0}.".format(pr_number), "", "\n".join(text),
-                          "", marker]) + "\n"
-        filed.append((" ".join(str(f.get("title") or "(untitled)").split()), body, marker))
-    return out, section, filed
+    return out, section
 
 
 def select_check(confirmed, stop_outcome, base, head, cwd, premove=None):
@@ -318,7 +398,7 @@ def main(argv=None):
         # still waiting is folded twice rather than a recurrence missed.
         print("::warning::tasks.md unreadable ({0}); no fold read as pending".format(exc))
         tasks_text = ""
-    outputs, section, filed = dispose(data, tasks_text, args.pr, args.base, os.getcwd())
+    outputs, section, filed = dispose(data, tasks_text, args.pr, args.base, os.getcwd(), tasks_path=args.tasks)
     with open(args.section_out, "w", encoding="utf-8") as fh:
         if section:
             fh.write("\n".join(section) + "\n")

@@ -790,10 +790,14 @@ jobs:
       # agent jobs: 30 s polls, at most 150 minutes. A run that never
       # correlates, fails or times out leaves no confirmed round at this
       # head, which the read below reports as parse-failed (retried, never
-      # clean).
+      # clean). A read that already reports the budget spent dispatches
+      # nothing: the shared reviewer would refuse the round anyway, and the
+      # read below hands the PR to a person as budget-exhausted.
       - name: Dispatch the shared reviewer's final round and wait
         id: dispatch
-        if: steps.paused.outputs.paused != 'true' && steps.prior.outputs.found != 'true'
+        if: >-
+          steps.paused.outputs.paused != 'true' && steps.prior.outputs.found != 'true'
+          && steps.prior.outputs.verdict != 'budget-exhausted'
         uses: ./.wc-pristine-repo/.github/actions/wing-commander-dispatch-and-wait
         with:
           token: ${{ github.token }}
@@ -840,8 +844,8 @@ jobs:
   # disposition of the confirmed shared round (spec 151 FR-007, FR-012):
   # clean posts the passing status; findings fold the open in-scope
   # findings and unmet requirements, keyed by shared finding id and
-  # requirement id, and file the round's new out-of-scope findings; a spent
-  # budget or a not-converging stop folds nothing. The rules are
+  # requirement id; a spent budget or a not-converging stop folds nothing;
+  # every outcome files the out-of-scope findings no earlier round filed. The rules are
   # wc_lifecycle_final_round.dispose's.
   disposition:
     needs: [select, review]
@@ -1091,10 +1095,12 @@ jobs:
 
       # T039: out-of-scope survivors, filed through the EXISTING durable-
       # failure-issue composite (never a second filing implementation),
-      # each filed once, in the round whose shared id first raised it (its
-      # marker names the PR and that id), and never counted toward
-      # review_gate.findings_open or held against this PR's readiness
-      # (FR-020). Capped at 3 per round (see "Partition..." above).
+      # each filed once whatever the round's outcome (its marker names the
+      # PR and the shared id; which ids earlier rounds filed is replayed
+      # from the confirmed records, wc_lifecycle_final_round.to_file), and
+      # never counted toward review_gate.findings_open or held against this
+      # PR's readiness (FR-020). Capped at 3 per round, the rest filed by
+      # the next round (see "Partition..." above).
       - name: File out-of-scope finding 0
         id: file-oos-0
         if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.partition.outputs.oos-0-title != ''

@@ -1698,9 +1698,12 @@ def approval_view(spec_dir, pr_tree, approval_point=None):
             return True, None, {"ok": False, "detail": "approval point unreadable: {0}".format(exc)[:300]}
         if not series:
             return False, None, None
-        verdict, body, _cur = ap.compute(a)
+        try:
+            verdict, body, _cur = ap.compute(a)
+            finding = ap.review_finding(verdict, spec_dir, "?")
+        except Exception as exc:  # noqa: BLE001 -- a failed read is a failing check, never a failed step
+            return True, None, {"ok": False, "detail": "approval point unreadable: {0}".format(exc)[:300]}
         approval = meta.get("approval") if isinstance(meta.get("approval"), dict) else {}
-        finding = ap.review_finding(verdict, spec_dir, "?")
         check = {"ok": finding is None,
                  "detail": finding["title"] if finding else "approval point unchanged or justified"}
         return True, (verdict, body, approval.get("merge_commit")), check

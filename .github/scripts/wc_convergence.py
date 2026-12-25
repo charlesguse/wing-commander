@@ -710,13 +710,24 @@ def shared_final_rounds(records, fold_checked=()):
     left out (MF-004, spec Edge Cases): it is no zero-count row, and the
     rounds that remain are numbered 1..n in order, so only they count
     toward the rounds the not-converging rules wait for. It still uses a
-    round of the budget (wc_shared_review.final_budget_used)."""
-    fold_checked = set(fold_checked or ())
+    round of the budget (wc_shared_review.final_budget_used).
+
+    `fold_checked` is either one id set, applied to every round, or a
+    callable taking a round's head_sha and returning the ids whose fold
+    was checked AT that head: a fold checked after round r must not make
+    round r's still-open finding a recurrence (it would count one round
+    early and can trip the not-converging stop early)."""
+    if callable(fold_checked):
+        checked_at = fold_checked
+    else:
+        fixed = set(fold_checked or ())
+        checked_at = lambda _head: fixed  # noqa: E731
     recs = [r for r in records or [] if isinstance(r, dict) and isinstance(r.get("round"), int)
             and not isinstance(r.get("round"), bool) and r["round"] >= 1
             and r.get("verdict") != "incomplete"]
     detail, before, rounds, recurrences = {}, {}, [], []
     for number, rec in enumerate(sorted(recs, key=lambda r: r["round"]), start=1):
+        fold_checked = set(checked_at(rec.get("head_sha") or "") or ())
         now = {}
         for f in (rec.get("findings") or []) + (rec.get("open_set") or []):
             if isinstance(f, dict) and isinstance(f.get("id"), str) and f["id"]:
