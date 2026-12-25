@@ -12,5 +12,8 @@
     "merge_commit": "3336998b03247129984b66105686bf3a069c4855",
     "merged_by": "charlesguse",
     "merged_at": "2026-12-25T15:51:07Z"
-  }
+  },
+  "truncated_count": 0,
+  "truncated_tier": null,
+  "gate_suite_ready": true
 }
