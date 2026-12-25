@@ -672,6 +672,52 @@ def check_board_status(problems):
             problems.append("board-status/diagnosis-block: lacks {0}".format(needle))
 
 
+def check_review_round1(problems):
+    """Review Gate Round 1 findings: each case fails without its fix."""
+    out = fd.inert("see [t](https://evil.test/x) and ![i](http://e.test/p.png) or https://bare.test/y")
+    for bad in ("](", "![", "https://", "http://"):
+        if bad in out:
+            problems.append("review-round1: inert left {0!r} live in {1!r}".format(bad, out))
+    comments = [{"body": "<!-- {0}:x:y -->".format(fd.AGENT_DAY_MARKER), "user": {"login": "someone"}},
+                {"body": "kept", "user": {"login": "github-actions[bot]"}},
+                {"body": "owner", "user": {"login": "Owner"}}]
+    if fd.trusted_bodies(comments, "owner") != ["kept", "owner"]:
+        problems.append("review-round1: a marker from an ordinary commenter was trusted")
+
+    class Io:
+        def posted_markers(self):
+            return set()
+
+        def post_comment(self, body):
+            self.body = body
+            return "https://example.test/c-1"
+
+        def patch_comment(self, url, body):
+            pass
+
+        def add_backlog(self, line):
+            return None
+
+        def save_episodes(self, episodes):
+            pass
+    due = [{"feature": "demo", "called_out_since": "2026-12-20", "state": "failing", "reason": "failing"}]
+    nc = fd.post_records(due, {}, {"valid": {}, "invalid": {}}, "owner", Io(), {}, (), agent_ran=False)
+    if nc.get("demo") != "skipped":
+        problems.append("review-round1: an agent that did not run was recorded as {0!r}, want 'skipped'".format(nc.get("demo")))
+    entry = {"workflows": [{"file": "a.yml"}, {"file": "b.yml"}]}
+
+    def gh(path):
+        return {"workflow_runs": []} if "/actions/" in path else []
+    ev = fd.gather_one(entry, {"state": "not running", "feature": "demo"}, "o/r", datetime.datetime(2026, 12, 25), gh)
+    if ev.get("workflow") != "a.yml":
+        problems.append("review-round1: a later empty workflow overwrote the not-running match: {0!r}".format(ev.get("workflow")))
+    entry2 = {"workflows": [{"file": "a.yml"}], "records": {"issue_title": "Maintenance backlog", "marker": "x"}}
+    ev2 = fd.gather_one(entry2, {"state": "quiet", "feature": "demo"}, "o/r", datetime.datetime(2026, 12, 25),
+                        lambda p: {"workflow_runs": []} if "/actions/" in p else [])
+    if not any("own records" in u["item"] for u in ev2["unreadable_items"]):
+        problems.append("review-round1: a missing tracking issue was not named as unreadable")
+
+
 def check_round_fixes(problems):
     """MF-028..MF-035: stale evidence read back to the last good build, script
     paths from the workflows, the diagnosis's quiet_days, completed runs."""
@@ -861,8 +907,6 @@ def self_check(problems):
         io, _raw = sequence(load("reports", "sequences.json")["sc001"])
         if len(io.comments) == 2:
             found.append("a changed close rule did not change the fixture's record count")
-        if not found:
-            return
         problems.extend("self-check: " + p for p in found)
     finally:
         fd.CLOSE_AFTER = saved
@@ -880,7 +924,7 @@ def self_check(problems):
 def main():
     problems = []
     for check in (check_sequences, check_evidence, check_stale_evidence, check_episodes, check_agent, check_stale,
-                  check_enrich, check_runtime, check_builder_reading, check_quiet_commits, check_diagnosis_signal, check_record_limits, check_backlog_result, check_single_home, check_board_status, check_round_fixes, check_workflow, self_check):
+                  check_enrich, check_runtime, check_builder_reading, check_quiet_commits, check_diagnosis_signal, check_record_limits, check_backlog_result, check_single_home, check_board_status, check_round_fixes, check_review_round1, check_workflow, self_check):
         try:
             check(problems)
         except Exception as exc:  # noqa: BLE001 -- a crashing check is a finding

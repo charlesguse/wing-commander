@@ -284,6 +284,18 @@ def agent_day(comments_status, comments, utc_date):
     return not any(needle in (c or "") for c in comments)
 
 
+def trusted_bodies(comments, owner=None):
+    """Bodies of the comments whose author may write a marker: the owner or a
+    bot account. Any other commenter's marker is not proof (FR-008)."""
+    owner = (owner if owner is not None else os.environ.get("GITHUB_REPOSITORY_OWNER", "")).lower()
+    out = []
+    for c in comments:
+        login = ((c.get("user") or {}).get("login") or "").lower()
+        if login and (login.endswith("[bot]") or login == owner):
+            out.append(c.get("body") or "")
+    return out
+
+
 def inert(text):
     """Neutralise what is not the script's own: mentions, HTML comments,
     pipeline markers and closing keywords before #N (FR-005, SC-010)."""
@@ -294,6 +306,11 @@ def inert(text):
     # Every `#N` and `GH-N` is broken, not only those after a keyword: the
     # closing-keyword pattern has one home (board_backlog_lines.CLOSING_RE).
     t = re.sub(r"#(?=\d)", "#\u200b", t)
+    # Links and images the script did not gather: break `](`, `![` and the
+    # scheme of a bare URL so nothing renders live (SC-010, FR-005).
+    t = t.replace("](", "]\u200b(").replace("![", "!\u200b[")
+    t = re.sub(r"(?i)\b([a-z][a-z0-9+.-]*):(?=//)", lambda m: m.group(1) + ":\u200b", t)
+    t = re.sub(r"(?i)\bwww\.", "www\u200b.", t)
     t = re.sub(r"\bGH-(?=\d)", "GH-\u200b", t, flags=re.I)
     return t
 
@@ -485,7 +502,8 @@ def post_records(due, evidence, agent, owner, io, episodes, daily_limit_features
         why = None
         if not cause:
             why = ((agent or {}).get("invalid", {}).get(name)
-                   or ("limit" if name in daily_limit_features or not agent_ran else "failed"))
+                   or ("limit" if name in daily_limit_features
+                       else "skipped" if not agent_ran else "failed"))
             no_cause[name] = why
         ev = evidence.get(name, {})
         ep["diagnosed"] = False
@@ -635,6 +653,7 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
             break
         if state == "not running" and not runs_by_file[f]:
             file = f
+            break
     ev["workflow"] = file
     runs = runs_by_file.get(file, [])
     good_at = due.get("last_good_at")
@@ -749,7 +768,9 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
     if own:
         def own_comments():
             issues = list_pages(gh, "repos/{0}/issues?state=open&labels=disposition:tracking".format(repo))
-            num = next(i["number"] for i in issues if (i.get("title") or "").startswith(own["issue_title"]))
+            num = next((i["number"] for i in issues if (i.get("title") or "").startswith(own["issue_title"])), None)
+            if num is None:
+                raise RuntimeError("no open {0} issue".format(own["issue_title"]))
             return list_pages(gh, "repos/{0}/issues/{1}/comments".format(repo, num))
         got = attempt("own records", own_comments, [])
         pat = re.compile(own["marker"])
@@ -794,7 +815,7 @@ class GhIo:
 
     def posted_markers(self):
         got = list_pages(self.gh, "repos/{0}/issues/{1}/comments".format(self.repo, self.board["number"]))
-        return set(re.findall(r"<!-- ({0}:[^>]+?) -->".format(RECORD_MARKER), "\n".join(c.get("body") or "" for c in got)))
+        return set(re.findall(r"<!-- ({0}:[^>]+?) -->".format(RECORD_MARKER), "\n".join(trusted_bodies(got))))
 
     def post_comment(self, body):
         return self.gh("repos/{0}/issues/{1}/comments".format(self.repo, self.board["number"]), "POST",
@@ -850,11 +871,15 @@ def read_reports(gh, repo, limit=2):
         r = subprocess.run(["gh", "api", "repos/{0}/actions/artifacts/{1}/zip".format(repo, art["id"])],
                            capture_output=True)
         if r.returncode != 0:
-            continue
+            # An incomplete read must not let an older run stand in for a newer one.
+            raise RuntimeError("could not download the report artifact of run {0}".format(run["id"]))
         import io
         import zipfile
-        with zipfile.ZipFile(io.BytesIO(r.stdout)) as z:
-            report = parse_report(z.read(z.namelist()[0]).decode("utf-8"))
+        try:
+            with zipfile.ZipFile(io.BytesIO(r.stdout)) as z:
+                report = parse_report(z.read(z.namelist()[0]).decode("utf-8"))
+        except (zipfile.BadZipFile, UnicodeDecodeError, IndexError) as exc:
+            raise RuntimeError("unreadable report artifact of run {0}: {1}".format(run["id"], exc))
         if report and report["date"] not in {r["date"] for r in out}:
             out.append(report)  # runs come newest first: the first of a day is its newest
         if len(out) >= limit:
@@ -916,6 +941,7 @@ def cmd_due(a, repo, environ):
     comments = []
     try:
         comments = list_pages(gh_json, "repos/{0}/issues/{1}/comments".format(repo, board["number"]))
+        comments = [{"body": b, "user": {"login": "trusted[bot]"}} for b in trusted_bodies(comments)]
         markers = "some" if any("<!-- {0}:".format(RECORD_MARKER) in (c.get("body") or "") for c in comments) else "none"
     except RuntimeError:
         markers = "unreadable"
@@ -1003,8 +1029,11 @@ def cmd_post(a, repo, environ):
 def cmd_stale_check(a, repo, environ):
     paused = switch_on(environ.get("BOARD_STATUS_PAUSED"))
     board = board_status_issue(gh_json, repo)
-    roadmap = next(i for i in list_pages(gh_json, "repos/{0}/issues?state=open&labels=disposition:tracking".format(repo))
-                   if (i.get("title") or "").startswith("Roadmap"))
+    roadmap = next((i for i in list_pages(gh_json, "repos/{0}/issues?state=open&labels=disposition:tracking".format(repo))
+                    if (i.get("title") or "").startswith("Roadmap")), None)
+    if roadmap is None:
+        print("::warning::diagnosis: no open Roadmap issue; the staleness check wrote nothing")
+        return 0
     comments = [c.get("body") or "" for c in list_pages(gh_json, "repos/{0}/issues/{1}/comments".format(repo, roadmap["number"]))]
     for body in stale_check_plan(board.get("body"), comments, utcnow(), paused):
         gh_json("repos/{0}/issues/{1}/comments".format(repo, roadmap["number"]), "POST", {"body": body})
@@ -1015,7 +1044,7 @@ def cmd_claim(a, repo, environ):
     """Post the agent-day proof before the agent starts (FR-008)."""
     board = board_status_issue(gh_json, repo)
     today = utcnow().strftime("%Y-%m-%d")
-    comments = [c.get("body") or "" for c in list_pages(gh_json, "repos/{0}/issues/{1}/comments".format(repo, board["number"]))]
+    comments = trusted_bodies(list_pages(gh_json, "repos/{0}/issues/{1}/comments".format(repo, board["number"])))
     if not agent_day("ok", comments, today):
         raise SystemExit("diagnosis: an agent invocation already started on {0}".format(today))
     gh_json("repos/{0}/issues/{1}/comments".format(repo, board["number"]), "POST",

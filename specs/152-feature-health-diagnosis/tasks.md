@@ -246,7 +246,7 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
 ## Review Gate Round 1 Findings
 
-- [ ] Review finding: Missing Maintenance backlog issue raises StopIteration and crashes the whole evidence gather
+- [x] Review finding: Missing Maintenance backlog issue raises StopIteration and crashes the whole evidence gather
 
   own_comments() and cmd_stale_check call next() with no default, and attempt() does not catch StopIteration, so the gather job goes red and post is skipped.
 
@@ -254,7 +254,7 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
   Detail: No open disposition:tracking issue titled Maintenance backlog (or Roadmap) leads to StopIteration. Fix: add a default and raise RuntimeError, or catch StopIteration.
 
-- [ ] Review finding: inert() leaves Markdown links, images and bare URLs live in agent cause and gathered evidence
+- [x] Review finding: inert() leaves Markdown links, images and bare URLs live in agent cause and gathered evidence
 
   Link syntax such as [t](https://evil) or ![](url) in a cause, commit subject, PR title or annotation renders as a live link or image in the posted record, which breaks the only-gathered-links rule (SC-010, FR-005).
 
@@ -262,7 +262,7 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
   Detail: validate_agent filters only the links list, not links written in the cause text.
 
-- [ ] Review finding: Any commenter can forge diagnosis record or agent-day markers on the Board status issue
+- [x] Review finding: Any commenter can forge diagnosis record or agent-day markers on the Board status issue
 
   posted_markers, cmd_due, agent_day and cmd_claim accept markers from any comment author, so a public-repo user can suppress records or the daily agent run.
 
@@ -270,13 +270,13 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
   Detail: Count a marker only when the comment comes from the bot or owner login.
 
-- [ ] Review finding: self_check returns early on first pass, so the inert mutation check never runs
+- [x] Review finding: self_check returns early on first pass, so the inert mutation check never runs
 
   In self_check, `if not found: return` sits inside the try, so the second mutation check is dead code and the gate does not prove it fails when its subject breaks.
 
   - .github/scripts/verify-feature-diagnosis.py
 
-- [ ] Review finding: post_records states the daily limit as the no-cause reason even when the agent was skipped for another reason
+- [x] Review finding: post_records states the daily limit as the no-cause reason even when the agent was skipped for another reason
 
   With agent_ran=False it always uses the limit reason, and REASON_NO_CAUSE['skipped'] is never used.
 
@@ -284,7 +284,7 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
   Detail: A second dispatch on the same UTC day, or a failed claim or agent job, records 'of the daily limit' although fewer than 5 features were due.
 
-- [ ] Review finding: read_reports silently skips a failed artifact download and counts an older run as one of the two newest
+- [x] Review finding: read_reports silently skips a failed artifact download and counts an older run as one of the two newest
 
   A non-zero return code on download is skipped with continue, and BadZipFile and UnicodeDecodeError are not handled by cmd_due.
 
@@ -292,7 +292,7 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
   Detail: A transient failure on today's report makes the plan use the reports from two and three days ago as the two newest consecutive builds.
 
-- [ ] Review finding: gather_one's not-running workflow loop keeps going and a later empty workflow overwrites the match
+- [x] Review finding: gather_one's not-running workflow loop keeps going and a later empty workflow overwrites the match
 
   Unlike the failing branch, the loop does not break on the first match, so evidence can name the wrong workflow.
 
