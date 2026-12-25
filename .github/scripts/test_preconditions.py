@@ -1378,14 +1378,67 @@ class StepAfterRecheckout(unittest.TestCase):
         for ref in ("${{ github.head_ref }}", "${{ env.REF }}",
                     "${{ steps.agent.outputs.ref }}",
                     "${{ steps.nowhere.outputs.ref }}",
-                    "x${{ inputs.ref }}"):
+                    "x${{ inputs.ref }}", "main",
+                    "${{ inputs.pipeline-ref }}"):
             self.assertEqual(self.judged(
                 (self.REF, "          ref: " + ref + "\n")), 3, ref)
         for gone in (self.REF, self.REPO):
             self.assertEqual(self.judged((gone, "")), 3)
-        for ref in ("main", "${{ inputs.pipeline-ref }}"):
-            self.assertEqual(self.judged(
-                (self.REF, "          ref: " + ref + "\n")), 0, ref)
+
+    def test_ref_step_that_may_not_run_first_is_unproven(self):
+        step = "      - name: Resolve pipeline ref\n"
+        ident = "        id: pipeline-ref\n"
+        # skipped or failed, it leaves an empty ref: the event's own
+        for key in ("if: inputs.x", "continue-on-error: true"):
+            self.assertEqual(self.judged((
+                ident, ident + "        " + key + "\n")), 3, key)
+        # any other step before it may run an agent no `uses:` shows
+        for before in ("run: claude -p hi", "uses: ./.github/actions/wing-"
+                       "commander-agent-verdict", "uses: some/agent@v1"):
+            self.assertEqual(self.judged((
+                step, "      - " + before + "\n" + step)), 3, before)
+        self.assertEqual(self.judged((
+            step, "      - uses: actions/checkout@v7\n" + step)), 0)
+        self.assertEqual(self.judged((
+            '        run: echo "ref=abc" >> "$GITHUB_OUTPUT"\n',
+            "        uses: some/agent@v1\n")), 3)
+
+    def test_step_that_runs_beside_the_others_is_unproven(self):
+        # GitHub's `background:` and `parallel:` steps: the agent may still
+        # run after the second checkout
+        agent = "        id: agent\n"
+        first = "      - name: Resolve pipeline ref\n"
+        for old, new in (
+                (agent, agent + "        background: true\n"),
+                (first, "      - parallel:\n"
+                 "          - uses: anthropics/claude-code-action@v1\n"
+                 + first),
+                (first, "      - run: echo\n        background: true\n"
+                 + first),
+                (self.USE, "      - wait-all:\n" + self.USE),
+                (self.USE, self.USE + "        background: true\n")):
+            self.assertEqual(self.judged((old, new)), 3, new)
+
+    def test_agent_inside_a_local_action_is_unproven(self):
+        # the action may run it with `background: true`
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, step in (
+                    ("wing-commander-agent-verdict",
+                     "    - run: echo\n      shell: bash\n"),
+                    ("agent", "    - uses: anthropics/claude-code-action@v1\n"
+                     "      background: true\n")):
+                d = Path(tmp) / ".github" / "actions" / name
+                d.mkdir(parents=True)
+                (d / "action.yml").write_text(
+                    "name: x\nruns:\n  using: composite\n  steps:\n" + step,
+                    encoding="utf-8")
+            text = _text("precond-recheckout-ok.yml")
+            self.assertEqual(after.verdict(
+                text, "run", "Use the pipeline", tmp), 0)
+            self.assertEqual(after.verdict(text.replace(
+                "uses: anthropics/claude-code-action@v1",
+                "uses: ./.wing-commander-pipeline/.github/actions/agent"),
+                "run", "Use the pipeline", tmp), 3)
 
     def test_second_checkout_with_another_key_is_unproven(self):
         for key in ("continue-on-error: true", "env:\n          A: b"):
@@ -1514,7 +1567,8 @@ class StepAfterRecheckout(unittest.TestCase):
 
     def test_env_that_loads_a_file_is_unproven(self):
         for var in ("BASH_ENV", "ENV", "PATH", "LD_PRELOAD", "NODE_OPTIONS",
-                    "PYTHONPATH", '"BASH_ENV"'):
+                    "PYTHONPATH", '"BASH_ENV"', "GIT_CONFIG_GLOBAL",
+                    "GIT_SSH_COMMAND", "HOME", "NODE_PATH", "PERL5OPT", "A"):
             self.assertEqual(self.judged((
                 "permissions: {}\n", "permissions: {}\nenv:\n  " + var
                 + ": x\n")), 3, var)
@@ -1527,8 +1581,31 @@ class StepAfterRecheckout(unittest.TestCase):
         # a whole map in one expression shows no variable
         self.assertEqual(self.judged((
             runs_on, runs_on + "    env: ${{ fromJSON(inputs.x) }}\n")), 3)
+        # nor does the named step take one of its own
         self.assertEqual(self.judged((
-            runs_on, runs_on + "    env:\n      A: x\n")), 0)
+            self.USE, self.USE + "        env:\n          A: x\n")), 3)
+        # the one that lets git read a container's workspace, whole and alone
+        box = ("    container:\n      image: x\n      env:\n"
+               '        GIT_CONFIG_COUNT: "1"\n'
+               "        GIT_CONFIG_KEY_0: safe.directory\n"
+               '        GIT_CONFIG_VALUE_0: "*"\n')
+        self.assertEqual(self.judged((runs_on, runs_on + box)), 0)
+        for old, new in (("safe.directory", "core.hooksPath"),
+                         ("      image: x\n", "      image: x\n"
+                          "      options: --env BASH_ENV=x\n"),
+                         ("      image: x\n", "      image: x\n"
+                          "      options: >-\n        --env BASH_ENV=x\n")):
+            self.assertEqual(self.judged((
+                runs_on, runs_on + box.replace(old, new))), 3, new)
+        self.assertEqual(self.judged((
+            runs_on, runs_on + "    container: ${{ fromJSON(inputs.x) }}\n")),
+            3)
+        self.assertEqual(self.judged((
+            runs_on, runs_on + box + "        A: x\n")), 3)
+        # a step before the agent may have its own
+        ref = "        id: pipeline-ref\n"
+        self.assertEqual(self.judged((
+            ref, ref + "        env:\n          A: x\n")), 0)
 
     def test_directory_that_holds_other_files_is_unproven(self):
         # the actions are read from this tree: another repository's, or a
@@ -1542,7 +1619,12 @@ class StepAfterRecheckout(unittest.TestCase):
     def test_action_that_calls_claude_is_unproven(self):
         for run, want in (("run: claude -p hi", 3),
                           ("run: |\n        x=1; claude -p hi", 3),
-                          ("run: echo claude", 0)):
+                          ("run: |\n        if claude -p hi; then :; fi", 3),
+                          ("run: timeout 9 claude -p hi", 3),
+                          ('run: "$HOME/.local/bin/claude" -p', 3),
+                          ("run: npx @anthropic-ai/claude-code -p", 3),
+                          ("run: echo  # claude", 3),
+                          ("# claude\n      run: echo", 0)):
             with tempfile.TemporaryDirectory() as tmp:
                 d = Path(tmp) / ".github" / "actions" / "outer"
                 d.mkdir(parents=True)
