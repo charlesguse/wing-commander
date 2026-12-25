@@ -1042,6 +1042,19 @@ class StepBeforeAgent(unittest.TestCase):
             self.assertEqual(order.verdict(self._clean_job(clean), "run",
                                            "Check out head"), 0, clean)
 
+    def test_default_shell_without_e_makes_removal_unproven(self):
+        # A `defaults.run.shell` without `-e` is inherited by a step with
+        # no `shell:`, so its `rm` is as unproven as with the same `shell:`.
+        ws = '"$GITHUB_WORKSPACE"'
+        base = self._clean_job("        run: rm -rf {0}\n".format(ws))
+        self.assertEqual(order.verdict(base, "run", "Check out head"), 0)
+        for shell in ("pwsh", "bash {0}"):
+            text = ("defaults:\n  run:\n    shell: " + shell + "\n" + base)
+            self.assertEqual(order.verdict(text, "run", "Check out head"),
+                             UNPROVEN, text)
+        ok = "defaults:\n  run:\n    shell: bash\n" + base
+        self.assertEqual(order.verdict(ok, "run", "Check out head"), 0)
+
     def test_unconditional_removal_after_a_conditional_one_counts(self):
         # A conditional removal does not hide a later unconditional one.
         ws = '"$GITHUB_WORKSPACE"'
