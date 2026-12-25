@@ -499,6 +499,33 @@ jobs:
         with:
           intended-turns: ${{ inputs.find-max-turns }}
           run-label: find
+      # The round's agent cost (MF-006): one durable metrics record per
+      # agent job, for every kind and also when the agent failed, uploaded
+      # under its own name for wing-commander-metrics-persist.yml's sweep.
+      # continue-on-error, so metrics never change a round's result.
+      - name: Agent run metrics summary (find)
+        if: "!cancelled() && steps.agent.outcome != 'skipped'"
+        continue-on-error: true
+        uses: ./.github/actions/wing-commander-metrics-summary
+        with:
+          model: ${{ inputs.find-model }}
+          max-turns: ${{ inputs.find-max-turns }}
+          ceiling: ${{ steps.find-ceiling.outputs.ceiling }}
+          run-label: find
+          verdict: ${{ steps.find-verdict.outputs.verdict }}
+          verdict-reason: ${{ steps.find-verdict.outputs.reason }}
+          stage: shared-pr-reviewer
+          spec-identity-is-own: 'false'
+          record-path: ${{ runner.temp }}/wing-commander-metrics-record-find.json
+      - name: Upload metrics record (find)
+        if: "!cancelled() && steps.agent.outcome != 'skipped'"
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: metrics-record-find
+          path: ${{ runner.temp }}/wing-commander-metrics-record-find.json
+          if-no-files-found: ignore
+          retention-days: 90
       - name: Fail loud on non-healthy agent verdict (find)
         id: find-verdict-fail
         if: always() && steps.agent.outcome != 'skipped' && steps.find-verdict.outputs.verdict != 'healthy'
@@ -647,6 +674,30 @@ jobs:
         with:
           intended-turns: ${{ inputs.check-max-turns }}
           run-label: check
+      # -- see the find job's metrics summary step.
+      - name: Agent run metrics summary (check)
+        if: "!cancelled() && steps.agent.outcome != 'skipped'"
+        continue-on-error: true
+        uses: ./.github/actions/wing-commander-metrics-summary
+        with:
+          model: ${{ inputs.check-model }}
+          max-turns: ${{ inputs.check-max-turns }}
+          ceiling: ${{ steps.check-ceiling.outputs.ceiling }}
+          run-label: check
+          verdict: ${{ steps.check-verdict.outputs.verdict }}
+          verdict-reason: ${{ steps.check-verdict.outputs.reason }}
+          stage: shared-pr-reviewer
+          spec-identity-is-own: 'false'
+          record-path: ${{ runner.temp }}/wing-commander-metrics-record-check.json
+      - name: Upload metrics record (check)
+        if: "!cancelled() && steps.agent.outcome != 'skipped'"
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: metrics-record-check
+          path: ${{ runner.temp }}/wing-commander-metrics-record-check.json
+          if-no-files-found: ignore
+          retention-days: 90
       - name: Fail loud on non-healthy agent verdict (check)
         id: check-verdict-fail
         if: always() && steps.agent.outcome != 'skipped' && steps.check-verdict.outputs.verdict != 'healthy'

@@ -33,9 +33,13 @@ class FinalBudget(unittest.TestCase):
         self.assertEqual(sr.next_round(rounds(1, premove=2)), 2)
 
     def test_fix_variable_does_not_move_the_final_budget(self):
+        # MF-010: each value reaches the place the budget is read, so a
+        # final round honouring the fix variable fails here.
         for value in ("2", "9", "junk"):
-            spent, budget = sr.final_budget_spent(rounds(4, premove=0))
-            self.assertEqual((spent, budget), (False, 5), value)
+            state = sr.round_state(rounds(4, premove=0), kind="final", budget=value)
+            self.assertEqual((state["spent"], state["budget"]), (False, 5), value)
+            state = sr.round_state(rounds(5, premove=0), kind="final", budget=value)
+            self.assertEqual((state["spent"], state["budget"]), (True, 5), value)
         self.assertEqual(sr.budget_spent(rounds(3), budget=3), (True, 3))
 
 

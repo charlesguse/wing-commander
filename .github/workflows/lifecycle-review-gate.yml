@@ -1148,10 +1148,9 @@ jobs:
 
   # contracts/lifecycle-review-gate-workflow.md job 6/T025: posts the
   # round's outcome to the lifecycle issue -- round number, head SHA,
-  # finding count, result (FR-015) -- plus the cost line via
-  # wing-commander-metrics-summary's existing cost-line output (FR-036),
-  # the 8-stage comment-with-cost-line pattern (never board-loop.yml's
-  # silent-metrics pattern).
+  # finding count, result (FR-015) -- plus a cost line. This gate runs no
+  # agent since spec 151, so the line points at the shared reviewer's run,
+  # whose find and check jobs record the round's cost as metrics records.
   report:
     needs: [select, readiness, review, disposition]
     if: >-
@@ -1316,8 +1315,10 @@ jobs:
           fi
 
           # The round's agents run in the shared reviewer's own run, which
-          # carries their cost; this gate runs no agent.
-          line="**Cost**: in the shared reviewer's run${SHARED_RUN_URL:+ ($SHARED_RUN_URL)}"
+          # records their cost: its find and check jobs each upload a
+          # metrics record (shared-pr-reviewer.yml, MF-006) that the daily
+          # metrics sweep persists; this gate runs no agent.
+          line="**Cost**: recorded in the shared reviewer's run${SHARED_RUN_URL:+ ($SHARED_RUN_URL)} as its metrics-record-find and metrics-record-check artifacts"
 
           body="$(printf 'lifecycle-review-gate round %s on PR #%s at %s: **%s**.\n\n%s\n\n%s\n' \
             "${ROUND:-?}" "$PR_NUMBER" "$HEAD_SHA" "$result" "$detail" "$line")"

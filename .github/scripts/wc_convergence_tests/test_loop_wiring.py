@@ -168,8 +168,10 @@ class LifecycleReport(LoopRepo):
 
     def test_the_cost_line_points_at_the_shared_reviewers_run(self):
         body = self.post(run_url="https://example.invalid/run/1")
-        self.assertIn("**Cost**: in the shared reviewer's run "
-                      "(https://example.invalid/run/1)", body)
+        # MF-008: the line names the metrics records that run now uploads.
+        self.assertIn("**Cost**: recorded in the shared reviewer's run "
+                      "(https://example.invalid/run/1) as its metrics-record-find and "
+                      "metrics-record-check artifacts", body)
 
 
 class BoardRound(LoopRepo):

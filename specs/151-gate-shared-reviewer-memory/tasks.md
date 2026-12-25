@@ -125,14 +125,14 @@ MVP = Phases 1-4 (US1 + US2): a final round with memory that can reach `clean`. 
 
 ## Phase 13: Maintainer feedback (PR #1671, MF-006 to MF-008)
 
-- [ ] T044 In `.github/workflows/shared-pr-reviewer.yml`, run `wing-commander-metrics-summary` after the find agent and after the check agent, for every kind and also when the agent failed (`!cancelled()`), and upload each record under its own `metrics-record-...` artifact name, with `continue-on-error: true` so metrics never change a round's result (MF-006)
-- [ ] T045 Add `.github/workflows/shared-pr-reviewer.yml` to `sweep-workflow-paths` in `.github/workflows/wing-commander-metrics-persist.yml`; keep Gate 79 green and make sure the `SWEEP_ONLY` comment in `.github/scripts/verify-metrics-wrapper-trigger-drops-watchdog.py` matches (MF-007)
-- [ ] T046 Correct the `report` cost line ("Cost: in the shared reviewer's run") so it points at the cost that run now records, and run the `review-step-gating` skill on the steps T044 adds (MF-008)
+- [x] T044 In `.github/workflows/shared-pr-reviewer.yml`, run `wing-commander-metrics-summary` after the find agent and after the check agent, for every kind and also when the agent failed (`!cancelled()`), and upload each record under its own `metrics-record-...` artifact name, with `continue-on-error: true` so metrics never change a round's result (MF-006)
+- [x] T045 Add `.github/workflows/shared-pr-reviewer.yml` to `sweep-workflow-paths` in `.github/workflows/wing-commander-metrics-persist.yml`; keep Gate 79 green and make sure the `SWEEP_ONLY` comment in `.github/scripts/verify-metrics-wrapper-trigger-drops-watchdog.py` matches (MF-007)
+- [x] T046 Correct the `report` cost line ("Cost: in the shared reviewer's run") so it points at the cost that run now records, and run the `review-step-gating` skill on the steps T044 adds (MF-008)
 
 ## Phase 14: Maintainer feedback (PR #1671, MF-009)
 
-- [ ] T047 In `.github/workflows/wing-commander-metrics-persist.yml`, remove `.github/workflows/lifecycle-review-gate.yml` from `sweep-workflow-paths`, and correct the two comments (the `workflow_run` comment and the `sweep-workflow-paths` comment) that say it uploads a metrics record; keep Gate 79 green and re-run the gates that read those comments (MF-009, fixes #1670)
+- [x] T047 In `.github/workflows/wing-commander-metrics-persist.yml`, remove `.github/workflows/lifecycle-review-gate.yml` from `sweep-workflow-paths`, and correct the two comments (the `workflow_run` comment and the `sweep-workflow-paths` comment) that say it uploads a metrics record; keep Gate 79 green and re-run the gates that read those comments (MF-009, fixes #1670)
 
 ## Phase 15: Maintainer feedback (PR #1671, MF-010)
 
-- [ ] T048 In `test_fix_variable_does_not_move_the_final_budget` of `.github/scripts/tests/test_final_budget_and_pause.py`, pass each value (`"2"`, `"9"`, `"junk"`) to the place the budget is read (`sr.round_state([...], kind="final", budget=value)`) instead of looping over a call that never uses it, and assert the final budget stays 5, so a regression that makes `final` rounds honour `WING_COMMANDER_SHARED_REVIEW_ROUND_BUDGET` fails the test (MF-010, FR-011, fixes #1668)
+- [x] T048 In `test_fix_variable_does_not_move_the_final_budget` of `.github/scripts/tests/test_final_budget_and_pause.py`, pass each value (`"2"`, `"9"`, `"junk"`) to the place the budget is read (`sr.round_state([...], kind="final", budget=value)`) instead of looping over a call that never uses it, and assert the final budget stays 5, so a regression that makes `final` rounds honour `WING_COMMANDER_SHARED_REVIEW_ROUND_BUDGET` fails the test (MF-010, FR-011, fixes #1668)
