@@ -98,6 +98,32 @@ class FinalExtra(unittest.TestCase):
         self.assertEqual(record["gate_suite"]["result"], "missing")
         self.assertEqual(record["purpose_version"], self.BASE["purpose_version"])
 
+    def finalize_negative(self, answers):
+        staged = {"status": "staged", "gate_suite": {"exit": 0}}
+        extra = self.extra(answers, staged)
+        return sr.finalize_round({"round": 1, "prior": []}, {"answers": {}, "candidates": []},
+                                 {"answers": answers, "checks": []}, staged, {"type": "spec"}, "d" * 40, [],
+                                 "1", "e" * 40, "open", pr_kind="final", final_extra=extra)
+
+    def test_negative_with_every_named_requirement_deferred_is_upheld(self):
+        # MF-005: FR-003 is deferred to an unchecked [maintainer] task and
+        # the checker agrees, so no implement cycle could fix it.
+        record = self.finalize_negative({"purpose": "negative", "unmet": ["FR-003"],
+                                         "cannot_meet_before_merge": ["FR-003"]})
+        self.assertEqual(record["purpose"]["deferred"], ["FR-003"])
+        self.assertEqual(record["verdict"], "clean")
+        self.assertTrue(any("read as upheld" in n for n in record["notes"]))
+
+    def test_negative_naming_no_requirement_stays_findings(self):
+        record = self.finalize_negative({"purpose": "negative"})
+        self.assertEqual(record["verdict"], "findings")
+        self.assertFalse(any("read as upheld" in n for n in record["notes"]))
+
+    def test_negative_naming_an_undeferred_requirement_stays_findings(self):
+        record = self.finalize_negative({"purpose": "negative", "unmet": ["FR-002", "FR-003"],
+                                         "cannot_meet_before_merge": ["FR-003"]})
+        self.assertEqual(record["verdict"], "findings")
+
     def test_validate_output_checks_the_requirement_lists(self):
         bad = {"answers": {"purpose": "upheld", "unmet": "FR-001"}, "checks": []}
         self.assertTrue(sr.validate_output(bad, "check", kind="final"))

@@ -914,6 +914,29 @@ def validate_output(data, role, prior=None, candidates=None, kind="fix"):
     return problems
 
 
+def read_deferred_purpose(answers, deferred):
+    """(answers, note) for a `final` round (MF-005, FR-004, FR-005): a
+    `negative` purpose answer whose every named requirement (the checking
+    job's `unmet` and `cannot_meet_before_merge` ids) was moved to
+    `deferred` (build_final_extra) is read as `upheld`, with a note saying
+    so -- a deferred requirement is not a failure an implement cycle could
+    fix. A `negative` answer that names no requirement, or names one that
+    was not deferred, stays negative; note is "" when nothing changed."""
+    answers = dict(answers or {})
+    if answers.get("purpose") != "negative":
+        return answers, ""
+    named = set()
+    for key in ("unmet", "cannot_meet_before_merge"):
+        vals = answers.get(key) if isinstance(answers.get(key), list) else []
+        named.update(str(v) for v in vals if isinstance(v, str) and v)
+    moved = {str(r) for r in deferred or [] if isinstance(r, str)}
+    if not named or not named <= moved:
+        return answers, ""
+    answers["purpose"] = "upheld"
+    return answers, ("purpose answer negative read as upheld: every requirement it named ({0}) is "
+                     "deferred to an unchecked [maintainer] task".format(", ".join(sorted(named))))
+
+
 def finalize_round(state, find_out, check_out, code_run, purpose, head_sha, dismissals,
                    run_id, reviewer_commit, pr_state, agent_ok=True, pr_kind="fix", final_extra=None):
     """One round's whole record, from staged data only. Agent output is
@@ -956,6 +979,9 @@ def finalize_round(state, find_out, check_out, code_run, purpose, head_sha, dism
     if final:
         findings = apply_approval_point(findings, (final_extra or {}).get("approval_point"), round_no)
         unmet = [str(x) for x in (final_extra or {}).get("unmet") or []]
+        answers, why = read_deferred_purpose(answers, (final_extra or {}).get("deferred"))
+        if why:
+            more.append(why)
     opened = open_set(findings)
     for f in opened:
         f["blocking"] = is_blocking(f)

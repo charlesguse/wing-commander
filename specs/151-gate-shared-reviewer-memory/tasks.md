@@ -121,7 +121,7 @@ MVP = Phases 1-4 (US1 + US2): a final round with memory that can reach `clean`. 
 
 ## Phase 12: Maintainer feedback (PR #1671, MF-005)
 
-- [ ] T043 In `finalize_round` of `.github/scripts/wc_shared_review.py`, for kind `final`, read a `negative` purpose answer as `upheld` when every requirement the checking job named (in `unmet` / `cannot_meet_before_merge`) was moved to `deferred`, and add a note to the round record saying so. A `negative` answer that names no requirement stays `findings`. Add tests for both cases, the first failing on the current code (MF-005, FR-004, FR-005)
+- [x] T043 In `finalize_round` of `.github/scripts/wc_shared_review.py`, for kind `final`, read a `negative` purpose answer as `upheld` when every requirement the checking job named (in `unmet` / `cannot_meet_before_merge`) was moved to `deferred`, and add a note to the round record saying so. A `negative` answer that names no requirement stays `findings`. Add tests for both cases, the first failing on the current code (MF-005, FR-004, FR-005)
 
 ## Phase 13: Maintainer feedback (PR #1671, MF-006 to MF-008)
 
