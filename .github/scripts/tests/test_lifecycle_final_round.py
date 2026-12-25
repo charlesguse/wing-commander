@@ -144,5 +144,34 @@ class Select(unittest.TestCase):
             self.assertTrue(lf.select_check([rec], "not-converging", "origin/main", HEAD, tmp)["rearmed"])
 
 
+class PausedRefusal(unittest.TestCase):
+    """Spec 151 FR-016: a final round refused because a switch was set
+    after the review job's own pause check is paused, never failed."""
+
+    def test_refused_round_under_either_switch_is_paused(self):
+        self.assertEqual(lf.paused_refusal("false", "success", "true", ""), lf.SHARED_SWITCH)
+        self.assertEqual(lf.paused_refusal("false", "success", "", "TRUE"), lf.GATE_SWITCH)
+
+    def test_no_switch_on_is_a_failure_not_a_pause(self):
+        self.assertEqual(lf.paused_refusal("false", "success", "", ""), "")
+        self.assertEqual(lf.paused_refusal("false", "success", " true", "1"), "")
+
+    def test_failed_or_missing_run_is_never_a_pause(self):
+        for conclusion in ("failure", "timeout", "", "cancelled"):
+            self.assertEqual(lf.paused_refusal("false", conclusion, "true", "true"), "", conclusion)
+
+    def test_a_confirmed_round_at_the_head_is_never_a_pause(self):
+        self.assertEqual(lf.paused_refusal("true", "success", "true", "true"), "")
+
+    def test_cli_prints_the_switch(self):
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = lf.main(["refusal", "--found", "false", "--conclusion", "success",
+                          "--shared-paused", "", "--gate-paused", "true"])
+        self.assertEqual((rc, buf.getvalue().strip()), (0, lf.GATE_SWITCH))
+
+
 if __name__ == "__main__":
     unittest.main()

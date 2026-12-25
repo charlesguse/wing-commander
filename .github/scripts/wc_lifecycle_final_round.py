@@ -23,6 +23,8 @@ Subcommands:
   dispose the disposition of that round against the PR's tasks.md
           (disposition job)
   select  whether a PR the gate stopped may be selected again (select job)
+  refusal the pause switch that refused the dispatched round, or "" (report
+          job; spec 151 FR-016)
 """
 import argparse
 import base64
@@ -33,6 +35,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wc_shared_review as sr  # noqa: E402
+from wc_board_status import _switch_on  # noqa: E402 -- the one switch rule's home
 from wc_convergence import diff_fingerprint, evaluate_shared, stored_diff_fingerprint  # noqa: E402
 from wc_finding_triage import route, silent_note  # noqa: E402
 
@@ -210,6 +213,28 @@ def select_check(confirmed, stop_outcome, base, head, cwd, premove=None):
     return {"spent": False, "rearmed": now is None or now != before}
 
 
+SHARED_SWITCH = "WING_COMMANDER_SHARED_REVIEWER_PAUSED"
+GATE_SWITCH = "WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED"
+
+
+def paused_refusal(found, conclusion, shared_paused, gate_paused):
+    """The switch that refused this run's final round, or "" (spec 151
+    FR-016). A switch set after the review job's own pause check still
+    reaches the dispatched shared run, whose guard/prepare refuses the
+    round: the run succeeds and writes no record. Read in a job that starts
+    after that run (`report`, whose `vars` are read at its own start), no
+    confirmed round at the head, a successful shared run and a switch now
+    on is that refusal: paused, never a failed round. A run that failed,
+    or a missing round with both switches off, stays a failure."""
+    if str(found) == "true" or conclusion != "success":
+        return ""
+    if _switch_on(shared_paused):
+        return SHARED_SWITCH
+    if _switch_on(gate_paused):
+        return GATE_SWITCH
+    return ""
+
+
 def _confirmed(args, stopped=False):
     """(confirmed shared records, pre-move state): the same two reads the
     shared reviewer's `state` command makes, so the gate's budget is its."""
@@ -242,12 +267,18 @@ def main(argv=None):
     sub.choices["read"].add_argument("--out", required=True)
     sub.choices["select"].add_argument("--stop-outcome", default="")
     sub.choices["select"].add_argument("--base", default="origin/main")
+    r = sub.add_parser("refusal")
+    r.add_argument("--found", default=""); r.add_argument("--conclusion", default="")
+    r.add_argument("--shared-paused", default=""); r.add_argument("--gate-paused", default="")
     d = sub.add_parser("dispose")
     d.add_argument("--round-file", required=True); d.add_argument("--tasks", required=True)
     d.add_argument("--pr", required=True); d.add_argument("--base", default="origin/main")
     d.add_argument("--section-out", required=True); d.add_argument("--oos-dir", required=True)
     args = parser.parse_args(argv)
     gh_out = os.environ.get("GITHUB_OUTPUT", "")
+    if args.cmd == "refusal":
+        print(paused_refusal(args.found, args.conclusion, args.shared_paused, args.gate_paused))
+        return 0
     try:
         if args.cmd == "read":
             confirmed, premove = _confirmed(args)

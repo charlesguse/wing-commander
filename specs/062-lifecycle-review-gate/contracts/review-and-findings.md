@@ -70,8 +70,9 @@ plus the round number and head SHA.
   posted yet," and the lifecycle issue names which of the four this round
   hit (FR-015, SC-008). A rate-limited round (the existing
   `wing-commander-agent-verdict` rate-limit signal, spec 047's precedent)
-  is retryable — it does not increment `review_gate.round` or write
-  `folded_fingerprints`/`filed_fingerprints`, so the next run tries the
+  is retryable — it does not increment `review_gate.round` (the marker
+  carries no `folded_fingerprints`/`filed_fingerprints` ledger at all
+  since spec 151 FR-009), so the next run tries the
   same head SHA fresh rather than counting it as a spent, non-converging
   round.
 

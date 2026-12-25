@@ -382,7 +382,7 @@ BOT = "wing-commander-bot[bot]"
 def _marker_comment(round_, created, login=BOT, kind="Bot"):
     from wc_lifecycle_review_marker import write_marker
     body = "round {0}\n\n{1}".format(round_, write_marker(
-        round_, "sha{0}".format(round_), "findings", 1, [], [], created))
+        round_, "sha{0}".format(round_), "findings", 1, created))
     return {"id": round_, "created_at": created, "body": body,
             "user": {"login": login, "type": kind}}
 
@@ -632,8 +632,7 @@ X_NAMES_REGISTER = ("### X. Bounded Autonomy\n\nThe pull request does not "
 
 def _clear_gate():
     return {"round": 1, "head_sha": "aaaa111", "outcome": "clean",
-            "findings_open": 0, "folded_fingerprints": [],
-            "filed_fingerprints": [], "updated_at": None}
+            "findings_open": 0, "updated_at": None}
 
 
 def self_test():
@@ -768,8 +767,7 @@ def self_test():
         {"headRefOid": "x", "statusCheckRollup": [],
          "mergeable": "CONFLICTING"},
         {"round": 1, "head_sha": "other", "outcome": "findings",
-         "findings_open": 3, "folded_fingerprints": [],
-         "filed_fingerprints": [], "updated_at": None},
+         "findings_open": 3, "updated_at": None},
         True,
         [{"author": {"login": "a-maintainer"}, "state": "CHANGES_REQUESTED"}],
         "wing-commander-bot")

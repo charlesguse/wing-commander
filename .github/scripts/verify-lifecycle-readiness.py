@@ -325,7 +325,7 @@ def self_test():
     got = evaluate_from_snapshot(
         {"headRefOid": "x", "statusCheckRollup": [], "mergeable": "CONFLICTING"},
         {"round": 1, "head_sha": "x", "outcome": "clean", "findings_open": 0,
-         "folded_fingerprints": [], "filed_fingerprints": [], "updated_at": None},
+         "updated_at": None},
         True)
     check("first-failing-condition-only", got["unmet_reason"] == "checks_green",
           "got {0!r}".format(got))

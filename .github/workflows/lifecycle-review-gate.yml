@@ -701,6 +701,8 @@ jobs:
       verdict: ${{ steps.shared.outputs.verdict }}
       paused: ${{ steps.paused.outputs.paused }}
       run-url: ${{ steps.dispatch.outputs.run-url }}
+      found: ${{ steps.shared.outputs.found }}
+      shared-conclusion: ${{ steps.dispatch.outputs.conclusion }}
     steps:
       # T073/F1: every composite and script this job loads resolves from
       # this trusted copy of the default branch; nothing of the PR is
@@ -1226,6 +1228,10 @@ jobs:
           PENDING_OPEN: ${{ needs.disposition.outputs.pending-open }}
           REVIEW_PAUSED: ${{ needs.review.outputs.paused }}
           SHARED_RUN_URL: ${{ needs.review.outputs.run-url }}
+          SHARED_FOUND: ${{ needs.review.outputs.found }}
+          SHARED_CONCLUSION: ${{ needs.review.outputs.shared-conclusion }}
+          LATE_SHARED_PAUSED: ${{ vars.WING_COMMANDER_SHARED_REVIEWER_PAUSED == 'true' }}
+          LATE_GATE_PAUSED: ${{ vars.WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED == 'true' }}
         run: |
           set -uo pipefail
 
@@ -1235,6 +1241,22 @@ jobs:
           if [ "${REVIEW_PAUSED:-}" = "true" ]; then
             gh issue comment "$ISSUE" -R "$GITHUB_REPOSITORY" --body "$(printf 'lifecycle-review-gate is standing down on PR #%s at %s -- WING_COMMANDER_SHARED_REVIEWER_PAUSED is set, so no final round was dispatched.\n' "$PR_NUMBER" "$HEAD_SHA")"
             exit 0
+          fi
+
+          # Spec 151 FR-016: a switch set after the review job's own pause
+          # check still reaches the dispatched run, whose prepare refuses the
+          # round and writes no record. This job's vars are read at its own
+          # start, after that run, so the rule (wc_lifecycle_final_round
+          # paused_refusal) reads the refusal as paused: no status, no
+          # marker, nothing toward the budget.
+          if [ "$REVIEW_RESULT" = "success" ] && [ "$PARSE_FAILED" = "true" ]; then
+            refused_by="$(python3 -I .wc-pristine-repo/.github/scripts/wc_lifecycle_final_round.py refusal \
+              --found "${SHARED_FOUND:-}" --conclusion "${SHARED_CONCLUSION:-}" \
+              --shared-paused "${LATE_SHARED_PAUSED:-}" --gate-paused "${LATE_GATE_PAUSED:-}")" || refused_by=""
+            if [ -n "$refused_by" ]; then
+              gh issue comment "$ISSUE" -R "$GITHUB_REPOSITORY" --body "$(printf 'lifecycle-review-gate is standing down on PR #%s at %s -- %s was set while the round was dispatched, so the shared reviewer refused it. Nothing is counted toward the round budget.\n' "$PR_NUMBER" "$HEAD_SHA" "$refused_by")"
+              exit 0
+            fi
           fi
 
           # specs/116 FR-008: the hand-off table, rendered by the one home of

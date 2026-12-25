@@ -4,9 +4,9 @@ contracts/lifecycle-review-gate-workflow.md, data-model.md §1).
 
 WHY THIS EXISTS
 ---------------
-`review_gate` state (round, the head SHA a round reviewed, its outcome,
-open finding count, and the folded/filed fingerprint sets FR-021's dedup
-needs) used to live in `spec-meta.json`, written by a commit `disposition`
+`review_gate` state (round, the head SHA a round reviewed, its outcome and
+open finding count; spec 151 retired the folded/filed fingerprint sets)
+used to live in `spec-meta.json`, written by a commit `disposition`
 pushed to the lifecycle PR's own branch. Maintainer review 5355876805 (F3)
 found that fatal for auto-merge: the push advances the PR's real head past
 the SHA the round just recorded, so `lint-workflows` never runs on the
@@ -73,20 +73,22 @@ def read_marker(issue_comments, bot_login):
     return pair[1] if pair else None
 
 
-def write_marker(round_, head_sha, outcome, findings_open,
-                  folded_fingerprints, filed_fingerprints, updated_at):
+def write_marker(round_, head_sha, outcome, findings_open, updated_at):
     """Renders the HTML-comment marker line, appended to `report`'s own
     human-legible round-outcome comment on the lifecycle issue (never the
     comment's only content) -- the shape `board_item_marker.write_marker()`
     documents for the board loop's own item state, applied to this
-    feature's own payload (data-model.md §1)."""
+    feature's own payload (data-model.md §1).
+
+    The marker carries no finding identity (spec 151 FR-009): finding ids,
+    folds and filings are the shared reviewer's, so the old
+    `folded_fingerprints`/`filed_fingerprints` ledger is no longer written.
+    A marker an older run wrote still carries them; read_marker() returns
+    it as written and no reader consults those fields."""
     return render_marker(
         MARKER_NAME,
         {"round": round_, "head_sha": head_sha, "outcome": outcome,
-         "findings_open": findings_open,
-         "folded_fingerprints": folded_fingerprints or [],
-         "filed_fingerprints": filed_fingerprints or [],
-         "updated_at": updated_at})
+         "findings_open": findings_open, "updated_at": updated_at})
 
 
 def self_test():
@@ -102,8 +104,10 @@ def self_test():
         if not cond:
             failures.append("{0} {1}".format(name, detail))
 
-    written = write_marker(2, "deadbeef", "findings", 1, ["fp1"], [], "2026-01-01T00:00:00Z")
+    written = write_marker(2, "deadbeef", "findings", 1, "2026-01-01T00:00:00Z")
     check("write-marker-embeds-name", MARKER_NAME in written)
+    check("write-marker-carries-no-fingerprint-ledger",
+          "fingerprints" not in written, "got {0!r}".format(written))
     body = "lifecycle-review-gate: round 2 -- 1 finding open.\n\n" + written
     # The REST shape (`gh api .../issues/<n>/comments`), trimmed to the
     # fields the reader uses plus a few it ignores -- never a hand-made
@@ -115,10 +119,19 @@ def self_test():
     got = read_marker(comments, "wing-commander-bot[bot]")
     check("round-trip", got == {"round": 2, "head_sha": "deadbeef",
                                 "outcome": "findings", "findings_open": 1,
-                                "folded_fingerprints": ["fp1"],
-                                "filed_fingerprints": [],
                                 "updated_at": "2026-01-01T00:00:00Z"},
           "got {0!r}".format(got))
+
+    # A marker an older run wrote, still carrying the retired ledger, is
+    # read as written -- never a crash, never "no marker".
+    old = render_marker(MARKER_NAME, {"round": 1, "head_sha": "cafe", "outcome": "clean",
+                                      "findings_open": 0, "folded_fingerprints": ["fp1"],
+                                      "filed_fingerprints": [], "updated_at": "2026-01-01T00:00:00Z"})
+    old_comments = [dict(comments[0], body="round 1\n\n" + old)]
+    got_old = read_marker(old_comments, "wing-commander-bot[bot]")
+    check("old-shape-marker-still-read",
+          (got_old or {}).get("outcome") == "clean" and got_old.get("folded_fingerprints") == ["fp1"],
+          "got {0!r}".format(got_old))
 
     # A human commenting on the lifecycle issue cannot forge a marker --
     # only this App's own bot-authored comments are read (is_loop_marker_author).
@@ -176,10 +189,6 @@ def main():
     write_p.add_argument("--head-sha", required=True)
     write_p.add_argument("--outcome", required=True)
     write_p.add_argument("--findings-open", type=int, required=True)
-    write_p.add_argument("--folded-fingerprints", default="",
-                          help="comma-separated; empty means none")
-    write_p.add_argument("--filed-fingerprints", default="",
-                          help="comma-separated; empty means none")
     write_p.add_argument("--updated-at", required=True)
 
     sub.add_parser("self-test")
@@ -192,11 +201,8 @@ def main():
         marker = read_marker(comments, args.bot_login)
         json.dump(marker if marker is not None else {}, sys.stdout)
     else:
-        folded = [f for f in args.folded_fingerprints.split(",") if f]
-        filed = [f for f in args.filed_fingerprints.split(",") if f]
         print(write_marker(args.round, args.head_sha, args.outcome,
-                            args.findings_open, folded, filed,
-                            args.updated_at))
+                            args.findings_open, args.updated_at))
 
 
 if __name__ == "__main__":
