@@ -118,3 +118,7 @@ MVP = Phases 1-4 (US1 + US2): a final round with memory that can reach `clean`. 
 ## Phase 11: Maintainer feedback (PR #1671, MF-004)
 
 - [ ] T042 In `.github/scripts/wc_convergence.py`, leave `incomplete` rounds (agent job failed) out of the rows `shared_final_rounds` returns, and count only the remaining rounds toward the three the not-converging rules wait for. Add a test that fails on the current behaviour: a findings history of 4 → incomplete → 2 must not stop as `count-not-falling`, and must give the same result as the same history without the incomplete round (MF-004, FR-011)
+
+## Phase 12: Maintainer feedback (PR #1671, MF-005)
+
+- [ ] T043 In `finalize_round` of `.github/scripts/wc_shared_review.py`, for kind `final`, read a `negative` purpose answer as `upheld` when every requirement the checking job named (in `unmet` / `cannot_meet_before_merge`) was moved to `deferred`, and add a note to the round record saying so. A `negative` answer that names no requirement stays `findings`. Add tests for both cases, the first failing on the current code (MF-005, FR-004, FR-005)
