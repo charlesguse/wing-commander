@@ -103,6 +103,22 @@ def _job_body(lines, job_start, job_indent):
     return steps_at, steps_indent, end
 
 
+def _calls_workflow(lines, job_start, end):
+    """True when the job mapping has its own `uses:` key (a reusable
+    workflow call): it has no steps, so a `steps` key found deeper (a matrix
+    axis, say) is not its step list."""
+    job_keys = None
+    for i in range(job_start + 1, end):
+        if _blank(lines[i]):
+            continue
+        ind = _indent(lines[i])
+        job_keys = ind if job_keys is None else job_keys
+        m = _KEY_RE.match(lines[i])
+        if ind == job_keys and m and m.group(2) == "uses":
+            return True
+    return False
+
+
 def _step_starts(lines, steps_at, steps_indent, end):
     """(item_indent, starts, steps_end): the list items at the first
     indentation seen after `steps:`, and the index where the list ends."""
@@ -189,7 +205,7 @@ def job_steps(text, job):
     if job_start is None:
         return None
     steps_at, steps_indent, end = _job_body(lines, job_start, job_indent)
-    if steps_at is None:
+    if steps_at is None or _calls_workflow(lines, job_start, end):
         return None
     item_indent, starts, steps_end = _step_starts(lines, steps_at,
                                                   steps_indent, end)
