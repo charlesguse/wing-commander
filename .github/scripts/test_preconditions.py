@@ -1436,24 +1436,14 @@ class StepAfterRecheckout(unittest.TestCase):
 
     def test_step_that_may_run_agent_files_before_it_is_unproven(self):
         for step in ("run: python3 .github/scripts/run-local-gates.py",
-                     "run: ./build", "run: cd x && . ./env",
-                     "run: . \"$F\"", "run: |\n          echo a\n"
-                     "          bash \"$F\"", "run: git status",
-                     "run: echo A=b >> \"$GITHUB_ENV\"",
-                     "run: tools/check.sh", "run: npx claude",
-                     "run: cp -r x .wing-commander-pipeline/.github",
-                     "run: echo\n        shell: python",
+                     "run: echo", "run: echo\n        shell: python",
                      "uses: ./.github/actions/wing-commander-agent-verdict",
                      "uses: actions/github-script@v8",
-                     "uses: actions/download-artifact@v8"):
+                     "uses: actions/upload-artifact@v7"):
             self.assertEqual(self.judged((
                 self.USE, "      - " + step + "\n" + self.USE)), 3, step)
-        for step in ("run: echo \"a=$A\" >> \"$GITHUB_OUTPUT\"",
-                     "run: jq -r 'if . then . else [.] end' \"$F\"",
-                     "uses: actions/upload-artifact@v7",
-                     "uses: " + self.VERDICT):
-            self.assertEqual(self.judged((
-                self.USE, "      - " + step + "\n" + self.USE)), 0, step)
+        self.assertEqual(self.judged((
+            self.USE, "      - uses: " + self.VERDICT + "\n" + self.USE)), 0)
 
     def test_pair_must_directly_follow_the_agent(self):
         for where in (self.REMOVE, self.AGAIN):
@@ -1522,51 +1512,6 @@ class StepAfterRecheckout(unittest.TestCase):
                 self.RM, "        run: " + head + "\n          # note\n"
                 "          rm -rf -- .wing-commander-pipeline\n")), 1, head)
 
-    def between(self, step):
-        return self.judged((self.USE, "      - " + step + "\n" + self.USE))
-
-    def test_script_moved_into_the_directory_is_unproven(self):
-        self.assertEqual(self.between(
-            "run: cp -r \"$RUNNER_TEMP/x/.\" .\n"
-            "        working-directory: .wing-commander-pipeline"), 3)
-        self.assertEqual(self.between(
-            "run: echo\n        env:\n          A: b\n"
-            "        continue-on-error: true\n        shell: sh"), 0)
-
-    def test_script_the_agent_fills_in_is_unproven(self):
-        for value, want in (("steps.agent.outputs.result", 3),
-                            ("steps.nowhere.outputs.x", 3),
-                            ("github.event.comment.body", 3),
-                            ("env.X", 3), ("inputs.x", 0),
-                            ("steps.pipeline-ref.outputs.ref", 0)):
-            self.assertEqual(self.between(
-                "run: echo \"${{ " + value + " }}\""), want, value)
-        self.assertEqual(self.between(
-            "run: |\n          echo \"${{ inputs.x }} ${{\n"
-            "          github.head_ref }}\""), 3)
-
-    def test_script_that_runs_a_file_by_path_or_variable_is_unproven(self):
-        for run in ("tools/check", "echo && tools/check", "$CMD",
-                    "echo; \"$CMD\" x", "x=$(tools/check)",
-                    "if tools/check; then echo; fi",
-                    "if true; then $CMD; fi"):
-            self.assertEqual(self.between(
-                "run: |\n          " + run), 3, run)
-        for run in ("echo tools/check $CMD", "[ -f a/b ] && echo \"$A\"",
-                    "if [ \"$A\" = b/c ]; then echo; fi"):
-            self.assertEqual(self.between(
-                "run: |\n          " + run), 0, run)
-
-    def test_script_that_hides_a_command_is_unproven(self):
-        # an escape in a quoted value, and `#` lines inside a string
-        self.assertEqual(self.between('run: "echo\\npython3 x"'), 3)
-        for text in ("echo '\n          # ' ; python3 x",
-                     "echo \"\n          # $(python3 x)\""):
-            self.assertEqual(self.between(
-                "run: |\n          " + text), 3, text)
-        self.assertEqual(self.between(
-            "run: |\n          # the agent's python3\n          echo"), 0)
-
     def test_env_that_loads_a_file_is_unproven(self):
         for var in ("BASH_ENV", "ENV", "PATH", "LD_PRELOAD", "NODE_OPTIONS",
                     "PYTHONPATH", '"BASH_ENV"'):
@@ -1576,9 +1521,9 @@ class StepAfterRecheckout(unittest.TestCase):
         runs_on = "    runs-on: ubuntu-latest\n"
         self.assertEqual(self.judged((
             runs_on, runs_on + "    env:\n      BASH_ENV: x\n")), 3)
-        for step in ("uses: actions/upload-artifact@v7", "run: echo"):
-            self.assertEqual(self.between(
-                step + "\n        env:\n          BASH_ENV: x"), 3, step)
+        self.assertEqual(self.judged((
+            self.USE, "      - uses: " + self.VERDICT
+            + "\n        env:\n          BASH_ENV: x\n" + self.USE)), 3)
         # a whole map in one expression shows no variable
         self.assertEqual(self.judged((
             runs_on, runs_on + "    env: ${{ fromJSON(inputs.x) }}\n")), 3)
@@ -1639,7 +1584,6 @@ class StepAfterRecheckout(unittest.TestCase):
         for name, job, step in (
                 ("clarify.yml", "clarify", "Record agent-ran signal"),
                 ("clarify.yml", "clarify", "Compute agent run verdict"),
-                ("clarify.yml", "clarify", "Determine failed post-agent step"),
                 ("auto-update-spec-kit.yml", "evaluate-path",
                  "Compute agent run verdict"),
                 ("auto-update-spec-kit.yml", "e2e-agent",
@@ -1651,6 +1595,10 @@ class StepAfterRecheckout(unittest.TestCase):
             self.assertEqual(after.main([
                 "--workflow", ".github/workflows/" + name, "--job", job,
                 "--step", step]), 0, (name, job, step))
+        # scripts run between the second checkout and this one
+        self.assertEqual(after.main([
+            "--workflow", ".github/workflows/clarify.yml", "--job", "clarify",
+            "--step", "Determine failed post-agent step"]), 3)
         # and not once the removal is gone
         with open(flows + "clarify.yml", encoding="utf-8") as fh:
             text = fh.read()

@@ -2,9 +2,10 @@
 """Precondition of the `toctou-recheckout-*` register entries (spec 150).
 
 Proves the step order that answers an untrusted-checkout TOCTOU alert on a
-step that runs after an agent (docs/alerts-runbook.md): the local action the named step runs
-comes from a checkout that was deleted and made again after the last agent
-step, at the repository and ref the job used before the first one.
+step that runs after an agent (docs/alerts-runbook.md): the local action the
+named step runs comes from a checkout that was deleted and made again after
+the last agent step, at the repository and ref the job used before the first
+one.
 
 Exit 0 only when all of this holds in the named job:
 
@@ -30,10 +31,8 @@ Exit 0 only when all of this holds in the named job:
    `.outcome == 'success'`. So the two steps may have an `if:` of their own:
    when either did not run or failed, the named step does not run.
 5. Every step between the second checkout and the named step is a local action
-   from DIR (as in 1), an action in _INERT_ACTIONS, or a bash or sh `run:`
-   script that names no interpreter, git or script file (_RUNS_A_FILE), and
-   not DIR, fills in no expression but the kinds in (3), and has only the
-   keys in _SCRIPT_KEYS (a `working-directory:` could be DIR).
+   from DIR (as in 1). A `run:` script or any other action there is unproven:
+   whether a script runs a file the agent wrote cannot be read off its text.
 6. No `env:` in the workflow sets a variable that makes a shell or an action
    load a file (_LOADS_A_FILE), or is one expression that could.
 
@@ -51,12 +50,10 @@ Not proven here, so whoever registers a step must judge it:
   and lines it added to $GITHUB_ENV or $GITHUB_PATH, a global git config, or
   an edited copy of a downloaded action reach every later step, the removal
   and the checkout included.
-- What the steps in (5) do. _RUNS_A_FILE lists the usual ways to run a file
-  the agent wrote, not all of them, a script can write to DIR without
-  spelling its name, and an action from DIR can run git in the
-  workspace, where the agent may have set hooks, or run the workspace's own
-  files: `python3 -` there imports a `json.py` the agent left. The scripts
-  of an action, the named step's included, are searched for `claude` only.
+- What the scripts of the actions in (1) and (5) do. They are searched for
+  `claude` only. One could run git in the workspace, where the agent may have
+  set hooks, or run the workspace's own files: `python3 -` there imports a
+  `json.py` the agent left.
 - That DIR holds this repository at a commit whose actions match the ones
   read here: `inputs.` names the repository and the ref, and a caller sets it.
 - What the step ID in (3) computes, and what a caller passes as an input. A
@@ -95,11 +92,7 @@ _LITERAL = re.compile(r"'[\w-]*'")
 _LOADS_A_FILE = re.compile(
     r"^\s*(?:-\s+)?['\"]?(?:(?:BASH_ENV|ENV|PATH|SHELLOPTS|NODE_OPTIONS"
     r"|LD_\w+|PYTHON\w+)['\"]?\s*:|env['\"]?\s*:\s*[^\s#{])")
-_EXPRESSION = re.compile(r"\$\{\{.*?\}\}", re.S)
-_RUNS_IN_STRING = re.compile(r"\$\(|`|['\"].*[;&|]")
 _CALLS_CLAUDE = re.compile(r"(?:^|[;&|(]|\brun['\"]?\s*:)\s*claude(?:\s|$)")
-_SCRIPT_KEYS = {"name", "id", "if", "run", "shell", "env",
-                "continue-on-error"}
 _REMOVE_KEYS = {"name", "id", "if", "run"}
 _CHECKOUT_KEYS = {"name", "id", "if", "uses", "with"}
 _CHECKOUT_INPUTS = {"repository", "ref", "path", "token",
@@ -107,18 +100,6 @@ _CHECKOUT_INPUTS = {"repository", "ref", "path", "token",
 # Actions that run no file from the workspace and write none to it.
 _INERT_ACTIONS = re.compile(
     r"actions/(?:upload-artifact|create-github-app-token)@[\w.-]+")
-# Words that run a file, or a file that could be run. A denylist: see "Not
-# proven here".
-_RUNS_A_FILE = re.compile(
-    r"(?<![\w-])(?:python[\d.]*|pypy[\d.]*|bash|sh|dash|zsh|pwsh|node|deno|bun"
-    r"|npm|npx|pnpm|yarn|pip[\d.]*|pipx|uv|uvx|perl|ruby|php|go|cargo|make"
-    r"|source|eval|exec|xargs|env|git|claude|docker|chmod)(?![\w-])"
-    r"|(?:^|[;&|(])\s*\.\s+[\w$\"'/~-]|(?<![\w.])\.{1,2}/|\.(?:sh|bash|py|js|mjs|cjs|ts|rb|pl)\b"
-    # a command that is a variable, or a path with no extension
-    r"|(?:^|[;&|]|\$\(|\b(?:then|do|else)\s)\s*['\"]?"
-    r"(?:\$[\w{]|[\w.$~{}-]*/[\w.])"
-    r"|\b(?:if|elif|while|until|!)\s+['\"]?[\w.$~{}-]*/[\w.]"
-    r"|GITHUB_WORKSPACE|github\.workspace|GITHUB_ENV|GITHUB_PATH", re.M)
 
 
 def _keys(lines):
@@ -188,8 +169,9 @@ def _plain_inputs(lines):
 def _stays_in(root, uses, where):
     """True when the local action `uses` names is in directory `where`, and
     so is every local action nested in it; any other action it uses is in
-    _INERT_ACTIONS, and no script of theirs calls `claude`. The caller has checked that it runs no agent, so the
-    composite can be read and does not include itself."""
+    _INERT_ACTIONS, and no script of theirs calls `claude`. The caller has
+    checked that it runs no agent, so the composite can be read and does not
+    include itself."""
     if not uses.startswith("./" + where + "/") or ".." in uses.split("/"):
         return False
     for line in _workflow.composite(root, uses)[1] or [None]:
@@ -201,35 +183,6 @@ def _stays_in(root, uses, where):
                 and not _stays_in(root, inner, where):
             return False
     return True
-
-
-def _script(step):
-    """The step's `run:` text, or None when it cannot be judged: an escape
-    in a quoted value spells what no search sees. A `#` line is dropped as a
-    comment unless, were it inside a string, it could still run something."""
-    lines = [ln for ln in _workflow.key_lines(
-        _workflow.split_lines(step["text"]), "run")
-        if not ln.lstrip().startswith("#") or _RUNS_IN_STRING.search(ln)]
-    if lines and lines[0].startswith('"') and "\\" in lines[0]:
-        return None
-    return "\n".join(lines)
-
-
-def _harmless_between(step, where, root, before):
-    """True for a step that may run between the second checkout and the named
-    step: see (5) in the module text."""
-    lines = sba._lines(step["text"])
-    uses = sba._uses(step["text"])
-    if uses is not None:
-        uses = _workflow._uses_value(uses)
-        return bool(_INERT_ACTIONS.fullmatch(uses)) \
-            or _stays_in(root, uses, where)
-    shell = _unquote(sba._key(lines, "shell") or "bash")
-    script = _script(step)
-    return _only(lines, _SCRIPT_KEYS) and shell in ("bash", "sh") \
-        and script is not None and where not in script \
-        and not _RUNS_A_FILE.search(script) \
-        and all(_fixed(e, before) for e in _EXPRESSION.findall(script))
 
 
 def _fixed(value, before):
@@ -300,8 +253,9 @@ def verdict(text, job, step, root=None):
     removal, redo = steps[last + 1], steps[last + 2]
     if not _is_removal(removal, where) or last + 2 not in checkouts \
             or _checkout_dir(redo) != where \
-            or not all(_harmless_between(s, where, root, before)
-                       for s in steps[last + 3:at]):
+            or not all(_stays_in(root, _workflow._uses_value(
+                sba._uses(s["text"]) or ""), where)
+                for s in steps[last + 3:at]):
         return UNPROVEN_EXIT
 
     redo_lines = sba._lines(redo["text"])
