@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -1428,6 +1429,80 @@ class StepAfterRecheckout(unittest.TestCase):
         self.assertEqual(self.judged(
             ("!cancelled() && steps.agent.outcome != 'skipped' && "
              + self.COND, "${{ always() && " + self.COND + " }}")), 0)
+
+    VERDICT = ("./.wing-commander-pipeline/.github/actions/"
+               "wing-commander-agent-verdict")
+
+    def test_step_that_may_run_agent_files_before_it_is_unproven(self):
+        for step in ("run: python3 .github/scripts/run-local-gates.py",
+                     "run: ./build", "run: cd x && . ./env",
+                     "run: . \"$F\"", "run: |\n          echo a\n"
+                     "          bash \"$F\"", "run: git status",
+                     "run: echo A=b >> \"$GITHUB_ENV\"",
+                     "run: tools/check.sh", "run: npx claude",
+                     "run: echo\n        shell: python",
+                     "uses: ./.github/actions/wing-commander-agent-verdict",
+                     "uses: actions/github-script@v8",
+                     "uses: actions/download-artifact@v8"):
+            self.assertEqual(self.judged((
+                self.USE, "      - " + step + "\n" + self.USE)), 3, step)
+        for step in ("run: echo \"a=$A\" >> \"$GITHUB_OUTPUT\"",
+                     "run: jq -r 'if . then . else [.] end' \"$F\"",
+                     "uses: actions/upload-artifact@v7",
+                     "uses: " + self.VERDICT):
+            self.assertEqual(self.judged((
+                self.USE, "      - " + step + "\n" + self.USE)), 0, step)
+
+    def test_pair_must_directly_follow_the_agent(self):
+        for where in (self.REMOVE, self.AGAIN):
+            for step in ("run: python3 x.py", "run: echo",
+                         "uses: " + self.VERDICT):
+                self.assertEqual(self.judged((
+                    where, "      - " + step + "\n" + where)), 3,
+                    (where, step))
+
+    def test_checkout_with_another_input_is_unproven(self):
+        path = "          path: .wing-commander-pipeline\n"
+        for line in ("github-server-url: ${{ github.event.issue.body }}",
+                     "clean: false", "submodules: recursive", "REF: x",
+                     "Path: other"):
+            for which in (0, -1):
+                self.assertEqual(self.judged(
+                    (path, path + "          " + line + "\n", which)), 3,
+                    line)
+        self.assertEqual(self.judged((
+            path, path + "          token: ${{ github.token }}\n"
+            "          persist-credentials: false\n")), 0)
+
+    def test_nested_local_action_must_be_in_the_directory(self):
+        inner = "    - uses: {0}\n"
+        plain = "    - run: echo\n      shell: bash\n"
+        for uses, want in (
+                ("./.wing-commander-pipeline/.github/actions/inner", 0),
+                ("./.github/actions/inner", 3),
+                ("./.wc-pristine-repo/.github/actions/inner", 3),
+                ("actions/upload-artifact@v7", 0),
+                ("actions/checkout@v7", 3)):
+            with tempfile.TemporaryDirectory() as tmp:
+                for name, step in (("outer", inner.format(uses)),
+                                   ("inner", plain)):
+                    d = Path(tmp) / ".github" / "actions" / name
+                    d.mkdir(parents=True)
+                    (d / "action.yml").write_text(
+                        "name: x\nruns:\n  using: composite\n  steps:\n"
+                        + step, encoding="utf-8")
+                text = _text("precond-recheckout-ok.yml").replace(
+                    "wing-commander-agent-verdict", "outer")
+                self.assertEqual(after.verdict(
+                    text, "run", "Use the pipeline", tmp), want, uses)
+
+    def test_step_path_that_leaves_the_directory_is_unproven(self):
+        # `..` out of DIR and back in by the repository's own folder name
+        # resolves to the same composite here, not on the runner
+        self.assertEqual(self.judged((
+            ".github/actions/wing-commander-agent-verdict",
+            ".github/actions/../../../" + REPO.name
+            + "/.github/actions/wing-commander-agent-verdict")), 3)
 
     def test_line_that_cannot_be_read_is_unproven(self):
         self.assertEqual(self.judged(

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Precondition of the `toctou-recheckout-*` register entries (spec 150).
 
-Proves the step order that makes an untrusted-checkout TOCTOU alert harmless
-on a step that runs after an agent: the local action the named step runs
+Proves the step order that answers an untrusted-checkout TOCTOU alert on a
+step that runs after an agent (docs/alerts-runbook.md): the local action the named step runs
 comes from a checkout that was deleted and made again after the last agent
 step, at the repository and ref the job used before the first one.
 
@@ -10,28 +10,44 @@ Exit 0 only when all of this holds in the named job:
 
 1. The named step uses a local action (`uses: ./DIR/...`) in a directory DIR
    that a checkout before the first agent step made (`path: DIR`). The step
-   itself runs no agent.
-2. After the last agent step, one step is exactly `run: rm -rf -- DIR` and a
-   later one checks DIR out again, with the same `repository` and `ref`. No
-   other checkout runs between that one and the named step.
-3. Neither the agent nor the event's own text names what is fetched:
-   `repository` and `ref` are both given, and each is plain text, one
+   itself runs no agent, and every local action nested in it is in DIR too:
+   GitHub looks a nested `uses: ./...` up from the workspace, which the agent
+   can edit, not from the action's own checkout.
+2. The step right after the last agent step is exactly `run: rm -rf -- DIR`,
+   and the step right after that checks DIR out again, with the same
+   `repository` and `ref`.
+3. Neither the agent nor the workflow's own event expressions name what is
+   fetched: `repository` and `ref` are both given, and each is plain text, one
    `inputs.` expression, or one `steps.ID.outputs.` expression whose step ID
    runs before the first agent step. A `github.` expression (a head branch,
-   say) is unproven.
+   say) is unproven. The checkouts hold no input but the ones in
+   _CHECKOUT_INPUTS: another could name a server or keep old files.
 4. The named step's `if:` is a plain `&&` list that requires both steps'
    `.outcome == 'success'`. So the two steps may have an `if:` of their own:
    when either did not run or failed, the named step does not run.
+5. Every step between the second checkout and the named step is a local action
+   from DIR (as in 1), an action in _INERT_ACTIONS, or a bash or sh `run:`
+   script that names no interpreter, git or script file (_RUNS_A_FILE).
 
 The removal and the second checkout may hold only the keys this script reads,
 a `defaults:` block sets nothing but a bash or sh `shell:` (another key could
-move the removal to another directory), and every line must be one this script can read (an expression that could set
-inputs unseen is not): anything else is unproven. What an agent step is, and how a step is read, has one home:
+move the removal to another directory), and every line must be one this script
+can read (an expression that could set inputs unseen is not): anything else is
+unproven. What an agent step is, and how a step is read, has one home:
 step_before_agent.py.
 
-Not proven here: what the step ID in (3) computes, and what the workflow's own
-steps between the checkout and the named step do. Both are this repository's
-code, not the agent's.
+Not proven here, so whoever registers a step must judge it:
+
+- What the agent leaves on the runner outside DIR. Unless its sandbox stops
+  it, a process it left running can write to DIR after the second checkout,
+  and lines it added to $GITHUB_ENV or $GITHUB_PATH, a global git config, or
+  an edited copy of a downloaded action reach every later step, the removal
+  and the checkout included.
+- What the steps in (5) do. _RUNS_A_FILE lists the usual ways to run a file
+  the agent wrote, not all of them, and an action from DIR can run git in the
+  workspace, where the agent may have set hooks.
+- What the step ID in (3) computes, and what a caller passes as an input. A
+  `ref` that is a branch name can also move between the two checkouts.
 
     step_after_recheckout.py --workflow F --job J --step S [--root DIR]
 
@@ -63,6 +79,19 @@ _STATUS_CALL = re.compile(r"\b(?:always|cancelled|success|failure)\(\)")
 _LITERAL = re.compile(r"'[\w-]*'")
 _REMOVE_KEYS = {"name", "id", "if", "run"}
 _CHECKOUT_KEYS = {"name", "id", "if", "uses", "with"}
+_CHECKOUT_INPUTS = {"repository", "ref", "path", "token",
+                    "persist-credentials"}
+# Actions that run no file from the workspace and write none to it.
+_INERT_ACTIONS = re.compile(
+    r"actions/(?:upload-artifact|create-github-app-token)@[\w.-]+")
+# Words that run a file, or a file that could be run. A denylist: see "Not
+# proven here".
+_RUNS_A_FILE = re.compile(
+    r"(?<![\w-])(?:python[\d.]*|pypy[\d.]*|bash|sh|dash|zsh|pwsh|node|deno|bun"
+    r"|npm|npx|pnpm|yarn|pip[\d.]*|pipx|uv|uvx|perl|ruby|php|go|cargo|make"
+    r"|source|eval|exec|xargs|env|git|claude|docker|chmod)(?![\w-])"
+    r"|(?:^|[;&|(])\s*\.\s+[\w$\"'/~-]|(?<![\w.])\.{1,2}/|\.(?:sh|bash|py|js|mjs|cjs|ts|rb|pl)\b"
+    r"|GITHUB_WORKSPACE|github\.workspace|GITHUB_ENV|GITHUB_PATH", re.M)
 
 
 def _keys(lines):
@@ -121,6 +150,46 @@ def _checkout_dir(step):
     return "" if path == "." else path
 
 
+def _plain_inputs(lines):
+    """True when the checkout sets only inputs in _CHECKOUT_INPUTS, each
+    once (the runner reads an input's name in any case)."""
+    keys = [_KEY.match(body) for body in sba._with_keys(lines)]
+    names = [m.group(1).lower() if m else None for m in keys]
+    return len(names) == len(set(names)) and set(names) <= _CHECKOUT_INPUTS
+
+
+def _stays_in(root, uses, where):
+    """True when the local action `uses` names is in directory `where`, and
+    so is every local action nested in it; any other action it uses is in
+    _INERT_ACTIONS. The caller has checked that it runs no agent, so the
+    composite can be read and does not include itself."""
+    if not uses.startswith("./" + where + "/") or ".." in uses.split("/"):
+        return False
+    for line in _workflow.composite(root, uses)[1] or [None]:
+        if line is None:
+            return False
+        m = None if line.lstrip().startswith("#") else sba._ANY_USES.match(line)
+        inner = _workflow._uses_value(m.group(1)) if m else None
+        if inner is not None and not _INERT_ACTIONS.fullmatch(inner) \
+                and not _stays_in(root, inner, where):
+            return False
+    return True
+
+
+def _harmless_between(step, where, root):
+    """True for a step that may run between the second checkout and the named
+    step: see (5) in the module text."""
+    lines = sba._lines(step["text"])
+    uses = sba._uses(step["text"])
+    if uses is not None:
+        uses = _workflow._uses_value(uses)
+        return bool(_INERT_ACTIONS.fullmatch(uses)) \
+            or _stays_in(root, uses, where)
+    shell = _unquote(sba._key(lines, "shell") or "bash")
+    return shell in ("bash", "sh") and not _RUNS_A_FILE.search(
+        "\n".join(_workflow.key_lines(lines, "run")))
+
+
 def _fixed(value, before):
     """True when `value` is given and is plain text, or one expression read
     from the inputs or from a step whose id is in `before`."""
@@ -173,21 +242,28 @@ def verdict(text, job, step, root=None):
         return UNPROVEN_EXIT
     first, last = agents[0], max(i for i in agents if i < at)
 
+    if not _stays_in(root, uses, where):
+        return UNPROVEN_EXIT
+
     checkouts = [i for i, s in enumerate(steps) if sba.is_checkout(s["text"])]
     made = [i for i in checkouts
             if i < first and _checkout_dir(steps[i]) == where]
-    again = [i for i in checkouts if last < i < at]
-    if not made or not again:
+    if not made or not any(last < i < at for i in checkouts) \
+            or not any(_is_removal(s, where) for s in steps[last + 1:at]):
         return 1
-    redo = steps[again[-1]]
-    if _checkout_dir(redo) != where:
+    # directly after the agent: a step before or inside the pair could still
+    # run what the agent wrote
+    removal, redo = steps[last + 1], steps[last + 2]
+    if not _is_removal(removal, where) or last + 2 not in checkouts \
+            or _checkout_dir(redo) != where \
+            or not all(_harmless_between(s, where, root)
+                       for s in steps[last + 3:at]):
         return UNPROVEN_EXIT
-    removal = [s for s in steps[last + 1:again[-1]] if _is_removal(s, where)]
-    if not removal:
-        return 1
 
     redo_lines = sba._lines(redo["text"])
-    if not _only(redo_lines, _CHECKOUT_KEYS):
+    if not _only(redo_lines, _CHECKOUT_KEYS) or not all(
+            _plain_inputs(sba._lines(steps[i]["text"]))
+            for i in made + [last + 2]):
         return UNPROVEN_EXIT
     before = {s["id"] for s in steps[:first] if s["id"]}
     for name in ("repository", "ref"):
@@ -198,8 +274,7 @@ def verdict(text, job, step, root=None):
             if _with(sba._lines(steps[i]["text"]), name) != value:
                 return UNPROVEN_EXIT
     needed = _requires(steps[at])
-    if redo["id"] not in needed \
-            or not any(s["id"] in needed for s in removal):
+    if redo["id"] not in needed or removal["id"] not in needed:
         return UNPROVEN_EXIT
     return 0
 
