@@ -1006,9 +1006,13 @@ class ReviewRound3Fixes(unittest.TestCase):
         agent = next(s for s in wf["jobs"]["check"]["steps"] if s.get("id") == "agent")
         schema = json.loads(re.search(r"--json-schema '([^']*)'", agent["with"]["claude_args"]).group(1))
         answers = schema["properties"]["answers"]
-        self.assertEqual(sorted(answers.get("required") or []), sorted(sr.ANSWER_KEYS))
+        # One check agent serves every kind: a fix round answers
+        # ANSWER_KEYS, a `final` round the purpose (spec 151 FR-004), so the
+        # schema requires neither and validate_output decides per kind.
+        self.assertEqual(answers.get("required") or [], [])
         for key in sr.ANSWER_KEYS:
             self.assertEqual(sorted(answers["properties"][key]["enum"]), sorted(sr.ANSWER_VALUES))
+        self.assertEqual(sorted(answers["properties"]["purpose"]["enum"]), sorted(sr.FINAL_PURPOSE_VALUES))
         outcome = schema["properties"]["checks"]["items"]["properties"]["outcome"]["enum"]
         self.assertEqual(sorted(outcome), sorted(sr.CHECK_OUTCOMES))
 

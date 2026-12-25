@@ -1530,6 +1530,19 @@ def confirmed_from_github(pr, bot_login, default_branch, repository, gh, gh_runs
     return confirmed
 
 
+def premove_from_github(pr, bot_login, repository, confirmed, stopped=False, gh=None):
+    """premove_state for a `final` PR read from GitHub: the old gate's round
+    records are its reviews on the PR, read for their COUNT only, never as
+    memory (FR-010). The one read both the `state` command and the
+    lifecycle gate (wc_lifecycle_final_round) use, so the budget they see is
+    the same. Raises GhReadError when the reviews cannot be read."""
+    reviews = (gh or _gh_api)(["repos/{0}/pulls/{1}/reviews".format(repository, pr), "--paginate", "--slurp"])
+    if reviews is None:
+        raise GhReadError("the pull request's reviews could not be read")
+    flat = [r for page in reviews for r in (page if isinstance(page, list) else [page])]
+    return premove_state(flat, bot_login, confirmed, stopped=stopped)
+
+
 def fetch_run_facts(repository, run_id, gh_runs, gh_zip=None):
     """The Actions API's facts for run `run_id`, shaped as confirm_record()
     reads them; None when the run does not exist (a real 404, so the record
@@ -1833,15 +1846,12 @@ def main(argv=None):
                                           lambda a: _gh_zip(a, token=run_token))
         premove = None
         if args.kind == "final":
-            # The old gate's round records are its reviews on the PR: read
-            # for their COUNT only, never as memory (FR-010).
-            reviews = _gh_api(["repos/{0}/pulls/{1}/reviews".format(args.repository, args.pr),
-                               "--paginate", "--slurp"])
-            if reviews is None:
+            try:
+                premove = premove_from_github(args.pr, args.bot_login, args.repository, confirmed,
+                                              stopped=_switch_on(args.premove_stopped))
+            except GhReadError:
                 print("state: the pull request's reviews could not be read", file=sys.stderr)
                 return 1
-            flat = [r for page in reviews for r in (page if isinstance(page, list) else [page])]
-            premove = premove_state(flat, args.bot_login, confirmed, stopped=_switch_on(args.premove_stopped))
         print(json.dumps(round_state(confirmed, args.kind, args.budget, premove)))
         return 0
     if args.cmd == "final-prepare":

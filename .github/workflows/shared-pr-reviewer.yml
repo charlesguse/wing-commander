@@ -272,7 +272,7 @@ jobs:
               --git-dir reviewer --merge-base "$(git -C reviewer merge-base "origin/${DEFAULT_BRANCH}" "$HEAD_SHA")" \
               --base-ref "origin/${DEFAULT_BRANCH}" --head-sha "$HEAD_SHA" --out-dir input
             if [ "$(jq -r 'type' input/purpose.json)" != "object" ]; then
-              echo "::warning::no source of purpose: the approved spec could not be recovered, so this round can only read undetermined"
+              echo "::warning::the approved spec could not be recovered: this final round has no source of purpose and can only read undetermined"
             fi
             echo "ready=true" >> "$GITHUB_OUTPUT"
             echo "spent=$(jq -r .spent input/state.json)" >> "$GITHUB_OUTPUT"
