@@ -76,7 +76,11 @@ skips a PR whose per-PR run is already queued or running.
    never reused, so the next run dispatches a new round. An `incomplete`
    round still uses one of the 5 rounds of the `final` budget (spec 151
    FR-011); when it was the last one, the read reports
-   `budget-exhausted` and the PR is handed to a person.
+   `budget-exhausted` and the PR is handed to a person. When the read of
+   an earlier round, before any dispatch, already reports
+   `budget-exhausted`, the shared reviewer is not dispatched at all (it
+   would refuse the round anyway) and the PR goes to a person (spec 151
+   FR-011).
 
 5. **`disposition`** — deterministic (D11): `wc_lifecycle_final_round.py
    dispose` reads the current `review_gate` marker (T074) and the shared
@@ -86,8 +90,15 @@ skips a PR whose per-PR run is already queued or running.
    folded again, but still open. A key whose task is checked and which
    is still open is a recurrence. It takes the not-converging decision
    from `wc_convergence.evaluate_shared` over the confirmed shared
-   records, and files out-of-scope findings first raised this round
-   (`wing-commander-durable-failure-issue`). Only if the fold section is
+   records; a recurrence is read against each earlier round's fold state
+   at that round's own head, not the current tasks.md (spec 151 FR-012).
+   Whatever the outcome (`clean`, `findings`, `undetermined`,
+   `not-converging`, `budget-exhausted`), it files at most 3 open
+   out-of-scope findings that no earlier round filed
+   (`wing-commander-durable-failure-issue`). Which ids earlier rounds
+   filed is replayed from the confirmed records
+   (`wc_lifecycle_final_round.to_file`), and the rest are filed by the
+   next round. Only if the fold section is
    non-empty does it call `wing-commander-fold-commit`, then
    `wing-commander-fold-dispatch` (contracts/fold-integration.md). It
    keeps no fingerprint ledger and writes nothing durable itself: it
