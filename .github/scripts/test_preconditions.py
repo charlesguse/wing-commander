@@ -1515,6 +1515,101 @@ class StepAfterRecheckout(unittest.TestCase):
             ".github/actions/../../../" + REPO.name
             + "/.github/actions/wing-commander-agent-verdict")), 3)
 
+    def test_removal_in_a_block_is_not_the_plain_command(self):
+        # folded, the `#` line makes the whole command a comment
+        for head in (">", "|"):
+            self.assertEqual(self.judged((
+                self.RM, "        run: " + head + "\n          # note\n"
+                "          rm -rf -- .wing-commander-pipeline\n")), 1, head)
+
+    def between(self, step):
+        return self.judged((self.USE, "      - " + step + "\n" + self.USE))
+
+    def test_script_moved_into_the_directory_is_unproven(self):
+        self.assertEqual(self.between(
+            "run: cp -r \"$RUNNER_TEMP/x/.\" .\n"
+            "        working-directory: .wing-commander-pipeline"), 3)
+        self.assertEqual(self.between(
+            "run: echo\n        env:\n          A: b\n"
+            "        continue-on-error: true\n        shell: sh"), 0)
+
+    def test_script_the_agent_fills_in_is_unproven(self):
+        for value, want in (("steps.agent.outputs.result", 3),
+                            ("steps.nowhere.outputs.x", 3),
+                            ("github.event.comment.body", 3),
+                            ("env.X", 3), ("inputs.x", 0),
+                            ("steps.pipeline-ref.outputs.ref", 0)):
+            self.assertEqual(self.between(
+                "run: echo \"${{ " + value + " }}\""), want, value)
+        self.assertEqual(self.between(
+            "run: |\n          echo \"${{ inputs.x }} ${{\n"
+            "          github.head_ref }}\""), 3)
+
+    def test_script_that_runs_a_file_by_path_or_variable_is_unproven(self):
+        for run in ("tools/check", "echo && tools/check", "$CMD",
+                    "echo; \"$CMD\" x", "x=$(tools/check)",
+                    "if tools/check; then echo; fi",
+                    "if true; then $CMD; fi"):
+            self.assertEqual(self.between(
+                "run: |\n          " + run), 3, run)
+        for run in ("echo tools/check $CMD", "[ -f a/b ] && echo \"$A\"",
+                    "if [ \"$A\" = b/c ]; then echo; fi"):
+            self.assertEqual(self.between(
+                "run: |\n          " + run), 0, run)
+
+    def test_script_that_hides_a_command_is_unproven(self):
+        # an escape in a quoted value, and `#` lines inside a string
+        self.assertEqual(self.between('run: "echo\\npython3 x"'), 3)
+        for text in ("echo '\n          # ' ; python3 x",
+                     "echo \"\n          # $(python3 x)\""):
+            self.assertEqual(self.between(
+                "run: |\n          " + text), 3, text)
+        self.assertEqual(self.between(
+            "run: |\n          # the agent's python3\n          echo"), 0)
+
+    def test_env_that_loads_a_file_is_unproven(self):
+        for var in ("BASH_ENV", "ENV", "PATH", "LD_PRELOAD", "NODE_OPTIONS",
+                    "PYTHONPATH", '"BASH_ENV"'):
+            self.assertEqual(self.judged((
+                "permissions: {}\n", "permissions: {}\nenv:\n  " + var
+                + ": x\n")), 3, var)
+        runs_on = "    runs-on: ubuntu-latest\n"
+        self.assertEqual(self.judged((
+            runs_on, runs_on + "    env:\n      BASH_ENV: x\n")), 3)
+        for step in ("uses: actions/upload-artifact@v7", "run: echo"):
+            self.assertEqual(self.between(
+                step + "\n        env:\n          BASH_ENV: x"), 3, step)
+        # a whole map in one expression shows no variable
+        self.assertEqual(self.judged((
+            runs_on, runs_on + "    env: ${{ fromJSON(inputs.x) }}\n")), 3)
+        self.assertEqual(self.judged((
+            runs_on, runs_on + "    env:\n      A: x\n")), 0)
+
+    def test_directory_that_holds_other_files_is_unproven(self):
+        # the actions are read from this tree: another repository's, or a
+        # checkout in `.github`, are not the files the runner uses
+        self.assertEqual(self.judged(
+            ("${{ inputs.pipeline-repo }}", "someone/else")), 3)
+        self.assertNotEqual(self.judged(
+            ("./.wing-commander-pipeline/.github/", "./.github/"),
+            (".wing-commander-pipeline", ".github")), 0)
+
+    def test_action_that_calls_claude_is_unproven(self):
+        for run, want in (("run: claude -p hi", 3),
+                          ("run: |\n        x=1; claude -p hi", 3),
+                          ("run: echo claude", 0)):
+            with tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp) / ".github" / "actions" / "outer"
+                d.mkdir(parents=True)
+                (d / "action.yml").write_text(
+                    "name: x\nruns:\n  using: composite\n  steps:\n"
+                    "    - shell: bash\n      " + run + "\n",
+                    encoding="utf-8")
+                self.assertEqual(after.verdict(
+                    _text("precond-recheckout-ok.yml").replace(
+                        "wing-commander-agent-verdict", "outer"),
+                    "run", "Use the pipeline", tmp), want, run)
+
     def test_line_that_cannot_be_read_is_unproven(self):
         self.assertEqual(self.judged(
             (self.USE, "      - {uses: actions/checkout@v7}\n" + self.USE)),
