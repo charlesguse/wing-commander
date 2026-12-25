@@ -227,3 +227,12 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
 - [x] MF-034 (FR-004) Change `diagnosis_snapshot()` to read completed runs of the default branch that carry the artifact, not only `status=success` runs. Then the records of runs that ended red but uploaded are linked, and the `Upload the status` comment is true. Re-check the comment wording.
 - [x] MF-035 Add a case in `verify-feature-diagnosis.py` that fails without the MF-034 change.
+
+## Phase 24: Maintainer Feedback (round 15)
+
+- [ ] MF-036 (FR-004, FR-012) Replace the `STALE_MAX_PAGES` paging loop in `gather_one()` with one read: for a stale builder with `last_good_at`, fetch `runs?status=completed&created=<last_good_at day>..<two days later>&per_page=100`.
+- [ ] MF-037 Apply the same `MERGE_EVIDENCE_AUDIT_TITLES` filter to that window read as page 1 gets.
+- [ ] MF-038 In the window, take the last good run (it must have started exactly at `last_good_at`) and the first later run that did not succeed from it. Never name a run as the last good one when it did not start at `last_good_at`.
+- [ ] MF-039 If the window holds no bad run, fall back to the oldest failing run on page 1 with the "Oldest failing run read" label.
+- [ ] MF-040 Add a case to `verify-feature-diagnosis.py` that fails without the fix. It uses the real workflow file name (not a made-up `w.yml`, which skips the filter), has hourly verdict runs between the audits, and puts the good build more than 5 pages back. It expects last good 46585747149 (2026-12-01T05:49:12Z) and first bad 46819926072 (2026-12-02T05:49:25Z).
+- [ ] MF-041 Remove the now-unused `STALE_MAX_PAGES` and run the `verify-feature-diagnosis` gate.
