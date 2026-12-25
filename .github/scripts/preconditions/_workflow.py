@@ -52,7 +52,8 @@ def key_lines(lines, name):
     if not lines:
         return []
     col = _key_column(lines[0])
-    key = re.compile(r"^{0}\s*:\s*(.*)$".format(re.escape(name)))
+    # the key may be quoted (`"env":`): YAML reads it as the plain key
+    key = re.compile(r"^(['\"]?){0}\1\s*:\s*(.*)$".format(re.escape(name)))
     out = None
     for n, line in enumerate(lines):
         ind = col if n == 0 else len(line) - len(line.lstrip())
@@ -64,7 +65,7 @@ def key_lines(lines, name):
         text = line[col:] if (n == 0 or ind == col) else None
         m = key.match(text or "")
         if m:
-            inline = m.group(1)
+            inline = m.group(2)
             out = [] if re.match(r"^[|>][-+0-9]*\s*$", inline) else [inline]
     return out or []
 

@@ -1291,6 +1291,15 @@ class ExpressionIsGenerated(unittest.TestCase):
                   "        run: echo \"${{ github.sha }} $TITLE\"\n")
         self.assertEqual(expr.verdict(self.WF.format(inline), "run", "S"), 1)
 
+    def test_quoted_env_key_is_read(self):
+        # a quoted `"env":` is the same key as the plain one
+        for q in ('"env"', "'env'"):
+            bad = ("      - name: S\n"
+                   "        " + q + ":\n"
+                   "          TITLE: ${{ github.event.issue.title }}\n"
+                   "        run: echo \"${{ github.sha }} $TITLE\"\n")
+            self.assertEqual(expr.verdict(self.WF.format(bad), "run", "S"), 1)
+
     def test_run_block_comment_line_is_scanned(self):
         # A `#` line inside the run block is script text GitHub still
         # expands, so it is scanned.
