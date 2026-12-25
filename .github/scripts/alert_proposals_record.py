@@ -159,13 +159,17 @@ def main(argv=None, env=None):
         status = 1
         unpublished = sum(o["outcome"] == "publish-failed" for o in outcomes)
         if n["failures"] > unpublished:
-            note += ("**FAILED**: {0} class(es) got no usable proposal; each "
-                     "is retried once, then settled as needs the "
+            # `failure` also covers a branch publish may not push (T-MF161)
+            # and a publish that never finished (missing_outcomes).
+            note += ("**FAILED**: {0} class(es) counted as failed (no usable "
+                     "or proven proposal, a branch that moved or holds "
+                     "another commit, or an unfinished publish); each is "
+                     "retried once, then settled as needs the "
                      "owner\n".format(n["failures"] - unpublished))
         if unpublished:
-            note += ("**FAILED**: {0} class(es) could not be published; no "
-                     "failure is counted and each is retried on the next "
-                     "run\n".format(unpublished))
+            note += ("**FAILED**: {0} class(es) could not be published (a "
+                     "git or gh call failed); no failure is counted and "
+                     "each is retried on the next run\n".format(unpublished))
     emit(alert_proposal.assert_no_alert_numbers(
         render(n, sel["skipped"]) + note), env)
     return status

@@ -1766,9 +1766,13 @@ class Record(unittest.TestCase):
         # The summary's promise matches the record: a `failure` is counted
         # and settles on the second; a `publish-failed` changes no record.
         for bad, says, states in (
-                ("failure", "settled as needs the owner",
+                # T-MF161: a foreign commit or a lost lease is a `failure`.
+                ("failure", "a branch that moved or holds another commit, "
+                 "or an unfinished publish); each is retried once, then "
+                 "settled as needs the owner",
                  {a["class_key"]: "settled", b["class_key"]: "failed"}),
-                ("publish-failed", "no failure is counted",
+                ("publish-failed", "(a git or gh call failed); no failure is "
+                 "counted",
                  {a["class_key"]: "settled"})):
             record, summ = self._run_record(
                 [a, b], [outcome(a, "needs-owner"), outcome(b, bad)], rc=1)
@@ -1794,6 +1798,10 @@ class Record(unittest.TestCase):
                               for e in record["classes"]],
                              [(c["class_key"], want)])
             self.assertIn("- failures: 1", summ)
+            # The summary names this cause: the class may well have had a
+            # usable proposal, and the failure is counted.
+            self.assertIn("an unfinished publish", summ)
+            self.assertNotIn("no failure is counted", summ)
 
     def test_malformed_record_entry_is_dropped_and_reported(self):
         # T-MF120: the record step names a dropped entry in its summary.
