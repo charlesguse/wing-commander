@@ -282,16 +282,15 @@ def check_signals(sx):
 def stub_script(scenario):
     arms = []
     for fail in scenario.get("fail", []):
-        if fail.get("overcap"):
-            body = "    printf '%s\\n' '{\"total_count\":1000,\"workflow_runs\":[]}'\n"
-        else:
-            body = harness.gh_error_stub_arm("*{0}*".format(fail["match"]), fail.get("status", 500),
-                                             fail.get("message", "Server Error"))
+        body = harness.gh_error_stub_arm("*{0}*".format(fail["match"]), fail.get("status", 500),
+                                         fail.get("message", "Server Error"))
         arms.append("  *{0}*)\n{1}    ;;\n".format(fail["match"], body))
-    for fresh in scenario.get("fresh_runs", []):
-        arms.append("  *actions/workflows/{0}/*)\n    printf '%s\\n' '{{\"total_count\":1,\"workflow_runs\":"
-                    "[{{\"id\":1,\"event\":\"schedule\",\"conclusion\":\"success\",\"run_started_at\":\"{1}\","
-                    "\"created_at\":\"{1}\"}}]}}'\n    ;;\n".format(fresh, scenario["fresh_at"]))
+    # `busy_runs`: more runs than one page holds, so fetch_runs() asks per conclusion.
+    for names, total in ((scenario.get("fresh_runs", []), 1), (scenario.get("busy_runs", []), 5000)):
+        for name in names:
+            arms.append("  *actions/workflows/{0}/*)\n    printf '%s\\n' '{{\"total_count\":{2},\"workflow_runs\":"
+                        "[{{\"id\":1,\"event\":\"schedule\",\"conclusion\":\"success\",\"run_started_at\":\"{1}\","
+                        "\"created_at\":\"{1}\"}}]}}'\n    ;;\n".format(name, scenario["fresh_at"], total))
     return ("#!/usr/bin/env bash\ncase \"$*\" in\n"
             "  *rate_limit*) printf '{\"resources\":{\"core\":{\"remaining\":%s}}}\\n' '" + str(
                 scenario.get("rate_remaining", 5000)) + "' ;;\n"
@@ -1000,6 +999,76 @@ def check_cron_forms_and_bounded_reads():
     return problems
 
 
+def check_bounded_run_reads():
+    """#889, 2026-12-07 on: fetch_runs() reads a bounded number of pages
+    however many runs a workflow has, and its rows still give the state the
+    whole history gives. `history` is a workflow with thousands of skipped
+    runs over its few real ones, served as the API serves it: newest first,
+    100 a page, by `status` and `event`."""
+    problems = []
+    now = fh.parse_time("2026-11-20T12:00:00Z")
+    start = now - datetime.timedelta(days=31)
+    calls = []
+
+    def serve(history):
+        def gh(path):
+            calls.append(path)
+            q = dict(re.findall(r"[?&](\w+)=([^&]*)", path))
+            since, until = q["created"].split("..")
+            rows = [r for r in history if q["status"] in ("completed", r["conclusion"])
+                    and q.get("event") in (None, r["event"]) and since <= r["created_at"] <= until]
+            page = int(q.get("page", 1))
+            return {"total_count": len(rows), "workflow_runs": rows[100 * (page - 1):100 * page]}
+        return gh
+
+    def history(*real):
+        """6,000 skipped runs, one every 5 minutes, and `real`: (hours ago,
+        conclusion[, event])."""
+        rows = [(n / 12.0, "skipped", "issue_comment") for n in range(6000)]
+        rows += [(r + ("workflow_dispatch",))[:3] for r in real]
+        out = []
+        for n, (hours, conclusion, event) in enumerate(sorted(rows)):
+            at = fh.fmt_time(now - datetime.timedelta(hours=hours))
+            out.append({"id": n, "event": event, "conclusion": conclusion, "run_started_at": at, "created_at": at})
+        return out
+
+    ref, entry = {"file": "w.yml", "cadence": "event"}, {"name": "f"}
+    unset = {"name": "f", "requires_var": "WING_COMMANDER_X"}
+    old_failures = [(300 + n, "failure") for n in range(3)]
+    for label, real, who, want in (
+            ("one success under thousands of skipped runs", [(400, "success")], entry, "healthy"),
+            ("three failures of three kinds, newer than any success",
+             [(200, "timed_out"), (201, "startup_failure"), (202, "failure"), (203, "success")], entry, "failing"),
+            ("a success newer than three failures", [(200, "success")] + old_failures, entry, "healthy"),
+            ("only skipped and cancelled runs", [(250, "cancelled")], entry, "idle"),
+            ("every run skipped with its variable unset", [], unset, "not configured"),
+            ("a cancelled run among skipped ones with its variable unset", [(500, "cancelled")], unset, "idle")):
+        del calls[:]
+        full = history(*real)
+        ctx = {"vars_set": {"WING_COMMANDER_X": False}}
+        rows = fh.fetch_runs(serve(full), "own/repo", "w.yml", start, now)
+        state, detail = fh.classify_workflow(ref, who, {"runs": rows, "interval_hours": None}, ctx, now)
+        whole = [{"started_at": r["run_started_at"], "conclusion": r["conclusion"]} for r in full]
+        all_state, all_detail = fh.classify_workflow(ref, who, {"runs": whole, "interval_hours": None}, ctx, now)
+        same = {k: detail[k] == all_detail[k] for k in ("last_success", "last_failure", "last_run")}
+        if state != want or all_state != want or not all(same.values()):
+            problems.append("bounded run read, {0}: {1!r} against {2!r} from every run, expected {3!r}; "
+                            "dates agree {4}".format(label, state, all_state, want, same))
+        if len(calls) > 9:
+            problems.append("bounded run read, {0}: {1} calls, expected at most 9".format(label, len(calls)))
+    del calls[:]
+    one_page = history()[:3]
+    if len(fh.fetch_runs(serve(one_page), "own/repo", "w.yml", start, now)) != 3 or len(calls) != 1:
+        problems.append("bounded run read: a workflow with one page of runs took {0} calls".format(len(calls)))
+    # Only the named events' runs count, asked of the API and not dropped
+    # from a cut-off page afterwards.
+    rows = fh.fetch_runs(serve(history((100, "success", "push"), (90, "failure", "pull_request"))),
+                         "own/repo", "w.yml", start, now, ["schedule", "push"])
+    if [(r["event"], r["conclusion"]) for r in rows] != [("push", "success")]:
+        problems.append("bounded run read: events [schedule, push] gave {0}".format(rows[:3]))
+    return problems
+
+
 def check_schedule_and_comment_reads():
     """The schedule read takes only on.schedule, the not-running threshold has
     a floor and is never longer than the run read, and a long comment thread
@@ -1239,6 +1308,7 @@ def main():
     problems += check_board_status_updated_line()
     problems += check_paged_signal_reads()
     problems += check_schedule_and_comment_reads()
+    problems += check_bounded_run_reads()
     problems += check_multi_workflow_callouts()
     with open(os.path.join(REPO, ".github", "workflows", "finalize.yml"), encoding="utf-8") as fp:
         finalize_text = fp.read()

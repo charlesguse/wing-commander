@@ -229,8 +229,13 @@ def render_half():
           stuck_rows(loop_line("2026-09-30T01:22:50Z", board_loop_paused="true")) == [])
     for step in ("awaiting-merge", "handed-over"):
         waiting = loop_line("2026-09-30T01:22:50Z", step=step)
-        check("a line at {0} waits for its PR's merge, not for a stuck loop".format(step),
-              stuck_rows(waiting) == [] and "has not moved since" not in bs.render(waiting), bs.render(waiting))
+        rows = stuck_rows(waiting)
+        check("a line at {0} waits on the owner to merge its PR, not for a stuck loop".format(step),
+              len(rows) == 1 and "merge or close PR #7" in rows[0][1] and rows[0][2] == "1d"
+              and "The board loop waits for a person's merge on line `bl-0a1b2c3d`" in bs.render(waiting)
+              and "has not moved since" not in bs.render(waiting), bs.render(waiting))
+        check("a line at {0} waits on the owner while the loop is paused too".format(step),
+              len(stuck_rows(loop_line("2026-09-30T01:22:50Z", step=step, board_loop_paused="true"))) == 1)
     check("a line with no readable marker time is not listed as stuck",
           stuck_rows(loop_line(None)) == [] and stuck_rows(loop_line("soon")) == [])
     import board_backlog_edit as bbe
@@ -244,6 +249,29 @@ def render_half():
           and "204 KB" in near[0][1] and "256 KB" in near[0][1], near)
     check("a backlog body well under the limit is not listed", size_rows(int(bbe.BODY_LIMIT_BYTES * 0.8)) == []
           and size_rows(None) == [])
+    # #889, 2026-12-07 on: feature health did not build, and the only sign was
+    # a notice at the end of this report.
+    def report_rows(status, last_good, key="feature_health"):
+        rows = bs.classify(dict(SNAP, **{key: {"status": status, "last_good_at": last_good}}))["owner"]
+        return [row for row in rows if row[0].endswith("report")]
+
+    for key, workflow in (("feature_health", "wing-commander-feature-health.yml"),
+                          ("proof_list", "wing-commander-proof-list.yml"),
+                          ("merge_evidence", "wing-commander-merge-evidence.yml")):
+        got = report_rows("failed", "2026-09-20T06:29:00Z", key)
+        check("a {0} report that stopped building waits on the owner, naming its workflow and last good "
+              "build".format(key), len(got) == 1 and "`{0}`".format(workflow) in got[0][1]
+              and "2026-09-20" in got[0][1] and got[0][2] == "11d", got)
+    check("a stale report and one with no good build in the runs read are listed too",
+          len(report_rows("stale", "2026-09-20T06:29:00Z")) == 1
+          and len(report_rows("failed", "not found in the last 31 days")) == 1
+          and "stopped: no good build in the last 31 days," in report_rows(
+              "failed", "not found in the last 31 days")[0][1])
+    check("a second bad night in a row is listed", len(report_rows("failed", "2026-09-29T06:29:00Z")) == 1)
+    check("one bad night, a paused, built or never-built report and an unread history are not listed",
+          not any(report_rows(*case) for case in (
+              ("failed", "2026-09-30T06:29:00Z"), ("paused", "2026-09-20T06:29:00Z"),
+              ("built", "2026-09-20T06:29:00Z"), ("never", "never"), ("unreadable", "unknown"))))
     outside = bs.render(dict(SNAP, maintenance=dict(SNAP["maintenance"], outside=[
         {"id": "bl-0b0b0b0b", "text": "session work", "detail": ""}])))
     check("a line claimed outside the loop is listed with the release command's id (specs/139 FR-003)",
