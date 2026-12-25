@@ -613,6 +613,20 @@ EXEMPT_JOBS = {
         decided_by=(1610,),
         condition=_credential_free_ok,
     ),
+    # Spec 152, FR-010: the diagnosis agent holds the model credential only.
+    (".github/workflows/wing-commander-feature-diagnosis.yml", "agent"): ExemptionEntry(
+        reason=(
+            "credential-free agent job (permissions: contents: read, no App "
+            "token minted) -- nothing to re-mint or refresh after the agent "
+            "(spec 152, FR-010)"),
+        issue=(),
+        permanent=True,
+        permanent_reason=(
+            "The diagnosis agent holds no write credential by design; "
+            "a credential-free job has no stale credential."),
+        decided_by=(1653,),
+        condition=_credential_free_ok,
+    ),
     (".github/workflows/cleanup.yml", "teardown-done"): ExemptionEntry(
         reason=(
             "wall-clock bound (timeout-minutes: 10) instead of the full "

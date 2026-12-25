@@ -314,6 +314,109 @@ def check_stale(problems):
         problems.append("stale/no-updated-line: must not guess from updated_at")
 
 
+def check_enrich(problems):
+    """FR-004: the quiet and unreadable evidence reaches the due entry from the
+    reports, not from placeholders."""
+    reports = [{"date": "2026-12-25", "states": {"a": {"state": "quiet", "reason": "last output 2026-12-20"},
+                                                 "b": {"state": "unreadable", "reason": "no build line"}}},
+               {"date": "2026-12-24", "states": {"a": {"state": "quiet", "reason": "x"},
+                                                 "b": {"state": "unreadable", "reason": "y"}}}]
+    reports[1]["states"].pop("b")  # readable (not called out) in the older report
+    due = fd.enrich_due([{"feature": "a", "state": "quiet"}, {"feature": "b", "state": "unreadable"}], reports)
+    if due[0].get("last_signal") != "last output 2026-12-20":
+        problems.append("enrich/quiet: last_signal is {0!r}".format(due[0].get("last_signal")))
+    if due[1].get("last_readable_build") != "2026-12-24" or due[1].get("reason_text") != "no build line":
+        problems.append("enrich/unreadable: {0}".format(due[1]))
+    both = fd.enrich_due([{"feature": "b", "state": "unreadable"}],
+                         [reports[0], {"date": "2026-12-24", "states": {"b": {"state": "unreadable", "reason": ""}}}])
+    if "last_readable_build" in both[0]:
+        problems.append("enrich/unreadable: invented a readable build when none was read")
+
+
+def check_runtime(problems):
+    """FR-007, FR-010, FR-015: drive cmd_due, cmd_post and cmd_stale_check
+    through a stubbed `gh`, so the markers read, the episode file write, the
+    backlog edit and the Roadmap comment run before the first live run."""
+    import base64
+    import tempfile
+    import board_backlog_edit as bbe
+    registry = json.loads(open(os.path.join(HERE, "feature-health-registry.json"), encoding="utf-8").read())
+    feature = next(e["name"] for e in registry if e["name"] != fd.BOARD_LOOP)
+    repo = "own/repo"
+    state = {"comments": {1: [], 3: []}, "file": None, "backlog": "# Backlog\n", "cid": 0, "puts": 0}
+    old_updated = "Updated 2026-12-20 10:00 UTC by the daily `board-status` job"
+    issues = [{"number": 1, "title": "Board status", "body": old_updated},
+              {"number": 2, "title": "Maintenance backlog", "body": ""},
+              {"number": 3, "title": "Roadmap", "body": ""}]
+
+    def gh(path, method=None, fields=None):
+        if "labels=disposition:tracking" in path:
+            return issues
+        m = re.search(r"/issues/comments/(\d+)$", path)
+        if m and method == "PATCH":
+            for lst in state["comments"].values():
+                for c in lst:
+                    if c["id"] == int(m.group(1)):
+                        c["body"] = fields["body"]
+            return {}
+        m = re.search(r"/issues/(\d+)/comments", path)
+        if m:
+            lst = state["comments"].setdefault(int(m.group(1)), [])
+            if method == "POST":
+                state["cid"] += 1
+                lst.append({"id": state["cid"], "body": fields["body"], "html_url": "https://example.test/c-{0}".format(state["cid"])})
+                return lst[-1]
+            return list(lst)
+        if "/contents/episodes.json" in path:
+            if method == "PUT":
+                state["puts"] += 1
+                state["file"] = base64.b64decode(fields["content"]).decode()
+                return {}
+            if state["file"] is None:
+                raise RuntimeError("HTTP 404: Not Found")
+            return {"content": base64.b64encode(state["file"].encode()).decode(), "sha": "s{0}".format(state["puts"])}
+        if "/workflows/" in path and "/runs" in path:
+            return {"workflow_runs": [{"id": 1, "created_at": "2026-12-25T05:00:00Z", "run_started_at": "2026-12-25T05:00:00Z"}]}
+        raise AssertionError("runtime fixture has no response for {0}".format(path))
+
+    failing = {"feature": {"state": "failing", "reason": ""}}
+    failing = {feature: failing["feature"]}
+    reports = [{"date": "2026-12-25", "states": failing}, {"date": "2026-12-24", "states": failing}]
+    saved = (fd.gh_json, fd.read_reports, fd.utcnow, bbe.gh_fetch, bbe.gh_write)
+    fd.gh_json, fd.read_reports = gh, lambda g, r, limit=2: reports
+    fd.utcnow = lambda: datetime.datetime(2026, 12, 25, 12, 0)
+    bbe.gh_fetch = lambda issue: state["backlog"]
+    bbe.gh_write = lambda issue, body: state.__setitem__("backlog", body)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            due_p, ev_p, out_p = (os.path.join(tmp, n) for n in ("due.json", "ev.json", "status.json"))
+            if fd.cmd_due({"--out": due_p}, repo, {}) != 0:
+                problems.append("runtime/due: non-zero exit")
+            due = json.load(open(due_p, encoding="utf-8"))
+            if [d["feature"] for d in due["due"]] != [feature] or not due["agent_may_run"]:
+                problems.append("runtime/due: expected one due feature {0}, got {1}".format(feature, due["due"]))
+            fd.cmd_post({"--due": due_p, "--evidence": ev_p, "--agent": os.path.join(tmp, "none"), "--status": out_p},
+                        repo, {"GITHUB_REPOSITORY_OWNER": "owner"})
+            records = [c for c in state["comments"][1] if fd.RECORD_MARKER in c["body"]]
+            if len(records) != 1 or "<!-- {0}:{1}:".format(fd.RECORD_MARKER, feature) not in records[0]["body"]:
+                problems.append("runtime/post: {0} record(s) on the Board status issue".format(len(records)))
+            if "diagnosis: {0}".format(feature) not in state["backlog"]:
+                problems.append("runtime/post: the Maintenance backlog line was not written")
+            saved_eps = json.loads(state["file"] or "{}").get("episodes", {})
+            if not (saved_eps.get(feature) or {}).get("diagnosed"):
+                problems.append("runtime/post: the episode record does not show the feature diagnosed")
+            fd.cmd_due({"--out": due_p}, repo, {})
+            if json.load(open(due_p, encoding="utf-8"))["due"]:
+                problems.append("runtime/due: a second run over the same inputs is due again")
+            fd.cmd_stale_check({}, repo, {})
+            fd.cmd_stale_check({}, repo, {})
+            stale = [c for c in state["comments"][3] if fd.STALE_MARKER in c["body"]]
+            if len(stale) != 1:
+                problems.append("runtime/stale-check: {0} Roadmap comment(s), want exactly 1".format(len(stale)))
+    finally:
+        fd.gh_json, fd.read_reports, fd.utcnow, bbe.gh_fetch, bbe.gh_write = saved
+
+
 def check_single_home(problems):
     """Shared logic has one home: the backlog line is written only through
     board_backlog_edit.py, the switch rule is wc_board_status's, and the cost
@@ -441,7 +544,7 @@ def self_check(problems):
 def main():
     problems = []
     for check in (check_sequences, check_evidence, check_episodes, check_agent, check_stale,
-                  check_single_home, check_board_status, check_workflow, self_check):
+                  check_enrich, check_runtime, check_single_home, check_board_status, check_workflow, self_check):
         try:
             check(problems)
         except Exception as exc:  # noqa: BLE001 -- a crashing check is a finding

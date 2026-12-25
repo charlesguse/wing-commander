@@ -182,6 +182,26 @@ def compute_due(episodes, reports, stale, fresh=False):
     return due
 
 
+def enrich_due(due, reports):
+    """Put the report-derived evidence on each due entry (FR-004), in place.
+    `reports` is newest first. `reason_text` and `last_signal` come from the
+    feature's call-out line in the newest report (a quiet feature's reason
+    names its last output signal); `last_readable_build` is the date of the
+    newest report in which the feature was not called out *unreadable*, and
+    is left unset when no report read shows that."""
+    for d in due:
+        name = d["feature"]
+        newest = (reports[0]["states"].get(name) or {}) if reports else {}
+        d["reason_text"] = newest.get("reason", "")
+        if d.get("state") == "quiet" and d["reason_text"]:
+            d["last_signal"] = d["reason_text"]
+        for r in reports:
+            if called_out(r, name) != "unreadable":
+                d["last_readable_build"] = r["date"]
+                break
+    return due
+
+
 def plan_run(raw_episodes, markers_status, reports, stale, paused=False, fresh=False,
              last_good_run=None, today="1970-01-01"):
     """The whole `due` decision. Returns {"skip": None | {"why", "last_good_run"},
@@ -732,8 +752,7 @@ def cmd_due(a, repo, environ):
     registry = _read_json(os.path.join(HERE, "feature-health-registry.json"))
     for d in plan["due"]:
         d["workflow_or_stage"] = next((w["file"] for e in registry if e["name"] == d["feature"] for w in e["workflows"]), "")
-        for r in reports[:1]:
-            d["reason_text"] = (r["states"].get(d["feature"]) or {}).get("reason", "")
+    enrich_due(plan["due"], sorted((r for r in reports if r), key=lambda r: r["date"], reverse=True))
     plan["agent_features"] = pick(plan["due"])
     plan["agent_may_run"] = bool(plan["due"]) and not plan["paused"]
     if plan["agent_may_run"]:
