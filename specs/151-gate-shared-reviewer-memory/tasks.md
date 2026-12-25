@@ -1,0 +1,105 @@
+# Tasks: Lifecycle review gate on the shared reviewer's memory
+
+**Input**: Design documents from `specs/151-gate-shared-reviewer-memory/` (plan.md, spec.md, data-model.md, contracts/final-round.md, research.md, quickstart.md)
+
+**Tests**: Requested by the spec (FR-005, FR-011, FR-015, SC-001..SC-005 each name a seeded or failing-without-fix test). Test tasks come before the code they cover; each must fail before the code lands.
+
+**Organization**: By user story. Paths: scripts in `.github/scripts/`, tests in `.github/scripts/tests/`, workflows in `.github/workflows/`.
+
+Guidance (prose, not tasks): the implement stage runs only the gates for the files it changed, by name (`python .github/scripts/run-local-gates.py <name>`); workflow comments are byte-compared by gates, so treat comment edits as code edits. A change to a workflow `if:` also warrants the `review-step-gating` skill.
+
+## Phase 1: Setup
+
+- [ ] T001 Read `.github/scripts/wc_shared_review.py`, `.github/scripts/wc_convergence.py`, `.github/scripts/wc_approval_point.py`, `.github/workflows/lifecycle-review-gate.yml` and `.github/workflows/shared-pr-reviewer.yml`, and list in `specs/151-gate-shared-reviewer-memory/research.md` (append a "Touch points" section) every function and step that computes finding identity, round records or budget for the gate
+
+## Phase 2: Foundational (blocks all stories)
+
+- [ ] T002 Add `FINAL_BUDGET = 5` as the single constant for the `final` kind and `final` to `RUNNABLE_KINDS` in `.github/scripts/wc_shared_review.py`, keeping `WING_COMMANDER_SHARED_REVIEW_ROUND_BUDGET` fix-only (FR-001, FR-011; data-model.md `Round budget`)
+- [ ] T003 Extend the round-record writer/reader in `.github/scripts/wc_shared_review.py` with the final-kind fields from data-model.md: `Round record (final).purpose`, `purpose_version`, `gate_suite`, `fresh_memory`, `premove_rounds`, `premove_stop_fp`, with `verdict` values and finding `status` values as defined in data-model.md; fix-PR records unchanged
+
+**Checkpoint**: final kind is runnable and its record can be carried.
+
+## Phase 3: User Story 1 - Reworded or refuted finding is not raised as new (P1) 🎯 MVP
+
+**Goal**: Final PRs carry findings round to round with identity across rewording and recorded dismissals.
+
+**Independent Test**: Seeded replay of #1557's three findings gives one identity; uncited overlapping-range variant gets a new id with "possible repeat of <id>".
+
+- [ ] T004 [P] [US1] Write failing test for the #1557 replay (cited → one identity in 3 records; uncited overlapping range → new id plus possible-repeat flag) in `.github/scripts/tests/test_shared_review_final_memory.py` (SC-001)
+- [ ] T005 [P] [US1] Write failing tests for dismissed-stays-dismissed on re-raise, resolved-not-dropped, and dismissal-shaped PR comments leaving the open set unchanged, in `.github/scripts/tests/test_shared_review_final_memory.py` (SC-004, FR-002)
+- [ ] T006 [US1] Make the shared reviewer's carry-forward, identity, TRANSITIONS and dismissal handling apply to kind `final` in `.github/scripts/wc_shared_review.py` (FR-002)
+- [ ] T007 [US1] Add the checking-job-only dismissal rule and the refusal of a non-empty `dismissals` input for `final` in `prepare` of `.github/workflows/shared-pr-reviewer.yml`, with a run-summary line, no agent run, no record (FR-006)
+- [ ] T008 [US1] Dismiss findings citing only the lifecycle's own spec.md/plan.md/tasks.md/research.md (contracts excluded) in `.github/scripts/wc_shared_review.py`, exempting the approval-point finding (spec Edge Cases, FR-014)
+
+**Checkpoint**: US1 tests pass.
+
+## Phase 4: User Story 2 - A final PR can reach a clean round (P1)
+
+**Goal**: Purpose question over every FR, deterministic verdict, approval-point finding.
+
+**Independent Test**: Seeded PR with met requirements and no defect yields `clean` in one round.
+
+- [ ] T009 [P] [US2] Write failing verdict-order tests for both `fix` and `final` kinds (unmet requirement → `findings` before missing code run → `incomplete`; failed agent job → `incomplete` first) in `.github/scripts/tests/test_shared_review_verdict.py` (FR-015)
+- [ ] T010 [P] [US2] Write failing tests for the `final` clean rule (upheld purpose and zero open in-scope → `clean`; one open `upheld` or `reopened` finding → `findings`; unreadable spec → `undetermined`; no purpose source never `clean`), deferral rules (`[maintainer]` unchecked task plus checker agreement → deferred; tag alone or unnamed requirement → unmet) and gate-suite result recorded, in `.github/scripts/tests/test_shared_review_verdict.py` (SC-002, FR-004, FR-005)
+- [ ] T011 [P] [US2] Write failing tests for the approval-point finding: stable id, open while check fails (including unrecoverable text), not dismissible or resolvable by agent output, folded once per unchecked task and again on recurrence, in `.github/scripts/tests/test_final_approval_point_finding.py` (FR-014, FR-007)
+- [ ] T012 [US2] Correct `compute_verdict` order for every kind and add the `final` clean rule per contracts/final-round.md in `.github/scripts/wc_shared_review.py` (FR-005, FR-015)
+- [ ] T013 [US2] Implement purpose-source recovery in `.github/scripts/wc_shared_review.py`: series layout via `wc_approval_point.py` verification of the merged draft spec PR, main layout via the merge base; record `Round record (final).purpose_version`; PR description presented only as the author's claim (FR-003)
+- [ ] T014 [US2] Build the purpose question over every functional requirement of the approved spec, including the deferral rule and the record's `deferred[]`/`unmet[]`, in `.github/scripts/wc_shared_review.py` and the reviewer prompt used by `.github/workflows/shared-pr-reviewer.yml` (FR-004)
+- [ ] T015 [US2] Add the deterministic approval-point finding (fixed id, blocking, in scope, agent-immutable) to the round in `.github/scripts/wc_shared_review.py` using `.github/scripts/wc_approval_point.py` (FR-014)
+- [ ] T016 [US2] Record the gate suite's result on the reviewed head and make a missing code run `incomplete` (only after the `findings` check) in `.github/workflows/shared-pr-reviewer.yml` and `.github/scripts/wc_shared_review.py` (FR-005)
+- [ ] T017 [US2] Fold unmet requirements (keyed by requirement id) into `tasks.md` like in-scope findings, with pending folds not re-folded, in the gate's `disposition` step of `.github/workflows/lifecycle-review-gate.yml` and the fold helper it calls (FR-007, FR-012)
+- [ ] T018 [US2] Amend the review-finding line of `specs/137-spec-off-main/contracts/approval-point.md` to drop the round number from the title (FR-014)
+
+**Checkpoint**: US1 and US2 deliver a clean-capable final round (MVP).
+
+## Phase 5: User Story 3 - Old identity and convergence code is gone (P2)
+
+**Goal**: One memory; a gate fails if the old path returns.
+
+**Independent Test**: The new gate passes on the moved gate and fails on a seeded reintroduction.
+
+- [ ] T019 [P] [US3] Write `.github/scripts/verify-lifecycle-gate-single-memory.py` failing when `lifecycle-review-gate.yml` or its helpers compute title-and-file identity (`wc_review_finding_fingerprint.py` use), write gate-own round records, or feed convergence other than from shared records (FR-009, SC-005); register it in `.github/scripts/run-local-gates.py` and `.github/workflows/lint-workflows.yml` as that file's gate list requires
+- [ ] T020 [P] [US3] Write a test with a seeded reintroduction fixture proving T019's gate fails, in `.github/scripts/tests/test_verify_lifecycle_gate_single_memory.py` (SC-005)
+- [ ] T021 [US3] Rewrite the gate's reviewer step in `.github/workflows/lifecycle-review-gate.yml` to dispatch `wing-commander-shared-pr-reviewer.yml` with `kind=final` and read confirmed shared records, and delete the gate's own fingerprint identity, round records and `folded_fingerprints` ledger; dedupe by shared finding id and requirement id (FR-009, FR-012)
+- [ ] T022 [US3] Remove now-unused gate-only code paths from `.github/scripts/wc_convergence.py` and `.github/scripts/wc_review_finding_fingerprint.py` consumers in the gate path, keeping `wc_convergence` as the home of the not-converging rules; `read_round_records` must still never return a shared record (FR-008, FR-009)
+- [ ] T023 [P] [US3] Write failing test that old-gate round records are not read as memory, the first moved round records `fresh_memory`, and only their count (`premove_rounds`) is read, in `.github/scripts/tests/test_final_premove_records.py` (FR-010)
+- [ ] T024 [US3] Implement the pre-move count read (and `premove_stop_fp` for a PR the old gate stopped as not converging, re-arm only) staying readable after the first moved round, in `.github/scripts/wc_shared_review.py` (FR-010)
+- [ ] T025 [P] [US3] Amend `specs/116-review-convergence-analyze/contracts/convergence-signals.md`, `specs/127-shared-pr-reviewer/contracts/round-record.md` and `specs/062-lifecycle-review-gate/contracts/lifecycle-review-gate-workflow.md` to match (FR-009)
+
+## Phase 6: User Story 4 - Not-converging stop and budget still protect spend (P2)
+
+**Goal**: Brake keeps working on shared records; fixed budget of 5; pause refusal; shared model/turn variables.
+
+**Independent Test**: Reworded repeats don't trip the stop; new upheld findings each round do at the same threshold; budget spent gives hand-off.
+
+- [ ] T026 [P] [US4] Write failing tests in `.github/scripts/tests/test_convergence_shared_final.py`: repeats not counted, dismissed-reopened counts new, resolved-reopened and folded-then-still-open are recurrences, attribution rule reads same newly upheld/reopened set, round numbers count shared rounds only, re-arm/growth read `diff_lines`/`diff_fp` with fallback to "head moved" (FR-008)
+- [ ] T027 [P] [US4] Write failing tests in `.github/scripts/tests/test_final_budget_and_pause.py`: budget `pre-move + confirmed >= 5` gives hand-off and no agent; setting `WING_COMMANDER_SHARED_REVIEW_ROUND_BUDGET` to another value leaves a `final` round stopping at 5; pause by either switch refuses in `prepare` with no record and no budget change; gate switch does not stop a fix round; the scenario of 2 pre-move rounds shows budget 3 and 4 while round numbers are 1 and 2 (FR-011, FR-016)
+- [ ] T028 [US4] Make `wc_convergence` read shared round records for `final` PRs with the FR-008 counting rules and carry `diff_lines`/`diff_fp` into the final round record, measured by `wc_convergence`'s own functions, in `.github/scripts/wc_convergence.py` and `.github/scripts/wc_shared_review.py`
+- [ ] T029 [US4] Implement the single-sourced budget check (hand-off record, no agent run) used by `prepare`, the hand-off and the gate's re-selection, in `.github/scripts/wc_shared_review.py`, `.github/workflows/shared-pr-reviewer.yml` and `.github/workflows/lifecycle-review-gate.yml` (FR-011)
+- [ ] T030 [US4] Refuse `final` rounds in `prepare` while `WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED` or `WING_COMMANDER_SHARED_REVIEWER_PAUSED` is set, naming the switch; the gate treats the PR as paused, in `.github/workflows/shared-pr-reviewer.yml`, `.github/workflows/wing-commander-shared-pr-reviewer.yml` and `.github/workflows/lifecycle-review-gate.yml` (FR-016)
+- [ ] T031 [US4] Point `final` rounds at the shared find/check model and turn variables (Sonnet, 40 turns) and remove every read of `WING_COMMANDER_LIFECYCLE_REVIEW_GATE_MODEL` from `.github/workflows/lifecycle-review-gate.yml`; amend the model and turn lines of `specs/062-lifecycle-review-gate/contracts/review-and-findings.md` (FR-017)
+
+## Phase 7: Polish and cross-cutting
+
+- [ ] T032 [P] Update `docs/reference.md` and `docs/setup.md` for the fixed 5 budget versus `WING_COMMANDER_SHARED_REVIEW_ROUND_BUDGET`, runnable kinds, not-converging count, what each pause switch stops, the final round's model/turn limits and the retirement of `WING_COMMANDER_LIFECYCLE_REVIEW_GATE_MODEL` (FR-013, FR-017)
+- [ ] T033 Run the gates for the changed files by name via `python .github/scripts/run-local-gates.py <name>` (including `verify-lifecycle-gate-single-memory` and any docs/reference and comment-pointer gates) and fix failures
+- [ ] T034 Walk `specs/151-gate-shared-reviewer-memory/quickstart.md` against the seeded fixtures and correct any step that no longer matches
+
+## Phase 8: Maintainer follow-up
+
+- [ ] T035 [maintainer] After merge, re-drive one lifecycle final-PR review via `gh workflow run` on the wrapper that can dispatch it and record on the PR that the `final` round took the shared path (post-merge proof)
+- [ ] T036 [maintainer] Count clean rounds among the first 10 final PRs reviewed after the move and record the result against SC-003
+
+## Dependencies and execution order
+
+- Phase 1 → Phase 2 → stories. US1 and US2 can proceed together after Phase 2 but both edit `wc_shared_review.py` (serialize T006/T008/T012-T016).
+- US3 (T021, T022) depends on US1 and US2 working; US4 depends on T002, T003 and T028 on T022.
+- T032-T034 last; T035-T036 after merge.
+
+## Parallel opportunities
+
+- T004, T005 together; T009, T010, T011 together; T019, T020, T023, T025 together; T026, T027 together.
+
+## Implementation strategy
+
+MVP = Phases 1-4 (US1 + US2): a final round with memory that can reach `clean`. Then US3 (remove old code, add gate), US4 (brake, budget, pause, variables), then docs and maintainer proof.
