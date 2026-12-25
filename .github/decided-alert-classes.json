@@ -1,1 +1,9 @@
-[]
+[
+  {
+    "id": "no-actions-cache",
+    "rule_id": "actions/cache-poisoning/poisonable-step",
+    "precondition": ["python3", ".github/scripts/preconditions/no_actions_cache.py"],
+    "reason": "false positive",
+    "note": "no-actions-cache: no workflow file in this repository restores or saves an Actions cache; a precondition proves it on main. CodeQL's default setup keeps its own cache, which this does not cover. Revisit if a cache is added."
+  }
+]
