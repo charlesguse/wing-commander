@@ -207,3 +207,8 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 - [x] MF-025 (FR-005) Gate the agent-output upload step on `steps.agent-verdict.outputs.verdict == 'healthy'`, so an agent that wrote its file and then failed produces no cause (run the `review-step-gating` skill on this `if:` change).
 - [x] MF-026 Extend `verify-feature-diagnosis.py` to fail on a `Write(<path>)` allow rule and on an upload not conditioned on a healthy agent verdict, with tests that fail without the fix.
 - [x] MF-027 Confirm the `stage-interfaces.md` contract row already says `Edit(...)` and matches; fix `lint-shard-2` (Gate 27) red on 6a1e1fd6 and run the affected gates by name.
+
+## Phase 20: Maintainer Feedback (round 11)
+
+- [ ] MF-028 (FR-004, FR-012) In `gather_one()`, for a stale builder read further run pages back to the last good build date from `read_builders()`, with a bound. Take the first bad run, last good run and commit range from there. When the bound is hit first, label it "oldest failing run read", not "First bad run".
+- [ ] MF-029 Add a case in `verify-feature-diagnosis.py` that fails without the MF-028 fix.
