@@ -59,7 +59,7 @@ A final PR whose remaining findings are all resolved or dismissed, and whose pur
 
 1. **Given** a final PR that meets the requirements its purpose question covers and has no in-scope finding open (`upheld` or `reopened`), whether or not any such finding's failing case was shown reachable, **When** a round runs, **Then** the verdict is `clean`; one open in-scope finding of either kind makes it `findings`.
 2. **Given** a final PR with one requirement in scope of the purpose question not met, **When** a round runs, **Then** the verdict is `findings`, naming that requirement.
-3. **Given** a round in which the purpose question cannot be answered (spec text unreadable, no `tasks.md`), **When** the round ends, **Then** the verdict is `undetermined`, never `clean`.
+3. **Given** a round in which the purpose question cannot be answered (spec text unreadable, no `tasks.md`), **When** the round ends, **Then** the verdict is `undetermined` unless an open in-scope finding (the approval-point finding included, FR-014) makes it `findings` (FR-005), and never `clean`.
 4. **Given** a final PR whose only unmet requirement is named by an unchecked `[maintainer]` task and the checking job agrees it cannot be met before the merge, **When** a round runs, **Then** that requirement is recorded as deferred, the round record lists the deferral, and the verdict can be `clean`.
 5. **Given** a final PR with a requirement that carries a `[maintainer]` task but that the branch could have built, or a requirement no task names and the change does not meet, **When** a round runs, **Then** the verdict is `findings`, naming that requirement.
 6. **Given** a round whose own code run returns no result, **When** the round ends, **Then** the verdict is `findings` if an in-scope finding is open or a requirement is unmet, and otherwise `incomplete` (spec 127 FR-014's order); when the code run does return, the record states the gate suite's result on the head reviewed.
@@ -155,3 +155,8 @@ The owner keeps the guard that stops a final PR from consuming rounds without pr
 - Old gate round records are not migrated (FR-010): their fingerprint identity cannot be mapped onto the shared reviewer's identity reliably, and a fresh memory per PR costs at most one round.
 - Turning on `WING_COMMANDER_LIFECYCLE_AUTO_MERGE` remains the owner's decision after this lands; this feature only removes the blocker.
 - Spec, plan and board-loop review moves remain separate proposals.
+
+[NEEDS CLARIFICATION: With the gate's own round records removed, where do the not-converging stop's re-arm fingerprint (#994) and growth's stored diff size come from?]
+[NEEDS CLARIFICATION: How does the shared reviewer handle a final-kind dispatch that carries a non-empty `dismissals` input?]
+[NEEDS CLARIFICATION: Is the approval-point finding folded into tasks.md once (FR-007 applied to its stable identity) or re-folded each round as spec 137's contract intends?]
+[NEEDS CLARIFICATION: For a final PR in flight when the move merges, do its earlier gate rounds count against the 5-round budget?]
