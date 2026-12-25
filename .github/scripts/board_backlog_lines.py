@@ -592,15 +592,36 @@ STOOD_DOWN_STEP = "stood-down"
 
 
 def _line_markers(comments, bot_login):
-    """{line_id: newest loop-authored line marker} on the backlog issue."""
+    """{line_id: newest loop-authored line marker} on the backlog issue.
+
+    The prove job's markers name no PR (board-loop.yml writes `pr` null on
+    them), so a prove or proven marker takes the PR of the qualifying marker
+    before it. Without that a merged line whose tick was lost could never be
+    recovered: from 2026-12-22 the loop resumed one such line every hour, at
+    a step no job works, and every run ended green (#889)."""
     import os
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import board_item_marker as bim
     newest = {}
     for created_at, marker in bim.find_markers_matching(
             comments, bot_login, bim.is_line_marker, include_line=True):
+        previous = newest.get(marker["line"])
+        if (marker.get("step") in PROOF_STEPS and marker.get("pr") is None
+                and marker_class(previous) == "qualifying"):
+            marker = dict(marker, pr=previous.get("pr"))
         newest[marker["line"]] = marker  # oldest first, so the last wins
     return newest
+
+
+def newest_line_steps(comments, bot_login):
+    """{line_id: {"last_step", "last_step_at"}} of each line's newest
+    loop-authored marker, for the Board status report's stuck-line test."""
+    import os
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import board_item_marker as bim
+    return {marker["line"]: {"last_step": marker.get("step"), "last_step_at": created_at}
+            for created_at, marker in bim.find_markers_matching(
+                comments, bot_login, bim.is_line_marker, include_line=True)}
 
 
 def loop_bot_login(comments):
@@ -709,6 +730,12 @@ def _recover_lines(lines, by_id, markers, request, issue, out):
         if pr is None:
             if step == STALLED_STEP:
                 out["unrecorded_holds"].append(line_id)
+                skip.add(line_id)
+            elif step in PROOF_STEPS:
+                # No job works a line at these steps, so resuming it would
+                # hold the board every run and do nothing (rule 5).
+                out["notes"].append("line {0}: its newest marker is {1} and none names a PR -- not resumed; "
+                                    "a person ticks the line".format(line_id, step))
                 skip.add(line_id)
             continue
         state = _pr_state(pr_states, pr)

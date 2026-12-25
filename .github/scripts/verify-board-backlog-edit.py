@@ -138,6 +138,52 @@ def rest_only_errors():
     return errors
 
 
+def body_limit_errors():
+    """#889, 2026-12-22: GitHub answers 200 to a body over its limit and
+    saves nothing, so edit() read the loss as a concurrent writer's. A write
+    over the limit is refused before it is sent, naming the size, and the
+    CLI ends 1 with that reason; a body at the limit is sent. Bytes count,
+    not characters."""
+    import contextlib
+    import io
+    errors, calls = [], []
+    limit = bbe.BODY_LIMIT_BYTES
+    saved = (bbe._gh, bbe.gh_fetch, bbe.gh_comment, sys.argv)
+    bbe._gh = lambda args, stdin=None: calls.append(stdin) or ""
+    try:
+        for name, body, sent in (("a body at the limit", "x" * limit, True),
+                                 ("a body one byte over", "x" * (limit + 1), False),
+                                 ("two-byte characters over the limit", "\u00e9" * (limit // 2 + 1), False)):
+            del calls[:]
+            try:
+                bbe.gh_write(889, body)
+                refused = ""
+            except RuntimeError as exc:
+                refused = str(exc)
+            if bool(calls) != sent or bool(refused) == sent:
+                errors.append("{0}: sent {1}, refused {2!r}".format(name, bool(calls), refused))
+            if refused and (str(len(body.encode("utf-8"))) not in refused or "#889" not in refused):
+                errors.append("{0}: the refusal names neither the issue nor the size: {1!r}".format(name, refused))
+        del calls[:]
+        head = "- [ ] a [wc:bl-1 in-progress]\n"
+        bbe.gh_fetch = lambda _issue: head + "x" * (limit - len(head))
+        bbe.gh_comment = lambda _issue, _body: None
+        sys.argv = ["board_backlog_edit.py", "--issue", "889", "--op", "tick-fixed", "--line-id", "bl-1",
+                    "--detail", "by #7 decided: merged"]
+        out, code = io.StringIO(), 0
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(out):
+            try:
+                bbe.main()
+            except SystemExit as exc:
+                code = exc.code or 0
+        if code != 1 or calls or "::error::" not in out.getvalue() or str(limit) not in out.getvalue():
+            errors.append("a tick past the limit: exit {0}, {1} write(s), said {2!r}".format(
+                code, len(calls), out.getvalue()))
+    finally:
+        bbe._gh, bbe.gh_fetch, bbe.gh_comment, sys.argv = saved
+    return errors
+
+
 def release_cli_errors():
     """specs/139 FR-015 through the CLI (`--op release`), with gh stubbed:
     an issue no board item marker is on releases a session's in-progress
@@ -199,7 +245,7 @@ def run():
     for error in release_cli_errors():
         failures += 1
         print("::error::verify-board-backlog-edit: {0}".format(error))
-    for error in rest_only_errors():
+    for error in rest_only_errors() + body_limit_errors():
         failures += 1
         print("::error::verify-board-backlog-edit: {0}".format(error))
     for path in sorted(glob.glob(FIXTURES)):

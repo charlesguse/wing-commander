@@ -7,7 +7,7 @@
   "active_runs": [],
   "markers": [
     ["merged", "bl-0a1b2c3d", 7],
-    ["prove", "bl-0a1b2c3d", 7]
+    ["proven", "bl-0a1b2c3d"]
   ],
   "expect": {
     "recover": [{"line_id": "bl-0a1b2c3d", "pr": 7, "action": "tick", "proof": false}]

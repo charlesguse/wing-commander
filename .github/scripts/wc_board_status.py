@@ -35,6 +35,13 @@ AUTO_RELEASE_FAILED_LABEL = "auto-release:failed"
 AUTO_UPDATE_TRACKING_LABEL = "auto-update:tracking"
 LINT_WORKFLOW = "lint-workflows.yml"
 TITLE_LIMIT = 80
+# A held backlog line whose newest loop marker is older than this is listed
+# as stuck. The loop runs hourly; the margin covers an implement cycle, during
+# which it stands down.
+STUCK_LINE_HOURS = 12
+# The share of board_backlog_edit.BODY_LIMIT_BYTES past which the backlog's
+# size is listed, while finished lines can still be moved out calmly.
+BACKLOG_BYTES_WARN_SHARE = 0.8
 
 # Lifecycle stages the pipeline works without the owner. The rest are
 # decided per item in lifecycle_wait().
@@ -176,6 +183,17 @@ def bump_pr_for(issue, prs, bot_login=""):
     return None
 
 
+def line_stuck(line, now):
+    """True when the board loop holds `line` (a current_lines() row) and wrote
+    no marker for it in STUCK_LINE_HOURS. A line with no readable marker time
+    is never called stuck."""
+    try:
+        at = datetime.datetime.strptime((line.get("last_step_at") or "")[:19], "%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        return False
+    return now - at > datetime.timedelta(hours=STUCK_LINE_HOURS)
+
+
 def classify(snap):
     """-> dict of the rendered sections' rows, so fixtures can assert on
     the decision separately from the markdown."""
@@ -235,12 +253,31 @@ def classify(snap):
             asked["id"], maintenance.get("number"), _title(asked.get("text", ""))),
             "answer its one-decision question ([question]({0}))".format(asked.get("question_url", "")),
             _days(now, asked.get("asked_at")) if asked.get("asked_at") else "-"))
+    # #889: from 2026-12-22 the loop held one merged line for three days, every
+    # run green, while this report said it was "working" it. A paused loop
+    # makes no progress on purpose.
+    if not switch_set(switches, "board_loop_paused"):
+        for line in maintenance.get("current") or []:
+            if line_stuck(line, now):
+                owner.append(("backlog line `{0}` on #{1}: {2}".format(
+                    line["id"], maintenance.get("number"), _title(line.get("text", ""))),
+                    "find out why the board loop stopped: it holds this line, and its last step (`{0}`) "
+                    "was {1} UTC".format(line.get("last_step"), line["last_step_at"][:16].replace("T", " ")),
+                    _days(now, line["last_step_at"])))
+    _scripts_on_path()
+    from board_backlog_edit import BODY_LIMIT_BYTES
+    if (maintenance.get("bytes") or 0) > BACKLOG_BYTES_WARN_SHARE * BODY_LIMIT_BYTES:
+        owner.append(("Maintenance backlog #{0}".format(maintenance.get("number")),
+                      "move finished lines to an archive issue: the body is {0} KB, and GitHub drops every "
+                      "edit past {1} KB without an error".format(
+                          maintenance["bytes"] // 1024, BODY_LIMIT_BYTES // 1024), "-"))
     return {"owner": owner, "pipeline": pipeline, "signals": signals}
 
 
 def render(snap):
     rows = classify(snap)
-    now = datetime.datetime.strptime(snap["now"], "%Y-%m-%dT%H:%M:%SZ").strftime("%Y-%m-%d %H:%M UTC")
+    now_at = datetime.datetime.strptime(snap["now"], "%Y-%m-%dT%H:%M:%SZ")
+    now = now_at.strftime("%Y-%m-%d %H:%M UTC")
     switches = snap.get("switches") or {}
     lines = [MARKER, ""]
     roadmap = snap.get("roadmap_number")
@@ -316,9 +353,11 @@ def render(snap):
         # holds, named by the backlog issue and its line id.
         for line in maint.get("current") or []:
             lines.append("")
-            lines.append("The board loop is working line `{0}` on #{1}{2}: {3}".format(
+            lines.append("The board loop {4} line `{0}` on #{1}{2}: {3}".format(
                 line["id"], maint["number"],
-                " ({0})".format(line["detail"]) if line.get("detail") else "", line["text"]))
+                " ({0})".format(line["detail"]) if line.get("detail") else "", line["text"],
+                "has not moved since {0} UTC on".format(line["last_step_at"][:16].replace("T", " "))
+                if line_stuck(line, now_at) else "is working"))
         # specs/139 FR-003: a claim no loop marker names is a session's; the
         # loop never moves it, so a person releases it (board_backlog_edit.py
         # --op release --line-id ID) when its session is done with it.
@@ -709,13 +748,17 @@ def current_lines(body, comments=None, bot_login=""):
     backlog issue's `comments`, a line no qualifying loop marker names is a
     session's claim and is left out (outside_lines() lists it; specs/139
     FR-003); without them, or without the loop's `bot_login`, every
-    in-progress line counts."""
+    in-progress line counts. With both, each row carries the newest marker's
+    `last_step` and `last_step_at`, which line_stuck() reads."""
     _scripts_on_path()
     import board_backlog_lines as bbl
-    skip = set()
+    skip, newest = set(), {}
     if comments is not None:
         skip = {line["id"] for line in bbl.claimed_outside_lines(body, comments, bot_login)}
-    return [{"id": line["id"], "text": line["text"], "detail": line["detail"] or ""}
+        if bot_login:
+            newest = bbl.newest_line_steps(comments, bot_login)
+    return [dict({"id": line["id"], "text": line["text"], "detail": line["detail"] or ""},
+                 **newest.get(line["id"], {}))
             for line in bbl.parse_lines(body)
             if not line["checked"] and line["state"] == "in-progress" and line["id"] not in skip]
 
@@ -774,6 +817,7 @@ def snapshot(repo, switches, bot_login=None):
             maintenance = {"number": issue["number"],
                            "open": sum(1 for l in body if l.lstrip().startswith("- [ ]")),
                            "done": sum(1 for l in body if l.lstrip().lower().startswith("- [x]")),
+                           "bytes": len(issue["body"].encode("utf-8")),
                            "current": current_lines(issue["body"], comments, bot_login),
                            "outside": outside,
                            "asked": asked_lines(issue["body"], repo, issue["number"], comments)}

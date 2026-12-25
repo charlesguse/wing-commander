@@ -203,6 +203,43 @@ def render_half():
         {"id": "bl-0a1b2c3d", "text": "flaky gate", "detail": "PR #7"}])))
     check("the line the board loop holds is named by backlog issue and line id (specs/121 FR-018)",
           "The board loop is working line `bl-0a1b2c3d` on #889 (PR #7): flaky gate" in held, held)
+    # #889, 2026-12-22 to 2026-12-25: the loop held a merged line for three
+    # days with every run green, and this report said it was working it.
+    def loop_line(at, step="prove", **switches):
+        line = {"id": "bl-0a1b2c3d", "text": "flaky gate", "detail": "PR #7", "last_step": step,
+                "last_step_at": at}
+        return dict(SNAP, switches=dict(SNAP["switches"], **switches),
+                    maintenance=dict(SNAP["maintenance"], current=[line]))
+
+    def stuck_rows(snap):
+        return [row for row in bs.classify(snap)["owner"] if "bl-0a1b2c3d" in row[0]]
+
+    stuck = loop_line("2026-09-30T01:22:50Z")
+    check("a line the loop holds with no marker for over 12 hours waits on the owner, naming the last "
+          "step and its time", len(stuck_rows(stuck)) == 1
+          and "`prove`" in stuck_rows(stuck)[0][1] and "2026-09-30 01:22 UTC" in stuck_rows(stuck)[0][1],
+          stuck_rows(stuck))
+    check("a stuck line is never called worked", "The board loop has not moved since 2026-09-30 01:22 UTC on "
+          "line `bl-0a1b2c3d` on #889 (PR #7): flaky gate" in bs.render(stuck)
+          and "is working line" not in bs.render(stuck), bs.render(stuck))
+    moving = loop_line("2026-09-30T20:00:00Z")
+    check("a line whose newest marker is under 12 hours old is worked, not stuck",
+          stuck_rows(moving) == [] and "is working line `bl-0a1b2c3d`" in bs.render(moving), bs.render(moving))
+    check("a paused loop's line is not listed as stuck",
+          stuck_rows(loop_line("2026-09-30T01:22:50Z", board_loop_paused="true")) == [])
+    check("a line with no readable marker time is not listed as stuck",
+          stuck_rows(loop_line(None)) == [] and stuck_rows(loop_line("soon")) == [])
+    import board_backlog_edit as bbe
+
+    def size_rows(size):
+        snap = dict(SNAP, maintenance=dict(SNAP["maintenance"], bytes=size))
+        return [row for row in bs.classify(snap)["owner"] if row[0].startswith("Maintenance backlog #889")]
+
+    near = size_rows(int(bbe.BODY_LIMIT_BYTES * 0.8) + 1)
+    check("a backlog body near GitHub's size limit waits on the owner", len(near) == 1
+          and "204 KB" in near[0][1] and "256 KB" in near[0][1], near)
+    check("a backlog body well under the limit is not listed", size_rows(int(bbe.BODY_LIMIT_BYTES * 0.8)) == []
+          and size_rows(None) == [])
     outside = bs.render(dict(SNAP, maintenance=dict(SNAP["maintenance"], outside=[
         {"id": "bl-0b0b0b0b", "text": "session work", "detail": ""}])))
     check("a line claimed outside the loop is listed with the release command's id (specs/139 FR-003)",
@@ -307,6 +344,10 @@ done
 """
 
 
+BACKLOG_BODY = ("- [ ] a\n- [x] b\n  - [ ] c \u2013 caf\u00e9\n- [ ] d [wc:bl-0a1b2c3d in-progress PR #7]\n"
+                "- [ ] e [wc:bl-0b0b0b0b in-progress]\n")
+
+
 def runtime_half():
     if not shutil.which("jq"):
         check("jq is available for the runtime half", False, "jq not on PATH")
@@ -335,9 +376,7 @@ def runtime_half():
 
     status_body = bs.MARKER + "\nold"
     page("repos/o/r/issues?state=open&per_page=100", [
-        gh_issue(889, ["disposition:tracking"], "Maintenance backlog",
-                 "- [ ] a\n- [x] b\n  - [ ] c\n- [ ] d [wc:bl-0a1b2c3d in-progress PR #7]\n"
-                 "- [ ] e [wc:bl-0b0b0b0b in-progress]\n"),
+        gh_issue(889, ["disposition:tracking"], "Maintenance backlog", BACKLOG_BODY),
         gh_issue(890, ["disposition:tracking"], "Roadmap"),
         gh_issue(920, ["disposition:tracking"], "Board status", status_body, "Bot"),
     ], [
@@ -353,10 +392,13 @@ def runtime_half():
     # 889 (specs/139 FR-003): a loop marker names bl-0a1b2c3d; nothing names
     # bl-0b0b0b0b, a session's claim.
     page("repos/o/r/issues/889/comments?per_page=100", [
-        {"created_at": "2026-10-01T00:00:00Z", "user": {"type": "Bot", "login": "app[bot]"},
+        {"created_at": at, "user": {"type": "Bot", "login": login},
          "body": "x\n\n<!-- wing-commander-board-item: " + json.dumps(
-             {"step": "review", "round": 0, "pr": 7, "branch": None, "base_sha": None,
-              "line": "bl-0a1b2c3d"}) + " -->"}])
+             {"step": step, "round": 0, "pr": pr, "branch": None, "base_sha": None,
+              "line": "bl-0a1b2c3d"}) + " -->"}
+        for at, login, step, pr in (("2026-10-01T02:00:00Z", "app[bot]", "prove", None),
+                                    ("2026-10-01T00:00:00Z", "app[bot]", "review", 7),
+                                    ("2026-10-01T03:00:00Z", "other[bot]", "fix", 7))])
     # 741: the bot asked last, then a passer-by commented -- still waiting.
     page("repos/o/r/issues/741/comments?per_page=100",
          [comment("User", "OWNER"), comment("Bot")], [comment("User", "NONE")])
@@ -402,9 +444,14 @@ def runtime_half():
         check("snapshot lists a claim no loop marker names as claimed outside the loop (specs/139 FR-003)",
               snap["maintenance"].get("outside") == [
                   {"id": "bl-0b0b0b0b", "text": "e", "detail": ""}], snap["maintenance"])
-        check("snapshot names the line the board loop holds (specs/121 FR-018)",
+        check("snapshot names the line the board loop holds, with its newest marker's step and time "
+              "(specs/121 FR-018, #889)",
               snap["maintenance"].get("current") == [
-                  {"id": "bl-0a1b2c3d", "text": "d", "detail": "PR #7"}], snap["maintenance"])
+                  {"id": "bl-0a1b2c3d", "text": "d", "detail": "PR #7", "last_step": "prove",
+                   "last_step_at": "2026-10-01T02:00:00Z"}], snap["maintenance"])
+        check("snapshot measures the backlog body in bytes",
+              snap["maintenance"].get("bytes") == len(BACKLOG_BODY.encode("utf-8")) > len(BACKLOG_BODY),
+              snap["maintenance"].get("bytes"))
         check("snapshot finds the roadmap", snap["roadmap_number"] == 890, snap["roadmap_number"])
         clar = {i["number"]: i for i in snap["issues"] if i["number"] in (741, 742, 743)}
         check("a passer-by's comment after the bot's questions answers nothing",

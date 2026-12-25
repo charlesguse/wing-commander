@@ -336,6 +336,13 @@ case "$action" in
         '{op: "claim", issue: $issue, line_id: $id, detail: $text}' \
         | python3 .github/scripts/board_backlog_lines.py)" || claim="failed"
     fi
+    # A claim that could not be written fails the step, as a failed line
+    # read does (#557): a green run that takes nothing, hour after hour,
+    # looks the same as an empty backlog.
+    if [ "$claim" = "failed" ]; then
+      echo "::error::board-loop: backlog line $line_id on #$backlog could not be claimed -- nothing is taken this run (specs/121 FR-015)."
+      exit 1
+    fi
     if [ "$claim" != '"applied"' ]; then
       echo "board-loop: could not claim a backlog line on #$backlog ($claim) -- nothing is taken this run (specs/121 FR-015)." >> "$GITHUB_STEP_SUMMARY"
       exit 0

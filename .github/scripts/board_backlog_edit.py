@@ -21,6 +21,11 @@ import board_backlog_lines as bbl  # noqa: E402
 APPLIED = "applied"
 STAND_DOWN = "stand_down"
 FAILED = "failed"
+# The largest issue body GitHub keeps. A larger PATCH answers 200 and saves
+# nothing, so the read-back in edit() reads it as a concurrent writer
+# dropping the change, on every attempt (#889, 2026-12-22: the board loop's
+# tick for a merged line was lost that way and the loop stood still).
+BODY_LIMIT_BYTES = 262144
 
 
 def edit(issue, apply_fn, verify_fn, *, fetch, write, max_attempts=5):
@@ -187,6 +192,11 @@ def gh_fetch(issue):
 
 
 def gh_write(issue, body):
+    size = len(body.encode("utf-8"))
+    if size > BODY_LIMIT_BYTES:
+        raise RuntimeError("the body of #{0} would be {1} bytes, over the {2} GitHub keeps, and GitHub drops "
+                           "such a write without an error -- move finished lines to an archive issue "
+                           "first".format(issue, size, BODY_LIMIT_BYTES))
     _gh(["api", "-X", "PATCH", _issue_path(issue), "--input", "-"],
         stdin=json.dumps({"body": body}))
 
