@@ -103,3 +103,8 @@ Guidance (prose, not tasks): the implement stage runs only the gates for the fil
 ## Implementation strategy
 
 MVP = Phases 1-4 (US1 + US2): a final round with memory that can reach `clean`. Then US3 (remove old code, add gate), US4 (brake, budget, pause, variables), then docs and maintainer proof.
+
+## Phase 9: Convergence
+
+- [ ] T037 Treat a final round that the shared reviewer refused in `prepare` because a pause switch was set after the gate's own pause check (no confirmed record at the head) as paused, not failed, in `.github/workflows/lifecycle-review-gate.yml` and `.github/scripts/wc_lifecycle_final_round.py`: post no error status and no marker, count nothing toward the budget, and add a test that fails without the change per FR-016 (partial)
+- [ ] T038 Drop the always-empty `folded_fingerprints`/`filed_fingerprints` ledger fields from the `review_gate` marker writer and its `write` CLI in `.github/scripts/wc_lifecycle_review_marker.py`, keep reading markers that still carry them, and update the marker fixtures and tests that pin the old shape per FR-009 (partial)
