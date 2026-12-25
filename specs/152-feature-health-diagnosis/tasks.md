@@ -212,3 +212,8 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
 - [ ] MF-028 (FR-004, FR-012) In `gather_one()`, for a stale builder read further run pages back to the last good build date from `read_builders()`, with a bound. Take the first bad run, last good run and commit range from there. When the bound is hit first, label it "oldest failing run read", not "First bad run".
 - [ ] MF-029 Add a case in `verify-feature-diagnosis.py` that fails without the MF-028 fix.
+
+## Phase 21: Maintainer Feedback (round 12)
+
+- [ ] MF-030 (FR-004) Replace the `entry.get("scripts")` path filter. Take the script list from the feature's workflow files in the checkout: every `.github/scripts/<name>` and `./.github/actions/<name>` they reference. Add no second hand-kept list to the registry.
+- [ ] MF-031 Add a case in `verify-feature-diagnosis.py` that fails without the MF-030 fix, covering a quiet or not-running feature whose scripts changed.
