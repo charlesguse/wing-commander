@@ -13,7 +13,7 @@
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain
+- [x] No [NEEDS CLARIFICATION] markers remain
 - [x] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
@@ -31,7 +31,7 @@
 
 ## Notes
 
-- Three [NEEDS CLARIFICATION] markers remain, left for the clarify stage (CI intake does not wait for answers): whether an agent names a likely cause and on which model tier (FR-005); where the record goes (FR-009); whether a check runs outside this repository's Actions to see a stopped Board status (User Story 4, scenario 3).
+- All three clarifications were resolved at clarify from the reply on #1653: Q1 = C (one Sonnet agent step a day at most proposes a likely cause; evidence record still written if it fails; FR-005, FR-008); Q2 = D (record is a Board status comment plus one Maintenance backlog line via `board_backlog_edit.py`, none for the board loop itself; FR-009, FR-010); Q3 = B (one in-repository staleness check comments on the Roadmap issue, FR-015, with the Actions-wide gap stated in `docs/reference.md`, FR-014). FR-012 builds on the "Waiting on you" row that follows #1654.
 - The issue's questions 1 (two builds or one), 4 (what ends an episode) and 5 (daily cost limit) are answered by documented defaults in Assumptions; the owner may change them at clarify.
 - Names such as `docs/reference.md`, "Board status" and the `WING_COMMANDER_*_PAUSED` family are this repository's own user-facing surfaces, not implementation choices.
 - The spec changes spec 126's 2026-11-22 "file nothing" decision for diagnosis records only; that is stated in Background and FR-009 so the owner's approval of the spec covers it.
