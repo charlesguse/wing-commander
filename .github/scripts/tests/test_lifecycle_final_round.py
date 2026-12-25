@@ -46,6 +46,28 @@ class Read(unittest.TestCase):
         out = dict(lf.read_outputs(data(record(verdict="incomplete"))))
         self.assertEqual(out["parse-failed"], "true")
 
+    def test_incomplete_round_at_head_is_not_reused(self):
+        # T039: an incomplete round is never found, so the review job
+        # dispatches a new round instead of retrying the same one forever.
+        out = dict(lf.read_outputs(lf.read_round([record(verdict="incomplete")], HEAD)))
+        self.assertNotEqual((out["found"], out["parse-failed"]), ("true", "true"))
+        self.assertEqual(out["found"], "false")
+
+    def test_verdict_rounds_at_head_are_reused(self):
+        for verdict in ("clean", "findings", "undetermined"):
+            out = dict(lf.read_outputs(lf.read_round([record(verdict=verdict)], HEAD)))
+            self.assertEqual(out["found"], "true", verdict)
+
+    def test_incomplete_round_at_head_with_spent_budget_is_budget_exhausted(self):
+        # T040: the fifth round was incomplete -- hand the PR to a person.
+        confirmed = [dict(record(round_=i + 1, head="c" * 40), premove_rounds=0) for i in range(4)]
+        confirmed.append(record(round_=5, verdict="incomplete"))
+        data_ = lf.read_round(confirmed, HEAD)
+        self.assertEqual(data_["verdict"], "budget-exhausted")
+        self.assertIsNone(data_["record"])
+        out, _, _ = dispose(data_)
+        self.assertEqual(out["outcome"], "budget-exhausted")
+
     def test_counts_in_scope_findings_and_unmet(self):
         rec = record(opened=[finding("F1-1"), finding("F1-2", in_scope=False)], unmet=["FR-004"])
         out = dict(lf.read_outputs(data(rec)))

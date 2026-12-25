@@ -45,6 +45,8 @@ MAX_FILED = 3
 FOLD_LINE_RE = re.compile(
     r"^- \[(?P<mark>[ xX])\] (?:Recurring )?(?:[Rr]eview finding|[Uu]nmet requirement) \[(?P<key>[^\]\s]+)\]")
 PURPOSE_KEY = "purpose"
+# The verdicts a round at the head is reused for; `incomplete` is not one.
+REUSABLE_VERDICTS = ("clean", "findings", "undetermined")
 
 
 def fold_state(tasks_text):
@@ -87,9 +89,18 @@ def read_round(confirmed, head_sha, premove=None):
     """What the review job hands on: the round that decides `head_sha`
     (wc_shared_review.deciding_round), the confirmed records, and the one
     budget check (round_state, kind final, the old gate's rounds counted
-    through `premove`)."""
+    through `premove`).
+
+    Only a round that reached a verdict decides the head (spec 151 FR-005,
+    FR-011): an `incomplete` round at the head (its agent job failed, or
+    no code run) is not reused, so `found` is false and the review job
+    dispatches a new round -- unless that round spent the budget, when the
+    PR is handed to a person as `budget-exhausted`. An incomplete round
+    still used one of the FINAL_BUDGET rounds."""
     state = sr.round_state(confirmed, kind="final", premove=premove)
     record = sr.deciding_round(confirmed, head_sha)
+    if record is not None and record.get("verdict") not in REUSABLE_VERDICTS:
+        record = None
     if record is not None:
         verdict = record.get("verdict")
     elif state["spent"]:

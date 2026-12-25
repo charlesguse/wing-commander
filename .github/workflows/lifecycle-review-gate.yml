@@ -766,7 +766,10 @@ jobs:
 
       # A confirmed round already at this head (a run retried after its
       # disposition failed) decides it: it is read, never reviewed again,
-      # so a retry spends no round of the budget.
+      # so a retry spends no round of the budget. Only a round that reached
+      # a verdict is reused; an `incomplete` one (it still used a round) is
+      # not found, so a new round is dispatched, or the PR is handed to a
+      # person once the budget is spent (wc_lifecycle_final_round.read_round).
       - name: Read an earlier confirmed round at this head
         id: prior
         if: steps.paused.outputs.paused != 'true'

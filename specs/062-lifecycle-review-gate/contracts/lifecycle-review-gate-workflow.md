@@ -63,7 +63,8 @@ skips a PR whose per-PR run is already queued or running.
 4. **`review`** — runs no agent of its own (spec 151, FR-009). When
    `WING_COMMANDER_SHARED_REVIEWER_PAUSED` is set it stands down
    (`paused`) without dispatching. Otherwise, unless a confirmed shared
-   round already exists at the head, it dispatches
+   round that reached a verdict (`clean`, `findings`, `undetermined`)
+   already exists at the head, it dispatches
    `wing-commander-shared-pr-reviewer.yml` (kind `final`, with
    `premove-stopped` and an `attempt-token`) through
    `wing-commander-dispatch-and-wait` and waits for that run. It then
@@ -71,7 +72,11 @@ skips a PR whose per-PR run is already queued or running.
    (`wc_lifecycle_final_round.py read`; contracts/round-record.md of spec
    127) into the `lifecycle-review-findings` artifact. If there is no
    confirmed round, or the round's verdict is incomplete, `parse-failed`
-   is set and the round is retried.
+   is set and the round is retried: an `incomplete` round at the head is
+   never reused, so the next run dispatches a new round. An `incomplete`
+   round still uses one of the 5 rounds of the `final` budget (spec 151
+   FR-011); when it was the last one, the read reports
+   `budget-exhausted` and the PR is handed to a person.
 
 5. **`disposition`** — deterministic (D11): `wc_lifecycle_final_round.py
    dispose` reads the current `review_gate` marker (T074) and the shared
@@ -104,8 +109,10 @@ skips a PR whose per-PR run is already queued or running.
    reviewer is paused, it posts only a stand-down: no status and no
    marker. Otherwise it appends the marker
    (`wc_lifecycle_review_marker.py write`) to that same comment, unless
-   the round failed/parse-failed (in which case nothing is written, so a
-   retryable round never counts against the budget or FR-021's dedup).
+   the round failed/parse-failed (in which case nothing is written to the
+   marker). The marker is not the budget: the `final` budget counts the
+   shared reviewer's confirmed rounds, so an `incomplete` round written
+   there uses one of the 5 rounds even though no marker is written.
 
 7. **`merge`** — `if: vars.WING_COMMANDER_LIFECYCLE_AUTO_MERGE == 'true'`,
    and needs `report` (and its success, T082): `report` is the
