@@ -155,10 +155,17 @@ def main(argv=None, env=None):
     n = counts(sel["skipped"], outcomes)
     if n["failures"]:
         # FR-012b: the record above is kept, so the retry count survives.
+        # A publish-failed class changes no record, so it never settles.
         status = 1
-        note += ("**FAILED**: {0} class(es) got no usable proposal; each is "
-                 "retried once, then settled as needs the owner\n".format(
-                     n["failures"]))
+        unpublished = sum(o["outcome"] == "publish-failed" for o in outcomes)
+        if n["failures"] > unpublished:
+            note += ("**FAILED**: {0} class(es) got no usable proposal; each "
+                     "is retried once, then settled as needs the "
+                     "owner\n".format(n["failures"] - unpublished))
+        if unpublished:
+            note += ("**FAILED**: {0} class(es) could not be published; no "
+                     "failure is counted and each is retried on the next "
+                     "run\n".format(unpublished))
     emit(alert_proposal.assert_no_alert_numbers(
         render(n, sel["skipped"]) + note), env)
     return status

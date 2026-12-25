@@ -11,7 +11,7 @@ FR-010, FR-015, US4). Asserts, on the parsed workflow:
     wing-commander-turn-ceiling at 40 turns and hands `--max-turns` the
     ceiling output; its Read is scoped to the workspace, Grep and Glob have
     no allow rule, /proc, /sys and /dev are denied and the agent step pins
-    `--permission-mode default` (T-MF63); its one Write allowance, its
+    `--permission-mode default` (T-MF63); its one file allowance, its
     prompt and its proposal upload read one step output (T-MF94/95);
   - `precondition` has no token, secret, id-token or `environment:`, and
     writes no verdict (it only plans the sandbox);

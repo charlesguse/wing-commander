@@ -219,7 +219,7 @@ jobs:
       d8: ${{ matrix.cls.slot == 8 && format('{0}:{1}', matrix.cls.key, steps.digest.outputs.sha256) || '' }}
       d9: ${{ matrix.cls.slot == 9 && format('{0}:{1}', matrix.cls.key, steps.digest.outputs.sha256) || '' }}
     steps:
-      # The proposal file's path is computed once, here, and the Write
+      # The proposal file's path is computed once, here, and the file
       # allowance, the prompt and the upload all read this one output, so
       # the agent is never told to write a file it may not (T-MF94). It is
       # the first step so the `!cancelled()` upload always has a path.

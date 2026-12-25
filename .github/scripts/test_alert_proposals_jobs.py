@@ -1763,12 +1763,20 @@ class Record(unittest.TestCase):
         def outcome(c, out):
             return {"class_key": c["class_key"],
                     "fingerprint": c["fingerprint"], "outcome": out}
-        for bad in ("failure", "publish-failed"):
+        # The summary's promise matches the record: a `failure` is counted
+        # and settles on the second; a `publish-failed` changes no record.
+        for bad, says, states in (
+                ("failure", "settled as needs the owner",
+                 {a["class_key"]: "settled", b["class_key"]: "failed"}),
+                ("publish-failed", "no failure is counted",
+                 {a["class_key"]: "settled"})):
             record, summ = self._run_record(
                 [a, b], [outcome(a, "needs-owner"), outcome(b, bad)], rc=1)
-            self.assertIn(a["class_key"],
-                          [e["class_key"] for e in record["classes"]])
-            self.assertIn("**FAILED**: 1 class(es)", summ)
+            self.assertEqual({e["class_key"]: e["state"]
+                              for e in record["classes"]}, states)
+            self.assertEqual(summ.count("**FAILED**: 1 class(es)"), 1, summ)
+            self.assertIn(says, summ)
+            self.assertEqual("then settled" in summ, bad == "failure", summ)
         for good in ("needs-owner", "settle:shape", "proposed-remediation",
                      "proposed-register", "already-open"):
             _, summ = self._run_record([a], [outcome(a, good)])
