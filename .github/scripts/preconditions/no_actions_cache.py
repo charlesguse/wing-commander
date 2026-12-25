@@ -371,9 +371,6 @@ def survey(root):
     return hits, unproven
 
 
-_QUOTED_STEPS = re.compile(r"^\s*['\"]steps['\"]\s*:")
-
-
 def job_verdict(root, workflow, job):
     """0, 1, UNPROVEN_EXIT or 2 for one job's steps and the composites
     they use."""
@@ -389,7 +386,7 @@ def job_verdict(root, workflow, job):
     # job_steps() finds steps only as a block list under a plain `steps:`
     # key, so a file it may have misread proves nothing about the job
     whole = _workflow.split_lines(text)
-    if not steps or _unread(whole) or any(map(_QUOTED_STEPS.match, whole)):
+    if not steps or _unread(whole) or _workflow.has_quoted_steps(whole):
         doubt = doubt or {0}
     if found:
         return 1

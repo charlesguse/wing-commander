@@ -404,6 +404,7 @@ def verdict(text, job, step, root=None):
     out = _verdict(text, job, step, root)
     if out == 0 and (
             _workflow.unread_lines(_workflow.split_lines(text))
+            or _workflow.has_quoted_steps(_workflow.split_lines(text))
             or not all(_uses_is_read(s["text"])
                        for s in _workflow.job_steps(text, job))):
         return UNPROVEN_EXIT
