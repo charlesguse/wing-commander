@@ -108,3 +108,9 @@ MVP = Phases 1-4 (US1 + US2): a final round with memory that can reach `clean`. 
 
 - [x] T037 Treat a final round that the shared reviewer refused in `prepare` because a pause switch was set after the gate's own pause check (no confirmed record at the head) as paused, not failed, in `.github/workflows/lifecycle-review-gate.yml` and `.github/scripts/wc_lifecycle_final_round.py`: post no error status and no marker, count nothing toward the budget, and add a test that fails without the change per FR-016 (partial)
 - [x] T038 Drop the always-empty `folded_fingerprints`/`filed_fingerprints` ledger fields from the `review_gate` marker writer and its `write` CLI in `.github/scripts/wc_lifecycle_review_marker.py`, keep reading markers that still carry them, and update the marker fixtures and tests that pin the old shape per FR-009 (partial)
+
+## Phase 10: Maintainer feedback (PR #1671)
+
+- [ ] T039 In the `review` job of `.github/workflows/lifecycle-review-gate.yml` and its `read_round` helper, reuse a confirmed round at the head only when it reached a verdict (`clean`, `findings`, `undetermined`); when the newest round at the head is `incomplete`, dispatch a new round. Add a test that fails on the current behaviour: `read_outputs(read_round([<incomplete round>], head))` must not return `found=true` with `parse-failed=true` (FR-005, FR-011)
+- [ ] T040 When the newest round at the head is `incomplete` and the 5-round budget is spent, make `read_round` return `budget-exhausted` so the PR is handed to a person, and add a test (FR-011)
+- [ ] T041 [P] State in `docs/reference.md` and in `specs/062-lifecycle-review-gate/contracts/lifecycle-review-gate-workflow.md` (job 6, which says a retryable round never counts) that an `incomplete` round uses one of the 5 rounds (FR-011)
