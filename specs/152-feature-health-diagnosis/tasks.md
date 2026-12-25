@@ -124,6 +124,13 @@
 
 ---
 
+## Phase 9: Convergence
+
+- [ ] T047 Fill the *quiet* and *unreadable* evidence in `.github/scripts/wc_feature_diagnosis.py` from the feature-health reports: `last_signal` and `last_readable_build` are placeholders ("see the feature health report", "not known") because `cmd_due` does not yet carry them into the due entry; read the signal date from the call-out line and the newest earlier report in which the feature was not *unreadable*, and cover both in `verify-feature-diagnosis.py` per FR-004 (partial)
+- [ ] T048 Drive `cmd_due`, `cmd_post` and `cmd_stale_check` in `.github/scripts/wc_feature_diagnosis.py` from a `gh` stub in `verify-feature-diagnosis.py` so the runtime half (markers read, episode file write, backlog edit, Roadmap comment) is exercised before the first live run, per FR-007, FR-010 and FR-015 (partial)
+
+---
+
 ## Dependencies & Execution Order
 
 - Phase 1 then Phase 2, which blocks all stories.
