@@ -27,7 +27,8 @@ Exit 0 only when all of this holds in the named job:
    when either did not run or failed, the named step does not run.
 5. Every step between the second checkout and the named step is a local action
    from DIR (as in 1), an action in _INERT_ACTIONS, or a bash or sh `run:`
-   script that names no interpreter, git or script file (_RUNS_A_FILE).
+   script that names no interpreter, git or script file (_RUNS_A_FILE), and
+   not DIR.
 
 The removal and the second checkout may hold only the keys this script reads,
 a `defaults:` block sets nothing but a bash or sh `shell:` (another key could
@@ -44,7 +45,8 @@ Not proven here, so whoever registers a step must judge it:
   an edited copy of a downloaded action reach every later step, the removal
   and the checkout included.
 - What the steps in (5) do. _RUNS_A_FILE lists the usual ways to run a file
-  the agent wrote, not all of them, and an action from DIR can run git in the
+  the agent wrote, not all of them, a script can write to DIR without
+  spelling its name, and an action from DIR can run git in the
   workspace, where the agent may have set hooks.
 - What the step ID in (3) computes, and what a caller passes as an input. A
   `ref` that is a branch name can also move between the two checkouts.
@@ -186,8 +188,9 @@ def _harmless_between(step, where, root):
         return bool(_INERT_ACTIONS.fullmatch(uses)) \
             or _stays_in(root, uses, where)
     shell = _unquote(sba._key(lines, "shell") or "bash")
-    return shell in ("bash", "sh") and not _RUNS_A_FILE.search(
-        "\n".join(_workflow.key_lines(lines, "run")))
+    script = "\n".join(_workflow.key_lines(lines, "run"))
+    return shell in ("bash", "sh") and where not in script \
+        and not _RUNS_A_FILE.search(script)
 
 
 def _fixed(value, before):

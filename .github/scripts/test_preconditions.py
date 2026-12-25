@@ -1417,6 +1417,7 @@ class StepAfterRecheckout(unittest.TestCase):
                      self.COND.replace("==", "!="),
                      self.COND.replace(" && ", " || "),
                      self.COND + " || always()",
+                     "always() || true && " + self.COND,
                      "!(true && " + self.COND + " && true)",
                      "'a && " + self.COND.replace("'", "''") + " && b' != ''"):
             self.assertEqual(self.judged(
@@ -1440,6 +1441,7 @@ class StepAfterRecheckout(unittest.TestCase):
                      "          bash \"$F\"", "run: git status",
                      "run: echo A=b >> \"$GITHUB_ENV\"",
                      "run: tools/check.sh", "run: npx claude",
+                     "run: cp -r x .wing-commander-pipeline/.github",
                      "run: echo\n        shell: python",
                      "uses: ./.github/actions/wing-commander-agent-verdict",
                      "uses: actions/github-script@v8",
@@ -1460,6 +1462,15 @@ class StepAfterRecheckout(unittest.TestCase):
                 self.assertEqual(self.judged((
                     where, "      - " + step + "\n" + where)), 3,
                     (where, step))
+
+        # a removal after the checkout does not stand in for the one before
+        self.assertEqual(self.judged(
+            (self.RM, "        run: echo\n"),
+            (self.USE, "      - name: Late\n" + self.RM + self.USE)), 3)
+
+    def test_second_checkout_of_another_directory_is_unproven(self):
+        self.assertEqual(self.judged((
+            "path: .wing-commander-pipeline", "path: other", -1)), 3)
 
     def test_checkout_with_another_input_is_unproven(self):
         path = "          path: .wing-commander-pipeline\n"
