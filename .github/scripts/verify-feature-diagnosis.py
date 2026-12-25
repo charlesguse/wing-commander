@@ -689,8 +689,9 @@ def check_round_fixes(problems):
 
     def paged(path, method=None, fields=None):
         if "/runs?" in path:
-            page = int(path.split("&page=")[1]) if "&page=" in path else 1
-            return {"workflow_runs": pages.get(page, [])}
+            if "created=2026-12-01..2026-12-03" in path:
+                return {"workflow_runs": pages[2]}
+            return {"workflow_runs": pages[1]}
         if "/jobs" in path:
             return {"jobs": []}
         return []
@@ -703,6 +704,47 @@ def check_round_fixes(problems):
     text = "\n".join(fd.render_evidence(ev))
     if "Oldest failing run read" not in text or "First bad run" in text:
         problems.append("round-fixes/stale-bound: a bound hit before the last good run must say 'Oldest failing run read'")
+
+    # MF-036..MF-040: one window read on the real merge-evidence file name;
+    # hourly verdict runs between the audits are filtered out.
+    def mrun(i, start, title, conclusion):
+        return {"id": i, "html_url": "https://example.test/runs/{0}".format(i), "created_at": start,
+                "run_started_at": start, "conclusion": conclusion, "display_title": title}
+    window = [mrun(46585747149, "2026-12-01T05:49:12Z", "merge-evidence audit", "success"),
+              mrun(46819926072, "2026-12-02T05:49:25Z", "merge-evidence audit", "failure")]
+    window += [mrun(900 + h, "2026-12-01T{0:02d}:10:00Z".format(h), "merge-evidence verdict", "failure") for h in range(6, 24)]
+    recent = [mrun(5000 + d, "2026-12-{0:02d}T05:49:00Z".format(d), "merge-evidence audit", "failure") for d in range(24, 5, -1)]
+
+    def mgh(path, method=None, fields=None):
+        if "/runs?" in path:
+            if "page=" in path and "page=1" not in path:
+                raise AssertionError("paged read: " + path)
+            return {"workflow_runs": window if "created=2026-12-01..2026-12-03" in path else recent}
+        return {"jobs": []} if "/jobs" in path else []
+    ev = fd.gather_one({"workflows": [{"file": "wing-commander-merge-evidence.yml"}]},
+                       {"feature": "merge evidence", "state": "stale", "last_good_at": "2026-12-01T05:49:12Z"},
+                       "own/repo", now, mgh)
+    if (ev.get("last_good") or {}).get("id") != 46585747149 or (ev.get("first_bad") or {}).get("id") != 46819926072:
+        problems.append("round-fixes/window: last good {0}, first bad {1}; want 46585747149 and 46819926072".format(
+            (ev.get("last_good") or {}).get("id"), (ev.get("first_bad") or {}).get("id")))
+    if hasattr(fd, "STALE_MAX_PAGES"):
+        problems.append("round-fixes/window: STALE_MAX_PAGES is unused and must go")
+
+    # MF-042..MF-044: a wrapper that only calls a stage file lists the stage
+    # file's paths; a bare `.github/actions/` adds none.
+    import tempfile
+    with tempfile.TemporaryDirectory() as root:
+        wf = os.path.join(root, ".github", "workflows")
+        os.makedirs(wf)
+        with open(os.path.join(wf, "wrap.yml"), "w", encoding="utf-8") as fh:
+            fh.write("jobs:\n  a:\n    uses: ./.github/workflows/stage.yml\n# see .github/actions/ here\n")
+        with open(os.path.join(wf, "stage.yml"), "w", encoding="utf-8") as fh:
+            fh.write("run: python .github/scripts/stage_tool.py\n")
+        got = fd.workflow_scripts(["wrap.yml"], root=root)
+    if ".github/workflows/stage.yml" not in got or ".github/scripts/stage_tool.py" not in got:
+        problems.append("round-fixes/wrapper: a called workflow and its scripts were not followed: {0}".format(got))
+    if any(p.rstrip("/") == ".github/actions" for p in got):
+        problems.append("round-fixes/wrapper: a bare .github/actions/ reference added a path: {0}".format(got))
 
     # MF-030/MF-031: the script list comes from the workflow files.
     got = fd.workflow_scripts(["wing-commander-feature-diagnosis.yml"])

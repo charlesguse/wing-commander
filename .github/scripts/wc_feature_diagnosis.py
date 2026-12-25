@@ -28,7 +28,6 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-STALE_MAX_PAGES = 5  # run pages read back to a stale builder's last good build
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
@@ -560,22 +559,46 @@ def _run_ref(run):
 _SCRIPT_REF = re.compile(r"(?:\./)?\.github/(scripts|actions)/([A-Za-z0-9_./-]+)")
 
 
+_CALLED_WORKFLOW = re.compile(r"uses:\s*\./\.github/workflows/([A-Za-z0-9_.-]+\.ya?ml)")
+
+
 def workflow_scripts(workflows, root=None):
     """Every `.github/scripts/<name>` and `./.github/actions/<name>` the
     feature's workflow files in the checkout reference (FR-004). The list is
     read from the workflows, so the registry carries no second hand-kept one."""
     root = root or os.path.dirname(os.path.dirname(HERE))
     found = []
-    for w in workflows:
+    files = list(workflows)
+    texts = {}
+    for w in list(files):
         try:
             with open(os.path.join(root, ".github", "workflows", w), encoding="utf-8") as fh:
-                text = fh.read()
+                texts[w] = fh.read()
         except OSError:
+            continue
+        # A wrapper that only calls a stage file: follow it one level.
+        for called in _CALLED_WORKFLOW.findall(texts[w]):
+            if called not in files:
+                files.append(called)
+                try:
+                    with open(os.path.join(root, ".github", "workflows", called), encoding="utf-8") as fh:
+                        texts[called] = fh.read()
+                except OSError:
+                    pass
+    for called in files[len(workflows):]:
+        path = ".github/workflows/" + called
+        if called in texts and path not in found:
+            found.append(path)
+    for w in files:
+        text = texts.get(w)
+        if text is None:
             continue
         for kind, rest in _SCRIPT_REF.findall(text):
             rest = rest.rstrip("./-")
             if kind == "actions":
                 rest = "/".join(rest.split("/")[:1])
+            if not rest:
+                continue
             path = ".github/{0}/{1}".format(kind, rest)
             if path not in found:
                 found.append(path)
@@ -615,25 +638,31 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
     ev["workflow"] = file
     runs = runs_by_file.get(file, [])
     good_at = due.get("last_good_at")
+    window_pair = None
     if state == "stale" and good_at and runs:
         # Read further pages back to the builder's last good build, bounded
         # (FR-004, FR-012); past the bound the first bad run is only the
         # oldest failing run read.
         def started(r):
             return r.get("run_started_at") or r["created_at"]
-        seen = {r["id"] for r in runs}
-        page = 1
-        while started(runs[-1]) > good_at and page < STALE_MAX_PAGES:
-            page += 1
-            more = attempt("runs of {0}, page {1}".format(file, page), lambda p=page: gh(
-                "repos/{0}/actions/workflows/{1}/runs?status=completed&per_page=100&page={2}".format(
-                    repo, file, p)).get("workflow_runs") or [], [])
-            more = [r for r in more if r["id"] not in seen]
-            if not more:
-                break
-            seen.update(r["id"] for r in more)
-            runs = sorted(runs + more, key=started, reverse=True)
-        if started(runs[-1]) > good_at:
+        # One read of the window that opens on the last good build's day and
+        # runs two days past it, not a page walk (FR-004, FR-012).
+        def window_runs():
+            day = datetime.datetime.strptime(good_at[:10], "%Y-%m-%d")
+            end = (day + datetime.timedelta(days=2)).strftime("%Y-%m-%d")
+            got = gh("repos/{0}/actions/workflows/{1}/runs?status=completed&created={2}..{3}&per_page=100".format(
+                repo, file, good_at[:10], end)).get("workflow_runs") or []
+            if file == "wing-commander-merge-evidence.yml":
+                got = [r for r in got if r.get("display_title") in wc_board_status.MERGE_EVIDENCE_AUDIT_TITLES]
+            return sorted(got, key=started)
+        window = attempt("runs of {0} around {1}".format(file, good_at), window_runs, [])
+        wgood = next((r for r in window if started(r) == good_at and r.get("conclusion") == "success"), None)
+        wbad = None
+        if wgood:
+            wbad = next((r for r in window if started(r) > good_at and r.get("conclusion") not in ("success", None)), None)
+        if wgood and wbad:
+            window_pair = (wgood, wbad)
+        elif started(runs[-1]) > good_at:
             ev["oldest_failing_read"] = True
     qualifying = [r for r in runs if r.get("conclusion") not in ("skipped", "cancelled", "neutral")]
     commits_since = None
@@ -650,6 +679,8 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
             if good is None or (r.get("run_started_at") or r["created_at"]) > (good.get("run_started_at") or good["created_at"]):
                 first_bad = r
                 break
+        if window_pair:
+            good, first_bad = window_pair
         if good:
             ev["last_good"] = _run_ref(good)
         else:

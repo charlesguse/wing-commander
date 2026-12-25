@@ -230,16 +230,16 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
 ## Phase 24: Maintainer Feedback (round 15)
 
-- [ ] MF-036 (FR-004, FR-012) Replace the `STALE_MAX_PAGES` paging loop in `gather_one()` with one read: for a stale builder with `last_good_at`, fetch `runs?status=completed&created=<last_good_at day>..<two days later>&per_page=100`.
-- [ ] MF-037 Apply the same `MERGE_EVIDENCE_AUDIT_TITLES` filter to that window read as page 1 gets.
-- [ ] MF-038 In the window, take the last good run (it must have started exactly at `last_good_at`) and the first later run that did not succeed from it. Never name a run as the last good one when it did not start at `last_good_at`.
-- [ ] MF-039 If the window holds no bad run, fall back to the oldest failing run on page 1 with the "Oldest failing run read" label.
-- [ ] MF-040 Add a case to `verify-feature-diagnosis.py` that fails without the fix. It uses the real workflow file name (not a made-up `w.yml`, which skips the filter), has hourly verdict runs between the audits, and puts the good build more than 5 pages back. It expects last good 46585747149 (2026-12-01T05:49:12Z) and first bad 46819926072 (2026-12-02T05:49:25Z).
-- [ ] MF-041 Remove the now-unused `STALE_MAX_PAGES` and run the `verify-feature-diagnosis` gate.
+- [x] MF-036 (FR-004, FR-012) Replace the `STALE_MAX_PAGES` paging loop in `gather_one()` with one read: for a stale builder with `last_good_at`, fetch `runs?status=completed&created=<last_good_at day>..<two days later>&per_page=100`.
+- [x] MF-037 Apply the same `MERGE_EVIDENCE_AUDIT_TITLES` filter to that window read as page 1 gets.
+- [x] MF-038 In the window, take the last good run (it must have started exactly at `last_good_at`) and the first later run that did not succeed from it. Never name a run as the last good one when it did not start at `last_good_at`.
+- [x] MF-039 If the window holds no bad run, fall back to the oldest failing run on page 1 with the "Oldest failing run read" label.
+- [x] MF-040 Add a case to `verify-feature-diagnosis.py` that fails without the fix. It uses the real workflow file name (not a made-up `w.yml`, which skips the filter), has hourly verdict runs between the audits, and puts the good build more than 5 pages back. It expects last good 46585747149 (2026-12-01T05:49:12Z) and first bad 46819926072 (2026-12-02T05:49:25Z).
+- [x] MF-041 Remove the now-unused `STALE_MAX_PAGES` and run the `verify-feature-diagnosis` gate.
 
 ## Phase 25: Maintainer Feedback (round 16)
 
-- [ ] MF-042 (FR-004) In `workflow_scripts()`, follow each `uses: ./.github/workflows/<name>.yml` in the registry's file one level. Add the called file to the paths list and take its script and action references too.
-- [ ] MF-043 Skip a reference with no name after it (for example the bare `.github/actions/` from `board-loop.yml`), so it does not match every composite commit.
-- [ ] MF-044 Add a case to `verify-feature-diagnosis.py` that fails without the MF-042/MF-043 change. A wrapper workflow that only calls a stage file must list a commit that broke the stage file or its scripts, and a bare `.github/actions/` reference must not add a path.
-- [ ] MF-045 Run the `verify-feature-diagnosis` gate.
+- [x] MF-042 (FR-004) In `workflow_scripts()`, follow each `uses: ./.github/workflows/<name>.yml` in the registry's file one level. Add the called file to the paths list and take its script and action references too.
+- [x] MF-043 Skip a reference with no name after it (for example the bare `.github/actions/` from `board-loop.yml`), so it does not match every composite commit.
+- [x] MF-044 Add a case to `verify-feature-diagnosis.py` that fails without the MF-042/MF-043 change. A wrapper workflow that only calls a stage file must list a commit that broke the stage file or its scripts, and a bare `.github/actions/` reference must not add a path.
+- [x] MF-045 Run the `verify-feature-diagnosis` gate.
