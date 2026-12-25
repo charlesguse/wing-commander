@@ -15,6 +15,14 @@
 - The gate's convergence evaluation accepts dismissed findings but the gate never supplies any: it passes only resolved and pending findings.
 - The shared reviewer (spec 127) already keeps the memory on fix PRs and the board loop's fix PRs: identity across rewording, recorded dismissals, an open set carried from round to round. Its final-PR kind is defined but not runnable (spec 127 FR-001, FR-009).
 
+## Clarifications
+
+### Session 2026-12-25
+
+- Q1: Which requirements does the final PR's purpose question cover? → A: Every functional requirement in the lifecycle's spec.md. A requirement is deferred, not unmet, only when an unchecked `[maintainer]` task names its id and the checking job agrees it cannot be met before the merge; the tag alone never excuses buildable code, a requirement no task names is still asked about, and the round record lists every deferral (FR-004).
+- Q2: What stands in for "check fails without the fix" on a final PR? → A: No third answer. `clean` needs the purpose answer upheld and no open finding; the round's own code run stays, a missing result makes the round `incomplete`, and the record states the gate suite's result on the reviewed head. Auto-merge stays off until the owner turns it on (FR-005, FR-012).
+- Q3: Round budget and interim gate operation? → A: The budget stays at 5 rounds per final PR with two agent jobs per round; today's gate keeps running until the move merges and its findings are still fixed (FR-011).
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - A reworded or refuted finding is not raised as new on a final PR (Priority: P1)
@@ -47,6 +55,9 @@ A final PR whose remaining findings are all resolved or dismissed, and whose pur
 1. **Given** a final PR that meets the requirements its purpose question covers and has no upheld or reopened finding, **When** a round runs, **Then** the verdict is `clean`.
 2. **Given** a final PR with one requirement in scope of the purpose question not met, **When** a round runs, **Then** the verdict is `findings`, naming that requirement.
 3. **Given** a round in which the purpose question cannot be answered (spec text unreadable, no `tasks.md`), **When** the round ends, **Then** the verdict is `undetermined`, never `clean`.
+4. **Given** a final PR whose only unmet requirement is named by an unchecked `[maintainer]` task and the checking job agrees it cannot be met before the merge, **When** a round runs, **Then** that requirement is recorded as deferred, the round record lists the deferral, and the verdict can be `clean`.
+5. **Given** a final PR with a requirement that carries a `[maintainer]` task but that the branch could have built, or a requirement no task names and the change does not meet, **When** a round runs, **Then** the verdict is `findings`, naming that requirement.
+6. **Given** a round whose own code run returns no result, **When** the round ends, **Then** the verdict is `incomplete`; when the code run does return, the record states the gate suite's result on the head reviewed.
 
 ---
 
@@ -97,21 +108,21 @@ The owner keeps the guard that stops a final PR from consuming rounds without pr
 - **FR-001**: A lifecycle final PR MUST be reviewed by the shared reviewer's `final` kind, which this feature makes runnable. The refusal spec 127 placed on non-fix kinds MUST be lifted for `final` only; spec and plan PRs stay refused.
 - **FR-002**: Each final-PR round MUST carry forward every finding from the PR's earlier confirmed shared-reviewer round records, with identity, status and reasons, exactly as spec 127 FR-015 to FR-018 define for fix PRs, including identity across rewording and the "possible repeat of <id>" flag.
 - **FR-003**: The statement of purpose for a final PR MUST be its lifecycle's spec, read from a version that predates the change under review. The PR description MUST be presented only as the author's claim.
-- **FR-004**: The final PR's purpose question MUST ask which requirements the change does not meet, over [NEEDS CLARIFICATION: which requirements are in scope — every functional requirement of the spec, or only those the lifecycle's `tasks.md` marks as built?].
-- **FR-005**: The round MUST be given, in place of a fix PR's "check fails without the fix", [NEEDS CLARIFICATION: what evidence stands in for a test that fails without the fix on a final PR — e.g. the post-agent gate verdict on the exact head, a per-requirement check named in tasks.md, or no third answer at all?], so that a final PR's rounds can reach `clean` rather than reading `undetermined` by construction.
+- **FR-004**: The final PR's purpose question MUST ask which requirements the change does not meet, over every functional requirement in the lifecycle's spec.md. A requirement counts as deferred, not unmet, only when an unchecked `[maintainer]` task in the lifecycle's `tasks.md` names its id and the checking job agrees that it cannot be met before the merge (for example, a proof that needs the change on main). The `[maintainer]` tag alone MUST NOT excuse code the branch could have built, and a requirement no task names MUST still be asked about. The round record MUST list every deferral.
+- **FR-005**: A final PR's round MUST have no third answer in place of a fix PR's "check fails without the fix". The verdict is `clean` when the purpose answer is upheld (FR-004) and no finding is open; a final PR's rounds therefore can reach `clean` rather than reading `undetermined` by construction. The round's own code run stays: a missing result from it MUST make the round `incomplete`, and the round record MUST state the gate suite's result on the head it reviewed. The spec 133 post-agent gate verdict is not used as the stand-in (it is bound to the implement cycle's head, and finalize pushes another commit after it), nor is a per-requirement check named in `tasks.md` (a new feature's test fails on the base because the feature's files are absent, which the reviewer already refuses to count).
 - **FR-006**: Only the checking job MAY dismiss a finding on a final PR, as on fix PRs. A maintainer dismissal is out of scope while spec 119's drop action is parked (#1066); the record format MUST stay able to carry one later without a format change.
 - **FR-007**: An in-scope finding folded into `tasks.md` MUST stay in the open set until a later round records it `resolved`; the fold alone MUST NOT remove it. A pending fold MUST NOT be folded again.
 - **FR-008**: The gate's not-converging stop MUST count only findings the memory records as new or reopened in a round; matched repeats, dismissals and resolved findings MUST NOT count. Its threshold is unchanged.
 - **FR-009**: The gate's own finding-identity and convergence code MUST be removed, not kept beside the shared reviewer's. A gate MUST fail if the lifecycle review gate computes finding identity or convergence by another path.
 - **FR-010**: Round records written by the gate before the move MUST NOT be read as shared-reviewer memory. The first moved round on a PR MUST say in its record that it starts a fresh memory.
-- **FR-011**: The round budget per final PR and the gate's operation until the move lands MUST follow [NEEDS CLARIFICATION: does the budget stay at 5 rounds with two agent jobs per round, and does the current gate keep running until the move merges or pause now (about $37 a month without a clean round)?].
+- **FR-011**: The round budget MUST stay at 5 rounds per final PR, each round now running two agent jobs (finding and checking). The current lifecycle review gate MUST keep running until the move merges, and its findings are still fixed even though none of its rounds has ended clean.
 - **FR-012**: The gate's folding of in-scope findings, its filing of out-of-scope findings and its `WING_COMMANDER_LIFECYCLE_AUTO_MERGE` behaviour MUST keep their current contracts, now fed by the shared reviewer's verdict and open set. This feature does not turn auto-merge on.
 - **FR-013**: `docs/reference.md` MUST be updated for any loop, default, limit or switch this move changes (the gate's round budget, the shared reviewer's runnable kinds, the not-converging count).
 
 ### Key Entities
 
 - **Final-PR review request**: the final PR number, the `final` kind, the lifecycle issue and spec directory as the purpose source, and the version of the spec used.
-- **Round record (final kind)**: the shared reviewer's round record, carrying the purpose answer for the final PR's requirements, the stand-in answer of FR-005, the finding list with identities and statuses, and the verdict (`clean`, `findings`, `undetermined`, `incomplete`).
+- **Round record (final kind)**: the shared reviewer's round record, carrying the purpose answer for the final PR's requirements with every deferral (FR-004), the gate suite's result on the reviewed head (FR-005), the finding list with identities and statuses, and the verdict (`clean`, `findings`, `undetermined`, `incomplete`).
 - **Open set**: the findings whose status is `upheld` or `reopened` after the last confirmed round, including folded-but-unbuilt ones (FR-007).
 - **Not-converging count**: the per-round count of findings the memory records as new or reopened (FR-008).
 

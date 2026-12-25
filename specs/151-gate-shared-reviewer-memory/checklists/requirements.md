@@ -13,7 +13,7 @@
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain
+- [x] No [NEEDS CLARIFICATION] markers remain
 - [x] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
@@ -31,6 +31,6 @@
 
 ## Notes
 
-- Three [NEEDS CLARIFICATION] markers remain (FR-004 purpose-question scope, FR-005 stand-in for the fails-without-fix check, FR-011 round budget and interim gate operation); they go to the clarify stage.
+- The three clarification markers (FR-004 purpose-question scope, FR-005 stand-in for the fails-without-fix check, FR-011 round budget and interim gate operation) were resolved from the reply on #1652 (Q1: C, Q2: C, Q3: A); see the spec's Clarifications section.
 - The issue's questions 2, 3 and 5 were settled by informed defaults recorded in Assumptions (checking-job-only dismissal per spec 127; folded findings stay open per spec 116 FR-003; not-converging counts only memory-new findings).
 - The spec names repository artefacts (workflows, specs, variables) because the feature is itself repository infrastructure; no language or framework choice is made.
