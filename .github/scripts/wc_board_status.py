@@ -42,6 +42,9 @@ STUCK_LINE_HOURS = 12
 # The share of board_backlog_edit.BODY_LIMIT_BYTES past which the backlog's
 # size is listed, while finished lines can still be moved out calmly.
 BACKLOG_BYTES_WARN_SHARE = 0.8
+# A watching report whose last good build is older than this is listed as
+# stopped; one bad night is not.
+REPORT_STOPPED_DAYS = 2
 
 # Lifecycle stages the pipeline works without the owner. The rest are
 # decided per item in lifecycle_wait().
@@ -183,14 +186,56 @@ def bump_pr_for(issue, prs, bot_login=""):
     return None
 
 
-def line_stuck(line, now):
-    """True when the board loop holds `line` (a current_lines() row) and wrote
-    no marker for it in STUCK_LINE_HOURS. A line whose ready PR waits for a
-    merge has let go of the board, however long the merge takes, so it is not
-    stuck; nor is a line with no readable marker time."""
+def stopped_reports(snap, now):
+    """[(name, workflow, last good build's day or None, what to say of it)]
+    of the watching reports that no longer build. Feature health calls out the other two, but
+    not itself: from 2026-12-07 it did not build and its notice sat at the
+    end of this report, unread (#889). A paused report, one never run, and
+    one whose history could not be read are not listed."""
+    out = []
+    for key, name, workflow in (("feature_health", "feature health", FEATURE_HEALTH_WORKFLOW),
+                                ("proof_list", "proof list", PROOF_LIST_WORKFLOW),
+                                ("merge_evidence", "merge evidence audit", MERGE_EVIDENCE_WORKFLOW)):
+        entry = snap.get(key) or {}
+        if entry.get("status") not in ("failed", "stale", "unreadable"):
+            continue
+        last = entry.get("last_good_at") or ""
+        try:
+            at = datetime.datetime.strptime(last[:19], "%Y-%m-%dT%H:%M:%S")
+        except ValueError:
+            # section_snapshot()'s own words: no good build in all it read,
+            # or none in the workflow's whole history.
+            if last == "never":
+                out.append((name, workflow, None, "no run of it has built the report"))
+            elif last.startswith("not found"):
+                out.append((name, workflow, None, last.replace("not found", "no good build", 1)))
+            continue
+        if now - at > datetime.timedelta(days=REPORT_STOPPED_DAYS):
+            out.append((name, workflow, last[:10], "its last good build was {0}".format(last[:10])))
+    return out
+
+
+def line_handed_off(line):
+    """True when the loop left the ready PR of `line` (a current_lines() row)
+    for a person to merge. The line has let go of the board."""
     _scripts_on_path()
     from board_eligibility import AWAITING_MERGE_STEP, HANDED_OVER_STEP
-    if line.get("last_step") in (AWAITING_MERGE_STEP, HANDED_OVER_STEP):
+    return line.get("last_step") in (AWAITING_MERGE_STEP, HANDED_OVER_STEP)
+
+
+def line_awaits_merge(line, prs):
+    """True when line_handed_off() and that PR is still one of the open
+    `prs`. Once it is merged or closed the marker stays until the loop's next
+    tick, and nothing is left for a person to merge."""
+    return line_handed_off(line) and line.get("last_pr") in [p["number"] for p in prs]
+
+
+def line_stuck(line, now):
+    """True when the board loop holds `line` (a current_lines() row) and wrote
+    no marker for it in STUCK_LINE_HOURS. A line_handed_off() line is
+    not stuck, however long the merge takes; nor is a line with no readable
+    marker time."""
+    if line_handed_off(line):
         return False
     try:
         at = datetime.datetime.strptime((line.get("last_step_at") or "")[:19], "%Y-%m-%dT%H:%M:%S")
@@ -260,7 +305,14 @@ def classify(snap):
             _days(now, asked.get("asked_at")) if asked.get("asked_at") else "-"))
     # #889: from 2026-12-22 the loop held one merged line for three days, every
     # run green, while this report said it was "working" it. A paused loop
-    # makes no progress on purpose.
+    # makes no progress on purpose, though a PR it left ready still waits.
+    for line in maintenance.get("current") or []:
+        if line_awaits_merge(line, prs):
+            owner.append(("backlog line `{0}` on #{1}: {2}".format(
+                line["id"], maintenance.get("number"), _title(line.get("text", ""))),
+                "merge or close PR #{0}: the board loop is done with it and leaves the merge to you".format(
+                    line["last_pr"]),
+                _days(now, line.get("last_step_at"))))
     if not switch_set(switches, "board_loop_paused"):
         for line in maintenance.get("current") or []:
             if line_stuck(line, now):
@@ -276,6 +328,11 @@ def classify(snap):
                       "move finished lines to an archive issue: the body is {0} KB, and GitHub drops every "
                       "edit past {1} KB without an error".format(
                           maintenance["bytes"] // 1024, BODY_LIMIT_BYTES // 1024), "-"))
+    for name, workflow, last, said in stopped_reports(snap, now):
+        owner.append(("the {0} report".format(name),
+                      "find out why `{0}` stopped: {1}, so nothing it watches is being watched".format(
+                          workflow, said),
+                      _days(now, last + "T00:00:00Z") if last else "-"))
     return {"owner": owner, "pipeline": pipeline, "signals": signals}
 
 
@@ -361,6 +418,7 @@ def render(snap):
             lines.append("The board loop {4} line `{0}` on #{1}{2}: {3}".format(
                 line["id"], maint["number"],
                 " ({0})".format(line["detail"]) if line.get("detail") else "", line["text"],
+                "waits for a person's merge on" if line_awaits_merge(line, snap.get("prs") or []) else
                 "has not moved since {0} UTC on".format(line["last_step_at"][:16].replace("T", " "))
                 if line_stuck(line, now_at) else "is working"))
         # specs/139 FR-003: a claim no loop marker names is a session's; the

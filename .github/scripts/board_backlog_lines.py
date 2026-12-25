@@ -642,12 +642,13 @@ def _proof_run_url(comments, bot_login, line_id):
 
 
 def newest_line_steps(comments, bot_login):
-    """{line_id: {"last_step", "last_step_at"}} of each line's newest
-    loop-authored marker, for the Board status report's stuck-line test."""
+    """{line_id: {"last_step", "last_step_at", "last_pr"}} of each line's
+    newest loop-authored marker, for the Board status report."""
     import os
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import board_item_marker as bim
-    return {marker["line"]: {"last_step": marker.get("step"), "last_step_at": created_at}
+    return {marker["line"]: {"last_step": marker.get("step"), "last_step_at": created_at,
+                             "last_pr": marker.get("pr")}
             for created_at, marker in bim.find_markers_matching(
                 comments, bot_login, bim.is_line_marker, include_line=True)}
 
