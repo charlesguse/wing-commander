@@ -369,6 +369,9 @@ def removes(step_text, wanted):
             if toks[:1] == ["set"] and (
                     "+e" in toks or ("+o" in toks and "errexit" in toks)):
                 opaque = True
+            at = _command_word(toks)
+            if at is not None and toks[at] in ("exit", "return"):
+                opaque = True  # an earlier `|| exit 0` can skip the rm
             if toks[:1] in (["cd"], ["pushd"], ["popd"]):
                 moved = True
             if not _is_target_rm(toks, wanted):

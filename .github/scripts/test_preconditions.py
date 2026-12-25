@@ -1018,6 +1018,8 @@ class StepBeforeAgent(unittest.TestCase):
                 "        run: true; rm -rf {0}\n".format(ws),
                 "        run: |\n          set +e\n"
                 "          rm -rf {0}\n".format(ws),
+                "        run: |\n          test -n x || exit 0\n"
+                "          rm -rf {0}\n".format(ws),
                 "        continue-on-error: true\n"
                 "        run: rm -rf {0}\n".format(ws),
                 "        continue-on-error: false\n"
