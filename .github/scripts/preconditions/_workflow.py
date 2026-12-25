@@ -288,6 +288,10 @@ def composite(root, value):
     return where, _composite_runs(text)
 
 
+_EVENT_KEY_RE = re.compile(
+    r"^(\s*)(?:-\s+)?(['\"]?)([A-Za-z0-9_.\-]+)\2\s*:(?:\s|$)")
+
+
 def triggers(text):
     """Names of the `on:` events (empty when unreadable)."""
     lines = text.splitlines()
@@ -297,7 +301,17 @@ def triggers(text):
             continue
         rest = re.sub(r"\s+#.*$", "", m.group(1)).strip()
         if rest.startswith("["):
-            return [x.strip() for x in rest.strip("[]").split(",") if x.strip()]
+            # a flow list may run onto later lines; read to its `]`
+            body = rest
+            for more in lines[i + 1:]:
+                if "]" in body:
+                    break
+                body += " " + re.sub(r"\s+#.*$", "", more).strip()
+            if "]" not in body:
+                return []
+            body = body[1:body.index("]")]
+            return [x.strip().strip("'\"").strip()
+                    for x in body.split(",") if x.strip()]
         if rest:
             return [rest]
         out, base = [], None
@@ -309,8 +323,9 @@ def triggers(text):
                 break
             base = ind if base is None else base
             if ind == base:
-                km = _KEY_RE.match(raw2)
+                # the key may be quoted (`"push":`): YAML reads the plain key
+                km = _EVENT_KEY_RE.match(raw2)
                 if km:
-                    out.append(km.group(2))
+                    out.append(km.group(3))
         return out
     return []
