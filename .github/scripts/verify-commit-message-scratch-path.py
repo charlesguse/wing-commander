@@ -145,6 +145,10 @@ EXEMPT_SITES = {
         "read-only reviewer -- \"commit\" appears only in staged, "
         "read-only context (this branch's own commits/commit messages), "
         "never as an instruction to compose one.",
+    ("wing-commander-feature-diagnosis.yml", "Propose a likely cause"):
+        "read-only, no write token, no git (\"Propose only\") -- \"commit\" "
+        "appears only as \"commit subjects\" in untrusted evidence data to "
+        "read, never as an instruction to compose a commit message.",
     ("cleanup.yml", "Completion summary"):
         "read-only agent (\"Constraints: read-only -- do not run git "
         "commit, git push...\") -- mentions the word but never composes a "

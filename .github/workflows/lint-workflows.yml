@@ -3892,6 +3892,13 @@ jobs:
         if: "!cancelled()"
         run: python3 .github/scripts/verify-feature-health.py
 
+      # Feature health diagnosis (specs/152-feature-health-diagnosis): one
+      # record per episode, evidence by code, observe-only permissions. Not
+      # numbered, as above.
+      - name: Feature health diagnosis writes one record per episode and nothing else
+        if: "!cancelled()"
+        run: python3 .github/scripts/verify-feature-diagnosis.py
+
       # auto-release-switch.yml sets or clears WING_COMMANDER_AUTO_RELEASE_PAUSED
       # and reads it back; anyone may pause, only the repository owner may
       # resume (specs/055-unattended-e2e-gates FR-028). Not numbered, as above.

@@ -1,0 +1,20 @@
+{
+  "issue": 1653,
+  "spec_dir": "specs/152-feature-health-diagnosis",
+  "feature_num": "152",
+  "stage": "review",
+  "iteration": 14,
+  "layout": "series",
+  "spec_branch": "spec/152-feature-health-diagnosis",
+  "approval": {
+    "spec_sha256": "b654a8ccb51f960c78260e7d4a6bf470f870215a5fe620860756cdd1b5483922",
+    "pr": 1656,
+    "merge_commit": "ad5eebf969ae693603496839d3d02b10b3c26b4f",
+    "merged_by": "charlesguse",
+    "merged_at": "2026-12-25T15:31:31Z"
+  },
+  "truncated_count": 0,
+  "truncated_tier": null,
+  "gate_suite_ready": true,
+  "pending_re_review_from": []
+}

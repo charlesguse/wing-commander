@@ -456,6 +456,8 @@ def render(snap):
         body = append_section(body, merge_evidence_block(snap["merge_evidence"], body))
     if snap.get("feature_health"):
         body = append_section(body, feature_health_block(snap["feature_health"], body))
+    if snap.get("diagnosis"):
+        body = append_section(body, _fitting_or_left_out(body, diagnosis_block(snap["diagnosis"]), "diagnosis"))
     if snap.get("unbuilt_specs"):
         body = append_section(body, unbuilt_specs_block(snap["unbuilt_specs"]))
     return body
@@ -923,6 +925,7 @@ def snapshot(repo, switches, bot_login=None):
             "switches": switches, "proof_list": proof_list_snapshot(repo, switches),
             "merge_evidence": merge_evidence_snapshot(repo, switches),
             "feature_health": feature_health_snapshot(repo, switches),
+            "diagnosis": diagnosis_snapshot(repo),
             "unbuilt_specs": unbuilt_specs_snapshot(repo)}
 
 
@@ -1080,6 +1083,73 @@ def feature_health_snapshot(repo, switches, now=None, gh_obj=None, build_ok=None
                             build_ok or (lambda rid: _build_step_ok(repo, rid, FEATURE_HEALTH_BUILD_STEP)),
                             download, stale_hours=FEATURE_HEALTH_STALE_HOURS, load=load,
                             stale_keeps_section=True)
+
+
+# --------------------------------------------------------------------------
+# The feature diagnosis block (specs/152-feature-health-diagnosis FR-009). The
+# one "Waiting on you" row per stopped report is stopped_reports()'s (FR-012);
+# nothing here adds a second.
+# --------------------------------------------------------------------------
+DIAGNOSIS_WORKFLOW = "wing-commander-feature-diagnosis.yml"
+DIAGNOSIS_ARTIFACT = "diagnosis-status"
+DIAGNOSIS_MARKER = "<!-- wing-commander-diagnosis -->"
+DIAGNOSIS_MARKER_END = "<!-- /wing-commander-diagnosis -->"
+
+
+def diagnosis_block(ds):
+    """The diagnosis block from the status artifact (data-model.md): one line
+    per open episode, plus the skipped, paused and cause-not-worked-out
+    notices. Spec 126's section is not touched."""
+    # The opener carries the time the diagnosis last built its status, the
+    # signal only the diagnosis produces (registry "feature diagnosis", MF-019);
+    # a green staleness run never moves it.
+    built = (ds.get("data") or {}).get("built_at") if ds.get("status") != "unreadable" else None
+    opener = DIAGNOSIS_MARKER if not built else '<!-- wing-commander-diagnosis status="built" built="{0}" -->'.format(built)
+    out = [opener, "### Feature diagnosis", ""]
+    if ds.get("status") == "unreadable":
+        out.append("The feature diagnosis's latest status could not be read.")
+    else:
+        data = ds.get("data") or {}
+        if data.get("paused"):
+            out.append("The feature diagnosis is paused (`WING_COMMANDER_FEATURE_DIAGNOSIS_PAUSED`).")
+        skip = data.get("skipped")
+        if skip:
+            out.append("The feature diagnosis was skipped: {0} (last good run: {1}).".format(
+                skip.get("why"), skip.get("last_good_run") or "none"))
+        if data.get("cause_not_worked_out"):
+            out.append("Cause not worked out for: {0}.".format(", ".join(
+                "`{0}`".format(n) for n in data["cause_not_worked_out"])))
+        eps = data.get("episodes") or {}
+        for name, ep in sorted(eps.items()):
+            out.append("- `{0}` — {1} — {2}".format(
+                name, ep.get("state"), "[record]({0})".format(ep["record_url"]) if ep.get("record_url")
+                else "not yet diagnosed"))
+        if not eps and len(out) == 3:
+            out.append("No open episodes.")
+    out.append(DIAGNOSIS_MARKER_END)
+    return "\n".join(out) + "\n"
+
+
+def diagnosis_snapshot(repo, gh_obj=None, download=None):
+    """The newest diagnosis status artifact, or None when the workflow has
+    never produced one; {"status": "unreadable"} when it cannot be read.
+    Reads completed runs, not only successful ones: a run that ended red after
+    uploading the status still carries the records that landed (MF-034)."""
+    gh_obj = gh_obj or _gh_obj
+    try:
+        runs = gh_obj("repos/{0}/actions/workflows/{1}/runs?status=completed&per_page=10".format(
+            repo, DIAGNOSIS_WORKFLOW)).get("workflow_runs") or []
+        for run in runs:
+            arts = gh_obj("repos/{0}/actions/runs/{1}/artifacts".format(repo, run["id"])).get("artifacts") or []
+            if not any(a.get("name") == DIAGNOSIS_ARTIFACT and not a.get("expired") for a in arts):
+                continue
+            with tempfile.TemporaryDirectory() as tmp:
+                (download or _download_section)(repo, run["id"], tmp, DIAGNOSIS_ARTIFACT)
+                with open(os.path.join(tmp, "diagnosis-status.json"), encoding="utf-8") as fh:
+                    return {"status": "built", "data": json.load(fh)}
+        return None
+    except (subprocess.CalledProcessError, ValueError, KeyError, OSError, TypeError, AttributeError):
+        return {"status": "unreadable"}
 
 
 def publish(repo, body):
