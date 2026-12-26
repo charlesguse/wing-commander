@@ -36,9 +36,10 @@ skips a PR whose per-PR run is already queued or running.
    T069/T075's commit-subject peel, `wc_review_gate_settled_head.py`, is
    deleted), drops a PR whose lifecycle issue is closed (#889; a failed
    read of the issue's state drops nothing, `readiness` re-reads it), drops
-   a PR stopped as `not-converging` or `budget-exhausted` whose diff
-   against main still matches the stopped round's recorded fingerprint
-   (spec 116 FR-008, `wc_convergence.py rearmed`; see "Round budget"),
+   a PR whose final-round budget is spent, and drops a PR stopped as
+   `not-converging` whose diff against main still matches the stopped
+   round's recorded fingerprint (spec 116 FR-008, spec 151 FR-011,
+   `wc_lifecycle_final_round.py select`; see "Round budget"),
    then picks, oldest first and each PR once, the first batch-size (less
    the per-PR runs already queued or running) whose
    checks and mergeability `lifecycle_readiness.py`'s `select_prefilter()`
@@ -59,41 +60,73 @@ skips a PR whose per-PR run is already queued or running.
    `unmet_reason` on the lifecycle issue (FR-001 scenario 4) and stops;
    `ready: true` → proceeds to `review`.
 
-4. **`review`** — the reviewer step (contracts/review-and-findings.md):
-   Claude Code's `code-review` capability via the `Skill` tool, an
-   explicit model/turn ceiling, a `COMMENT`-only posted review
-   (`wing-commander-post-review-comment`), and the fenced
-   `wing-commander-review-findings` block schema-validated against
-   `board-review-finding.schema.json`.
+4. **`review`** — runs no agent of its own (spec 151, FR-009). When
+   `WING_COMMANDER_SHARED_REVIEWER_PAUSED` is set it stands down
+   (`paused`) without dispatching. Otherwise, unless a confirmed shared
+   round that reached a verdict (`clean`, `findings`, `undetermined`)
+   already exists at the head, it dispatches
+   `wing-commander-shared-pr-reviewer.yml` (kind `final`, with
+   `premove-stopped` and an `attempt-token`) through
+   `wing-commander-dispatch-and-wait` and waits for that run. It then
+   reads the confirmed shared round at the reviewed head
+   (`wc_lifecycle_final_round.py read`; contracts/round-record.md of spec
+   127) into the `lifecycle-review-findings` artifact. If there is no
+   confirmed round, or the round's verdict is incomplete, `parse-failed`
+   is set and the round is retried: an `incomplete` round at the head is
+   never reused, so the next run dispatches a new round. An `incomplete`
+   round still uses one of the 5 rounds of the `final` budget (spec 151
+   FR-011); when it was the last one, the read reports
+   `budget-exhausted` and the PR is handed to a person. When the read of
+   an earlier round, before any dispatch, already reports
+   `budget-exhausted`, the shared reviewer is not dispatched at all (it
+   would refuse the round anyway) and the PR goes to a person (spec 151
+   FR-011).
 
-5. **`disposition`** — deterministic (D11): reads the current `review_gate`
-   marker (T074), partitions findings by `in_scope`, dedupes against its
-   `folded_fingerprints`/`filed_fingerprints`, files out-of-scope survivors
-   (`wing-commander-durable-failure-issue`), renders in-scope survivors
-   into a tasks.md section, and — only if that section is non-empty —
-   calls `wing-commander-fold-commit` then `wing-commander-fold-dispatch`
-   (contracts/fold-integration.md). Writes nothing durable itself: it
-   outputs this round's data (round, outcome, findings_open, the
-   post-round fingerprint sets) for `report` to write, once, into the
-   marker (T074/F3 — `disposition` no longer commits `review_gate`
-   anywhere, since a commit to the reviewed branch is exactly what made
-   auto-merge unreachable). T070/FR-013/FR-020: "clean" here means zero
-   open IN-SCOPE survivors after dedup — a round whose only survivors are
-   out-of-scope (still filed above) resolves `outcome: "clean"` and gets
-   the same passing status as a round with no findings at all, never a
-   round whose raw counts alone were nonzero.
+5. **`disposition`** — deterministic (D11): `wc_lifecycle_final_round.py
+   dispose` reads the current `review_gate` marker (T074) and the shared
+   round. It folds open in-scope findings and unmet requirements into a
+   tasks.md section, one line per shared finding id or requirement id
+   (`[KEY]`). A key whose fold task is still unchecked is pending: not
+   folded again, but still open. A key whose task is checked and which
+   is still open is a recurrence. It takes the not-converging decision
+   from `wc_convergence.evaluate_shared` over the confirmed shared
+   records; a recurrence is read against each earlier round's fold state
+   at that round's own head, not the current tasks.md (spec 151 FR-012);
+   a head git can no longer read carries the round before's fold state
+   and is reported as `fold-state-unread` with a warning.
+   Whatever the outcome (`clean`, `findings`, `undetermined`,
+   `not-converging`, `budget-exhausted`), it files at most 3 open
+   out-of-scope findings that are not filed yet
+   (`wing-commander-durable-failure-issue`). Which ids are filed is read
+   from the markers of the bot's `found-by:lifecycle-review-gate` issues
+   (`wc_lifecycle_final_round.filed_from_github`, `to_file`); only when
+   that read fails is it replayed from the confirmed records, with a
+   warning. The rest are filed by the next round. Only if the fold section is
+   non-empty does it call `wing-commander-fold-commit`, then
+   `wing-commander-fold-dispatch` (contracts/fold-integration.md). It
+   keeps no fingerprint ledger and writes nothing durable itself: it
+   outputs this round's data (round, outcome, findings_open) for `report`
+   to write, once, into the marker. (T074/F3: `disposition` no longer
+   commits `review_gate` anywhere, because a commit to the reviewed
+   branch is exactly what made auto-merge unreachable.)
+   T070/FR-013/FR-020: "clean" means the shared verdict is clean, with
+   no open in-scope item. A round whose only items are out-of-scope
+   (still filed above) is clean and gets the same passing status as a
+   round with no findings at all. A round with no source of purpose is
+   `undetermined`, never clean.
 
 6. **`report`** — the review_gate marker's SOLE writer (T074/F3): posts
    the round's outcome to the lifecycle issue -- round number, head SHA,
-   finding count, result (FR-015) -- and the cost line via
-   `wing-commander-metrics-summary`'s existing `cost-line` output
-   (FR-036) — the 8-stage pattern, not `board-loop.yml`'s silent-metrics
-   pattern (research finding: board-loop never renders a cost line;
-   this gate follows the stages that do, since spec.md US6 scenario 3
-   requires the existing single home). Appends the marker
+   finding count, result (FR-015) -- and a cost line pointing at the
+   shared reviewer's run, which carries the round's agent cost (this
+   gate runs no agent). When `review` stood down because the shared
+   reviewer is paused, it posts only a stand-down: no status and no
+   marker. Otherwise it appends the marker
    (`wc_lifecycle_review_marker.py write`) to that same comment, unless
-   the round failed/parse-failed (in which case nothing is written, so a
-   retryable round never counts against the budget or FR-021's dedup).
+   the round failed/parse-failed (in which case nothing is written to the
+   marker). The marker is not the budget: the `final` budget counts the
+   shared reviewer's confirmed rounds, so an `incomplete` round written
+   there uses one of the 5 rounds even though no marker is written.
 
 7. **`merge`** — `if: vars.WING_COMMANDER_LIFECYCLE_AUTO_MERGE == 'true'`,
    and needs `report` (and its success, T082): `report` is the
@@ -121,16 +154,20 @@ skips a PR whose per-PR run is already queued or running.
 
 ## Round budget
 
-`env.LIFECYCLE_REVIEW_ROUND_BUDGET: 5` (D12). `disposition` checks the
-round (`review_gate.round` + 1) against it once the round's review has
-reported findings, before any fold or filing; on exhaustion the run posts the reason and the still-open findings to the lifecycle
-issue (US2 scenario 4, FR-022) and does not select this PR again until
-its diff against main changes (#889): a rebase or a merge of main that
-leaves the PR's own changes as they were does not re-select it, a push
-that changes them does. The comparison is with the exhausted round's own
-record, which its review posted at the marker's head; a record with no
-diff fingerprint falls back to the moved head. Once the budget is raised
-past the marker's round the PR is no longer stopped, and a moved head
+The shared reviewer's fixed `FINAL_BUDGET` (5, `wc_shared_review.py`;
+spec 151 FR-011), counting the old gate's completed rounds
+(`premove_state`). No repository variable changes it, and
+`WING_COMMANDER_SHARED_REVIEW_ROUND_BUDGET` does not apply to a final
+PR. The shared reviewer checks the budget in `prepare`; once it is
+spent, it writes a hand-off and runs no agent. `read` then reports
+`budget-exhausted` and the run posts the reason and the still-open count
+on the lifecycle issue (US2 scenario 4, FR-022). `select` never picks a
+budget-spent PR again; a human takes it from there. A not-converging
+stop is picked again only once its diff against main changes: a rebase
+or a merge of main that leaves the PR's own changes as they were does
+not re-select it, and a push that changes them does. The comparison is
+with the stopped round's `diff_fp`, from its confirmed shared record or
+from `premove_stop_fp`. When no fingerprint is recorded, a moved head
 alone re-selects it.
 
 ## Edge cases this contract states explicitly

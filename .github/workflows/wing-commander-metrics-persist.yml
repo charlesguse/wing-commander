@@ -34,8 +34,12 @@ on:
       # stages). Gate 79 fails if a workflow that uploads a record is
       # missing from the sweep's sweep-workflow-paths, or from this list
       # unless it is one of these three sweep-only owners.
-      # "lifecycle-review-gate" is ABSENT for the same reason (#889): it
-      # uploads a metrics-record artifact per review round and runs hourly.
+      # "Wing Commander · shared PR reviewer" is ABSENT for the same reason
+      # (MF-007): its find and check jobs each upload a metrics-record
+      # artifact per round, dispatched hourly by the lifecycle review gate.
+      # "lifecycle-review-gate" is absent too, and needs no sweep either:
+      # since spec 151 it runs no agent and uploads no metrics record; its
+      # final round's cost is the shared reviewer's.
       # "Wing Commander · 8 watchdog" is deliberately ABSENT
       # (specs/058-per-job-minute-floor FR-030(b)). After FR-031 a healthy
       # inspection runs no agent and so emits no record at all, and this
@@ -160,7 +164,9 @@ jobs:
       # repository can carry a record (constitution VI/VII) -- the nine
       # completion-trigger workflows above plus the watchdog, whose healthy
       # (agent-free) inspections this sweep exists to pick up (FR-030(b)),
-      # and board-loop and lifecycle-review-gate, which are sweep-only (#889).
+      # and board-loop and the shared PR reviewer, which are sweep-only
+      # (#889, MF-007). lifecycle-review-gate uploads no record since spec
+      # 151, so it is not swept.
       sweep-workflow-paths: >-
         [".github/workflows/wing-commander-1-intake.yml",
          ".github/workflows/wing-commander-2-clarify.yml",
@@ -173,7 +179,7 @@ jobs:
          ".github/workflows/wing-commander-9-pr-conversation.yml",
          ".github/workflows/wing-commander-8-watchdog.yml",
          ".github/workflows/board-loop.yml",
-         ".github/workflows/lifecycle-review-gate.yml"]
+         ".github/workflows/wing-commander-shared-pr-reviewer.yml"]
       destination-branch: ${{ vars.WING_COMMANDER_METRICS_BRANCH || 'metrics' }}
       destination-path: ${{ vars.WING_COMMANDER_METRICS_PATH || 'records.jsonl' }}
       runner: ${{ vars.WING_COMMANDER_RUNNER || 'ubuntu-latest' }}

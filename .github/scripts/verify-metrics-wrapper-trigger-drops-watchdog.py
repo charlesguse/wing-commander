@@ -30,9 +30,9 @@ named in BOTH the wrapper's `workflow_run.workflows` (by display name) and
 its sweep's `sweep-workflow-paths` (by path). A workflow missing from both
 is a record nobody persists, and nothing fails: the artifact simply
 expires. board-loop.yml shipped that way. The watchdog (FR-030(b) above),
-board-loop and lifecycle-review-gate are the sweep-only exceptions, and must
-stay OFF the completion trigger: board-loop and lifecycle-review-gate run
-hourly and nothing reads their records
+board-loop and the shared PR reviewer are the sweep-only exceptions, and
+must stay OFF the completion trigger: board-loop and the shared PR
+reviewer run hourly and nothing reads their records
 promptly, so a per-completion run is the same ~24 job-minutes a day the
 watchdog's removal was made to save (FR-030(a) keeps the trigger to the
 promptly-read stages). Each sweep-only name must itself still upload a
@@ -96,10 +96,16 @@ ACTIONS = os.path.join(".github", "actions")
 WATCHDOG_NAME = "Wing Commander · 8 watchdog"
 WATCHDOG_PATH = ".github/workflows/wing-commander-8-watchdog.yml"
 BOARD_LOOP_NAME = "board-loop"
-LIFECYCLE_REVIEW_GATE_NAME = "lifecycle-review-gate"
+# The shared reviewer's wrapper: shared-pr-reviewer.yml is workflow_call
+# only, so its find/check metrics records land in this wrapper's runs.
+SHARED_REVIEWER_NAME = "Wing Commander · shared PR reviewer"
 # Record owners that must be ABSENT from workflow_run.workflows: reached by
 # the daily sweep only (FR-030(a)/(b)). Their paths must still be swept.
-SWEEP_ONLY = {WATCHDOG_NAME, BOARD_LOOP_NAME, LIFECYCLE_REVIEW_GATE_NAME}
+# lifecycle-review-gate left this set with specs/151: it runs no agent of
+# its own, and its final round's record is the shared reviewer's, whose
+# wrapper joined it (MF-007): it runs a round per dispatch, hourly from the
+# lifecycle review gate, and nothing reads its records back promptly.
+SWEEP_ONLY = {WATCHDOG_NAME, BOARD_LOOP_NAME, SHARED_REVIEWER_NAME}
 RECORD_PREFIX = "metrics-record"
 SWEEP_JOB = "sweep"
 PERSIST_JOB = "persist"
@@ -753,7 +759,7 @@ def mut_watchdog_restored(subject):
 def mut_sweep_only_owner_stops_uploading(subject):
     s = dict(subject)
     s["record-owners"] = {p: n for p, n in subject["record-owners"].items()
-                          if n != LIFECYCLE_REVIEW_GATE_NAME}
+                          if n != BOARD_LOOP_NAME}
     return s
 
 
@@ -1015,7 +1021,7 @@ MUTATIONS = [
      mut_watchdog_restored),
     ("the sweep-only board-loop joins the completion trigger, docs and all",
      mut_board_loop_on_trigger),
-    ("the sweep-only lifecycle-review-gate stops uploading its record",
+    ("the sweep-only board-loop stops uploading its record",
      mut_sweep_only_owner_stops_uploading),
     ("the completion trigger is emptied, docs and all",
      mut_trigger_emptied),
@@ -1076,7 +1082,11 @@ SWEEP_ONLY_LISTS = (
 
 
 def sweep_only_short(name):
-    return "watchdog" if name == WATCHDOG_NAME else name
+    if name == WATCHDOG_NAME:
+        return "watchdog"
+    if name == SHARED_REVIEWER_NAME:
+        return "shared PR reviewer"
+    return name
 
 
 def sweep_only_list_failures(root="."):

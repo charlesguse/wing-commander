@@ -25,7 +25,7 @@ Every command takes `--spec-prefix P` and `--draft-prefix D` (defaults `spec/` a
 
 ### `review-finding --spec-dir D --round N`
 - For the lifecycle review gate, every round. A lifecycle is series when `D/spec-meta.json` says so or when `find-pr` finds a merged draft PR (the branch's own claim alone is not trusted).
-- Prints a JSON list: empty when the lifecycle is not series or `verify` gives 0; otherwise one in-scope finding (the review gate's finding schema) naming the state, with the round in its title so a later round never treats it as already folded.
+- Prints a JSON list: empty when the lifecycle is not series or `verify` gives 0; otherwise one in-scope finding (the review gate's finding schema) naming the state. The title carries no round number: the finding has one stable identity across rounds (spec 151, FR-014), and a recurrence after a fold is detected by the shared reviewer's memory, not by a round-specific title.
 - Exit codes: 0 printed; 1 a failed read (the gate treats the round as not completed).
 
 ## Invariants

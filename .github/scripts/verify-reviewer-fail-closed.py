@@ -78,14 +78,10 @@ body; beside another violation it still fails the spec-pr-review round
 and is still dropped by the other two.
 
 T071 (specs/062-lifecycle-review-gate, FR-037/SC-008): this gate is also
-the established home for lifecycle-review-gate.yml's own two unexercised
-failure branches -- its "Extract and validate the review findings" step
-(the same fail-closed shape as board-loop.yml's own step above, ported by
-T021) and `disposition`'s "Partition, dedup, and render this round's
-findings" step's round-budget short-circuit (which must write
-`outcome: budget-exhausted` and return BEFORE reading the findings
-artifact at all). Extended here rather than a second gate script
-(CLAUDE.md's shared-logic rule; no new gate number registered, per T071).
+the established home for lifecycle-review-gate.yml's own failure branches
+(its merge, announcement, select, fan-out and outcome steps). Its review
+round, extract and budget are the shared reviewer's since spec 151, tested
+in .github/scripts/tests/.
 
 Usage: python3 .github/scripts/verify-reviewer-fail-closed.py
 Requires: bash. See wc_shell_harness.py for running this on Windows.
@@ -109,11 +105,9 @@ ROUND_STEP = "Decide the round outcome"
 COMPOSE_STEP = "Compose the review body"
 BASH = None
 
-# T071: lifecycle-review-gate.yml's own extract step and disposition's
-# budget short-circuit.
+# T071: lifecycle-review-gate.yml's own merge, announcement, select,
+# fan-out and outcome steps.
 LIFECYCLE_WORKFLOW = os.path.join(".github", "workflows", "lifecycle-review-gate.yml")
-LIFECYCLE_EXTRACT_STEP = "Extract and validate the review findings"
-LIFECYCLE_PARTITION_STEP = "Partition, dedup, and render this round's findings"
 
 # wc_convergence.py/wc_review_finding_fingerprint.py: "Compose the review
 # body" appends the round record spec 116's convergence signals read back.
@@ -1367,7 +1361,7 @@ def _clip_problems(label, outputs, kept, original):
 
 
 def check_title_clip(extract_script, round_script, compose_script,
-                     lifecycle_extract_script, spec_extract_script, tmproot):
+                     spec_extract_script, tmproot):
     import json
     failures = []
     long, also_bad = _long_title_findings()
@@ -1400,28 +1394,6 @@ def check_title_clip(extract_script, round_script, compose_script,
                             label, outputs.get("dropped-count"), kept,
                             outputs.get("title-clip-note"), err or ""))
 
-    label = "#889 lifecycle extract: an over-long title only"
-    outputs, kept, err = _run_extract_alone(lifecycle_extract_script, tmproot,
-                                            _fenced_transcript(json.dumps([long])),
-                                            "lifecycle-review-findings.json")
-    if err:
-        failures.append("{0}: {1}".format(label, err))
-    else:
-        if outputs.get("dropped-count") != "0" or outputs.get("parse-failed") != "false":
-            failures.append("{0}: dropped-count={1!r}, parse-failed={2!r}".format(
-                label, outputs.get("dropped-count"), outputs.get("parse-failed")))
-        failures += _clip_problems(label, outputs, kept, long["title"])
-
-    label = "#889 lifecycle extract: an over-long title and a missing what"
-    outputs, kept, err = _run_extract_alone(lifecycle_extract_script, tmproot,
-                                            _fenced_transcript(json.dumps([also_bad])),
-                                            "lifecycle-review-findings.json")
-    if err or outputs.get("dropped-count") != "1" or kept or outputs.get("title-clip-note"):
-        failures.append("{0}: expected the finding dropped and no clip noted, got "
-                        "dropped-count={1!r}, kept={2!r}, note={3!r} {4}".format(
-                            label, outputs.get("dropped-count"), kept,
-                            outputs.get("title-clip-note"), err or ""))
-
     label = "#889 spec-pr-review extract: an over-long title only"
     outputs, kept, err = _run_extract_alone(spec_extract_script, tmproot,
                                             _spec_review_transcript([long]),
@@ -1445,255 +1417,21 @@ def check_title_clip(extract_script, round_script, compose_script,
 
     if not failures:
         print("[ok] #889 an over-long title alone is kept and clipped, with the clip noted, "
-              "and beside another violation still fails or is dropped, in spec-pr-review, "
-              "the lifecycle review gate and the board loop")
+              "and beside another violation still fails or is dropped, in spec-pr-review "
+              "and the board loop")
     return failures
 
 
-# --- T071: lifecycle-review-gate.yml's own extract step ------------------
-#
-# The same fail-closed shape Gate 95 already proves for board-loop.yml's
-# extract step (missing transcript / non-healthy verdict / every finding
-# malformed -> parse-failed=true, never read as "zero findings"), run here
-# against lifecycle-review-gate.yml's own port of that step. Its output
-# shape differs (in-scope-count/out-of-scope-count/dropped-count/
-# parse-failed -- no "outcome", which this workflow decides later, in
-# disposition, not in this step), so this reuses `_fenced_transcript()`
-# (both workflows fence on the identical "wing-commander-review-findings"
-# name) but not board-loop's own run_pipeline()/SCENARIOS shape.
-
-LIFECYCLE_EXTRACT_SCENARIOS = [
-    ("missing transcript file", dict(transcript=None, review_verdict="healthy"), "true"),
-    ("non-healthy agent verdict",
-     dict(transcript=_fenced_transcript("[]"), review_verdict="rate_limited"), "true"),
-    ("every extracted finding malformed",
-     dict(transcript=_fenced_transcript('[{"not": "a valid finding"}]'), review_verdict="healthy"),
-     "true"),
-    # #889: a dropped finding may have been in scope; an out-of-scope
-    # survivor must not let the round resolve clean.
-    ("a malformed finding beside a valid out-of-scope one",
-     dict(transcript=_fenced_transcript(json.dumps(
-         [_oos_finding("fine", path="f.py"), {"not": "a valid finding"}])),
-         review_verdict="healthy"), "true"),
-    ("control: genuinely zero findings, healthy verdict",
-     dict(transcript=_fenced_transcript("[]"), review_verdict="healthy"), "false"),
-    # Spec 137: the approval-point check (the step before extract) left no
-    # readable result -- the round is not completed, never clean.
-    ("the approval-point check left no result",
-     dict(transcript=_fenced_transcript("[]"), review_verdict="healthy", approval=None), "true"),
-    ("the approval-point check left an unreadable result",
-     dict(transcript=_fenced_transcript("[]"), review_verdict="healthy", approval="{not json"),
-     "true"),
-]
-
-
-def run_lifecycle_extract(script, tmproot, transcript=None, review_verdict="healthy",
-                          approval="[]"):
-    """lifecycle-review-gate.yml's "Extract and validate the review
-    findings" step alone -- its pristine-snapshot import shape
-    (RUNNER_TEMP/wc-pristine/scripts) is identical to board-loop.yml's own
-    step, so this reuses prepare_workdir()/stage_pristine() unchanged.
-    `approval` is the approval-point check's result file (spec 137), None
-    for none written."""
-    workdir, runner_temp = prepare_workdir(tmproot)
-    try:
-        if transcript is not None:
-            with open(os.path.join(runner_temp, "claude-execution-output.json"),
-                      "w", encoding="utf-8") as fh:
-                fh.write(transcript)
-        if approval is not None:
-            with open(os.path.join(runner_temp, "approval-point-findings.json"),
-                      "w", encoding="utf-8") as fh:
-                fh.write(approval)
-        rc, out, outputs, _ = run_step(
-            BASH, script, workdir, {"REVIEW_VERDICT": review_verdict}, runner_temp)
-        return outputs, (None if rc == 0 else "step exited {0}: {1}".format(rc, out))
-    finally:
-        shutil.rmtree(workdir, ignore_errors=True)
-        shutil.rmtree(runner_temp, ignore_errors=True)
-
-
-def check_lifecycle_extract(extract_script, tmproot):
-    failures = []
-    for name, kwargs, want_parse_failed in LIFECYCLE_EXTRACT_SCENARIOS:
-        outputs, err = run_lifecycle_extract(extract_script, tmproot, **kwargs)
-        label = "lifecycle extract: {0}".format(name)
-        if err:
-            failures.append("{0}: {1}".format(label, err))
-            continue
-        if outputs.get("parse-failed") != want_parse_failed:
-            failures.append("{0}: parse-failed={1!r}, expected {2!r}".format(
-                label, outputs.get("parse-failed"), want_parse_failed))
-        else:
-            print("[ok] #T071 {0}: parse-failed={1!r}".format(label, outputs.get("parse-failed")))
-    return failures
-
-
-def check_lifecycle_extract_approval(extract_script, tmproot):
-    """Spec 137 (FR-008/FR-009): an approval-point finding joins the round
-    as in scope, so a reviewer that found nothing still cannot make the
-    round clean while the spec change is open."""
-    finding = {"title": "spec.md changed since approval, no justification covers abc (round 2)",
-               "what": "spec.md differs from the approved version.",
-               "evidence": {"file_paths": ["specs/137-x/spec.md"]},
-               "in_scope": True, "failure_class": "silent",
-               "silent_description": "the final PR would merge with an unapproved spec change",
-               "severity": "important", "security": False,
-               "fingerprint_basis": {"file_path": "specs/137-x/spec.md",
-                                     "gate_or_artifact": "wc_approval_point.py verify"}}
-    outputs, err = run_lifecycle_extract(extract_script, tmproot,
-                                         transcript=_fenced_transcript("[]"),
-                                         approval=json.dumps([finding]))
-    label = "lifecycle extract: an approval-point finding beside zero reviewer findings"
-    if err:
-        return ["{0}: {1}".format(label, err)]
-    if outputs.get("in-scope-count") != "1" or outputs.get("parse-failed") != "false":
-        return ["{0}: in-scope-count={1!r}, parse-failed={2!r}, expected '1' and 'false'".format(
-            label, outputs.get("in-scope-count"), outputs.get("parse-failed"))]
-    print("[ok] #137 {0}: in-scope-count='1'".format(label))
-    return []
-
-
-LIFECYCLE_EXTRACT_MISSING_ELSE_RE = re.compile(
-    r"else:\n"
-    r"(?:[ \t]*#[^\n]*\n)*"
-    r'[ \t]*print\("::warning::lifecycle-review-gate reviewer: '
-    r'claude-execution-output\.json does not exist[^\n]*"\)\n'
-    r"[ \t]*parse_failed = True\n")
-
-
-def check_lifecycle_extract_mutation(extract_script, tmproot):
-    """The #499-round-4-shaped regression, put back on lifecycle-review-
-    gate.yml's own port of the fix: the missing-file branch stops setting
-    parse_failed. Must be caught."""
-    new_script, n = LIFECYCLE_EXTRACT_MISSING_ELSE_RE.subn(
-        "else:\n    pass\n", extract_script, count=1)
-    if n != 1:
-        return ["lifecycle extract mutation: expected exactly one match for "
-                "the missing-file branch in {0}, found {1} -- the step text "
-                "may have changed shape; update this harness alongside it.".format(
-                    LIFECYCLE_WORKFLOW, n)]
-    outputs, err = run_lifecycle_extract(new_script, tmproot, transcript=None,
-                                         review_verdict="healthy")
-    if err:
-        return ["lifecycle extract mutation: the mutated step errored instead "
-                "of demonstrating the regression: {0}".format(err)]
-    if outputs.get("parse-failed") == "true":
-        return ["mutation 'lifecycle extract missing-file branch stops setting "
-                "parse_failed' was NOT caught"]
-    print("note: mutation 'lifecycle extract missing-file branch stops setting "
-          "parse_failed' confirmed caught (parse-failed={0!r}).".format(
-              outputs.get("parse-failed")))
-    return []
-
-
-# --- T071: disposition's round-budget short-circuit -----------------------
-#
-# SC-008/FR-037: the budget-exhaustion branch must write
-# `outcome: budget-exhausted` and return BEFORE reading the findings
-# artifact -- proven by never staging that artifact file at all and still
-# expecting the step to succeed.
+# lifecycle-review-gate.yml no longer extracts reviewer findings or holds
+# a round budget of its own: its round is the shared reviewer's `final`
+# round (specs/151-gate-shared-reviewer-memory), whose fail-closed reading
+# and budget are tested in .github/scripts/tests/ (test_lifecycle_final_round,
+# test_final_budget_and_pause). The lifecycle steps below are its merge,
+# announcement, select, fan-out and outcome steps.
 
 LIFECYCLE_ISSUE = "42"
 LIFECYCLE_PR = "7"
 LIFECYCLE_HEAD_SHA = "deadbeef0000"
-
-
-def _lifecycle_partition_workdir(tmproot):
-    """A workdir with .wc-pristine-repo/.github/scripts/wc_review_finding_fingerprint.py
-    present -- the partition step imports it from there (T073/F1:
-    `disposition`'s workspace root is the reviewed PR's own untrusted
-    checkout, so it resolves every script from its own trusted copy, the
-    same ".wc-pristine-repo" idiom board-loop.yml uses). T074: review_gate
-    itself is no longer read from a file here -- it arrives as the
-    REVIEW_GATE_JSON env var, the lifecycle issue's own marker as
-    `disposition`'s earlier "Read the current review_gate marker" step
-    would have fetched it."""
-    workdir = tempfile.mkdtemp(dir=tmproot)
-    runner_temp = tempfile.mkdtemp(dir=tmproot)
-    scripts_dir = os.path.join(workdir, ".wc-pristine-repo", ".github", "scripts")
-    os.makedirs(scripts_dir, exist_ok=True)
-    # board_item_marker.py: wc_convergence.py imports its marker wrapper.
-    for helper in ("wc_review_finding_fingerprint.py", "wc_convergence.py",
-                   "wc_finding_triage.py", "board_item_marker.py"):
-        shutil.copyfile(os.path.join(".github", "scripts", helper),
-                        os.path.join(scripts_dir, helper))
-    return workdir, runner_temp
-
-
-def _lifecycle_partition_env(review_gate, round_budget="5"):
-    return {"ISSUE": LIFECYCLE_ISSUE, "PR_NUMBER": LIFECYCLE_PR,
-           "ROUND_BUDGET": round_budget,
-           "REVIEW_GATE_JSON": json.dumps(review_gate)}
-
-
-EXHAUSTED_REVIEW_GATE = {"round": 5, "head_sha": "old", "outcome": "findings",
-                         "findings_open": 2, "folded_fingerprints": ["a"],
-                         "filed_fingerprints": ["b"], "updated_at": None}
-
-
-def check_lifecycle_budget_exhaustion(partition_script, tmproot):
-    workdir, runner_temp = _lifecycle_partition_workdir(tmproot)
-    try:
-        rc, out, outputs, _ = run_step(
-            BASH, partition_script, workdir,
-            _lifecycle_partition_env(EXHAUSTED_REVIEW_GATE), runner_temp)
-        if rc != 0:
-            return ["lifecycle budget-exhaustion: step exited {0}: {1} (must "
-                    "succeed WITHOUT the findings artifact ever staged -- "
-                    "proving it returns before reading it)".format(rc, out)]
-        failures = []
-        if outputs.get("outcome") != "budget-exhausted":
-            failures.append("lifecycle budget-exhaustion: outcome={0!r}, "
-                            "expected 'budget-exhausted'".format(outputs.get("outcome")))
-        if outputs.get("findings-open") != "2":
-            failures.append("lifecycle budget-exhaustion: findings-open was not "
-                            "carried over unchanged (got {0!r}, expected '2')".format(
-                                outputs.get("findings-open")))
-        if outputs.get("folded-fingerprints") != "a":
-            failures.append("lifecycle budget-exhaustion: folded-fingerprints was "
-                            "not carried over unchanged (got {0!r}, expected "
-                            "'a')".format(outputs.get("folded-fingerprints")))
-        if outputs.get("filed-fingerprints") != "b":
-            failures.append("lifecycle budget-exhaustion: filed-fingerprints was "
-                            "not carried over unchanged (got {0!r}, expected "
-                            "'b')".format(outputs.get("filed-fingerprints")))
-        if not failures:
-            print("[ok] #T071 lifecycle budget-exhaustion: outcome=budget-exhausted, "
-                  "findings_open/fingerprints carried over, findings artifact never read")
-        return failures
-    finally:
-        shutil.rmtree(workdir, ignore_errors=True)
-        shutil.rmtree(runner_temp, ignore_errors=True)
-
-
-LIFECYCLE_BUDGET_TEST = "if round_ > budget:\n"
-
-
-def check_lifecycle_budget_exhaustion_mutation(partition_script, tmproot):
-    """The budget short-circuit removed: the step then falls through to
-    reading the findings artifact, which (deliberately never staged) makes
-    it error out instead of succeeding -- proving this check would catch
-    the short-circuit being silently dropped."""
-    if partition_script.count(LIFECYCLE_BUDGET_TEST) != 1:
-        return ["lifecycle budget-exhaustion mutation: expected one {0!r} in "
-                "the partition step; update this harness.".format(LIFECYCLE_BUDGET_TEST)]
-    mutated = partition_script.replace(LIFECYCLE_BUDGET_TEST, "if False:\n", 1)
-    workdir, runner_temp = _lifecycle_partition_workdir(tmproot)
-    try:
-        rc, out, outputs, _ = run_step(
-            BASH, mutated, workdir,
-            _lifecycle_partition_env(EXHAUSTED_REVIEW_GATE), runner_temp)
-        if rc == 0 and outputs.get("outcome") == "budget-exhausted":
-            return ["mutation 'lifecycle budget-exhaustion short-circuit "
-                    "removed' was NOT caught"]
-        print("note: mutation 'lifecycle budget-exhaustion short-circuit "
-              "removed' confirmed caught (rc={0}, outcome={1!r}).".format(
-                  rc, outputs.get("outcome")))
-        return []
-    finally:
-        shutil.rmtree(workdir, ignore_errors=True)
-        shutil.rmtree(runner_temp, ignore_errors=True)
 
 
 # --- T072: `merge` job's stderr-classification and announcement logic -----
@@ -2952,19 +2690,12 @@ def main():
 
     if not os.path.isfile(LIFECYCLE_WORKFLOW):
         sys.exit(f"::error::run this from the repository root; {LIFECYCLE_WORKFLOW} not found.")
-    lifecycle_extract_step = find_step(LIFECYCLE_WORKFLOW, LIFECYCLE_EXTRACT_STEP)
-    lifecycle_compose_step = find_step(LIFECYCLE_WORKFLOW, COMPOSE_STEP)
-    if lifecycle_compose_step is None:
-        sys.exit(f"::error file={LIFECYCLE_WORKFLOW}::step {COMPOSE_STEP!r} not found.")
-    lifecycle_partition_step = find_step(LIFECYCLE_WORKFLOW, LIFECYCLE_PARTITION_STEP)
     lifecycle_merge_step = find_step(LIFECYCLE_WORKFLOW, LIFECYCLE_MERGE_STEP)
     lifecycle_announce_step = find_step(LIFECYCLE_WORKFLOW, LIFECYCLE_ANNOUNCE_STEP)
     lifecycle_select_step = find_step(LIFECYCLE_WORKFLOW, LIFECYCLE_SELECT_STEP)
     lifecycle_outcome_step = find_step(LIFECYCLE_WORKFLOW, LIFECYCLE_OUTCOME_STEP)
     lifecycle_status_step = find_step(LIFECYCLE_WORKFLOW, LIFECYCLE_STATUS_STEP)
-    for step_name, step in ((LIFECYCLE_EXTRACT_STEP, lifecycle_extract_step),
-                            (LIFECYCLE_PARTITION_STEP, lifecycle_partition_step),
-                            (LIFECYCLE_MERGE_STEP, lifecycle_merge_step),
+    for step_name, step in ((LIFECYCLE_MERGE_STEP, lifecycle_merge_step),
                             (LIFECYCLE_ANNOUNCE_STEP, lifecycle_announce_step),
                             (LIFECYCLE_SELECT_STEP, lifecycle_select_step),
                             (LIFECYCLE_OUTCOME_STEP, lifecycle_outcome_step),
@@ -2975,13 +2706,11 @@ def main():
             sys.exit(f"::error file={LIFECYCLE_WORKFLOW}::step {step_name!r}'s run: "
                      f"block contains a ${{{{ }}}} expression this harness "
                      f"does not resolve.")
-    lifecycle_extract_script = str(lifecycle_extract_step["run"])
     spec_extract_step = find_step(SPEC_REVIEW_WORKFLOW, SPEC_REVIEW_EXTRACT_STEP)
     if "${{" in str(spec_extract_step["run"]):
         sys.exit(f"::error file={SPEC_REVIEW_WORKFLOW}::step {SPEC_REVIEW_EXTRACT_STEP!r}'s "
                  f"run: block contains a ${{{{ }}}} expression this harness does not resolve.")
     spec_extract_script = str(spec_extract_step["run"])
-    lifecycle_partition_script = str(lifecycle_partition_step["run"])
     lifecycle_merge_script = str(lifecycle_merge_step["run"])
     lifecycle_announce_script = str(lifecycle_announce_step["run"])
     lifecycle_select_script = str(lifecycle_select_step["run"])
@@ -3001,20 +2730,13 @@ def main():
         failures += check_review_body_cap_mutation(compose_script, tmproot)
         tail_scripts = [
             ("board-loop compose", compose_script, "board-review",
-             {"ISSUE_NUMBER": "1", "ROUND": "2"}),
-            ("lifecycle-review-gate compose", str(lifecycle_compose_step["run"]),
-             "lifecycle-review", {"ISSUE": LIFECYCLE_ISSUE, "ROUND": "3"})]
+             {"ISSUE_NUMBER": "1", "ROUND": "2"})]
         failures += check_review_body_cap_with_tail(tail_scripts, tmproot)
         failures += check_review_body_cap_with_tail_mutation(tail_scripts, tmproot)
         failures += check_583(extract_script, round_script, compose_script,
                               fence_scripts["oos"], file_script, tmproot)
-        failures += check_lifecycle_extract(lifecycle_extract_script, tmproot)
-        failures += check_lifecycle_extract_approval(lifecycle_extract_script, tmproot)
         failures += check_title_clip(extract_script, round_script, compose_script,
-                                     lifecycle_extract_script, spec_extract_script, tmproot)
-        failures += check_lifecycle_extract_mutation(lifecycle_extract_script, tmproot)
-        failures += check_lifecycle_budget_exhaustion(lifecycle_partition_script, tmproot)
-        failures += check_lifecycle_budget_exhaustion_mutation(lifecycle_partition_script, tmproot)
+                                     spec_extract_script, tmproot)
         failures += check_lifecycle_merge_classification(lifecycle_merge_script, tmproot)
         failures += check_lifecycle_merge_classification_mutation(lifecycle_merge_script, tmproot)
         failures += check_lifecycle_preconditions_wiring()

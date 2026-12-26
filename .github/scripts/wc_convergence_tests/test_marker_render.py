@@ -41,9 +41,9 @@ class RenderMarkerBytes(unittest.TestCase):
 
     def test_lifecycle_review_gate(self):
         self.assertEqual(
-            lifecycle.write_marker(2, "deadbeef", "findings", 1, ["fp1"], [], "2026-01-01T00:00:00Z"),
-            '<!-- wing-commander-lifecycle-review-gate: {"filed_fingerprints": [], '
-            '"findings_open": 1, "folded_fingerprints": ["fp1"], "head_sha": "deadbeef", '
+            lifecycle.write_marker(2, "deadbeef", "findings", 1, "2026-01-01T00:00:00Z"),
+            '<!-- wing-commander-lifecycle-review-gate: {'
+            '"findings_open": 1, "head_sha": "deadbeef", '
             '"outcome": "findings", "round": 2, "updated_at": "2026-01-01T00:00:00Z"} -->')
 
     def test_board_merge_outcome(self):

@@ -105,7 +105,7 @@ def build_snapshot(base_doc, case):
         snap["issue_comments"] = [{"id": 3, "created_at": "2026-11-10T09:00:00Z", "user": bot,
                                    "body": "Round {0}\n\n{1}".format(gate_marker["round"], write_marker(
                                        gate_marker["round"], gate_marker["head_sha"], gate_marker["outcome"],
-                                       gate_marker["findings_open"], [], [], "2026-11-10T09:00:00Z"))}]
+                                       gate_marker["findings_open"], "2026-11-10T09:00:00Z"))}]
     return snap
 
 

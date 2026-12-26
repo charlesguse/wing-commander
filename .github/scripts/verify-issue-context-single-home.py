@@ -505,15 +505,8 @@ READ_ONLY_STEP_LABELS = ("board-loop.triage-propose",
 # the snapshot (#518 review).
 BOARD_LOOP_GIT_GRANTS = {None: GIT_READ_GRANT,
                          "board-loop.reviewer": SNAPSHOT_GIT_READ_GRANT}
-LIFECYCLE_REVIEW_GATE = ".github/workflows/lifecycle-review-gate.yml"
-# specs/062-lifecycle-review-gate T016/T018: the review job's reviewer
-# checks out the lifecycle PR's own head ref -- an already-implemented,
-# agent-written tree, the same reason board-loop.reviewer runs the
-# snapshot rather than the repo-local wrapper (#518 review).
-LIFECYCLE_REVIEW_GATE_GIT_GRANTS = {
-    None: GIT_READ_GRANT,
-    "lifecycle-review-gate.reviewer": SNAPSHOT_GIT_READ_GRANT,
-}
+# lifecycle-review-gate.yml runs no agent of its own: its round is the
+# shared reviewer's (specs/151-gate-shared-reviewer-memory).
 # specs/122-settled-spec-pr-review: the spec PR reviewer checks out the PR's
 # own head, so it runs the wrapper from the same `wc-pristine` snapshot.
 SPEC_PR_REVIEW = ".github/workflows/spec-pr-review.yml"
@@ -532,7 +525,6 @@ FLEET_READ_ONLY_STEP_LABELS = {
     # the code review of #991).
     ".github/workflows/watchdog.yml": ("watchdog.diagnose",
                                        "watchdog.diagnose-shadow"),
-    LIFECYCLE_REVIEW_GATE: ("lifecycle-review-gate.reviewer",),
     SPEC_PR_REVIEW: ("spec-pr-review.reviewer",),
 }
 
@@ -889,10 +881,8 @@ def check_read_only_git(path, labels=READ_ONLY_STEP_LABELS,
 def fleet_git_grant(path, published):
     """The wrapper grant a workflow's read-only agents must hold: through
     the pipeline checkout for a published stage, repo-local otherwise --
-    except lifecycle-review-gate.yml's reviewer, whose own tree is
-    agent-written (LIFECYCLE_REVIEW_GATE_GIT_GRANTS)."""
-    if path == LIFECYCLE_REVIEW_GATE:
-        return LIFECYCLE_REVIEW_GATE_GIT_GRANTS
+    except spec-pr-review.yml's reviewer, whose own tree is agent-written
+    (SPEC_PR_REVIEW_GIT_GRANTS)."""
     if path == SPEC_PR_REVIEW:
         return SPEC_PR_REVIEW_GIT_GRANTS
     return PUBLISHED_GIT_READ_GRANT if path in published else GIT_READ_GRANT

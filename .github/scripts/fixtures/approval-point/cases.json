@@ -34,7 +34,7 @@
     {"name": "find-none", "fixture_extra": {"drafts": []}, "code": 4}
   ],
   "review-finding": [
-    {"name": "rf-series-changed-open", "approved": "A\n", "current": "B\n", "meta_edit": {"layout": "series"}, "args": ["--round", "3"], "code": 0, "findings": 1, "stdout_has": "(round 3)"},
+    {"name": "rf-series-changed-open", "approved": "A\n", "current": "B\n", "meta_edit": {"layout": "series"}, "args": ["--round", "3"], "code": 0, "findings": 1, "stdout_has": "no justification covers"},
     {"name": "rf-series-unchanged", "approved": "A\n", "current": "A\n", "meta_edit": {"layout": "series"}, "code": 0, "findings": 0},
     {"name": "rf-series-cleared", "approved": "A\n", "current": "B\n", "justify": "current", "meta_edit": {"layout": "series"}, "code": 0, "findings": 0},
     {"name": "rf-series-unreadable", "approved": "A\n", "current": "A\n", "drop_approval": true, "meta_edit": {"layout": "series"}, "code": 0, "findings": 1},

@@ -52,7 +52,17 @@ DEFAULT_BUDGET = 5
 VERDICTS = ("clean", "findings", "undetermined", "incomplete")
 OPEN_STATUSES = ("upheld", "reopened")
 KINDS = ("fix", "spec", "plan", "final", "board-fix")
-RUNNABLE_KINDS = ("fix", "board-fix")
+RUNNABLE_KINDS = ("fix", "board-fix", "final")
+# The `final` kind's round budget, one constant (spec 151 FR-011): it is not
+# read from WING_COMMANDER_SHARED_REVIEW_ROUND_BUDGET, which stays fix-only.
+FINAL_BUDGET = 5
+# The deterministic approval-point finding's fixed identity (FR-014): code
+# adds it, and no agent output or dismissal can change it.
+APPROVAL_POINT_ID = "approval-point"
+FINAL_PURPOSE_VALUES = ("upheld", "negative", "undeterminable")
+# Round-record fields only a `final` record carries (data-model.md).
+FINAL_RECORD_FIELDS = ("purpose_version", "gate_suite", "fresh_memory", "premove_rounds",
+                       "premove_stop_fp", "diff_lines", "diff_fp")
 POSITIVE, NEGATIVE, UNDETERMINABLE = "positive", "negative", "not_determinable"
 ANSWER_KEYS = ("problem_real", "change_fixes", "check_fails_without_fix")
 NOT_RECHECKED = "not re-checked: code-run results missing"
@@ -243,6 +253,35 @@ def latest_round(records):
     return max(reversed(records), key=lambda r: r["round"]) if records else None
 
 
+def _round_number(record):
+    """record's round number when it is a usable one (an int >= 1), else None."""
+    number = record.get("round") if isinstance(record, dict) else None
+    return number if isinstance(number, int) and not isinstance(number, bool) and number >= 1 else None
+
+
+def newest_per_round(records):
+    """`records` (oldest first) with one record per round number, the newest
+    of each, in round order: the rule latest_round documents (a re-run posts
+    its round number again and the newer record wins), applied to every
+    round, so one re-run is one round and never two (PR #1671 round 4
+    finding 4). A record with no usable round number is left out."""
+    newest = {}
+    for rec in records or []:
+        number = _round_number(rec)
+        if number is not None:
+            newest[number] = rec
+    return [newest[n] for n in sorted(newest)]
+
+
+def latest_reviewed_round(records):
+    """The newest round that reached a verdict, or None: latest_round over
+    newest_per_round, skipping `incomplete` rounds (their agent job failed
+    and their open_set says nothing). The budget hand-off's open count and
+    the not-converging hand-off's open findings both read it (PR #1671
+    round 4 finding 1; FR-011)."""
+    return latest_round([r for r in newest_per_round(records) if r.get("verdict") != "incomplete"])
+
+
 def deciding_round(records, head_sha):
     """The round that decides a merge at `head_sha`: the newest round on the
     PR (latest_round) when it names `head_sha`, else None. A round at an
@@ -277,22 +316,57 @@ def non_blocking_rule(finding):
     return None
 
 
-def compute_verdict(agent_ok, open_set, answers, code_run_status, has_purpose=True):
-    """FR-014 order. An earlier round's still-open blocking finding is in
-    `open_set`, so it counts. A negative purpose answer is a determined
-    failure of the change: `findings`."""
+def compute_verdict(agent_ok, open_set, answers, code_run_status, has_purpose=True, kind="fix",
+                    unmet=()):
+    """FR-014 order, the same for every kind (spec 151 FR-015): a failed
+    agent job is `incomplete`; an open blocking finding or an unmet
+    requirement is `findings`, decided before a missing code run can make the
+    round `incomplete`; then the code run; then the purpose. An earlier
+    round's still-open blocking finding is in `open_set`, so it counts. A
+    negative purpose answer is a determined failure: `findings`.
+
+    For kind `final`, `answers` is {"purpose": upheld|negative|undeterminable}
+    over every functional requirement: clean needs it upheld and no open
+    in-scope finding (the approval-point finding is in scope)."""
     if not agent_ok:
         return "incomplete"
-    if any(is_blocking(f) for f in open_set or []):
+    if any(is_blocking(f) for f in open_set or []) or unmet:
         return "findings"
     if code_run_status != "staged":
         return "incomplete"
+    if kind == "final":
+        purpose = (answers or {}).get("purpose")
+        # An open in-scope finding (reachable or not) is a determined
+        # failure: decided before an unknown purpose can hide it as
+        # `undetermined`, which folds nothing and names no finding.
+        if purpose == "negative" or any(f.get("status") in OPEN_STATUSES and f.get("in_scope") is True
+                                        for f in open_set or []):
+            return "findings"
+        if not has_purpose or purpose != "upheld":
+            return "undetermined"
+        return "clean"
     values = [(answers or {}).get(k) for k in ANSWER_KEYS]
     if NEGATIVE in values:
         return "findings"
     if not has_purpose or any(v != POSITIVE for v in values):
         return "undetermined"
     return "clean"
+
+
+_UNCHECKED_MAINTAINER_RE = re.compile(r"^\s*- \[ \] .*\[maintainer\].*$", re.M)
+
+
+def classify_requirements(unmet_ids, tasks_text, checker_agrees):
+    """FR-004 deferral rule: an unmet requirement is `deferred` only when an
+    unchecked `[maintainer]` task in tasks.md names its id AND the checker
+    agrees (`checker_agrees` is a set of ids). The tag alone, or a requirement
+    no such task names, stays `unmet`. Returns (deferred, unmet), both sorted."""
+    lines = _UNCHECKED_MAINTAINER_RE.findall(tasks_text or "")
+    deferred, unmet = [], []
+    for rid in sorted({str(r) for r in unmet_ids}):
+        named = any(re.search(r"(?<![\w-])" + re.escape(rid) + r"(?![\w-])", ln) for ln in lines)
+        (deferred if named and rid in set(checker_agrees or ()) else unmet).append(rid)
+    return deferred, unmet
 
 
 def _overlaps(a, b):
@@ -327,6 +401,9 @@ def apply_dismissals(prior, dismissals):
             continue
         fid = d.get("id")
         f = by_id.get(fid)
+        if fid == APPROVAL_POINT_ID:
+            notes.append("dismissal of {0} dropped: only code changes it".format(fid))
+            continue
         if f is None or f.get("status") not in OPEN_STATUSES or not (d.get("reason") or "").strip():
             notes.append("dismissal of {0} dropped: not open at round start or no reason".format(fid))
             continue
@@ -466,6 +543,9 @@ def validate_request(pr, kind, dismissals):
         return False, "refused: pull request kind {0!r} is not a fix PR".format(kind)
     if dismissals is not None and not isinstance(dismissals, list):
         return False, "refused: dismissals is not a list"
+    if kind == "final" and dismissals:
+        # Only the checking job dismisses on a final PR (spec 151 FR-006).
+        return False, "refused: a final round takes no requester dismissals"
     for d in dismissals or []:
         if not (isinstance(d, dict) and _nonempty_str(d.get("id")) and _nonempty_str(d.get("reason"))):
             return False, "refused: each dismissal is an object with an id and a reason"
@@ -544,12 +624,21 @@ def _purpose_source_in(pr_number, body, repository):
     return None
 
 
-def guard(ref, default_branch, kind, paused, dismissals=None):
-    """The guard job's decision: (proceed, reason). Never a record."""
+SHARED_PAUSED_REASON = "paused by WING_COMMANDER_SHARED_REVIEWER_PAUSED"
+
+
+def guard(ref, default_branch, kind, paused, dismissals=None, gate_paused=""):
+    """The guard job's decision: (proceed, reason). Never a record. A
+    `final` round is also refused while the lifecycle gate's own switch is
+    on, naming it (spec 151 FR-016); that switch never stops a fix round.
+    The reviewer's own switch reads SHARED_PAUSED_REASON for every kind,
+    the same words shared-pr-reviewer.yml's guard job writes."""
     if not default_branch or ref != "refs/heads/{0}".format(default_branch):
         return False, "refused: not run from the default branch ({0})".format(ref)
     if _switch_on(paused):
-        return False, "paused"
+        return False, SHARED_PAUSED_REASON
+    if kind == "final" and _switch_on(gate_paused):
+        return False, "paused by WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED"
     ok, reason = validate_request(0, kind, dismissals)
     if not ok:
         return False, reason
@@ -564,6 +653,154 @@ def next_round(confirmed_rounds):
     so the count can fall back onto a round number already used, and its
     F{round}-{n} ids would then overwrite that round's findings (round 6)."""
     return max([r["round"] for r in confirmed_rounds or []] or [0]) + 1
+
+
+def final_budget_used(confirmed_rounds, premove_rounds=0):
+    """Rounds a `final` PR has used: the old gate's completed rounds (read
+    once, carried in the first moved round's `premove_rounds`) plus the
+    confirmed shared rounds, one per round number (newest_per_round: a
+    re-run that posts its round number again uses that round, not a second
+    one). Refused rounds write no record, so add nothing."""
+    carried = max([r.get("premove_rounds") for r in confirmed_rounds or []
+                   if isinstance(r.get("premove_rounds"), int) and not isinstance(r.get("premove_rounds"), bool)]
+                  or [premove_rounds or 0])
+    return carried + len(newest_per_round(confirmed_rounds))
+
+
+def premove_state(old_comments, bot_login, confirmed_rounds, stopped=False):
+    """What a `final` PR carries over from the old gate (FR-010): only the
+    COUNT of its completed rounds, never its findings as memory. Once a
+    confirmed shared round carries `premove_rounds` that value stays the
+    answer, so the count remains readable after the first moved round.
+    Returns {"fresh_memory", "premove_rounds", "premove_stop_fp"}; the stop
+    fingerprint (a stopped PR's last old `diff_fp`) is for re-arming only."""
+    from wc_convergence import read_round_records  # old-gate records, read for a count only
+    for rec in sorted(confirmed_rounds or [], key=lambda r: r.get("round", 0)):
+        count = rec.get("premove_rounds")
+        if isinstance(count, int) and not isinstance(count, bool):
+            return {"fresh_memory": bool(rec.get("fresh_memory", True)), "premove_rounds": count,
+                    "premove_stop_fp": rec.get("premove_stop_fp")}
+    old = read_round_records(old_comments, bot_login)
+    stop_fp = old[-1].get("diff_fp") if stopped and old else None
+    return {"fresh_memory": True, "premove_rounds": len(old), "premove_stop_fp": stop_fp}
+
+
+def final_budget_spent(confirmed_rounds, premove_rounds=0):
+    """(spent, FINAL_BUDGET): the fixed budget, never the fix variable."""
+    return final_budget_used(confirmed_rounds, premove_rounds) >= FINAL_BUDGET, FINAL_BUDGET
+
+
+def round_state(confirmed, kind="fix", budget=DEFAULT_BUDGET, premove=None):
+    """The `state` command's summary, the one budget check prepare, the
+    hand-off and the gate's re-selection read (spec 151 FR-011). A `final`
+    PR uses FINAL_BUDGET and counts the old gate's rounds (`premove`, from
+    premove_state); a fix PR keeps the variable budget. `rounds_used` is
+    what the hand-off reports; `round` counts shared rounds only."""
+    if kind == "final":
+        premove = premove or {"fresh_memory": not confirmed, "premove_rounds": 0, "premove_stop_fp": None}
+        spent, budget = final_budget_spent(confirmed, premove.get("premove_rounds") or 0)
+        used = final_budget_used(confirmed, premove.get("premove_rounds") or 0)
+    else:
+        spent, budget = budget_spent(confirmed, budget)
+        used = len(confirmed)
+    folded = fold_open_set(confirmed)
+    out = {"rounds": len(confirmed), "rounds_used": used, "round": next_round(confirmed), "budget": budget,
+           "spent": spent, "open_set": open_set(folded), "prior": folded, "confirmed": confirmed}
+    if kind == "final":
+        out["premove"] = dict(premove, fresh_memory=not confirmed)
+    return out
+
+
+# ------------------------------------------------------------ final kind ---
+
+# The final PR's head branch names its spec directory (spec/NNN-slug).
+FINAL_BRANCH_RE = re.compile(r"^spec/([0-9]{3}-[a-z0-9][a-z0-9-]*)$")
+# A functional requirement's defining line in spec.md (`- **FR-001**: ...`).
+REQUIREMENT_RE = re.compile(r"^\s*-\s*\*\*(FR-\d+)\*\*", re.M)
+
+
+def spec_dir_of(head_branch):
+    """specs/NNN-slug for a final PR's spec/NNN-slug head branch, else None."""
+    match = FINAL_BRANCH_RE.match(head_branch or "")
+    return "specs/" + match.group(1) if match else None
+
+
+def requirement_ids(spec_text):
+    """Every functional requirement id the spec defines, in order, once
+    each: the purpose question covers all of them (FR-004)."""
+    seen = []
+    for rid in REQUIREMENT_RE.findall(spec_text or ""):
+        if rid not in seen:
+            seen.append(rid)
+    return seen
+
+
+def recover_final_purpose(series, approval=None, base_spec=None, merge_base=None):
+    """The approved spec a final round is asked about (FR-003), or None for
+    "no source of purpose", which forbids `clean`. A series lifecycle reads
+    the spec.md the merged draft spec PR carried, verified by
+    wc_approval_point (`approval` = (verdict, approved bytes, merge commit));
+    a main-layout one reads spec.md at the merge base (`base_spec`). The
+    branch's own spec.md and the PR description are never the source: a
+    stage agent can edit the first, and the second is the author's claim."""
+    if series:
+        verdict, body, merge_commit = approval if isinstance(approval, tuple) else ({}, None, None)
+        if body is None or (verdict or {}).get("state") in ("unreadable", "disagrees") or not merge_commit:
+            return None
+        text, version = body, "series-approved-merge:" + str(merge_commit)
+    else:
+        if base_spec is None or not merge_base:
+            return None
+        text, version = base_spec, "main-merge-base:" + str(merge_base)
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", "replace")
+    if not text.strip():
+        return None
+    return {"text": text, "purpose_version": version, "requirements": requirement_ids(text)}
+
+
+def gate_suite_result(code_run):
+    """The gate suite's result on the reviewed head, for the record (FR-005):
+    `passed`/`failed` with the exit code, or `missing` when no code ran."""
+    cr = code_run if isinstance(code_run, dict) else {}
+    gates = cr.get("gate_suite") if cr.get("status") == "staged" else None
+    code = (gates or {}).get("exit") if isinstance(gates, dict) else None
+    if isinstance(code, bool) or not isinstance(code, int):
+        return {"result": "missing", "exit": None}
+    return {"result": "passed" if code == 0 else "failed", "exit": code}
+
+
+def build_final_extra(base, state, check_out, code_run, tasks_text):
+    """The `final` fields finalize_round adds to the record, from staged data
+    only: what prepare measured (`base`: purpose_version, approval_point,
+    requirements, diff_lines, diff_fp), the pre-move carry-over from
+    `state`, the gate suite's result, and the purpose question's unmet and
+    deferred requirements. A requirement is deferred only when an unchecked
+    `[maintainer]` task names it AND the checking job says it cannot be met
+    before the merge (classify_requirements); an id the spec does not define
+    is ignored."""
+    base = base if isinstance(base, dict) else {}
+    answers = (check_out or {}).get("answers") if isinstance(check_out, dict) else None
+    answers = answers if isinstance(answers, dict) else {}
+    known = set(base.get("requirements") or [])
+
+    def ids(key):
+        vals = answers.get(key) if isinstance(answers.get(key), list) else []
+        return [str(v) for v in vals if isinstance(v, str) and (not known or v in known)]
+
+    deferred, unmet = classify_requirements(ids("unmet"), tasks_text, set(ids("cannot_meet_before_merge")))
+    premove = (state or {}).get("premove") or {}
+    extra = {"purpose_version": base.get("purpose_version"), "approval_point": base.get("approval_point"),
+             "gate_suite": gate_suite_result(code_run), "unmet": unmet, "deferred": deferred,
+             "fresh_memory": bool(premove.get("fresh_memory")),
+             "premove_rounds": premove.get("premove_rounds") if isinstance(premove.get("premove_rounds"), int)
+             else 0}
+    if premove.get("premove_stop_fp"):
+        extra["premove_stop_fp"] = premove["premove_stop_fp"]
+    for key in ("diff_lines", "diff_fp"):
+        if base.get(key) is not None:
+            extra[key] = base[key]
+    return extra
 
 
 def budget_spent(confirmed_rounds, budget=DEFAULT_BUDGET):
@@ -596,7 +833,7 @@ def _opt(value, kinds):
     return value is None or (isinstance(value, kinds) and not isinstance(value, bool))
 
 
-def validate_output(data, role, prior=None, candidates=None):
+def validate_output(data, role, prior=None, candidates=None, kind="fix"):
     """Problems with one agent job's output, [] when it is well-formed.
 
     `role` is "find" or "check"; each has its own schema, the same one its
@@ -639,9 +876,18 @@ def validate_output(data, role, prior=None, candidates=None):
                 problems.append("candidate {0} cites is not a string".format(n))
         return problems
     answers = data.get("answers") if isinstance(data.get("answers"), dict) else {}
-    for k in ANSWER_KEYS:
-        if answers.get(k) not in ANSWER_VALUES:
+    for k in (("purpose",) if kind == "final" else ANSWER_KEYS):
+        if kind == "final" and answers.get(k) not in FINAL_PURPOSE_VALUES:
+            problems.append("purpose answer {0} is not one of {1}".format(k, "/".join(FINAL_PURPOSE_VALUES)))
+        elif kind != "final" and answers.get(k) not in ANSWER_VALUES:
             problems.append("purpose answer {0} is not one of {1}".format(k, "/".join(ANSWER_VALUES)))
+    if kind == "final":
+        # FR-004: the requirement ids the checking job found unmet, and those
+        # it says cannot be met before the merge (the deferral's second half).
+        for k in ("unmet", "cannot_meet_before_merge"):
+            v = answers.get(k)
+            if v is not None and not (isinstance(v, list) and all(isinstance(x, str) for x in v)):
+                problems.append("purpose answer {0} is not a list of requirement ids".format(k))
     items = data.get("checks")
     if not isinstance(items, list):
         return problems + ["checks is not a list"]
@@ -681,7 +927,8 @@ def validate_output(data, role, prior=None, candidates=None):
         if _nonempty_str(c.get("id")):
             evaluated.add(c["id"])
     for f in prior or []:
-        if isinstance(f, dict) and f.get("status") in OPEN_STATUSES and f.get("id") not in evaluated:
+        if (isinstance(f, dict) and f.get("status") in OPEN_STATUSES and f.get("id") not in evaluated
+                and f.get("id") != APPROVAL_POINT_ID):
             problems.append("open finding {0} was not evaluated (FR-010)".format(f.get("id")))
     keys = {c.get("key") for c in items if isinstance(c, dict) and _nonempty_str(c.get("key"))}
     # A candidate is new, so its check upholds or dismisses it (data-model
@@ -705,8 +952,31 @@ def validate_output(data, role, prior=None, candidates=None):
     return problems
 
 
+def read_deferred_purpose(answers, deferred):
+    """(answers, note) for a `final` round (MF-005, FR-004, FR-005): a
+    `negative` purpose answer whose every named requirement (the checking
+    job's `unmet` and `cannot_meet_before_merge` ids) was moved to
+    `deferred` (build_final_extra) is read as `upheld`, with a note saying
+    so -- a deferred requirement is not a failure an implement cycle could
+    fix. A `negative` answer that names no requirement, or names one that
+    was not deferred, stays negative; note is "" when nothing changed."""
+    answers = dict(answers or {})
+    if answers.get("purpose") != "negative":
+        return answers, ""
+    named = set()
+    for key in ("unmet", "cannot_meet_before_merge"):
+        vals = answers.get(key) if isinstance(answers.get(key), list) else []
+        named.update(str(v) for v in vals if isinstance(v, str) and v)
+    moved = {str(r) for r in deferred or [] if isinstance(r, str)}
+    if not named or not named <= moved:
+        return answers, ""
+    answers["purpose"] = "upheld"
+    return answers, ("purpose answer negative read as upheld: every requirement it named ({0}) is "
+                     "deferred to an unchecked [maintainer] task".format(", ".join(sorted(named))))
+
+
 def finalize_round(state, find_out, check_out, code_run, purpose, head_sha, dismissals,
-                   run_id, reviewer_commit, pr_state, agent_ok=True, pr_kind="fix"):
+                   run_id, reviewer_commit, pr_state, agent_ok=True, pr_kind="fix", final_extra=None):
     """One round's whole record, from staged data only. Agent output is
     read as data; every status, blocking flag and the verdict is code's."""
     round_no = int(state.get("round") or 1)
@@ -714,7 +984,8 @@ def finalize_round(state, find_out, check_out, code_run, purpose, head_sha, dism
     # a malformed output is read as missing, so the round is `incomplete`.
     if validate_output(find_out, "find"):
         find_out = None
-    if validate_output(check_out, "check", state.get("prior"), (find_out or {}).get("candidates")):
+    if validate_output(check_out, "check", state.get("prior"), (find_out or {}).get("candidates"),
+                       kind="final" if pr_kind == "final" else "fix"):
         check_out = None
     prior, applied, notes = apply_dismissals(state.get("prior") or [], dismissals)
     # New ids are F{round}-{n}: a round whose number an earlier finding
@@ -731,7 +1002,7 @@ def finalize_round(state, find_out, check_out, code_run, purpose, head_sha, dism
     findings, more = process_round(prior, (find_out or {}).get("candidates") or [],
                                    (check_out or {}).get("checks") or [], round_no, code_status)
     answers = dict((check_out or {}).get("answers") or {})
-    if check_out is not None:
+    if check_out is not None and pr_kind != "final":
         # FR-008(c) is answered from the staged results where code can
         # decide it, whatever the agent said.
         decided, why = check_fails_without_fix(code_run)
@@ -741,17 +1012,63 @@ def finalize_round(state, find_out, check_out, code_run, purpose, head_sha, dism
             answers["check_fails_without_fix"] = decided
         elif why:
             more.append("check_fails_without_fix left to the checking job: " + why)
+    final = pr_kind == "final"
+    unmet = []
+    if final:
+        findings = apply_approval_point(findings, (final_extra or {}).get("approval_point"), round_no)
+        unmet = [str(x) for x in (final_extra or {}).get("unmet") or []]
+        answers, why = read_deferred_purpose(answers, (final_extra or {}).get("deferred"))
+        if why:
+            more.append(why)
     opened = open_set(findings)
     for f in opened:
         f["blocking"] = is_blocking(f)
         f["non_blocking_rule"] = non_blocking_rule(f)
-    verdict = compute_verdict(agent_ok, opened, answers, code_status, has_purpose=bool(purpose))
+    verdict = compute_verdict(agent_ok, opened, answers, code_status, has_purpose=bool(purpose),
+                              kind="final" if final else "fix", unmet=unmet)
+    record = _finalize_record(round_no, pr_kind, head_sha, verdict, pr_state, purpose, answers, opened,
+                              findings, applied, notes + more, reviewer_commit, run_id)
+    if final:
+        extra = final_extra or {}
+        record["purpose"]["unmet"], record["purpose"]["deferred"] = unmet, list(extra.get("deferred") or [])
+        for key in FINAL_RECORD_FIELDS:
+            if extra.get(key) is not None:
+                record[key] = extra[key]
+        record["kind"] = "final"
+    return record
+
+
+APPROVAL_POINT_TITLE = "Approval point check fails"
+
+
+def apply_approval_point(findings, check, round_no):
+    """The deterministic approval-point finding (FR-014): fixed id, in
+    scope and reachable, open while `check` says the approval-point check
+    fails, resolved once it passes. Whatever an agent wrote under that id is
+    discarded, so no agent output can dismiss or resolve it. `check` is
+    None when it was not run (nothing is added), else {"ok": bool,
+    "detail": str}; unrecoverable text is a failure, passed as ok False."""
+    kept = [f for f in findings if f.get("id") != APPROVAL_POINT_ID]
+    if not isinstance(check, dict):
+        return kept
+    failing = check.get("ok") is not True
+    kept.append({"id": APPROVAL_POINT_ID, "title": APPROVAL_POINT_TITLE, "file": "spec-meta.json",
+                 "status": "upheld" if failing else "resolved",
+                 "reason": str(check.get("detail") or ("approval-point check fails" if failing else "check passes")),
+                 "in_scope": True, "reachable": True, "claim": None, "line": None, "line_end": None,
+                 "failing_case": None, "fingerprint": None, "cites": None, "possible_repeat_of": None,
+                 "note": None})
+    return kept
+
+
+def _finalize_record(round_no, pr_kind, head_sha, verdict, pr_state, purpose, answers, opened, findings,
+                     applied, notes, reviewer_commit, run_id):
     return {"schema": SCHEMA, "reviewer": REVIEWER, "pr_kind": pr_kind or "fix", "round": round_no,
             "head_sha": head_sha, "verdict": verdict, "pr_state": pr_state,
             "purpose": {"source": purpose, "version_used": (purpose or {}).get("version_used", "current"),
                         "answers": answers},
             "open_set": opened, "findings": [f for f in findings if f not in opened],
-            "dismissals": applied, "notes": notes + more,
+            "dismissals": applied, "notes": notes,
             "reviewer_commit": reviewer_commit, "run_id": str(run_id)}
 
 
@@ -1277,6 +1594,19 @@ def confirmed_from_github(pr, bot_login, default_branch, repository, gh, gh_runs
     return confirmed
 
 
+def premove_from_github(pr, bot_login, repository, confirmed, stopped=False, gh=None):
+    """premove_state for a `final` PR read from GitHub: the old gate's round
+    records are its reviews on the PR, read for their COUNT only, never as
+    memory (FR-010). The one read both the `state` command and the
+    lifecycle gate (wc_lifecycle_final_round) use, so the budget they see is
+    the same. Raises GhReadError when the reviews cannot be read."""
+    reviews = (gh or _gh_api)(["repos/{0}/pulls/{1}/reviews".format(repository, pr), "--paginate", "--slurp"])
+    if reviews is None:
+        raise GhReadError("the pull request's reviews could not be read")
+    flat = [r for page in reviews for r in (page if isinstance(page, list) else [page])]
+    return premove_state(flat, bot_login, confirmed, stopped=stopped)
+
+
 def fetch_run_facts(repository, run_id, gh_runs, gh_zip=None):
     """The Actions API's facts for run `run_id`, shaped as confirm_record()
     reads them; None when the run does not exist (a real 404, so the record
@@ -1380,12 +1710,104 @@ def _load(path):
         return json.load(fh)
 
 
+def approval_view(spec_dir, pr_tree, approval_point=None):
+    """(series, (verdict, approved bytes, merge commit) or None, check) for a
+    final PR, read with wc_approval_point from inside the PR tree, the one
+    home of the approval-point rules. `check` is the approval-point
+    finding's input (apply_approval_point): None for a main-layout
+    lifecycle, else {"ok", "detail"}; a read that fails is a failing check,
+    never a passing one (FR-014)."""
+    ap = approval_point
+    if ap is None:
+        import wc_approval_point as ap  # noqa: E402 -- only a final round needs it
+    a = argparse.Namespace(spec_dir=spec_dir, fixture=None, spec_prefix=ap.SPEC_PREFIX,
+                           draft_prefix=ap.DRAFT_PREFIX, round="?")
+    cwd = os.getcwd()
+    os.chdir(pr_tree)
+    try:
+        try:
+            meta = ap.read_meta(spec_dir)
+        except (OSError, ValueError):
+            meta = {}
+        meta = meta if isinstance(meta, dict) else {}
+        try:
+            series = meta.get("layout") == "series" or ap.find_merged_draft(ap.slug_of(spec_dir), a) is not None
+        except Exception as exc:  # noqa: BLE001 -- unknown layout: no source, failing check
+            return True, None, {"ok": False, "detail": "approval point unreadable: {0}".format(exc)[:300]}
+        if not series:
+            return False, None, None
+        try:
+            verdict, body, _cur = ap.compute(a)
+            finding = ap.review_finding(verdict, spec_dir, "?")
+        except Exception as exc:  # noqa: BLE001 -- a failed read is a failing check, never a failed step
+            return True, None, {"ok": False, "detail": "approval point unreadable: {0}".format(exc)[:300]}
+        approval = meta.get("approval") if isinstance(meta.get("approval"), dict) else {}
+        check = {"ok": finding is None,
+                 "detail": finding["title"] if finding else "approval point unchanged or justified"}
+        return True, (verdict, body, approval.get("merge_commit")), check
+    finally:
+        os.chdir(cwd)
+
+
+def final_prepare(args, view=approval_view):
+    """prepare's `final` inputs (FR-003, FR-004, FR-008, FR-014): the
+    approved spec as the purpose, its requirement ids, the approval-point
+    check, the PR's tasks.md and the reviewed head's diff size and
+    fingerprint (wc_convergence's own functions; omitted when git cannot
+    measure them). Writes them under --out-dir; always exits 0, since a
+    missing purpose is a verdict (`undetermined`), not a failed step."""
+    from wc_convergence import diff_fingerprint, recorded_diff_lines
+    spec_dir = spec_dir_of(args.head_branch)
+    out = args.out_dir
+    base = {"spec_dir": spec_dir, "purpose_version": None, "approval_point": None, "requirements": []}
+    purpose, tasks_text = None, ""
+    if spec_dir:
+        series, approval, check = view(spec_dir, args.pr_tree)
+        base["approval_point"] = check
+        base_spec = None
+        if not series:
+            import subprocess
+            got = subprocess.run(["git", "show", "{0}:{1}/spec.md".format(args.merge_base, spec_dir)],
+                                 cwd=args.git_dir, capture_output=True)
+            base_spec = got.stdout if got.returncode == 0 else None
+        purpose = recover_final_purpose(series, approval, base_spec, args.merge_base)
+        try:
+            with open(os.path.join(args.pr_tree, spec_dir, "tasks.md"), encoding="utf-8") as fh:
+                tasks_text = fh.read()
+        except OSError:
+            tasks_text = ""
+    if purpose:
+        base["purpose_version"] = purpose["purpose_version"]
+        base["requirements"] = purpose["requirements"]
+    lines = recorded_diff_lines(args.base_ref, args.head_sha, args.git_dir)
+    fp = diff_fingerprint(args.base_ref, args.head_sha, args.git_dir)
+    if lines is not None:
+        base["diff_lines"] = lines
+    if fp is not None:
+        base["diff_fp"] = fp
+    with open(os.path.join(out, "final-base.json"), "w", encoding="utf-8") as fh:
+        json.dump(base, fh)
+    with open(os.path.join(out, "requirements.json"), "w", encoding="utf-8") as fh:
+        json.dump(base["requirements"], fh)
+    with open(os.path.join(out, "final-tasks.md"), "w", encoding="utf-8") as fh:
+        fh.write(tasks_text)
+    with open(os.path.join(out, "purpose.json"), "w", encoding="utf-8") as fh:
+        json.dump({"type": "spec", "ref": spec_dir, "version_used": purpose["purpose_version"]}
+                  if purpose else None, fh)
+    with open(os.path.join(out, "purpose.md"), "w", encoding="utf-8") as fh:
+        fh.write(purpose["text"] if purpose else "no source of purpose\n")
+    print(json.dumps({"spec_dir": spec_dir, "purpose_version": base["purpose_version"],
+                      "requirements": len(base["requirements"])}))
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
     g = sub.add_parser("guard")
     g.add_argument("--ref"); g.add_argument("--default-branch"); g.add_argument("--kind")
     g.add_argument("--paused", default="")
+    g.add_argument("--gate-paused", default="")
     g.add_argument("--dismissals", default=None)
     # The workflow's form: the name of an environment variable holding the
     # dismissals, so no value is ever parsed as an option (pass 2 of #1219).
@@ -1401,6 +1823,18 @@ def main(argv=None):
     s.add_argument("--pr", required=True); s.add_argument("--bot-login", required=True)
     s.add_argument("--default-branch", required=True); s.add_argument("--repository", required=True)
     s.add_argument("--budget", default=str(DEFAULT_BUDGET))
+    s.add_argument("--kind", default="fix")
+    # The old gate stopped this PR as not converging (its review_gate
+    # marker); only then is the stop's diff fingerprint carried (FR-010).
+    s.add_argument("--premove-stopped", default="")
+    fp = sub.add_parser("final-prepare")
+    fp.add_argument("--head-branch", required=True); fp.add_argument("--pr-tree", required=True)
+    fp.add_argument("--git-dir", required=True); fp.add_argument("--merge-base", required=True)
+    fp.add_argument("--base-ref", required=True); fp.add_argument("--head-sha", required=True)
+    fp.add_argument("--out-dir", required=True)
+    fx = sub.add_parser("final-extra")
+    for name in ("base", "state", "check", "code-run", "tasks"):
+        fx.add_argument("--" + name, default=None)
     c = sub.add_parser("code-run")
     c.add_argument("--pr-tree", required=True); c.add_argument("--reviewer-tree", required=True)
     c.add_argument("--added-files", required=True)
@@ -1417,6 +1851,7 @@ def main(argv=None):
     f.add_argument("--head-sha", required=True); f.add_argument("--run-id", required=True)
     f.add_argument("--reviewer-commit", required=True); f.add_argument("--pr-state", default="open")
     f.add_argument("--pr-kind", default="fix")
+    f.add_argument("--final-extra", default=None)
     da = sub.add_parser("defuse-agent-config")
     da.add_argument("--root", required=True)
     nl = sub.add_parser("neutralise-links")
@@ -1426,12 +1861,13 @@ def main(argv=None):
     v.add_argument("--role", required=True, choices=("find", "check"))
     v.add_argument("--memory", default=None)
     v.add_argument("--find", default=None)
+    v.add_argument("--kind", default="fix")
     args = parser.parse_args(argv)
     if args.cmd == "guard":
         dismissals, refusal = parse_dismissals(
             os.environ.get(args.dismissals_env) if args.dismissals_env else args.dismissals)
         ok, reason = (False, refusal) if refusal else guard(args.ref, args.default_branch, args.kind,
-                                                            args.paused, dismissals)
+                                                            args.paused, dismissals, args.gate_paused)
         print(json.dumps({"proceed": ok, "reason": reason}))
         # A refusal is a decision, not a failure: the workflow reads `proceed`.
         return 0
@@ -1459,7 +1895,7 @@ def main(argv=None):
                                 opt(args.purpose), args.head_sha,
                                 (lambda d: d if isinstance(d, list) else [])(opt(args.dismissals)),
                                 args.run_id, args.reviewer_commit, args.pr_state,
-                                pr_kind=args.pr_kind)
+                                pr_kind=args.pr_kind, final_extra=opt(args.final_extra))
         print(build_record(record))
         return 0
     if args.cmd == "state":
@@ -1475,10 +1911,31 @@ def main(argv=None):
                                           args.repository, _gh_api,
                                           lambda a: _gh_api(a, token=run_token),
                                           lambda a: _gh_zip(a, token=run_token))
-        spent, budget = budget_spent(confirmed, args.budget)
-        print(json.dumps({"rounds": len(confirmed), "round": next_round(confirmed), "budget": budget,
-                          "spent": spent, "open_set": open_set(fold_open_set(confirmed)),
-                          "prior": fold_open_set(confirmed), "confirmed": confirmed}))
+        premove = None
+        if args.kind == "final":
+            try:
+                premove = premove_from_github(args.pr, args.bot_login, args.repository, confirmed,
+                                              stopped=_switch_on(args.premove_stopped))
+            except GhReadError:
+                print("state: the pull request's reviews could not be read", file=sys.stderr)
+                return 1
+        print(json.dumps(round_state(confirmed, args.kind, args.budget, premove)))
+        return 0
+    if args.cmd == "final-prepare":
+        return final_prepare(args)
+    if args.cmd == "final-extra":
+        def opt_json(path):
+            try:
+                return _load(path) if path else None
+            except (OSError, ValueError):
+                return None
+        try:
+            with open(args.tasks, encoding="utf-8") as fh:
+                tasks_text = fh.read()
+        except (OSError, TypeError):
+            tasks_text = ""
+        print(json.dumps(build_final_extra(opt_json(args.base), opt_json(args.state), opt_json(args.check),
+                                           opt_json(args.code_run), tasks_text)))
         return 0
     if args.cmd == "code-run":
         added = read_path_list(args.added_files)
@@ -1515,7 +1972,8 @@ def main(argv=None):
                 candidates = _load(args.find).get("candidates")
             except (OSError, ValueError, AttributeError):
                 problems.append("the find output could not be read")
-        problems += validate_output(data, args.role, prior, candidates)
+        problems += validate_output(data, args.role, prior, candidates,
+                                    kind="final" if args.kind == "final" else "fix")
         print(json.dumps({"ok": not problems, "problems": problems}))
         return 1 if problems else 0
     print(build_record(_load(args.input), handoff=args.handoff))

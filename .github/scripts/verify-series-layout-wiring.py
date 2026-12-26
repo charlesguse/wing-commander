@@ -256,16 +256,26 @@ def check_board_status_rows(board_mod):
     return bad
 
 
-def check_review_gate(text):
+def check_review_gate(text, shared_text, shared_review=None):
     """FR-008/FR-009: every lifecycle review round runs the approval-point
-    check, and its finding (or its failure) reaches the round."""
+    check, and its finding (or its failure) reaches the round. Since spec
+    151 (FR-014) the round is the shared reviewer's `final` round: the gate
+    dispatches it, the reviewer's prepare runs the check (final-prepare,
+    wc_shared_review.approval_view), and code adds the finding, which a
+    failed or unreadable check leaves open."""
     bad = []
-    if "review-finding --spec-dir \"$SPEC_DIR\" --round \"$ROUND\"" not in text:
-        bad.append("lifecycle-review-gate.yml does not run the approval-point check each round")
-    if "approval-point-findings.json" not in text or "raw = list(raw) + approval_findings" not in text:
-        bad.append("lifecycle-review-gate.yml does not add the approval-point finding to the round")
-    if "the approval-point check left no readable result" not in text:
-        bad.append("lifecycle-review-gate.yml does not fail closed when the approval-point check did not run")
+    if "workflow-file: wing-commander-shared-pr-reviewer.yml" not in text:
+        bad.append("lifecycle-review-gate.yml does not run the approval-point check each round "
+                   "(it does not dispatch the shared reviewer's final round)")
+    if "wc_shared_review.py final-prepare" not in shared_text:
+        bad.append("shared-pr-reviewer.yml does not run the approval-point check in a final round's prepare")
+    if shared_review is None:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import wc_shared_review as shared_review
+    added = shared_review.apply_approval_point([], {"ok": False, "detail": "approval point unreadable"}, 1)
+    if not any(f.get("id") == shared_review.APPROVAL_POINT_ID and f.get("status") == "upheld"
+               and f.get("in_scope") is True for f in added):
+        bad.append("wc_shared_review does not fail closed when the approval-point check did not pass")
     return bad
 
 
@@ -281,10 +291,13 @@ def behaviour_failures(files):
         bad.append("self-test: check_cleanup_behaviour did not fail on a mutated step")
     board = importlib.import_module("wc_board_status")
     bad += check_board_status_rows(board)
-    gate = files["lifecycle-review-gate.yml"]
-    bad += check_review_gate(gate)
-    if not check_review_gate(gate.replace("raw = list(raw) + approval_findings", "pass")):
+    gate, shared = files["lifecycle-review-gate.yml"], files["shared-pr-reviewer.yml"]
+    bad += check_review_gate(gate, shared)
+    if not check_review_gate(gate.replace("workflow-file: wing-commander-shared-pr-reviewer.yml",
+                                          "workflow-file: x.yml"), shared):
         bad.append("self-test: check_review_gate did not fail on a mutated input")
+    if not check_review_gate(gate, shared.replace("wc_shared_review.py final-prepare", "wc_shared_review.py x")):
+        bad.append("self-test: check_review_gate did not fail on a mutated shared reviewer")
     return bad
 
 

@@ -1,0 +1,20 @@
+{
+  "issue": 1652,
+  "spec_dir": "specs/151-gate-shared-reviewer-memory",
+  "feature_num": "151",
+  "stage": "review",
+  "iteration": 14,
+  "layout": "series",
+  "spec_branch": "spec/151-gate-shared-reviewer-memory",
+  "approval": {
+    "spec_sha256": "5d2d944bb1a15954f71b7cb8a083f52a10f4b3ba9db22211aff32d5b11ac0c7f",
+    "pr": 1655,
+    "merge_commit": "3336998b03247129984b66105686bf3a069c4855",
+    "merged_by": "charlesguse",
+    "merged_at": "2026-12-25T15:51:07Z"
+  },
+  "truncated_count": 0,
+  "truncated_tier": null,
+  "gate_suite_ready": true,
+  "pending_re_review_from": []
+}
