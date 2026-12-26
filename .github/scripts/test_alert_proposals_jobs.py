@@ -676,6 +676,20 @@ class Publish(unittest.TestCase):
              "summary": "x"}
         self.assertEqual(self.run_pub(p)[0], "settle:shape")
 
+    def test_bad_kind_settles_and_is_reported_refused(self):
+        # Spec 150 US3 scenario 5: settled AND a visibly unsuccessful run
+        # (main exits 1 on a "a proposal was refused" entry).
+        c = cls()
+        dropped = []
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, c["class_key"] + ".json"), "w").write(
+                json.dumps({"class_key": c["class_key"], "kind": "merge",
+                            "summary": "x"}))
+            out = pub.judge(c, d, {}, FakeGit(), BASE, dropped=dropped)
+        self.assertEqual(out, "settle:shape")
+        self.assertTrue(any(x.startswith("a proposal was refused")
+                            for x in dropped))
+
     def test_workflow_remediation_held(self):
         p = {"class_key": "aaaaaaaaaaaaaaaa", "kind": "remediation",
              "summary": "x", "patch": diff(PATH)}
