@@ -344,6 +344,11 @@ def judge(cls, proposals_dir, verdicts, api, base="", digests=None,
     # (T-MF21): a file for class A naming class B is refused as shape.
     verdict = alert_proposal.check(obj, {key}, {key: cls["location"]})
     if not verdict["ok"]:
+        if verdict["detail"] == alert_proposal.KIND_REFUSAL and dropped is not None:
+            # Spec 150 US3 scenario 5: a kind outside the three settles the
+            # class and the run is visibly unsuccessful (main's `refused`).
+            dropped.append("a proposal was refused: {0}".format(
+                verdict["detail"]))
         return ("failure" if verdict["settle"] is None
                 else "settle:" + verdict["settle"])
     kind = verdict["kind"]

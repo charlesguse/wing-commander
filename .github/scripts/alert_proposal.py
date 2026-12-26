@@ -19,6 +19,7 @@ FIXTURE_DIR = ".github/scripts/fixtures/alert-location/"
 FORBIDDEN = ("CLAUDE.md", ".claude/", ".specify/memory/")
 WORKFLOWS = ".github/workflows/"
 KINDS = ("remediation", "register_entry", "needs_owner")
+KIND_REFUSAL = "kind outside the allowed three"
 KEYS = {"class_key", "kind", "summary", "patch", "entry_id"}
 SUMMARY_MAX = 200
 # Any `#123`, `alerts/123`, or `alert 123` shape (conservative: a bare PR
@@ -275,7 +276,7 @@ def check(obj, selected, locations):
     if not set(obj) <= KEYS or not {"class_key", "kind", "summary"} <= set(obj):
         return _no("unknown or missing keys", "shape")
     if obj["kind"] not in KINDS:
-        return _no("kind outside the allowed three", "shape")
+        return _no(KIND_REFUSAL, "shape")
     key = obj["class_key"]
     if not isinstance(key, str) or key not in selected:
         return _no("class not selected", "shape")
