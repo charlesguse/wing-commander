@@ -335,3 +335,10 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
   started(r) == good_at silently falls back to the first-page heuristic when the timestamp formats differ.
 
   - .github/scripts/wc_feature_diagnosis.py
+
+## Maintainer Feedback
+
+- [ ] M001 In read_reports(), when parse_report() returns None for the newest run's report, raise RuntimeError (treat as missing artifact); when a newer report was already read, break instead of skipping to an older run. Add a verify-feature-diagnosis.py case that fails without this.
+
+  - .github/scripts/wc_feature_diagnosis.py
+  - .github/scripts/verify-feature-diagnosis.py
