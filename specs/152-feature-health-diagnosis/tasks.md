@@ -349,3 +349,10 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
   - .github/scripts/wc_feature_diagnosis.py
   - .github/scripts/verify-feature-diagnosis.py
+
+## Maintainer Feedback (3)
+
+- [ ] M003 In post_records(), check agent_ran first: when false, every feature without a cause reads 'skipped'; only when the agent ran do features past the first five read 'limit'. Add a verify-feature-diagnosis.py case that fails without this.
+
+  - .github/scripts/wc_feature_diagnosis.py
+  - .github/scripts/verify-feature-diagnosis.py
