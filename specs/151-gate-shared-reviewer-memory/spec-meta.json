@@ -2,7 +2,7 @@
   "issue": 1652,
   "spec_dir": "specs/151-gate-shared-reviewer-memory",
   "feature_num": "151",
-  "stage": "implement",
+  "stage": "review",
   "iteration": 14,
   "layout": "series",
   "spec_branch": "spec/151-gate-shared-reviewer-memory",
@@ -16,7 +16,5 @@
   "truncated_count": 0,
   "truncated_tier": null,
   "gate_suite_ready": true,
-  "pending_re_review_from": [
-    "charlesguse"
-  ]
+  "pending_re_review_from": []
 }
