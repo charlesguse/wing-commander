@@ -293,8 +293,11 @@ def _disposition(data, tasks_text, base, cwd, tasks_path):
     out = {"round": str(round_), "outcome": "", "findings-open": "0", "pending-open": "0",
            "recurrences": ""}
     if verdict == "budget-exhausted":
+        # The open count is the newest REVIEWED round's: an `incomplete`
+        # round (often the one that spent the budget) reviewed nothing.
+        reviewed = sr.latest_reviewed_round(confirmed) or {}
         out.update({"outcome": "budget-exhausted",
-                    "findings-open": str(len(open_in_scope(latest)) + len(unmet_requirements(latest)))})
+                    "findings-open": str(len(open_in_scope(reviewed)) + len(unmet_requirements(reviewed)))})
         return out, []
     if verdict == "undetermined":
         out["outcome"] = "undetermined"

@@ -253,6 +253,35 @@ def latest_round(records):
     return max(reversed(records), key=lambda r: r["round"]) if records else None
 
 
+def _round_number(record):
+    """record's round number when it is a usable one (an int >= 1), else None."""
+    number = record.get("round") if isinstance(record, dict) else None
+    return number if isinstance(number, int) and not isinstance(number, bool) and number >= 1 else None
+
+
+def newest_per_round(records):
+    """`records` (oldest first) with one record per round number, the newest
+    of each, in round order: the rule latest_round documents (a re-run posts
+    its round number again and the newer record wins), applied to every
+    round, so one re-run is one round and never two (PR #1671 round 4
+    finding 4). A record with no usable round number is left out."""
+    newest = {}
+    for rec in records or []:
+        number = _round_number(rec)
+        if number is not None:
+            newest[number] = rec
+    return [newest[n] for n in sorted(newest)]
+
+
+def latest_reviewed_round(records):
+    """The newest round that reached a verdict, or None: latest_round over
+    newest_per_round, skipping `incomplete` rounds (their agent job failed
+    and their open_set says nothing). The budget hand-off's open count and
+    the not-converging hand-off's open findings both read it (PR #1671
+    round 4 finding 1; FR-011)."""
+    return latest_round([r for r in newest_per_round(records) if r.get("verdict") != "incomplete"])
+
+
 def deciding_round(records, head_sha):
     """The round that decides a merge at `head_sha`: the newest round on the
     PR (latest_round) when it names `head_sha`, else None. A round at an
@@ -629,11 +658,13 @@ def next_round(confirmed_rounds):
 def final_budget_used(confirmed_rounds, premove_rounds=0):
     """Rounds a `final` PR has used: the old gate's completed rounds (read
     once, carried in the first moved round's `premove_rounds`) plus the
-    confirmed shared rounds. Refused rounds write no record, so add nothing."""
+    confirmed shared rounds, one per round number (newest_per_round: a
+    re-run that posts its round number again uses that round, not a second
+    one). Refused rounds write no record, so add nothing."""
     carried = max([r.get("premove_rounds") for r in confirmed_rounds or []
                    if isinstance(r.get("premove_rounds"), int) and not isinstance(r.get("premove_rounds"), bool)]
                   or [premove_rounds or 0])
-    return carried + len(confirmed_rounds or [])
+    return carried + len(newest_per_round(confirmed_rounds))
 
 
 def premove_state(old_comments, bot_login, confirmed_rounds, stopped=False):

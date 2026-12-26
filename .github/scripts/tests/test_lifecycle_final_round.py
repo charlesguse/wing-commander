@@ -68,6 +68,18 @@ class Read(unittest.TestCase):
         out, _, _ = dispose(data_)
         self.assertEqual(out["outcome"], "budget-exhausted")
 
+    def test_budget_hand_off_counts_the_newest_reviewed_round(self):
+        # T052: round 5 is incomplete and round 4 left two findings open:
+        # the hand-off reports round 4's open count, not round 5's empty 0.
+        confirmed = [dict(record(round_=i + 1, head="c" * 40), premove_rounds=0) for i in range(3)]
+        confirmed.append(record(round_=4, head="c" * 40, opened=[finding("F4-1"), finding("F4-2")],
+                                unmet=["FR-011"]))
+        confirmed.append(record(round_=5, verdict="incomplete"))
+        data_ = lf.read_round(confirmed, HEAD)
+        self.assertEqual(data_["verdict"], "budget-exhausted")
+        out, _, _ = dispose(data_)
+        self.assertEqual((out["outcome"], out["findings-open"]), ("budget-exhausted", "3"))
+
     def test_counts_in_scope_findings_and_unmet(self):
         rec = record(opened=[finding("F1-1"), finding("F1-2", in_scope=False)], unmet=["FR-004"])
         out = dict(lf.read_outputs(data(rec)))

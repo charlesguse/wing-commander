@@ -110,6 +110,22 @@ class SharedFinalRounds(unittest.TestCase):
         got = decide(records)
         self.assertEqual(sorted(o["fingerprint"] for o in got["open_findings"]), ["F1-1", "F2-1"])
 
+    def test_two_records_of_one_round_are_one_round_the_newer(self):
+        # T055: a re-run posts round 1 again; it is one round 1, the newer
+        # record's, never rounds 1 and 2.
+        older = rec(1, [f("F1-1", "upheld")])
+        newer = rec(1, [f("F1-1", "upheld"), f("F1-2", "upheld", 4)])
+        rounds, recur = wc.shared_final_rounds([older, newer])
+        self.assertEqual([(r["round"], r["count"]) for r in rounds], [(1, 2)])
+        self.assertEqual(sorted(e["fingerprint"] for e in rounds[0]["findings"]), ["F1-1", "F1-2"])
+        self.assertEqual(recur, [[]])
+
+    def test_budget_counts_a_re_posted_round_once(self):
+        # T055: two confirmed records of round 1 use one of FINAL_BUDGET.
+        import wc_shared_review as sr
+        records = [rec(1, premove_rounds=0), rec(1, premove_rounds=0), rec(2)]
+        self.assertEqual(sr.final_budget_used(records), 2)
+
     def test_growth_reads_the_recorded_diff_lines(self):
         records = [rec(1, [f("F1-1", "upheld")], diff_lines=100),
                    rec(2, [f("F1-1", "upheld")], diff_lines=120),

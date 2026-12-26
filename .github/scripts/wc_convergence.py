@@ -722,18 +722,21 @@ def shared_final_rounds(records, fold_checked=()):
     under-counts at worst and never counts a recurrence early.
 
     A finding open in one round and absent from the next round's record is
-    no longer open: it is never read as a repeat when it shows up again."""
+    no longer open: it is never read as a repeat when it shows up again.
+
+    Two records of one round number (a re-run posts its round again) are
+    one round, the newer record's (wc_shared_review.newest_per_round, the
+    rule latest_round documents)."""
+    from wc_shared_review import newest_per_round
     if callable(fold_checked):
         checked_at = fold_checked
     else:
         fixed = set(fold_checked or ())
         checked_at = lambda _head: fixed  # noqa: E731
-    recs = [r for r in records or [] if isinstance(r, dict) and isinstance(r.get("round"), int)
-            and not isinstance(r.get("round"), bool) and r["round"] >= 1
-            and r.get("verdict") != "incomplete"]
+    recs = [r for r in newest_per_round(records) if r.get("verdict") != "incomplete"]
     detail, before, rounds, recurrences = {}, {}, [], []
     carried = set()
-    for number, rec in enumerate(sorted(recs, key=lambda r: r["round"]), start=1):
+    for number, rec in enumerate(recs, start=1):
         read = checked_at(rec.get("head_sha") or "")
         fold_checked = carried = carried if read is None else set(read)
         now = {}
@@ -782,10 +785,8 @@ def evaluate_shared(records, base, cwd, fold_checked=(), budget=None):
     for row, ids in zip(history, recur):
         row["recurrences"] = list(ids)
     decision = _annotated(decide(history, budget=budget), history)
-    latest = max((r for r in records if isinstance(r, dict) and isinstance(r.get("round"), int)
-                  and not isinstance(r.get("round"), bool) and r["round"] >= 1
-                  and r.get("verdict") != "incomplete"),
-                 key=lambda r: r["round"])
+    from wc_shared_review import latest_reviewed_round
+    latest = latest_reviewed_round(records) or {}
     decision["open_findings"] = [
         {"fingerprint": f.get("id"), "file": f.get("file"), "line": f.get("line")}
         for f in latest.get("open_set") or [] if isinstance(f, dict) and f.get("in_scope") is True]
