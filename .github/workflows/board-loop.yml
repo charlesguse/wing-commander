@@ -3092,6 +3092,27 @@ jobs:
       # of this job executes the fixer's tree. No `if:`: like the in-job
       # gate-suite step it replaces, it runs whenever the steps above did,
       # a non-healthy agent verdict included (#499).
+      # The bundle carries commits only, so a tree the fixer edited and
+      # never committed would reach fix as "no change" and be held for the
+      # wrong reason. When no commit was made and the tree changed, commit
+      # it in code so the gate suite and the review judge it. Ignored files
+      # (.wc-pristine-repo) stay out. Best effort: a failure here leaves
+      # the old behaviour, and says so.
+      - name: Commit work the fixer left uncommitted
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ steps.base.outputs.base-sha }}
+        run: |
+          set -uo pipefail
+          [ "$(git rev-parse HEAD)" = "$BASE_SHA" ] || exit 0
+          changed="$(git status --porcelain)" || { echo "::warning::board-loop fixer: git status failed; uncommitted work, if any, is not bundled."; exit 0; }
+          [ -n "$changed" ] || exit 0
+          echo "::warning::board-loop fixer: the fixer edited files and made no commit; committing them for the gate suite."
+          printf '%s\n' "$changed" | sed 's/^/  /' >> "$GITHUB_STEP_SUMMARY"
+          git add -A \
+            && git -c user.name="wing-commander[bot]" -c user.email="wing-commander[bot]@users.noreply.github.com" commit --no-verify -m "Fixer's uncommitted changes (committed by the board loop)" \
+            || echo "::error::board-loop fixer: the fixer's uncommitted changes could not be committed; they will read as no change."
+
       - name: Bundle the fixer's commits for the credential-free gate suite
         id: bundle
         uses: ./.wc-pristine-repo/.github/actions/wing-commander-gate-bundle
