@@ -20,9 +20,9 @@
   },
   "proof list": {
    "clean_builds": 0,
-   "diagnosed": false,
+   "diagnosed": true,
    "last_build": "2026-12-26",
-   "record_url": null,
+   "record_url": "https://github.com/charlesguse/wing-commander/issues/914#issuecomment-8098745620",
    "stale": false,
    "start": "2026-12-26",
    "state": "stale"
