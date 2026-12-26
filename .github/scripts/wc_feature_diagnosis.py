@@ -522,7 +522,10 @@ def post_records(due, evidence, agent, owner, io, episodes, daily_limit_features
             err = io.add_backlog(backlog_line(name, url))
             backlog = "could not be written ({0})".format(inert(err)) if err else backlog_line(name, url)
         try:
-            io.patch_comment(url, render_record(d, ev, cause, why, backlog, owner))
+            try:
+                io.patch_comment(url, render_record(d, ev, cause, why, backlog, owner))
+            except RuntimeError:
+                io.patch_comment(url, render_record(d, ev, cause, why, backlog, owner))  # one retry
         except RuntimeError as exc:
             failures.append("{0}: the posted record could not be completed ({1})".format(name, exc))
     try:
@@ -675,13 +678,16 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
                 got = [r for r in got if r.get("display_title") in wc_board_status.MERGE_EVIDENCE_AUDIT_TITLES]
             return sorted(got, key=started)
         window = attempt("runs of {0} around {1}".format(file, good_at), window_runs, [])
-        wgood = next((r for r in window if started(r) == good_at and r.get("conclusion") == "success"), None)
+        # Compare parsed instants, not strings: formats may differ in
+        # fractions or offset suffix.
+        good_t = parse_time(good_at)
+        wgood = next((r for r in window if parse_time(started(r)) == good_t and r.get("conclusion") == "success"), None)
         wbad = None
         if wgood:
-            wbad = next((r for r in window if started(r) > good_at and r.get("conclusion") not in ("success", None)), None)
+            wbad = next((r for r in window if parse_time(started(r)) > good_t and r.get("conclusion") not in ("success", None)), None)
         if wgood and wbad:
             window_pair = (wgood, wbad)
-        elif started(runs[-1]) > good_at:
+        elif parse_time(started(runs[-1])) > good_t:
             ev["oldest_failing_read"] = True
     qualifying = [r for r in runs if r.get("conclusion") not in ("skipped", "cancelled", "neutral")]
     commits_since = None
@@ -867,7 +873,9 @@ def read_reports(gh, repo, limit=2):
         arts = gh("repos/{0}/actions/runs/{1}/artifacts".format(repo, run["id"])).get("artifacts") or []
         art = next((a for a in arts if a["name"] == "feature-health-section" and not a.get("expired")), None)
         if not art:
-            continue
+            if not out:
+                raise RuntimeError("the newest successful run {0} has no readable report artifact".format(run["id"]))
+            break  # a gap: an older run must not stand in as a consecutive build
         r = subprocess.run(["gh", "api", "repos/{0}/actions/artifacts/{1}/zip".format(repo, art["id"])],
                            capture_output=True)
         if r.returncode != 0:
@@ -1019,7 +1027,7 @@ def cmd_post(a, repo, environ):
     episodes = plan["episodes"]
     failures = []
     no_cause = post_records(plan["due"], evidence, agent, environ.get("GITHUB_REPOSITORY_OWNER", "owner"),
-                            io, episodes, limit, agent_ran=bool(plan.get("agent_may_run")), failures=failures)
+                            io, episodes, limit, agent_ran=bool(plan.get("agent_may_run")) and os.path.exists(a["--agent"]), failures=failures)
     _write_json(a["--status"], status_block(episodes, plan, no_cause, built_at=utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")))
     for f in failures:
         print("::error::diagnosis: {0}".format(f))
@@ -1034,7 +1042,7 @@ def cmd_stale_check(a, repo, environ):
     if roadmap is None:
         print("::warning::diagnosis: no open Roadmap issue; the staleness check wrote nothing")
         return 0
-    comments = [c.get("body") or "" for c in list_pages(gh_json, "repos/{0}/issues/{1}/comments".format(repo, roadmap["number"]))]
+    comments = trusted_bodies(list_pages(gh_json, "repos/{0}/issues/{1}/comments".format(repo, roadmap["number"])))
     for body in stale_check_plan(board.get("body"), comments, utcnow(), paused):
         gh_json("repos/{0}/issues/{1}/comments".format(repo, roadmap["number"]), "POST", {"body": body})
     return 0

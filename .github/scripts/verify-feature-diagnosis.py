@@ -404,7 +404,7 @@ def check_runtime(problems):
             lst = state["comments"].setdefault(int(m.group(1)), [])
             if method == "POST":
                 state["cid"] += 1
-                lst.append({"id": state["cid"], "body": fields["body"], "html_url": "https://example.test/c-{0}".format(state["cid"])})
+                lst.append({"id": state["cid"], "body": fields["body"], "user": {"login": "github-actions[bot]"}, "html_url": "https://example.test/c-{0}".format(state["cid"])})
                 return lst[-1]
             return list(lst)
         if "/contents/episodes.json" in path:

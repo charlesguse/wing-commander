@@ -302,7 +302,7 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
 ## Review Gate Round 2 Findings
 
-- [ ] Review finding: Board status staleness check trusts Roadmap comments from any author
+- [x] Review finding: Board status staleness check trusts Roadmap comments from any author
 
   stale_check_plan matches wc-board-stale markers in all comments without trusted_bodies(), so a forged marker suppresses the stale notice.
 
@@ -310,7 +310,7 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
   Detail: cmd_due and cmd_claim already filter via trusted_bodies(); the stale check does not.
 
-- [ ] Review finding: read_reports skips newest run with missing artifact and uses older report
+- [x] Review finding: read_reports skips newest run with missing artifact and uses older report
 
   A successful run with an expired or missing feature-health-section artifact is skipped, so an older day stands in as a consecutive build.
 
@@ -318,19 +318,19 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
   Detail: Only a download failure raises; the missing-artifact case continues to the next run.
 
-- [ ] Review finding: post_records leaves 'Backlog line: pending' if the final patch fails
+- [x] Review finding: post_records leaves 'Backlog line: pending' if the final patch fails
 
   diagnosed is already True, so a failed final PATCH leaves the record permanently incomplete.
 
   - .github/scripts/wc_feature_diagnosis.py
 
-- [ ] Review finding: post reports agent step failed when the agent job never ran
+- [x] Review finding: post reports agent step failed when the agent job never ran
 
   agent_ran comes from plan.agent_may_run, so a failed claim job makes records say the agent failed.
 
   - .github/scripts/wc_feature_diagnosis.py
 
-- [ ] Review finding: Stale-builder window matches last good run by exact timestamp string
+- [x] Review finding: Stale-builder window matches last good run by exact timestamp string
 
   started(r) == good_at silently falls back to the first-page heuristic when the timestamp formats differ.
 
