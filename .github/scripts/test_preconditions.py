@@ -1588,6 +1588,38 @@ class StepAfterRecheckout(unittest.TestCase):
             ".github/actions/../../../" + REPO.name
             + "/.github/actions/wing-commander-agent-verdict")), 3)
 
+    def test_quoted_value_with_a_hash_in_it_is_unproven(self):
+        # a ` #` in quotes starts no comment, so what follows it counts
+        ident = "        id: agent\n"
+        for cond in ("\"github.actor != ' #1' || always()\"",
+                     "'inputs.x != '' #1'' || always()'"):
+            self.assertEqual(self.judged((
+                ident, ident + "        if: " + cond + "\n")), 3, cond)
+        # `/../` after it leaves the directory: the agent's own files
+        for q in "'\"":
+            away = q + self.VERDICT + " #/../../../../.github/actions/x" + q
+            self.assertEqual(self.judged((self.VERDICT, away)), 3, q)
+            self.assertEqual(self.judged((
+                self.USE, "      - uses: " + away + "\n" + self.USE)), 3, q)
+            with tempfile.TemporaryDirectory() as tmp:
+                for name, step in (
+                        ("wing-commander-agent-verdict",
+                         "    - run: echo\n      shell: bash\n"),
+                        ("outer", "    - uses: " + away + "\n")):
+                    d = Path(tmp) / ".github" / "actions" / name
+                    d.mkdir(parents=True)
+                    (d / "action.yml").write_text(
+                        "name: x\nruns:\n  using: composite\n  steps:\n"
+                        + step, encoding="utf-8")
+                self.assertEqual(after.verdict(
+                    _text("precond-recheckout-ok.yml").replace(
+                        "wing-commander-agent-verdict", "outer"),
+                    "run", "Use the pipeline", tmp), 3, q)
+        # a real comment after the closing quote hides nothing
+        self.assertEqual(self.judged((
+            ident, ident + "        if: \"inputs.x == 'a'\"  # a 'note'\n")),
+            0)
+
     def test_removal_in_a_block_is_not_the_plain_command(self):
         # folded, the `#` line makes the whole command a comment
         for head in (">", "|"):
