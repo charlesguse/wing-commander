@@ -189,6 +189,10 @@ def _runs_agent(step_text, root=None):
     or a local composite (`uses: ./...`) that runs one; None for a local
     composite that cannot be told (_composite_runs_agent); else False. With
     no `root` to read the composite from, every local composite is True."""
+    if _key(_lines(step_text), "parallel") is not None:
+        # A `parallel:` step nests steps this reader does not walk, so an
+        # agent inside it is unseen: unproven, so it counts as an agent.
+        return True
     value = _uses(step_text)
     if value is None and _is_flow_step(step_text):
         # A flow-mapping step (`- {uses: ...}`) cannot be read for its
