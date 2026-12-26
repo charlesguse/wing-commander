@@ -396,3 +396,14 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
   - .github/scripts/wc_feature_diagnosis.py
   - .github/scripts/verify-feature-diagnosis.py
+
+## Maintainer Feedback (8)
+
+### Stale builder can stay paused for good (round 5, finding 2)
+
+- [ ] MF-012 In the stale branch of `apply_build()`, set the state to `stale` when it currently reads `paused`.
+- [ ] MF-013 In `compute_due()`, pass over a paused episode only when the feature is not stale.
+- [ ] MF-014 Add a case to `verify-feature-diagnosis.py`: an undiagnosed episode in state `paused` whose builder is stale is due, with state `stale`. The case must fail without MF-012 and MF-013.
+
+  - .github/scripts/wc_feature_diagnosis.py
+  - .github/scripts/verify-feature-diagnosis.py
