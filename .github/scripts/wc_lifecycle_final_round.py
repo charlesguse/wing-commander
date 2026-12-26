@@ -43,6 +43,11 @@ from wc_finding_triage import route, silent_note  # noqa: E402
 MAX_FILED = 3
 # The one form a folded item takes in tasks.md: its key in brackets right
 # after the lead, so a re-raise in other words is still the same fold.
+# The old gate's unkeyed lines (`- [ ] Review finding: <title>`) are
+# deliberately not read: they carry no shared id, and mapping them by
+# title would be the title-and-file identity FR-009 removes and the old
+# findings FR-010 never reads. The first moved round may fold such an item
+# again under its shared id; implement then finds it already built.
 FOLD_LINE_RE = re.compile(
     r"^- \[(?P<mark>[ xX])\] (?:Recurring )?(?:[Rr]eview finding|[Uu]nmet requirement) \[(?P<key>[^\]\s]+)\]")
 PURPOSE_KEY = "purpose"
@@ -101,15 +106,19 @@ def _fileable(record):
                   key=_id_order)
 
 
-def to_file(confirmed, record):
+def to_file(confirmed, record, already_filed=None):
     """The out-of-scope findings this disposition files: at most MAX_FILED
-    of `record`'s fileable findings not filed by an earlier round. Which
-    an earlier round filed is replayed from the confirmed records (each
-    disposed round, oldest first, filed its first MAX_FILED not yet
-    filed), so no ledger of filed ids is kept, a round's overflow is filed
-    by the next round, and a clean, undetermined or stopped round files as
-    a findings round does. `record` None (a spent budget) files what the
-    newest disposed round left over."""
+    of `record`'s fileable findings not filed by an earlier round, so no
+    ledger of filed ids is kept, a round's overflow is filed by the next
+    round, and a clean, undetermined or stopped round files as a findings
+    round does. `record` None (a spent budget) files what the newest
+    disposed round left over.
+
+    Which ids are filed is `already_filed` (filed_from_github: the markers
+    of the issues that exist), so a finding whose filing step failed or
+    never ran is filed by the next round. Only when that read is not given
+    is it replayed from the confirmed records (each disposed round, oldest
+    first, filed its first MAX_FILED not yet filed)."""
     done = [r for r in confirmed or [] if isinstance(r, dict) and r.get("verdict") in REUSABLE_VERDICTS
             and isinstance(r.get("round"), int)]
     done.sort(key=lambda r: r["round"])
@@ -117,9 +126,12 @@ def to_file(confirmed, record):
         done = [r for r in done if r["round"] < record["round"]]
     elif done:
         record = done[-1]
-    filed = set()
-    for r in done:
-        filed.update(f["id"] for f in [f for f in _fileable(r) if f["id"] not in filed][:MAX_FILED])
+    if already_filed is not None:
+        filed = set(already_filed)
+    else:
+        filed = set()
+        for r in done:
+            filed.update(f["id"] for f in [f for f in _fileable(r) if f["id"] not in filed][:MAX_FILED])
     return [f for f in _fileable(record) if f["id"] not in filed][:MAX_FILED]
 
 
@@ -128,7 +140,7 @@ def _tasks_at(cwd, head, tasks_path):
     if not tasks_path or not re.fullmatch(r"[0-9a-f]{40}", str(head or "")):
         return None
     rel = os.path.relpath(tasks_path, cwd) if os.path.isabs(tasks_path) else os.path.normpath(tasks_path)
-    if rel.startswith(".."):
+    if rel == ".." or rel.startswith(".." + os.sep):
         return None
     try:
         proc = subprocess.run(["git", "show", "{0}:{1}".format(head, rel.replace(os.sep, "/"))],
@@ -143,14 +155,25 @@ def fold_checked_at(head_sha, checked, cwd, tasks_path):
     head. The deciding head's are `checked` (the tasks.md read now); an
     earlier round's are read from tasks.md at that round's head, and none
     when git cannot read it, so a fold checked after round r never makes
-    round r's open finding a recurrence."""
+    round r's open finding a recurrence.
+
+    A head git cannot read (rebase.yml force-pushed it away) returns None,
+    never an empty set: wc_convergence.shared_final_rounds then carries the
+    round before's fold state forward (checked folds only accumulate, so
+    that is a lower bound, never an early recurrence), and the head is
+    listed in the returned callable's `unread`, which dispose reports as
+    `fold-state-unread` and a warning, so the weakened signal is never
+    silent."""
     cache = {head_sha: set(checked)} if head_sha else {}
 
     def at(head):
         if head not in cache:
             text = _tasks_at(cwd, head, tasks_path)
-            cache[head] = fold_state(text)[1] if text is not None else set()
+            cache[head] = fold_state(text)[1] if text is not None else None
+            if text is None:
+                at.unread.append(head)
         return cache[head]
+    at.unread = []
     return at
 
 
@@ -206,10 +229,39 @@ def _render(lead, key, title, what, paths):
     return lines
 
 
-def _filed(confirmed, rec, pr_number):
+FILED_LABEL = "found-by:lifecycle-review-gate"
+_MARKER = "<!-- wing-commander-lifecycle-review-finding: pr={0} id={1} -->"
+
+
+def filed_ids(issues, pr_number, bot_login):
+    """The shared ids this PR's filed out-of-scope issues carry in their
+    marker (`_MARKER`), from issues the gate's bot opened, whatever their
+    state: the one record of what was actually filed."""
+    head, tail = _MARKER.format(pr_number, "{id}").split("{id}")
+    pattern = re.compile(re.escape(head) + r"(\S+?)" + re.escape(tail))
+    ids = set()
+    for issue in issues or []:
+        if not isinstance(issue, dict) or (issue.get("user") or {}).get("login") != bot_login:
+            continue
+        ids.update(pattern.findall(str(issue.get("body") or "")))
+    return ids
+
+
+def filed_from_github(pr_number, repository, bot_login, gh=None):
+    """filed_ids over every issue labelled FILED_LABEL. Raises GhReadError
+    when the issues cannot be read, so a failed read is never 'none filed'."""
+    pages = (gh or sr._gh_api)(["repos/{0}/issues?labels={1}&state=all&per_page=100".format(
+        repository, FILED_LABEL), "--paginate", "--slurp"])
+    if pages is None:
+        raise sr.GhReadError("the filed out-of-scope issues could not be read")
+    flat = [i for page in pages for i in (page if isinstance(page, list) else [page])]
+    return filed_ids(flat, pr_number, bot_login)
+
+
+def _filed(confirmed, rec, pr_number, already_filed=None):
     filed = []
-    for f in to_file(confirmed, rec):
-        marker = "<!-- wing-commander-lifecycle-review-finding: pr={0} id={1} -->".format(pr_number, f["id"])
+    for f in to_file(confirmed, rec, already_filed):
+        marker = _MARKER.format(pr_number, f["id"])
         text = [str(f.get("claim") or f.get("reason") or ""), "", "Evidence:", ""]
         if f.get("file"):
             text.append("- {0}".format(f["file"]))
@@ -222,14 +274,15 @@ def _filed(confirmed, rec, pr_number):
     return filed
 
 
-def dispose(data, tasks_text, pr_number, base, cwd, tasks_path=None):
+def dispose(data, tasks_text, pr_number, base, cwd, tasks_path=None, already_filed=None):
     """The disposition of the deciding round. Returns (outputs, section
     lines, filed list of (title, body, marker)). Out-of-scope findings are
-    filed whatever the outcome (to_file). `tasks_path` (relative to `cwd`)
-    lets the not-converging rules read each earlier round's fold state at
-    that round's head (fold_checked_at)."""
+    filed whatever the outcome (to_file; `already_filed` is the ids the
+    filed issues' markers name, filed_from_github). `tasks_path` (relative
+    to `cwd`) lets the not-converging rules read each earlier round's fold
+    state at that round's head (fold_checked_at)."""
     out, section = _disposition(data, tasks_text, base, cwd, tasks_path)
-    return out, section, _filed(data.get("confirmed") or [], data.get("record"), pr_number)
+    return out, section, _filed(data.get("confirmed") or [], data.get("record"), pr_number, already_filed)
 
 
 def _disposition(data, tasks_text, base, cwd, tasks_path):
@@ -263,8 +316,10 @@ def _disposition(data, tasks_text, base, cwd, tasks_path):
     waiting = sorted(k for k, *_ in items if k in pending)
     to_fold = [i for i in items if i[0] not in pending]
     recurring = sorted(k for k, *_ in to_fold if k in checked)
-    decision = evaluate_shared(confirmed, base, cwd, budget=sr.FINAL_BUDGET,
-                               fold_checked=fold_checked_at(rec.get("head_sha"), checked, cwd, tasks_path))
+    checked_at = fold_checked_at(rec.get("head_sha"), checked, cwd, tasks_path)
+    decision = evaluate_shared(confirmed, base, cwd, budget=sr.FINAL_BUDGET, fold_checked=checked_at)
+    if checked_at.unread:
+        out["fold-state-unread"] = ",".join(h or "(none)" for h in checked_at.unread)
     out["convergence-b64"] = base64.b64encode(json.dumps(decision, sort_keys=True).encode("utf-8")).decode("ascii")
     out["recurrences"] = ",".join(recurring)
     out["pending-open"] = str(len(waiting))
@@ -365,6 +420,7 @@ def main(argv=None):
     d.add_argument("--round-file", required=True); d.add_argument("--tasks", required=True)
     d.add_argument("--pr", required=True); d.add_argument("--base", default="origin/main")
     d.add_argument("--section-out", required=True); d.add_argument("--oos-dir", required=True)
+    d.add_argument("--repository", default=""); d.add_argument("--bot-login", default="")
     args = parser.parse_args(argv)
     gh_out = os.environ.get("GITHUB_OUTPUT", "")
     if args.cmd == "refusal":
@@ -398,7 +454,18 @@ def main(argv=None):
         # still waiting is folded twice rather than a recurrence missed.
         print("::warning::tasks.md unreadable ({0}); no fold read as pending".format(exc))
         tasks_text = ""
-    outputs, section, filed = dispose(data, tasks_text, args.pr, args.base, os.getcwd(), tasks_path=args.tasks)
+    already = None
+    if args.repository and args.bot_login:
+        try:
+            already = filed_from_github(args.pr, args.repository, args.bot_login)
+        except sr.GhReadError as exc:
+            print("::warning::filed out-of-scope findings unreadable ({0}); replaying earlier rounds' "
+                  "filing from their records instead".format(exc))
+    outputs, section, filed = dispose(data, tasks_text, args.pr, args.base, os.getcwd(), tasks_path=args.tasks,
+                                      already_filed=already)
+    if outputs.get("fold-state-unread"):
+        print("::warning::tasks.md unreadable at earlier round head(s) {0}; their fold state is carried "
+              "from the round before, so a recurrence there may go uncounted".format(outputs["fold-state-unread"]))
     with open(args.section_out, "w", encoding="utf-8") as fh:
         if section:
             fh.write("\n".join(section) + "\n")

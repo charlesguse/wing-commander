@@ -307,12 +307,14 @@ def compute_verdict(agent_ok, open_set, answers, code_run_status, has_purpose=Tr
         return "incomplete"
     if kind == "final":
         purpose = (answers or {}).get("purpose")
-        if purpose == "negative":
+        # An open in-scope finding (reachable or not) is a determined
+        # failure: decided before an unknown purpose can hide it as
+        # `undetermined`, which folds nothing and names no finding.
+        if purpose == "negative" or any(f.get("status") in OPEN_STATUSES and f.get("in_scope") is True
+                                        for f in open_set or []):
             return "findings"
         if not has_purpose or purpose != "upheld":
             return "undetermined"
-        if any(f.get("status") in OPEN_STATUSES and f.get("in_scope") is True for f in open_set or []):
-            return "findings"
         return "clean"
     values = [(answers or {}).get(k) for k in ANSWER_KEYS]
     if NEGATIVE in values:

@@ -1001,6 +1001,11 @@ jobs:
         env:
           PR_NUMBER: ${{ needs.select.outputs.pr-number }}
           SPEC_DIR: ${{ needs.select.outputs.spec-dir }}
+          # Reads the filed out-of-scope issues' markers, so which ids are
+          # filed is what exists, not what earlier rounds' records imply
+          # (wc_lifecycle_final_round.filed_from_github).
+          GH_TOKEN: ${{ steps.ctx.outputs.token }}
+          BOT_LOGIN: ${{ steps.ctx.outputs.bot-slug }}[bot]
         run: |
           set -euo pipefail
           python3 -I - <<'PYEOF'
@@ -1025,6 +1030,8 @@ jobs:
                                            "lifecycle-review-round.json"),
               "--tasks", os.path.join(os.environ["SPEC_DIR"], "tasks.md"),
               "--pr", os.environ["PR_NUMBER"],
+              "--repository", os.environ["GITHUB_REPOSITORY"],
+              "--bot-login", os.environ["BOT_LOGIN"],
               "--section-out", os.path.join(runner_temp, "lifecycle-review-fold-section.md"),
               "--oos-dir", os.path.join(runner_temp, "lifecycle-review-oos")]))
           PYEOF
@@ -1096,8 +1103,8 @@ jobs:
       # T039: out-of-scope survivors, filed through the EXISTING durable-
       # failure-issue composite (never a second filing implementation),
       # each filed once whatever the round's outcome (its marker names the
-      # PR and the shared id; which ids earlier rounds filed is replayed
-      # from the confirmed records, wc_lifecycle_final_round.to_file), and
+      # PR and the shared id; which ids are already filed is read from those
+      # markers, wc_lifecycle_final_round.to_file), and
       # never counted toward review_gate.findings_open or held against this
       # PR's readiness (FR-020). Capped at 3 per round, the rest filed by
       # the next round (see "Partition..." above).

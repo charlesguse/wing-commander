@@ -112,7 +112,8 @@ class FoldStatePerRound(unittest.TestCase):
             self.assertEqual(at(first), set())
             self.assertEqual(at(second), {"F1-1", "F1-2"})
             self.assertEqual(at("f" * 40), {"F1-1", "F1-2"})
-            self.assertEqual(at("0" * 40), set())
+            self.assertIsNone(at("0" * 40))
+            self.assertEqual(at.unread, ["0" * 40])
 
 
 class NoDispatchOnSpentBudget(unittest.TestCase):

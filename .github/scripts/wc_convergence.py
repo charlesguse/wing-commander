@@ -716,7 +716,13 @@ def shared_final_rounds(records, fold_checked=()):
     callable taking a round's head_sha and returning the ids whose fold
     was checked AT that head: a fold checked after round r must not make
     round r's still-open finding a recurrence (it would count one round
-    early and can trip the not-converging stop early)."""
+    early and can trip the not-converging stop early). A callable that
+    returns None for a head (its fold state unreadable) gets the round
+    before's set carried forward: checked folds only accumulate, so that
+    under-counts at worst and never counts a recurrence early.
+
+    A finding open in one round and absent from the next round's record is
+    no longer open: it is never read as a repeat when it shows up again."""
     if callable(fold_checked):
         checked_at = fold_checked
     else:
@@ -726,8 +732,10 @@ def shared_final_rounds(records, fold_checked=()):
             and not isinstance(r.get("round"), bool) and r["round"] >= 1
             and r.get("verdict") != "incomplete"]
     detail, before, rounds, recurrences = {}, {}, [], []
+    carried = set()
     for number, rec in enumerate(sorted(recs, key=lambda r: r["round"]), start=1):
-        fold_checked = set(checked_at(rec.get("head_sha") or "") or ())
+        read = checked_at(rec.get("head_sha") or "")
+        fold_checked = carried = carried if read is None else set(read)
         now = {}
         for f in (rec.get("findings") or []) + (rec.get("open_set") or []):
             if isinstance(f, dict) and isinstance(f.get("id"), str) and f["id"]:
@@ -746,6 +754,9 @@ def shared_final_rounds(records, fold_checked=()):
             line = f.get("line")
             entries.append({"fingerprint": fid, "file": str(f.get("file") or "")[:MAX_RECORDED_PATH],
                             "line": line if isinstance(line, int) and not isinstance(line, bool) else None})
+        for fid, status in before.items():
+            if status in SHARED_OPEN and fid not in now:
+                before[fid] = "absent"
         before.update(now)
         rnd = {"round": number, "head_sha": rec.get("head_sha") or "", "count": len(entries),
                "findings": entries}

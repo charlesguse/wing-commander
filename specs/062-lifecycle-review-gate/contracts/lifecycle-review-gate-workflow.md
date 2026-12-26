@@ -91,14 +91,17 @@ skips a PR whose per-PR run is already queued or running.
    is still open is a recurrence. It takes the not-converging decision
    from `wc_convergence.evaluate_shared` over the confirmed shared
    records; a recurrence is read against each earlier round's fold state
-   at that round's own head, not the current tasks.md (spec 151 FR-012).
+   at that round's own head, not the current tasks.md (spec 151 FR-012);
+   a head git can no longer read carries the round before's fold state
+   and is reported as `fold-state-unread` with a warning.
    Whatever the outcome (`clean`, `findings`, `undetermined`,
    `not-converging`, `budget-exhausted`), it files at most 3 open
-   out-of-scope findings that no earlier round filed
-   (`wing-commander-durable-failure-issue`). Which ids earlier rounds
-   filed is replayed from the confirmed records
-   (`wc_lifecycle_final_round.to_file`), and the rest are filed by the
-   next round. Only if the fold section is
+   out-of-scope findings that are not filed yet
+   (`wing-commander-durable-failure-issue`). Which ids are filed is read
+   from the markers of the bot's `found-by:lifecycle-review-gate` issues
+   (`wc_lifecycle_final_round.filed_from_github`, `to_file`); only when
+   that read fails is it replayed from the confirmed records, with a
+   warning. The rest are filed by the next round. Only if the fold section is
    non-empty does it call `wing-commander-fold-commit`, then
    `wing-commander-fold-dispatch` (contracts/fold-integration.md). It
    keeps no fingerprint ledger and writes nothing durable itself: it

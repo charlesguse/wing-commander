@@ -178,7 +178,7 @@ MVP = Phases 1-4 (US1 + US2): a final round with memory that can reach `clean`. 
 
 ## Review Gate Round 2 Findings
 
-- [ ] Review finding: fold_checked_at returns an empty set when an earlier round's head SHA is unreachable, so recurrences go uncounted
+- [x] Review finding: fold_checked_at returns an empty set when an earlier round's head SHA is unreachable, so recurrences go uncounted
 
   After rebase.yml force-pushes the branch, earlier round heads are unreachable; _tasks_at returns None and fold_checked_at yields set(), so the recurrence not-converging stop never trips and nothing reports the missing signal.
 
@@ -186,7 +186,7 @@ MVP = Phases 1-4 (US1 + US2): a final round with memory that can reach `clean`. 
 
   Detail: fold_checked_at/_tasks_at read tasks.md at each round's head_sha via git show; failures become an empty set with no warning.
 
-- [ ] Review finding: to_file replays earlier rounds as having filed their first MAX_FILED findings, so findings from a failed filing step ar…
+- [x] Review finding: to_file replays earlier rounds as having filed their first MAX_FILED findings, so findings from a failed filing step ar…
 
   If an earlier round's disposition or filing step failed or never ran, its findings are still counted as filed on replay and the next round skips them.
 
@@ -194,7 +194,7 @@ MVP = Phases 1-4 (US1 + US2): a final round with memory that can reach `clean`. 
 
   Detail: Filed state is inferred from round records instead of from existing wing-commander-lifecycle-review-finding markers.
 
-- [ ] Review finding: shared_final_rounds keeps a stale 'before' status for a finding absent from an intermediate round
+- [x] Review finding: shared_final_rounds keeps a stale 'before' status for a finding absent from an intermediate round
 
   A finding open in round r, absent in r+1 and open again in r+2 is read as still open, so it counts as a repeat rather than a recurrence or new finding.
 
@@ -202,7 +202,7 @@ MVP = Phases 1-4 (US1 + US2): a final round with memory that can reach `clean`. 
 
   Detail: before is only updated for ids present in findings or open_set.
 
-- [ ] Review finding: compute_verdict returns undetermined before the open in-scope check, hiding open unreachable in-scope findings
+- [x] Review finding: compute_verdict returns undetermined before the open in-scope check, hiding open unreachable in-scope findings
 
   When the purpose is unknown and an upheld in-scope finding is unreachable, the verdict is undetermined, the gate folds nothing, and the report does not name the open finding.
 
@@ -210,7 +210,7 @@ MVP = Phases 1-4 (US1 + US2): a final round with memory that can reach `clean`. 
 
   Detail: The undetermined return precedes the open in-scope check in the final branch.
 
-- [ ] Review finding: FOLD_LINE_RE reads only the new keyed fold form, so old-gate unkeyed fold tasks are ignored and duplicated
+- [x] Review finding: FOLD_LINE_RE reads only the new keyed fold form, so old-gate unkeyed fold tasks are ignored and duplicated
 
   Old-form '- [ ] Review finding: title' lines are not parsed, so the first shared round folds the same issues again under new ids.
 
@@ -218,7 +218,9 @@ MVP = Phases 1-4 (US1 + US2): a final round with memory that can reach `clean`. 
 
   Detail: FOLD_LINE_RE matches only '- [ ] Review finding [KEY]'.
 
-- [ ] Review finding: _tasks_at rejects a relative path whose first component starts with two dots
+  Resolution: kept by design and documented at FOLD_LINE_RE. Mapping an unkeyed old-gate line to a shared id needs its title, which is the title-and-file identity FR-009 removes and the old findings FR-010 says are never read; a one-time re-fold under the shared id is the spec-consistent result.
+
+- [x] Review finding: _tasks_at rejects a relative path whose first component starts with two dots
 
   rel.startswith('..') also matches names like '..hidden/tasks.md', which leaves fold state empty. The fix is rel == '..' or rel.startswith('..' + os.sep).
 
