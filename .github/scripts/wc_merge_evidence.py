@@ -1877,7 +1877,13 @@ def main(argv=None):
                      args.spec_prefix, os.environ.get("GITHUB_RUN_ID"))
     else:
         # No window argument exists: the report never supplies its own (FR-012).
-        run_audit(args.repo, args.bot_login, args.default_branch, args.out, args.final_prefix, args.spec_prefix)
+        try:
+            run_audit(args.repo, args.bot_login, args.default_branch, args.out, args.final_prefix, args.spec_prefix)
+        except Exception as exc:  # noqa: BLE001 -- name any failure on the run page, then fail as before
+            detail = (exc.stderr if isinstance(exc, subprocess.CalledProcessError) and exc.stderr else str(exc))
+            first = " ".join(str(detail).split())[:500] or "no message"
+            print("::error title=merge evidence audit failed::{0}: {1}".format(type(exc).__name__, first))
+            raise
     return 0
 
 
