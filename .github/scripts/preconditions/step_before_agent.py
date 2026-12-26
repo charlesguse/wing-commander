@@ -506,7 +506,7 @@ def _with_is_unseen(lines):
 def redoes(checkout_text, named_text):
     """True when a later checkout provably redoes the named one (T-MF68):
     it has no `if:` and no `continue-on-error:` key, whatever their values,
-    and checks out the same `repository` and `ref` as the named step (both
+    and checks out the same `repository`, `ref` and `github-server-url` as the named step (each
     absent counts as the same). A block scalar's text is not read, so one
     is never the same, and neither is a `with:` whose inputs an expression
     can set unseen."""
@@ -517,7 +517,7 @@ def redoes(checkout_text, named_text):
     mine, theirs = _lines(named_text), lines
     if _with_is_unseen(mine) or _with_is_unseen(theirs):
         return False
-    for k in ("repository", "ref"):
+    for k in ("repository", "ref", "github-server-url"):
         value = _plain(_with_value(mine, k))
         if value != _plain(_with_value(theirs, k)) \
                 or (value or "").startswith(("|", ">")):
