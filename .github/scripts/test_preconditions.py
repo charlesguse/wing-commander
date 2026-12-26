@@ -38,6 +38,14 @@ class KeyColumn(unittest.TestCase):
         self.assertIs(cache._key_column, _workflow._key_column)
         self.assertIs(order._key_column, _workflow._key_column)
 
+    def test_key_lines_dash_with_only_a_comment(self):
+        # a dash with only a comment: the keys sit on the next lines, so a
+        # deeper `run` under `env:` is not the step's own script
+        import _workflow
+        step = ["      -   # c", "        env:", "          run: evil",
+                "        run: real"]
+        self.assertEqual(_workflow.key_lines(step, "run"), ["real"])
+
 
 class NoActionsCache(unittest.TestCase):
     def test_this_repository_passes(self):
