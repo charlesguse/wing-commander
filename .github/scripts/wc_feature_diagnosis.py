@@ -335,8 +335,11 @@ def validate_agent(raw, due_names, links_by_feature):
             bad[name] = "invalid"
             continue
         allowed = set(links_by_feature.get(name, []))
-        ok[name] = {"cause": inert(entry["cause"].strip()),
-                    "links": [x for x in entry.get("links", []) if x in allowed]}
+        cause = " ".join(entry["cause"].split())
+        if len(cause) > 400:
+            cause = cause[:399] + "…"
+        ok[name] = {"cause": inert(cause),
+                    "links": [x for x in entry.get("links", []) if x in allowed][:10]}
     return ok, bad
 
 
@@ -348,6 +351,10 @@ def render_evidence(ev):
     """The state's evidence section as Markdown lines (FR-004); every item
     carries its link, every unreadable item is named."""
     out = []
+
+    def one(text):
+        """One line: whitespace runs collapsed, then cut to ITEM_CHARS."""
+        return inert(" ".join(str(text).split()))[:ITEM_CHARS]
 
     def capped(items):
         """The first LIST_CAP items; a final line says how many were left out."""
@@ -371,7 +378,7 @@ def render_evidence(ev):
             out.append("- {0}: ".format(label) + "; ".join(
                 "{0} {1}".format(inert(j["name"]), inert(j["conclusion"])) for j in ev[key]))
     for a in capped(ev.get("annotations")):
-        out.append("- Annotation: {0}".format(inert(a)[:ITEM_CHARS]))
+        out.append("- Annotation: {0}".format(one(a)))
     if ev.get("last_run"):
         out.append("- Last run: [{0}]({1}) started {2}".format(ev["last_run"]["id"], ev["last_run"]["url"],
                                                                ev["last_run"]["start"]))
@@ -386,13 +393,13 @@ def render_evidence(ev):
     if ev.get("last_readable_build"):
         out.append("- Last build in which it was readable: {0}".format(inert(ev["last_readable_build"])))
     for c in capped(ev.get("commits")):
-        out.append("- Commit: [{0}]({1}) {2}".format(c["sha"][:7], c["url"], inert(c["subject"])[:ITEM_CHARS]))
+        out.append("- Commit: [{0}]({1}) {2}".format(c["sha"][:7], c["url"], one(c["subject"])))
     for r in capped(ev.get("own_records")):
         out.append("- Own record: {0}".format(_link(r)))
     for p in capped(ev.get("open_prs")):
-        out.append("- Open pull request: [#{0}]({1}) {2}".format(p["number"], p["url"], inert(p["title"])[:ITEM_CHARS]))
+        out.append("- Open pull request: [#{0}]({1}) {2}".format(p["number"], p["url"], one(p["title"])))
     for u in capped(ev.get("unreadable_items")):
-        out.append("- unreadable: {0} — {1}".format(inert(u["item"])[:ITEM_CHARS], inert(u["reason"])[:ITEM_CHARS]))
+        out.append("- unreadable: {0} — {1}".format(one(u["item"]), one(u["reason"])))
     if out_left:
         out.append("- {0} more item(s) left out of the lists above (each list shows at most {1})".format(
             sum(out_left), LIST_CAP))
@@ -502,8 +509,8 @@ def post_records(due, evidence, agent, owner, io, episodes, daily_limit_features
         why = None
         if not cause:
             why = ((agent or {}).get("invalid", {}).get(name)
-                   or ("limit" if name in daily_limit_features
-                       else "skipped" if not agent_ran else "failed"))
+                   or ("skipped" if not agent_ran
+                       else "limit" if name in daily_limit_features else "failed"))
             no_cause[name] = why
         ev = evidence.get(name, {})
         ep["diagnosed"] = False
@@ -888,7 +895,11 @@ def read_reports(gh, repo, limit=2):
                 report = parse_report(z.read(z.namelist()[0]).decode("utf-8"))
         except (zipfile.BadZipFile, UnicodeDecodeError, IndexError) as exc:
             raise RuntimeError("unreadable report artifact of run {0}: {1}".format(run["id"], exc))
-        if report and report["date"] not in {r["date"] for r in out}:
+        if report is None:
+            if not out:
+                raise RuntimeError("the newest successful run {0} has no readable report".format(run["id"]))
+            break  # a gap: an older run must not stand in as a consecutive build
+        if report["date"] not in {r["date"] for r in out}:
             out.append(report)  # runs come newest first: the first of a day is its newest
         if len(out) >= limit:
             break

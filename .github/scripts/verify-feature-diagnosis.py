@@ -718,6 +718,78 @@ def check_review_round1(problems):
         problems.append("review-round1: a missing tracking issue was not named as unreadable")
 
 
+def check_maintainer_feedback(problems):
+    """M001..M004: each case fails without its fix."""
+    import io as _io
+    import types
+    import zipfile
+
+    # M001: an unparseable newest report is a missing artifact; an unparseable
+    # older one ends the read rather than being skipped for an even older run.
+    buf = _io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("r.md", "x")
+
+    def gh(path):
+        if path.endswith("/artifacts"):
+            return {"artifacts": [{"name": "feature-health-section", "id": 1}]}
+        return {"workflow_runs": [{"id": 3}, {"id": 2}, {"id": 1}]}
+    saved = (fd.subprocess, fd.parse_report)
+    fd.subprocess = types.SimpleNamespace(run=lambda *a, **k: types.SimpleNamespace(returncode=0, stdout=buf.getvalue()))
+    try:
+        fd.parse_report = lambda t: None
+        try:
+            fd.read_reports(gh, "o/r")
+            problems.append("M001: an unparseable newest report was not raised")
+        except RuntimeError:
+            pass
+        seq = iter([{"date": "2026-12-25"}, None, {"date": "2026-12-23"}])
+        fd.parse_report = lambda t: next(seq)
+        got = fd.read_reports(gh, "o/r", limit=3)
+        if len(got) != 1:
+            problems.append("M001: an older run stood in past an unparseable report: {0}".format(got))
+    finally:
+        fd.subprocess, fd.parse_report = saved
+
+    # M002: an over-long cause loses only its tail; links are capped at 10.
+    links = ["https://example.test/{0}".format(i) for i in range(15)]
+    raw = json.dumps({"demo": {"cause": "x" * 900, "links": links}})
+    ok, _bad = fd.validate_agent(raw, ["demo"], {"demo": links})
+    cause = ok.get("demo", {}).get("cause", "")
+    if len(cause) != 400 or not cause.endswith("…") or len(ok["demo"]["links"]) != 10:
+        problems.append("M002: cause {0} chars, {1} links; want 400 ending in an ellipsis and 10".format(
+            len(cause), len(ok.get("demo", {}).get("links", []))))
+
+    # M003: with the agent not run, features past the cap read 'skipped', not 'limit'.
+    class Io:
+        def posted_markers(self):
+            return set()
+
+        def post_comment(self, body):
+            return "https://example.test/c"
+
+        def patch_comment(self, url, body):
+            pass
+
+        def add_backlog(self, line):
+            return None
+
+        def save_episodes(self, episodes):
+            pass
+    due = [{"feature": "demo", "called_out_since": "2026-12-20", "state": "failing", "reason": "failing"}]
+    nc = fd.post_records(due, {}, None, "owner", Io(), {}, {"demo"}, agent_ran=False)
+    if nc.get("demo") != "skipped":
+        problems.append("M003: agent not run recorded {0!r}, want 'skipped'".format(nc.get("demo")))
+
+    # M004: embedded newlines collapse to one line before the cut.
+    text = "\n".join(fd.render_evidence({
+        "annotations": ["a\n\n  b"], "commits": [{"sha": "abcdef012", "url": "https://example.test/c", "subject": "s\nt"}],
+        "open_prs": [{"number": 1, "url": "https://example.test/p", "title": "p\r\nq"}]}))
+    for want in ("Annotation: a b", "s t", "p q"):
+        if want not in text:
+            problems.append("M004: {0!r} not found in the rendered evidence".format(want))
+
+
 def check_round_fixes(problems):
     """MF-028..MF-035: stale evidence read back to the last good build, script
     paths from the workflows, the diagnosis's quiet_days, completed runs."""
@@ -924,7 +996,7 @@ def self_check(problems):
 def main():
     problems = []
     for check in (check_sequences, check_evidence, check_stale_evidence, check_episodes, check_agent, check_stale,
-                  check_enrich, check_runtime, check_builder_reading, check_quiet_commits, check_diagnosis_signal, check_record_limits, check_backlog_result, check_single_home, check_board_status, check_round_fixes, check_review_round1, check_workflow, self_check):
+                  check_enrich, check_runtime, check_builder_reading, check_quiet_commits, check_diagnosis_signal, check_record_limits, check_backlog_result, check_single_home, check_board_status, check_round_fixes, check_review_round1, check_maintainer_feedback, check_workflow, self_check):
         try:
             check(problems)
         except Exception as exc:  # noqa: BLE001 -- a crashing check is a finding

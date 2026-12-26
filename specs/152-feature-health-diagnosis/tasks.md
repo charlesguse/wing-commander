@@ -338,28 +338,28 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
 ## Maintainer Feedback
 
-- [ ] M001 In read_reports(), when parse_report() returns None for the newest run's report, raise RuntimeError (treat as missing artifact); when a newer report was already read, break instead of skipping to an older run. Add a verify-feature-diagnosis.py case that fails without this.
+- [x] M001 In read_reports(), when parse_report() returns None for the newest run's report, raise RuntimeError (treat as missing artifact); when a newer report was already read, break instead of skipping to an older run. Add a verify-feature-diagnosis.py case that fails without this.
 
   - .github/scripts/wc_feature_diagnosis.py
   - .github/scripts/verify-feature-diagnosis.py
 
 ## Maintainer Feedback (2)
 
-- [ ] M002 In validate_agent(), truncate the cause to 400 characters ending in '…' and keep at most 10 links, so an over-long cause costs only its tail. Add a verify-feature-diagnosis.py case that fails without this.
+- [x] M002 In validate_agent(), truncate the cause to 400 characters ending in '…' and keep at most 10 links, so an over-long cause costs only its tail. Add a verify-feature-diagnosis.py case that fails without this.
 
   - .github/scripts/wc_feature_diagnosis.py
   - .github/scripts/verify-feature-diagnosis.py
 
 ## Maintainer Feedback (3)
 
-- [ ] M003 In post_records(), check agent_ran first: when false, every feature without a cause reads 'skipped'; only when the agent ran do features past the first five read 'limit'. Add a verify-feature-diagnosis.py case that fails without this.
+- [x] M003 In post_records(), check agent_ran first: when false, every feature without a cause reads 'skipped'; only when the agent ran do features past the first five read 'limit'. Add a verify-feature-diagnosis.py case that fails without this.
 
   - .github/scripts/wc_feature_diagnosis.py
   - .github/scripts/verify-feature-diagnosis.py
 
 ## Maintainer Feedback (4)
 
-- [ ] M004 In render_evidence(), collapse all whitespace runs to single spaces in the one-line items (annotation, commit subject, PR title) before cutting to ITEM_CHARS, and do the same for the cause. Add a verify-feature-diagnosis.py case with embedded newlines that fails without this.
+- [x] M004 In render_evidence(), collapse all whitespace runs to single spaces in the one-line items (annotation, commit subject, PR title) before cutting to ITEM_CHARS, and do the same for the cause. Add a verify-feature-diagnosis.py case with embedded newlines that fails without this.
 
   - .github/scripts/wc_feature_diagnosis.py
   - .github/scripts/verify-feature-diagnosis.py
