@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -13,6 +14,7 @@ sys.path.insert(0, str(HERE / "preconditions"))
 import expression_is_generated as expr  # noqa: E402
 import no_actions_cache as cache  # noqa: E402
 import ref_written_by_maintainers as refs  # noqa: E402
+import step_after_recheckout as after  # noqa: E402
 import step_before_agent as order  # noqa: E402
 
 FIX = HERE / "fixtures" / "alert-location"
@@ -1319,6 +1321,446 @@ class StepBeforeAgent(unittest.TestCase):
             self.assertEqual(order.main(["--workflow", "w.yml", "--job", "run",
                                          "--step", "Solo", "--root", tmp]), 1)
             # (resolved, so not 2; no agent step follows it, so 1: T-MF59)
+
+
+class StepAfterRecheckout(unittest.TestCase):
+    """step_after_recheckout.py: the named step runs a local action from a
+    checkout deleted and made again after the last agent step."""
+
+    ROOT = str(REPO)
+    RM = "        run: rm -rf -- .wing-commander-pipeline\n"
+    REF = "          ref: ${{ steps.pipeline-ref.outputs.ref }}\n"
+    REPO = "          repository: ${{ inputs.pipeline-repo }}\n"
+    COND = ("steps.pipeline-rm.outcome == 'success' && "
+            "steps.pipeline-recheckout.outcome == 'success'")
+    AGENT = ("      - name: Agent two\n"
+             "        uses: anthropics/claude-code-action@v1\n")
+    USE = "      - name: Use the pipeline\n"
+    AGAIN = "      - name: Checkout pipeline again\n"
+    REMOVE = "      - name: Remove the pipeline checkout\n"
+
+    def judged(self, *swaps, text=None):
+        """The verdict after each (old, new[, which]) swap: `which` is the
+        occurrence replaced, "all" by default."""
+        text = text or _text("precond-recheckout-ok.yml")
+        for old, new, *which in swaps:
+            self.assertIn(old, text)
+            if which:
+                parts = text.split(old)
+                n = which[0] % (len(parts) - 1)
+                text = old.join(parts[:n + 1]) + new + old.join(parts[n + 1:])
+            else:
+                text = text.replace(old, new)
+        return after.verdict(text, "run", "Use the pipeline", self.ROOT)
+
+    def test_passes_when_deleted_and_checked_out_again(self):
+        self.assertEqual(self.judged(), 0)
+        # a second agent step before the pair changes nothing
+        self.assertEqual(self.judged((self.REMOVE, self.AGENT + self.REMOVE)),
+                         0)
+
+    def test_fails_without_the_pair(self):
+        self.assertEqual(
+            after.verdict(_text("precond-recheckout-missing.yml"), "run",
+                          "Use the pipeline", self.ROOT), 1)
+
+    def test_an_agent_after_the_pair_is_never_a_pass(self):
+        for where in (self.USE, self.AGAIN):
+            self.assertEqual(self.judged((where, self.AGENT + where)), 1)
+        # a composite that cannot be told counts as an agent
+        self.assertNotEqual(self.judged((
+            self.USE, "      - uses: ./.github/actions/nowhere\n"
+            + self.USE)), 0)
+
+    def test_step_before_every_agent_is_not_this_case(self):
+        text = _text("precond-recheckout-ok.yml").replace(
+            "anthropics/claude-code-action@v1", "actions/setup-python@v6")
+        self.assertEqual(self.judged(text=text), 1)
+
+    def test_step_that_runs_an_agent_itself_is_unproven(self):
+        self.assertEqual(self.judged(
+            ("wing-commander-agent-verdict", "nowhere")), 3)
+
+    def test_step_must_run_from_the_directory(self):
+        for uses in ("./other/.github/actions/x", "actions/setup-python@v6",
+                     "./.wing-commander-pipeline/../x"):
+            self.assertNotEqual(self.judged((
+                "./.wing-commander-pipeline/.github/actions/"
+                "wing-commander-agent-verdict", uses)), 0, uses)
+
+    def test_removal_must_be_the_plain_command(self):
+        for run in ("rm -rf -- .wing-commander-pipeline || true",
+                    "rm -rf -- .wing-commander-pipeline/sub",
+                    "rm -rf -- other", "echo rm -rf .wing-commander-pipeline",
+                    "true # rm -rf -- .wing-commander-pipeline"):
+            self.assertEqual(self.judged(
+                (self.RM, "        run: " + run + "\n")), 1, run)
+        for key in ("working-directory: sub", "continue-on-error: true",
+                    "shell: python", "env:\n          A: b"):
+            self.assertEqual(self.judged(
+                (self.RM, self.RM + "        " + key + "\n")), 1, key)
+
+    def test_defaults_that_move_the_removal_are_unproven(self):
+        shell = "    shell: bash -e {0}\n"
+        for line in ("    working-directory: sub\n", "    shell: bash {0}\n"):
+            self.assertEqual(self.judged((shell, line)), 3, line)
+        self.assertEqual(self.judged((
+            "    runs-on: ubuntu-latest\n",
+            "    runs-on: ubuntu-latest\n    defaults:\n      run:\n"
+            "        working-directory: sub\n")), 3)
+
+    def test_second_checkout_must_fetch_the_same_thing(self):
+        # only one of the two checkouts changed
+        for old, new in ((self.REF, "          ref: main\n"),
+                         (self.REF, ""), (self.REPO, ""),
+                         (self.REPO, "          repository: a/b\n")):
+            for which in (0, -1):
+                self.assertEqual(self.judged((old, new, which)), 3, new)
+
+    def test_ref_the_event_or_the_agent_names_is_unproven(self):
+        # both checkouts changed alike
+        for ref in ("${{ github.head_ref }}", "${{ env.REF }}",
+                    "${{ steps.agent.outputs.ref }}",
+                    "${{ steps.nowhere.outputs.ref }}",
+                    "x${{ inputs.ref }}", "main",
+                    "${{ inputs.pipeline-ref }}"):
+            self.assertEqual(self.judged(
+                (self.REF, "          ref: " + ref + "\n")), 3, ref)
+        for gone in (self.REF, self.REPO):
+            self.assertEqual(self.judged((gone, "")), 3)
+
+    def test_ref_step_that_may_not_run_first_is_unproven(self):
+        step = "      - name: Resolve pipeline ref\n"
+        ident = "        id: pipeline-ref\n"
+        # skipped or failed, it leaves an empty ref: the event's own
+        for key in ("if: inputs.x", "continue-on-error: true"):
+            self.assertEqual(self.judged((
+                ident, ident + "        " + key + "\n")), 3, key)
+        # any other step before it may run an agent no `uses:` shows
+        for before in ("run: claude -p hi", "uses: ./.github/actions/wing-"
+                       "commander-agent-verdict", "uses: some/agent@v1"):
+            self.assertEqual(self.judged((
+                step, "      - " + before + "\n" + step)), 3, before)
+        self.assertEqual(self.judged((
+            step, "      - uses: actions/checkout@v7\n" + step)), 0)
+        self.assertEqual(self.judged((
+            '        run: echo "ref=abc" >> "$GITHUB_OUTPUT"\n',
+            "        uses: some/agent@v1\n")), 3)
+
+    def test_checkout_before_the_ref_step_is_unproven(self):
+        # there the ref is still empty, so the first checkout takes the
+        # event's own commit and the second one another
+        ref = ("      - name: Resolve pipeline ref\n"
+               "        id: pipeline-ref\n"
+               '        run: echo "ref=abc" >> "$GITHUB_OUTPUT"\n')
+        agent = "      - name: Agent\n"
+        self.assertEqual(self.judged((ref, ""), (agent, ref + agent)), 3)
+
+    def test_first_checkout_that_may_not_run_is_unproven(self):
+        name = "      - name: Checkout pipeline\n"
+        for key in ("if: false", "continue-on-error: true"):
+            self.assertEqual(self.judged((
+                name, name + "        " + key + "\n")), 3, key)
+
+    def test_agent_that_runs_after_a_failure_is_unproven(self):
+        # with a failed ref step the first checkout is skipped, and the
+        # second one takes the event's own ref
+        ident = "        id: agent\n"
+        for cond in ("always()", "${{ !cancelled() }}", "Failure ()",
+                     ">-\n          always()", "|\n          always()",
+                     '"always\\x28)"'):
+            self.assertEqual(self.judged((
+                ident, ident + "        if: " + cond + "\n")), 3, cond)
+        two = self.AGENT + "        if: always()\n"
+        self.assertEqual(self.judged((self.REMOVE, two + self.REMOVE)), 3)
+        self.assertEqual(self.judged((
+            ident, ident + "        if: inputs.x == 'a' && inputs.y != ''\n")),
+            0)
+
+    def test_step_that_runs_beside_the_others_is_unproven(self):
+        # GitHub's `background:` and `parallel:` steps: the agent may still
+        # run after the second checkout
+        agent = "        id: agent\n"
+        first = "      - name: Resolve pipeline ref\n"
+        for old, new in (
+                (agent, agent + "        background: true\n"),
+                (first, "      - parallel:\n"
+                 "          - uses: anthropics/claude-code-action@v1\n"
+                 + first),
+                (first, "      - run: echo\n        background: true\n"
+                 + first),
+                (self.USE, "      - wait-all:\n" + self.USE),
+                (self.USE, self.USE + "        background: true\n")):
+            self.assertEqual(self.judged((old, new)), 3, new)
+
+    def test_agent_inside_a_local_action_is_unproven(self):
+        # the action may run it with `background: true`
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, step in (
+                    ("wing-commander-agent-verdict",
+                     "    - run: echo\n      shell: bash\n"),
+                    ("agent", "    - uses: anthropics/claude-code-action@v1\n"
+                     "      background: true\n")):
+                d = Path(tmp) / ".github" / "actions" / name
+                d.mkdir(parents=True)
+                (d / "action.yml").write_text(
+                    "name: x\nruns:\n  using: composite\n  steps:\n" + step,
+                    encoding="utf-8")
+            text = _text("precond-recheckout-ok.yml")
+            self.assertEqual(after.verdict(
+                text, "run", "Use the pipeline", tmp), 0)
+            self.assertEqual(after.verdict(text.replace(
+                "uses: anthropics/claude-code-action@v1",
+                "uses: ./.wing-commander-pipeline/.github/actions/agent"),
+                "run", "Use the pipeline", tmp), 3)
+
+    def test_second_checkout_with_another_key_is_unproven(self):
+        for key in ("continue-on-error: true", "env:\n          A: b"):
+            self.assertEqual(self.judged((
+                "        id: pipeline-recheckout\n",
+                "        id: pipeline-recheckout\n        " + key + "\n")),
+                3, key)
+
+    def test_another_checkout_in_between_is_unproven(self):
+        for extra in ("", "        with:\n          path: other\n"):
+            self.assertEqual(self.judged((
+                self.USE, "      - name: More\n"
+                "        uses: actions/checkout@v7\n" + extra + self.USE)),
+                3)
+
+    def test_another_checkout_the_step_requires_is_unproven(self):
+        # same repository and ref, another directory
+        self.assertEqual(self.judged(
+            (self.USE, "      - name: More\n        id: more\n"
+             "        uses: actions/checkout@v7\n        with:\n"
+             + self.REPO + self.REF + "          path: other\n" + self.USE),
+            (self.COND, self.COND + " && steps.more.outcome == 'success'")),
+            3)
+
+    def test_step_must_require_both_steps(self):
+        rm, redo = self.COND.split(" && ")
+        for cond in (rm, redo, "true",
+                     self.COND.replace("outcome", "conclusion"),
+                     self.COND.replace("==", "!="),
+                     self.COND.replace(" && ", " || "),
+                     self.COND + " || always()",
+                     "always() || true && " + self.COND,
+                     "!(true && " + self.COND + " && true)",
+                     "'a && " + self.COND.replace("'", "''") + " && b' != ''"):
+            self.assertEqual(self.judged(
+                ("!cancelled() && steps.agent.outcome != 'skipped' && "
+                 + self.COND, cond)), 3, cond)
+        # no `if:` at all: success() is implied, but the pair may be skipped
+        self.assertEqual(self.judged((
+            "        if: \"!cancelled() && steps.agent.outcome != 'skipped' "
+            "&& " + self.COND + "\"\n", "")), 3)
+        self.assertEqual(self.judged(
+            ("!cancelled() && steps.agent.outcome != 'skipped' && "
+             + self.COND, "${{ always() && " + self.COND + " }}")), 0)
+
+    VERDICT = ("./.wing-commander-pipeline/.github/actions/"
+               "wing-commander-agent-verdict")
+
+    def test_step_that_may_run_agent_files_before_it_is_unproven(self):
+        for step in ("run: python3 .github/scripts/run-local-gates.py",
+                     "run: echo", "run: echo\n        shell: python",
+                     "uses: ./.github/actions/wing-commander-agent-verdict",
+                     "uses: actions/github-script@v8",
+                     "uses: actions/upload-artifact@v7"):
+            self.assertEqual(self.judged((
+                self.USE, "      - " + step + "\n" + self.USE)), 3, step)
+        self.assertEqual(self.judged((
+            self.USE, "      - uses: " + self.VERDICT + "\n" + self.USE)), 0)
+
+    def test_pair_must_directly_follow_the_agent(self):
+        for where in (self.REMOVE, self.AGAIN):
+            for step in ("run: python3 x.py", "run: echo",
+                         "uses: " + self.VERDICT):
+                self.assertEqual(self.judged((
+                    where, "      - " + step + "\n" + where)), 3,
+                    (where, step))
+
+        # a removal after the checkout does not stand in for the one before
+        self.assertEqual(self.judged(
+            (self.RM, "        run: echo\n"),
+            (self.USE, "      - name: Late\n" + self.RM + self.USE)), 3)
+
+    def test_second_checkout_of_another_directory_is_unproven(self):
+        self.assertEqual(self.judged((
+            "path: .wing-commander-pipeline", "path: other", -1)), 3)
+
+    def test_checkout_with_another_input_is_unproven(self):
+        path = "          path: .wing-commander-pipeline\n"
+        for line in ("github-server-url: ${{ github.event.issue.body }}",
+                     "clean: false", "submodules: recursive", "REF: x",
+                     "Path: other"):
+            for which in (0, -1):
+                self.assertEqual(self.judged(
+                    (path, path + "          " + line + "\n", which)), 3,
+                    line)
+        self.assertEqual(self.judged((
+            path, path + "          token: ${{ github.token }}\n"
+            "          persist-credentials: false\n")), 0)
+
+    def test_nested_local_action_must_be_in_the_directory(self):
+        inner = "    - uses: {0}\n"
+        plain = "    - run: echo\n      shell: bash\n"
+        for uses, want in (
+                ("./.wing-commander-pipeline/.github/actions/inner", 0),
+                ("./.github/actions/inner", 3),
+                ("./.wc-pristine-repo/.github/actions/inner", 3),
+                ("actions/upload-artifact@v7", 0),
+                ("actions/checkout@v7", 3)):
+            with tempfile.TemporaryDirectory() as tmp:
+                for name, step in (("outer", inner.format(uses)),
+                                   ("inner", plain)):
+                    d = Path(tmp) / ".github" / "actions" / name
+                    d.mkdir(parents=True)
+                    (d / "action.yml").write_text(
+                        "name: x\nruns:\n  using: composite\n  steps:\n"
+                        + step, encoding="utf-8")
+                text = _text("precond-recheckout-ok.yml").replace(
+                    "wing-commander-agent-verdict", "outer")
+                self.assertEqual(after.verdict(
+                    text, "run", "Use the pipeline", tmp), want, uses)
+
+    def test_step_path_that_leaves_the_directory_is_unproven(self):
+        # `..` out of DIR and back in by the repository's own folder name
+        # resolves to the same composite here, not on the runner
+        self.assertEqual(self.judged((
+            ".github/actions/wing-commander-agent-verdict",
+            ".github/actions/../../../" + REPO.name
+            + "/.github/actions/wing-commander-agent-verdict")), 3)
+
+    def test_removal_in_a_block_is_not_the_plain_command(self):
+        # folded, the `#` line makes the whole command a comment
+        for head in (">", "|"):
+            self.assertEqual(self.judged((
+                self.RM, "        run: " + head + "\n          # note\n"
+                "          rm -rf -- .wing-commander-pipeline\n")), 1, head)
+
+    def test_env_that_loads_a_file_is_unproven(self):
+        for var in ("BASH_ENV", "ENV", "PATH", "LD_PRELOAD", "NODE_OPTIONS",
+                    "PYTHONPATH", '"BASH_ENV"', "GIT_CONFIG_GLOBAL",
+                    "GIT_SSH_COMMAND", "HOME", "NODE_PATH", "PERL5OPT", "A"):
+            self.assertEqual(self.judged((
+                "permissions: {}\n", "permissions: {}\nenv:\n  " + var
+                + ": x\n")), 3, var)
+        runs_on = "    runs-on: ubuntu-latest\n"
+        self.assertEqual(self.judged((
+            runs_on, runs_on + "    env:\n      BASH_ENV: x\n")), 3)
+        self.assertEqual(self.judged((
+            self.USE, "      - uses: " + self.VERDICT
+            + "\n        env:\n          BASH_ENV: x\n" + self.USE)), 3)
+        # a whole map in one expression shows no variable
+        self.assertEqual(self.judged((
+            runs_on, runs_on + "    env: ${{ fromJSON(inputs.x) }}\n")), 3)
+        # nor does the named step take one of its own
+        self.assertEqual(self.judged((
+            self.USE, self.USE + "        env:\n          A: x\n")), 3)
+        # the one that lets git read a container's workspace, whole and alone
+        box = ("    container:\n      image: x\n      env:\n"
+               '        GIT_CONFIG_COUNT: "1"\n'
+               "        GIT_CONFIG_KEY_0: safe.directory\n"
+               '        GIT_CONFIG_VALUE_0: "*"\n')
+        self.assertEqual(self.judged((runs_on, runs_on + box)), 0)
+        for old, new in (("safe.directory", "core.hooksPath"),
+                         ("      image: x\n", "      image: x\n"
+                          "      options: --env BASH_ENV=x\n"),
+                         ("      image: x\n", "      image: x\n"
+                          "      options: >-\n        --env BASH_ENV=x\n")):
+            self.assertEqual(self.judged((
+                runs_on, runs_on + box.replace(old, new))), 3, new)
+        self.assertEqual(self.judged((
+            runs_on, runs_on + "    container: ${{ fromJSON(inputs.x) }}\n")),
+            3)
+        self.assertEqual(self.judged((
+            runs_on, runs_on + box + "        A: x\n")), 3)
+        # a step before the agent may have its own
+        ref = "        id: pipeline-ref\n"
+        self.assertEqual(self.judged((
+            ref, ref + "        env:\n          A: x\n")), 0)
+
+    def test_directory_that_holds_other_files_is_unproven(self):
+        # the actions are read from this tree: another repository's, or a
+        # checkout in `.github`, are not the files the runner uses
+        self.assertEqual(self.judged(
+            ("${{ inputs.pipeline-repo }}", "someone/else")), 3)
+        self.assertNotEqual(self.judged(
+            ("./.wing-commander-pipeline/.github/", "./.github/"),
+            (".wing-commander-pipeline", ".github")), 0)
+
+    def test_action_that_calls_claude_is_unproven(self):
+        for run, want in (("run: claude -p hi", 3),
+                          ("run: |\n        x=1; claude -p hi", 3),
+                          ("run: |\n        if claude -p hi; then :; fi", 3),
+                          ("run: timeout 9 claude -p hi", 3),
+                          ('run: "$HOME/.local/bin/claude" -p', 3),
+                          ("run: npx @anthropic-ai/claude-code -p", 3),
+                          ("run: echo  # claude", 3),
+                          ("# claude\n      run: echo", 0)):
+            with tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp) / ".github" / "actions" / "outer"
+                d.mkdir(parents=True)
+                (d / "action.yml").write_text(
+                    "name: x\nruns:\n  using: composite\n  steps:\n"
+                    "    - shell: bash\n      " + run + "\n",
+                    encoding="utf-8")
+                self.assertEqual(after.verdict(
+                    _text("precond-recheckout-ok.yml").replace(
+                        "wing-commander-agent-verdict", "outer"),
+                    "run", "Use the pipeline", tmp), want, run)
+
+    def test_line_that_cannot_be_read_is_unproven(self):
+        self.assertEqual(self.judged(
+            (self.USE, "      - {uses: actions/checkout@v7}\n" + self.USE)),
+            3)
+        # inputs an expression sets, in either checkout
+        for which in (0, -1):
+            self.assertEqual(self.judged((
+                self.REF, self.REF
+                + '          "${{ insert }}": ${{ inputs.x }}\n', which)), 3)
+        # a dash with no key after it, and a quoted `steps:` key
+        self.assertEqual(self.judged(
+            (self.USE, "      -  # note\n        uses: actions/checkout@v7\n"
+             + self.USE)), 3)
+        self.assertEqual(self.judged(
+            ("permissions: {}\n",
+             'permissions: {}\nenv:\n  "steps": x\n')), 3)
+
+    def test_unknown_job_or_step_is_unevaluable(self):
+        ok = _text("precond-recheckout-ok.yml")
+        self.assertEqual(after.verdict(ok, "nope", "Use the pipeline"), 2)
+        self.assertEqual(after.verdict(ok, "run", "nope"), 2)
+        self.assertEqual(after.main(["--workflow", "nope.yml", "--job", "a",
+                                     "--step", "b"]), 2)
+
+    def test_passes_on_the_real_post_agent_steps(self):
+        flows = self.ROOT + "/.github/workflows/"
+        for name, job, step in (
+                ("clarify.yml", "clarify", "Record agent-ran signal"),
+                ("clarify.yml", "clarify", "Compute agent run verdict"),
+                ("auto-update-spec-kit.yml", "evaluate-path",
+                 "Compute agent run verdict"),
+                ("auto-update-spec-kit.yml", "e2e-agent",
+                 "Record agent-ran signal"),
+                ("auto-update-spec-kit.yml", "e2e-agent",
+                 "Compute agent run verdict"),
+                ("auto-update-spec-kit.yml", "comment-reply",
+                 "Compute agent run verdict")):
+            self.assertEqual(after.main([
+                "--workflow", ".github/workflows/" + name, "--job", job,
+                "--step", step]), 0, (name, job, step))
+        # scripts run between the second checkout and this one
+        self.assertEqual(after.main([
+            "--workflow", ".github/workflows/clarify.yml", "--job", "clarify",
+            "--step", "Determine failed post-agent step"]), 3)
+        # and not once the removal is gone
+        with open(flows + "clarify.yml", encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertEqual(after.verdict(
+            text.replace(self.RM, "        run: true\n"), "clarify",
+            "Record agent-ran signal", self.ROOT), 1)
 
 
 class ExpressionIsGenerated(unittest.TestCase):
