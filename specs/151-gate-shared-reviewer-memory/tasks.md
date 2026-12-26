@@ -268,3 +268,9 @@ MVP = Phases 1-4 (US1 + US2): a final round with memory that can reach `clean`. 
 
 - [ ] T051 Add one helper that returns the newest final round that reached a verdict, skipping `incomplete` rounds. Use it in `_disposition()` in `.github/scripts/wc_lifecycle_final_round.py` and in `evaluate_shared()` in `.github/scripts/wc_convergence.py`, so the budget hand-off reads `findings-open` from that round and not from the newest confirmed round (PR #1671, round 4 finding 1; FR-011)
 - [ ] T052 Add a test where the newest confirmed round is `incomplete` and an earlier round has open findings. Assert that the budget hand-off reports the earlier round's open count, not 0. The test must fail on c55aead1 (PR #1671, round 4 finding 1)
+
+## Phase 18: Maintainer feedback (PR #1671, round 4 finding 4)
+
+- [ ] T053 In `shared_final_rounds()` in `.github/scripts/wc_convergence.py`, keep only the newest record of each round number, following the rule `latest_round()` in `.github/scripts/wc_shared_review.py` documents, so two records of round 1 come back as one round 1 and not as rounds 1 and 2 (PR #1671, round 4 finding 4; FR-008)
+- [ ] T054 Apply the same newest-per-round-number rule in `final_budget_used()` in `.github/scripts/wc_shared_review.py`, so one re-run does not use two of the 5 rounds (`FINAL_BUDGET`) (PR #1671, round 4 finding 4; FR-011)
+- [ ] T055 Add tests with two confirmed records of the same round number. Assert that `shared_final_rounds()` returns one row for that round, taken from the newer record, and that `final_budget_used()` counts it once. Both tests must fail on c55aead1 (PR #1671, round 4 finding 4)
