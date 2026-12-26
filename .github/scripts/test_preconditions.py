@@ -781,6 +781,20 @@ class StepBeforeAgent(unittest.TestCase):
         self.assertIn("does not hold", order.__doc__)
         self.assertIn("no agent step comes after", order.__doc__)
 
+    def test_parallel_step_before_checkout_counts_as_agent(self):
+        text = ("on: workflow_dispatch\njobs:\n  j:\n"
+                "    runs-on: ubuntu-latest\n    steps:\n"
+                "      - parallel:\n"
+                "          - uses: anthropics/claude-code-action@v1\n"
+                "      - name: Check out head\n"
+                "        uses: actions/checkout@v5\n"
+                "      - run: rm -rf \"$GITHUB_WORKSPACE\"\n"
+                "      - name: redo\n"
+                "        uses: actions/checkout@v5\n"
+                "      - uses: anthropics/claude-code-action@v1\n")
+        self.assertEqual(order.verdict(text, "j", "Check out head"), 1)
+        self.assertIs(order._runs_agent("- parallel:\n    - run: x\n"), True)
+
     def test_passes_after_remove_and_redo(self):
         self.assertEqual(
             order.verdict(_text("precond-agent-ok.yml"), "redo",
