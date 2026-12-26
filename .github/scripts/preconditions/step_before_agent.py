@@ -154,8 +154,9 @@ def _composite_runs_agent(root, value, stack=()):
     where, runs = _workflow.composite(root, value)
     if where is None or runs is None or where in stack:
         return None
-    # an unread line could hide a `uses` key
-    result = None if _workflow.unread_lines(runs) else False
+    # an unread line could hide a `uses` key; a `with:` expression or an
+    # expression key cannot, since no input names an action
+    result = None if _workflow.unread_lines(runs, inputs=False) else False
     for line in runs:
         if line.lstrip().startswith("#"):
             continue
