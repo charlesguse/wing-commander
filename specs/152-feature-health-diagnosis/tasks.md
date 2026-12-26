@@ -363,3 +363,17 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
   - .github/scripts/wc_feature_diagnosis.py
   - .github/scripts/verify-feature-diagnosis.py
+
+## Maintainer Feedback (5)
+
+- [ ] MF-001 In `post_records()`, catch any `Exception` from `io.add_backlog()` and use its first line as the reason, so the record says the backlog line could not be written (FR-009) and the loop continues with the next feature (round 4, findings 1 and 6).
+
+  - .github/scripts/wc_feature_diagnosis.py
+
+- [ ] MF-002 In `post_records()`, widen the other handlers from `RuntimeError` to `(RuntimeError, ValueError, OSError)`.
+
+  - .github/scripts/wc_feature_diagnosis.py
+
+- [ ] MF-003 Add a case to `verify-feature-diagnosis.py`: `add_backlog` raises for the first of two due features; both records are posted and the first names the failure. It must fail without MF-001.
+
+  - .github/scripts/verify-feature-diagnosis.py
