@@ -595,14 +595,19 @@ def _purpose_source_in(pr_number, body, repository):
     return None
 
 
+SHARED_PAUSED_REASON = "paused by WING_COMMANDER_SHARED_REVIEWER_PAUSED"
+
+
 def guard(ref, default_branch, kind, paused, dismissals=None, gate_paused=""):
     """The guard job's decision: (proceed, reason). Never a record. A
     `final` round is also refused while the lifecycle gate's own switch is
-    on, naming it (spec 151 FR-016); that switch never stops a fix round."""
+    on, naming it (spec 151 FR-016); that switch never stops a fix round.
+    The reviewer's own switch reads SHARED_PAUSED_REASON for every kind,
+    the same words shared-pr-reviewer.yml's guard job writes."""
     if not default_branch or ref != "refs/heads/{0}".format(default_branch):
         return False, "refused: not run from the default branch ({0})".format(ref)
     if _switch_on(paused):
-        return False, "paused" if kind != "final" else "paused by WING_COMMANDER_SHARED_REVIEWER_PAUSED"
+        return False, SHARED_PAUSED_REASON
     if kind == "final" and _switch_on(gate_paused):
         return False, "paused by WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED"
     ok, reason = validate_request(0, kind, dismissals)

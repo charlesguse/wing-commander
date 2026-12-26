@@ -478,8 +478,8 @@ jobs:
   # Owner decision, 2026-12-04 (review 2 or 3 PRs per run): a selecting
   # run dispatches one run of this workflow per selected PR, each in its
   # own per-PR concurrency group, rather than a matrix inside this run --
-  # every per-PR job below uploads fixed-name artifacts
-  # (`lifecycle-review-findings`, `metrics-record`) and chains its outputs
+  # every per-PR job below uploads a fixed-name artifact
+  # (`lifecycle-review-findings`) and chains its outputs
   # through `needs:`, which matrix legs of one run would collide on and
   # collapse. github.token, as wing-commander-fold-dispatch dispatches:
   # the App installation carries no Actions permission. One failed

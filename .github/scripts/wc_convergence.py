@@ -772,7 +772,9 @@ def evaluate_shared(records, base, cwd, fold_checked=(), budget=None):
     """The not-converging decision for a `final` PR, read from its confirmed
     shared round records only (FR-008, FR-009): the same rules (decide) and
     thresholds as every loop, on shared_final_rounds' counts. The open
-    findings are the latest round's open in-scope ids."""
+    findings are the latest REVIEWED round's open in-scope ids: an
+    `incomplete` round reviewed nothing and its open_set says nothing, so
+    it is skipped here as shared_final_rounds skips it."""
     rounds, recur = shared_final_rounds(records, fold_checked)
     if not rounds:
         return _annotated(decide([]), [])
@@ -780,7 +782,9 @@ def evaluate_shared(records, base, cwd, fold_checked=(), budget=None):
     for row, ids in zip(history, recur):
         row["recurrences"] = list(ids)
     decision = _annotated(decide(history, budget=budget), history)
-    latest = max((r for r in records if isinstance(r, dict) and isinstance(r.get("round"), int)),
+    latest = max((r for r in records if isinstance(r, dict) and isinstance(r.get("round"), int)
+                  and not isinstance(r.get("round"), bool) and r["round"] >= 1
+                  and r.get("verdict") != "incomplete"),
                  key=lambda r: r["round"])
     decision["open_findings"] = [
         {"fingerprint": f.get("id"), "file": f.get("file"), "line": f.get("line")}

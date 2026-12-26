@@ -102,6 +102,16 @@ class Dispose(unittest.TestCase):
         self.assertEqual((out["outcome"], out["pending-open"], out["findings-open"]), ("findings", "2", "2"))
         self.assertEqual(section, [])
 
+    def test_not_converging_stops_even_when_every_open_finding_is_pending_fold(self):
+        # Round 3 trips count-not-falling while every open key already has
+        # an unchecked fold task: the PR is handed off, not given a round.
+        r1 = record(round_=1, head="b" * 40, opened=[finding("F1-1")])
+        r2 = record(round_=2, head="c" * 40, opened=[finding("F1-1"), finding("F2-1")])
+        r3 = record(round_=3, opened=[finding("F1-1"), finding("F2-1"), finding("F3-1")])
+        tasks = "".join("- [ ] Review finding [{0}]: t\n".format(k) for k in ("F1-1", "F2-1", "F3-1"))
+        out, section, _ = dispose(data(r3, [r1, r2, r3]), tasks)
+        self.assertEqual((out["outcome"], out["pending-open"], section), ("not-converging", "3", []))
+
     def test_checked_fold_still_open_is_a_recurrence(self):
         tasks = "- [x] Review finding [F1-1]: words\n"
         out, section, _ = dispose(data(record(round_=2, opened=[finding("F1-1")])), tasks)

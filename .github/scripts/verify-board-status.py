@@ -1519,12 +1519,12 @@ def shell_pause_readers(root):
 
     def shared_prepare(value):
         paused = gx.interpolate(state["env"]["PAUSED"], shared_input(value), known)
-        return sr.guard("refs/heads/main", "main", "pr", paused)[1] == "paused"
+        return sr.guard("refs/heads/main", "main", "pr", paused)[1] == sr.SHARED_PAUSED_REASON
 
     def shared_guard_direct(value):
         """wc_shared_review.guard on the value itself, so the function
         follows the rule whoever calls it, not only behind the input."""
-        return sr.guard("refs/heads/main", "main", "pr", "" if value is None else value)[1] == "paused"
+        return sr.guard("refs/heads/main", "main", "pr", "" if value is None else value)[1] == sr.SHARED_PAUSED_REASON
 
     # #889 ("two more readers"): auto-release's container leg, both steps.
     ar = ".github/workflows/auto-release.yml"

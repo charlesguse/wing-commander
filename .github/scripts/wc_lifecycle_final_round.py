@@ -324,7 +324,10 @@ def _disposition(data, tasks_text, base, cwd, tasks_path):
     out["recurrences"] = ",".join(recurring)
     out["pending-open"] = str(len(waiting))
     out["findings-open"] = str(len(items))
-    if to_fold and decision.get("stop") and decision.get("reason") == "not-converging":
+    # The stop holds whether or not anything is left to fold: when every
+    # open finding already has a pending fold task, another round would
+    # only be spent on the same unfixed findings.
+    if decision.get("stop") and decision.get("reason") == "not-converging":
         out["outcome"] = "not-converging"
         return out, []
     out["outcome"] = "findings"

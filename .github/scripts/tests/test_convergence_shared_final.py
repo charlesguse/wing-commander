@@ -102,6 +102,14 @@ class SharedFinalRounds(unittest.TestCase):
         self.assertEqual((got["stop"], got["tripped"], got["reason"]),
                          (without["stop"], without["tripped"], without["reason"]))
 
+    def test_open_findings_skip_an_incomplete_latest_round(self):
+        # Rounds 1-2 reviewed, round 3 incomplete: the hand-off lists round
+        # 2's open findings, not round 3's empty open_set.
+        records = [rec(1, [f("F1-1", "upheld")]), rec(2, [f("F1-1", "upheld"), f("F2-1", "upheld", 5)]),
+                   rec(3, [], verdict="incomplete")]
+        got = decide(records)
+        self.assertEqual(sorted(o["fingerprint"] for o in got["open_findings"]), ["F1-1", "F2-1"])
+
     def test_growth_reads_the_recorded_diff_lines(self):
         records = [rec(1, [f("F1-1", "upheld")], diff_lines=100),
                    rec(2, [f("F1-1", "upheld")], diff_lines=120),
