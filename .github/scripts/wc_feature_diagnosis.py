@@ -504,6 +504,8 @@ def post_records(due, evidence, agent, owner, io, episodes, daily_limit_features
         marker = "{0}:{1}:{2}".format(RECORD_MARKER, name, d["called_out_since"])
         if marker in posted and not d.get("fresh"):
             ep["diagnosed"] = True
+            if not ep.get("record_url") and isinstance(posted, dict) and posted.get(marker):
+                ep["record_url"] = posted[marker]
             continue
         cause = (agent or {}).get("valid", {}).get(name)
         why = None
@@ -517,7 +519,7 @@ def post_records(due, evidence, agent, owner, io, episodes, daily_limit_features
         try:
             io.save_episodes(episodes)
             url = io.post_comment(render_record(d, ev, cause, why, "pending", owner))
-        except RuntimeError as exc:
+        except (RuntimeError, ValueError, OSError) as exc:
             # One refused post must not hold back the other records (MF-017):
             # the feature stays undiagnosed, so the next run tries it again.
             failures.append("{0}: {1}".format(name, exc))
@@ -526,18 +528,21 @@ def post_records(due, evidence, agent, owner, io, episodes, daily_limit_features
         if name == BOARD_LOOP:
             backlog = "none is filed for the board loop"
         else:
-            err = io.add_backlog(backlog_line(name, url))
+            try:
+                err = io.add_backlog(backlog_line(name, url))
+            except Exception as exc:  # noqa: BLE001 -- named in the record, never stops the loop
+                err = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
             backlog = "could not be written ({0})".format(inert(err)) if err else backlog_line(name, url)
         try:
             try:
                 io.patch_comment(url, render_record(d, ev, cause, why, backlog, owner))
-            except RuntimeError:
+            except (RuntimeError, ValueError, OSError):
                 io.patch_comment(url, render_record(d, ev, cause, why, backlog, owner))  # one retry
-        except RuntimeError as exc:
+        except (RuntimeError, ValueError, OSError) as exc:
             failures.append("{0}: the posted record could not be completed ({1})".format(name, exc))
     try:
         io.save_episodes(episodes)
-    except RuntimeError as exc:
+    except (RuntimeError, ValueError, OSError) as exc:
         failures.append("episode record: {0}".format(exc))
     return no_cause
 
@@ -828,7 +833,12 @@ class GhIo:
 
     def posted_markers(self):
         got = list_pages(self.gh, "repos/{0}/issues/{1}/comments".format(self.repo, self.board["number"]))
-        return set(re.findall(r"<!-- ({0}:[^>]+?) -->".format(RECORD_MARKER), "\n".join(trusted_bodies(got))))
+        out = {}
+        for c in got:
+            for body in trusted_bodies([c]):
+                for m in re.findall(r"<!-- ({0}:[^>]+?) -->".format(RECORD_MARKER), body):
+                    out.setdefault(m, c.get("html_url"))
+        return out
 
     def post_comment(self, body):
         return self.gh("repos/{0}/issues/{1}/comments".format(self.repo, self.board["number"]), "POST",

@@ -321,6 +321,31 @@ def check_agent(problems):
     if len(io.comments) != 1 or not eps["f0"]["diagnosed"]:
         problems.append("idempotence: a posted marker must repair the entry without a second record")
 
+    # an already-posted marker whose episode has no record_url ends with that comment's URL
+    class UrlIo(StubIo):
+        def posted_markers(self):
+            return {m: "https://example.test/c/existing" for m in super().posted_markers()}
+
+    io = UrlIo()
+    io.comments.append("<!-- {0}:f0:{1} -->".format(fd.RECORD_MARKER, d[0]["called_out_since"]))
+    eps = {}
+    fd.post_records(d, {}, None, "owner", io, eps, agent_ran=False)
+    if len(io.comments) != 1 or eps["f0"].get("record_url") != "https://example.test/c/existing":
+        problems.append("idempotence/url: a posted marker must give the episode that comment's URL")
+
+    # a raising add_backlog for the first of two features must not stop the second
+    class RaisingIo(StubIo):
+        def add_backlog(self, line):
+            if not self.backlog and not getattr(self, "raised", False):
+                self.raised = True
+                raise ValueError("boom\nsecond line")
+            return super().add_backlog(line)
+
+    io = RaisingIo()
+    fd.post_records(due_names(2), {}, None, "owner", io, {}, agent_ran=False)
+    if len(io.comments) != 2 or "could not be written (boom)" not in io.comments[0]:
+        problems.append("backlog/raise: a raising add_backlog must be named and the loop must continue")
+
 
 def check_stale(problems):
     now = datetime.datetime(2026, 12, 25, 12, 0)
