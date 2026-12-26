@@ -1120,6 +1120,15 @@ class StepBeforeAgent(unittest.TestCase):
         self.assertFalse(order.redoes(
             expr + "  env:\n    REF: b\n", expr + "  env:\n    REF: a\n"))
 
+    def test_redo_from_another_server_is_not_the_same_checkout(self):
+        bare = "- uses: actions/checkout@v5\n"
+        server = bare + "  with:\n    github-server-url: https://x.example\n"
+        other = bare + "  with:\n    github-server-url: https://y.example\n"
+        self.assertFalse(order.redoes(server, bare))
+        self.assertFalse(order.redoes(bare, server))
+        self.assertFalse(order.redoes(other, server))
+        self.assertTrue(order.redoes(server, server))
+
     def _composite_root(self, actions):
         """A temp root with `.github/actions/<name>/action.yml` = text for
         each (name, text); text None makes the directory only."""
