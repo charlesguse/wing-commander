@@ -1226,6 +1226,19 @@ class StepBeforeAgent(unittest.TestCase):
                 self.assertTrue(order.is_agent(use + name, root),
                                 prefix + name)
 
+    def test_with_expression_in_a_composite_is_not_an_agent(self):
+        # A `with:` expression or an expression key sets inputs, never a
+        # `uses:`, so it must not make a helper composite a possible agent.
+        steps = "name: h\nruns:\n  using: composite\n  steps:\n"
+        root = self._composite_root([
+            ("with-expr", steps + "    - uses: actions/checkout@v4\n"
+             "      with: ${{ fromJSON(inputs.w) }}\n"),
+            ("with-key", steps + "    - uses: actions/checkout@v4\n"
+             "      with:\n        '${{ inputs.k }}': v\n")])
+        for name in ("with-expr", "with-key"):
+            self.assertFalse(order.is_agent(
+                "- uses: ./.github/actions/" + name, root), name)
+
     def test_composite_that_may_run_an_agent_is_not_the_agent_after(self):
         # The proof needs an agent step after the named step. A composite
         # that cannot be told blocks a pass when it comes first, and must
