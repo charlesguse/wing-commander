@@ -303,8 +303,8 @@ Rules:
     and five of those came back clean. Neither the pass 3 count nor the
     self-inflicted share told the clean ones from the other.
 - **Budget:** 5 passes, the same as board-loop.yml's
-  `BOARD_LOOP_ROUND_BUDGET` and lifecycle-review-gate.yml's
-  `LIFECYCLE_REVIEW_ROUND_BUDGET`. At the budget, stop whatever the
+  `BOARD_LOOP_ROUND_BUDGET` and the fixed budget a lifecycle's final PR
+  gets from lifecycle-review-gate.yml. At the budget, stop whatever the
   signals say.
 
 Stopping means asking the owner. Give them what is still open, the
