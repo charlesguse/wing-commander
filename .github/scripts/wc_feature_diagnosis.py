@@ -65,6 +65,7 @@ UPDATED_RE = re.compile(r"^Updated (\d{4}-\d\d-\d\d \d\d:\d\d) UTC by the daily 
 
 
 import wc_board_status  # noqa: E402
+import wc_feature_health  # noqa: E402
 
 # The one switch rule (owner decision 2026-11-27): a switch is on when its
 # value is "true", case-blind and untrimmed. verify-board-status.py runs this.
@@ -140,6 +141,8 @@ def apply_build(episodes, report, stale, today=None):
                 # builder stale, not on an older report's date (FR-004).
                 ep = episodes[name] = new_episode(today or date, "stale")
             ep.update(stale=True, clean_builds=0, last_build=date)
+            if ep.get("state") == "paused":
+                ep["state"] = "stale"
             continue
         if ep is not None:
             ep["stale"] = False
@@ -174,9 +177,9 @@ def compute_due(episodes, reports, stale, fresh=False):
         ep = episodes[name]
         if ep.get("diagnosed") and not fresh:
             continue
-        if ep["state"] == "paused":
-            continue
         is_stale = name in stale
+        if ep["state"] == "paused" and not is_stale:
+            continue
         twice = (len(newest) == 2 and all(called_out(r, name) in DIAGNOSABLE for r in newest))
         if not (is_stale or twice):
             continue
@@ -656,19 +659,46 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
     workflows = [w["file"] for w in entry["workflows"]]
     file = workflows[0]
     runs_by_file = {}
+
+    def read_runs(f):
+        base = "repos/{0}/actions/workflows/{1}/runs?per_page=100".format(repo, f)
+        body = gh(base + "&status=completed")
+        rows = {r["id"]: r for r in body.get("workflow_runs") or []}
+        if (body.get("total_count") or 0) > len(rows):
+            # A cut-off read: also read each conclusion's newest page, as
+            # wc_feature_health.fetch_runs does, and merge by run id.
+            for s in wc_feature_health.RUN_STATUSES:
+                for r in gh(base + "&status={0}".format(s)).get("workflow_runs") or []:
+                    rows[r["id"]] = r
+        return list(rows.values())
+
+    def started_of(r):
+        return r.get("run_started_at") or r["created_at"]
+
     for f in workflows:
-        runs = attempt("runs of {0}".format(f), lambda f=f: gh(
-            "repos/{0}/actions/workflows/{1}/runs?status=completed&per_page=100".format(repo, f)).get("workflow_runs") or [], [])
+        runs = attempt("runs of {0}".format(f), lambda f=f: read_runs(f), [])
         if f == "wing-commander-merge-evidence.yml":
             # Only the daily audit's runs build the report; an hourly verdict run is not the audit (FR-012).
             runs = [r for r in runs if r.get("display_title") in wc_board_status.MERGE_EVIDENCE_AUDIT_TITLES]
-        runs_by_file[f] = sorted(runs, key=lambda r: r.get("run_started_at") or r["created_at"], reverse=True)
-        if state == "failing" and runs and runs_by_file[f][0].get("conclusion") not in ("success", None):
-            file = f
-            break
-        if state == "not running" and not runs_by_file[f]:
-            file = f
-            break
+        runs_by_file[f] = sorted(runs, key=started_of, reverse=True)
+    if state == "failing":
+        cutoff = now - datetime.timedelta(days=wc_feature_health.WINDOW_DAYS)
+        counted = {}
+        for f in workflows:
+            counted[f] = [r for r in runs_by_file[f]
+                          if r.get("conclusion") not in wc_feature_health.NOT_QUALIFYING
+                          and parse_time(started_of(r)) >= cutoff]
+        file = (next((f for f in workflows
+                      if counted[f] and all(r.get("conclusion") != "success"
+                                            for r in counted[f][:wc_feature_health.FAILING_WINDOW])), None)
+                or next((f for f in workflows
+                         if counted[f] and counted[f][0].get("conclusion") != "success"), None)
+                or file)
+    elif state == "not running":
+        scheduled = [w["file"] for w in entry["workflows"] if w.get("cadence") == "schedule"]
+        if scheduled:
+            file = (next((f for f in scheduled if not runs_by_file[f]), None)
+                    or min(scheduled, key=lambda f: started_of(runs_by_file[f][0])))
     ev["workflow"] = file
     runs = runs_by_file.get(file, [])
     good_at = due.get("last_good_at")
@@ -987,9 +1017,6 @@ def cmd_due(a, repo, environ):
     plan = plan_run(raw, markers, reports, set(stale), paused, fresh,
                     last_good_run=(reports[0]["date"] if reports else None),
                     today=now.strftime("%Y-%m-%d"))
-    registry = _read_json(os.path.join(HERE, "feature-health-registry.json"))
-    for d in plan["due"]:
-        d["workflow_or_stage"] = next((w["file"] for e in registry if e["name"] == d["feature"] for w in e["workflows"]), "")
     enrich_due(plan["due"], sorted((r for r in reports if r), key=lambda r: r["date"], reverse=True))
     for d in plan["due"]:
         if d.get("state") == "stale" and stale.get(d["feature"]):

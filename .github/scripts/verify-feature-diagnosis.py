@@ -928,6 +928,55 @@ def check_round_fixes(problems):
         problems.append("round-fixes/snapshot: diagnosis_snapshot() must read completed runs, got {0}".format(urls[:1]))
 
 
+def check_multi_workflow_and_paused(problems):
+    """MF-007..MF-014: the evidence names the workflow that is failing; a
+    stale builder is never left paused."""
+    def run(i, day, conclusion):
+        t = "2026-12-{0:02d}T05:00:00Z".format(day)
+        return {"id": i, "html_url": "https://example.test/runs/{0}".format(i), "created_at": t,
+                "run_started_at": t, "conclusion": conclusion}
+    first = [run(1, 24, "skipped"), run(2, 20, "success")]
+    second = [run(13, 24, "failure"), run(12, 23, "failure"), run(11, 22, "failure"), run(10, 20, "success")]
+
+    def gh(path, method=None, fields=None):
+        if "/workflows/a.yml/runs" in path:
+            return {"workflow_runs": first}
+        if "/workflows/b.yml/runs" in path:
+            return {"workflow_runs": second}
+        return {"jobs": []} if "/jobs" in path else []
+    entry = {"workflows": [{"file": "a.yml", "cadence": "event"}, {"file": "b.yml", "cadence": "event"}]}
+    ev = fd.gather_one(entry, {"feature": "demo", "state": "failing"}, "own/repo", datetime.datetime(2026, 12, 25), gh)
+    if (ev.get("workflow"), (ev.get("last_good") or {}).get("id"), (ev.get("first_bad") or {}).get("id")) != ("b.yml", 10, 11):
+        problems.append("multi-workflow/failing: evidence names {0}, last good {1}, first bad {2}; want b.yml, 10, 11".format(
+            ev.get("workflow"), (ev.get("last_good") or {}).get("id"), (ev.get("first_bad") or {}).get("id")))
+
+    # a truncated completed read is completed by one read per conclusion
+    asked = []
+
+    def cut(path, method=None, fields=None):
+        if "/runs" in path:
+            asked.append(path)
+            if "status=completed" in path:
+                return {"total_count": 150, "workflow_runs": [run(1, 24, "success")]}
+            if "status=failure" in path:
+                return {"workflow_runs": [run(2, 25, "failure")]}
+            return {"workflow_runs": []}
+        return []
+    fd.gather_one({"workflows": [{"file": "a.yml"}]}, {"feature": "demo", "state": "quiet"}, "own/repo",
+                  datetime.datetime(2026, 12, 25), cut)
+    if not any("status=failure" in p for p in asked):
+        problems.append("multi-workflow/truncated: a cut-off completed read was not completed per status")
+
+    # a paused episode whose builder is stale is due, as stale
+    eps = {"feature health": {"start": "2026-12-20", "state": "paused", "diagnosed": False, "record_url": None,
+                              "clean_builds": 0, "stale": False, "last_build": "2026-12-23"}}
+    fd.apply_build(eps, {"date": "2026-12-24", "states": {}}, {"feature health"}, today="2026-12-25")
+    due = fd.compute_due(eps, [{"date": "2026-12-24", "states": {}}], {"feature health"})
+    if eps["feature health"]["state"] != "stale" or [d["state"] for d in due] != ["stale"]:
+        problems.append("paused-stale: a stale builder's paused episode must be due as stale, got {0} / {1}".format(
+            eps["feature health"]["state"], due))
+
+
 def check_workflow_text(text, problems, label):
     doc = yaml.safe_load(text)
     for job, allowed in ALLOWED_WRITES.items():
@@ -1021,7 +1070,7 @@ def self_check(problems):
 def main():
     problems = []
     for check in (check_sequences, check_evidence, check_stale_evidence, check_episodes, check_agent, check_stale,
-                  check_enrich, check_runtime, check_builder_reading, check_quiet_commits, check_diagnosis_signal, check_record_limits, check_backlog_result, check_single_home, check_board_status, check_round_fixes, check_review_round1, check_maintainer_feedback, check_workflow, self_check):
+                  check_enrich, check_runtime, check_builder_reading, check_quiet_commits, check_diagnosis_signal, check_record_limits, check_backlog_result, check_single_home, check_board_status, check_round_fixes, check_review_round1, check_maintainer_feedback, check_multi_workflow_and_paused, check_workflow, self_check):
         try:
             check(problems)
         except Exception as exc:  # noqa: BLE001 -- a crashing check is a finding

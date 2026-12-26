@@ -388,11 +388,11 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
 ### Wrong workflow's evidence for multi-workflow features (round 5, finding 5)
 
-- [ ] MF-007 In `gather_one()`, when the `status=completed` read returns fewer rows than its `total_count`, also read `&status=<s>` for each `s` in `wc_feature_health.RUN_STATUSES` and merge the rows by run id, as `wc_feature_health.fetch_runs` does.
-- [ ] MF-008 For *failing*, choose the first workflow whose newest `wc_feature_health.FAILING_WINDOW` runs all did not succeed. Count only runs that started within `wc_feature_health.WINDOW_DAYS` days and whose conclusion is not in `wc_feature_health.NOT_QUALIFYING`, and require at least one such run. If no workflow fits, take the first one whose newest qualifying run did not succeed.
-- [ ] MF-009 For *not running*, consider only workflows whose registry `cadence` is `schedule`. Choose one with no run, otherwise the one whose newest run is oldest.
-- [ ] MF-010 Drop `workflow_or_stage` from `cmd_due()`, so `due.json` no longer names the feature's first workflow. The evidence's `workflow` field names the right one.
-- [ ] MF-011 Add a case to `verify-feature-diagnosis.py`: a feature with two event workflows, where the first one's newest run is skipped and its newest finished run succeeded, and the second one's last three runs failed after a success. The evidence must name the second workflow, with its last good run and first bad run. The case must fail without the fix.
+- [x] MF-007 In `gather_one()`, when the `status=completed` read returns fewer rows than its `total_count`, also read `&status=<s>` for each `s` in `wc_feature_health.RUN_STATUSES` and merge the rows by run id, as `wc_feature_health.fetch_runs` does.
+- [x] MF-008 For *failing*, choose the first workflow whose newest `wc_feature_health.FAILING_WINDOW` runs all did not succeed. Count only runs that started within `wc_feature_health.WINDOW_DAYS` days and whose conclusion is not in `wc_feature_health.NOT_QUALIFYING`, and require at least one such run. If no workflow fits, take the first one whose newest qualifying run did not succeed.
+- [x] MF-009 For *not running*, consider only workflows whose registry `cadence` is `schedule`. Choose one with no run, otherwise the one whose newest run is oldest.
+- [x] MF-010 Drop `workflow_or_stage` from `cmd_due()`, so `due.json` no longer names the feature's first workflow. The evidence's `workflow` field names the right one.
+- [x] MF-011 Add a case to `verify-feature-diagnosis.py`: a feature with two event workflows, where the first one's newest run is skipped and its newest finished run succeeded, and the second one's last three runs failed after a success. The evidence must name the second workflow, with its last good run and first bad run. The case must fail without the fix.
 
   - .github/scripts/wc_feature_diagnosis.py
   - .github/scripts/verify-feature-diagnosis.py
@@ -401,9 +401,9 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
 ### Stale builder can stay paused for good (round 5, finding 2)
 
-- [ ] MF-012 In the stale branch of `apply_build()`, set the state to `stale` when it currently reads `paused`.
-- [ ] MF-013 In `compute_due()`, pass over a paused episode only when the feature is not stale.
-- [ ] MF-014 Add a case to `verify-feature-diagnosis.py`: an undiagnosed episode in state `paused` whose builder is stale is due, with state `stale`. The case must fail without MF-012 and MF-013.
+- [x] MF-012 In the stale branch of `apply_build()`, set the state to `stale` when it currently reads `paused`.
+- [x] MF-013 In `compute_due()`, pass over a paused episode only when the feature is not stale.
+- [x] MF-014 Add a case to `verify-feature-diagnosis.py`: an undiagnosed episode in state `paused` whose builder is stale is due, with state `stale`. The case must fail without MF-012 and MF-013.
 
   - .github/scripts/wc_feature_diagnosis.py
   - .github/scripts/verify-feature-diagnosis.py
