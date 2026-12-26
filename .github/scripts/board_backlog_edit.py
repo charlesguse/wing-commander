@@ -165,6 +165,12 @@ def _operations(op, line_id, detail, url="", marker=None, not_proven="", proof_u
             # Releasing removes the id with its annotation, so a released
             # line is one no line carries any more; a release run again, or
             # on a line already released, changes nothing (#1135).
+            if op == "release":
+                # A held line that carries an answer keeps its id: release
+                # restores `answered` (FR-005d), which is its landed form.
+                line = state_of(body)
+                if line is not None and line["state"] == "answered" and not line["checked"]:
+                    return True
             return released(body)
         line = state_of(body)
         if line is None or line["state"] != state or line["checked"] != checked:
