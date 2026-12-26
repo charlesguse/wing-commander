@@ -11,9 +11,9 @@
   },
   "merge evidence audit": {
    "clean_builds": 0,
-   "diagnosed": false,
+   "diagnosed": true,
    "last_build": "2026-12-26",
-   "record_url": null,
+   "record_url": "https://github.com/charlesguse/wing-commander/issues/914#issuecomment-8098743300",
    "stale": false,
    "start": "2026-12-26",
    "state": "stale"
@@ -23,7 +23,7 @@
    "diagnosed": false,
    "last_build": "2026-12-26",
    "record_url": null,
-   "stale": true,
+   "stale": false,
    "start": "2026-12-26",
    "state": "stale"
   }
