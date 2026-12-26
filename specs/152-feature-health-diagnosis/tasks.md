@@ -342,3 +342,10 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
   - .github/scripts/wc_feature_diagnosis.py
   - .github/scripts/verify-feature-diagnosis.py
+
+## Maintainer Feedback (2)
+
+- [ ] M002 In validate_agent(), truncate the cause to 400 characters ending in '…' and keep at most 10 links, so an over-long cause costs only its tail. Add a verify-feature-diagnosis.py case that fails without this.
+
+  - .github/scripts/wc_feature_diagnosis.py
+  - .github/scripts/verify-feature-diagnosis.py
