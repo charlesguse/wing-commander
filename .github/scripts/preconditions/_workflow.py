@@ -52,6 +52,13 @@ def key_lines(lines, name):
     if not lines:
         return []
     col = _key_column(lines[0])
+    if lines[0][col:][:1] in ("", "#"):
+        # a dash with only a comment: the keys start on a later line, at
+        # that line's indentation, not after the dash's spaces
+        for line in lines[1:]:
+            if line.strip() and not line.lstrip().startswith("#"):
+                col = len(line) - len(line.lstrip())
+                break
     # the key may be quoted (`"env":`): YAML reads it as the plain key
     key = re.compile(r"^(['\"]?){0}\1\s*:\s*(.*)$".format(re.escape(name)))
     out = None
