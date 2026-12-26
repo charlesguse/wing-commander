@@ -524,7 +524,15 @@ jobs:
 
             # Read the branch's own spec-meta.json tip.
             if ! meta="$(git show "refs/remotes/origin/${SPEC_PREFIX}$slug:$meta_path" 2>/dev/null)"; then
-              warn "$slug" "no $meta_path on its own branch tip"
+              # A branch intake has just cut from the default branch has no
+              # commit of its own yet: its tip is an ancestor of $DB, and
+              # nothing is wrong. Only a branch with commits of its own
+              # and no spec-meta.json is worth a warning.
+              if git merge-base --is-ancestor "refs/remotes/origin/${SPEC_PREFIX}$slug" "refs/remotes/origin/$DB" 2>/dev/null; then
+                note "$slug" "its branch has no commit of its own yet (tip is an ancestor of $DB)"
+              else
+                warn "$slug" "no $meta_path on its own branch tip"
+              fi
               continue
             fi
             if ! printf '%s' "$meta" | jq -e . >/dev/null 2>&1; then
