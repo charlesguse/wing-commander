@@ -214,6 +214,23 @@ def render_half():
     def stuck_rows(snap):
         return [row for row in bs.classify(snap)["owner"] if "bl-0a1b2c3d" in row[0]]
 
+    # Found by the code review of #1664: an issue's own ready fix PR waits
+    # for a person's merge, so it is under "Waiting on you", not only
+    # under "Other open issues".
+    plain = {"number": 4242, "title": "a defect", "created_at": "2026-09-29T00:00:00Z", "labels": ["bug"]}
+
+    def issue_rows(pr_open, **extra):
+        snap = dict(SNAP, issues=SNAP["issues"] + [dict(plain, **extra)],
+                    prs=SNAP["prs"] + ([{"number": 9, "labels": []}] if pr_open else []))
+        return [row for row in bs.classify(snap)["owner"] if row[0].startswith("#4242")]
+
+    check("an issue whose fix PR the loop left ready waits on the owner to merge it",
+          len(issue_rows(True, awaiting_merge_pr=9)) == 1
+          and "merge or close PR #9" in issue_rows(True, awaiting_merge_pr=9)[0][1])
+    check("an issue whose fix PR is no longer open asks nobody to merge it",
+          issue_rows(False, awaiting_merge_pr=9) == [])
+    check("an issue with no handed-off PR is not listed as waiting", issue_rows(True) == [])
+
     stuck = loop_line("2026-09-30T01:22:50Z")
     check("a line the loop holds with no marker for over 12 hours waits on the owner, naming the last "
           "step and its time", len(stuck_rows(stuck)) == 1

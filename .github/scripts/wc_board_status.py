@@ -223,6 +223,20 @@ def line_handed_off(line):
     return line.get("last_step") in (AWAITING_MERGE_STEP, HANDED_OVER_STEP)
 
 
+def _handoff_steps():
+    _scripts_on_path()
+    from board_eligibility import AWAITING_MERGE_STEP, HANDED_OVER_STEP
+    return (AWAITING_MERGE_STEP, HANDED_OVER_STEP)
+
+
+def _board_marker_of(comments, bot_login):
+    """The loop's newest issue-path board marker in `comments`, or None."""
+    _scripts_on_path()
+    from board_item_marker import read_marker_with_timestamp
+    found = read_marker_with_timestamp(comments, bot_login)
+    return found[1] if found else None
+
+
 def line_awaits_merge(line, prs):
     """True when line_handed_off() and that PR is still one of the open
     `prs`. Once it is merged or closed the marker stays until the loop's next
@@ -263,6 +277,12 @@ def classify(snap):
                 ref = "#{0} spec {1}".format(issue["number"], spec.split(":", 1)[1].split("-", 1)[0])
             who, what = lifecycle_wait(issue, prs, switches)
             (owner if who == "owner" else pipeline).append((ref, what, age))
+        elif issue.get("awaiting_merge_pr") in [p["number"] for p in prs]:
+            # An issue's own fix PR the loop left ready for a person: the
+            # issue-path twin of line_awaits_merge() (found by the code
+            # review of #1664). Without it the merge was never asked for.
+            owner.append((ref, "merge or close PR #{0}: the board loop is done with it and leaves the merge "
+                               "to you".format(issue["awaiting_merge_pr"]), age))
         elif AUTO_UPDATE_TRACKING_LABEL in labels and bump_pr_for(issue, prs, snap.get("bot_login") or ""):
             # The board loop never merges a Spec Kit bump PR, whatever its
             # merge switch says: the owner does (board_merge.MERGE_CLASSES).
@@ -889,6 +909,22 @@ def snapshot(repo, switches, bot_login=None):
         elif issue["title"].startswith("Roadmap") and roadmap is None:
             roadmap = issue["number"]
     for issue in issues:
+        if TRACKING_LABEL not in issue["labels"] and "spec-request" not in issue["labels"] and bot_login:
+            # The loop's newest marker on the issue: handed off to a person
+            # means its fix PR waits for a merge (classify()). Unreadable
+            # comments leave the issue as it was.
+            try:
+                found = _board_marker_of(_gh_lines(
+                    "repos/{0}/issues/{1}/comments?per_page=100".format(repo, issue["number"]),
+                    '.[] | {created_at, body: (.body // ""), user: {login: .user.login, type: .user.type}}'),
+                    bot_login)
+            except (subprocess.CalledProcessError, ValueError):
+                found = None
+            if found and found.get("step") in _handoff_steps():
+                try:
+                    issue["awaiting_merge_pr"] = int(found.get("pr"))
+                except (TypeError, ValueError):
+                    pass
         if "stage:clarify" in issue["labels"]:
             # Who spoke last between the bot (its questions) and a
             # maintainer (the answers; spec 134: clarify acts on a maintainer's
