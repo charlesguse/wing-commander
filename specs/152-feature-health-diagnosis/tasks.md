@@ -383,3 +383,16 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 - [x] MF-004 Make `posted_markers()` return a mapping from each marker to its comment's `html_url`, keeping `marker in posted` working (round 4, finding 1).
 - [x] MF-005 In the 'already posted' branch, set `ep["record_url"]` from that mapping when the episode has none, so Board status links the record (FR-009).
 - [x] MF-006 Add a case to `verify-feature-diagnosis.py`: an episode with no `record_url` whose marker is already posted ends with that comment's URL, and nothing new is posted. It must fail without MF-004 and MF-005.
+
+## Maintainer Feedback (7)
+
+### Wrong workflow's evidence for multi-workflow features (round 5, finding 5)
+
+- [ ] MF-007 In `gather_one()`, when the `status=completed` read returns fewer rows than its `total_count`, also read `&status=<s>` for each `s` in `wc_feature_health.RUN_STATUSES` and merge the rows by run id, as `wc_feature_health.fetch_runs` does.
+- [ ] MF-008 For *failing*, choose the first workflow whose newest `wc_feature_health.FAILING_WINDOW` runs all did not succeed. Count only runs that started within `wc_feature_health.WINDOW_DAYS` days and whose conclusion is not in `wc_feature_health.NOT_QUALIFYING`, and require at least one such run. If no workflow fits, take the first one whose newest qualifying run did not succeed.
+- [ ] MF-009 For *not running*, consider only workflows whose registry `cadence` is `schedule`. Choose one with no run, otherwise the one whose newest run is oldest.
+- [ ] MF-010 Drop `workflow_or_stage` from `cmd_due()`, so `due.json` no longer names the feature's first workflow. The evidence's `workflow` field names the right one.
+- [ ] MF-011 Add a case to `verify-feature-diagnosis.py`: a feature with two event workflows, where the first one's newest run is skipped and its newest finished run succeeded, and the second one's last three runs failed after a success. The evidence must name the second workflow, with its last good run and first bad run. The case must fail without the fix.
+
+  - .github/scripts/wc_feature_diagnosis.py
+  - .github/scripts/verify-feature-diagnosis.py
