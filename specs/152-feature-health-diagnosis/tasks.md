@@ -377,3 +377,9 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 - [ ] MF-003 Add a case to `verify-feature-diagnosis.py`: `add_backlog` raises for the first of two due features; both records are posted and the first names the failure. It must fail without MF-001.
 
   - .github/scripts/verify-feature-diagnosis.py
+
+## Maintainer Feedback (6)
+
+- [ ] MF-004 Make `posted_markers()` return a mapping from each marker to its comment's `html_url`, keeping `marker in posted` working (round 4, finding 1).
+- [ ] MF-005 In the 'already posted' branch, set `ep["record_url"]` from that mapping when the episode has none, so Board status links the record (FR-009).
+- [ ] MF-006 Add a case to `verify-feature-diagnosis.py`: an episode with no `record_url` whose marker is already posted ends with that comment's URL, and nothing new is posted. It must fail without MF-004 and MF-005.
