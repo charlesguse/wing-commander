@@ -356,3 +356,10 @@ MVP: Phases 1 to 3 (US1), checked by T019. Then US2 to stop repeats before enabl
 
   - .github/scripts/wc_feature_diagnosis.py
   - .github/scripts/verify-feature-diagnosis.py
+
+## Maintainer Feedback (4)
+
+- [ ] M004 In render_evidence(), collapse all whitespace runs to single spaces in the one-line items (annotation, commit subject, PR title) before cutting to ITEM_CHARS, and do the same for the cause. Add a verify-feature-diagnosis.py case with embedded newlines that fails without this.
+
+  - .github/scripts/wc_feature_diagnosis.py
+  - .github/scripts/verify-feature-diagnosis.py
