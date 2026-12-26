@@ -263,3 +263,8 @@ MVP = Phases 1-4 (US1 + US2): a final round with memory that can reach `clean`. 
   The release step's summary now always reads `paused by WING_COMMANDER_SHARED_REVIEWER_PAUSED`, while the Python guard reports plain `paused` for fix PRs, so one pause is worded two ways.
 
   - .github/workflows/shared-pr-reviewer.yml
+
+## Phase 17: Maintainer feedback (PR #1671, round 4 finding 1)
+
+- [ ] T051 Add one helper that returns the newest final round that reached a verdict, skipping `incomplete` rounds. Use it in `_disposition()` in `.github/scripts/wc_lifecycle_final_round.py` and in `evaluate_shared()` in `.github/scripts/wc_convergence.py`, so the budget hand-off reads `findings-open` from that round and not from the newest confirmed round (PR #1671, round 4 finding 1; FR-011)
+- [ ] T052 Add a test where the newest confirmed round is `incomplete` and an earlier round has open findings. Assert that the budget hand-off reports the earlier round's open count, not 0. The test must fail on c55aead1 (PR #1671, round 4 finding 1)
