@@ -227,3 +227,39 @@ MVP = Phases 1-4 (US1 + US2): a final round with memory that can reach `clean`. 
   - .github/scripts/wc_lifecycle_final_round.py
 
   Detail: Spec directory names that start with '..' are not expected, so this is practically unreachable.
+
+## Review Gate Round 3 Findings
+
+- [ ] Review finding: evaluate_shared reads open_findings from an incomplete latest round
+
+  `latest` is the highest-numbered record including incomplete rounds, while shared_final_rounds drops them, so a stop hand-off may list no or stale open findings.
+
+  - .github/scripts/wc_convergence.py
+
+  Detail: Rounds 1-2 reviewed, round 3 incomplete: open_findings comes from round 3's empty open_set.
+
+- [ ] Review finding: Not-converging stop ignored when all open findings are already pending fold
+
+  `if to_fold and decision.get("stop")` skips the stop when to_fold is empty, so outcome is findings and another round is spent instead of a hand-off.
+
+  - .github/scripts/wc_lifecycle_final_round.py
+
+  Detail: Round 3 trips the not-converging rules but every open key has an unchecked fold task.
+
+- [ ] Review finding: review-until-clean skill cites deleted LIFECYCLE_REVIEW_ROUND_BUDGET env
+
+  The doc points at the workflow variable this PR removes; the budget is now wc_shared_review.FINAL_BUDGET. The file is under .claude/, so it needs owner approval to edit.
+
+  - .claude/skills/review-until-clean/SKILL.md
+
+- [ ] Review finding: Stale comment in lifecycle-review-gate.yml about metrics-record artifacts
+
+  A comment above the unchanged job still says the gate has metrics-record artifacts, but this PR removes the gate's metrics upload. Comments here are load-bearing for gates.
+
+  - .github/workflows/lifecycle-review-gate.yml
+
+- [ ] Review finding: shared-pr-reviewer release summary always says paused by the env variable
+
+  The release step's summary now always reads `paused by WING_COMMANDER_SHARED_REVIEWER_PAUSED`, while the Python guard reports plain `paused` for fix PRs, so one pause is worded two ways.
+
+  - .github/workflows/shared-pr-reviewer.yml
