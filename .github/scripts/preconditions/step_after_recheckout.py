@@ -10,11 +10,13 @@ one.
 Exit 0 only when all of this holds in the named job:
 
 1. The named step uses a local action (`uses: ./DIR/...`) in a directory DIR
-   that a checkout before the first agent step made (`path: DIR`). The step
-   itself runs no agent (nor holds the word `claude` in its action.yml's
-   steps), and every local action nested in it is in DIR too: GitHub looks a
-   nested `uses: ./...` up from the workspace, which the agent can edit, not
-   from the action's own checkout.
+   that a checkout before the first agent step made (`path: DIR`). That
+   checkout has no `if:` or `continue-on-error:`, and no agent step's `if:`
+   calls a function (`always()` is one), so no agent runs when it or the ref
+   step in (3) failed. The named step itself runs no agent (nor holds the
+   word `claude` in its action.yml's steps), and every local action nested in
+   it is in DIR too: GitHub looks a nested `uses: ./...` up from the
+   workspace, which the agent can edit, not from the action's own checkout.
 2. The step right after the last agent step is exactly `run: rm -rf -- DIR`,
    on that one line (a folded block can turn it into a comment), and the
    step right after that checks DIR out again, with the same `repository` and
@@ -237,6 +239,14 @@ def _fixed_ref(value, steps):
     return False
 
 
+def _needs_success(step):
+    """True when the step runs only if every step before it succeeded: its
+    `if:`, when it has one, is on one line and calls no function (GitHub adds
+    `success()` to one that calls no status function)."""
+    cond = sba._key(sba._lines(step["text"]), "if") or ""
+    return not re.search(r"^[|>]|[(\\]", cond)
+
+
 def _requires(step):
     """Ids of the steps whose success the named step's `if:` requires. Empty
     when the condition is not a plain `&&` list."""
@@ -320,6 +330,12 @@ def verdict(text, job, step, root=None):
         if any(_with(sba._lines(steps[i]["text"]), name)
                != _with(redo_lines, name) for i in made):
             return UNPROVEN_EXIT
+    # a first checkout that was skipped or failed made nothing, and an agent
+    # that runs after a failure may follow a ref step that set no ref
+    if not all(_only(sba._lines(steps[i]["text"]), _CHECKOUT_KEYS - {"if"})
+               for i in made) \
+            or not all(_needs_success(steps[i]) for i in agents if i < at):
+        return UNPROVEN_EXIT
     needed = _requires(steps[at])
     if redo["id"] not in needed or removal["id"] not in needed:
         return UNPROVEN_EXIT

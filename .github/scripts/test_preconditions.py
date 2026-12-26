@@ -1412,6 +1412,27 @@ class StepAfterRecheckout(unittest.TestCase):
         agent = "      - name: Agent\n"
         self.assertEqual(self.judged((ref, ""), (agent, ref + agent)), 3)
 
+    def test_first_checkout_that_may_not_run_is_unproven(self):
+        name = "      - name: Checkout pipeline\n"
+        for key in ("if: false", "continue-on-error: true"):
+            self.assertEqual(self.judged((
+                name, name + "        " + key + "\n")), 3, key)
+
+    def test_agent_that_runs_after_a_failure_is_unproven(self):
+        # with a failed ref step the first checkout is skipped, and the
+        # second one takes the event's own ref
+        ident = "        id: agent\n"
+        for cond in ("always()", "${{ !cancelled() }}", "Failure ()",
+                     ">-\n          always()", "|\n          always()",
+                     '"always\\x28)"'):
+            self.assertEqual(self.judged((
+                ident, ident + "        if: " + cond + "\n")), 3, cond)
+        two = self.AGENT + "        if: always()\n"
+        self.assertEqual(self.judged((self.REMOVE, two + self.REMOVE)), 3)
+        self.assertEqual(self.judged((
+            ident, ident + "        if: inputs.x == 'a' && inputs.y != ''\n")),
+            0)
+
     def test_step_that_runs_beside_the_others_is_unproven(self):
         # GitHub's `background:` and `parallel:` steps: the agent may still
         # run after the second checkout
