@@ -1514,6 +1514,16 @@ class StepAfterRecheckout(unittest.TestCase):
             ("!cancelled() && steps.agent.outcome != 'skipped' && "
              + self.COND, "${{ always() && " + self.COND + " }}")), 0)
 
+    def test_required_terms_inside_an_index_are_unproven(self):
+        # they only pick a property, and a missing one is not 'x': the step
+        # runs when the removal failed
+        old = ("!cancelled() && steps.agent.outcome != 'skipped' && "
+               + self.COND)
+        for cond in ("inputs[true && {0} && true] != 'x'",
+                     "always() && inputs[ 1 && {0} && 1 ] != 'x'"):
+            self.assertEqual(self.judged((old, cond.format(self.COND))), 3,
+                             cond)
+
     VERDICT = ("./.wing-commander-pipeline/.github/actions/"
                "wing-commander-agent-verdict")
 

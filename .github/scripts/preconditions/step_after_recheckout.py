@@ -28,9 +28,10 @@ Exit 0 only when all of this holds in the named job:
    checked out after it (before, its output is still empty).
    The checkouts hold no input but the ones in _CHECKOUT_INPUTS: another
    could name a server or keep old files.
-4. The named step's `if:` is a plain `&&` list that requires both steps'
-   `.outcome == 'success'`. So the two steps may have an `if:` of their own:
-   when either did not run or failed, the named step does not run.
+4. The named step's `if:` is a plain `&&` list (each term one _TERM) that
+   requires both steps' `.outcome == 'success'`. So the two steps may have an
+   `if:` of their own: when either did not run or failed, the named step does
+   not run.
 5. Every step between the second checkout and the named step is a local action
    from DIR (as in 1). A `run:` script or any other action there is unproven:
    whether a script runs a file the agent wrote cannot be read off its text.
@@ -95,8 +96,10 @@ _REF = re.compile(r"\$\{\{\s*steps\.([\w-]+)\.outputs\.[\w-]+\s*\}\}")
 _DEFAULTS = re.compile(r"^\s*['\"]?defaults['\"]?\s*:")
 _DEFAULT_LINE = re.compile(r"\s*(?:run:|shell:\s*(?:bash|sh)(?: -e \{0\})?)\s*")
 _KEY = re.compile(r"^['\"]?([A-Za-z0-9_-]+)['\"]?\s*:")
-_STATUS_CALL = re.compile(r"\b(?:always|cancelled|success|failure)\(\)")
-_LITERAL = re.compile(r"'[\w-]*'")
+# The whole of one term in the named step's `if:`. Anything else (`||`, a
+# group, an index `x[a && b]`) could hold a required term without needing it.
+_TERM = re.compile(r"!?(?:(?:always|cancelled|success|failure)\(\)|[\w.-]+)"
+                   r"(?:\s*[!=]=\s*'[\w-]*')?")
 _ENV = re.compile(r"^\s*(-\s+)?['\"]?env['\"]?\s*:\s*(.*)$")
 _GIT_ENV = {'GIT_CONFIG_COUNT: "1"', "GIT_CONFIG_KEY_0: safe.directory",
             'GIT_CONFIG_VALUE_0: "*"'}
@@ -256,18 +259,17 @@ def _needs_success(step):
 
 def _requires(step):
     """Ids of the steps whose success the named step's `if:` requires. Empty
-    when the condition is not a plain `&&` list."""
+    when the condition is not a plain `&&` list of _TERMs."""
     cond = sba._key(sba._lines(step["text"]), "if")
     cond = _unquote(cond or "")
     m = re.fullmatch(r"\$\{\{(.*)\}\}", cond)
     cond = m.group(1) if m else cond
-    rest = _LITERAL.sub("", _STATUS_CALL.sub("", cond))
-    if "||" in rest or re.search(r"[()'\"{}]", rest):
+    terms = [term.strip() for term in cond.split("&&")]
+    if not all(map(_TERM.fullmatch, terms)):
         return set()
     out = set()
-    for term in cond.split("&&"):
-        m = re.fullmatch(r"steps\.([\w-]+)\.outcome\s*==\s*'success'",
-                         term.strip())
+    for term in terms:
+        m = re.fullmatch(r"steps\.([\w-]+)\.outcome\s*==\s*'success'", term)
         if m:
             out.add(m.group(1))
     return out
