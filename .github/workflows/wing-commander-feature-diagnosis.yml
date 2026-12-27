@@ -297,10 +297,20 @@ jobs:
           --due diagnosis/due.json --evidence diagnosis/evidence.json
           --agent diagnosis/agent.json --out diagnosis/agent-valid.json
 
+      # The Maintenance backlog issue is authored by the App, so the write
+      # needs the App's login to accept it (resolve_backlog's bot_login).
+      - name: Resolve the App login
+        id: ctx
+        uses: ./.github/actions/wing-commander-context
+        with:
+          app-id: ${{ secrets.WING_COMMANDER_APP_ID }}
+          private-key: ${{ secrets.WING_COMMANDER_APP_PRIVATE_KEY }}
+
       - name: Write the records
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          BOT_LOGIN: ${{ steps.ctx.outputs.bot-slug }}[bot]
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_REPOSITORY_OWNER: ${{ github.repository_owner }}
           METRICS_BRANCH: ${{ vars.WING_COMMANDER_METRICS_BRANCH }}
