@@ -1,29 +1,20 @@
 {
  "episodes": {
-  "feature health": {
-   "clean_builds": 1,
-   "diagnosed": false,
-   "last_build": "2026-12-26",
-   "record_url": null,
-   "stale": false,
-   "start": "2026-12-25",
-   "state": "quiet"
-  },
   "merge evidence audit": {
    "clean_builds": 0,
    "diagnosed": true,
-   "last_build": "2026-12-26",
+   "last_build": "2026-12-27",
    "record_url": "https://github.com/charlesguse/wing-commander/issues/914#issuecomment-8098743300",
-   "stale": false,
+   "stale": true,
    "start": "2026-12-26",
    "state": "stale"
   },
   "proof list": {
    "clean_builds": 0,
    "diagnosed": true,
-   "last_build": "2026-12-26",
+   "last_build": "2026-12-27",
    "record_url": "https://github.com/charlesguse/wing-commander/issues/914#issuecomment-8098745620",
-   "stale": false,
+   "stale": true,
    "start": "2026-12-26",
    "state": "stale"
   }
