@@ -157,7 +157,7 @@ runs:
       run: |
         set -uo pipefail
         mkdir -p "$OUT_DIR"
-        python3 - <<'PYEOF'
+        python3 -I - <<'PYEOF'
         import importlib.util
         import json
         import os
