@@ -411,7 +411,8 @@ def check_runtime(problems):
     state = {"comments": {1: [], 3: []}, "file": None, "backlog": "# Backlog\n", "cid": 0, "puts": 0}
     old_updated = "Updated 2026-12-20 10:00 UTC by the daily `board-status` job"
     issues = [{"number": 1, "title": "Board status", "body": old_updated},
-              {"number": 2, "title": "Maintenance backlog", "body": ""},
+              {"number": 2, "title": "Maintenance backlog", "body": "", "author_association": "OWNER",
+               "labels": [{"name": "disposition:tracking"}]},
               {"number": 3, "title": "Roadmap", "body": ""}]
 
     def gh(path, method=None, fields=None):
@@ -641,13 +642,20 @@ def check_backlog_result(problems):
     return value, so a FAILED return is named, never shown as filed."""
     import board_backlog_edit as bbe
     saved = bbe.edit
-    io = fd.GhIo("own/repo", lambda path, *a: [{"number": 2, "title": "Maintenance backlog"}], {"number": 1}, "metrics")
+    one = {"number": 2, "title": "Maintenance backlog", "author_association": "OWNER",
+           "labels": [{"name": "disposition:tracking"}]}
+    io = fd.GhIo("own/repo", lambda path, *a: [one], {"number": 1}, "metrics")
     try:
         for result, want_error in ((bbe.FAILED, True), (bbe.STAND_DOWN, True), (bbe.APPLIED, False)):
             bbe.edit = lambda *a, _r=result, **k: _r
             err = io._backlog_edit("- [ ] diagnosis: x — y")
             if bool(err) != want_error:
                 problems.append("backlog-result: edit() returned {0} but the error was {1!r}".format(result, err))
+        # A second open candidate is ambiguous: nothing is written (resolve_backlog).
+        bbe.edit = lambda *a, **k: bbe.APPLIED
+        two = fd.GhIo("own/repo", lambda path, *a: [one, dict(one, number=9)], {"number": 1}, "metrics")
+        if not two._backlog_edit("- [ ] diagnosis: x — y"):
+            problems.append("backlog-result: two Maintenance backlog candidates were written to one of them")
     finally:
         bbe.edit = saved
 
@@ -660,6 +668,8 @@ def check_single_home(problems):
         text = fh.read()
     if "board_backlog_edit" not in text or re.search(r"gh\W+issue\W+edit|\"--input\"", text):
         problems.append("single-home: the backlog line must be written through board_backlog_edit.py only")
+    if "resolve_backlog" not in text:
+        problems.append("single-home: the backlog issue must be found by board_backlog_lines.resolve_backlog")
     if "switch_on = wc_board_status._switch_on" not in text:
         problems.append("single-home: switches must be read by wc_board_status._switch_on")
     if re.search(r"\bcost[-_ ]line\b|\$\s*\{?cost", text, re.I):
