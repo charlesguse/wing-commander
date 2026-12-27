@@ -456,13 +456,15 @@ def render_record(due, ev, cause, no_cause_reason, backlog, owner):
 _BARE_EXIT = re.compile(r"(?:^|: )Process completed with exit code \d+\.?$")
 
 
-def backlog_line(due, ev, cause, url):
+def backlog_line(due, ev, url):
     """The Maintenance backlog line (contracts/diagnosis-record.md "Backlog
     line"). It states the defect itself: the board loop's fixer reads this
     text only and cannot open the record it links, so a line that was just a
     link was held as "no defect stated" (2026-12-27). The newest failing run's
     error comes before the first one's, since the first may be a different
-    failure, long fixed. Always one line, with no annotation token."""
+    failure, long fixed. The agent's cause stays in the record: the system
+    must not act on it (FR-005), and the fixer acts on this text. Always one
+    line, with no annotation token."""
     where = " (`{0}`)".format(inert(ev["workflow"])) if ev.get("workflow") else ""
     state = "stale (its report is no longer built)" if due["state"] == "stale" else inert(due["state"])
     parts = ["{0}{1} is {2}, called out since {3}.".format(
@@ -472,18 +474,23 @@ def backlog_line(due, ev, cause, url):
     if ev.get("first_bad"):
         parts.append("{0}: {1}.".format("Oldest failing run read" if ev.get("oldest_failing_read") else "First bad run",
                                         ev["first_bad"]["start"][:10]))
-    for run, key in (("newest_bad", "newest_annotations"), ("first_bad", "annotations")):
-        errors = [a for a in ev.get(key) or [] if not _BARE_EXIT.search(str(a))][:LINE_ERRORS]
+    # A job that succeeded holds no error of the run, whatever a
+    # continue-on-error step in it annotated.
+    passed = tuple(j["name"] + ": " for j in ev.get("jobs_bad") or [] if j["conclusion"] in ("success", "skipped"))
+    for run, key, skip in (("newest_bad", "newest_annotations", ()), ("first_bad", "annotations", passed)):
+        errors = [a for a in ev.get(key) or []
+                  if not _BARE_EXIT.search(str(a)) and not str(a).startswith(skip)][:LINE_ERRORS]
         if errors:
             parts.append("Error in the run of {0}: {1}.".format(
                 ((ev.get(run) or {}).get("start") or "an unknown date")[:10], "; ".join(_one_line(a) for a in errors)))
             break
+        if run == "newest_bad" and ev.get(run):
+            # Said, so an older error below is not read as the current one (FR-005).
+            parts.append("The newest failing run, of {0}, gave no readable error.".format(ev[run]["start"][:10]))
     for key, label in (("missed_cadence", "Missed cadence"), ("last_signal", "Last output signal"),
                        ("reason", "Reason feature health recorded")):
         if ev.get(key):
             parts.append("{0}: {1}.".format(label, _one_line(ev[key])))
-    parts.append("Likely cause (a proposal, check it first): {0}".format(cause["cause"]) if cause
-                 else "The cause was not worked out.")
     return "- [ ] diagnosis: {0} Record: {1}".format(" ".join(parts), url)
 
 
@@ -574,7 +581,7 @@ def post_records(due, evidence, agent, owner, io, episodes, daily_limit_features
             backlog = "none is filed for the board loop"
         else:
             try:
-                err = io.add_backlog(backlog_line(d, ev, cause, url))
+                err = io.add_backlog(backlog_line(d, ev, url))
             except Exception as exc:  # noqa: BLE001 -- named in the record, never stops the loop
                 err = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
             backlog = ("could not be written ({0})".format(inert(err)) if err
@@ -799,8 +806,10 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
             ev["first_bad"] = _run_ref(first_bad)
 
         def failure_annotations(jobs):
+            """Failed jobs' annotations first: a cancelled job's only say it
+            was cancelled, and the backlog line quotes the first few."""
             ann = []
-            for j in jobs:
+            for j in sorted(jobs, key=lambda j: j.get("conclusion") in ("cancelled", "success", "skipped")):
                 got = attempt("annotations of job {0}".format(j["id"]), lambda j=j: gh(
                     "repos/{0}/check-runs/{1}/annotations?per_page=100".format(repo, j["id"])) or [], [])
                 ann += ["{0}: {1}".format(j["name"], a.get("message", "")) for a in got
@@ -816,7 +825,9 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
                     ev["annotations"] = failure_annotations(jobs)
         # A feature that has failed for weeks may fail for another reason now:
         # what the newest failing run says is what a fix has to answer.
-        newest = next((r for r in bad if r["conclusion"] not in ("skipped", "cancelled")), None)
+        # Only a run after the last good one: an older failure was fixed.
+        newest = next((r for r in bad if r["conclusion"] not in ("skipped", "cancelled")
+                       and (good is None or started_of(r) > started_of(good))), None)
         if newest and first_bad and newest["id"] != first_bad["id"]:
             ev["newest_bad"] = _run_ref(newest)
             jobs = attempt("jobs of run {0}".format(newest["id"]), lambda: gh(
