@@ -522,7 +522,9 @@ def check_task_identity_across_cycles():
     record_script = _workflow_step("Record truncated-cycle count")["run"]
     record_shell = _step_shell("implement.yml", "Record truncated-cycle count")
 
-    def cycle(base, tip, iteration="2"):
+    # built="true": the cycle committed code, so the stop rule judges it as a
+    # healthy cycle and these cases stay about the dropped ids.
+    def cycle(base, tip, iteration="2", built="true"):
         _, comp = _run_block(outcome_script, outcome_shell, repo, {
             "GITHUB_ACTION_PATH": os.path.join(ROOT, ".github", "actions",
                                                "wing-commander-implement-outcome"),
@@ -539,6 +541,7 @@ def check_task_identity_across_cycles():
                "IMPL_UNCHECKED_IDS_BASE": counts[base].get("impl-unchecked-ids", ""),
                "IMPL_IDS_TIP": counts[tip].get("impl-ids", ""),
                "CARRIED_DROPPED_IDS": comp.get("carried-dropped-ids", ""),
+               "BUILT_OUTSIDE_SPEC": built,
                "ITERATION": iteration, "MAX_ITERATIONS": "5"}
         got = parse_kv(run(["bash", comp.get("decide-script") or os.path.join(
             SHARED, "decide-implement-outcome.sh")], env=env).stdout)
@@ -576,6 +579,13 @@ def check_task_identity_across_cycles():
     if "T002" not in got.get("stall-comment", "") or "dropped_task_ids" not in got.get("stall-comment", ""):
         fail(f"across cycles: the cap's stall comment must name the carried id and how to "
              f"accept it; got {got.get('stall-comment')!r}")
+    # A cycle that built nothing is a failed attempt; it still carries the id.
+    got, recorded, _, _ = cycle(c2, c3, iteration="5", built="false")
+    CASES += 1
+    if (got.get("built-nothing") != "true" or got.get("dropped-ids") != "T002"
+            or recorded != ["T002"] or "T002" not in got.get("stall-reason", "")):
+        fail(f"across cycles: a cycle that built nothing must fail and keep the dropped id; "
+             f"got {got!r} dropped_task_ids={recorded!r}")
     # A maintainer accepting the retag removes the id from dropped_task_ids.
     c5 = commit(meta_with(dropped_task_ids=None), "maintainer: accept the T002 retag")
     got, recorded, _, _ = cycle(c5, c5)

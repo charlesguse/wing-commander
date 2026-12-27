@@ -57,7 +57,7 @@ Step: `Read back cycle outcome` (id `outcome`) / `Read back retry outcome`
 
 | Output | Shape | Change from today |
 |---|---|---|
-| `ok` | `true`/`false`/empty | unchanged |
+| `ok` | `true`/`false`/empty | unchanged here; since the 2026-12-27 owner decision also `false` for a cycle that built nothing (`built-nothing`, specs/117 contracts/shared-scripts.md) |
 | `truncated` | `true`/`false`/empty | unchanged |
 | `reason` | text | unchanged shape; gains new narrative cases (data-model.md, "Non-convergence reason") |
 | `converged` | `true`/`false`/empty | **rule replaced** — decision table in data-model.md, not "no converge commit" |

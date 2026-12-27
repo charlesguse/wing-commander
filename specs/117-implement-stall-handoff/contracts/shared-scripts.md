@@ -60,6 +60,18 @@ Prints `converged`, `progressed`, `handoff`, `stall-reason`,
 dropped ids) with implementation outstanding; includes the outstanding count
 and reason, FR-006, and names any dropped ids) and `dropped-ids` (space-separated, else empty).
 
+Also prints `built-nothing` (`true`/`false`; owner decision 2026-12-27, which
+narrows FR-005's "otherwise dispatch another cycle"). It is `true` for a
+healthy, untruncated cycle that leaves buildable work (or dropped ids)
+unchecked, checked no implementation task, landed no `converge:` commit, named
+no valid blocker, is not a routed remainder, and whose agent committed nothing
+outside the spec folder (new input `BUILT_OUTSIDE_SPEC`, `true`/`false`; unset
+reads as `false`). `converged` and `progressed` are then empty, `handoff` is
+`false`, and `stall-reason` says what was missing. The read-back arms set
+`ok=false` with that reason, so the cycle takes the failed-pass path: one
+retry on the escalation model, then stalled. It is decided before the
+iteration cap.
+
 ## render-remaining-work.sh `<maintainer-items-file> <impl-items-file>`
 
 Writes markdown to stdout: `## Maintainer steps`, `## Unfinished

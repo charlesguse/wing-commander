@@ -240,7 +240,7 @@ git config user.name 'claude[bot]'
 
 def build_scenario(root, *, base_tasks_md, tip_tasks_md, converge=False,
                     iteration=ITERATION, prior_iteration=PRIOR_ITERATION,
-                    advance=True):
+                    advance=True, outside_file=False):
     """One synthetic cycle's history: a base commit, a commit that leaves
     tasks.md in its tip state (a plain "implement:" commit, or a
     "converge:"-prefixed one), and — unless `advance` is False — a commit
@@ -249,8 +249,12 @@ def build_scenario(root, *, base_tasks_md, tip_tasks_md, converge=False,
     A FR-010 zero-progress cycle realistically never touches tasks.md at
     all, so when `tip_tasks_md` is byte-identical to `base_tasks_md` this
     skips the tasks.md commit entirely rather than handing git an empty
-    commit."""
+    commit. `outside_file` adds an agent commit outside the spec folder: the
+    cycle built something even though it ticked nothing."""
     work, repo, base_sha, branch = make_workspace(root, base_tasks_md, prior_iteration)
+    if outside_file:
+        write_file(repo, "src/feature.py", "feature\n")
+        git_commit(repo, "implement: part of T001")
     if tip_tasks_md != base_tasks_md:
         write_file(repo, f"{SPEC_DIR}/tasks.md", tip_tasks_md)
         git_commit(repo, "converge: add convergence phase" if converge else "implement: tick tasks")
@@ -315,6 +319,10 @@ def run_retry_step(steps, repo, base_sha, *, verdict, retry_result):
 # Scenarios (contracts/convergence-signal.md, data-model.md's decision table)
 # ---------------------------------------------------------------------------
 
+BUILT_NOTHING_SCENARIO = (
+    "spec 145 replay: the agent only recorded its iteration -- nothing built, "
+    "so the attempt failed and the escalation retry is due")
+
 SIGNAL_SCENARIOS = [
     dict(name="US1: progress made, no converge commit -- not converged",
          base_tasks_md=_tasks_md(0, 3), tip_tasks_md=_tasks_md(1, 2),
@@ -342,12 +350,18 @@ SIGNAL_SCENARIOS = [
          base_tasks_md=_tasks_md(0, 65), tip_tasks_md=_tasks_md(11, 54),
          converge=False, verdict="healthy", cycle_result="success",
          expect=dict(ok="true", truncated="false", converged="false")),
-    dict(name="US4/FR-010 (spec 117): zero progress, no converge commit, no "
-              "validated blocker -- the loop continues rather than handing off",
+    dict(name="US4/FR-010 (spec 117): code committed but no task ticked, no "
+              "converge commit, no validated blocker -- the loop continues "
+              "rather than handing off",
          base_tasks_md=_tasks_md(0, 3), tip_tasks_md=_tasks_md(0, 3),
-         converge=False, verdict="healthy", cycle_result="success",
+         outside_file=True, converge=False, verdict="healthy", cycle_result="success",
          expect=dict(ok="true", truncated="false", converged="false",
                      progressed="false", handoff="false")),
+    dict(name=BUILT_NOTHING_SCENARIO,
+         base_tasks_md=_tasks_md(0, 3), tip_tasks_md=_tasks_md(0, 3),
+         converge=False, verdict="healthy", cycle_result="success",
+         expect=dict(ok="false", truncated="false", converged="",
+                     progressed="", handoff="false", routed="false")),
     dict(name="US4/FR-010: zero progress but a converge commit landed -- "
               "new work exists, NOT the FR-010 hand-off",
          base_tasks_md=_tasks_md(0, 3),
@@ -359,7 +373,7 @@ SIGNAL_SCENARIOS = [
               "no progress, even though a box moved",
          base_tasks_md="- [x] T001 done\n- [ ] T002 todo\n- [ ] T003 todo\n",
          tip_tasks_md="- [ ] T001 todo\n- [x] T002 done\n- [ ] T003 todo\n",
-         converge=False, verdict="healthy", cycle_result="success",
+         outside_file=True, converge=False, verdict="healthy", cycle_result="success",
          expect=dict(ok="true", truncated="false", progressed="false")),
 ]
 
@@ -371,7 +385,8 @@ def run_cycle_scenario(steps, scenario, root):
     work, repo, base_sha, _ = build_scenario(
         root, base_tasks_md=scenario["base_tasks_md"],
         tip_tasks_md=scenario["tip_tasks_md"],
-        converge=scenario["converge"])
+        converge=scenario["converge"],
+        outside_file=scenario.get("outside_file", False))
     rc, out, outputs, summary = run_cycle_step(
         steps, repo, base_sha, verdict=scenario["verdict"],
         cycle_result=scenario["cycle_result"])
@@ -423,6 +438,46 @@ def check_arms_agree(steps, root):
                         f"on converged for the identical fixture -- "
                         f"primary={outputs_c.get('converged')!r}, "
                         f"retry={outputs_r.get('converged')!r}.")
+    return failures
+
+
+def check_built_nothing_both_arms(steps, root):
+    """A cycle that builds nothing is a failed attempt in BOTH arms: ok=false
+    is what starts the escalation retry (cycle arm) or stalls the lifecycle
+    (retry arm). The reason must say so, and an agent commit outside the spec
+    folder must clear it. Each arm is then mutated back to ignoring the
+    built-nothing verdict, which must read as ok=true again."""
+    failures = []
+
+    def drive(arm_steps, arm, outside_file):
+        _, repo, base_sha, _ = build_scenario(
+            root, base_tasks_md=_tasks_md(0, 3), tip_tasks_md=_tasks_md(0, 3),
+            outside_file=outside_file)
+        if arm == CYCLE_STEP:
+            return run_cycle_step(arm_steps, repo, base_sha, verdict="healthy",
+                                  cycle_result="success")
+        return run_retry_step(arm_steps, repo, base_sha, verdict="healthy",
+                              retry_result="success")
+
+    for arm in (CYCLE_STEP, RETRY_STEP):
+        rc, out, outputs, summary = drive(steps, arm, False)
+        if (rc != 0 or outputs.get("ok") != "false"
+                or "built nothing" not in outputs.get("reason", "")
+                or "built nothing" not in summary):
+            failures.append(f"{arm}: a cycle that built nothing must be ok=false with a "
+                            f"reason saying so, got rc={rc} ok={outputs.get('ok')!r} "
+                            f"reason={outputs.get('reason')!r} {out.strip()}")
+        rc, out, outputs, _ = drive(steps, arm, True)
+        if rc != 0 or outputs.get("ok") != "true":
+            failures.append(f"{arm}: code committed outside the spec folder is not a cycle "
+                            f"that built nothing, got rc={rc} ok={outputs.get('ok')!r}")
+        mutated = dict(steps)
+        mutated[arm] = steps[arm].replace(
+            '[ "$(pick built-nothing)" = "true" ]', "false")
+        rc, _, outputs, _ = drive(mutated, arm, False)
+        if mutated[arm] == steps[arm] or rc != 0 or outputs.get("ok") != "true":
+            failures.append(f"{arm}: ignoring the built-nothing verdict was not caught "
+                            f"(rc={rc}, ok={outputs.get('ok')!r})")
     return failures
 
 
@@ -705,8 +760,9 @@ MUTATIONS = [
      {"converged": "true"}),
     ("remove/invert the FR-010 progress test",
      _mut_drop_progress_test,
-     "US4/FR-010 (spec 117): zero progress, no converge commit, no "
-     "validated blocker -- the loop continues rather than handing off",
+     "US4/FR-010 (spec 117): code committed but no task ticked, no "
+     "converge commit, no validated blocker -- the loop continues "
+     "rather than handing off",
      {"progressed": "true"}),
 ]
 
@@ -813,6 +869,7 @@ def main():
     try:
         failures.extend(suite_cycle(steps, root))
         failures.extend(check_arms_agree(steps, root))
+        failures.extend(check_built_nothing_both_arms(steps, root))
         failures.extend(check_single_home_no_pasted_idiom())
         failures.extend(check_unreadable_tasks_md(root))
         failures.extend(check_dispatch_next_cycle(steps, root))

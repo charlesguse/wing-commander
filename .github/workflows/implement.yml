@@ -8,9 +8,11 @@
 # whether a "converge:" commit landed; tasks remain and the checked-task count
 # rose against this cycle's own base ⇒ not converged ⇒ re-dispatch
 # self-workflow with iteration+1; tasks remain and nothing rose ⇒ another
-# cycle too, unless the agent named a validated blocker (spec 117's stop rule,
-# decide-implement-outcome.sh; counts are implementation tasks only), which
-# hands off early to the same max-iterations-cap path below; at the
+# cycle too if the agent committed code, unless it named a validated blocker
+# (spec 117's stop rule, decide-implement-outcome.sh; counts are
+# implementation tasks only), which hands off early to the same
+# max-iterations-cap path below; tasks remain and the agent built nothing at
+# all ⇒ a failed pass; at the
 # max-iterations cap (or that blocker hand-off) post the remaining work, with
 # a stall comment giving the outstanding count and reason, and dispatch
 # next-workflow (converged=false). An outright pass failure retries
@@ -1363,7 +1365,10 @@ jobs:
             external-dependency) and "detail" (one line, 1 to 300 characters)
             to ${{ steps.ctx.outputs.runner-temp }}/implement-blocker.json -- never inside the repository
             or .claude/. It is validated by code; anything malformed is
-            ignored, and without a valid blocker the next cycle runs.
+            ignored. A large or tightly coupled task is not a blocker: build
+            it, or commit and push a working part of it. A run that ends
+            having built nothing, with no valid blocker, counts as failed
+            and is retried or stalled; otherwise the next cycle runs.
 
             Steps:
             1. Run the /speckit-implement skill
@@ -1883,6 +1888,23 @@ jobs:
           if [ -n "$db" ] && git fetch origin "+refs/heads/$db:refs/remotes/origin/$db" 2>/dev/null; then
             not_default=(--not "origin/$db")
           fi
+          # Read for every attempt, not only an exhausted one: a healthy cycle
+          # that committed code without ticking a task did build something.
+          arm_b=false
+          # #248: progress outside the spec dir means a commit the
+          # pipeline's own bots AUTHORED on this branch beyond the
+          # default branch - the old any-diff form let a maintainer
+          # push landing mid-cycle count, and the author filter alone
+          # would still count default-branch commits a mid-cycle
+          # auto-rebase imported (squash merges of pipeline PRs are
+          # bot-authored too), hence the `--not` bound resolved above.
+          # -1 and a captured test, never `| grep -q .`: under the step's
+          # pipefail, grep exiting on the first hash made git take SIGPIPE
+          # (141) on its next per-commit flush whenever two or more commits
+          # qualified, flipping Arm B to false under load (#999).
+          if [ -n "$(git log -1 -E --format='%H' --author="$AGENT_AUTHOR_RE" "$BASE_SHA..origin/${SPEC_PREFIX}$SLUG" "${not_default[@]}" -- . ":(exclude)$SPEC_DIR/**")" ]; then
+            arm_b=true
+          fi
           ok=false
           truncated=false
           reason=""
@@ -1909,21 +1931,6 @@ jobs:
               if [ "${IMPL_CHECKED_TIP:-0}" -gt "${IMPL_CHECKED_BASE:-0}" ]; then
                 arm_a=true
               fi
-              arm_b=false
-              # #248: progress outside the spec dir means a commit the
-              # pipeline's own bots AUTHORED on this branch beyond the
-              # default branch - the old any-diff form let a maintainer
-              # push landing mid-cycle count, and the author filter alone
-              # would still count default-branch commits a mid-cycle
-              # auto-rebase imported (squash merges of pipeline PRs are
-              # bot-authored too), hence the `--not` bound resolved above.
-              # -1 and a captured test, never `| grep -q .`: under the step's
-              # pipefail, grep exiting on the first hash made git take SIGPIPE
-              # (141) on its next per-commit flush whenever two or more commits
-              # qualified, flipping Arm B to false under load (#999).
-              if [ -n "$(git log -1 -E --format='%H' --author="$AGENT_AUTHOR_RE" "$BASE_SHA..origin/${SPEC_PREFIX}$SLUG" "${not_default[@]}" -- . ":(exclude)$SPEC_DIR/**")" ]; then
-                arm_b=true
-              fi
               if [ "$arm_a" = "true" ] || [ "$arm_b" = "true" ]; then
                 ok=true
                 truncated=true
@@ -1946,7 +1953,6 @@ jobs:
             reason="the agent step itself finished '$CYCLE_RESULT' before completing its work"
             echo "Cycle: $reason — treating the attempt as failed." >> "$GITHUB_STEP_SUMMARY"
           fi
-          echo "ok=$ok" >> "$GITHUB_OUTPUT"
           echo "truncated=$truncated" >> "$GITHUB_OUTPUT"
           converge_sha=""
           if [ "$ok" = "true" ] && [ "$truncated" != "true" ]; then
@@ -1960,13 +1966,14 @@ jobs:
           # wing-commander-implement-outcome). Counts are implementation
           # tasks only, so a standing instruction or a [maintainer] task can
           # neither hold the loop open nor count as progress, and a healthy
-          # cycle that checked nothing new now hands off only on a validated
-          # blocker or the iteration cap.
+          # cycle that checked nothing new hands off only on a validated
+          # blocker or the iteration cap; one that built nothing at all is
+          # a failed attempt (built-nothing below).
           # specs/123 FR-003: turns used come from the run's execution record,
           # the budget is the intended-turns input; the line itself is
           # formatted solely by decide-implement-outcome.sh.
           turns_used="${TURNS_REPORTED:-}"
-          decision="$(OK="$ok" TRUNCATED="$truncated" TURNS_USED="$turns_used" TURN_BUDGET="${INTENDED_TURNS:-}" IMPL_CHECKED_BASE="${IMPL_CHECKED_BASE:-0}" IMPL_CHECKED_TIP="${IMPL_CHECKED_TIP:-0}" IMPL_UNCHECKED_TIP="${IMPL_UNCHECKED_TIP:-1}" CONVERGE_SHA="$converge_sha" bash "$DECIDE_SCRIPT")" || { echo "::warning::decide-implement-outcome.sh failed; reading convergence from the unchecked implementation count and not handing off so the steps below still run"; decision="$(printf 'converged=%s\nprogressed=false\nhandoff=false\n' "$([ "$ok" != true ] || { [ "$truncated" != true ] && [ "${IMPL_UNCHECKED_TIP:-1}" = 0 ] && echo true || echo false; })")"; }
+          decision="$(OK="$ok" TRUNCATED="$truncated" TURNS_USED="$turns_used" TURN_BUDGET="${INTENDED_TURNS:-}" IMPL_CHECKED_BASE="${IMPL_CHECKED_BASE:-0}" IMPL_CHECKED_TIP="${IMPL_CHECKED_TIP:-0}" IMPL_UNCHECKED_TIP="${IMPL_UNCHECKED_TIP:-1}" CONVERGE_SHA="$converge_sha" BUILT_OUTSIDE_SPEC="$arm_b" bash "$DECIDE_SCRIPT")" || { echo "::warning::decide-implement-outcome.sh failed; reading convergence from the unchecked implementation count and not handing off so the steps below still run"; decision="$(printf 'converged=%s\nprogressed=false\nhandoff=false\n' "$([ "$ok" != true ] || { [ "$truncated" != true ] && [ "${IMPL_UNCHECKED_TIP:-1}" = 0 ] && echo true || echo false; })")"; }
           pick() { printf '%s\n' "$decision" | grep -m1 "^$1=" | cut -d= -f2- || true; }
           converged="$(pick converged)"
           progressed="$(pick progressed)"
@@ -1979,6 +1986,16 @@ jobs:
           # fallback above leaves dropped_task_ids as it stands.
           dropped_known=false
           if printf '%s\n' "$decision" | grep -q '^dropped-ids='; then dropped_known=true; fi
+          # A healthy-looking cycle that built nothing is a failed attempt, so
+          # the escalation retry below runs (its ok == 'false' gate). The rule
+          # is decide-implement-outcome.sh's alone; ok is written only here,
+          # once that verdict is in.
+          if [ "$(pick built-nothing)" = "true" ]; then
+            ok=false
+            reason="$stall_reason"
+            echo "Cycle: $reason — treating the attempt as failed." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "ok=$ok" >> "$GITHUB_OUTPUT"
           # specs/090-stage-write-boundary (FR-007/FR-011, research.md D5;
           # PR #836 review, item 2): routed = ok && !truncated &&
           # all-unchecked-out-of-boundary -- deliberately NOT gated on spec
@@ -2032,7 +2049,7 @@ jobs:
               elif [ "${#parts[@]}" -eq 1 ]; then
                 reason="${parts[0]}"
               else
-                reason="the cycle checked nothing new and recorded no blocker, so the next cycle runs"
+                reason="the cycle built something but checked no new buildable task, so the next cycle runs"
               fi
             fi
           fi
@@ -2443,7 +2460,10 @@ jobs:
             external-dependency) and "detail" (one line, 1 to 300 characters)
             to ${{ steps.ctx.outputs.runner-temp }}/implement-blocker.json -- never inside the repository
             or .claude/. It is validated by code; anything malformed is
-            ignored, and without a valid blocker the next cycle runs.
+            ignored. A large or tightly coupled task is not a blocker: build
+            it, or commit and push a working part of it. A run that ends
+            having built nothing, with no valid blocker, counts as failed
+            and is retried or stalled; otherwise the next cycle runs.
 
             Steps:
             1. Start from the branch's pushed state:
@@ -2902,6 +2922,19 @@ jobs:
           if [ -n "$db" ] && git fetch origin "+refs/heads/$db:refs/remotes/origin/$db" 2>/dev/null; then
             not_default=(--not "origin/$db")
           fi
+          # Read for every attempt -- see "Read back cycle outcome".
+          arm_b=false
+          # #248: progress outside the spec dir means a commit the
+          # pipeline's own bots AUTHORED on this branch beyond the
+          # default branch - the old any-diff form let a maintainer
+          # push landing mid-cycle count, and the author filter alone
+          # would still count default-branch commits a mid-cycle
+          # auto-rebase imported (squash merges of pipeline PRs are
+          # bot-authored too), hence the `--not` bound resolved above.
+          # -1, no grep pipe -- see "Read back cycle outcome" (#999).
+          if [ -n "$(git log -1 -E --format='%H' --author="$AGENT_AUTHOR_RE" "$BASE_SHA..origin/${SPEC_PREFIX}$SLUG" "${not_default[@]}" -- . ":(exclude)$SPEC_DIR/**")" ]; then
+            arm_b=true
+          fi
           ok=false
           truncated=false
           reason=""
@@ -2928,18 +2961,6 @@ jobs:
               if [ "${IMPL_CHECKED_TIP:-0}" -gt "${IMPL_CHECKED_BASE:-0}" ]; then
                 arm_a=true
               fi
-              arm_b=false
-              # #248: progress outside the spec dir means a commit the
-              # pipeline's own bots AUTHORED on this branch beyond the
-              # default branch - the old any-diff form let a maintainer
-              # push landing mid-cycle count, and the author filter alone
-              # would still count default-branch commits a mid-cycle
-              # auto-rebase imported (squash merges of pipeline PRs are
-              # bot-authored too), hence the `--not` bound resolved above.
-              # -1, no grep pipe -- see "Read back cycle outcome" (#999).
-              if [ -n "$(git log -1 -E --format='%H' --author="$AGENT_AUTHOR_RE" "$BASE_SHA..origin/${SPEC_PREFIX}$SLUG" "${not_default[@]}" -- . ":(exclude)$SPEC_DIR/**")" ]; then
-                arm_b=true
-              fi
               if [ "$arm_a" = "true" ] || [ "$arm_b" = "true" ]; then
                 ok=true
                 truncated=true
@@ -2961,7 +2982,6 @@ jobs:
           if [ "$ok" = "false" ]; then
             echo "Retry attempt ($ESCALATION_MODEL) also failed: $reason — the specification will be marked stalled." >> "$GITHUB_STEP_SUMMARY"
           fi
-          echo "ok=$ok" >> "$GITHUB_OUTPUT"
           echo "truncated=$truncated" >> "$GITHUB_OUTPUT"
           converge_sha=""
           if [ "$ok" = "true" ] && [ "$truncated" != "true" ]; then
@@ -2973,7 +2993,7 @@ jobs:
           # measured from the RETRY's own base -- see "Read back cycle
           # outcome" above.
           turns_used="${TURNS_REPORTED:-}"
-          decision="$(OK="$ok" TRUNCATED="$truncated" TURNS_USED="$turns_used" TURN_BUDGET="${INTENDED_TURNS:-}" IMPL_CHECKED_BASE="${IMPL_CHECKED_BASE:-0}" IMPL_CHECKED_TIP="${IMPL_CHECKED_TIP:-0}" IMPL_UNCHECKED_TIP="${IMPL_UNCHECKED_TIP:-1}" CONVERGE_SHA="$converge_sha" bash "$DECIDE_SCRIPT")" || { echo "::warning::decide-implement-outcome.sh failed; reading convergence from the unchecked implementation count and not handing off so the steps below still run"; decision="$(printf 'converged=%s\nprogressed=false\nhandoff=false\n' "$([ "$ok" != true ] || { [ "$truncated" != true ] && [ "${IMPL_UNCHECKED_TIP:-1}" = 0 ] && echo true || echo false; })")"; }
+          decision="$(OK="$ok" TRUNCATED="$truncated" TURNS_USED="$turns_used" TURN_BUDGET="${INTENDED_TURNS:-}" IMPL_CHECKED_BASE="${IMPL_CHECKED_BASE:-0}" IMPL_CHECKED_TIP="${IMPL_CHECKED_TIP:-0}" IMPL_UNCHECKED_TIP="${IMPL_UNCHECKED_TIP:-1}" CONVERGE_SHA="$converge_sha" BUILT_OUTSIDE_SPEC="$arm_b" bash "$DECIDE_SCRIPT")" || { echo "::warning::decide-implement-outcome.sh failed; reading convergence from the unchecked implementation count and not handing off so the steps below still run"; decision="$(printf 'converged=%s\nprogressed=false\nhandoff=false\n' "$([ "$ok" != true ] || { [ "$truncated" != true ] && [ "${IMPL_UNCHECKED_TIP:-1}" = 0 ] && echo true || echo false; })")"; }
           pick() { printf '%s\n' "$decision" | grep -m1 "^$1=" | cut -d= -f2- || true; }
           converged="$(pick converged)"
           progressed="$(pick progressed)"
@@ -2986,6 +3006,13 @@ jobs:
           # fallback above leaves dropped_task_ids as it stands.
           dropped_known=false
           if printf '%s\n' "$decision" | grep -q '^dropped-ids='; then dropped_known=true; fi
+          # Built nothing: failed -- see "Read back cycle outcome".
+          if [ "$(pick built-nothing)" = "true" ]; then
+            ok=false
+            reason="$stall_reason"
+            echo "Retry attempt ($ESCALATION_MODEL) also failed: $reason — the specification will be marked stalled." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "ok=$ok" >> "$GITHUB_OUTPUT"
           # specs/090-stage-write-boundary (FR-007/FR-011, research.md D5;
           # PR #836 review, item 2): mirrors the cycle arm's identical
           # routed computation above -- NOT gated on handoff.
@@ -3022,7 +3049,7 @@ jobs:
               elif [ "${#parts[@]}" -eq 1 ]; then
                 reason="${parts[0]}"
               else
-                reason="the cycle checked nothing new and recorded no blocker, so the next cycle runs"
+                reason="the cycle built something but checked no new buildable task, so the next cycle runs"
               fi
             fi
           fi

@@ -8,6 +8,18 @@
 # only when continuing cannot help: a validated agent blocker, or the
 # iteration cap.
 #
+# A cycle that BUILT NOTHING is a failed attempt, not a healthy one (owner
+# decision, 2026-12-27): spec 145 recorded its iteration, stopped after about
+# 25 seconds and built nothing, seven cycles running, and because each one
+# read as healthy the escalation retry never ran. built-nothing=true when an
+# otherwise healthy cycle leaves buildable work unchecked and shows none of:
+# a newly checked task, a converge commit, a commit of the agent's outside
+# the spec folder (BUILT_OUTSIDE_SPEC), a validated blocker, or a remainder
+# that is routed as outside the write boundary. The caller then sets
+# ok=false with stall-reason as the reason, so the ordinary failure path
+# applies: one retry on the escalation model, then stalled. It wins over the
+# iteration cap, which would stall the same work without the retry.
+#
 # Invoke with
 #   bash "$GITHUB_ACTION_PATH/../_shared/decide-implement-outcome.sh"
 # with the cycle's facts in the environment (counts are IMPLEMENTATION tasks
@@ -17,6 +29,8 @@
 #   IMPL_UNCHECKED_IDS_BASE IMPL_IDS_TIP CARRIED_DROPPED_IDS (space-separated
 #   task ids) WRITE_BOUNDARY_ALL_OOB (the write-boundary classifier's
 #   all-unchecked-out-of-boundary, already in both read-back arms' env)
+#   BUILT_OUTSIDE_SPEC (true when the agent committed outside the spec folder
+#   since the attempt's base: the read-back arms' Arm B)
 # specs/123 adds BUILDABLE_CHECKED_BASE BUILDABLE_CHECKED_TIP
 # BUILDABLE_UNCHECKED_TIP (the buildable view): progress uses the buildable
 # checked delta, and a cap or blocker hands off only while buildable work
@@ -35,6 +49,8 @@
 # Prints single-line `key=value` lines shaped as $GITHUB_OUTPUT entries:
 #   converged=  progressed=  handoff=  stall-reason=  stall-comment=
 #   dropped-ids=  (the ids above, space-separated)
+#   built-nothing=  (true or false, as above; when true, converged and
+#   progressed are empty and handoff is false, as for an unhealthy cycle)
 # For a cycle that is not healthy, or was truncated, the stop rule does not
 # apply: converged is false for a truncated cycle and empty for an unhealthy
 # one, progressed is empty, handoff is false.
@@ -51,6 +67,7 @@ max="${MAX_ITERATIONS:-0}"
 blocker_valid="${BLOCKER_VALID:-false}"
 blocker_text="${BLOCKER_TEXT:-}"
 all_oob="${WRITE_BOUNDARY_ALL_OOB:-false}"
+built_outside="${BUILT_OUTSIDE_SPEC:-false}"
 
 # A non-numeric count would make `[ -gt ]` error to stderr and take the false
 # branch with exit 0, silently disabling the cap hand-off. Normalise to base-10
@@ -101,6 +118,12 @@ progressed=""
 handoff=false
 stall_reason=""
 stall_comment=""
+built_nothing=false
+
+dropped_note=""
+if [ -n "$dropped" ]; then
+  dropped_note=" ($dropped_count of them reclassified or removed from tasks.md while unfinished: ${dropped// /, }; a maintainer accepts such a change by removing the id from dropped_task_ids in spec-meta.json)"
+fi
 
 if [ "$ok" = "true" ] && [ "$truncated" = "true" ]; then
   converged=false
@@ -119,6 +142,12 @@ elif [ "$ok" = "true" ]; then
     elif [ "$blocker_valid" = "true" ]; then
       handoff=true
       stall_reason="the agent reported a blocker: $blocker_text"
+    elif [ "$built_outside" != "true" ] && [ "$tip" -le "$base" ] \
+        && { [ "$all_oob" != "true" ] || [ -n "$dropped" ]; }; then
+      built_nothing=true
+      converged=""
+      progressed=""
+      stall_reason="the agent step finished but built nothing: it checked no task, committed nothing outside the spec folder and recorded no valid blocker, with $b_unchecked buildable task(s) still unchecked$dropped_note"
     elif [ "$max" -gt 0 ] && [ "$iteration" -ge "$max" ]; then
       handoff=true
       stall_reason="the iteration cap ($max) was reached"
@@ -126,16 +155,12 @@ elif [ "$ok" = "true" ]; then
   fi
 fi
 
-dropped_note=""
-if [ -n "$dropped" ]; then
-  dropped_note=" ($dropped_count of them reclassified or removed from tasks.md while unfinished: ${dropped// /, }; a maintainer accepts such a change by removing the id from dropped_task_ids in spec-meta.json)"
-fi
-
 # FR-006: a stop with implementation outstanding is always reported, whether
 # it came from a hand-off, from the loop running out of iterations, or from a
 # routed remainder (specs/090: the read-back ends the loop when every
-# unchecked line is outside the write boundary and no id was dropped).
-if [ "$ok" = "true" ] && [ "$converged" != "true" ] && [ "$unchecked" -gt 0 ]; then
+# unchecked line is outside the write boundary and no id was dropped). A
+# built-nothing cycle is reported by the failure path instead.
+if [ "$ok" = "true" ] && [ "$built_nothing" != "true" ] && [ "$converged" != "true" ] && [ "$unchecked" -gt 0 ]; then
   if [ "$handoff" = "true" ]; then
     stall_comment="Implement stopped with $unchecked implementation task(s) still unchecked$dropped_note: $stall_reason."
   elif [ "$max" -gt 0 ] && [ "$iteration" -ge "$max" ] && [ "$b_unchecked" -gt 0 ]; then
@@ -166,3 +191,4 @@ printf 'handoff=%s\n' "$handoff"
 printf 'stall-reason=%s\n' "$stall_reason"
 printf 'stall-comment=%s\n' "$stall_comment"
 printf 'dropped-ids=%s\n' "$dropped"
+printf 'built-nothing=%s\n' "$built_nothing"

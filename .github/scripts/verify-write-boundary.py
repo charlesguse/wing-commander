@@ -172,8 +172,11 @@ git config user.name 'claude[bot]'
 
 
 def build_scenario(root, *, base_tasks_md, tip_tasks_md, advance=True,
-                    iteration=ITERATION):
+                    iteration=ITERATION, outside_file=False):
     work, repo, base_sha, branch = make_workspace(root, base_tasks_md)
+    if outside_file:
+        write_file(repo, "src/feature.py", "feature\n")
+        git_commit(repo, "implement: part of an unfinished task")
     if tip_tasks_md != base_tasks_md:
         write_file(repo, f"{SPEC_DIR}/tasks.md", tip_tasks_md)
         git_commit(repo, "implement: tick tasks")
@@ -978,9 +981,12 @@ def check_termination_and_reason(steps, root):
 
     # Mixed unchecked set (one out-of-boundary, one ordinary).
     base3 = "- [ ] T001 edit `.claude/skills/foo/SKILL.md`\n- [ ] T002 write docs\n"
-    work, repo, base_sha, _ = build_scenario(root, base_tasks_md=base3, tip_tasks_md=base3)
-    # specs/117: a zero-progress cycle with no blocker hands off only at the
-    # iteration cap, so this mixed-stall scenario runs as the capped cycle.
+    work, repo, base_sha, _ = build_scenario(root, base_tasks_md=base3, tip_tasks_md=base3,
+                                             outside_file=True)
+    # specs/117: a cycle that ticked nothing and named no blocker hands off
+    # only at the iteration cap, so this mixed-stall scenario runs as the
+    # capped cycle. It commits code: one that built nothing is a failed
+    # attempt instead (decide-implement-outcome.sh).
     rc, out, outputs, _ = _run_read_back_step(
         steps, CYCLE_STEP, repo, base_sha, verdict="healthy",
         result_key="CYCLE_RESULT", result_value="success",
