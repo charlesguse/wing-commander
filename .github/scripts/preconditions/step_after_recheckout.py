@@ -112,12 +112,13 @@ _REMOVE_KEYS = {"name", "id", "if", "run"}
 _CHECKOUT_KEYS = {"name", "id", "if", "uses", "with"}
 _CHECKOUT_INPUTS = {"repository", "ref", "path", "token",
                     "persist-credentials"}
-# An `if:` or `uses:` whose quoted value holds a ` #`. The readers cut a value
-# there as if a comment began, so the rest of it (`|| always()`, or a `/../`
-# that leaves DIR) is never seen.
-_CUT_VALUE = re.compile(
+# An `if:` or `uses:` whose quoted value the readers do not see as GitHub does.
+# They cut a value at a ` #`, as if a comment began, and leave most escapes in
+# double quotes as written (`\x7c` is `|`), so a `|| always()`, or a `/../`
+# that leaves DIR, would never be seen. No escape is read, rather than a list.
+_HIDDEN_VALUE = re.compile(
     r"^\s*(?:-\s+)?['\"]?(?:if|uses)['\"]?\s*:\s*"
-    r"(?:'(?:[^']|'')*\s#|\"(?:[^\"\\]|\\.)*\s#)")
+    r"(?:'(?:[^']|'')*\s#|\"[^\"]*(?:\\|\s#))")
 # Actions that run no file from the workspace and write none to it.
 _INERT_ACTIONS = re.compile(
     r"actions/(?:upload-artifact|create-github-app-token)@[\w.-]+")
@@ -215,14 +216,14 @@ def _stays_in(root, uses, where):
     """True when the local action `uses` names is in directory `where`, and
     so is every local action nested in it; any other action it uses is in
     _INERT_ACTIONS, and no line of their steps holds `claude` or is a
-    _CUT_VALUE. The caller has checked that it runs no agent, so the
+    _HIDDEN_VALUE. The caller has checked that it runs no agent, so the
     composite can be read and does not include itself."""
     if not uses.startswith("./" + where + "/") or ".." in uses.split("/"):
         return False
     for line in _workflow.composite(root, uses)[1] or ["claude"]:
         if line.lstrip().startswith("#"):
             continue
-        if "claude" in line or _CUT_VALUE.match(line):
+        if "claude" in line or _HIDDEN_VALUE.match(line):
             return False
         m = sba._ANY_USES.match(line)
         inner = _workflow._uses_value(m.group(1)) if m else None
@@ -250,7 +251,7 @@ def _needs_success(step):
     `if:`, when it has one, is on one line and calls no function (GitHub adds
     `success()` to one that calls no status function)."""
     cond = sba._key(sba._lines(step["text"]), "if") or ""
-    return not re.search(r"^[|>]|[(\\]", cond)
+    return not re.search(r"^[|>]|\(", cond)
 
 
 def _requires(step):
@@ -287,7 +288,7 @@ def verdict(text, job, step, root=None):
             or not all(sba._uses_is_read(s["text"]) for s in steps) \
             or not all(_only(sba._lines(s["text"]), _STEP_KEYS)
                        for s in steps[:at + 1]) \
-            or any(_CUT_VALUE.match(ln) for s in steps[:at + 1]
+            or any(_HIDDEN_VALUE.match(ln) for s in steps[:at + 1]
                    for ln in sba._lines(s["text"])):
         return UNPROVEN_EXIT
 

@@ -1620,6 +1620,19 @@ class StepAfterRecheckout(unittest.TestCase):
             ident, ident + "        if: \"inputs.x == 'a'\"  # a 'note'\n")),
             0)
 
+    def test_escape_in_a_quoted_condition_is_unproven(self):
+        # YAML reads each as `|`, so the step runs when the removal failed
+        ident = "        id: agent\n"
+        end = "steps.pipeline-recheckout.outcome == 'success'"
+        for bar in (r"\x7c", r"\u007c", r"\U0000007c"):
+            for either in (bar + bar, "|" + bar, bar + "|"):
+                self.assertEqual(self.judged((
+                    end, end + " && true " + either + " true")), 3, either)
+        # and each of these as `always()`, on the agent
+        for call in (r"always\x28)", r"always\u0028\u0029"):
+            self.assertEqual(self.judged((
+                ident, ident + '        if: "' + call + '"\n')), 3, call)
+
     def test_removal_in_a_block_is_not_the_plain_command(self):
         # folded, the `#` line makes the whole command a comment
         for head in (">", "|"):
