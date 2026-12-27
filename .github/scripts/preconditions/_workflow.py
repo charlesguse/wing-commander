@@ -183,7 +183,14 @@ def _value(raw):
 
 def _uses_value(raw):
     """A `uses:` value with its trailing comment and quotes dropped."""
-    return re.sub(r"\s+#.*$", "", raw).strip().strip("'\"").strip()
+    text = raw.strip()
+    # a quoted scalar ends at its closing quote: a ` #` inside is content
+    q = re.match(r"^(?:'((?:[^']|'')*)'|\"((?:[^\"\\]|\\.)*)\")(?:\s+#.*)?$",
+                 text)
+    if q:
+        inner = q.group(1) if q.group(1) is not None else q.group(2)
+        return inner.strip()
+    return re.sub(r"\s+#.*$", "", text).strip().strip("'\"").strip()
 
 
 # The pipeline's own checkouts of this repository: a composite under one is

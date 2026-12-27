@@ -73,6 +73,17 @@ def _lines(step_text):
 _key_column = _workflow._key_column
 
 
+_QUOTED = re.compile(
+    r"^('(?:[^']|'')*'|\"(?:[^\"\\]|\\.)*\")(?:\s+#.*)?$")
+
+
+def _drop_comment(value):
+    """`value` without a trailing ` #` comment; a quoted scalar ends at its
+    closing quote, so a ` #` inside the quotes is content."""
+    q = _QUOTED.match(value)
+    return q.group(1) if q else re.sub(r"\s+#.*$", "", value)
+
+
 def _key(lines, name):
     """Value of the step's own `name:` key, or None (T-MF23 c)."""
     if not lines:
@@ -89,7 +100,7 @@ def _key(lines, name):
             continue
         m = pat.match(text)
         if m:
-            return re.sub(r"\s+#.*$", "", m.group(1))
+            return _drop_comment(m.group(1))
     return None
 
 
@@ -128,7 +139,7 @@ def _with_value(lines, name):
     for body in _with_keys(lines):
         m = pat.match(body)
         if m:
-            return re.sub(r"\s+#.*$", "", m.group(1))
+            return _drop_comment(m.group(1))
     return None
 
 
