@@ -470,8 +470,9 @@ def next_step_note(auto_merge_on, kill_switch_paused):
     if not auto_merge_on:
         return ("Next: the board loop's auto-merge is off, so this PR waits "
                 "for a maintainer to merge it.")
-    return ("Next: the board loop merges this PR itself on a later run once "
-            "its own merge conditions hold.")
+    return ("Next: the board loop's merge job takes only the PR its own run "
+            "readied, so no later run picks this one up; a maintainer may "
+            "merge it.")
 
 
 def main():
