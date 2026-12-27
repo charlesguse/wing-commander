@@ -59,6 +59,16 @@ class UsesValue(unittest.TestCase):
                 ("./a", "./a")):
             self.assertEqual(_workflow._uses_value(raw), want, raw)
 
+    def test_step_before_agent_key_keeps_quoted_hash(self):
+        import step_before_agent as sba
+        self.assertEqual(
+            sba._uses('- uses: "./.github/actions/ok #/../../agent" # n\n'),
+            '"./.github/actions/ok #/../../agent"')
+        self.assertEqual(sba._uses("- uses: ./a # n\n"), "./a")
+        self.assertEqual(
+            sba._with_value(["- uses: x", "  with:", "    k: 'a #b' # c"],
+                            "k"), "'a #b'")
+
 
 class NoActionsCache(unittest.TestCase):
     def test_this_repository_passes(self):
