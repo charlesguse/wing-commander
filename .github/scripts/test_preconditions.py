@@ -47,6 +47,19 @@ class KeyColumn(unittest.TestCase):
         self.assertEqual(_workflow.key_lines(step, "run"), ["real"])
 
 
+class UsesValue(unittest.TestCase):
+    def test_hash_inside_quotes_is_content(self):
+        import _workflow
+        for raw, want in (
+                ('"./.github/actions/ok #/../../agent"',
+                 "./.github/actions/ok #/../../agent"),
+                ("'./a #/b' # note", "./a #/b"),
+                ('"./a" # note', "./a"),
+                ("./a # note", "./a"),
+                ("./a", "./a")):
+            self.assertEqual(_workflow._uses_value(raw), want, raw)
+
+
 class NoActionsCache(unittest.TestCase):
     def test_this_repository_passes(self):
         # This repository's docker actions, setup-uv steps with caching off,
