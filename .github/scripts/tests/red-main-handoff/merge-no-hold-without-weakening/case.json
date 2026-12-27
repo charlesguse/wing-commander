@@ -1,0 +1,5 @@
+{
+  "fn": "merge-hold",
+  "input": {"decision": {"head_sha": "abc", "class": "fix", "may_merge": true, "unmet_reason": null, "conditions": {"checks_green": true}}, "weakens_gate": false},
+  "expected": {"may_merge": true, "unmet_reason": null, "stall_hold": null}
+}

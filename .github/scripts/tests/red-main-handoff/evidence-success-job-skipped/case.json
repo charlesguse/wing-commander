@@ -1,0 +1,37 @@
+{
+  "fn": "evidence",
+  "input": {
+    "labels": [
+      "red-main"
+    ],
+    "body": "<!-- red-main-handoff:begin -->\ngates:\n- gate:Gate 47\nruns:\n- u\nsuspect: a\nsince-last-green: no earlier green run found\n\nx\n<!-- red-main-handoff:end -->",
+    "latest_run": {
+      "url": "https://github.com/example/repo/actions/runs/300",
+      "conclusion": "success",
+      "attempt": 1
+    },
+    "jobs": [
+      {
+        "name": "lint",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Gate 12 - x",
+            "conclusion": "success"
+          }
+        ]
+      },
+      {
+        "name": "lint-shard-2",
+        "conclusion": "skipped",
+        "steps": []
+      }
+    ]
+  },
+  "expected": {
+    "outcome": "proceed",
+    "failed_gates": [
+      "gate:Gate 47"
+    ]
+  }
+}

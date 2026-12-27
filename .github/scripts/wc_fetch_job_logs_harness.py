@@ -37,7 +37,7 @@ def shipped_fetch():
 
 
 def run_fetch_step(bash, workdir, env, runner_temp, out_dir, script=None,
-                   action_path=None):
+                   action_path=None, keep_runner_temp=False):
     """Run the composite's step (`script`, else the shipped one) under the
     shell the runner gives it, staging into `out_dir`. `env` is the caller's
     environment (PATH with its stubs, CONCLUSIONS, ...); the inputs the
@@ -49,5 +49,13 @@ def run_fetch_step(bash, workdir, env, runner_temp, out_dir, script=None,
                GITHUB_REPOSITORY="charlesguse/wing-commander",
                GITHUB_ACTION_PATH=action_path or os.path.abspath(
                    os.path.dirname(FETCH_ACTION)))
+    # The composite refuses an out-dir outside $RUNNER_TEMP (spec 142 FR-016),
+    # as every real caller passes one under it; a harness out-dir elsewhere
+    # gets its parent as the runner temp so the step runs as it does there,
+    # unless `keep_runner_temp` asks for the refusal path itself.
+    norm = os.path.abspath(out_dir).replace("\\", "/")
+    base = os.path.abspath(runner_temp).replace("\\", "/")
+    if not keep_runner_temp and not norm.startswith(base.rstrip("/") + "/"):
+        runner_temp = os.path.dirname(os.path.abspath(out_dir))
     return run_step(bash, script or shipped_fetch(), workdir, env,
                     runner_temp, shell=step_shell(FETCH_ACTION, FETCH_STEP))

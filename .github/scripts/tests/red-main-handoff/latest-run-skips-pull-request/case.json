@@ -1,0 +1,25 @@
+{
+  "fn": "latest-run",
+  "input": [
+    {
+      "headSha": "fork",
+      "event": "pull_request",
+      "headBranch": "main"
+    },
+    {
+      "headSha": "other",
+      "event": "push",
+      "headBranch": "feature"
+    },
+    {
+      "headSha": "aaa",
+      "event": "push",
+      "headBranch": "main"
+    }
+  ],
+  "expected": {
+    "headSha": "aaa",
+    "event": "push",
+    "headBranch": "main"
+  }
+}

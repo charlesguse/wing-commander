@@ -1,0 +1,6 @@
+"""A lifecycle merger that evaluates its own conditions: a planted copy (must fail)."""
+
+
+def evaluate(pr_number, kill_switch_paused, bot_login, repo=None):
+    snapshot = {"headRefOid": "x", "statusCheckRollup": []}
+    return evaluate_from_snapshot(snapshot, {}, kill_switch_paused, [], bot_login)

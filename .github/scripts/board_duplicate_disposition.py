@@ -243,7 +243,7 @@ def route_line(backlog_issue, line_id, spec_request_issue, spec_request_url, rea
         result = edit(backlog_issue, apply_fn, verify)
     except (RuntimeError, OSError) as exc:
         print(exc, file=sys.stderr)
-        result = bbe.FAILED
+        result = bbe.failure_of(exc)
     if result != bbe.APPLIED:
         bbe.report(backlog_issue, "route-proposal", line_id, result)
         print("::error::board_duplicate_disposition: could not point backlog line {0} on #{1} at "

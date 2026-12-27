@@ -1,0 +1,32 @@
+{
+  "op": "line-item",
+  "_comment": "A held line whose only newer loop marker is its own stall is still held: a deleted token is restored (round-3 review of #1532).",
+  "body": "- [ ] the answered line\n",
+  "markers": [
+    [
+      "triage",
+      "bl-0a1b2c3d"
+    ],
+    [
+      "stalled",
+      "bl-0a1b2c3d"
+    ]
+  ],
+  "extra_comments": [
+    {
+      "body": "<!-- wing-commander-line-marker id=bl-0a1b2c3d option=opt-a answer=4002 held=true text={KEY:the answered line} -->",
+      "at": "2026-01-01T12:00:00Z"
+    }
+  ],
+  "expect": {
+    "withdrawn": [],
+    "restore": [
+      {
+        "line_id": "bl-0a1b2c3d",
+        "option": "opt-a",
+        "answer": 4002,
+        "text": "the answered line"
+      }
+    ]
+  }
+}

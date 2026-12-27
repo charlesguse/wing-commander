@@ -1,0 +1,13 @@
+{
+  "op": "line-item",
+  "_comment": "A short un-annotated line whose text occurs inside another line's question (its line, options or evidence) is not that question's line: the question is not withdrawn (round-3 review of #1532).",
+  "body": "- [ ] docs\n",
+  "extra_comments": [
+    {
+      "body": "{QUESTION:bl-0a1b2c3f:update the docs index}"
+    }
+  ],
+  "expect": {
+    "withdrawn": []
+  }
+}

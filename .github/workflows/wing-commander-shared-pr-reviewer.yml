@@ -18,6 +18,20 @@ on:
         required: false
         type: string
         default: "[]"
+      premove-stopped:
+        description: 'Final PRs only: "true" when the old lifecycle gate stopped this PR as not converging'
+        required: false
+        type: string
+        default: ""
+      attempt-token:
+        description: 'Set by the lifecycle review gate: the token wing-commander-dispatch-and-wait finds this run by'
+        required: false
+        type: string
+        default: ""
+
+# The gate's dispatch-and-wait correlates its run by `[attempt:<token>]` in
+# the run's title (spec 151 FR-009); a hand dispatch carries no token.
+run-name: "${{ inputs.attempt-token && format('shared PR reviewer PR #{0} [attempt:{1}]', inputs.pr, inputs.attempt-token) || format('shared PR reviewer PR #{0}', inputs.pr) }}"
 
 permissions: {}
 
@@ -46,6 +60,10 @@ jobs:
       check-max-turns: ${{ fromJSON(vars.WING_COMMANDER_SHARED_REVIEW_CHECK_MAX_TURNS || '40') }}
       round-budget: ${{ vars.WING_COMMANDER_SHARED_REVIEW_ROUND_BUDGET || '5' }}
       paused: ${{ vars.WING_COMMANDER_SHARED_REVIEWER_PAUSED || '' }}
+      # The gate's own rule for its switch (lifecycle-review-gate.yml reads
+      # it as == 'true'), so both stop on the same values.
+      gate-paused: ${{ vars.WING_COMMANDER_LIFECYCLE_REVIEW_GATE_PAUSED == 'true' }}
+      premove-stopped: ${{ inputs.premove-stopped }}
       runner: ${{ vars.WING_COMMANDER_RUNNER || 'ubuntu-latest' }}
     secrets:
       claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

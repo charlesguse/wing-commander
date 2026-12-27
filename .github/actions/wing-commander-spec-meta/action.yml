@@ -67,6 +67,14 @@ outputs:
   iteration:
     description: The iteration the file records (digits or empty).
     value: ${{ steps.read.outputs.iteration }}
+  layout:
+    description: >-
+      The layout the file records, `main` or `series`; `main` when the field
+      is absent (a lifecycle begun before spec 137).
+    value: ${{ steps.read.outputs.layout }}
+  spec-branch:
+    description: The spec_branch the file records (branch name or empty).
+    value: ${{ steps.read.outputs.spec-branch }}
 runs:
   using: composite
   steps:
@@ -88,6 +96,8 @@ runs:
           echo "issue=$meta_issue"
           echo "stage=$meta_stage"
           echo "iteration=$meta_iteration"
+          echo "layout=$meta_layout"
+          echo "spec-branch=$meta_spec_branch"
         } >> "$GITHUB_OUTPUT"
         where="${SPEC_DIR:-specs/$SLUG}/spec-meta.json on ${SPEC_PREFIX}${SLUG}"
         if [ "$meta_fetch_ok" != "true" ]; then

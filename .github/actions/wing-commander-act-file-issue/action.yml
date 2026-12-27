@@ -1,0 +1,176 @@
+# The deterministic filing step of an act route (specs/146-agent-grant-write-
+# boundary, FR-004/FR-006, research D1/D6): the one place an issue is created
+# or a label is applied on a spin-off, so the act agent holds no issue-create,
+# issue-edit, label-create, `gh api` or `gh pr edit` grant. The agent drafts a
+# title and body (or opens a PR with no label); this step files and labels.
+#
+# kind=issue: creates an issue from `title` and `body`, labelled `label`. An
+# empty title or body files nothing (no draft, no issue). An issue this run's
+# bot already created with the same title since `leg-start` is reused, so a
+# re-run does not file a second.
+# kind=pr-label: puts `label` on the PR at `target`, which must be an open PR
+# of this repository authored by `bot-login` since `leg-start` whose head is
+# `head-ref`, the branch the calling stage named for this leg -- the
+# agent-reported URL is checked, never trusted. The head ref, not the PR
+# title: the agent may reword a title, and another bot PR of the same window
+# cannot have a head ref this leg's stage chose.
+#
+# `gh` calls stay inline: Gate 12 resolves a call's token from this step's
+# own env.
+name: wing-commander-act-file-issue
+description: >
+  Files an act route's spin-off: creates the issue from a drafted title and
+  body and labels it, or labels the pull request the agent opened. Writes the
+  resulting URL to its `url` output (empty when nothing was filed).
+
+inputs:
+  token:
+    description: Token to act with (the bot token)
+    required: true
+  kind:
+    description: issue | pr-label
+    required: true
+  label:
+    description: The label to apply (spec-proposal for a new-spec issue, never spec-request, permission-request for a needs-permission PR)
+    required: true
+  title:
+    description: Drafted issue title (kind=issue)
+    required: false
+    default: ""
+  body:
+    description: Drafted issue body (kind=issue)
+    required: false
+    default: ""
+  target:
+    description: URL of the PR to label (kind=pr-label)
+    required: false
+    default: ""
+  head-ref:
+    description: Branch the calling stage told the agent to open its PR from; the PR at `target` must have this head (kind=pr-label)
+    required: false
+    default: ""
+  dedupe-key:
+    description: Stable id of this filing across job re-runs and unique among the run's legs (the run id and the leg id); hidden in the issue body so a re-run finds the first attempt's issue (kind=issue)
+    required: false
+    default: ""
+  bot-login:
+    description: Login the bot's issues and PRs are authored by
+    required: true
+  leg-start:
+    description: ISO timestamp this leg started; only an artifact created at or after it counts
+    required: true
+
+outputs:
+  url:
+    description: The created issue's URL, or the labelled PR's URL; empty when nothing was filed
+    value: ${{ steps.file.outputs.url }}
+
+runs:
+  using: composite
+  steps:
+    - name: File the spin-off
+      id: file
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        KIND: ${{ inputs.kind }}
+        LABEL: ${{ inputs.label }}
+        TITLE: ${{ inputs.title }}
+        BODY: ${{ inputs.body }}
+        TARGET: ${{ inputs.target }}
+        HEAD_REF: ${{ inputs.head-ref }}
+        BOT_LOGIN: ${{ inputs.bot-login }}
+        LEG_START: ${{ inputs.leg-start }}
+        DEDUPE_KEY: ${{ inputs.dedupe-key }}
+      run: |
+        set -uo pipefail
+        out() { echo "url=$1" >> "$GITHUB_OUTPUT"; }
+        # Create the label only when absent: --force would overwrite an
+        # existing label's colour and description. A real lookup or create
+        # failure stops the step instead of being swallowed.
+        ensure_label() {
+          local found
+          if ! found="$(gh label list -R "$GITHUB_REPOSITORY" --search "$LABEL" --limit 100 --json name --jq '.[].name')"; then
+            echo "::error::wing-commander-act-file-issue: could not list labels to check for $LABEL."
+            exit 1
+          fi
+          if ! printf '%s\n' "$found" | grep -Fxq -- "$LABEL"; then
+            if ! gh label create "$LABEL" -R "$GITHUB_REPOSITORY" --color ededed --description "Applied by the pipeline" >/dev/null; then
+              echo "::error::wing-commander-act-file-issue: could not create label $LABEL."
+              exit 1
+            fi
+          fi
+        }
+
+        if [ -z "$LABEL" ]; then
+          echo "::error::wing-commander-act-file-issue: no label was given."
+          exit 1
+        fi
+
+        case "$KIND" in
+          issue)
+            if [ -z "$TITLE" ] || [ -z "$BODY" ]; then
+              echo "::warning::wing-commander-act-file-issue: the draft has no title or no body, so no issue was filed."
+              out ""
+              exit 0
+            fi
+            # A failed lookup must not read as "nothing filed yet": a re-run
+            # would then file a duplicate. Timestamps compare as epoch
+            # seconds, not strings, and the search covers 200 issues.
+            # With a dedupe key the first attempt's issue is found by the
+            # hidden marker in its body, whatever leg-start a re-run
+            # recomputed; without one, by title since leg-start.
+            marker=""
+            if [ -n "$DEDUPE_KEY" ]; then
+              marker="<!-- wc-act-file-issue:$DEDUPE_KEY -->"
+              BODY="$BODY"$'\n\n'"$marker"
+              export MARKER="$marker"
+            fi
+            if ! existing="$(gh issue list -R "$GITHUB_REPOSITORY" --state all --limit 200 \
+              --json url,title,body,createdAt,author \
+              --jq 'def ts: sub("\\.[0-9]+"; "") | sub("(Z|[+-]00:00)$"; "Z") | fromdateiso8601; [.[] | select(.author.login == env.BOT_LOGIN) | select(if (env.MARKER // "") != "" then ((.body | contains(env.MARKER)) and .title == env.TITLE) else (.title == env.TITLE and (.createdAt | ts >= (env.LEG_START | ts))) end)] | .[0].url // empty')"; then
+              echo "::error::wing-commander-act-file-issue: could not list issues to check for an earlier filing of this draft, so nothing was filed."
+              exit 1
+            fi
+            if [ -n "$existing" ]; then
+              echo "wing-commander-act-file-issue: $existing already files this draft; not filing it again." >> "$GITHUB_STEP_SUMMARY"
+              out "$existing"
+              exit 0
+            fi
+            ensure_label
+            if ! url="$(gh issue create -R "$GITHUB_REPOSITORY" --title "$TITLE" --body "$BODY" --label "$LABEL")"; then
+              echo "::error::wing-commander-act-file-issue: gh issue create failed for the drafted issue."
+              exit 1
+            fi
+            out "$url"
+            ;;
+          pr-label)
+            if ! [[ "$TARGET" =~ ^https://github\.com/[^/]+/[^/]+/pull/([0-9]+)$ ]]; then
+              echo "::warning::wing-commander-act-file-issue: '$TARGET' is not a pull request URL, so nothing was labelled."
+              out ""
+              exit 0
+            fi
+            number="${BASH_REMATCH[1]}"
+            if [ -z "$HEAD_REF" ]; then
+              echo "::warning::wing-commander-act-file-issue: no head-ref was given, so PR #$number cannot be matched to this leg and was not labelled."
+              out ""
+              exit 0
+            fi
+            if ! pr="$(gh pr view "$number" -R "$GITHUB_REPOSITORY" --json state,author,createdAt,headRefName 2>/dev/null)" \
+              || [ "$(printf '%s' "$pr" | jq -r --arg b "$BOT_LOGIN" --arg s "$LEG_START" --arg h "$HEAD_REF" 'def ts: sub("\\.[0-9]+"; "") | sub("(Z|[+-]00:00)$"; "Z") | fromdateiso8601; .state == "OPEN" and .author.login == $b and .headRefName == $h and (.createdAt | ts) >= ($s | ts)')" != "true" ]; then
+              echo "::warning::wing-commander-act-file-issue: PR #$number is not an open PR this bot opened from $HEAD_REF since $LEG_START, so it was not labelled."
+              out ""
+              exit 0
+            fi
+            ensure_label
+            if ! gh pr edit "$number" -R "$GITHUB_REPOSITORY" --add-label "$LABEL" >/dev/null; then
+              echo "::error::wing-commander-act-file-issue: could not put $LABEL on PR #$number."
+              exit 1
+            fi
+            out "$TARGET"
+            ;;
+          *)
+            echo "::error::wing-commander-act-file-issue: kind '$KIND' is neither issue nor pr-label."
+            exit 1
+            ;;
+        esac

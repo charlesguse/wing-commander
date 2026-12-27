@@ -1,0 +1,15 @@
+jobs:
+  sandbox:
+    permissions: {}
+    timeout-minutes: 15
+    outputs:
+      v0: ${{ steps.verdict.outputs.verdict }}
+    steps:
+      - id: run
+        run: python3 .github/scripts/alert_proposals_precondition.py run
+      - id: verdict
+        run: echo "verdict=$(cat verdict.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: precondition-verdicts
+          path: verdict.txt

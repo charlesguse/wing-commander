@@ -1,0 +1,21 @@
+{
+  "fn": "body",
+  "input": {
+    "open_body": "intro\n<!-- red-main-handoff:begin -->\ngates:\n- gate:Gate 47\nruns:\n- https://github.com/example/repo/actions/runs/101\nsuspect: bbb\nsince-last-green: bbb, ccc\n\nForward-only.\n<!-- red-main-handoff:end -->",
+    "jobs": [
+      {"name": "lint", "conclusion": "failure", "steps": [
+        {"name": "Gate 12 — tokens", "conclusion": "failure"},
+        {"name": "Gate 47 — verify comment pointers", "conclusion": "failure"}
+      ]}
+    ],
+    "run_url": "https://github.com/example/repo/actions/runs/103",
+    "head": "ddd",
+    "last_green_head": "aaa",
+    "commits": ["ddd", "bbb", "ccc", "aaa"]
+  },
+  "expected": {
+    "title": "Default branch is red: Gate 47, Gate 12",
+    "gates": ["gate:Gate 47", "gate:Gate 12"],
+    "body_contains": ["- https://github.com/example/repo/actions/runs/101\n- https://github.com/example/repo/actions/runs/103\n", "suspect: bbb, ddd\n", "since-last-green: bbb, ccc, ddd\n"]
+  }
+}

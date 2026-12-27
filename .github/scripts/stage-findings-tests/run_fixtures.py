@@ -504,7 +504,11 @@ esac
 
 
 def run_post_in_flight(tmp, items, comments, comment_rc="0", api_rc="0"):
-    state_file = os.path.join(tmp, "state.json")
+    # The step rewrites state at the literal $RUNNER_TEMP/wc-stage-findings/
+    # state.json (so the untrusted-checkout gate resolves the target), and
+    # run_step passes tmp as RUNNER_TEMP: keep the state file there.
+    os.makedirs(os.path.join(tmp, "wc-stage-findings"), exist_ok=True)
+    state_file = os.path.join(tmp, "wc-stage-findings", "state.json")
     items_file = os.path.join(tmp, "lifecycle-items.json")
     with open(items_file, "w", encoding="utf-8") as fh:
         json.dump(items, fh)
@@ -1435,7 +1439,8 @@ def case_api_failure_preserves_finding_text_and_exits_zero():
     # summary" folds into $GITHUB_STEP_SUMMARY, a markdown file the
     # runner never parses as commands.
     tmp2 = tempfile.mkdtemp(prefix="wc-sf-apifail-record-")
-    state_file = os.path.join(tmp2, "state.json")
+    os.makedirs(os.path.join(tmp2, "wc-stage-findings"), exist_ok=True)
+    state_file = os.path.join(tmp2, "wc-stage-findings", "state.json")
     with open(state_file, "w", encoding="utf-8") as fh:
         json.dump({"disabled": False, "proposed": 1, "dropped_malformed": [],
                   "dropped_cap": 0, "filed": 0, "appended": 0,
@@ -1766,7 +1771,8 @@ def case_routed_task_files_despite_citing_only_tasks_md():
 def run_record(tmp, issue_number, action_taken, lifecycle_issue_number,
               title="t", what="w", stage="implement",
               created_phrase=None, commented_phrase=None):
-    state_file = os.path.join(tmp, "state.json")
+    os.makedirs(os.path.join(tmp, "wc-stage-findings"), exist_ok=True)
+    state_file = os.path.join(tmp, "wc-stage-findings", "state.json")
     with open(state_file, "w", encoding="utf-8") as fh:
         json.dump({"disabled": False, "proposed": 1, "dropped_malformed": [],
                   "dropped_cap": 0, "filed": 0, "appended": 0,

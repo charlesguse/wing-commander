@@ -26,6 +26,11 @@ from collections import namedtuple
 # module's module-level imports (_script_import_graph()), and board-loop's
 # prove job must reach this module.
 from wc_repo_files import repo_files
+# Top level for the same reason: a workflow's step bodies that moved into
+# step scripts (board-loop.yml's select job) are scanned back in place, so
+# the helpers they call still reach the workflow, and the step script
+# itself is an edge of the workflow (and job) that runs it.
+from wc_workflow_step_scripts import STEP_SCRIPT_DIR, read_workflow_text, step_script_calls
 
 # One definition of a waiver row, shared by verify-board-prove.py and
 # verify-proof-list.py (tables are passed to checks as parameters, Gate 124).
@@ -372,8 +377,7 @@ def scan_dispatchable_and_uses_graph(workflows_dir):
         if not name.endswith((".yml", ".yaml")):
             continue
         path = "{0}/{1}".format(workflows_dir, name)
-        with open(path, encoding="utf-8") as fh:
-            text = fh.read()
+        text = read_workflow_text(path)
         doc = _yaml_doc(text)
         if doc is None:
             continue
@@ -403,10 +407,18 @@ def scan_dispatchable_and_uses_graph(workflows_dir):
                 with open(action_path, encoding="utf-8") as fh:
                     script_imports |= _resolve_script_imports(fh.read())
         referenced |= _close_script_imports(script_imports, script_graph)
+        with open(path, encoding="utf-8") as fh:
+            referenced |= _step_script_paths(fh.read())
 
         uses_graph[path] = sorted(referenced)
 
     return sorted(dispatchable), uses_graph
+
+
+def _step_script_paths(text):
+    """The repo-relative step scripts (wc_workflow_step_scripts.py) TEXT calls."""
+    return {"{0}/{1}".format(STEP_SCRIPT_DIR.replace(os.sep, "/"), name)
+            for _line, name in step_script_calls(text)}
 
 
 def _composite_files(directory):
@@ -444,10 +456,11 @@ def scan_job_uses_graph(workflow_path):
     than either function carrying its own copy of that resolution.
 
     Returns {job_name: sorted(referenced_paths)}."""
-    with open(workflow_path, encoding="utf-8") as fh:
-        text = fh.read()
+    text = read_workflow_text(workflow_path)
     doc = yaml.safe_load(text) or {}
     jobs = doc.get("jobs") or {}
+    with open(workflow_path, encoding="utf-8") as fh:
+        raw_jobs = (yaml.safe_load(fh) or {}).get("jobs") or {}
     # Module-level imports only -- see _script_import_graph().
     script_graph = _script_import_graph(nested=False)
 
@@ -475,6 +488,10 @@ def scan_job_uses_graph(workflow_path):
                 with open(action_path, encoding="utf-8") as fh:
                     script_imports |= _resolve_script_imports(fh.read())
         referenced |= _close_script_imports(script_imports, script_graph)
+
+        referenced |= _step_script_paths("\n".join(
+            "run: {0}".format(step.get("run") or "") for step in ((raw_jobs.get(job_name) or {}).get("steps") or [])
+            if isinstance(step, dict)))
 
         key = "prove" if job_name in ("prove-gate", "prove") else job_name
         graph.setdefault(key, set()).update(referenced)
@@ -752,13 +769,77 @@ def directed_proof_group_busy(run_list_json, own_run_id=None):
 
 OUTCOME_REASONS = (
     "group-busy", "not-started", "unfinished", "displaced", "uncorrelated",
-    "no-target", "nothing-reaches", "success", "failure",
+    "no-target", "nothing-reaches", "success", "failure", "excluded",
 )
+# specs/141-merge-candidate-redrive: reasons only the merge re-drive step
+# (merge_redrive.py) gives for a run it chose not to dispatch.
+MERGE_REDRIVE_REASONS = ("paused", "agent-bearing", "not-dispatchable-unattended")
+
+DRIVER_BOARD_LOOP = "board-loop"
+DRIVER_MERGE_REDRIVE = "merge-redrive"
+# The ownership rule's one home is board-loop.yml's top-level env:
+# BOARD_PR_OWNED_JQ (the filter prove-gate enters prove by); merge_driver()
+# runs that program, never a re-typed copy (round-3 review of #1526).
+BOARD_LOOP_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    WORKFLOWS_DIR, "board-loop.yml")
+
+
+def board_pr_owned_jq(path=None):
+    """board-loop.yml's BOARD_PR_OWNED_JQ program; loud when it is gone."""
+    with open(path or BOARD_LOOP_PATH, encoding="utf-8") as fh:
+        prog = ((yaml.safe_load(fh) or {}).get("env") or {}).get("BOARD_PR_OWNED_JQ")
+    if not prog:
+        raise RuntimeError("board-loop.yml's top-level env: has no BOARD_PR_OWNED_JQ")
+    return prog
+
+
+def merge_driver(pr, repo, owned_jq=None):
+    """Who re-drives a merge (specs/141 FR-003), read by both the board
+    loop's prove step (through BOARD_PR_OWNED_JQ) and merge_redrive.py so no
+    merge is driven twice. `pr` is a REST pulls payload (`labels`,
+    `head.repo.full_name`). A merge BOARD_PR_OWNED_JQ owns is the board
+    loop's; every other merge is the merge re-drive step's. `owned_jq`
+    replaces the program (the gate's mutations); a jq failure is loud."""
+    import subprocess
+    prog = owned_jq or board_pr_owned_jq()
+    out = subprocess.run(["jq", "-r", "--arg", "repo", repo or "", prog],
+                         input=json.dumps(pr or {}), capture_output=True, text=True, check=True)
+    return DRIVER_BOARD_LOOP if out.stdout.strip() == "true" else DRIVER_MERGE_REDRIVE
+
+
+def directed_run_effect(stand_down_reason):
+    """specs/148-directed-run-exclusion FR-005/FR-006: what the prove step
+    records when the directed run it dispatched stood down on an excluded
+    target (`stand_down_reason`: the reason from the directed-stand-down
+    artifact -- the exclusion reason, or "unreadable" when
+    directed-admission could not read the issue). The issue stays open, nothing is proven, the outcome is not
+    recoverable, and prove never removes board:stalled itself."""
+    reason = stand_down_reason or "unreadable"
+    if reason == "board:stalled":
+        why = ("the issue carries `board:stalled`; remove that label and re-dispatch "
+               "the proof run (prove never removes it)")
+    elif reason == "unreadable":
+        why = "the target issue could not be read"
+    elif reason == "not-recorded":
+        why = "the target issue was read and excluded, but the stand-down record named no reason"
+    else:
+        why = f"the target issue is excluded from the board ({reason})"
+    return {
+        "issue_open": True,
+        "marker_step": "prove",
+        "outcome_reason": "excluded",
+        "metrics_label": "proof: not proven, target excluded",
+        "recoverable": False,
+        "comment": ("Not proven: the directed proof run stood down without acting -- "
+                    f"{why}. The proof did not run. This issue stays open."),
+    }
 
 
 def outcome_reason(group_busy, redrive_workflow, directed_stage_value,
-                    conclusion, disambiguated_reason):
-    """contracts/proof-outcome-taxonomy.md's eight-reason table (research.md
+                    conclusion, disambiguated_reason,
+                    stand_down_reason=None):
+    """contracts/proof-outcome-taxonomy.md's nine-reason table (research.md
     D6), computed in one place rather than a workflow `run:` block's own
     shell `if`/`elif` chain (Principle IX) -- the judgment gates whether an
     issue closes, a durable action.
@@ -783,6 +864,14 @@ def outcome_reason(group_busy, redrive_workflow, directed_stage_value,
         return "nothing-reaches"
     if redrive_workflow == "board-loop.yml" and not directed_stage_value:
         return "no-target"
+    # specs/148 FR-005: a directed run whose directed-admission stood down
+    # (a directed-stand-down artifact: an excluded target, or `unreadable`)
+    # never proved anything -- whatever the run concluded, it must not read
+    # as success or as a plain failure. Only that artifact says so: a
+    # directed-admission that failed for any other cause (checkout, token)
+    # wrote none and stays a plain, recoverable `failure`.
+    if conclusion in ("success", "failure") and stand_down_reason:
+        return "excluded"
     if conclusion in ("success", "failure"):
         return conclusion
     return disambiguated_reason

@@ -85,10 +85,14 @@ FOUR WAYS TO FIX A VIOLATION, ALL IN USE HERE
 Usage: python3 .github/scripts/verify-gate-24.py
 """
 import glob
+import os
 import re
 import sys
 
 import yaml
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from wc_workflow_step_scripts import inline_step_bodies  # noqa: E402
 
 WORKFLOWS_GLOB = ".github/workflows/*.yml"
 PROTECTED_RE = re.compile(r"always\s*\(\s*\)|!\s*cancelled\s*\(\s*\)"
@@ -281,6 +285,8 @@ def main():
     for path in paths:
         try:
             wf = yaml.load(open(path, encoding="utf-8"), Loader=LineLoader) or {}
+            # A step body that moved into a step script is read back in place.
+            inline_step_bodies(wf, path)
         except yaml.YAMLError as exc:
             # Not a bare `continue`: an unreadable workflow is an unchecked
             # workflow, which is how a file stops being covered without

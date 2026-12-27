@@ -51,7 +51,9 @@ action names compared case-insensitively:
     saves one; so does an expression, which this gate cannot evaluate.
 
 The rule reads the `uses:` and `with:` of steps in this repository's own
-files. It does not read `run:` steps, or the steps inside an external
+files. It also fails a `run:` script that names type=gha, ACTIONS_CACHE_URL,
+ACTIONS_RESULTS_URL or actions/cache literally; a script that builds the
+name at run time passes. It does not read the steps inside an external
 composite action.
 
 WHY A COMMITTED TABLE, NOT A LIVE READ
@@ -60,7 +62,9 @@ The PR-time lint job runs offline, and a gate whose answer depends on the
 network is a gate that flakes. The table makes the claim reviewable in the
 diff: a bump has to change a row, and the row says what the bump buys.
 `--check-remote` re-reads every row from GitHub with `gh api` and fails on
-a wrong one; run it when you add or change a row.
+a wrong one. It also reads each composite's nested `uses:` and their
+runtimes, and fails on a deprecated one that the composite's own
+`runs.using` hides. Run it when you add or change a row.
 
 Usage:
     python3 .github/scripts/verify-action-runtime-pins.py
@@ -92,6 +96,10 @@ CACHE_ACTION = "actions/cache"
 SETUP_CACHE_INPUTS = {"astral-sh/setup-uv": "enable-cache"}
 GHA_CACHE_BACKEND = "type=gha"
 BUILDX_CACHE_INPUTS = ("cache-from", "cache-to")
+# Literal markers of the Actions cache in a `run:` script: the backend name,
+# the runner's cache service URLs, and the cache action's path.
+RUN_CACHE_MARKERS = (GHA_CACHE_BACKEND, "actions_cache_url",
+                     "actions_results_url", CACHE_ACTION)
 
 
 def cache_problem(uses, with_):
@@ -130,6 +138,19 @@ def cache_problem(uses, with_):
     return ("leaves {0} at {1}, so it restores and saves an Actions cache; "
             "set {0}: false".format(
                 key, "its default" if value is None else repr(value)))
+
+
+def run_cache_problem(script):
+    """-> why this `run:` script reaches the Actions cache, or None. Only
+    the literal markers: a script that builds the name at run time passes."""
+    if not isinstance(script, str):
+        return None
+    text = script.lower()
+    for marker in RUN_CACHE_MARKERS:
+        if marker in text:
+            return ("has a run: script that names {0}, which reaches the "
+                    "Actions cache".format(marker))
+    return None
 
 
 def _rel(root, path):
@@ -188,6 +209,11 @@ def discover(root="."):
                             "unchecked.".format(rel, e))
             continue
         for job, step in _steps_of(doc, is_composite):
+            why = run_cache_problem(step.get("run"))
+            if why:
+                failures.append(
+                    "{0}:{1} {2}. No workflow or composite here keeps an "
+                    "Actions cache.".format(rel, job, why))
             uses = step.get("uses")
             if is_action_pin(uses):
                 found.setdefault(uses.strip(), []).append(
@@ -289,8 +315,9 @@ def run(root="."):
     return found, failures + evaluate(found, pins, waivers)
 
 
-def remote_runtime(pin):
-    """runs.using of the action at that ref, read with gh api."""
+def remote_action(pin):
+    """The parsed action.yml of the action at that ref, read with gh api,
+    or None when it cannot be read."""
     target, ref = pin.split("@", 1)
     parts = target.split("/")
     repo, sub = "/".join(parts[:2]), "/".join(parts[2:])
@@ -302,9 +329,56 @@ def remote_runtime(pin):
             capture_output=True, text=True)
         if proc.returncode == 0 and proc.stdout.strip():
             text = base64.b64decode(proc.stdout.strip()).decode("utf-8")
-            runs = (yaml.safe_load(text) or {}).get("runs") or {}
-            return str(runs.get("using", "")).strip()
+            doc = yaml.safe_load(text)
+            return doc if isinstance(doc, dict) else {}
     return None
+
+
+def _using(doc):
+    runs = doc.get("runs")
+    runs = runs if isinstance(runs, dict) else {}
+    return str(runs.get("using", "")).strip()
+
+
+def remote_runtime(pin):
+    """runs.using of the action at that ref, read with gh api."""
+    doc = remote_action(pin)
+    return None if doc is None else _using(doc)
+
+
+def nested_problems(pin, doc, seen=None, via=None):
+    """A composite action's own `runs.using` says nothing about the actions
+    its steps use, so a node20 pin nested inside it passes the table. Read
+    each nested external `uses:` and its runtime, recursively; -> failures
+    for a nested pin with a deprecated, unknown or unreadable runtime."""
+    seen = set() if seen is None else seen
+    via = via or pin
+    failures = []
+    if _using(doc) != "composite":
+        return failures
+    for _, step in _steps_of(doc, True):
+        uses = step.get("uses")
+        if not is_action_pin(uses):
+            continue
+        uses = uses.strip()
+        if uses in seen:
+            continue
+        seen.add(uses)
+        sub = remote_action(uses)
+        if sub is None:
+            failures.append("{0}: nested in {1}, could not read its "
+                            "action.yml.".format(uses, via))
+            continue
+        runtime = _using(sub)
+        if runtime in DEPRECATED or runtime not in KNOWN:
+            failures.append(
+                "{0}: nested in {1}, targets {2!r}, a deprecated or unknown "
+                "runtime that Gate 170's table cannot see.".format(
+                    uses, via, runtime))
+        else:
+            print("ok  {0}: {1} (nested in {2})".format(uses, runtime, via))
+        failures += nested_problems(uses, sub, seen, via + " > " + uses)
+    return failures
 
 
 def check_remote(root="."):
@@ -312,7 +386,8 @@ def check_remote(root="."):
     if pins is None:
         return failures
     for pin, runtime in sorted(pins.items()):
-        actual = remote_runtime(pin)
+        doc = remote_action(pin)
+        actual = None if doc is None else _using(doc)
         if actual is None:
             failures.append("{0}: could not read its action.yml.".format(pin))
         elif actual != runtime:
@@ -320,6 +395,7 @@ def check_remote(root="."):
                             "{3!r}.".format(pin, PINS_PATH, runtime, actual))
         else:
             print("ok  {0}: {1}".format(pin, actual))
+            failures += nested_problems(pin, doc)
     return failures
 
 
@@ -538,6 +614,44 @@ def self_test():
          ["actions/checkout@v5",
           with_lines(bpa, cache_from="type=registry,ref=r/c:cache")],
          bpa_pins, bpa_waiver, None)
+
+    for label, script, expect in (
+            ("a run: script naming type=gha fails",
+             "docker buildx build --cache-to type=gha .", True),
+            ("a run: script reading ACTIONS_CACHE_URL fails (any case)",
+             "curl $actions_cache_url", True),
+            ("an ordinary run: script passes", "echo hi", False),
+            ("a missing run: passes", None, False)):
+        ok = bool(run_cache_problem(script)) == expect
+        results.append(ok)
+        print("[{0}] {1}".format("ok" if ok else "FAIL", label))
+
+    # --check-remote reads the actions a composite nests (stubbed reader).
+    docs = {
+        "o/comp@v1": {"runs": {"using": "composite", "steps": [
+            {"uses": "o/old@v1"}, {"uses": "./local"}, {"run": "x"}]}},
+        "o/old@v1": {"runs": {"using": "node20"}},
+        "o/new@v1": {"runs": {"using": "node24"}},
+    }
+    real = globals()["remote_action"]
+    globals()["remote_action"] = lambda pin: docs.get(pin)
+    try:
+        bad = nested_problems("o/comp@v1", docs["o/comp@v1"])
+        docs["o/comp@v1"]["runs"]["steps"][0]["uses"] = "o/new@v1"
+        good_nested = nested_problems("o/comp@v1", docs["o/comp@v1"])
+        docs["o/comp@v1"]["runs"]["steps"][0]["uses"] = "o/gone@v1"
+        gone = nested_problems("o/comp@v1", docs["o/comp@v1"])
+    finally:
+        globals()["remote_action"] = real
+    for label, ok in (
+            ("a node20 pin nested in a composite is reported by "
+             "--check-remote", len(bad) == 1 and "o/old@v1" in bad[0]
+             and "nested in o/comp@v1" in bad[0]),
+            ("a node24 nested pin passes --check-remote", not good_nested),
+            ("an unreadable nested pin is reported",
+             len(gone) == 1 and "could not read" in gone[0])):
+        results.append(ok)
+        print("[{0}] {1}".format("ok" if ok else "FAIL", label))
 
     # SC-010 / FR-017a: the update automation's rewrite (wc_action_pins.py,
     # the one home of that rewrite) applied to a copy of the shipped tree --

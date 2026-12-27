@@ -1,0 +1,8 @@
+{
+  "op": "line-item",
+  "body": "- [ ] other line\n",
+  "extra_comments": [
+    {"body": "<!-- wing-commander-line-marker id=bl-0a1b2c3e option=opt-a answer=4002 held=false text={KEY:other line} -->"}
+  ],
+  "expect": {"restore": [], "withdrawn": ["bl-0a1b2c3e"]}
+}

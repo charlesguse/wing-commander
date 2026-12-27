@@ -1,0 +1,5 @@
+{
+  "fn": "outcome",
+  "input": {"run": {"event": "push", "head_branch": "spec/001-x", "run_attempt": 2, "conclusion": "failure"}, "open_issue": null},
+  "expected": {"summary": "ignored", "rerun": false, "file": false, "update": false, "dispatch": false}
+}

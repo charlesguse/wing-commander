@@ -110,45 +110,14 @@ def announcement_conditions_problems(doc):
     return problems
 
 
-def _evaluate_with(files=None, files_error=False, constitution="names"):
-    """Runs evaluate() with gh stubbed: a clear head, a clean round at it,
-    `files` as the pull's REST file list (whole), or a failed file read."""
-    files = [{"filename": "a.py"}] if files is None else files
-    head = "aaaa111"
-    view = {"headRefOid": head, "mergeable": "MERGEABLE",
-            "statusCheckRollup": [{"name": "lint", "workflowName": "lint · workflows",
-                                   "conclusion": "SUCCESS"}]}
-
-    class _Proc(object):
-        def __init__(self, stdout):
-            self.stdout = stdout
-
-    def fake_run(args, **_kwargs):
-        if "reviews" in args:
-            return _Proc(json.dumps({"reviews": []}))
-        return _Proc(json.dumps(view))
-
-    register = lifecycle_merge_preconditions._register
-    saved = (lifecycle_merge_preconditions.subprocess.run,
-             register.fetch_files, register.fetch_constitution)
-
-    def fake_files(_repo, _pr):
-        if files_error:
-            raise subprocess.CalledProcessError(1, ["gh"], stderr="HTTP 502")
-        return {"files": [register.file_entry(f) for f in files],
-                "counts": {"files": len(files), "head_sha": head}}
-
-    lifecycle_merge_preconditions.subprocess.run = fake_run
-    register.fetch_files = fake_files
-    register.fetch_constitution = lambda _repo: (
-        X_NAMES_REGISTER if constitution == "names" else constitution)
-    try:
-        return lifecycle_merge_preconditions.evaluate(
-            "7", {"round": 1, "head_sha": head, "outcome": "clean",
-                  "findings_open": 0}, False, "bot", repo="example/example")
-    finally:
-        (lifecycle_merge_preconditions.subprocess.run,
-         register.fetch_files, register.fetch_constitution) = saved
+def _evaluate_with(outcome="pass", reason="", kind="final", paused=False):
+    """Runs evaluate() with the fresh verdict stubbed (spec 147 FR-002: the
+    merge decides solely from it; its conditions, the register's among
+    them, are checked by verify-merge-evidence.py)."""
+    fresh = {"outcome": outcome, "reason": reason, "read_at": "2026-12-04T00:00:00Z",
+             "verdict": None if outcome == "no-verdict" else {"head": "aaaa111", "kind": kind, "conditions": []}}
+    return lifecycle_merge_preconditions.evaluate(
+        "7", paused, "bot", repo="example/example", fresh_verdict=lambda *_args, **_kw: fresh)
 
 
 def _fetch_files_with_heads(heads, changed_files=1, names=("a.py",)):
@@ -413,7 +382,7 @@ BOT = "wing-commander-bot[bot]"
 def _marker_comment(round_, created, login=BOT, kind="Bot"):
     from wc_lifecycle_review_marker import write_marker
     body = "round {0}\n\n{1}".format(round_, write_marker(
-        round_, "sha{0}".format(round_), "findings", 1, [], [], created))
+        round_, "sha{0}".format(round_), "findings", 1, created))
     return {"id": round_, "created_at": created, "body": body,
             "user": {"login": login, "type": kind}}
 
@@ -663,8 +632,7 @@ X_NAMES_REGISTER = ("### X. Bounded Autonomy\n\nThe pull request does not "
 
 def _clear_gate():
     return {"round": 1, "head_sha": "aaaa111", "outcome": "clean",
-            "findings_open": 0, "folded_fingerprints": [],
-            "filed_fingerprints": [], "updated_at": None}
+            "findings_open": 0, "updated_at": None}
 
 
 def self_test():
@@ -763,21 +731,19 @@ def self_test():
 
     # The runtime wrapper: the file list is read fresh after the head, and a
     # failed read fails the register condition by name, never the step.
-    check("evaluate-unreadable-file-list-refuses-by-name",
-          _evaluate_with(files_error=True)["unmet_reason"]
-          == "decided_alert_register_untouched",
-          "got {0!r}".format(_evaluate_with(files_error=True)))
-    check("evaluate-unreadable-constitution-refuses-by-name",
-          _evaluate_with(constitution=None)["unmet_reason"]
-          == "principle_x_names_register",
-          "got {0!r}".format(_evaluate_with(constitution=None)))
-    check("evaluate-whole-list-and-named-refusal-merges",
+    check("evaluate-no-verdict-refuses-by-name",
+          _evaluate_with(outcome="no-verdict", reason="unreadable")["unmet_reason"] == "no_verdict",
+          "got {0!r}".format(_evaluate_with(outcome="no-verdict")))
+    check("evaluate-unmet-verdict-names-its-first-unmet-condition",
+          _evaluate_with(outcome="unmet", reason="decided_alert_register_untouched")["unmet_reason"]
+          == "decided_alert_register_untouched")
+    check("evaluate-passing-verdict-merges",
           _evaluate_with()["may_merge"] is True,
           "got {0!r}".format(_evaluate_with()))
-    check("evaluate-register-in-fresh-list-refuses",
-          _evaluate_with(files=[{"filename": "docs/x.md"},
-                                {"filename": REGISTER_PATH}])["unmet_reason"]
-          == "decided_alert_register_untouched")
+    check("evaluate-kill-switch-stays-in-the-merger",
+          _evaluate_with(paused=True)["unmet_reason"] == "kill_switch_clear")
+    check("evaluate-verdict-of-another-kind-refuses",
+          _evaluate_with(kind="board-fix")["may_merge"] is False)
 
     # The announcement lists the conditions from the preconditions step's
     # own output (CONDITIONS), never a hand-typed copy that drifts.
@@ -801,14 +767,35 @@ def self_test():
         {"headRefOid": "x", "statusCheckRollup": [],
          "mergeable": "CONFLICTING"},
         {"round": 1, "head_sha": "other", "outcome": "findings",
-         "findings_open": 3, "folded_fingerprints": [],
-         "filed_fingerprints": [], "updated_at": None},
+         "findings_open": 3, "updated_at": None},
         True,
         [{"author": {"login": "a-maintainer"}, "state": "CHANGES_REQUESTED"}],
         "wing-commander-bot")
     check("first-failing-condition-only", got["unmet_reason"] == "checks_green",
           "got {0!r}".format(got))
     check("not-merging-when-any-condition-fails", got["may_merge"] is False)
+
+    # specs/144-exact-head-evidence FR-004: a SKIPPED `lint` aggregate did
+    # not run the suite, so the merge gate refuses it; a SKIPPED entry beside
+    # a real success is passed over.
+    lint_skipped = {"name": "lint", "workflowName": "lint · workflows",
+                    "conclusion": "SKIPPED", "status": "COMPLETED",
+                    "detailsUrl": "https://github.com/o/r/actions/runs/1/job/1",
+                    "startedAt": "2026-01-01T00:00:00Z"}
+    lint_ok = dict(lint_skipped, conclusion="SUCCESS",
+                   detailsUrl="https://github.com/o/r/actions/runs/2/job/2",
+                   startedAt="2026-01-01T00:05:00Z")
+    got = evaluate_from_snapshot(
+        dict(_clear_snapshot(), statusCheckRollup=[lint_skipped]),
+        _clear_gate(), False, [], "bot", constitution_text=X_NAMES_REGISTER)
+    check("only-skipped-lint-refuses-the-merge",
+          got["may_merge"] is False and got["unmet_reason"] in ("checks_green", "gate_suite_green"),
+          "got {0!r}".format(got))
+    got = evaluate_from_snapshot(
+        dict(_clear_snapshot(), statusCheckRollup=[lint_skipped, lint_ok]),
+        _clear_gate(), False, [], "bot", constitution_text=X_NAMES_REGISTER)
+    check("skipped-beside-success-is-passed-over",
+          got["may_merge"] is True, "got {0!r}".format(got))
 
     # A review_gate that has never run is not a clean round at this head --
     # never a crash, and never a merge.
@@ -965,7 +952,7 @@ def self_test():
     # pipefail dropped from select's and review's reader steps.
     for job_id, step_name in (
             ("select", "Fetch open PRs and select the next lifecycle review candidate"),
-            ("review", "Gather review inputs (diff, commit messages, PR title/body)")):
+            ("review", "Read the review_gate marker")):
         doc = copy.deepcopy(shipped)
         hit = 0
         for step in doc["jobs"][job_id]["steps"]:

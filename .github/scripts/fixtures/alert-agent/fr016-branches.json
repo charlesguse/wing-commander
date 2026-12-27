@@ -1,0 +1,18 @@
+{
+  "listing failure": {"test": "test_alert_proposals_jobs.py::test_listing_failure_is_visible"},
+  "malformed agent output": {"test": "test_alert_proposals_jobs.py::test_missing_and_malformed_are_failures"},
+  "out-of-shape proposal": {"test": "test_alert_proposals_jobs.py::test_out_of_shape_settles"},
+  "rules-file proposal": {"test": "test_alert_proposal.py::test_rules_files_refused"},
+  "workflow-file remediation held": {"test": "test_alert_proposals_jobs.py::test_workflow_remediation_held"},
+  "failing-precondition register proposal": {"test": "test_alert_proposals_jobs.py::test_register_needs_passing_precondition"},
+  "duplicate proposal": {"test": "test_alert_class.py::test_open_proposal_skipped"},
+  "closed draft recorded settled": {"test": "test_alert_class.py::test_closed_draft_recorded_settled"},
+  "settled class skipped": {"test": "test_alert_class.py::test_settled_skipped_until_fingerprint_changes"},
+  "settled class re-diagnosed on fingerprint change": {"test": "test_alert_class.py::test_new_fingerprint_drops_old_entry"},
+  "model failure unsuccessful and retried once": {"test": "test_alert_class.py::test_first_failure_failed_second_settled", "workflow": "Fail loud on non-healthy agent verdict"},
+  "shape refusal settled at once": {"test": "test_alert_class.py::test_shape_refusal_settles_at_once"},
+  "second failure settled": {"test": "test_alert_proposals_jobs.py::test_failure_twice_settles_and_summary_has_no_number"},
+  "class cap reached": {"test": "test_alert_class.py::test_cap_of_ten"},
+  "kill switch set": {"test": "test_alert_proposals_jobs.py::test_paused_writes_empty"},
+  "non-main dispatch": {"workflow": "Refuse a run off the default branch"}
+}

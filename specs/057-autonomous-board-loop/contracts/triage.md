@@ -37,7 +37,7 @@ def triage(issue: dict, cited_run: str | None) -> TriageVerdict:
     it did not itself read. See data-model.md "Triage Verdict"."""
 ```
 
-## Close grounds (FR-012) — exactly two
+## Close grounds (FR-012) — two from the agent's evidence, one from the default branch
 
 1. **Rate limit**: `check_rate_limit()` returns non-None →
    `outcome: closed, ground: rate_limit`. Comment quotes the record's own
@@ -45,6 +45,16 @@ def triage(issue: dict, cited_run: str | None) -> TriageVerdict:
 2. **Action bump**: `check_action_bump()` returns non-None →
    `outcome: closed, ground: action_bump`. Comment names both pins
    compared (FR-013).
+
+A third, deterministic ground was added by specs/140-red-main-board-handoff
+(FR-011):
+
+3. **Red default branch now green**: `check_red_main_green()` returns
+   non-None → `outcome: closed, ground: red_main_green`. It applies only to
+   a `red-main` item, needs no cited run, and holds when the latest
+   completed default-branch suite run is green for every `gates:` entry of
+   the item; the comment cites that run. An unreadable or still-red latest
+   run never closes the item.
 
 Any other agent-proposed close reason (including "already fixed on
 `main`") is **not** a close ground: the loop records the proposal and

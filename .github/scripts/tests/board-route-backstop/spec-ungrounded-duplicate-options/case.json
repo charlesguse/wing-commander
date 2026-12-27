@@ -1,0 +1,24 @@
+{
+  "agent_proposal": "spec",
+  "board_max_files": 6,
+  "board_max_lines": 120,
+  "measure": {
+    "over_threshold": false,
+    "files": 0,
+    "lines": 0
+  },
+  "diff_paths": [],
+  "diff_text": "",
+  "_note": "Two options that are the same option (case and spacing aside) are one option.",
+  "grounds": {
+    "trade-off": [
+      "Stall with a reason",
+      "stall  with a reason"
+    ]
+  },
+  "expected": {
+    "backstop_verdict": "fix",
+    "reason": "spec_ungrounded",
+    "spec_refused": true
+  }
+}

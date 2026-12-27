@@ -1,0 +1,45 @@
+{
+  "_note": "SC-001 replay corpus (research R9). Each entry is a backlog line whose route proposal offered options; a `vet` block stands in for the size and contract backstops on that option's drafted diff (the drafted diff is the one file named by its path). expected is the backstop verdict: fix-one-decision when at least two options pass, else spec with reason one_decision_options_failed.",
+  "board_max_files": 3,
+  "board_max_lines": 40,
+  "entries": [
+    {"line": "#1204", "expected": "fix-one-decision",
+     "options": [
+       {"key": "tighten", "summary": "Tighten the check", "implications": "Rejects more inputs.",
+        "draft_path": "scripts/a1204.py", "vet": {"over_threshold": false, "widened": false}},
+       {"key": "relax", "summary": "Relax the check", "implications": "Accepts more inputs.",
+        "draft_path": "scripts/b1204.py", "vet": {"over_threshold": false, "widened": false}}]},
+    {"line": "#1209", "expected": "fix-one-decision",
+     "options": [
+       {"key": "keep", "summary": "Keep the wording", "implications": "No behaviour change.",
+        "draft_path": "docs/a1209.md", "vet": {"over_threshold": false, "widened": false}},
+       {"key": "reword", "summary": "Reword it", "implications": "Gate text changes.",
+        "draft_path": "docs/b1209.md", "vet": {"over_threshold": false, "widened": false}},
+       {"key": "rewrite", "summary": "Rewrite the section", "implications": "Large diff.",
+        "draft_path": "docs/c1209.md", "vet": {"over_threshold": true, "widened": false}}]},
+    {"line": "#1210", "expected": "fix-one-decision",
+     "options": [
+       {"key": "warn", "summary": "Warn only", "implications": "Never fails the run.",
+        "draft_path": "scripts/a1210.py", "vet": {"over_threshold": false, "widened": false}},
+       {"key": "fail", "summary": "Fail the run", "implications": "Red gate on drift.",
+        "draft_path": "scripts/b1210.py", "vet": {"over_threshold": false, "widened": false}}]},
+    {"line": "#1211", "expected": "fix-one-decision",
+     "options": [
+       {"key": "one-home", "summary": "Move to the shared helper", "implications": "One place to edit.",
+        "draft_path": "scripts/a1211.py", "vet": {"over_threshold": false, "widened": false}},
+       {"key": "leave", "summary": "Leave both copies", "implications": "Drift risk.",
+        "draft_path": "scripts/b1211.py", "vet": {"over_threshold": false, "widened": false}}]},
+    {"line": "#1174", "expected": "spec", "reason": "one_decision_options_failed",
+     "options": [
+       {"key": "a", "summary": "Widen the input", "implications": "Published contract changes.",
+        "draft_path": "actions/a1174.yml", "vet": {"over_threshold": false, "widened": true}},
+       {"key": "b", "summary": "Add a new output", "implications": "Published contract changes.",
+        "draft_path": "actions/b1174.yml", "vet": {"over_threshold": false, "widened": true}}]},
+    {"line": "#1185", "expected": "spec", "reason": "one_decision_options_failed",
+     "options": [
+       {"key": "a", "summary": "Rework the loop", "implications": "Spans stages.",
+        "draft_path": "scripts/a1185.py", "vet": {"over_threshold": true, "widened": false}},
+       {"key": "b", "summary": "Rework it another way", "implications": "Spans stages.",
+        "draft_path": "scripts/b1185.py", "vet": {"over_threshold": false, "widened": false}}]}
+  ]
+}

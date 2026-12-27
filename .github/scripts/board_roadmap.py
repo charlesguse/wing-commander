@@ -10,7 +10,17 @@ under the Roadmap issue's "### Proposed (waiting on the owner's
 
 ("from issue #M" when the item was an issue). Every spec-proposal site
 already calls board_duplicate_disposition.py, which calls
-record_proposal() here, so there is one call site and no workflow step.
+record_proposal() here, so the board loop has one call site and no
+workflow step.
+
+pr-conversation.yml's new-functionality spin-off (`fold-target: new-spec`)
+files a `spec-proposal` too (Maintenance backlog line `bl-cd9207b6`, owner
+decision 2026-12-03), and lists it through this same record_proposal(),
+run as `board_roadmap.py --proposal N --pull-request M`. Its line reads
+"Filed by pr-conversation YYYY-MM-DD from PR #M." pr-conversation is a
+published stage and the Roadmap is this repository's own convention, so
+for that caller a repository with no Roadmap issue at all is a run-summary
+note, not a warning (`roadmap_optional`).
 
 The owner orders the Proposed list, so the line goes on a "Not yet
 ordered" sub-list directly under the header, never into that order
@@ -38,6 +48,11 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import board_backlog_edit as bbe  # noqa: E402
 import board_backlog_lines as bbl  # noqa: E402
+# `app/<slug>` (gh's GraphQL author), `<slug>[bot]` (REST) and `<slug>` name
+# the same App: board_item_marker.app_slug() is that rule's one home (code
+# review of #1481, pass 2), and not board_merge, whose imports need PyYAML
+# (pass 3).
+from board_item_marker import app_slug as _slug  # noqa: E402
 
 TITLE_PREFIX = "Roadmap"
 # Matches "### Proposed (waiting on the owner's `spec-request`)" and a
@@ -50,6 +65,8 @@ TITLE_MAX = 200
 NOT_FOUND = "no_roadmap"
 NO_HEADER = "no_header"
 NOT_OPEN = "not_open"
+NOT_PROPOSAL = "not_proposal"
+PROPOSAL_LABEL = "spec-proposal"
 HAND_EDIT = " Check the Roadmap's Proposed list and add its line by hand if it is missing."
 
 
@@ -61,8 +78,10 @@ HAND_EDIT = " Check the Roadmap's Proposed list and add its line by hand if it i
 # a line into it (code review of #1222, pass 4: passes 2 and 3 each found
 # a list shape the list-end parser misread).
 UNORDERED_RE = re.compile(r"^(?:\*\*)?Not yet ordered\b", re.IGNORECASE)
-LOOP_ITEM_RE = re.compile(r"^- #\d+: .* Filed by the board loop \d{4}-\d{2}-\d{2} from ")
-UNORDERED_LABEL = "Not yet ordered (filed by the board loop, newest first; the owner places each in the Proposed order):"
+LOOP_ITEM_RE = re.compile(r"^- #\d+: .* Filed by (?:the board loop|pr-conversation) \d{4}-\d{2}-\d{2} from ")
+UNORDERED_LABEL = "Not yet ordered (filed by the pipeline, newest first; the owner places each in the Proposed order):"
+BOARD_LOOP = "the board loop"
+PR_CONVERSATION = "pr-conversation"
 
 
 def _section(lines):
@@ -115,9 +134,14 @@ def _clean_title(title):
     return text or "(untitled)"
 
 
-def proposed_line(number, title, date, line_id=None, originating=None):
-    """The one line the loop adds for spec-proposal #number."""
-    if line_id and LINE_ID_RE.match(str(line_id)):
+def proposed_line(number, title, date, line_id=None, originating=None, pull_request=None):
+    """The one line the pipeline adds for spec-proposal #number: filed by
+    pr-conversation when `pull_request` names the PR whose conversation
+    asked for it, else by the board loop."""
+    filer = BOARD_LOOP
+    if pull_request:
+        filer, source = PR_CONVERSATION, "PR #{0}".format(int(pull_request))
+    elif line_id and LINE_ID_RE.match(str(line_id)):
         source = "Maintenance backlog line `{0}`".format(line_id)
     elif originating:
         source = "issue #{0}".format(int(originating))
@@ -125,8 +149,8 @@ def proposed_line(number, title, date, line_id=None, originating=None):
         source = "the board loop's work item"
     title = _clean_title(title)
     stop = "" if title.endswith((".", "?", "!")) else "."
-    return "- #{0}: {1}{2} Filed by the board loop {3} from {4}.".format(
-        int(number), title, stop, date, source)
+    return "- #{0}: {1}{2} Filed by {3} {4} from {5}.".format(
+        int(number), title, stop, filer, date, source)
 
 
 def add_line(body, number, line):
@@ -171,6 +195,20 @@ def _gh_text(run, args):
     return proc.stdout
 
 
+def bot_filed_proposal(run, repository, number, bot_login):
+    """True only when issue #number carries `spec-proposal` and the App
+    (`bot_login`) opened it. pr-conversation's issue number is the act
+    agent's own report, so the Roadmap is never written for an issue it
+    merely names (code review of #1481, pass 1)."""
+    import json
+    data = json.loads(_gh_text(run, [
+        "issue", "view", str(number), "-R", repository, "--json", "labels,author"]) or "{}")
+    labels = {(label or {}).get("name") for label in data.get("labels") or []}
+    author = data.get("author") or {}
+    return (PROPOSAL_LABEL in labels and author.get("is_bot") is True
+            and bool(_slug(bot_login)) and _slug(author.get("login")) == _slug(bot_login))
+
+
 def list_tracking(repository, run):
     """The open `disposition:tracking` issues, in resolve_tracking()'s shape
     -- the same read board-loop.yml's select job makes for the backlog."""
@@ -196,14 +234,21 @@ def _summary(text):
 
 
 def record_proposal(spec_number, line_id=None, originating=None, repository=None, bot_login=None,
-                    run=None, fetch=None, write=None, today=None, title=None, state=None):
+                    run=None, fetch=None, write=None, today=None, title=None, state=None,
+                    pull_request=None, roadmap_optional=False):
     """Lists spec-proposal #spec_number on the Roadmap. Returns
     (outcome, message): outcome is board_backlog_edit's APPLIED, FAILED,
     or NOT_FOUND / NO_HEADER / NOT_OPEN. Never raises; FAILED, NOT_FOUND
     and NO_HEADER are also printed as a ::warning:: and every outcome is
     written to the run summary. A proposal that is no longer open (a
-    retry reusing one the owner has since closed) is never listed."""
+    retry reusing one the owner has since closed) is never listed.
+    `pull_request` marks a pr-conversation filing (proposed_line()),
+    listed only when bot_filed_proposal() holds (else NOT_PROPOSAL, a
+    warning); with `roadmap_optional`, a repository with no open Roadmap issue at
+    all is a summary note, not a warning (an ambiguous or untrusted
+    Roadmap still warns)."""
     run = run or subprocess.run
+    quiet = False
     repository = repository or os.environ.get("GITHUB_REPOSITORY") or ""
     bot_login = bot_login if bot_login is not None else os.environ.get("BOT_LOGIN") or ""
     fetch = fetch or bbe.gh_fetch
@@ -217,10 +262,15 @@ def record_proposal(spec_number, line_id=None, originating=None, repository=None
                 "--json", "state,title", "--jq", '.state + "\\t" + .title']).strip().partition("\t")
         if roadmap is None:
             outcome, message = NOT_FOUND, "the Roadmap issue was not found ({0})".format(reason)
+            quiet = roadmap_optional and reason == "no open {0} issue".format(TITLE_PREFIX)
         elif state is not None and state.upper() != "OPEN":
             outcome, message = NOT_OPEN, "it is {0}, so it is not listed on the Roadmap".format(state.lower())
+        elif pull_request and not bot_filed_proposal(run, repository, spec_number, bot_login):
+            outcome, message = NOT_PROPOSAL, ("it is not a `{0}` issue the pipeline opened, so it is "
+                                              "not listed on the Roadmap".format(PROPOSAL_LABEL))
         else:
-            line = proposed_line(spec_number, title, today, line_id=line_id, originating=originating)
+            line = proposed_line(spec_number, title, today, line_id=line_id, originating=originating,
+                                 pull_request=pull_request)
             result = bbe.edit(roadmap, lambda b: add_line(b, spec_number, line),
                               lambda b: is_listed(b, spec_number), fetch=fetch, write=write)
             if result == bbe.APPLIED:
@@ -236,11 +286,33 @@ def record_proposal(spec_number, line_id=None, originating=None, repository=None
         # so this never claims the line is absent.
         outcome, message = bbe.FAILED, "the Roadmap update did not finish ({0})".format(
             str(exc).splitlines()[0] if str(exc) else type(exc).__name__)
-    text = "board-loop: spec-proposal #{0}: {1}.".format(spec_number, message)
-    if outcome in (bbe.APPLIED, NOT_OPEN):
+    caller = "pr-conversation" if pull_request else "board-loop"
+    text = "{0}: spec-proposal #{1}: {2}.".format(caller, spec_number, message)
+    if outcome in (bbe.APPLIED, NOT_OPEN) or (outcome == NOT_FOUND and quiet):
+        _summary(text)
+    elif outcome == NOT_PROPOSAL:
+        print("::warning::{0}".format(text), file=sys.stderr)
         _summary(text)
     else:
         text += HAND_EDIT
         print("::warning::{0}".format(text), file=sys.stderr)
         _summary(text)
     return outcome, message
+
+
+def main(argv=None):
+    """`board_roadmap.py --proposal N --pull-request M`: pr-conversation's
+    call (see the module docstring). Always exits 0: the listing is best
+    effort and never fails the leg that filed the proposal, so once its
+    arguments parse it exits 0 whatever the Roadmap update did."""
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--proposal", required=True, type=int)
+    parser.add_argument("--pull-request", required=True, type=int)
+    args = parser.parse_args(argv)
+    record_proposal(args.proposal, pull_request=args.pull_request, roadmap_optional=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

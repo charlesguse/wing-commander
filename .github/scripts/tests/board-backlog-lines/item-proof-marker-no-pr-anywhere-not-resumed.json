@@ -1,0 +1,17 @@
+{
+  "body": "- [ ] first [wc:bl-0a1b2c3d in-progress]\n- [ ] second\n",
+  "pr_states": {},
+  "active_runs": [],
+  "markers": [
+    ["prove", "bl-0a1b2c3d"]
+  ],
+  "expect": {
+    "action": "claim",
+    "text": "second",
+    "line_id": null,
+    "line_id_minted": true,
+    "recover": [],
+    "notes": ["line bl-0a1b2c3d: its newest marker is prove and none names a PR -- not resumed; a person ticks the line"]
+  },
+  "op": "line-item"
+}

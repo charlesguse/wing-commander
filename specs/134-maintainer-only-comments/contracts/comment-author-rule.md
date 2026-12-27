@@ -27,7 +27,7 @@ A stage's agent may also read the pipeline's own comments (its App's `<slug>[bot
 
 ## Relay paragraph (FR-008)
 
-- The relay paragraph is appended to the comment that asks for clarification answers, whether intake or clarify posts it, when the lifecycle issue's own `author_association` is not in the maintainer set.
+- The relay paragraph is appended to the comment that asks for clarification answers, whether intake, clarify or spec-pr-review (its owner-decision questions, whose answers clarify folds) posts it, when the lifecycle issue's own `author_association` is not in the maintainer set.
 - Its single home is `.github/actions/wing-commander-requester-relay-note`. No other file carries its text.
 - A reply from a non-maintainer is never answered.
 

@@ -1,0 +1,9 @@
+{
+  "op": "line-item",
+  "body": "- [ ] the answered line\n",
+  "extra_comments": [
+    {"by": "stranger",
+     "body": "<!-- wing-commander-line-marker id=bl-0a1b2c3d option=opt-a answer=4002 held=true text={KEY:the answered line} -->"}
+  ],
+  "expect": {"action": "claim", "restore": [], "withdrawn": []}
+}

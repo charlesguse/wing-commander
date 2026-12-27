@@ -1,0 +1,22 @@
+{
+  "extra_write_permission": {
+    "yaml": "name: x\non:\n  workflow_dispatch: {}\npermissions:\n  contents: read\njobs:\n  gather:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n      pull-requests: write\n    steps:\n      - run: echo hi\n  agent:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - run: echo hi\n  post:\n    runs-on: ubuntu-latest\n    permissions:\n      issues: write\n    steps:\n      - run: echo hi\n  staleness:\n    runs-on: ubuntu-latest\n    permissions:\n      issues: write\n    steps:\n      - run: echo hi\n",
+    "expect_problem": "pull-requests: write"
+  },
+  "agent_write_token": {
+    "yaml": "name: x\non:\n  workflow_dispatch: {}\npermissions:\n  contents: read\njobs:\n  gather:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - run: echo hi\n  agent:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n      issues: write\n    steps:\n      - run: echo hi\n  post:\n    runs-on: ubuntu-latest\n    permissions:\n      issues: write\n    steps:\n      - run: echo hi\n  staleness:\n    runs-on: ubuntu-latest\n    permissions:\n      issues: write\n    steps:\n      - run: echo hi\n",
+    "expect_problem": "agent"
+  },
+  "disallowed_write": {
+    "yaml": "name: x\non:\n  workflow_dispatch: {}\npermissions:\n  contents: read\njobs:\n  gather:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - run: gh workflow run other.yml\n  agent:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - run: echo hi\n  post:\n    runs-on: ubuntu-latest\n    permissions:\n      issues: write\n    steps:\n      - run: echo hi\n  staleness:\n    runs-on: ubuntu-latest\n    permissions:\n      issues: write\n    steps:\n      - run: echo hi\n",
+    "expect_problem": "gh workflow run"
+  },
+  "agent_write_path_rule": {
+    "yaml": "name: x\non:\n  workflow_dispatch: {}\npermissions:\n  contents: read\njobs:\n  gather:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - run: echo hi\n  agent:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - uses: ./.github/actions/wing-commander-tool-args\n        with:\n          default-allowed-tools: \"Read(./diagnosis/**),Write(/tmp/a.json)\"\n          default-disallowed-tools: \"WebFetch,Bash\"\n  post:\n    runs-on: ubuntu-latest\n    permissions:\n      issues: write\n    steps:\n      - run: echo hi\n  staleness:\n    runs-on: ubuntu-latest\n    permissions:\n      issues: write\n    steps:\n      - run: echo hi\n",
+    "expect_problem": "Write(<path>)"
+  },
+  "agent_upload_ungated": {
+    "yaml": "name: x\non:\n  workflow_dispatch: {}\npermissions:\n  contents: read\njobs:\n  gather:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - run: echo hi\n  agent:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n    steps:\n      - uses: actions/upload-artifact@v7\n        if: \"!cancelled()\"\n        with:\n          name: diagnosis-agent\n          path: x\n  post:\n    runs-on: ubuntu-latest\n    permissions:\n      issues: write\n    steps:\n      - run: echo hi\n  staleness:\n    runs-on: ubuntu-latest\n    permissions:\n      issues: write\n    steps:\n      - run: echo hi\n",
+    "expect_problem": "not conditioned on a healthy agent verdict"
+  }
+}

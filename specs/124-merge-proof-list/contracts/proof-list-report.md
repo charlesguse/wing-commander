@@ -24,7 +24,10 @@ When the status is not `built`, the `<details>` block holds only the notice.
 3. A table of every state-4 and state-5 entry: commit, PR (or "direct push"), state, and its reaching workflows. A reusable-only workflow with no in-repository caller is shown as "no runs of its own".
    - **Full form**: for state 5, per reaching workflow, the count of its finished runs by event and conclusion, and its earliest and latest run link.
    - **Names-only form**: each entry with only its reaching workflows' names, under a line saying the list was shortened to fit.
+   - **Attempt status** (specs/141-merge-candidate-redrive FR-011): each state-4 and state-5 entry also shows `attempt: candidate (<run link>)`, `attempt: set apart (<reason>)` or `attempt: none`, read from the merge re-drive step's comment marker and the board loop's prove-step notices. In the names-only form the status is the one word `candidate`, `set apart` or `none`.
+   - **Attempt counts** (both forms): `attempt candidate N · attempt set apart N · attempt none N`, named apart from the "runs set apart" count above. They count state-4 and state-5 entries only. A candidate is never a record: the five-state classification ignores any comment carrying the merge re-drive marker.
 4. No wording that says proven, not proven, passed or failed about a change.
+5. Board status adds, from the section's `candidates` list, "Candidate runs nobody has confirmed": candidates older than one day at the section's `built_at`, oldest first, each with PR, run and age.
 
 ## Content otherwise
 One line, then the date of the last good build, or "there has never been one":

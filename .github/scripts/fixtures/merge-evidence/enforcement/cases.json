@@ -1,0 +1,69 @@
+{
+  "merged_at": "2026-12-01T12:00:00Z",
+  "slug": "wing-commander-status",
+  "templates": {
+    "active": {"enforcement": "active", "bypass_actors": [], "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}}, "rules": [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "wing-commander/merge-evidence", "integration_id": 7}]}}]},
+    "bypass": {"enforcement": "active", "bypass_actors": [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}], "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}}, "rules": [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "wing-commander/merge-evidence", "integration_id": 7}]}}]},
+    "disabled": {"enforcement": "disabled", "bypass_actors": [], "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}}, "rules": [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "wing-commander/merge-evidence", "integration_id": 7}]}}]},
+    "other-branch": {"enforcement": "active", "bypass_actors": [], "conditions": {"ref_name": {"include": ["refs/heads/release"], "exclude": []}}, "rules": [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "wing-commander/merge-evidence", "integration_id": 7}]}}]},
+    "no-app": {"enforcement": "active", "bypass_actors": [], "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}}, "rules": [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "wing-commander/merge-evidence", "integration_id": 0}]}}]},
+    "other-context": {"enforcement": "active", "bypass_actors": [], "conditions": {"ref_name": {"include": ["refs/heads/main"], "exclude": []}}, "rules": [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "lint", "integration_id": 7}]}}]}
+  },
+  "status": [
+    {"name": "present", "statuses": [{"context": "wing-commander/merge-evidence", "state": "success", "creator": {"login": "wing-commander-status[bot]"}, "created_at": "2026-12-01T11:00:00Z"}], "expect": "present", "found": 1},
+    {"name": "absent", "statuses": [], "expect": "absent", "found": 0},
+    {"name": "foreign-creator", "statuses": [{"context": "wing-commander/merge-evidence", "state": "success", "creator": {"login": "someone"}, "created_at": "2026-12-01T11:00:00Z"}], "expect": "absent", "found": 1},
+    {"name": "overwritten-to-failure", "statuses": [{"context": "wing-commander/merge-evidence", "state": "failure", "creator": {"login": "wing-commander-status[bot]"}, "created_at": "2026-12-01T11:30:00Z"}, {"context": "wing-commander/merge-evidence", "state": "success", "creator": {"login": "wing-commander-status[bot]"}, "created_at": "2026-12-01T11:00:00Z"}], "expect": "absent", "found": 2},
+    {"name": "posted-after-merge", "statuses": [{"context": "wing-commander/merge-evidence", "state": "success", "creator": {"login": "wing-commander-status[bot]"}, "created_at": "2026-12-01T13:00:00Z"}], "expect": "absent", "found": 1},
+    {"name": "other-context", "statuses": [{"context": "lint", "state": "success", "creator": {"login": "wing-commander-status[bot]"}, "created_at": "2026-12-01T11:00:00Z"}], "expect": "absent", "found": 0},
+    {"name": "not-read", "statuses": null, "expect": "not read", "found": 0}
+  ],
+  "ruleset": [
+    {"name": "no-ruleset", "rulesets": [], "expect": "no ruleset"},
+    {"name": "active", "rulesets": ["active"], "expect": "active"},
+    {"name": "active-with-bypass", "rulesets": ["bypass"], "expect": "active (bypass list not empty)"},
+    {"name": "inactive", "rulesets": ["disabled"], "expect": "inactive (break-glass)"},
+    {"name": "not-read", "rulesets": null, "expect": "not read"},
+    {"name": "other-branch-only", "rulesets": ["other-branch"], "expect": "no ruleset"},
+    {"name": "other-context-only", "rulesets": ["other-context"], "expect": "no ruleset"},
+    {"name": "active-beside-inactive", "rulesets": ["disabled", "active"], "expect": "active"},
+    {"name": "integration-id-not-set", "rulesets": ["no-app"], "expect": "active (integration_id not set)"}
+  ],
+  "enforced": [
+    {"name": "both", "status": "present", "ruleset": "active", "expect": true},
+    {"name": "no-status", "status": "absent", "ruleset": "active", "expect": false},
+    {"name": "bypass", "status": "present", "ruleset": "active (bypass list not empty)", "expect": false},
+    {"name": "inactive", "status": "present", "ruleset": "inactive (break-glass)", "expect": false},
+    {"name": "ruleset-unread", "status": "present", "ruleset": "not read", "expect": false},
+    {"name": "status-unread", "status": "not read", "ruleset": "active", "expect": false}
+  ],
+  "events": {
+    "window": {"start": "2026-11-01T00:00:00Z", "end": "2026-12-04T00:00:00Z"},
+    "history": {
+      "main rule": [
+        {"updated_at": "2026-10-01T00:00:00Z", "ruleset": "active"},
+        {"updated_at": "2026-11-10T00:00:00Z", "ruleset": "disabled"},
+        {"updated_at": "2026-11-10T01:00:00Z", "ruleset": "active"},
+        {"updated_at": "2026-11-20T00:00:00Z", "ruleset": "bypass"}
+      ],
+      "narrowed rule": [
+        {"updated_at": "2026-10-01T00:00:00Z", "ruleset": "active"},
+        {"updated_at": "2026-11-15T00:00:00Z", "ruleset": "other-branch"}
+      ],
+      "context dropped": [
+        {"updated_at": "2026-10-01T00:00:00Z", "ruleset": "no-app"},
+        {"updated_at": "2026-11-16T00:00:00Z", "ruleset": "other-context"}
+      ],
+      "old rule": [
+        {"updated_at": "2026-08-01T00:00:00Z", "ruleset": "active"},
+        {"updated_at": "2026-08-02T00:00:00Z", "ruleset": "disabled"}
+      ]
+    },
+    "expect": [
+      {"at": "2026-11-10T00:00:00Z", "ruleset": "main rule", "change": "switched-off"},
+      {"at": "2026-11-15T00:00:00Z", "ruleset": "narrowed rule", "change": "requirement-removed"},
+      {"at": "2026-11-16T00:00:00Z", "ruleset": "context dropped", "change": "requirement-removed"},
+      {"at": "2026-11-20T00:00:00Z", "ruleset": "main rule", "change": "bypass-widened"}
+    ]
+  }
+}

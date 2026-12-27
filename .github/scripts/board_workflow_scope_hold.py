@@ -67,7 +67,13 @@ def render_paths(paths, fallback="a file under `.github/workflows/`"):
     return ", ".join(shown) or fallback
 
 
-def hold_comment(site, paths, pr=None, contract_unknown=None, contract_changed=None):
+SPEC_REFUSED_NOTE = (" The route agent had proposed a spec, but named no trade-off, stages or "
+                     "clarify questions, so the proposal was refused as ungrounded "
+                     "(spec_ungrounded).")
+
+
+def hold_comment(site, paths, pr=None, contract_unknown=None, contract_changed=None,
+                 spec_refused=False):
     """The human-legible half of the hold comment for `site`; the stalled
     marker follows it. `contract_unknown`: the paths in the held change
     whose contract effect could not be checked -- for route, those whose
@@ -111,6 +117,8 @@ def hold_comment(site, paths, pr=None, contract_unknown=None, contract_changed=N
                         render_paths(contract_changed, "a file it changed"), CONTRACT_BLOCKS)
     elif contract_changed is not None:
         contract = (" Its real diff changes no published contract ({0}).").format(CONTRACT_BLOCKS)
+    if spec_refused and site == "route":
+        contract += SPEC_REFUSED_NOTE
     return ("{0}{1} Held for a maintainer: {2} from a session whose token has the `workflow` "
             "scope, or set `WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS` to `true` "
             "(the App needs Workflows read and write too). Removing board:stalled is "
@@ -153,8 +161,19 @@ def read_route_decision(path):
             [p for p in unknown if isinstance(p, str)])
 
 
+def read_spec_refused(path):
+    """True when route's decision file says the agent's spec was refused."""
+    import json
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        return doc["decision"].get("spec_refused") is True
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def hold(site, issue, label, paths, pr=None, branch=None, base_sha=None, run=None,
-         contract_unknown=None, contract_changed=None):
+         contract_unknown=None, contract_changed=None, spec_refused=False):
     """Stalls `issue` for the workflow-scope `paths`. True once the comment
     has posted; False, with an `::error::` on stderr, when it could not."""
     where = "board-loop {0} (workflow-scope hold)".format(site)
@@ -164,7 +183,8 @@ def hold(site, issue, label, paths, pr=None, branch=None, base_sha=None, run=Non
         return False
     marker = write_marker(STALLED_STEP, 0, None, branch, base_sha)
     run = run or subprocess.run
-    body = "{0}\n\n{1}".format(hold_comment(site, paths, pr, contract_unknown, contract_changed), marker)
+    body = "{0}\n\n{1}".format(hold_comment(site, paths, pr, contract_unknown, contract_changed,
+                                         spec_refused), marker)
     try:
         ok = run(["gh", "issue", "comment", str(issue), "-R", os.environ.get("GITHUB_REPOSITORY", ""),
                   "--body", body], stdout=sys.stderr).returncode == 0
@@ -231,7 +251,8 @@ def main(argv=None, run=None):
         contract_changed, contract_unknown = real_diff_contract(args.diff_base, changed)
     if not hold(args.site, args.issue, args.add_label, blocked, pr=args.pr,
                 branch=args.branch, base_sha=args.base_sha, run=run,
-                contract_unknown=contract_unknown, contract_changed=contract_changed):
+                contract_unknown=contract_unknown, contract_changed=contract_changed,
+                spec_refused=bool(args.route_decision and read_spec_refused(args.route_decision))):
         return 1
     print("held")
     return 0

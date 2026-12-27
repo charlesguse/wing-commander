@@ -138,6 +138,83 @@ def rest_only_errors():
     return errors
 
 
+def body_limit_errors():
+    """#889, 2026-12-22: GitHub answers 200 to a body over its limit and
+    saves nothing, so edit() read the loss as a concurrent writer's. A write
+    over the limit is refused before it is sent, naming the size, and the
+    CLI ends 1 with that reason; a body at the limit is sent. Bytes count,
+    not characters."""
+    import contextlib
+    import io
+    errors, calls = [], []
+    limit = bbe.BODY_LIMIT_BYTES
+    saved = (bbe._gh, bbe.gh_fetch, bbe.gh_comment, sys.argv, bbe.gh_comments, sys.stdin)
+    posted = []
+    bbe._gh = lambda args, stdin=None: calls.append(stdin) or ""
+    try:
+        for name, body, sent in (("a body at the limit", "x" * limit, True),
+                                 ("a body one byte over", "x" * (limit + 1), False),
+                                 ("two-byte characters over the limit", "\u00e9" * (limit // 2 + 1), False)):
+            del calls[:]
+            try:
+                bbe.gh_write(889, body)
+                refused = ""
+            except RuntimeError as exc:
+                refused = str(exc)
+            if bool(calls) != sent or bool(refused) == sent:
+                errors.append("{0}: sent {1}, refused {2!r}".format(name, bool(calls), refused))
+            if refused and (str(len(body.encode("utf-8"))) not in refused or "#889" not in refused):
+                errors.append("{0}: the refusal names neither the issue nor the size: {1!r}".format(name, refused))
+        del calls[:]
+        head = "- [ ] a [wc:bl-1 in-progress]\n"
+        bbe.gh_fetch = lambda _issue: head + "x" * (limit - len(head))
+        bbe.gh_comment = lambda _issue, comment: posted.append(comment)
+        bbe.gh_comments = lambda _issue: [{"body": text} for text in posted]
+        sys.argv = ["board_backlog_edit.py", "--issue", "889", "--op", "tick-fixed", "--line-id", "bl-1",
+                    "--detail", "by #7 decided: merged"]
+        out, code = io.StringIO(), 0
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(out):
+            try:
+                bbe.main()
+            except SystemExit as exc:
+                code = exc.code or 0
+        if code != 1 or calls or "::error::" not in out.getvalue() or str(limit) not in out.getvalue():
+            errors.append("a tick past the limit: exit {0}, {1} write(s), said {2!r}".format(
+                code, len(calls), out.getvalue()))
+        # FR-015: the refusal is reported on the issue with its own reason, by
+        # both CLIs and by a hold, and a retried op reports it once.
+        import board_backlog_lines as bbl
+        import board_item_marker as bim
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            for op, line_id in (("tick-fixed", "bl-1"), ("tick-evidence", "bl-1"), ("progress", "bl-1"),
+                                ("claim", "bl-2")):
+                sys.argv = ["board_backlog_lines.py"]
+                sys.stdin = io.StringIO(json.dumps({
+                    "op": op, "issue": 889, "line_id": line_id, "detail": "b" if op == "claim" else "by #7 decided: merged"}))
+                if op == "claim":
+                    bbe.gh_fetch = lambda _issue: "- [ ] b\n" + "x" * (limit - 8)
+                try:
+                    bbl.main()
+                    errors.append("{0} past the limit through board_backlog_lines ended 0".format(op))
+                except SystemExit as exc:
+                    if exc.code != 1:
+                        errors.append("{0} past the limit ended {1}".format(op, exc.code))
+            bbe.gh_fetch = lambda _issue: head + "x" * (limit - len(head))
+            # Twice: the next hourly run resumes the line and meets the same refusal.
+            bim._hold_line(889, "bl-1", "a reason long enough to grow the line")
+            bim._hold_line(889, "bl-1", "a reason long enough to grow the line")
+            import board_duplicate_disposition as bdd
+            for _run in range(2):
+                bdd.route_line(889, "bl-1", 123456789, "u", "r", repository="o/r")
+        ops = [text.split("`")[1] for text in posted]
+        if ops != ["tick-fixed", "tick-evidence", "progress", "hold", "route-proposal"] or any(
+                "concurrent" in text or str(limit) not in text for text in posted):
+            errors.append("refused writes were reported as {0!r}".format(posted))
+    finally:
+        bbe._gh, bbe.gh_fetch, bbe.gh_comment, sys.argv, bbe.gh_comments, sys.stdin = saved
+    return errors
+
+
 def release_cli_errors():
     """specs/139 FR-015 through the CLI (`--op release`), with gh stubbed:
     an issue no board item marker is on releases a session's in-progress
@@ -199,7 +276,7 @@ def run():
     for error in release_cli_errors():
         failures += 1
         print("::error::verify-board-backlog-edit: {0}".format(error))
-    for error in rest_only_errors():
+    for error in rest_only_errors() + body_limit_errors():
         failures += 1
         print("::error::verify-board-backlog-edit: {0}".format(error))
     for path in sorted(glob.glob(FIXTURES)):

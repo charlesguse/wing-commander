@@ -1,0 +1,12 @@
+{
+  "description": "With WING_COMMANDER_MERGE_REDRIVE_PAUSED on, nothing is dispatched or posted (US5 scenario 1).",
+  "facts": {
+    "ref": "refs/heads/main", "default_branch": "main", "switch_paused": true, "repo": "o/r",
+    "pr": {"number": 17, "merged": true, "labels": [], "head": {"repo": {"full_name": "o/r"}}},
+    "changed_paths": [".github/actions/x/action.yml"], "comments": [],
+    "dispatchable": [".github/workflows/wrap.yml"], "paused": [], "agent_bearing": [],
+    "reaching": [".github/workflows/wrap.yml"],
+    "uses_graph": {".github/workflows/wrap.yml": [".github/actions/x/action.yml"]}
+  },
+  "expect": {"action": "stop", "reason": "kill-switch"}
+}

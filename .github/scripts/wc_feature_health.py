@@ -40,7 +40,10 @@ CALLED_OUT = ("unreadable", "paused", "failing", "not running", "quiet")
 DEFAULT_QUIET_DAYS = 14
 WINDOW_DAYS = 30
 FAILING_WINDOW = 3
-RUN_CAP = 1000
+# Every conclusion a finished run can carry but `skipped`: the `status` values
+# fetch_runs() asks for one by one when a workflow has more than one page.
+RUN_STATUSES = ("success", "failure", "timed_out", "startup_failure", "action_required", "stale",
+                "cancelled", "neutral")
 RATE_LIMIT_FLOOR = 300
 COMMENT_READ_CAP = 150
 SEARCH_PAGES = 3
@@ -387,34 +390,33 @@ def schedule_interval_hours(workflow_text):
 
 
 def fetch_runs(gh, repo, filename, start, end, events=None):
-    """Finished runs of one workflow in [start, end], sliced by halving the
-    window while a slice reports RUN_CAP or more (D4). A slice under an hour
-    that is still capped raises."""
-    path = ("repos/{0}/actions/workflows/{1}/runs?status=completed&created={2}..{3}&per_page=100"
+    """The finished runs of one workflow in [start, end] that
+    classify_workflow() can need: the newest 100 of every conclusion.
+
+    Never the whole history. The event-driven wrappers start a run on every
+    comment, label and pull request event and skip nearly all of them, so
+    reading every run grew past the job's 15 minutes and the report did not
+    build from 2026-12-07 on (#889). No rule needs the rest: the newest run,
+    the newest success, the newest failure and the newest FAILING_WINDOW
+    qualifying runs are each in one conclusion's newest page, and "every run
+    was skipped" holds when no page of another conclusion has a row. A
+    workflow whose window fits one page costs one call. "Newest" is by
+    creation: a re-run of a run past its conclusion's newest 100 is missed."""
+    base = ("repos/{0}/actions/workflows/{1}/runs?created={2}..{3}&per_page=100"
             .format(repo, filename, fmt_time(start), fmt_time(end)))
-    first = gh(path)
-    if first.get("total_count", 0) >= RUN_CAP:
-        if end - start <= datetime.timedelta(hours=1):
-            raise RuntimeError("more than {0} runs in one hour".format(RUN_CAP))
-        mid = start + (end - start) / 2
-        return (fetch_runs(gh, repo, filename, start, mid, events)
-                + fetch_runs(gh, repo, filename, mid + datetime.timedelta(seconds=1), end, events))
-    runs, page, body = [], 1, first
-    while True:
-        runs.extend(body.get("workflow_runs") or [])
-        if len(body.get("workflow_runs") or []) < 100:
-            break
-        page += 1
-        body = gh(path + "&page={0}".format(page))
-    out = []
-    for r in runs:
-        if events and r.get("event") not in events:
-            continue
-        out.append({"id": r["id"], "event": r.get("event"),
-                    "started_at": r.get("run_started_at") or r["created_at"],
-                    "updated_at": r.get("updated_at"), "run_attempt": r.get("run_attempt") or 1,
-                    "conclusion": r.get("conclusion") or "other"})
-    return out
+    out = {}
+    for event in events or (None,):
+        path = base + ("&event={0}".format(event) if event else "")
+        bodies = [gh(path + "&status=completed")]
+        if bodies[0].get("total_count", 0) > len(bodies[0].get("workflow_runs") or []):
+            bodies += [gh(path + "&status={0}".format(status)) for status in RUN_STATUSES]
+        for body in bodies:
+            for r in body.get("workflow_runs") or []:
+                out[r["id"]] = {"id": r["id"], "event": r.get("event"),
+                                "started_at": r.get("run_started_at") or r["created_at"],
+                                "updated_at": r.get("updated_at"), "run_attempt": r.get("run_attempt") or 1,
+                                "conclusion": r.get("conclusion") or "other"}
+    return sorted(out.values(), key=lambda r: r["started_at"], reverse=True)
 
 
 def _pages(gh, path, max_pages=10):

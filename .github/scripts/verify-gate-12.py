@@ -55,6 +55,9 @@ import wc_shell_harness as harness  # noqa: E402
 
 GATE = os.path.join(HERE, "verify-gate-12-token-permissions.py")
 LOCATOR = os.path.join(HERE, "wc_gh_callsites.py")
+# The locator and the gate read moved step bodies through this module, so
+# a mutant's directory carries it too.
+STEP_SCRIPTS = os.path.join(HERE, "wc_workflow_step_scripts.py")
 CORPUS = os.path.join(HERE, "gate-12-corpus.json")
 FUZZ_DIR = os.path.join(HERE, "gate-12-fuzz")
 
@@ -1119,9 +1122,20 @@ LOCATOR_CASES = [
     # `timeout "$@"` takes its duration from the arguments too (pass 2).
     ("a function running timeout \"$@\" called with a duration and gh",
      'w() { timeout "$@"; }; w 30 gh api x; w 30 \'gh\' y', [dis("dynamic-command")] * 2),
+    ("top-level timeout \"$@\" runs a duration and gh held in the arguments",
+     'set -- 30 gh api x; timeout "$@"', [dis("dynamic-command")]),
     ("a function running \"$@\" called with a message that mentions gh runs none",
      'log() { "$@"; }; log "gh failed"; w() { bash v.sh "$1"; }; w "gh x"; f() { :; }; f \'gh\'',
      [men("quoted")] * 3),
+    # A _shared script that runs its arguments (RUNNER_SCRIPTS) makes `gh ...`
+    # after it a call; any other script's arguments stay data (found by the
+    # code review of #1275).
+    ("a _shared runner script run with a gh call as its arguments",
+     'bash "$GITHUB_ACTION_PATH/../_shared/lifecycle-issue-state.sh" gh issue view "$N"',
+     [C_ST]),
+    ("a _shared runner script given a quoted gh message, or another script given gh",
+     'bash "$A/../_shared/lifecycle-issue-state.sh" \'gh e f\'; bash "$A/../_shared/x.sh" gh y',
+     [men("quoted")]),
 ]
 
 
@@ -1495,7 +1509,11 @@ def differential():
                 under_bash = under_bash.replace(e, "EXPRV")
             if "${{" in under_bash:
                 continue
-            calls = bash_run(bash, bin_dir, under_bash)
+            try:
+                calls = bash_run(bash, bin_dir, under_bash)
+            except ValueError as e:
+                failures.append((label, [str(e), f"script: {script!r}"], ""))
+                continue
             if calls is None:
                 continue
             ran += 1
@@ -1525,6 +1543,7 @@ def mutation(scenarios, root):
         return True, 0               # the mutation target moved: fail loudly
     mdir = tempfile.mkdtemp(prefix="mutant_", dir=root)
     shutil.copy(GATE, mdir)
+    shutil.copy(STEP_SCRIPTS, mdir)
     with open(os.path.join(mdir, "wc_gh_callsites.py"), "w", encoding="utf-8") as fh:
         fh.write(src.replace(needle, needle.replace('"call"', '"mention"')))
     sample = [s for s in scenarios if s[2] and s[3]][:MUTATION_SAMPLE]
@@ -1562,6 +1581,7 @@ def gate_mutations(root, mutations=GATE_MUTATIONS):
             continue
         mdir = tempfile.mkdtemp(prefix="gate_mutant_", dir=root)
         shutil.copy(LOCATOR, mdir)
+        shutil.copy(STEP_SCRIPTS, mdir)
         mgate = os.path.join(mdir, os.path.basename(GATE))
         with open(mgate, "w", encoding="utf-8") as fh:
             fh.write(mutant)

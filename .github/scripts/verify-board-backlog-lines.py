@@ -16,6 +16,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import board_backlog_lines as bbl  # noqa: E402
+from wc_workflow_step_scripts import read_workflow_text  # noqa: E402
 
 FIXTURES = os.path.join(HERE, "tests", "board-backlog-lines", "*.json")
 LINE_ENV = "BOARD_LINE_ID"  # board_item_marker.LINE_ENV
@@ -26,6 +27,7 @@ OPS = {
     "tick": bbl.tick,
     "clear": bbl.clear_note,
     "note_proof": bbl.note_proof,
+    "ask": bbl.ask,
 }
 
 
@@ -414,7 +416,7 @@ def run_release_attempt(case):
     if (got is None) != (want is None) or (want is not None and want not in got):
         errors.append("outcome {0!r}, want {1!r}".format(got, want))
     lists = [cmd for cmd in calls if cmd[:2] == ["gh", "api"]]
-    if not lists or "head=o:fix/889-{0}".format(line_id) not in lists[0] or "state=open" not in lists[0]:
+    if not lists or "head=o:fix/889-{0}".format(line_id) not in lists[0] or "state=all" not in lists[0]:
         errors.append("did not list the open pull requests on the line's own branch: {0!r}".format(lists))
     closes = [cmd for cmd in calls if cmd[:3] == ["gh", "pr", "close"]]
     if [int(cmd[3]) for cmd in closes] != case.get("expect_closes", []):
@@ -499,6 +501,18 @@ def run_route_line(case):
     return "; ".join(errors) or None
 
 
+def _question_body(match):
+    """A `{QUESTION:id:text}` fixture stand-in: the one-decision question for
+    the backlog line `text`, its `The line` part derived as the Ask step
+    derives it (--line-title, then bda.one_line())."""
+    import board_decision_answer as bda
+    import wc_message_parts as mp
+    options = bda.options_text([{"key": "a", "summary": "first"}, {"key": "b", "summary": "second"}])
+    return mp.render_question({"line": bda.one_line(bbl.title_for(match.group(2), prefix="")),
+                               "options": options, "evidence": "- `docs`: not an option"},
+                              match.group(1))
+
+
 def run_line_item(case):
     """board_backlog_lines.decide_line_item() over a fixture request; the
     backlog comments are built from (step, line) pairs as loop markers."""
@@ -524,13 +538,31 @@ def run_line_item(case):
     base["tracking_issues"] = base["tracking_issues"] + case.get("extra_issues", [])
     base["comments"] = [
         {"created_at": "2026-01-0{0}T00:00:00Z".format(n + 1),
-         "body": bim.write_marker(entry[0], 0, entry[2] if len(entry) > 2 else None, None, None,
-                                  line=entry[1]),
+         # The sentence around a marker, when the fixture gives one.
+         "body": (entry[4] + "\n\n" if len(entry) > 4 else "") + bim.write_marker(entry[0], 0, entry[2] if len(entry) > 2 else None, None, None,
+                                  line=entry[1], outcome_reason=entry[3] if len(entry) > 3 else None),
          "user": {"login": base["bot_login"], "type": "Bot"}}
         for n, entry in enumerate(case.get("markers", []))]
+    # App-authored one-decision records (specs/149): raw comment bodies; a
+    # `"by"` other than the App logs the comment as that person's.
+    import board_decision_answer as bda
+    for entry in case.get("extra_comments", []):
+        base["comments"].append({
+            "created_at": entry.get("at", "2026-02-01T00:00:00Z"),
+            # `{KEY:text}` stands for bda.text_key("text"), a hash a fixture cannot spell;
+            # `{QUESTION:id:text}` for the question render_question() posts about the
+            # line `text` (as board-loop.yml's Ask step renders it).
+            "body": re.sub(r"\{KEY:([^}]*)\}", lambda m: bda.text_key(m.group(1)),
+                           re.sub(r"\{QUESTION:([^:}]*):([^}]*)\}", _question_body, entry["body"])),
+            "user": {"login": entry.get("by", base["bot_login"]),
+                     "type": "Bot" if entry.get("by", base["bot_login"]) == base["bot_login"] else "User"}})
     actual = fn(base)
     want = dict(case["expect"])
     errors = []
+    if any(entry[0] in bbl.PROOF_STEPS and len(entry) > 2 and entry[2] for entry in case.get("markers", [])):
+        # The prove job names no PR on its markers (prove_marker_errors()); a
+        # fixture that did hid the 2026-12-22 stall from this gate (#889).
+        errors.append("a prove or proven marker in a fixture names a PR, which the prove job never writes")
     if want.pop("line_id_minted", False):
         if not re.fullmatch(r"bl-[0-9a-f]{8}", actual.get("line_id") or ""):
             errors.append("minted id {0!r}".format(actual.get("line_id")))
@@ -692,6 +724,7 @@ def issue_context_wiring():
 
 
 BOARD_LOOP = os.path.join(os.path.dirname(HERE), "workflows", "board-loop.yml")
+LINE_STEP = "Take a Maintenance backlog line when no issue is waiting (FR-001)"
 LINE_JOB_ENV = "${{ needs.select.outputs.line-id }}"
 LINE_JOBS = ("triage", "route", "fix-agent", "fix", "review", "review-fixup-publish", "readiness", "merge")
 LINE_GUARD = 'if [ -n "${BOARD_LINE_ID:-}" ]'
@@ -807,8 +840,7 @@ def close_guard_errors():
 def prove_gate_step(path=BOARD_LOOP):
     """(prove-gate's gate step run text, the workflow's top-level env)."""
     import yaml
-    with open(path, encoding="utf-8") as fh:
-        doc = yaml.safe_load(fh)
+    doc = yaml.safe_load(read_workflow_text(path))
     job = (doc.get("jobs") or {}).get("prove-gate", {})
     step = next((st for st in job.get("steps") or [] if st.get("id") == "gate"), {})
     return step.get("run") or "", doc.get("env") or {}
@@ -819,8 +851,7 @@ def prove_gate_shell(path=BOARD_LOOP):
     step, from the one home of the shell mapping (wc_shell_harness)."""
     import yaml
     from wc_shell_harness import production_shell
-    with open(path, encoding="utf-8") as fh:
-        doc = yaml.safe_load(fh)
+    doc = yaml.safe_load(read_workflow_text(path))
     job = (doc.get("jobs") or {}).get("prove-gate", {})
     step = next((st for st in job.get("steps") or [] if st.get("id") == "gate"), {})
     return production_shell(step, job, doc)
@@ -897,8 +928,7 @@ def prove_gate_dispatch_errors(run_text=None):
 def board_loop_wiring(path=BOARD_LOOP):
     """specs/121 T034 and FR-020's gating, over board-loop.yml itself."""
     import yaml
-    with open(path, encoding="utf-8") as fh:
-        doc = yaml.safe_load(fh)
+    doc = yaml.safe_load(read_workflow_text(path))
     jobs = doc.get("jobs") or {}
     errors = []
     for name in LINE_JOBS:
@@ -1003,6 +1033,163 @@ def board_loop_wiring(path=BOARD_LOOP):
         elif arm is None or '"$release_pending" = true' not in run[arm.end():claim_at]:
             errors.append("select's line step claims a line while a released line's attempt "
                           "is not ended (#1135)")
+    errors.extend(item_wiring(jobs))
+    return errors
+
+
+# #557: the select job's item has one home, select's `item` step, which
+# stands down unless the line step succeeded. Only these steps may read the
+# line step's outputs or select's issue-number directly.
+ITEM_OUTPUTS = {"issue-number": "${{ steps.item.outputs.issue-number }}",
+                "line-id": "${{ steps.item.outputs.line-id }}"}
+ITEM_READERS = ("line", "item")
+# A directed dispatch names its own issue and never takes a line, so a
+# failed line step does not hold it (review of #1483).
+ITEM_FAIL_IF = ("${{ !cancelled() && steps.item.outputs.stood-down == 'true' "
+                "&& inputs.directed-issue == '' }}")
+ITEM_RAW_RE = re.compile(r"steps\.line\.outputs\.|steps\.select\.outputs\.issue-number")
+# (line outcome, line issue, line id, selected issue) -> expected
+# (issue-number, line-id); None means no item is started, and the step
+# then says stood-down=true so the job's last step fails the run.
+ITEM_CASES = (
+    (("failure", "", "", "42"), None),
+    (("failure", "889", "bl-1", "42"), None),
+    (("cancelled", "", "", "42"), None),
+    (("", "", "", "42"), None),
+    (("success", "", "", "42"), ("42", "")),
+    (("success", "889", "bl-1", "42"), ("889", "bl-1")),
+    (("success", "889", "bl-1", ""), ("889", "bl-1")),
+    (("success", "", "", ""), ("", "")),
+)
+# The metrics label names only the item the item step settled.
+LABEL_WIRED = {"ITEM_OUTCOME": "${{ steps.item.outcome }}",
+               "ITEM_STOOD_DOWN": "${{ steps.item.outputs.stood-down }}",
+               "ITEM_ISSUE": "${{ steps.item.outputs.issue-number }}",
+               "ITEM_LINE_ID": "${{ steps.item.outputs.line-id }}"}
+LABEL_ENV = {"KILLSWITCH_STATUS": "ok", "STAND_DOWN_STATUS": "idle", "SELECT_OUTCOME": "success",
+             "RESUME_OUTCOME": "success", "ITEM_OUTCOME": "success", "ITEM_STOOD_DOWN": "",
+             "ITEM_ISSUE": "", "ITEM_LINE_ID": ""}
+LABEL_CASES = (
+    ({"ITEM_STOOD_DOWN": "true"}, "backlog line step failed"),
+    ({"ITEM_OUTCOME": "failure"}, "no item settled (item step failure)"),
+    ({"ITEM_OUTCOME": "skipped", "RESUME_OUTCOME": "skipped"}, "no item settled (item step skipped)"),
+    ({"ITEM_OUTCOME": "", "RESUME_OUTCOME": ""}, "no item settled (item step not run)"),
+    ({"ITEM_ISSUE": "42", "RESUME_OUTCOME": "skipped"}, "selected issue #42"),
+    ({"ITEM_ISSUE": "889", "ITEM_LINE_ID": "bl-1"}, "selected backlog line bl-1 on #889"),
+    ({"ITEM_ISSUE": "42", "RESUME_OUTCOME": "failure"}, "resume failed for issue #42"),
+    ({"RESUME_OUTCOME": "skipped"}, "no eligible issue"),
+)
+# (action, backlog, line_id) -> the line step's decision check exits 0.
+DECISION_CASES = (
+    (("none", "", ""), True),
+    (("none", "889", ""), True),
+    (("resume", "889", "bl-1"), True),
+    (("claim", "889", "bl-1"), True),
+    (("", "", ""), False),
+    (("null", "889", ""), False),
+    (("bogus", "889", "bl-1"), False),
+    (("resume", "889", ""), False),
+    (("resume", "", "bl-1"), False),
+    (("claim", "", ""), False),
+)
+
+
+def _bash(script, env):
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        out = os.path.join(tmp, "output")
+        summary = os.path.join(tmp, "summary")
+        open(out, "w").close()
+        full = dict(os.environ, GITHUB_OUTPUT=out, GITHUB_STEP_SUMMARY=summary, **env)
+        proc = subprocess.run(["bash", "-c", script], env=full, capture_output=True, text=True)
+        with open(out, encoding="utf-8") as fh:
+            pairs = dict(line.split("=", 1) for line in fh.read().splitlines() if "=" in line)
+        return proc.returncode, pairs
+
+
+def _decision_check(run):
+    """The line step's first `case "$action" in` ... `esac` block, or None."""
+    match = re.search(r'(?m)^([ \t]*)case "\$action" in[ \t]*$', run)
+    if match is None:
+        return None
+    end = re.search(r"(?m)^" + re.escape(match.group(1)) + r"esac[ \t]*$", run[match.end():])
+    return None if end is None else run[match.start():match.end() + end.end()]
+
+
+def item_wiring(jobs):
+    """#557: a failed or unreadable line step is never read as "no line
+    claimed" -- the run starts no item instead (fail closed)."""
+    errors = []
+    select = jobs.get("select") or {}
+    outputs = select.get("outputs") or {}
+    for key, want in ITEM_OUTPUTS.items():
+        if outputs.get(key) != want:
+            errors.append("select's {0} output is not read from the item step ({1}), so a failed "
+                          "line step can start an issue (#557)".format(key, want))
+    steps = select.get("steps") or []
+    for step in steps:
+        if step.get("id") not in ITEM_READERS and ITEM_RAW_RE.search(json.dumps(step)):
+            errors.append("select/{0} reads the line step's outputs or select's issue-number "
+                          "directly; read the item step's outputs (#557)".format(step.get("name") or step.get("id")))
+    resume = next((st for st in steps if st.get("id") == "resume"), {})
+    renv = resume.get("env") or {}
+    if ("steps.item.outputs.issue-number != ''" not in str(resume.get("if"))
+            or renv.get("ISSUE_NUMBER") != ITEM_OUTPUTS["issue-number"]
+            or renv.get("BOARD_LINE_ID") != ITEM_OUTPUTS["line-id"]):
+        errors.append("select's resume step does not take its item from the item step (#557)")
+    item = next((st for st in steps if st.get("id") == "item"), None)
+    outcome = next((st for st in steps if st.get("id") == "outcome"), {})
+    outcome_run = outcome.get("run") or ""
+    oenv = outcome.get("env") or {}
+    for key, want in LABEL_WIRED.items():
+        if oenv.get(key) != want:
+            errors.append("select's metrics label does not take {0} from {1} (#557)".format(key, want))
+    if item is None:
+        errors.append("select has no `item` step (#557)")
+    else:
+        ienv = item.get("env") or {}
+        wired = {"LINE_OUTCOME": "${{ steps.line.outcome }}",
+                 "LINE_ISSUE": "${{ steps.line.outputs.issue-number }}",
+                 "LINE_ID": "${{ steps.line.outputs.line-id }}",
+                 "SELECTED_ISSUE": "${{ steps.select.outputs.issue-number }}"}
+        for key, want in wired.items():
+            if ienv.get(key) != want:
+                errors.append("select's item step does not take {0} from {1} (#557)".format(key, want))
+        if item.get("continue-on-error"):
+            errors.append("select's item step continues on error, so its failure reads as no item (#557)")
+        for (outcome, line_issue, line_id, selected), want in ITEM_CASES:
+            code, got = _bash(item.get("run") or "", {"LINE_OUTCOME": outcome, "LINE_ISSUE": line_issue,
+                                                      "LINE_ID": line_id, "SELECTED_ISSUE": selected})
+            seen = None if "issue-number" not in got else (got["issue-number"], got.get("line-id"))
+            if code != 0 or seen != want or (got.get("stood-down") == "true") != (want is None):
+                errors.append("select's item step with line outcome {0!r}, line #{1!r} {2!r} and "
+                              "selected #{3!r} gives {4!r} (exit {5}, stood-down {7!r}), not {6!r} "
+                              "(#557)".format(outcome, line_issue, line_id, selected, seen, code, want,
+                                              got.get("stood-down")))
+        for env, want in LABEL_CASES:
+            code, got = _bash(outcome_run, dict(LABEL_ENV, **env))
+            if code != 0 or got.get("label") != want:
+                errors.append("select's metrics label with {0} is {1!r}, not {2!r} (#557)".format(
+                    env, got.get("label"), want))
+    # A stood-down run ends red, as a failed select read does, so a line
+    # step that keeps failing is never a board gone quiet behind green runs.
+    fail_at = next((i for i, st in enumerate(steps) if st.get("if") == ITEM_FAIL_IF), None)
+    if (fail_at is None or fail_at != len(steps) - 1
+            or _bash(steps[fail_at].get("run") or "", {})[0] == 0):
+        errors.append("select does not end a stood-down run red in its last step, gated "
+                      "{0} (#557)".format(ITEM_FAIL_IF))
+    line = next((st for st in steps if st.get("id") == "line"), {})
+    run = line.get("run") or ""
+    check = _decision_check(run)
+    if check is None or run.find(check) > run.find("mapfile -t stand_downs"):
+        errors.append("select's line step does not check its decision before it acts on it (#557)")
+    else:
+        for (action, backlog, line_id), ok in DECISION_CASES:
+            code, _ = _bash(check, {"action": action, "backlog": backlog, "line_id": line_id})
+            if (code == 0) != ok:
+                errors.append("select's line step decision check {0} action {1!r} (issue {2!r}, line "
+                              "{3!r}) (#557)".format("refuses" if ok else "accepts", action, backlog, line_id))
     return errors
 
 
@@ -1138,13 +1325,47 @@ def closing_pattern_single_home(paths=None, sources=None, exempt=None):
 def recovery_case_block(path=BOARD_LOOP):
     """The select job's recovery `case "$ract" in ... esac` block, as bash."""
     import yaml
-    with open(path, encoding="utf-8") as fh:
-        doc = yaml.safe_load(fh)
+    doc = yaml.safe_load(read_workflow_text(path))
     for step in (doc.get("jobs") or {}).get("select", {}).get("steps") or []:
         match = re.search(r'(?ms)^([ \t]*)case "\$ract" in\n.*?^\1esac\n', step.get("run") or "")
         if match:
             return match.group(0)
     return None
+
+
+def recovery_tick_writes(requests):
+    """The backlog bodies written when the select job's logged JSON
+    `requests` run through this script's own main(), in order, against a
+    backlog holding the one claimed line; the last body is run once more, as a
+    retry would, and must be written no further."""
+    import contextlib
+    import io
+    import board_backlog_edit as bbe
+    parsed, decoder, rest = [], json.JSONDecoder(), requests.strip()
+    while rest.startswith("{"):
+        request, end = decoder.raw_decode(rest)
+        parsed.append(request)
+        rest = rest[end:].strip()
+    writes, store = [], {"body": "- [ ] a [wc:bl-0a1b2c3d in-progress]"}
+    saved = (bbe.gh_fetch, bbe.gh_write, bbe.gh_comment, sys.argv, sys.stdin)
+
+    def write(_issue, body):
+        store["body"] = body
+        writes.append(body)
+
+    bbe.gh_fetch, bbe.gh_write, bbe.gh_comment = lambda _i: store["body"], write, lambda _i, _b: None
+    sys.argv = ["board_backlog_lines.py"]
+    try:
+        for request in parsed + parsed[-1:]:
+            sys.stdin = io.StringIO(json.dumps(request))
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    bbl.main()
+                except SystemExit as exc:
+                    writes.append("exit {0}".format(exc.code))
+    finally:
+        bbe.gh_fetch, bbe.gh_write, bbe.gh_comment, sys.argv, sys.stdin = saved
+    return writes
 
 
 def tick_dispatch_errors(block=None):
@@ -1164,9 +1385,31 @@ def tick_dispatch_errors(block=None):
         '  cat >/dev/null; printf \'%s\\n\' "$STUB_TICK"\n'
         '}\n'
         'gh() { printf \'gh %s\\n\' "$*" >> "$CALLS"; }\n'
-        'backlog=889; rid=bl-0a1b2c3d; rpr=7; ract=tick; rproof=true\n'
+        'backlog=889; rid=bl-0a1b2c3d; rpr=7; ract=tick; rproof=true; rproof_url=https://run/1; rnot_proven=\n'
         'for _once in 1; do\n')
     errors = []
+    # specs/121 FR-011: a tick recovered from a prove marker carries the
+    # outcome the prove job could not note, in the tick's own write; a proven
+    # one gets no note.
+    noting = prelude.replace("cat >/dev/null;", 'cat >> "$CALLS";').replace("rproof=true", "rproof=false")
+    for reason in ("nothing-reaches", ""):
+        with tempfile.TemporaryDirectory(prefix="bbl-note-") as tmp:
+            calls = os.path.join(tmp, "calls")
+            open(calls, "w").close()
+            env = dict(os.environ, STUB_TICK='"applied"', CALLS=calls, RUN_TOKEN="t",
+                       GITHUB_REPOSITORY="o/r", GITHUB_STEP_SUMMARY=os.path.join(tmp, "summary"))
+            subprocess.run(["bash", "-c", noting.replace("rnot_proven=\n", "rnot_proven=" + reason + "\n")
+                            + block + "done\n"], env=env, capture_output=True, text=True, timeout=60)
+            with open(calls, encoding="utf-8") as fh:
+                log = fh.read()
+        # One write carries both: a note written after the tick can fail, and
+        # a ticked line is never looked at again.
+        want = "- [x] a [wc:bl-0a1b2c3d fixed by #7 decided: merged; the merge run did not tick it{0}]{1}".format(
+            " not-proven: " + reason if reason else "", " [run](https://run/1)" if reason else "")
+        writes = recovery_tick_writes(log)
+        if writes != [want] or "gh workflow run" in log:
+            errors.append("board-loop.yml's recovery tick with a recorded proof outcome {0!r} wrote {1!r}, "
+                          "want the one write {2!r}; it asked for {3!r}".format(reason, writes, want, log[-400:]))
     for tick_out, want in (('"stand_down"', 0), ('"failed"', 0), ('"applied"', 1)):
         with tempfile.TemporaryDirectory(prefix="bbl-tick-") as tmp:
             calls = os.path.join(tmp, "calls")
@@ -1181,6 +1424,101 @@ def tick_dispatch_errors(block=None):
             errors.append("board-loop.yml's recovery tick drove {0} proof run(s) when the tick printed {1}, "
                           "want {2} (exit {3}: {4})".format(len(dispatched), tick_out, want, proc.returncode,
                                                             proc.stderr.strip()[-200:]))
+    return errors
+
+
+def prove_marker_errors(text=None):
+    """#889: _line_markers() gives a prove or proven marker the PR of the
+    marker before it because board-loop.yml writes none on them, and the
+    resume step reads "prove with no PR" as a merged fix awaiting its proof.
+    Every render of the two steps in board-loop.yml, read whole across its
+    continued lines, must still name no PR."""
+    text = read_workflow_text(BOARD_LOOP) if text is None else text
+    calls = re.findall(r"board_item_marker\.py\"? --step (?:prove|proven)\b(?:[^\n]*\\\n)*[^\n]*", text)
+    if not calls:
+        return ["board-loop.yml renders no prove or proven marker, so nothing ties the fixtures to it"]
+    return ["board-loop.yml writes a PR on a prove-job marker: {0!r}".format(" ".join(call.split())[:160])
+            for call in calls if re.search(r"--pr\b", call)]
+
+
+def proof_link_errors(text=None):
+    """specs/121 FR-011: _proof_run_url() reads the proof run's link from the
+    prove job's own comment, so each arm of "Record the proof outcome" named
+    in LINKED_PROOF_REASONS must post $RUN_URL ahead of its marker."""
+    text = read_workflow_text(BOARD_LOOP) if text is None else text
+    errors = []
+    for reason in bbl.LINKED_PROOF_REASONS:
+        arm = re.search(r"(?ms)^ *{0}\)\n(.*?)^ *;;$".format(re.escape(reason)), text)
+        if not arm or not re.search(r'"\$RUN_URL" "\$marker"', arm.group(1)):
+            errors.append("board-loop.yml's {0} proof comment does not link the proof run before its "
+                          "marker".format(reason))
+    # The same step's `url=` arm is the other list of linked outcomes; an
+    # outcome added to one alone loses its link on a recovered line.
+    arm = re.search(r'case "\$reason" in ([a-z|-]+)\) url="\$RUN_URL"', text)
+    if not arm or sorted(arm.group(1).split("|")) != sorted(bbl.LINKED_PROOF_REASONS):
+        errors.append("board-loop.yml links the proof run for {0}, LINKED_PROOF_REASONS names {1}".format(
+            arm.group(1) if arm else "no outcome", "|".join(bbl.LINKED_PROOF_REASONS)))
+    return errors
+
+
+def claim_write_errors(script=None):
+    """A claim whose write failed ends the line step red, so the run is not
+    one more green run that did nothing (#889); a claim whose line went away
+    in the meantime (stand_down) takes nothing and stays green; an applied
+    one hands the line on."""
+    import subprocess
+    import tempfile
+    from wc_shell_harness import step_shell
+    if script is None:
+        with open(os.path.join(HERE, "board-loop-steps", "select-line.sh"), encoding="utf-8") as fh:
+            script = fh.read()
+    start = script.rfind('case "$action" in')
+    if start < 0 or "  claim)\n" not in script[start:]:
+        return ["select-line.sh has no final claim block"]
+    prelude = (
+        'set -uo pipefail\n'
+        'python3() {\n'
+        '  if [ "${1:-}" = ".github/scripts/board_item_marker.py" ]; then echo marker; return 0; fi\n'
+        '  cat >/dev/null; printf \'%s\\n\' "$STUB_CLAIM"; return "$STUB_RC"\n'
+        '}\n'
+        'gh() { :; }\n'
+        'unclaim() { echo "unclaimed $1"; return "$STUB_UNCLAIM"; }\n'
+        'action=claim; backlog=889; line_id=bl-0a1b2c3d; release_pending=false; reason=\n'
+        'decision="$STUB_DECISION"\n')
+    errors = []
+    fresh = '{"text": "a line", "answered": null}'
+    answered = '{"text": "a line", "answered": {"option": "a", "answer": 5}}'
+    # `released`: a failed fresh claim may have landed unread, so it is
+    # released (specs/139 FR-005); an answered line's would lose its answer.
+    # Its error names the answer instead.
+    for claim, rc, want_exit, handed_on, decision, unclaim_rc, released in (
+            ('"failed"', 1, 1, False, fresh, 0, True), ("", 1, 1, False, fresh, 0, True),
+            ("", 1, 1, False, fresh, 1, True), ("", 1, 1, False, answered, 0, False),
+            ('"stand_down"', 0, 0, False, fresh, 0, False), ('"applied"', 0, 0, True, fresh, 0, False)):
+        with tempfile.TemporaryDirectory(prefix="bbl-claim-") as tmp:
+            output = os.path.join(tmp, "output")
+            open(output, "w").close()
+            env = dict(os.environ, STUB_CLAIM=claim, STUB_RC=str(rc), GITHUB_REPOSITORY="o/r",
+                       STUB_DECISION=decision, STUB_UNCLAIM=str(unclaim_rc),
+                       GITHUB_STEP_SUMMARY=os.path.join(tmp, "summary"), GITHUB_OUTPUT=output)
+            step = os.path.join(tmp, "step.sh")
+            with open(step, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(prelude + script[start:])
+            # Under the step's own shell, whose -e is the one the step's
+            # `run:` hands select-line.sh.
+            proc = subprocess.run([a.format(step) for a in step_shell(BOARD_LOOP, LINE_STEP)], env=env,
+                                  capture_output=True, text=True, timeout=60)
+            with open(output, encoding="utf-8") as fh:
+                got = "line-id=bl-0a1b2c3d" in fh.read()
+        if proc.returncode != want_exit or got != handed_on or (want_exit and "::error::" not in proc.stdout):
+            errors.append("select-line.sh with a claim that printed {0!r} (exit {1}): step exit {2}, line handed "
+                          "on {3}; want exit {4}, {5}: {6}".format(
+                              claim, rc, proc.returncode, got, want_exit, handed_on, proc.stderr.strip()[-200:]))
+        if ("unclaimed bl-0a1b2c3d" in proc.stdout) != released or \
+                ("may be left claimed" in proc.stdout) != bool(unclaim_rc or (rc and decision == answered)) or \
+                ("answered a 5" in proc.stdout) != bool(rc and decision == answered):
+            errors.append("select-line.sh with a claim that printed {0!r} for {1} (release exit {2}) said: "
+                          "{3!r}".format(claim, decision, unclaim_rc, proc.stdout[-300:]))
     return errors
 
 
@@ -1235,7 +1573,7 @@ def run(fixtures=None, verbose=True):
         for error in (release_render_errors() + close_guard_errors() + prove_gate_dispatch_errors()):
             failures += 1
             print("::error::verify-board-backlog-lines: {0}".format(error))
-        for error in tick_dispatch_errors():
+        for error in tick_dispatch_errors() + prove_marker_errors() + proof_link_errors() + claim_write_errors():
             failures += 1
             print("::error::verify-board-backlog-lines: {0}".format(error))
     paths = sorted(glob.glob(FIXTURES)) if fixtures is None else fixtures
@@ -1318,6 +1656,83 @@ def self_test():
         print("::error::verify-board-backlog-lines --self-test: the closing-keyword pattern single-home "
               "check misreads a script")
         return 1
+    # #889: a PR written on a prove-job marker must fail its check, as must
+    # a claim whose failed write ends the step green.
+    pr_named = "board_item_marker.py --step prove \\\n  --outcome-reason x \\\n  --pr 7)\"\n"
+    nested = "board_item_marker.py --step prove --outcome-reason \"$(jq -r .r)\" --pr 7)\"\n"
+    # Beside a plain render, as in board-loop.yml, so only the misread fails.
+    quoted = ("board_item_marker.py --step proven)\"\n"
+              "board_item_marker.py\" --step prove --pr 7)\"\n")
+    if not prove_marker_errors(quoted):
+        print("::error::verify-board-backlog-lines --self-test: a snapshot-path prove render is not read")
+        return 1
+    if not proof_link_errors(read_workflow_text(BOARD_LOOP).replace('"$RUN_URL" "$marker"', '"$marker"')):
+        print("::error::verify-board-backlog-lines --self-test: a proof comment with no run link passes")
+        return 1
+    if not proof_link_errors(read_workflow_text(BOARD_LOOP).replace(
+            "failure|not-started|unfinished) url=", "failure|not-started|unfinished|displaced) url=")):
+        print("::error::verify-board-backlog-lines --self-test: a linked proof outcome the reader does not "
+              "know passes")
+        return 1
+    if not prove_marker_errors(pr_named) or not prove_marker_errors(nested) or prove_marker_errors(pr_named.replace("  --pr 7", "  -y")) \
+            or not prove_marker_errors("nothing"):
+        print("::error::verify-board-backlog-lines --self-test: the prove-marker check misreads a render")
+        return 1
+    with open(os.path.join(HERE, "board-loop-steps", "select-line.sh"), encoding="utf-8") as fh:
+        line_step = fh.read()
+    if not claim_write_errors(line_step.replace('if [ "$claim" = "failed" ]; then', "if false; then")):
+        print("::error::verify-board-backlog-lines --self-test: a claim whose write failed can end green")
+        return 1
+    # #557: each way back to reading a failed line step as "no line
+    # claimed" must fail the wiring check.
+    workflow = read_workflow_text(BOARD_LOOP)
+    item_run_guard = 'if [ "$LINE_OUTCOME" != "success" ]; then'
+    old_item = "${{ steps.line.outputs.issue-number || steps.select.outputs.issue-number }}"
+    mutations = {
+        "the job output falls back to the selected issue":
+            ("      issue-number: ${{ steps.item.outputs.issue-number }}\n",
+             "      issue-number: " + old_item + "\n"),
+        "resume falls back to the selected issue":
+            ("          ISSUE_NUMBER: ${{ steps.item.outputs.issue-number }}\n          BOT_LOGIN",
+             "          ISSUE_NUMBER: " + old_item + "\n          BOT_LOGIN"),
+        "the item step reads only a hard failure": (item_run_guard, 'if [ "$LINE_OUTCOME" = "failure" ]; then'),
+        "the item step never stands down": (item_run_guard, "if false; then"),
+        "the decision check accepts any action":
+            ('              echo "::error::board-loop: the backlog line decision is unreadable',
+             '              exit 0\n              echo "::error::board-loop: the backlog line decision is unreadable'),
+        "the item step does not say it stood down":
+            ('            echo "stood-down=true" >> "$GITHUB_OUTPUT"\n', ""),
+        "a failed line step holds a directed dispatch":
+            ("steps.item.outputs.stood-down == 'true' && inputs.directed-issue == '' }}",
+             "steps.item.outputs.stood-down == 'true' }}"),
+        "a stood-down run stays green":
+            ("the whole board waits until that step succeeds again (#557).\"\n          exit 1\n",
+             "the whole board waits until that step succeeds again (#557).\"\n          exit 0\n"),
+        "the metrics label reads the selected issue past the item step":
+            ("          ITEM_ISSUE: ${{ steps.item.outputs.issue-number }}\n          ITEM_LINE_ID",
+             "          ITEM_ISSUE: ${{ steps.line.outputs.issue-number || steps.select.outputs.issue-number }}\n"
+             "          ITEM_LINE_ID"),
+        "the metrics label names an item the item step never settled":
+            ('          elif [ "$ITEM_OUTCOME" != "success" ]; then\n', '          elif false; then\n'),
+        "the decision check accepts a resume naming no line":
+            ('if [ -z "$backlog" ] || [ -z "$line_id" ]; then', 'if [ -z "$backlog" ]; then'),
+    }
+    import tempfile
+    for what, (find, replace) in mutations.items():
+        if workflow.count(find) != 1:
+            print("::error::verify-board-backlog-lines --self-test: the #557 mutation '{0}' no longer "
+                  "applies to board-loop.yml".format(what))
+            return 1
+        with tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False, encoding="utf-8") as fh:
+            fh.write(workflow.replace(find, replace))
+        try:
+            caught = board_loop_wiring(fh.name)
+        finally:
+            os.unlink(fh.name)
+        if not any("#557" in error for error in caught):
+            print("::error::verify-board-backlog-lines --self-test: board-loop.yml passed with {0} "
+                  "(#557)".format(what))
+            return 1
     # The round-3 review of #1517: the recovery block passes as it stands,
     # and fails once its proof dispatch is moved above the "applied" check.
     block = recovery_case_block()

@@ -237,10 +237,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from wc_gate_registry import workflow_files  # noqa: E402
 from wc_published_stages import published_stages  # noqa: E402
 from wc_shell_harness import resolve_bash, use_utf8_stdout  # noqa: E402
+from wc_workflow_step_scripts import read_workflow_text  # noqa: E402
 
 import yaml  # noqa: E402
 
 ACTIONS_DIR = ".github/actions"
+WORKFLOWS_DIR = ".github/workflows"
 WAIVERS_PATH = ".github/scripts/single-home-waivers.json"
 VERDICT_SCRIPT = ".github/actions/_shared/auto-release-verdict.sh"
 
@@ -554,6 +556,13 @@ def all_subject_files(root="."):
 
 
 def read(root, path):
+    """A subject file's text. A workflow is read through
+    wc_workflow_step_scripts.read_workflow_text(), which puts back each
+    step body that moved into .github/scripts/board-loop-steps/*.sh, so a
+    paste in a moved body is a paste in its workflow, file-wide and per
+    step alike (its line is the expanded workflow's)."""
+    if path.startswith(WORKFLOWS_DIR + "/"):
+        return read_workflow_text(os.path.join(root, path))
     with open(os.path.join(root, path), encoding="utf-8") as fh:
         return fh.read()
 
@@ -2743,6 +2752,31 @@ def selftest_third_paste_fails(check_key, paste_path, paste_content):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def selftest_step_script_paste_fails(check_key, script_body):
+    """A paste in a workflow step body that moved into a step script
+    (.github/scripts/board-loop-steps/*.sh) is a paste in that workflow."""
+    case = f"a {check_key} paste in a moved step body fails"
+    path = ".github/workflows/moved-body.yml"
+    tmp = tempfile.mkdtemp(prefix="wc-single-home-")
+    try:
+        _clean_tree(tmp)
+        _write(tmp, ".github/scripts/board-loop-steps/x-moved.sh", script_body)
+        _write(tmp, path,
+              "on: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n"
+              "      - id: moved\n"
+              "        run: bash -e .github/scripts/board-loop-steps/x-moved.sh\n")
+        findings, hard = evaluate(tmp)
+        hits = [f for f in findings if f.check == check_key and f.path == path]
+        if hard:
+            fail(f"[{case}] unexpected hard failure(s): {hard}")
+        elif not hits:
+            fail(f"[{case}] expected a {check_key} finding at {path}, got: {findings}")
+        else:
+            note(f"[{case}] passed ({hits[0].path}:{hits[0].line})")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def selftest_third_paste_passes(check_key, paste_path, paste_content):
     case = f"{paste_path} carries one sign of {check_key} only and is not flagged"
     tmp = tempfile.mkdtemp(prefix="wc-single-home-")
@@ -4069,6 +4103,16 @@ def run_selftest():
     # decoy test, so one regressing to a first-text-match lookup fails here.
     for check_key, body in PER_STEP_LINE_CASES:
         selftest_per_step_line_attribution(check_key, body)
+    # File-wide and per-step checks both see a moved step body.
+    selftest_step_script_paste_fails(
+        "orphan-reset",
+        "checkout --quiet --orphan\ngit rm -rq --cached\n"
+        "find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf\n")
+    selftest_step_script_paste_fails(
+        "failure-issue",
+        "gh label create \"$L\" --force\n"
+        "gh issue list --label \"$L\" --state open --json number "
+        "--jq '.[0].number // empty'\n")
     selftest_waived_copy_passes()
     selftest_stale_waiver_fails()
     selftest_promotion_fails()

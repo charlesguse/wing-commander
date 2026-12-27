@@ -10,11 +10,6 @@
           "when": {"pr_class": "fix"},
           "text": "the readiness report's hand-off stands, so a maintainer may merge it",
           "claims": ["maintainer_merges"]
-        },
-        {
-          "when": {"pr_class": "bump"},
-          "text": "the next board-loop run re-evaluates it from a fresh snapshot",
-          "claims": ["board_merges_next_run"]
         }
       ]
     },
@@ -24,8 +19,8 @@
       "variants": [
         {
           "when": {"auto_merge": true, "kill_switch": false},
-          "text": "the board loop merges this PR itself on a later run once its own merge conditions hold",
-          "claims": ["board_merges_when_ready"]
+          "text": "the board loop's merge job takes only the PR its own run readied, so no later run picks this one up; a maintainer may merge it",
+          "claims": ["maintainer_merges"]
         },
         {
           "when": {"auto_merge": false, "kill_switch": false},

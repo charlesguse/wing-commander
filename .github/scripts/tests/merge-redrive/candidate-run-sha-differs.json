@@ -1,0 +1,16 @@
+{
+  "description": "A run on a different commit than the merge is flagged in the record (US1 scenario 4).",
+  "facts": {
+    "ref": "refs/heads/main", "default_branch": "main", "switch_paused": false, "repo": "o/r",
+    "pr": {"number": 7, "merged": true, "labels": [], "head": {"repo": {"full_name": "o/r"}}},
+    "changed_paths": [".github/actions/x/action.yml"], "comments": [],
+    "dispatchable": [".github/workflows/wrap.yml"], "paused": [], "agent_bearing": [],
+    "reaching": [".github/workflows/wrap.yml"],
+    "uses_graph": {".github/workflows/wrap.yml": [".github/actions/x/action.yml"]}
+  },
+  "expect": {"action": "dispatch", "reason": "dispatch", "workflow": "wrap.yml"},
+  "merge_sha": "m1",
+  "run": {"conclusion": "success", "correlation": "found", "dispatch_rejected": "false",
+          "run_id": "101", "run_url": "https://example.test/runs/101", "run_sha": "m2"},
+  "expect_finish": {"kind": "candidate", "reason": "success", "contains": ["differs from the merge commit"]}
+}

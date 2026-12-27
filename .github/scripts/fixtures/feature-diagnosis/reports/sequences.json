@@ -1,0 +1,42 @@
+{
+  "sc001": {
+    "note": "five failing, two healthy, three failing: two records; the other feature is healthy throughout",
+    "feature": "demo",
+    "builds": ["failing", "failing", "failing", "failing", "failing", "healthy", "healthy", "failing", "failing", "failing"],
+    "start": "2026-12-01",
+    "expect_records": 2,
+    "expect_starts": ["2026-12-01", "2026-12-08"]
+  },
+  "state_change": {
+    "note": "failing then unreadable inside one episode: one record",
+    "feature": "demo",
+    "builds": ["failing", "failing", "unreadable", "unreadable", "failing"],
+    "start": "2026-12-01",
+    "expect_records": 1,
+    "expect_starts": ["2026-12-01"]
+  },
+  "missed_day": {
+    "note": "a missed build neither counts nor breaks the two: reports exist for day 1 and day 3 only",
+    "feature": "demo",
+    "builds": ["failing", null, "failing"],
+    "start": "2026-12-01",
+    "expect_records": 1,
+    "expect_starts": ["2026-12-01"]
+  },
+  "paused_never_closes": {
+    "note": "paused between failing builds neither closes the episode nor is diagnosed",
+    "feature": "demo",
+    "builds": ["failing", "failing", "paused", "paused", "paused", "failing"],
+    "start": "2026-12-01",
+    "expect_records": 1,
+    "expect_starts": ["2026-12-01"]
+  },
+  "never_diagnosed_states": {
+    "note": "paused, idle and healthy are never diagnosed",
+    "feature": "demo",
+    "builds": ["paused", "paused", "idle", "idle", "healthy"],
+    "start": "2026-12-01",
+    "expect_records": 0,
+    "expect_starts": []
+  }
+}

@@ -15,8 +15,11 @@ run-name: >-
 # The merge evidence audit (specs/125-merge-evidence-audit): an hourly verdict
 # for every open pull request into the default branch, and a daily audit of
 # everything that reached it in the last 30 days. It only watches: read-only
-# permissions, no agent, no App token, no dispatch, and no comment, label,
-# review, merge, push, check run or commit status. The verdicts live in the
+# permissions, no agent, no dispatch, and no comment, label, review, merge,
+# push, check run or commit status. The one credential beyond github.token is
+# the `audit` job's read-only App token (Administration: read, spec 147
+# FR-023), used to read whether a ruleset enforced the merge-evidence status;
+# the `verdicts` job holds none. The verdicts live in the
 # `merge-evidence-ledger` artifact; board-status.yml's writer
 # (wc_board_status.py) is the only thing that ever shows the daily
 # `merge-evidence-section`. No merge job reads either (FR-019).
@@ -133,11 +136,24 @@ jobs:
           switch-name: WING_COMMANDER_MERGE_EVIDENCE_PAUSED
           switch-value: ${{ vars.WING_COMMANDER_MERGE_EVIDENCE_PAUSED }}
 
+      # Skipped when the audit App is not set up: the audit then reads every
+      # ruleset as `not read`, never `active` (docs/setup.md, step 6).
+      - name: Mint the audit App's token, read-only to repository administration
+        id: audit-app-token
+        if: steps.pause.outputs.paused != 'true' && vars.WING_COMMANDER_MERGE_EVIDENCE_AUDIT_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.WING_COMMANDER_MERGE_EVIDENCE_AUDIT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.WING_COMMANDER_MERGE_EVIDENCE_AUDIT_APP_PRIVATE_KEY }}
+          permission-administration: read
+
       - name: Build the audit
         if: steps.pause.outputs.paused != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          WC_ADMIN_TOKEN: ${{ steps.audit-app-token.outputs.token }}
+          STATUS_APP_SLUG: ${{ vars.WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_SLUG }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           FINAL_PREFIX: ${{ vars.WING_COMMANDER_SPEC_PREFIX }}
           SPEC_PREFIX: ${{ vars.WING_COMMANDER_SPEC_DRAFT_PREFIX }}

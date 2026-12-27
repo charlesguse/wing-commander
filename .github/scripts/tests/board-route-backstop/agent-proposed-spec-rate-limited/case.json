@@ -1,6 +1,7 @@
 {
   "_note": "A proposal the agent did deliver is its judgment even when its run then hit the rate limit: spec stays spec, reported as the agent's own.",
   "agent_proposal": "spec",
+  "grounds": {"stages": ["clarify", "plan"]},
   "proposal_extracted": true,
   "agent_rate_limited": true,
   "board_max_files": 6,

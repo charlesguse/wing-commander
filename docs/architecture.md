@@ -386,8 +386,9 @@ change to the tiering above.
   lifecycle. The board loop (constitution X) acts on an issue a maintainer
   authored or labeled, or one the pipeline filed under a label only it
   applies; anything else gets a read-only triage proposal. Spec-shaped
-  work the loop finds is filed as a `spec-proposal`, which never starts
-  intake: only the owner's own `spec-request` does. A fix-shaped change
+  work the loop finds, or a PR conversation spins off, is filed as a
+  `spec-proposal`, which never starts intake: only the owner's own
+  `spec-request` does. A fix-shaped change
   the loop cannot push (a workflow file, while
   `WING_COMMANDER_BOARD_CAN_PUSH_WORKFLOWS` is off) is held under `board:stalled` for a maintainer, never filed
   as a spec.
@@ -423,26 +424,27 @@ change to the tiering above.
   [stage-interfaces.md](../specs/010-reusable-pipeline/contracts/stage-interfaces.md#per-stage-default-tool-lists).
 - Only trusted refs are checked out (main, repo-local `spec*/` branches) — never
   fork PR heads.
-- Humans merge every spec and plan PR into main, every constitution
-  amendment, and — while `WING_COMMANDER_LIFECYCLE_AUTO_MERGE` is off, its
+- Humans merge every spec and plan PR, whatever its base branch, every
+  constitution amendment, and — while `WING_COMMANDER_LIFECYCLE_AUTO_MERGE` is off, its
   default — every final PR; the bot cannot approve those, and never merges a
-  spec PR, a plan PR or an amendment. The bot merges three classes only
-  (constitution X). The board loop merges the fix PR and the Spec Kit
-  upgrade PR (spec 115) only while `WING_COMMANDER_BOARD_AUTO_MERGE` is on and
+  spec PR, a plan PR or an amendment. Constitution X names three classes
+  the bot may merge; it performs two. The board loop merges its own fix PR
+  (spec 115) only while `WING_COMMANDER_BOARD_AUTO_MERGE` is on and
   `WING_COMMANDER_BOARD_LOOP_PAUSED` is clear, re-derives every condition
   from a fresh snapshot of the exact head SHA, and hands any merge GitHub
   refuses to a maintainer
   ([board-merge contract](../specs/115-board-loop-self-merge/contracts/board-merge.md)).
-  No bot merge, in any of the three classes, lands a pull request that
+  It never merges the Spec Kit upgrade PR the auto-update stage opens,
+  whatever the switch says: only the owner does (owner decision,
+  2026-12-03), and the "Board status" issue lists an open one as waiting on
+  the owner. No bot merge lands a pull request that
   touches the decided-alert register (`.github/decided-alert-classes.json`,
   spec 138): such a pull request is left to the owner.
-  The classes: the bounded fix PR, behind a deterministic gate — checks
-  green on the exact head SHA (no checks is not green, and the gate suite
-  must have run on that SHA), zero open findings from an independent review,
-  the size-and-path backstop on the final diff, and a clear
-  `WING_COMMANDER_*_PAUSED` switch — the Spec Kit upgrade PR the auto-update
-  stage opened, after the verification that stage assigns to the jump passed
-  and the gate suite ran green on the exact head; and the lifecycle pull
+  The two it performs: the bounded fix PR, behind a deterministic gate —
+  checks green on the exact head SHA (no checks is not green, and the gate
+  suite must have run on that SHA), zero open findings from an independent
+  review, the size-and-path backstop on the final diff, and a clear
+  `WING_COMMANDER_*_PAUSED` switch — and the lifecycle pull
   request merge (spec 062), only while `WING_COMMANDER_LIFECYCLE_AUTO_MERGE`
   is on — the final PR, squash-merged once nine deterministic conditions
   hold on the exact head SHA (checks and gate suite green, mergeable, the
@@ -788,39 +790,42 @@ of those, the oldest whose checks and mergeability `lifecycle_readiness.py`'s
 `select_prefilter()` accepts, else the oldest) →
 `readiness` (`lifecycle_readiness.py`: checks green, the gate suite green,
 mergeable, not yet reviewed at this head, kill switch clear) → `review`
-(Claude Code's `code-review` capability via the `Skill` tool, an explicit
-model and turn ceiling, a `COMMENT`-only posted review) → `disposition`
-(deterministic: partitions findings by scope, dedupes against the prior
-round's fingerprints, files out-of-scope survivors, folds in-scope
-survivors through the same `wing-commander-fold-commit` /
-`wing-commander-fold-dispatch` composites `pr-conversation.yml`'s own fold
-route uses) → `report` (posts the round's outcome and cost line to the
-lifecycle issue) → `merge` (only when `WING_COMMANDER_LIFECYCLE_AUTO_MERGE`
+(spec 151: no agent of its own; it dispatches the shared PR reviewer's
+`final` round through `wing-commander-dispatch-and-wait`, waits, and reads
+the confirmed shared round at the head, `wc_lifecycle_final_round.py read`)
+→ `disposition` (deterministic, `wc_lifecycle_final_round.py dispose`:
+folds open in-scope findings and unmet requirements keyed by shared
+finding id or requirement id, files new out-of-scope findings, through the
+same `wing-commander-fold-commit` / `wing-commander-fold-dispatch`
+composites `pr-conversation.yml`'s own fold route uses) → `report` (posts
+the round's outcome to the lifecycle issue, with a cost line pointing at
+the shared reviewer's run) → `merge` (only when `WING_COMMANDER_LIFECYCLE_AUTO_MERGE`
 is `true`; `lifecycle_merge_preconditions.py` re-derives every
 condition fresh and squash-merges on `may_merge: true`, never `--admin`
 or a second merge method).
 
-**Round budget**: `env.LIFECYCLE_REVIEW_ROUND_BUDGET` (a PR-reviewed
-constant, currently `5`). On exhaustion the run states the reason and the
-still-open findings on the lifecycle issue, and `select` does not pick that
-pull request again until its diff against main changes: a rebase or a merge
-of main that leaves its own changes as they were does not re-select it (the
-same rule a `not-converging` stop follows, below). Once the round budget is
-raised past the exhausted round the PR is no longer stopped, and a moved head
-alone re-selects it.
+**Round budget**: the shared reviewer's fixed `FINAL_BUDGET` (`5`,
+`wc_shared_review.py`; spec 151), counting the rounds this gate ran before
+the move. No variable changes it. Once it is spent, the shared reviewer
+writes a hand-off and runs no agent, the run states the reason and the
+still-open count on the lifecycle issue, and `select` does not pick that
+pull request again; a human takes it from there.
 
 **Convergence and the `not-converging` stop**
 (`specs/116-review-convergence-analyze/`): a round is no longer read as
 clean just because its findings were folded before. `disposition` keeps
-an in-scope finding whose fingerprint an earlier round already folded,
-folds it again as a *recurring* finding and keeps the round non-clean;
-`report` names it on the lifecycle issue. Every round also computes
-convergence signals in deterministic code — the in-scope count per round,
+an in-scope finding or unmet requirement whose fold task is already
+checked in tasks.md and is still open, folds it again as a *recurring*
+item and keeps the round non-clean; `report` names it on the lifecycle
+issue. Every round also computes
+convergence signals in deterministic code — the in-scope count per round
+(findings newly upheld or reopened that round),
 the share of findings on lines the loop's own commits wrote after round
 1's head (by blame at the reviewed head, merges from `main` excluded),
 churn (a round rewriting an earlier round's lines), diff growth against
-round 1's head, and recurrence — from round records the `review` job
-appends to its own posted review (`wc_convergence.read_round_records`).
+round 1's head, and recurrence — from the shared reviewer's confirmed
+round records (`wc_convergence.evaluate_shared`, spec 151; the gate
+writes no round records of its own).
 Each record also stores its head's diff size, so growth survives a rebase
 of the branch; self-inflicted share and churn cannot, and read n/a once
 an earlier head is gone, which the hand-off says.
@@ -842,8 +847,8 @@ The arithmetic, the rules and their thresholds have one home,
 local `review-until-clean` skill's `thrash_signals.py`.
 
 **Where gate state lives**: `review_gate` (round, reviewed head SHA,
-outcome, open finding count, the folded/filed fingerprint sets FR-021's
-dedup needs) is never a `spec-meta.json` field and never a commit to the
+outcome, open finding count; since spec 151 no fingerprint sets, because
+dedup keys on the shared reviewer's finding and requirement ids) is never a `spec-meta.json` field and never a commit to the
 reviewed branch — an earlier design that committed it there made
 auto-merge unreachable, since the recording push always moved the branch's
 real head past the SHA it had just reviewed. It lives on the lifecycle
@@ -876,7 +881,9 @@ Gate 125 enforces this unconditionally, file-wide.
 fails if the merge code exists while the constitution does not name the
 third bot-mergeable class), 125 (trusted-copy composite/script
 provenance, above), 165 (the convergence arithmetic has one home, plus
-`wc_convergence_tests/`).
+`wc_convergence_tests/`), 207 (`verify-lifecycle-gate-single-memory.py`:
+the gate keeps no fingerprint identity, round records or reviewer agent
+of its own, and reads its rounds from the shared reviewer, spec 151).
 
 ## Stage 9 — Watchdog (`watchdog.yml`, wrapper `wing-commander-8-watchdog.yml`)
 
@@ -1390,7 +1397,9 @@ special standing. A
   reply says no dispatch was configured) — the same opt-in chaining
   contract every other stage uses, with zero trace left on the lifecycle
   issue; `new-functionality` warranting its own spec opens a
-  `spec-request`-labeled issue, picked up by intake with no new entry point;
+  `spec-proposal`-labeled issue, listed on the Roadmap issue's "Proposed"
+  list, best effort, that starts nothing until the owner adds
+  `spec-request` (the stage never applies `spec-request` itself);
   `small-unrelated-change` opens a PR to the default branch when a
   deterministic size backstop (≤ 3 files, ≤ 40 changed lines) holds, and
   re-routes to a new spec issue instead when it doesn't, regardless of the
@@ -1404,7 +1413,7 @@ special standing. A
   dispatched) — or, if it already finished, reports what that run's own
   reply already said rather than implying it was prevented.
 
-Every artifact this stage creates outside the PR (a new lifecycle issue, a
+Every artifact this stage creates outside the PR (a spec proposal, a
 small-unrelated-change PR, a permission-request PR) is cross-linked from the
 lifecycle issue as one unchecked `OutstandingTaskItem` line, the single
 mechanism every spin-off route posts through — never left to the agent's own
@@ -1659,13 +1668,17 @@ alternates between two execution legs on every run, so the `container:`
 code path every published stage carries is dogfooded end to end rather
 than only ever exercised on a bare runner:
 
-- **Mode derivation**: a `mode` step, first in the job, derives
-  `container` vs `default-runner` fresh every run from a monotonic count
-  of days since the Unix epoch (`date -u +%s`, divided by 86400) — not
-  day-of-year parity, which repeats the same mode across a non-leap
-  year's December 31st/January 1st boundary (SC-009) — and nothing is
-  persisted, so a cancelled, skipped, or manually dispatched run can
-  never leave the rotation stuck on one mode (research.md D1). On a
+- **Mode derivation**: `detect`'s `mode` step derives `container` vs
+  `default-runner` every run from this run's index among the scheduled
+  verifications that actually ran (spec 137 FR-020: the layout is
+  `index % 2`, the runner `(index / 2) % 2`). The index is the previous
+  verification's own index plus one, read back from that run's
+  `Verification index N` step name — not calendar days, so a skipped day
+  never shifts the pattern and no year boundary seam exists (SC-009), and
+  not a count of the retained run history, which stops growing once old
+  runs expire. Nothing is persisted beyond the run history, so a
+  cancelled or manually dispatched run can never leave the rotation stuck
+  on one mode (research.md D1). On a
   `default-runner` turn, the `scaffold` step
   blanks the container-image passthrough in every wrapper it copies into
   the test repository, so a permanently-configured

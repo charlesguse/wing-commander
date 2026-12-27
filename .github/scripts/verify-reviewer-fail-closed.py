@@ -49,9 +49,9 @@ own assertions now FAIL against the mutated step -- proving this gate
 would actually catch each fix being silently reverted, not just that its
 current shape happens to look right.
 
-#580: five steps post reviewer- or fixer-agent text -- the review body,
-the out-of-scope issue body, the budget-spent comment and both gate-
-failure comments. Each is run against hostile text (a mention, #N, HTML,
+#580: six steps post reviewer- or fixer-agent text -- the review body,
+the out-of-scope issue body, the budget-spent comment, both gate-
+failure comments and the no-change hold's comment (#1489). Each is run against hostile text (a mention, #N, HTML,
 a forged board item marker and `**Run:**` line, a lone 300-backtick line)
 and nothing of it may render outside a well-formed fence; a mutation per
 site that posts the text raw must be caught. The review body is also
@@ -78,14 +78,10 @@ body; beside another violation it still fails the spec-pr-review round
 and is still dropped by the other two.
 
 T071 (specs/062-lifecycle-review-gate, FR-037/SC-008): this gate is also
-the established home for lifecycle-review-gate.yml's own two unexercised
-failure branches -- its "Extract and validate the review findings" step
-(the same fail-closed shape as board-loop.yml's own step above, ported by
-T021) and `disposition`'s "Partition, dedup, and render this round's
-findings" step's round-budget short-circuit (which must write
-`outcome: budget-exhausted` and return BEFORE reading the findings
-artifact at all). Extended here rather than a second gate script
-(CLAUDE.md's shared-logic rule; no new gate number registered, per T071).
+the established home for lifecycle-review-gate.yml's own failure branches
+(its merge, announcement, select, fan-out and outcome steps). Its review
+round, extract and budget are the shared reviewer's since spec 151, tested
+in .github/scripts/tests/.
 
 Usage: python3 .github/scripts/verify-reviewer-fail-closed.py
 Requires: bash. See wc_shell_harness.py for running this on Windows.
@@ -99,7 +95,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from lifecycle_merge_preconditions import CONDITIONS as LIFECYCLE_MERGE_CONDITIONS  # noqa: E402
+from lifecycle_merge_preconditions import MERGER_CONDITIONS as LIFECYCLE_MERGE_CONDITIONS  # noqa: E402
 from wc_shell_harness import (  # noqa: E402
     ensure_jq, find_step, resolve_bash, run_step, use_utf8_stdout)
 
@@ -109,11 +105,9 @@ ROUND_STEP = "Decide the round outcome"
 COMPOSE_STEP = "Compose the review body"
 BASH = None
 
-# T071: lifecycle-review-gate.yml's own extract step and disposition's
-# budget short-circuit.
+# T071: lifecycle-review-gate.yml's own merge, announcement, select,
+# fan-out and outcome steps.
 LIFECYCLE_WORKFLOW = os.path.join(".github", "workflows", "lifecycle-review-gate.yml")
-LIFECYCLE_EXTRACT_STEP = "Extract and validate the review findings"
-LIFECYCLE_PARTITION_STEP = "Partition, dedup, and render this round's findings"
 
 # wc_convergence.py/wc_review_finding_fingerprint.py: "Compose the review
 # body" appends the round record spec 116's convergence signals read back.
@@ -129,7 +123,8 @@ PRISTINE_DIR = "wc-pristine"
 # path's finding fingerprint (specs/062-lifecycle-review-gate). The real
 # snapshot copies all of .github/scripts.
 PRISTINE_SCRIPTS = SHARED_SCRIPTS + ("board_item_marker.py", "board_eligibility.py",
-                                     "wc_step_output.py", "wc_review_finding_fingerprint.py")
+                                     "wc_step_output.py", "wc_review_finding_fingerprint.py",
+                                     "board_no_change.py")
 
 
 def _fenced_transcript(findings_json_text):
@@ -472,7 +467,7 @@ def check_mutations(extract_script, round_script, compose_script, tmproot):
 
 # --- #580: agent text in the review's bot comments stays fenced ----------
 #
-# Five steps post reviewer- or fixer-agent text. Each is run here, out of
+# Six steps post reviewer- or fixer-agent text. Each is run here, out of
 # board-loop.yml, against hostile text, and nothing from that text may
 # render outside a fence: not an @mention, a #N backlink, HTML, a board
 # item marker, a `**Run:**` line, or a lone 300-backtick line (longer than
@@ -484,6 +479,8 @@ OOS_BODY = os.path.join("board-review-oos", "board-review-oos-{0}.md")
 BUDGET_STEP = "Post the converged/stalled outcome and marker"
 FIXER_GATE_STEP = "Comment the failing gate on the issue (fixer, gate suite red)"
 FIXUP_GATE_STEP = "Comment the failing gate on the issue (review-fixup, gate suite red)"
+# #1489: the no-change hold posts the fixer's own explanation "issue" part.
+NO_CHANGE_STEP = "Hold a fix the fixer made no change for (fix)"
 FENCE_SCRIPTS = ("board_spec_request_body.py", "board_item_marker.py", "board_eligibility.py")
 CMARK_MAX_FENCE = 255
 
@@ -572,6 +569,13 @@ while [ $# -gt 0 ]; do
 done
 exit 0
 """
+# The no-change hold asks board_no_change.py, which reads
+# `git diff-tree`, whether the branch changed; this stub answers "no
+# change" (an empty raw diff) and hands every other git call on.
+STUB_GIT_BODY = r"""#!/usr/bin/env bash
+[ "${1:-}" = "diff-tree" ] && exit 0
+exec "$REAL_GIT" "$@"
+"""
 
 
 def _prepare_fence_workdir(tmproot):
@@ -585,6 +589,9 @@ def _prepare_fence_workdir(tmproot):
     with open(os.path.join(bindir, "gh"), "w", encoding="utf-8", newline="\n") as fh:
         fh.write(STUB_GH_BODY)
     os.chmod(os.path.join(bindir, "gh"), 0o755)
+    with open(os.path.join(bindir, "git"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(STUB_GIT_BODY)
+    os.chmod(os.path.join(bindir, "git"), 0o755)
     return workdir, runner_temp, bindir
 
 
@@ -600,7 +607,7 @@ def _run_fence_step(script, tmproot, env, findings=None, read=None):
                       "w", encoding="utf-8") as fh:
                 json.dump(findings, fh)
         stub_body = os.path.join(workdir, "posted-body")
-        full_env = dict(env, STUB_BODY=stub_body,
+        full_env = dict(env, STUB_BODY=stub_body, REAL_GIT=shutil.which("git") or "git",
                         PATH=bindir + os.pathsep + os.environ["PATH"],
                         GITHUB_REPOSITORY="example/example",
                         GITHUB_SERVER_URL="https://github.com", GITHUB_RUN_ID="42")
@@ -621,6 +628,10 @@ BUDGET_ENV = {"ISSUE_NUMBER": "1", "PR_NUMBER": "2", "BRANCH": "fix/1-a", "ROUND
               "ROUND_BUDGET": "5", "OUTCOME": "stalled", "STALL_REASON": "budget-spent"}
 GATE_ENV = {"ISSUE_NUMBER": "1", "FIX_BRANCH": "fix/1-a", "BASE_SHA": "abc",
             "FIRST_FAILURE": "FAIL     1.0s  " + HOSTILE_LINE + " " + "`" * 300}
+
+NO_CHANGE_ENV = {"ISSUE_NUMBER": "1", "BRANCH": "fix/1-a", "BASE_SHA": "abc",
+                 "AGENT_VERDICT": "healthy",
+                 "EXPLAIN_JSON": json.dumps({"issue": HOSTILE_BLOCK})}
 
 RAW_FENCE_LAMBDA = "fenced_section = lambda heading, text, budget: heading + \"\\n\\n\" + text"
 FENCE_IMPORT = "from board_spec_request_body import fenced_section\n"
@@ -663,6 +674,8 @@ def fence_sites(scripts):
          lambda s: _swap_arg(s, "$failure", '"$FIRST_FAILURE"')),
         ("review-fixup gate-failure comment", scripts["fixup_gate"], GATE_ENV, None, None,
          lambda s: _swap_arg(s, "$failure", '"$FIRST_FAILURE"')),
+        ("no-change hold comment", scripts["no_change"], NO_CHANGE_ENV, None, None,
+         lambda s: _swap_arg(s, "$reason", '"$waits"')),
     ]
 
 
@@ -1303,6 +1316,11 @@ def _run_extract_alone(script, tmproot, transcript, findings_file):
         with open(os.path.join(runner_temp, "claude-execution-output.json"),
                   "w", encoding="utf-8") as fh:
             fh.write(transcript)
+        # The lifecycle extract also reads the approval-point check's result
+        # (spec 137); a clear one is an empty list. Other extracts ignore it.
+        with open(os.path.join(runner_temp, "approval-point-findings.json"),
+                  "w", encoding="utf-8") as fh:
+            fh.write("[]")
         rc, out, outputs, _ = run_step(BASH, script, workdir,
                                        {"REVIEW_VERDICT": "healthy"}, runner_temp)
         kept = None
@@ -1343,7 +1361,7 @@ def _clip_problems(label, outputs, kept, original):
 
 
 def check_title_clip(extract_script, round_script, compose_script,
-                     lifecycle_extract_script, spec_extract_script, tmproot):
+                     spec_extract_script, tmproot):
     import json
     failures = []
     long, also_bad = _long_title_findings()
@@ -1376,28 +1394,6 @@ def check_title_clip(extract_script, round_script, compose_script,
                             label, outputs.get("dropped-count"), kept,
                             outputs.get("title-clip-note"), err or ""))
 
-    label = "#889 lifecycle extract: an over-long title only"
-    outputs, kept, err = _run_extract_alone(lifecycle_extract_script, tmproot,
-                                            _fenced_transcript(json.dumps([long])),
-                                            "lifecycle-review-findings.json")
-    if err:
-        failures.append("{0}: {1}".format(label, err))
-    else:
-        if outputs.get("dropped-count") != "0" or outputs.get("parse-failed") != "false":
-            failures.append("{0}: dropped-count={1!r}, parse-failed={2!r}".format(
-                label, outputs.get("dropped-count"), outputs.get("parse-failed")))
-        failures += _clip_problems(label, outputs, kept, long["title"])
-
-    label = "#889 lifecycle extract: an over-long title and a missing what"
-    outputs, kept, err = _run_extract_alone(lifecycle_extract_script, tmproot,
-                                            _fenced_transcript(json.dumps([also_bad])),
-                                            "lifecycle-review-findings.json")
-    if err or outputs.get("dropped-count") != "1" or kept or outputs.get("title-clip-note"):
-        failures.append("{0}: expected the finding dropped and no clip noted, got "
-                        "dropped-count={1!r}, kept={2!r}, note={3!r} {4}".format(
-                            label, outputs.get("dropped-count"), kept,
-                            outputs.get("title-clip-note"), err or ""))
-
     label = "#889 spec-pr-review extract: an over-long title only"
     outputs, kept, err = _run_extract_alone(spec_extract_script, tmproot,
                                             _spec_review_transcript([long]),
@@ -1421,216 +1417,21 @@ def check_title_clip(extract_script, round_script, compose_script,
 
     if not failures:
         print("[ok] #889 an over-long title alone is kept and clipped, with the clip noted, "
-              "and beside another violation still fails or is dropped, in spec-pr-review, "
-              "the lifecycle review gate and the board loop")
+              "and beside another violation still fails or is dropped, in spec-pr-review "
+              "and the board loop")
     return failures
 
 
-# --- T071: lifecycle-review-gate.yml's own extract step ------------------
-#
-# The same fail-closed shape Gate 95 already proves for board-loop.yml's
-# extract step (missing transcript / non-healthy verdict / every finding
-# malformed -> parse-failed=true, never read as "zero findings"), run here
-# against lifecycle-review-gate.yml's own port of that step. Its output
-# shape differs (in-scope-count/out-of-scope-count/dropped-count/
-# parse-failed -- no "outcome", which this workflow decides later, in
-# disposition, not in this step), so this reuses `_fenced_transcript()`
-# (both workflows fence on the identical "wing-commander-review-findings"
-# name) but not board-loop's own run_pipeline()/SCENARIOS shape.
-
-LIFECYCLE_EXTRACT_SCENARIOS = [
-    ("missing transcript file", dict(transcript=None, review_verdict="healthy"), "true"),
-    ("non-healthy agent verdict",
-     dict(transcript=_fenced_transcript("[]"), review_verdict="rate_limited"), "true"),
-    ("every extracted finding malformed",
-     dict(transcript=_fenced_transcript('[{"not": "a valid finding"}]'), review_verdict="healthy"),
-     "true"),
-    # #889: a dropped finding may have been in scope; an out-of-scope
-    # survivor must not let the round resolve clean.
-    ("a malformed finding beside a valid out-of-scope one",
-     dict(transcript=_fenced_transcript(json.dumps(
-         [_oos_finding("fine", path="f.py"), {"not": "a valid finding"}])),
-         review_verdict="healthy"), "true"),
-    ("control: genuinely zero findings, healthy verdict",
-     dict(transcript=_fenced_transcript("[]"), review_verdict="healthy"), "false"),
-]
-
-
-def run_lifecycle_extract(script, tmproot, transcript=None, review_verdict="healthy"):
-    """lifecycle-review-gate.yml's "Extract and validate the review
-    findings" step alone -- its pristine-snapshot import shape
-    (RUNNER_TEMP/wc-pristine/scripts) is identical to board-loop.yml's own
-    step, so this reuses prepare_workdir()/stage_pristine() unchanged."""
-    workdir, runner_temp = prepare_workdir(tmproot)
-    try:
-        if transcript is not None:
-            with open(os.path.join(runner_temp, "claude-execution-output.json"),
-                      "w", encoding="utf-8") as fh:
-                fh.write(transcript)
-        rc, out, outputs, _ = run_step(
-            BASH, script, workdir, {"REVIEW_VERDICT": review_verdict}, runner_temp)
-        return outputs, (None if rc == 0 else "step exited {0}: {1}".format(rc, out))
-    finally:
-        shutil.rmtree(workdir, ignore_errors=True)
-        shutil.rmtree(runner_temp, ignore_errors=True)
-
-
-def check_lifecycle_extract(extract_script, tmproot):
-    failures = []
-    for name, kwargs, want_parse_failed in LIFECYCLE_EXTRACT_SCENARIOS:
-        outputs, err = run_lifecycle_extract(extract_script, tmproot, **kwargs)
-        label = "lifecycle extract: {0}".format(name)
-        if err:
-            failures.append("{0}: {1}".format(label, err))
-            continue
-        if outputs.get("parse-failed") != want_parse_failed:
-            failures.append("{0}: parse-failed={1!r}, expected {2!r}".format(
-                label, outputs.get("parse-failed"), want_parse_failed))
-        else:
-            print("[ok] #T071 {0}: parse-failed={1!r}".format(label, outputs.get("parse-failed")))
-    return failures
-
-
-LIFECYCLE_EXTRACT_MISSING_ELSE_RE = re.compile(
-    r"else:\n"
-    r"(?:[ \t]*#[^\n]*\n)*"
-    r'[ \t]*print\("::warning::lifecycle-review-gate reviewer: '
-    r'claude-execution-output\.json does not exist[^\n]*"\)\n'
-    r"[ \t]*parse_failed = True\n")
-
-
-def check_lifecycle_extract_mutation(extract_script, tmproot):
-    """The #499-round-4-shaped regression, put back on lifecycle-review-
-    gate.yml's own port of the fix: the missing-file branch stops setting
-    parse_failed. Must be caught."""
-    new_script, n = LIFECYCLE_EXTRACT_MISSING_ELSE_RE.subn(
-        "else:\n    pass\n", extract_script, count=1)
-    if n != 1:
-        return ["lifecycle extract mutation: expected exactly one match for "
-                "the missing-file branch in {0}, found {1} -- the step text "
-                "may have changed shape; update this harness alongside it.".format(
-                    LIFECYCLE_WORKFLOW, n)]
-    outputs, err = run_lifecycle_extract(new_script, tmproot, transcript=None,
-                                         review_verdict="healthy")
-    if err:
-        return ["lifecycle extract mutation: the mutated step errored instead "
-                "of demonstrating the regression: {0}".format(err)]
-    if outputs.get("parse-failed") == "true":
-        return ["mutation 'lifecycle extract missing-file branch stops setting "
-                "parse_failed' was NOT caught"]
-    print("note: mutation 'lifecycle extract missing-file branch stops setting "
-          "parse_failed' confirmed caught (parse-failed={0!r}).".format(
-              outputs.get("parse-failed")))
-    return []
-
-
-# --- T071: disposition's round-budget short-circuit -----------------------
-#
-# SC-008/FR-037: the budget-exhaustion branch must write
-# `outcome: budget-exhausted` and return BEFORE reading the findings
-# artifact -- proven by never staging that artifact file at all and still
-# expecting the step to succeed.
+# lifecycle-review-gate.yml no longer extracts reviewer findings or holds
+# a round budget of its own: its round is the shared reviewer's `final`
+# round (specs/151-gate-shared-reviewer-memory), whose fail-closed reading
+# and budget are tested in .github/scripts/tests/ (test_lifecycle_final_round,
+# test_final_budget_and_pause). The lifecycle steps below are its merge,
+# announcement, select, fan-out and outcome steps.
 
 LIFECYCLE_ISSUE = "42"
 LIFECYCLE_PR = "7"
 LIFECYCLE_HEAD_SHA = "deadbeef0000"
-
-
-def _lifecycle_partition_workdir(tmproot):
-    """A workdir with .wc-pristine-repo/.github/scripts/wc_review_finding_fingerprint.py
-    present -- the partition step imports it from there (T073/F1:
-    `disposition`'s workspace root is the reviewed PR's own untrusted
-    checkout, so it resolves every script from its own trusted copy, the
-    same ".wc-pristine-repo" idiom board-loop.yml uses). T074: review_gate
-    itself is no longer read from a file here -- it arrives as the
-    REVIEW_GATE_JSON env var, the lifecycle issue's own marker as
-    `disposition`'s earlier "Read the current review_gate marker" step
-    would have fetched it."""
-    workdir = tempfile.mkdtemp(dir=tmproot)
-    runner_temp = tempfile.mkdtemp(dir=tmproot)
-    scripts_dir = os.path.join(workdir, ".wc-pristine-repo", ".github", "scripts")
-    os.makedirs(scripts_dir, exist_ok=True)
-    # board_item_marker.py: wc_convergence.py imports its marker wrapper.
-    for helper in ("wc_review_finding_fingerprint.py", "wc_convergence.py",
-                   "wc_finding_triage.py", "board_item_marker.py"):
-        shutil.copyfile(os.path.join(".github", "scripts", helper),
-                        os.path.join(scripts_dir, helper))
-    return workdir, runner_temp
-
-
-def _lifecycle_partition_env(review_gate, round_budget="5"):
-    return {"ISSUE": LIFECYCLE_ISSUE, "PR_NUMBER": LIFECYCLE_PR,
-           "ROUND_BUDGET": round_budget,
-           "REVIEW_GATE_JSON": json.dumps(review_gate)}
-
-
-EXHAUSTED_REVIEW_GATE = {"round": 5, "head_sha": "old", "outcome": "findings",
-                         "findings_open": 2, "folded_fingerprints": ["a"],
-                         "filed_fingerprints": ["b"], "updated_at": None}
-
-
-def check_lifecycle_budget_exhaustion(partition_script, tmproot):
-    workdir, runner_temp = _lifecycle_partition_workdir(tmproot)
-    try:
-        rc, out, outputs, _ = run_step(
-            BASH, partition_script, workdir,
-            _lifecycle_partition_env(EXHAUSTED_REVIEW_GATE), runner_temp)
-        if rc != 0:
-            return ["lifecycle budget-exhaustion: step exited {0}: {1} (must "
-                    "succeed WITHOUT the findings artifact ever staged -- "
-                    "proving it returns before reading it)".format(rc, out)]
-        failures = []
-        if outputs.get("outcome") != "budget-exhausted":
-            failures.append("lifecycle budget-exhaustion: outcome={0!r}, "
-                            "expected 'budget-exhausted'".format(outputs.get("outcome")))
-        if outputs.get("findings-open") != "2":
-            failures.append("lifecycle budget-exhaustion: findings-open was not "
-                            "carried over unchanged (got {0!r}, expected '2')".format(
-                                outputs.get("findings-open")))
-        if outputs.get("folded-fingerprints") != "a":
-            failures.append("lifecycle budget-exhaustion: folded-fingerprints was "
-                            "not carried over unchanged (got {0!r}, expected "
-                            "'a')".format(outputs.get("folded-fingerprints")))
-        if outputs.get("filed-fingerprints") != "b":
-            failures.append("lifecycle budget-exhaustion: filed-fingerprints was "
-                            "not carried over unchanged (got {0!r}, expected "
-                            "'b')".format(outputs.get("filed-fingerprints")))
-        if not failures:
-            print("[ok] #T071 lifecycle budget-exhaustion: outcome=budget-exhausted, "
-                  "findings_open/fingerprints carried over, findings artifact never read")
-        return failures
-    finally:
-        shutil.rmtree(workdir, ignore_errors=True)
-        shutil.rmtree(runner_temp, ignore_errors=True)
-
-
-LIFECYCLE_BUDGET_TEST = "if round_ > budget:\n"
-
-
-def check_lifecycle_budget_exhaustion_mutation(partition_script, tmproot):
-    """The budget short-circuit removed: the step then falls through to
-    reading the findings artifact, which (deliberately never staged) makes
-    it error out instead of succeeding -- proving this check would catch
-    the short-circuit being silently dropped."""
-    if partition_script.count(LIFECYCLE_BUDGET_TEST) != 1:
-        return ["lifecycle budget-exhaustion mutation: expected one {0!r} in "
-                "the partition step; update this harness.".format(LIFECYCLE_BUDGET_TEST)]
-    mutated = partition_script.replace(LIFECYCLE_BUDGET_TEST, "if False:\n", 1)
-    workdir, runner_temp = _lifecycle_partition_workdir(tmproot)
-    try:
-        rc, out, outputs, _ = run_step(
-            BASH, mutated, workdir,
-            _lifecycle_partition_env(EXHAUSTED_REVIEW_GATE), runner_temp)
-        if rc == 0 and outputs.get("outcome") == "budget-exhausted":
-            return ["mutation 'lifecycle budget-exhaustion short-circuit "
-                    "removed' was NOT caught"]
-        print("note: mutation 'lifecycle budget-exhaustion short-circuit "
-              "removed' confirmed caught (rc={0}, outcome={1!r}).".format(
-                  rc, outputs.get("outcome")))
-        return []
-    finally:
-        shutil.rmtree(workdir, ignore_errors=True)
-        shutil.rmtree(runner_temp, ignore_errors=True)
 
 
 # --- T072: `merge` job's stderr-classification and announcement logic -----
@@ -1775,13 +1576,35 @@ def _lifecycle_announce_env(body_file, **overrides):
           "HEAD_SHA": LIFECYCLE_HEAD_SHA, "MAY_MERGE": "", "UNMET_REASON": "",
           "PENDING": "", "MERGED": "", "FAILURE_KIND": "", "FAILURE_DETAIL": "",
           "REVIEW_GATE_OUTCOME": "success",
-          # The preconditions step's `conditions` output (CONDITIONS joined),
+          # The preconditions step's `conditions` output (MERGER_CONDITIONS
+          # joined, check_lifecycle_preconditions_wiring),
           # which the real job always passes, empty when that step never ran.
           "CONDITIONS": ", ".join(LIFECYCLE_MERGE_CONDITIONS),
           "GH_TOKEN": "x", "GITHUB_REPOSITORY": "example/example",
           "STUB_BODY_FILE": body_file}
     env.update(overrides)
     return env
+
+
+LIFECYCLE_PRECONDITIONS_STEP = "Evaluate the merge preconditions against the current head SHA"
+
+
+def check_lifecycle_preconditions_wiring():
+    """Spec 147 round-3 review: the preconditions step publishes the
+    MERGER_CONDITIONS names (the announcement harness above feeds the same
+    tuple), and it no longer sets REVIEW_GATE_JSON -- evaluate() reads the
+    verdict, marker included, fresh, so that env would be dead."""
+    step = find_step(LIFECYCLE_WORKFLOW, LIFECYCLE_PRECONDITIONS_STEP)
+    failures = []
+    if "import MERGER_CONDITIONS as CONDITIONS" not in str(step.get("run") or ""):
+        failures.append("lifecycle preconditions: the step no longer publishes MERGER_CONDITIONS, "
+                        "the tuple this harness's announcement env uses")
+    if "REVIEW_GATE_JSON" in (step.get("env") or {}):
+        failures.append("lifecycle preconditions: the step sets REVIEW_GATE_JSON, which "
+                        "evaluate() never reads")
+    if not failures:
+        print("[ok] lifecycle preconditions: publishes MERGER_CONDITIONS, sets no dead review_gate env")
+    return failures
 
 
 def run_lifecycle_announce(script, tmproot, **overrides):
@@ -1818,8 +1641,9 @@ def run_lifecycle_announce(script, tmproot, **overrides):
 # branch works in isolation.
 LIFECYCLE_ANNOUNCE_SCENARIOS = [
     ("merged", dict(MERGED="true", MAY_MERGE="true"),
-     ["**merged**", "review round 3", "decided_alert_register_untouched",
-      "principle_x_names_register"]),
+     # The conditions line lists MERGER_CONDITIONS (spec 147: the kill
+     # switch and the merge verdict, which carries every other condition).
+     ["**merged**", "review round 3", "kill_switch_clear, merge_verdict"]),
     ("workflow-scope refusal",
      dict(MERGED="false", MAY_MERGE="true", FAILURE_KIND="workflow-scope",
           FAILURE_DETAIL=WORKFLOW_SCOPE_STDERR),
@@ -1830,7 +1654,7 @@ LIFECYCLE_ANNOUNCE_SCENARIOS = [
      ["the merge call itself failed", GENERIC_MERGE_STDERR]),
     ("unmet condition",
      dict(MERGED="", MAY_MERGE="false", UNMET_REASON="checks_green"),
-     ["checks_green", "does not hold", "decided_alert_register_untouched"]),
+     ["checks_green", "does not hold", "kill_switch_clear, merge_verdict"]),
     # Spec 138: the register refusal is named on the issue like any other.
     ("register touched",
      dict(MERGED="", MAY_MERGE="false", UNMET_REASON="decided_alert_register_untouched"),
@@ -2034,6 +1858,34 @@ if [ "$1 $2" = "pr view" ]; then
   printf '{{"headRefOid": "valid%04d", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "statusCheckRollup": [{{"name": "lint", "workflowName": "lint · workflows", %s}}]}}\n' "$3" "$state"
   exit 0
 fi
+# Owner decision, 2026-12-04: a selecting run lists this workflow's own
+# runs to skip a PR whose per-PR run is queued or running. The real gh
+# applies --jq itself, so this prints the display titles that survive it:
+# one per PR in STUB_ACTIVE, plus the selecting run's own plain title.
+# STUB_RUNS_FAIL=1 fails the read. Runs are listed one status at a time
+# (code review of #1551): STUB_ACTIVE's runs answer only under
+# STUB_ACTIVE_STATUS (default in_progress), and an unfiltered list is not
+# served, since the 100 newest runs can hide a long-queued round.
+# STUB_ACTIVE_STEPS moves the round along instead: its Nth word is the
+# status it has at the Nth runs read (the last word holds).
+case "$1 $2" in
+  "api repos/example/example/actions/workflows/lifecycle-review-gate.yml/runs?status="*"&per_page=100")
+    [ -z "${{STUB_RUNS_FAIL:-}}" ] || {{ echo 'gh: Server Error (HTTP 502)' >&2; exit 1; }}
+    st="${{2#*runs?status=}}"; st="${{st%%&*}}"
+    [ "$st" = "in_progress" ] && echo "lifecycle-review-gate"
+    now="${{STUB_ACTIVE_STATUS:-in_progress}}"
+    if [ -n "${{STUB_ACTIVE_STEPS:-}}" ]; then
+      reads=$(( $(cat "$STUB_STATE/runs-reads" 2>/dev/null || echo 0) + 1 ))
+      echo "$reads" > "$STUB_STATE/runs-reads"
+      set -- $STUB_ACTIVE_STEPS
+      [ "$reads" -le "$#" ] || reads=$#
+      now="${{!reads}}"
+    fi
+    if [ "$st" = "$now" ]; then
+      for n in ${{STUB_ACTIVE:-}}; do echo "lifecycle-review-gate PR #$n"; done
+    fi
+    exit 0 ;;
+esac
 # #826: the review_gate marker is read through REST. STUB_COMMENTS picks
 # the answer: ok (an empty comment list under `--paginate --jq '.[]'`
 # prints nothing), gone (the issue was deleted: HTTP 404 on stderr) or down
@@ -2124,7 +1976,13 @@ def _stage_select_trusted_copy(repo):
 
 def run_lifecycle_select(select_script, tmproot, comments="ok", issue=SELECT_ISSUE,
                          pending="", view_fail="", summary=False, agg_pending="",
-                         issue_state="open"):
+                         issue_state="open", only_pr="", batch="1", active="",
+                         runs_fail="", active_status="", active_steps=""):
+    """Runs the shipped select step. only_pr empty is a selecting run (its
+    choice is the `dispatch-prs` output, read with _picked()); set, a
+    per-PR run (`pr-number` and the rest). batch is the workflow's
+    LIFECYCLE_REVIEW_BATCH_SIZE: 1 keeps the single-pick cases below
+    exactly the choice they pinned before the fan-out."""
     repo = _make_select_repo(tmproot, issue=issue)
     _stage_select_trusted_copy(repo)
     bindir = os.path.join(tmproot, "select-bin")
@@ -2137,11 +1995,21 @@ def run_lifecycle_select(select_script, tmproot, comments="ok", issue=SELECT_ISS
           "GITHUB_REPOSITORY": "example/example", "STUB_COMMENTS": comments,
           "STUB_PENDING": pending, "STUB_VIEW_FAIL": view_fail,
           "STUB_AGG_PENDING": agg_pending, "STUB_ISSUE_STATE": issue_state,
+          "ONLY_PR": only_pr, "LIFECYCLE_REVIEW_BATCH_SIZE": batch,
+          "ACTIONS_TOKEN": "x", "STUB_ACTIVE": active, "STUB_RUNS_FAIL": runs_fail,
+          "STUB_ACTIVE_STATUS": active_status, "STUB_ACTIVE_STEPS": active_steps,
+          "STUB_STATE": tempfile.mkdtemp(dir=tmproot),
           "PATH": bindir + os.pathsep + os.environ.get("PATH", "")}
     rc, out, outputs, step_summary = run_step(BASH, select_script, repo, env, runner_temp)
     if summary:
         return rc, out, outputs, step_summary
     return rc, out, outputs
+
+
+def _picked(outputs):
+    """A selecting run's choice: the PRs it hands to fan-out, or None when
+    the step wrote no outputs (it failed)."""
+    return outputs.get("dispatch-prs")
 
 
 # #826: select's review_gate marker read. A candidate with no lifecycle
@@ -2163,14 +2031,14 @@ def select_read_failures(select_script, tmproot, cases=SELECT_READ_CASES):
         rc, out, outputs = run_lifecycle_select(select_script, tmproot,
                                                 comments=comments, issue=issue)
         if ok:
-            good = rc == 0 and outputs.get("pr-number") == ""
+            good = rc == 0 and _picked(outputs) == "" and outputs.get("pr-number") == ""
         else:
-            good = rc != 0 and "pr-number" not in outputs
+            good = rc != 0 and "pr-number" not in outputs and "dispatch-prs" not in outputs
         if text is not None and text not in out:
             good = False
         if not good:
-            failures.append("lifecycle select #826 `{0}`: rc={1} pr-number={2!r}: "
-                            "{3}".format(title, rc, outputs.get("pr-number"),
+            failures.append("lifecycle select #826 `{0}`: rc={1} dispatch-prs={2!r}: "
+                            "{3}".format(title, rc, _picked(outputs),
                                          out.strip()[-400:]))
     return failures
 
@@ -2225,7 +2093,7 @@ SELECT_READY_CASES = (
      "PR #3, the oldest not pending, goes to readiness to post its unmet condition"),
     ("a failed snapshot read skips that candidate only", "", "3", "4",
      "PR #3 skipped -- its checks and mergeability could not be read"),
-    ("the oldest ready candidate still wins", "", "", "3", "selected PR #3"),
+    ("the oldest ready candidate still wins", "", "", "3", "selected PR(s) 3"),
     # Code review of #1233: a candidate whose lint aggregate has not
     # reported yet is pending -- skipped, never sent to readiness to be
     # stood down -- so the oldest NOT pending is the fallback, and with
@@ -2243,14 +2111,26 @@ def select_ready_failures(select_script, tmproot, cases=SELECT_READY_CASES):
         rc, out, outputs, summary = run_lifecycle_select(
             select_script, tmproot, pending=pending, view_fail=view_fail, summary=True,
             agg_pending=agg[0] if agg else "")
-        if rc != 0 or outputs.get("pr-number") != want or text not in summary:
-            failures.append("lifecycle select #889 `{0}`: rc={1} pr-number={2!r} "
+        if rc != 0 or _picked(outputs) != want or text not in summary:
+            failures.append("lifecycle select #889 `{0}`: rc={1} dispatch-prs={2!r} "
                             "(want {3!r}); summary: {4}".format(
-                                title, rc, outputs.get("pr-number"), want,
+                                title, rc, _picked(outputs), want,
                                 summary.strip()[-400:] or out.strip()[-400:]))
-        elif want and outputs.get("head-sha") != "valid000" + want:
-            failures.append("lifecycle select #889 `{0}`: head-sha={1!r}".format(
-                title, outputs.get("head-sha")))
+            continue
+        if not want:
+            continue
+        # The per-PR run fan-out dispatches for that choice selects the
+        # same PR, at its own head, for readiness.
+        rc, out, outputs = run_lifecycle_select(
+            select_script, tmproot, pending=pending, view_fail="",
+            agg_pending=agg[0] if agg else "", only_pr=want)
+        if rc != 0 or outputs.get("pr-number") != want \
+                or outputs.get("head-sha") != "valid000" + want \
+                or outputs.get("dispatch-prs") != "":
+            failures.append("lifecycle select #889 `{0}` per-PR run: rc={1} pr-number={2!r} "
+                            "head-sha={3!r} dispatch-prs={4!r}".format(
+                                title, rc, outputs.get("pr-number"),
+                                outputs.get("head-sha"), outputs.get("dispatch-prs")))
     return failures
 
 
@@ -2262,15 +2142,18 @@ def check_lifecycle_select_readiness(select_script, tmproot):
     return failures
 
 
+# The choice itself (readiness skip, oldest first, fallback, pending) is
+# lifecycle_readiness.select_batch(), mutation-tested by Gate 107
+# (verify-lifecycle-readiness.py --self-test). These mutate the step's own
+# hand-off to and from it.
 SELECT_READY_MUTATIONS = (
     # (title, old, new, the case that must then fail)
-    ("readiness skip removed", "jq -r '.ready')\" != \"true\"",
-     "jq -r '.ready')\" = \"never\"", SELECT_READY_CASES[0]),
-    ("oldest-first order reversed", "| sort)", "| sort -r)", SELECT_READY_CASES[3]),
-    ("none-ready fallback removed", "if [ -z \"$best_number\" ] && [ -n \"$fallback\" ]; then",
-     "if false; then", SELECT_READY_CASES[1]),
-    ("pending skip removed", "jq -r '.pending')\" = \"true\"",
-     "jq -r '.pending')\" = \"never\"", SELECT_READY_CASES[4]),
+    ("the snapshot is never read (every candidate unreadable)",
+     'snapshot="$(gh pr view "$number"', 'snapshot="$(false "$number"', SELECT_READY_CASES[0]),
+    ("the fallback is dropped", "jq -r '.selected[]'",
+     "jq -r 'if .fallback then empty else .selected[] end'", SELECT_READY_CASES[1]),
+    ("a skip is not reported", "jq -r '.passed_over[] | ",
+     "jq -r '.passed_over[] | select(false) | ", SELECT_READY_CASES[4]),
 )
 
 
@@ -2301,7 +2184,7 @@ SELECT_CLOSED_CASES = (
      "PR #3 skipped -- its lifecycle issue #77 is closed"),
     ("an unreadable issue state does not skip the candidate", "down", "3",
      "could not read lifecycle issue #77's state; not skipped"),
-    ("an open lifecycle issue is selected", "open", "3", "selected PR #3"),
+    ("an open lifecycle issue is selected", "open", "3", "selected PR(s) 3"),
 )
 
 
@@ -2310,10 +2193,10 @@ def select_closed_failures(select_script, tmproot, cases=SELECT_CLOSED_CASES):
     for title, state, want, text in cases:
         rc, out, outputs, summary = run_lifecycle_select(
             select_script, tmproot, summary=True, issue_state=state)
-        if rc != 0 or outputs.get("pr-number") != want or text not in summary:
-            failures.append("lifecycle select closed-issue `{0}`: rc={1} pr-number={2!r} "
+        if rc != 0 or _picked(outputs) != want or text not in summary:
+            failures.append("lifecycle select closed-issue `{0}`: rc={1} dispatch-prs={2!r} "
                             "(want {3!r}); summary: {4}".format(
-                                title, rc, outputs.get("pr-number"), want,
+                                title, rc, _picked(outputs), want,
                                 summary.strip()[-400:] or out.strip()[-400:]))
     return failures
 
@@ -2352,17 +2235,23 @@ def check_lifecycle_select_closed_issue_mutations(select_script, tmproot):
 
 
 def check_lifecycle_select_excludes_forks(select_script, tmproot):
-    rc, out, outputs = run_lifecycle_select(select_script, tmproot)
+    rc, out, outputs = run_lifecycle_select(select_script, tmproot, batch="3")
     if rc != 0:
         return ["lifecycle select: step exited {0}: {1}".format(rc, out)]
     failures = []
-    if outputs.get("pr-number") != "3":
-        failures.append("lifecycle select: pr-number={0!r}, expected '3' (the "
+    if _picked(outputs) != "3 4":
+        failures.append("lifecycle select: dispatch-prs={0!r}, expected '3 4' (the "
                         "cross-repo PR #1 and the non-default-base PR #2 must "
-                        "both be skipped)".format(outputs.get("pr-number")))
-    if outputs.get("head-sha") != "valid0003":
-        failures.append("lifecycle select: head-sha={0!r}, expected "
-                        "'valid0003'".format(outputs.get("head-sha")))
+                        "both be skipped)".format(_picked(outputs)))
+    rc, out, outputs = run_lifecycle_select(select_script, tmproot, only_pr="3")
+    if rc != 0 or outputs.get("head-sha") != "valid0003":
+        failures.append("lifecycle select: per-PR run for #3: rc={0} head-sha={1!r}, "
+                        "expected 'valid0003'".format(rc, outputs.get("head-sha")))
+    # A per-PR run named for a fork PR is held to the same guard.
+    rc, out, outputs = run_lifecycle_select(select_script, tmproot, only_pr="1")
+    if rc != 0 or outputs.get("pr-number") != "":
+        failures.append("lifecycle select: a per-PR run for the cross-repo PR #1 "
+                        "selected {0!r} (rc={1})".format(outputs.get("pr-number"), rc))
     if not failures:
         print("[ok] #T077 lifecycle select: cross-repo PR #1 and non-default-base "
               "PR #2 both skipped; same-repo/default-base PR #3 selected")
@@ -2378,11 +2267,201 @@ def check_lifecycle_select_excludes_forks_mutation(select_script, tmproot):
                 "step; update this harness.".format(marker)]
     mutated = select_script.replace(marker, "", 1)
     rc, out, outputs = run_lifecycle_select(mutated, tmproot)
-    if rc == 0 and outputs.get("pr-number") == "3":
+    if rc == 0 and _picked(outputs) == "3":
         return ["mutation 'lifecycle select cross-repo guard removed' was NOT caught"]
     print("note: mutation 'lifecycle select cross-repo guard removed' confirmed "
-          "caught (rc={0}, pr-number={1!r}).".format(rc, outputs.get("pr-number")))
+          "caught (rc={0}, dispatch-prs={1!r}).".format(rc, _picked(outputs)))
     return []
+
+
+# Owner decision, 2026-12-04 (review 2 or 3 PRs per run): a selecting run
+# hands up to LIFECYCLE_REVIEW_BATCH_SIZE PRs to fan-out, oldest first,
+# skipping red ones and ones whose per-PR run is already queued or running;
+# a per-PR run looks at its own PR only. PRs #1 and #2 are always excluded
+# (fork, non-default base), so #3 and #4 are the candidates.
+SELECT_BATCH_CASES = (
+    # (title, run kwargs, expected dispatch-prs, expected pr-number, text in summary+log)
+    ("a batch of 3 hands every ready candidate to fan-out, oldest first",
+     {"batch": "3"}, "3 4", "", "selected PR(s) 3 4"),
+    ("a red candidate is left out of the batch",
+     {"batch": "3", "pending": "3"}, "4", "", "PR #3 skipped -- not ready yet"),
+    ("a candidate whose per-PR run is active is left out",
+     {"batch": "3", "active": "3"}, "4", "",
+     "PR #3 skipped -- its per-PR run is already queued or running"),
+    # An unknown count of rounds in flight could start a reviewer past the
+    # batch size, so a failed runs read dispatches nothing (code review of
+    # #1551); waiting only delays a review.
+    ("a failed runs read dispatches nothing",
+     {"batch": "3", "active": "3", "runs_fail": "1"}, "", "",
+     "nothing is dispatched this run"),
+    ("a per-PR run selects only its own PR",
+     {"batch": "3", "only_pr": "4"}, "", "4", "selected PR #4"),
+    ("a per-PR run ignores active runs (its own is one)",
+     {"batch": "3", "only_pr": "3", "active": "3"}, "", "3", "selected PR #3"),
+    # The batch size bounds the rounds in flight: an active per-PR run
+    # takes a place, so a full batch dispatches nothing new and stands no
+    # PR down, and a ready PR left over is named in the summary.
+    ("an active per-PR run takes a place in the batch",
+     {"batch": "1", "active": "3"}, "", "",
+     "PR #4 skipped -- ready, but LIFECYCLE_REVIEW_BATCH_SIZE rounds are already in flight"),
+    # A round queued behind its concurrency group lists as `pending`, not
+    # in the newest 100 runs once selecting runs pile up: each status is
+    # read on its own (code review of #1551).
+    ("a round waiting on its concurrency group is active",
+     {"batch": "3", "active": "3", "active_status": "pending"}, "4", "",
+     "PR #3 skipped -- its per-PR run is already queued or running"),
+    # A round released by its concurrency group moves pending -> queued
+    # while select reads: here it is pending at the first two reads and
+    # queued from the third (the `pending` read) on, so it is seen only if
+    # `queued` is read again after `pending` (code review of #1551).
+    ("a round that moves from pending to queued mid-read is active",
+     {"batch": "3", "active": "3", "active_steps": "pending pending queued"}, "4", "",
+     "PR #3 skipped -- its per-PR run is already queued or running"),
+    # A round in flight for a PR that is no longer a candidate (#9 here:
+    # its fold commit or marker filtered it out) still takes a place
+    # (code review of #1551).
+    ("a round in flight for a non-candidate takes a place in the batch",
+     {"batch": "2", "active": "9"}, "3", "",
+     "PR #4 skipped -- ready, but LIFECYCLE_REVIEW_BATCH_SIZE rounds are already in flight"),
+)
+
+
+def select_batch_failures(select_script, tmproot, cases=SELECT_BATCH_CASES):
+    failures = []
+    for title, kwargs, want_dispatch, want_pr, text in cases:
+        rc, out, outputs, summary = run_lifecycle_select(
+            select_script, tmproot, summary=True, **kwargs)
+        if rc != 0 or _picked(outputs) != want_dispatch \
+                or outputs.get("pr-number") != want_pr or text not in summary + out:
+            failures.append("lifecycle select batch `{0}`: rc={1} dispatch-prs={2!r} "
+                            "pr-number={3!r} (want {4!r}/{5!r}); summary: {6}".format(
+                                title, rc, _picked(outputs), outputs.get("pr-number"),
+                                want_dispatch, want_pr,
+                                summary.strip()[-400:] or out.strip()[-400:]))
+    return failures
+
+
+def check_lifecycle_select_batch(select_script, tmproot):
+    failures = select_batch_failures(select_script, tmproot)
+    rc, out, outputs = run_lifecycle_select(select_script, tmproot, only_pr="3; true")
+    if rc == 0 or "pr-number" in outputs:
+        failures.append("lifecycle select batch: a non-numeric pr-number input was "
+                        "not refused (rc={0})".format(rc))
+    # A refused input is echoed on one line, so a newline in it cannot
+    # start a workflow command of its own (code review of #1551).
+    rc, out, outputs = run_lifecycle_select(select_script, tmproot,
+                                            only_pr="3\n::warning::injected")
+    if rc == 0 or any(ln.startswith("::warning::injected") for ln in out.splitlines()):
+        failures.append("lifecycle select batch: a pr-number input with a newline was "
+                        "not refused on one line (rc={0})".format(rc))
+    # A leading zero names no PR (#07 is never #7, nor its concurrency
+    # group or run title), so it is refused rather than quietly matching
+    # nothing.
+    rc, out, outputs = run_lifecycle_select(select_script, tmproot, only_pr="03")
+    if rc == 0 or "pr-number" in outputs:
+        failures.append("lifecycle select batch: a pr-number input with a leading "
+                        "zero was not refused (rc={0})".format(rc))
+    rc, out, outputs = run_lifecycle_select(select_script, tmproot, batch="4")
+    if rc == 0 or "dispatch-prs" in outputs:
+        failures.append("lifecycle select batch: a batch size over "
+                        "lifecycle_readiness.MAX_BATCH_SIZE was not refused (rc={0})".format(rc))
+    if not failures:
+        print("[ok] lifecycle select batch: up to the batch size, oldest first, red and "
+              "active PRs skipped; a per-PR run sees only its own PR")
+    return failures
+
+
+SELECT_BATCH_MUTATIONS = (
+    # (title, old, new, the case that must then fail)
+    ("the batch size is pinned to 1", "'') batch_size=\"$LIFECYCLE_REVIEW_BATCH_SIZE\" ;;",
+     "'') batch_size=1 ;;", SELECT_BATCH_CASES[0]),
+    ("the active-run skip removed", 'case "$active_prs" in *" $number "*) active=true ;; esac',
+     "true", SELECT_BATCH_CASES[2]),
+    ("the per-PR filter removed",
+     '[ -z "$ONLY_PR" ] || [ "$number" = "$ONLY_PR" ] || continue\n', "",
+     SELECT_BATCH_CASES[4]),
+    ("a per-PR run checks active runs too", '\nif [ -z "$ONLY_PR" ]; then\n',
+     '\nif true; then\n', SELECT_BATCH_CASES[5]),
+)
+
+
+def check_lifecycle_select_batch_mutations(select_script, tmproot):
+    failures = []
+    for title, old, new, case in SELECT_BATCH_MUTATIONS:
+        if select_script.count(old) != 1:
+            failures.append("lifecycle select batch mutation {0!r}: expected one "
+                            "{1!r} in the select step; update this harness.".format(title, old))
+            continue
+        if not select_batch_failures(select_script.replace(old, new, 1), tmproot,
+                                     cases=(case,)):
+            failures.append("mutation 'lifecycle select batch: {0}' was NOT caught".format(title))
+        else:
+            print("note: mutation 'lifecycle select batch: {0}' confirmed caught.".format(title))
+    return failures
+
+
+# Owner decision, 2026-12-04: `fan-out` dispatches one per-PR run per PR
+# select chose. One failed dispatch must not stop the rest, a non-numeric
+# entry is refused without a dispatch, and the job fails after trying all.
+LIFECYCLE_FANOUT_STEP = "Dispatch one review run per selected PR"
+FANOUT_GH_STUB = """#!/usr/bin/env bash
+echo "$*" >> "$STUB_LOG"
+case "$*" in *"pr-number=$STUB_FAIL_PR"*) echo 'gh: HTTP 502' >&2; exit 1 ;; esac
+exit 0
+"""
+
+
+def fanout_problems(fanout_script, tmproot):
+    """Runs the shipped fan-out step on "3 x 4 5" with #4's dispatch
+    failing; returns what went wrong."""
+    work = tempfile.mkdtemp(dir=tmproot)
+    bindir, runner_temp = os.path.join(work, "bin"), os.path.join(work, "temp")
+    os.makedirs(bindir)
+    os.makedirs(runner_temp)
+    with open(os.path.join(bindir, "gh"), "w", encoding="utf-8") as fh:
+        fh.write(FANOUT_GH_STUB)
+    os.chmod(os.path.join(bindir, "gh"), 0o755)
+    log = os.path.join(work, "gh.log")
+    open(log, "w", encoding="utf-8").close()
+    env = {"GH_TOKEN": "x", "DISPATCH_PRS": "3 x 4 5", "STUB_FAIL_PR": "4", "STUB_LOG": log,
+           "GITHUB_REPOSITORY": "example/example", "GITHUB_REF_NAME": "main",
+           "PATH": bindir + os.pathsep + os.environ.get("PATH", "")}
+    rc, out, _outputs, summary = run_step(BASH, fanout_script, work, env, runner_temp)
+    with open(log, encoding="utf-8") as fh:
+        tried = re.findall(r"pr-number=(\S+)", fh.read())
+    problems = []
+    if tried != ["3", "4", "5"]:
+        problems.append("dispatches tried {0!r}, want ['3', '4', '5']".format(tried))
+    if rc == 0:
+        problems.append("the step exited 0 after #4's dispatch failed")
+    if "'x' is not a PR number" not in out:
+        problems.append("the non-numeric entry was not refused by name")
+    if "dispatched a review run for PR #5" not in summary:
+        problems.append("PR #5's dispatch is missing from the summary")
+    return problems
+
+
+FANOUT_MUTATIONS = (
+    ("a failed dispatch stops the rest", "failed=1\n  fi\ndone", "exit 1\n  fi\ndone"),
+    ("a non-numeric entry is dispatched", "failed=1; continue ;;", "failed=1 ;;"),
+    ("the job passes after a failed dispatch", 'exit "$failed"', "exit 0"),
+)
+
+
+def check_lifecycle_fanout(fanout_script, tmproot):
+    failures = ["lifecycle fan-out: " + p for p in fanout_problems(fanout_script, tmproot)]
+    for title, old, new in FANOUT_MUTATIONS:
+        if fanout_script.count(old) != 1:
+            failures.append("lifecycle fan-out mutation {0!r}: expected one {1!r} in "
+                            "the step; update this harness.".format(title, old))
+        elif not fanout_problems(fanout_script.replace(old, new, 1), tmproot):
+            failures.append("mutation 'lifecycle fan-out: {0}' was NOT caught".format(title))
+        else:
+            print("note: mutation 'lifecycle fan-out: {0}' confirmed caught.".format(title))
+    if not failures:
+        print("[ok] lifecycle fan-out: every PR is tried, a non-numeric entry is refused, "
+              "and a failed dispatch fails the job")
+    return failures
 
 
 # --- T079: `report`'s "Compose and post the round's outcome" step ---------
@@ -2596,7 +2675,8 @@ def main():
     fence_scripts = {"compose": compose_script}
     for key, step_name in (("oos", OOS_STEP), ("budget", BUDGET_STEP),
                            ("fixer_gate", FIXER_GATE_STEP),
-                           ("fixup_gate", FIXUP_GATE_STEP)):
+                           ("fixup_gate", FIXUP_GATE_STEP),
+                           ("no_change", NO_CHANGE_STEP)):
         step = find_step(WORKFLOW, step_name)
         if step is None:
             sys.exit(f"::error file={WORKFLOW}::step {step_name!r} not found.")
@@ -2610,19 +2690,12 @@ def main():
 
     if not os.path.isfile(LIFECYCLE_WORKFLOW):
         sys.exit(f"::error::run this from the repository root; {LIFECYCLE_WORKFLOW} not found.")
-    lifecycle_extract_step = find_step(LIFECYCLE_WORKFLOW, LIFECYCLE_EXTRACT_STEP)
-    lifecycle_compose_step = find_step(LIFECYCLE_WORKFLOW, COMPOSE_STEP)
-    if lifecycle_compose_step is None:
-        sys.exit(f"::error file={LIFECYCLE_WORKFLOW}::step {COMPOSE_STEP!r} not found.")
-    lifecycle_partition_step = find_step(LIFECYCLE_WORKFLOW, LIFECYCLE_PARTITION_STEP)
     lifecycle_merge_step = find_step(LIFECYCLE_WORKFLOW, LIFECYCLE_MERGE_STEP)
     lifecycle_announce_step = find_step(LIFECYCLE_WORKFLOW, LIFECYCLE_ANNOUNCE_STEP)
     lifecycle_select_step = find_step(LIFECYCLE_WORKFLOW, LIFECYCLE_SELECT_STEP)
     lifecycle_outcome_step = find_step(LIFECYCLE_WORKFLOW, LIFECYCLE_OUTCOME_STEP)
     lifecycle_status_step = find_step(LIFECYCLE_WORKFLOW, LIFECYCLE_STATUS_STEP)
-    for step_name, step in ((LIFECYCLE_EXTRACT_STEP, lifecycle_extract_step),
-                            (LIFECYCLE_PARTITION_STEP, lifecycle_partition_step),
-                            (LIFECYCLE_MERGE_STEP, lifecycle_merge_step),
+    for step_name, step in ((LIFECYCLE_MERGE_STEP, lifecycle_merge_step),
                             (LIFECYCLE_ANNOUNCE_STEP, lifecycle_announce_step),
                             (LIFECYCLE_SELECT_STEP, lifecycle_select_step),
                             (LIFECYCLE_OUTCOME_STEP, lifecycle_outcome_step),
@@ -2633,13 +2706,11 @@ def main():
             sys.exit(f"::error file={LIFECYCLE_WORKFLOW}::step {step_name!r}'s run: "
                      f"block contains a ${{{{ }}}} expression this harness "
                      f"does not resolve.")
-    lifecycle_extract_script = str(lifecycle_extract_step["run"])
     spec_extract_step = find_step(SPEC_REVIEW_WORKFLOW, SPEC_REVIEW_EXTRACT_STEP)
     if "${{" in str(spec_extract_step["run"]):
         sys.exit(f"::error file={SPEC_REVIEW_WORKFLOW}::step {SPEC_REVIEW_EXTRACT_STEP!r}'s "
                  f"run: block contains a ${{{{ }}}} expression this harness does not resolve.")
     spec_extract_script = str(spec_extract_step["run"])
-    lifecycle_partition_script = str(lifecycle_partition_step["run"])
     lifecycle_merge_script = str(lifecycle_merge_step["run"])
     lifecycle_announce_script = str(lifecycle_announce_step["run"])
     lifecycle_select_script = str(lifecycle_select_step["run"])
@@ -2659,21 +2730,16 @@ def main():
         failures += check_review_body_cap_mutation(compose_script, tmproot)
         tail_scripts = [
             ("board-loop compose", compose_script, "board-review",
-             {"ISSUE_NUMBER": "1", "ROUND": "2"}),
-            ("lifecycle-review-gate compose", str(lifecycle_compose_step["run"]),
-             "lifecycle-review", {"ISSUE": LIFECYCLE_ISSUE, "ROUND": "3"})]
+             {"ISSUE_NUMBER": "1", "ROUND": "2"})]
         failures += check_review_body_cap_with_tail(tail_scripts, tmproot)
         failures += check_review_body_cap_with_tail_mutation(tail_scripts, tmproot)
         failures += check_583(extract_script, round_script, compose_script,
                               fence_scripts["oos"], file_script, tmproot)
-        failures += check_lifecycle_extract(lifecycle_extract_script, tmproot)
         failures += check_title_clip(extract_script, round_script, compose_script,
-                                     lifecycle_extract_script, spec_extract_script, tmproot)
-        failures += check_lifecycle_extract_mutation(lifecycle_extract_script, tmproot)
-        failures += check_lifecycle_budget_exhaustion(lifecycle_partition_script, tmproot)
-        failures += check_lifecycle_budget_exhaustion_mutation(lifecycle_partition_script, tmproot)
+                                     spec_extract_script, tmproot)
         failures += check_lifecycle_merge_classification(lifecycle_merge_script, tmproot)
         failures += check_lifecycle_merge_classification_mutation(lifecycle_merge_script, tmproot)
+        failures += check_lifecycle_preconditions_wiring()
         failures += check_lifecycle_announce(lifecycle_announce_script, tmproot)
         failures += check_lifecycle_announce_mutation(lifecycle_announce_script, tmproot)
         failures += check_lifecycle_announce_marker_mutation(lifecycle_announce_script, tmproot)
@@ -2685,6 +2751,10 @@ def main():
         failures += check_lifecycle_select_readiness_mutations(lifecycle_select_script, tmproot)
         failures += check_lifecycle_select_closed_issue(lifecycle_select_script, tmproot)
         failures += check_lifecycle_select_closed_issue_mutations(lifecycle_select_script, tmproot)
+        failures += check_lifecycle_select_batch(lifecycle_select_script, tmproot)
+        failures += check_lifecycle_select_batch_mutations(lifecycle_select_script, tmproot)
+        failures += check_lifecycle_fanout(
+            str(find_step(LIFECYCLE_WORKFLOW, LIFECYCLE_FANOUT_STEP)["run"]), tmproot)
         failures += check_lifecycle_disposition_failed_reports_error(
             lifecycle_outcome_script, tmproot, lifecycle_status_script)
         failures += check_lifecycle_disposition_failed_status_mutation(

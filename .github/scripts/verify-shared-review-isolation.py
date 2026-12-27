@@ -363,6 +363,22 @@ def agent_read_problems(wf):
     return problems
 
 
+def record_upload_problems(wf):
+    """The record job's confirmation upload overwrites: "Re-run all jobs"
+    keeps the run, and upload-artifact v4+ refuses an existing name, so
+    without `overwrite: true` the re-run dies before it posts."""
+    steps = ((wf.get("jobs") or {}).get("record") or {}).get("steps") or []
+    upload = next(
+        (s for s in steps if str(((s or {}).get("with") or {}).get("name", "")).startswith("shared-review-${{")),
+        None,
+    )
+    if upload is None:
+        return ["record has no shared-review-<head> confirmation upload"]
+    if (upload.get("with") or {}).get("overwrite") is not True:
+        return ["record's confirmation upload lacks `overwrite: true` (a re-run would die before posting)"]
+    return []
+
+
 def static_problems(wf):
     problems = []
     jobs = wf.get("jobs") or {}
@@ -384,6 +400,7 @@ def static_problems(wf):
             problems.append("code-run's result directory is not the runner's alone (mkdir -m 700 out)")
         if "> out/code-run.json" in run.split("||")[0]:
             problems.append("code-run's result is a shell redirect open while PR code runs")
+    problems += record_upload_problems(wf)
     problems += tree_link_problems(wf)
     problems += base_tree_problems(wf)
     problems += agent_read_problems(wf)

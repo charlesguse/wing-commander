@@ -16,6 +16,7 @@ import glob, json, os, re, sys, yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from wc_gh_callsites import Dynamic, Run, api_parts, locate, step_runs  # noqa: E402
+from wc_workflow_step_scripts import read_workflow_text  # noqa: E402
 
 AUTHORING_RULE = "Authoring rule for `gh` call sites"
 AUTHORING_RULE_DOC = "CONTRIBUTING.md"
@@ -125,6 +126,10 @@ SUBCOMMAND_PERMS = {
     # /repos/{o}/{r}/actions/runs/{id} plus its jobs until the run
     # completes - reads only, so the same actions:read as view.
     ("run", "watch"):      frozenset({("actions", "read")}),
+    # red-main-handoff re-runs a failed suite run's failed jobs once:
+    # POST /repos/{o}/{r}/actions/runs/{id}/rerun-failed-jobs, which needs
+    # actions:write (the workflow grants it).
+    ("run", "rerun"):      frozenset({("actions", "write")}),
     ("workflow", "run"):   frozenset({("actions", "write")}),
     ("workflow", "view"):  frozenset({("actions", "read")}),
     ("workflow", "list"):  frozenset({("actions", "read")}),
@@ -468,8 +473,31 @@ def parse_app_permissions(path="docs/setup.md"):
 # that is not a literal read/write cannot be checked and fails too.
 MINT_PERMISSION_PREFIX = "permission-"
 
+# A second App (spec 147): the merge-evidence status poster's own App, whose
+# only grant is `statuses: write` (docs/setup.md "Merge-evidence status App").
+# A mint whose private key is that App's secret is checked against THAT grant,
+# never the pipeline App's, and must name every scope it uses.
+# The audit App (spec 147 FR-023) is a third: `administration: read`, held by
+# the merge-evidence audit job alone (docs/setup.md, step 6).
+SECOND_APPS = (
+    (re.compile(r"secrets\.WING_COMMANDER_MERGE_EVIDENCE_STATUS_APP_PRIVATE_KEY"), {"statuses": "write"},
+     "merge-evidence status App"),
+    (re.compile(r"secrets\.WING_COMMANDER_MERGE_EVIDENCE_AUDIT_APP_PRIVATE_KEY"), {"administration": "read"},
+     "merge-evidence audit App"),
+)
+
 
 def check_mint_permissions(where, with_, app_perms, failures):
+    for key_re, grant, label in SECOND_APPS:
+        if not key_re.search(str((with_ or {}).get("private-key") or "")):
+            continue
+        asked = {str(k)[len(MINT_PERMISSION_PREFIX):]: str(v).strip().lower()
+                 for k, v in (with_ or {}).items() if str(k).startswith(MINT_PERMISSION_PREFIX)}
+        if asked != grant:
+            failures.append(
+                f"{where}: the {label}'s mint asks for {sorted(asked.items())}; its one "
+                f"grant is {sorted(grant.items())}, and the mint must name exactly that.")
+        return
     for key, val in sorted((with_ or {}).items()):
         if not str(key).startswith(MINT_PERMISSION_PREFIX):
             continue
@@ -886,7 +914,8 @@ def run_lines_of(path, in_jobs):
 
 for f in sorted(glob.glob(".github/workflows/*.yml") + glob.glob(".github/workflows/*.yaml")):
     try:
-        wf = yaml.safe_load(open(f, encoding="utf-8")) or {}
+        # A step body that moved into a step script is read back in place.
+        wf = yaml.safe_load(read_workflow_text(f)) or {}
     except Exception as e:
         failures.append(f"{f}: YAML parse failure: {e}")
         continue

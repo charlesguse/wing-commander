@@ -25,6 +25,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wc_board_status as bs  # noqa: E402
 import board_eligibility as be  # noqa: E402
+from wc_workflow_step_scripts import STEP_SCRIPT_DIR, read_workflow_text  # noqa: E402
 
 failures = []
 
@@ -146,6 +147,29 @@ def render_half():
     for n in (985, 986):
         check("an auto-release failure with another owner label gets the auto-release wait (#{0})".format(n),
               n in mixed and mixed[n][1].startswith("fix the release failure"), mixed.get(n))
+    # Owner decision, 2026-12-03: the board loop never merges a Spec Kit
+    # bump PR, so an open one waits on the owner, on its tracking issue's row.
+    marker = "<!-- wing-commander-auto-update-spec-kit: version-bump -->"
+
+    def bump_pr(number, closes, user_type="Bot", body_marker=marker, login="wing-commander-bot[bot]"):
+        return {"number": number, "labels": [], "user_type": user_type, "user_login": login,
+                "body": "Bumps Spec Kit.\n\nCloses #{0}\n\n{1}".format(closes, body_marker)}
+    bumps = bs.classify(dict(SNAP, bot_login="wing-commander-bot[bot]", issues=[
+        issue(990, ["auto-update:tracking"]), issue(992, ["auto-update:tracking"]),
+        issue(994, ["auto-update:tracking"]), issue(996, ["auto-update:tracking"]),
+        issue(998, ["auto-update:tracking"]),
+    ], prs=[bump_pr(991, 990), bump_pr(993, 992, user_type="User"), bump_pr(995, 994, body_marker=""),
+            bump_pr(997, 9960),
+            # F1-1 of the shared review of #1484: another Bot account that
+            # copied the public marker is not the App.
+            bump_pr(999, 998, login="other-bot[bot]")]))
+    bump_owner = rows_by_number(bumps["owner"])
+    check("an open Spec Kit bump PR waits on the owner, naming the PR",
+          990 in bump_owner and "#991" in bump_owner[990][1] and "never merges" in bump_owner[990][1],
+          bump_owner.get(990))
+    check("a tracking issue with no bump PR the App opened for it is not a wait on the owner",
+          not {992, 994, 996, 998} & set(bump_owner)
+          and bumps["signals"].get("auto-update:tracking") == [992, 994, 996, 998], (bump_owner, bumps["signals"]))
     check("a lifecycle row names its spec number", owner[675][0] == "#675 spec 090", owner[675][0])
     sig = rows["signals"]
     check("found-by:* issues group together", sig.get("found-by:*") == [902, 911], sig)
@@ -179,6 +203,103 @@ def render_half():
         {"id": "bl-0a1b2c3d", "text": "flaky gate", "detail": "PR #7"}])))
     check("the line the board loop holds is named by backlog issue and line id (specs/121 FR-018)",
           "The board loop is working line `bl-0a1b2c3d` on #889 (PR #7): flaky gate" in held, held)
+    # #889, 2026-12-22 to 2026-12-25: the loop held a merged line for three
+    # days with every run green, and this report said it was working it.
+    def loop_line(at, step="prove", **switches):
+        line = {"id": "bl-0a1b2c3d", "text": "flaky gate", "detail": "PR #7", "last_step": step,
+                "last_step_at": at, "last_pr": 7}
+        return dict(SNAP, prs=SNAP["prs"] + [{"number": 7, "labels": []}], switches=dict(SNAP["switches"], **switches),
+                    maintenance=dict(SNAP["maintenance"], current=[line]))
+
+    def stuck_rows(snap):
+        return [row for row in bs.classify(snap)["owner"] if "bl-0a1b2c3d" in row[0]]
+
+    # Found by the code review of #1664: an issue's own ready fix PR waits
+    # for a person's merge, so it is under "Waiting on you", not only
+    # under "Other open issues".
+    plain = {"number": 4242, "title": "a defect", "created_at": "2026-09-29T00:00:00Z", "labels": ["bug"]}
+
+    def issue_rows(pr_open, **extra):
+        snap = dict(SNAP, issues=SNAP["issues"] + [dict(plain, **extra)],
+                    prs=SNAP["prs"] + ([{"number": 9, "labels": []}] if pr_open else []))
+        return [row for row in bs.classify(snap)["owner"] if row[0].startswith("#4242")]
+
+    check("an issue whose fix PR the loop left ready waits on the owner to merge it",
+          len(issue_rows(True, awaiting_merge_pr=9)) == 1
+          and "merge or close PR #9" in issue_rows(True, awaiting_merge_pr=9)[0][1])
+    check("an issue whose fix PR is no longer open asks nobody to merge it",
+          issue_rows(False, awaiting_merge_pr=9) == [])
+    check("an issue with no handed-off PR is not listed as waiting", issue_rows(True) == [])
+
+    stuck = loop_line("2026-09-30T01:22:50Z")
+    check("a line the loop holds with no marker for over 12 hours waits on the owner, naming the last "
+          "step and its time", len(stuck_rows(stuck)) == 1
+          and "`prove`" in stuck_rows(stuck)[0][1] and "2026-09-30 01:22 UTC" in stuck_rows(stuck)[0][1],
+          stuck_rows(stuck))
+    check("a stuck line is never called worked", "The board loop has not moved since 2026-09-30 01:22 UTC on "
+          "line `bl-0a1b2c3d` on #889 (PR #7): flaky gate" in bs.render(stuck)
+          and "is working line" not in bs.render(stuck), bs.render(stuck))
+    moving = loop_line("2026-09-30T20:00:00Z")
+    check("a line whose newest marker is under 12 hours old is worked, not stuck",
+          stuck_rows(moving) == [] and "is working line `bl-0a1b2c3d`" in bs.render(moving), bs.render(moving))
+    check("a paused loop's line is not listed as stuck",
+          stuck_rows(loop_line("2026-09-30T01:22:50Z", board_loop_paused="true")) == [])
+    for step in ("awaiting-merge", "handed-over"):
+        waiting = loop_line("2026-09-30T01:22:50Z", step=step)
+        rows = stuck_rows(waiting)
+        check("a line at {0} waits on the owner to merge its PR, not for a stuck loop".format(step),
+              len(rows) == 1 and "merge or close PR #7" in rows[0][1] and rows[0][2] == "1d"
+              and "The board loop waits for a person's merge on line `bl-0a1b2c3d`" in bs.render(waiting)
+              and "has not moved since" not in bs.render(waiting), bs.render(waiting))
+        check("a line at {0} waits on the owner while the loop is paused too".format(step),
+              len(stuck_rows(loop_line("2026-09-30T01:22:50Z", step=step, board_loop_paused="true"))) == 1)
+        # The marker outlives the merge until the loop's next tick.
+        gone = dict(waiting, prs=SNAP["prs"])
+        check("a line at {0} whose PR is no longer open asks nobody to merge it".format(step),
+              stuck_rows(gone) == [] and "waits for a person's merge" not in bs.render(gone), bs.render(gone))
+        answered = loop_line("2026-09-30T01:22:50Z", step=step)
+        answered["maintenance"]["current"][0]["detail"] = "answered:a 7494985765 PR #7"
+        check("an answered line at {0} is asked for by its PR alone".format(step),
+              "merge or close PR #7:" in stuck_rows(answered)[0][1], stuck_rows(answered))
+    check("a line with no readable marker time is not listed as stuck",
+          stuck_rows(loop_line(None)) == [] and stuck_rows(loop_line("soon")) == [])
+    import board_backlog_edit as bbe
+
+    def size_rows(size):
+        snap = dict(SNAP, maintenance=dict(SNAP["maintenance"], bytes=size))
+        return [row for row in bs.classify(snap)["owner"] if row[0].startswith("Maintenance backlog #889")]
+
+    near = size_rows(int(bbe.BODY_LIMIT_BYTES * 0.8) + 1)
+    check("a backlog body near GitHub's size limit waits on the owner", len(near) == 1
+          and "204 KB" in near[0][1] and "256 KB" in near[0][1], near)
+    check("a backlog body well under the limit is not listed", size_rows(int(bbe.BODY_LIMIT_BYTES * 0.8)) == []
+          and size_rows(None) == [])
+    # #889, 2026-12-07 on: feature health did not build, and the only sign was
+    # a notice at the end of this report.
+    def report_rows(status, last_good, key="feature_health"):
+        rows = bs.classify(dict(SNAP, **{key: {"status": status, "last_good_at": last_good}}))["owner"]
+        return [row for row in rows if row[0].endswith("report")]
+
+    for key, workflow in (("feature_health", "wing-commander-feature-health.yml"),
+                          ("proof_list", "wing-commander-proof-list.yml"),
+                          ("merge_evidence", "wing-commander-merge-evidence.yml")):
+        got = report_rows("failed", "2026-09-20T06:29:00Z", key)
+        check("a {0} report that stopped building waits on the owner, naming its workflow and last good "
+              "build".format(key), len(got) == 1 and "`{0}`".format(workflow) in got[0][1]
+              and "2026-09-20" in got[0][1] and got[0][2] == "11d", got)
+    check("a stale report and one with no good build in the runs read are listed too",
+          len(report_rows("stale", "2026-09-20T06:29:00Z")) == 1
+          and len(report_rows("failed", "not found in the last 31 days")) == 1
+          and "stopped: no good build in the last 31 days," in report_rows(
+              "failed", "not found in the last 31 days")[0][1])
+    check("a report whose every run failed, in a history read whole, is listed too",
+          len(report_rows("failed", "never")) == 1
+          and "stopped: no run of it has built the report," in report_rows("failed", "never")[0][1])
+    check("a second bad night in a row is listed", len(report_rows("failed", "2026-09-29T06:29:00Z")) == 1)
+    check("one bad night, a paused, built or never-run report and an unread history are not listed",
+          not any(report_rows(*case) for case in (
+              ("failed", "2026-09-30T06:29:00Z"), ("paused", "2026-09-20T06:29:00Z"),
+              ("built", "2026-09-20T06:29:00Z"), ("never", "never"), ("unreadable", "unknown"))))
     outside = bs.render(dict(SNAP, maintenance=dict(SNAP["maintenance"], outside=[
         {"id": "bl-0b0b0b0b", "text": "session work", "detail": ""}])))
     check("a line claimed outside the loop is listed with the release command's id (specs/139 FR-003)",
@@ -206,6 +327,15 @@ def render_half():
     nologin = bs.outside_lines(two, [bot_marker("app[bot]", "bl-0a0a0a0a")], "")
     check("no configured loop login: nothing is reported claimed outside, never a guess "
           "(round-4 review of #1517)", nologin == [], nologin)
+    asking = bs.render(dict(SNAP, maintenance=dict(SNAP["maintenance"], asked=[
+        {"id": "bl-0a1b2c3d", "text": "flaky gate",
+         "question_url": "https://example.invalid/q#issuecomment-4001"}])))
+    check("an asked backlog line is listed with its id and a link to the question (specs/149 FR-008)",
+          "backlog line `bl-0a1b2c3d` on #889: `flaky gate`" in asking
+          and "[question](https://example.invalid/q#issuecomment-4001)" in asking
+          and "### Waiting on you (11)" in asking, asking)
+    check("no asked line means no question row (an answered or withdrawn line is not listed)",
+          "one-decision question" not in body, body)
     check("the waiting-on-you count is in its heading", "### Waiting on you (10)" in body, body)
     check("PRs outside any lifecycle are named", "not part of a lifecycle: #909" in body, body)
     check("the roadmap is linked", "Roadmap issue, #890" in body, body)
@@ -274,6 +404,10 @@ done
 """
 
 
+BACKLOG_BODY = ("- [ ] a\n- [x] b\n  - [ ] c \u2013 caf\u00e9\n- [ ] d [wc:bl-0a1b2c3d in-progress PR #7]\n"
+                "- [ ] e [wc:bl-0b0b0b0b in-progress]\n")
+
+
 def runtime_half():
     if not shutil.which("jq"):
         check("jq is available for the runtime half", False, "jq not on PATH")
@@ -302,9 +436,7 @@ def runtime_half():
 
     status_body = bs.MARKER + "\nold"
     page("repos/o/r/issues?state=open&per_page=100", [
-        gh_issue(889, ["disposition:tracking"], "Maintenance backlog",
-                 "- [ ] a\n- [x] b\n  - [ ] c\n- [ ] d [wc:bl-0a1b2c3d in-progress PR #7]\n"
-                 "- [ ] e [wc:bl-0b0b0b0b in-progress]\n"),
+        gh_issue(889, ["disposition:tracking"], "Maintenance backlog", BACKLOG_BODY),
         gh_issue(890, ["disposition:tracking"], "Roadmap"),
         gh_issue(920, ["disposition:tracking"], "Board status", status_body, "Bot"),
     ], [
@@ -320,10 +452,13 @@ def runtime_half():
     # 889 (specs/139 FR-003): a loop marker names bl-0a1b2c3d; nothing names
     # bl-0b0b0b0b, a session's claim.
     page("repos/o/r/issues/889/comments?per_page=100", [
-        {"created_at": "2026-10-01T00:00:00Z", "user": {"type": "Bot", "login": "app[bot]"},
+        {"created_at": at, "user": {"type": "Bot", "login": login},
          "body": "x\n\n<!-- wing-commander-board-item: " + json.dumps(
-             {"step": "review", "round": 0, "pr": 7, "branch": None, "base_sha": None,
-              "line": "bl-0a1b2c3d"}) + " -->"}])
+             {"step": step, "round": 0, "pr": pr, "branch": None, "base_sha": None,
+              "line": "bl-0a1b2c3d"}) + " -->"}
+        for at, login, step, pr in (("2026-10-01T02:00:00Z", "app[bot]", "prove", 7),
+                                    ("2026-10-01T00:00:00Z", "app[bot]", "review", 7),
+                                    ("2026-10-01T03:00:00Z", "other[bot]", "fix", 7))])
     # 741: the bot asked last, then a passer-by commented -- still waiting.
     page("repos/o/r/issues/741/comments?per_page=100",
          [comment("User", "OWNER"), comment("Bot")], [comment("User", "NONE")])
@@ -369,9 +504,25 @@ def runtime_half():
         check("snapshot lists a claim no loop marker names as claimed outside the loop (specs/139 FR-003)",
               snap["maintenance"].get("outside") == [
                   {"id": "bl-0b0b0b0b", "text": "e", "detail": ""}], snap["maintenance"])
-        check("snapshot names the line the board loop holds (specs/121 FR-018)",
+        check("snapshot names the line the board loop holds, with its newest marker's step, time and PR "
+              "(specs/121 FR-018, #889)",
               snap["maintenance"].get("current") == [
-                  {"id": "bl-0a1b2c3d", "text": "d", "detail": "PR #7"}], snap["maintenance"])
+                  {"id": "bl-0a1b2c3d", "text": "d", "detail": "PR #7", "last_step": "prove",
+                   "last_step_at": "2026-10-01T02:00:00Z", "last_pr": 7}], snap["maintenance"])
+        # board_now.py (the whats-on-me skill) passes the switches alone and
+        # runs with no BOT_LOGIN set.
+        saved_login = os.environ.pop("BOT_LOGIN", None)
+        try:
+            live = bs.snapshot(repo, bs.switches_from({"BOT_LOGIN": "app[bot]"}.get))
+        finally:
+            if saved_login is not None:
+                os.environ["BOT_LOGIN"] = saved_login
+        check("snapshot given only the switches still names the newest marker's step and time (#889)",
+              [line.get("last_step_at") for line in live["maintenance"]["current"]] == ["2026-10-01T02:00:00Z"],
+              live["maintenance"])
+        check("snapshot measures the backlog body in bytes",
+              snap["maintenance"].get("bytes") == len(BACKLOG_BODY.encode("utf-8")) > len(BACKLOG_BODY),
+              snap["maintenance"].get("bytes"))
         check("snapshot finds the roadmap", snap["roadmap_number"] == 890, snap["roadmap_number"])
         clar = {i["number"]: i for i in snap["issues"] if i["number"] in (741, 742, 743)}
         check("a passer-by's comment after the bot's questions answers nothing",
@@ -443,12 +594,14 @@ def switches_half():
           passed == {env: env for env in bs.SWITCH_ENV.values()}, (passed, bs.SWITCH_ENV))
     # specs/139 FR-003 (the round-4 review of #1517): Board status reads the
     # loop's login from the variable merge evidence reads, with its default.
-    check("board-status.yml passes the loop's login as BOT_LOGIN",
-          re.search(r"^\s+BOT_LOGIN: \$\{\{ vars\.WING_COMMANDER_BOT_LOGIN \|\| '[a-z0-9-]+\[bot\]' \}\}\s*$",
-                    text, re.M) is not None)
+    login = re.search(r"^\s+BOT_LOGIN: \$\{\{ vars\.WING_COMMANDER_BOT_LOGIN \|\| '([a-z0-9-]+\[bot\])' \}\}\s*$",
+                      text, re.M)
+    check("board-status.yml passes the loop's login as BOT_LOGIN, with DEFAULT_BOT_LOGIN as its default",
+          login is not None and login.group(1) == bs.DEFAULT_BOT_LOGIN)
     got = bs.switches_from({"TASKS_REVIEW": " Required "}.get)
     check("switches_from fills every switch and normalises tasks_review",
-          got == dict({k: "" for k in bs.SWITCH_ENV}, tasks_review="required"), got)
+          got == dict({k: "" for k in bs.SWITCH_ENV}, tasks_review="required",
+                      bot_login=bs.DEFAULT_BOT_LOGIN), got)
 
     # When gh can't list the variables (a Claude Code session's proxy
     # refuses them), board_now.py must stop rather than render every switch
@@ -929,6 +1082,10 @@ def _feature_health_switches():
 ONE_RULE_RELAYS = {
     "board-status.yml": frozenset("WING_COMMANDER_" + v for v in bs.SWITCH_ENV.values()),
     "wing-commander-feature-health.yml": _feature_health_switches(),  # wc_feature_health.collect
+    # wc_feature_diagnosis.switch_on, which is wc_board_status._switch_on.
+    "wing-commander-feature-diagnosis.yml": frozenset(
+        "WING_COMMANDER_" + v for v in ("FEATURE_DIAGNOSIS_PAUSED", "FEATURE_HEALTH_PAUSED", "PROOF_LIST_PAUSED",
+                                        "MERGE_EVIDENCE_PAUSED", "BOARD_STATUS_PAUSED")),
     "board-loop.yml": (  # selection_gate
         "BACKLOG_LINES_SWITCH: ${{ vars.WING_COMMANDER_BOARD_BACKLOG_LINES }}",
         "LOOP_PAUSED: ${{ vars.WING_COMMANDER_BOARD_LOOP_PAUSED }}",
@@ -1090,9 +1247,15 @@ SITE_SHAPES = {
 }
 
 
+def _copy_workflows(root, tmp):
+    """A copy of root's workflows, with the step scripts they call."""
+    shutil.copytree(os.path.join(root, ".github", "workflows"), os.path.join(tmp, ".github", "workflows"))
+    shutil.copytree(os.path.join(root, STEP_SCRIPT_DIR), os.path.join(tmp, STEP_SCRIPT_DIR))
+
+
 def _file_lines(root, path):
-    with open(os.path.join(root, path), encoding="utf-8") as fh:
-        return [line.strip() for line in fh.read().splitlines()]
+    # A workflow is read with its moved step bodies back in place.
+    return [line.strip() for line in read_workflow_text(os.path.join(root, path)).splitlines()]
 
 
 def reader_sites_problems(root, sites, exceptions):
@@ -1260,6 +1423,7 @@ def real_readers(root):
         "Board status (switch_set, every reported switch)": board_status,
         "wing-commander-watch-guard pause step": guard,
         "wc_feature_health.collect": feature_health,
+        "wc_feature_diagnosis.switch_on": lambda value: __import__("wc_feature_diagnosis").switch_on(value),
         "board_backlog_lines.selection_gate": backlog,
         "board_backlog_lines.selection_gate (loop paused)": backlog_paused,
         "board-loop.yml merge decision (jq)": jq_merge,
@@ -1269,8 +1433,7 @@ def real_readers(root):
 
 def _job_steps(root, path, job):
     import yaml
-    with open(os.path.join(root, path), encoding="utf-8") as fh_:
-        return yaml.safe_load(fh_)["jobs"][job]["steps"]
+    return yaml.safe_load(read_workflow_text(os.path.join(root, path)))["jobs"][job]["steps"]
 
 
 def _workflow_step(root, path, job, step_id):
@@ -1378,12 +1541,12 @@ def shell_pause_readers(root):
 
     def shared_prepare(value):
         paused = gx.interpolate(state["env"]["PAUSED"], shared_input(value), known)
-        return sr.guard("refs/heads/main", "main", "pr", paused)[1] == "paused"
+        return sr.guard("refs/heads/main", "main", "pr", paused)[1] == sr.SHARED_PAUSED_REASON
 
     def shared_guard_direct(value):
         """wc_shared_review.guard on the value itself, so the function
         follows the rule whoever calls it, not only behind the input."""
-        return sr.guard("refs/heads/main", "main", "pr", "" if value is None else value)[1] == "paused"
+        return sr.guard("refs/heads/main", "main", "pr", "" if value is None else value)[1] == sr.SHARED_PAUSED_REASON
 
     # #889 ("two more readers"): auto-release's container leg, both steps.
     ar = ".github/workflows/auto-release.yml"
@@ -1393,13 +1556,17 @@ def shell_pause_readers(root):
 
     def ar_mode_reader(value):
         with tempfile.TemporaryDirectory() as tmp:
-            # An odd day since the epoch: the container day, the only day
-            # the pause changes anything.
-            with open(os.path.join(tmp, "date"), "w", encoding="utf-8") as fh_:
-                fh_.write("#!/bin/sh\necho 86400\n")
-            os.chmod(os.path.join(tmp, "date"), 0o755)
+            # The previous verification recorded index 1, so this run is
+            # index 2: the container turn (spec 137 FR-020, (index / 2) % 2
+            # == 1), the only turn the pause changes anything. A stub `gh`
+            # answers the run-history read with that run, its verify-e2e
+            # run and its "Verification index 1" step.
+            with open(os.path.join(tmp, "gh"), "w", encoding="utf-8") as fh_:
+                fh_.write('#!/bin/sh\ncase "$*" in\n  *"/jobs"*) printf "ran\\nindex 1\\n" ;;\n  *) printf "12\\n11\\n" ;;\nesac\n')
+            os.chmod(os.path.join(tmp, "gh"), 0o755)
             code, outputs, _ = _run_step('PATH="$PATH_PREFIX:$PATH"\n' + ar_mode["run"], {
-                "PATH_PREFIX": tmp, "CONTAINER_PAUSED": env_of(ar_mode, "CONTAINER_PAUSED", container, value)})
+                "PATH_PREFIX": tmp, "GITHUB_REPOSITORY": "o/r",
+                "CONTAINER_PAUSED": env_of(ar_mode, "CONTAINER_PAUSED", container, value)})
         if code or outputs.get("paused") not in ("true", "false"):
             raise ValueError("auto-release mode step exited {0} with {1!r}".format(code, outputs))
         return outputs["paused"] == "true"
@@ -1513,7 +1680,7 @@ def reader_half():
     # to a shell test. Written to a copy of the workflows, so the check
     # runs on the real tree plus that one file.
     with tempfile.TemporaryDirectory() as tmp:
-        shutil.copytree(os.path.join(root, ".github", "workflows"), os.path.join(tmp, ".github", "workflows"))
+        _copy_workflows(root, tmp)
         with open(os.path.join(tmp, ".github", "workflows", "new-reader.yml"), "w", encoding="utf-8") as fh:
             fh.write("jobs:\n  a:\n    steps:\n      - env:\n"
                      "          PAUSED: ${{ vars.WING_COMMANDER_BOARD_LOOP_PAUSED }}\n"
@@ -1544,13 +1711,13 @@ def reader_half():
     for wf, lines in sorted(seeded.items()):
         for extra in lines:
             with tempfile.TemporaryDirectory() as tmp:
-                shutil.copytree(os.path.join(root, ".github", "workflows"), os.path.join(tmp, ".github", "workflows"))
+                _copy_workflows(root, tmp)
                 with open(os.path.join(tmp, ".github", "workflows", wf), "a", encoding="utf-8") as fh:
                     fh.write("\n          {0}\n".format(extra))
                 check("{0} gaining `{1}` fails the relay check".format(wf, extra),
                       relay_problems(tmp, switch_vars, PENDING_SHELL_READERS, ONE_RULE_RELAYS))
     with tempfile.TemporaryDirectory() as tmp:
-        shutil.copytree(os.path.join(root, ".github", "workflows"), os.path.join(tmp, ".github", "workflows"))
+        _copy_workflows(root, tmp)
         with open(os.path.join(tmp, ".github", "workflows", "new-reader.yml"), "a", encoding="utf-8") as fh:
             fh.write("\n    if: vars['WING_COMMANDER_PROOF_LIST_PAUSED'] != 'true'\n")
         problems = relay_problems(tmp, switch_vars, PENDING_SHELL_READERS, ONE_RULE_RELAYS)

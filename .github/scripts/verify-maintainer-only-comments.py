@@ -34,10 +34,17 @@ WHAT IT CHECKS (default run, on the tree)
 (e) The auto-release e2e clarify decision script's qualifying rule
     compares no user id.
 (f) clarify's tool grant has no `gh issue view`.
-(g) intake's "Announce clarification needed" and clarify's "Announce
-    remaining clarification questions" are each preceded, in the same job
-    and under the same `if:`, by wing-commander-requester-relay-note on
-    the same body file.
+(g) intake's "Announce clarification needed", clarify's "Announce
+    remaining clarification questions" and spec-pr-review's "Post
+    owner-decision questions on the lifecycle issue" (questions clarify
+    folds the answers to) are each preceded, in the same job and under the
+    same `if:`, by wing-commander-requester-relay-note on the same body
+    file and the same issue-number (the relay reads that issue's
+    requester). Where that `if:` carries a status function (`!cancelled()`,
+    `always()`, `failure()`), the post's `if:` must also end with
+    `&& steps.<relay id>.outcome == 'success'`: the status function
+    overrides the implicit success(), so without it a failed relay step
+    would not stop the questions going out without the paragraph.
 (h) Single home: the relay paragraph's text appears in no other file under
     .github/workflows, .github/actions or .github/scripts, nor in a live
     doc or contract (the files (i) reads), compared on letters and digits
@@ -52,7 +59,7 @@ WHAT IT CHECKS (default run, on the tree)
     `env:` and `run:` compare no identity (FR-010 names stages too).
 (k) Single home of the relay step's comment: its key sentence appears only
     in clarify.yml, which carries Gate 47's `requester-relay-note`
-    canonical marker; intake.yml points at it.
+    canonical marker; intake.yml and spec-pr-review.yml point at it.
 (l) No workflow, composite (.yml or .sh under .github/actions) or live
     doc or contract describes the issue's author in prose as admitted next
     to the maintainer set ("... or the issue's own author", "the
@@ -311,8 +318,25 @@ def check_f(tree):
     return []
 
 
+SPEC_PR_REVIEW = os.path.join(WF, "spec-pr-review.yml")
 CALLOUTS = ((INTAKE, "intake", "Announce clarification needed"),
-            (CLARIFY, "clarify", "Announce remaining clarification questions"))
+            (CLARIFY, "clarify", "Announce remaining clarification questions"),
+            (SPEC_PR_REVIEW, "act", "Post owner-decision questions on the lifecycle issue"))
+
+
+STATUS_FUNCTIONS = ("cancelled()", "always()", "failure()")
+
+
+def _relay_gated_ifs(relay):
+    """The `if:` values a post may carry after this relay step: the relay
+    step's own, plus the wait on its success. Under a status function the
+    wait is required, since that function overrides the implicit
+    success() that otherwise skips the post when the relay step fails."""
+    rif = str(relay.get("if", ""))
+    waited = f"{rif} && steps.{relay.get('id')}.outcome == 'success'" if relay.get("id") else None
+    if any(f in rif for f in STATUS_FUNCTIONS):
+        return {waited} if waited else set()
+    return {rif} | ({waited} if waited else set())
 
 
 def check_g(tree):
@@ -324,13 +348,16 @@ def check_g(tree):
             failures.append(f"(g) {path}: no step {name!r}")
             continue
         body = (callout.get("with") or {}).get("body-file")
+        issue = (callout.get("with") or {}).get("issue-number")
         ok = any(str(s.get("uses", "")).endswith(RELAY_USES_SUFFIX)
                  and (s.get("with") or {}).get("body-file") == body
-                 and str(s.get("if", "")) == str(callout.get("if", ""))
+                 and (s.get("with") or {}).get("issue-number") == issue
+                 and str(callout.get("if", "")) in _relay_gated_ifs(s)
                  for s in steps[:idx])
         if not ok:
             failures.append(f"(g) {path}: {name!r} is not preceded by the relay composite on "
-                            f"{body!r} under the same if:")
+                            f"{body!r} for the same issue-number under the same if: (and, under a status function, "
+                            f"waiting on its success)")
     return failures
 
 
@@ -442,7 +469,8 @@ RELAY_COMMENT_KEY = "the questions say up front that only a maintainer's reply i
 
 def check_k(tree):
     """The relay step's comment has one canonical copy, in clarify.yml
-    (Gate 47 marker requester-relay-note); intake.yml points at it."""
+    (Gate 47 marker requester-relay-note); intake.yml and spec-pr-review.yml
+    point at it."""
     homes = [p for p, t in tree.items() if RELAY_COMMENT_KEY in _flatten(t)]
     if homes != [CLARIFY]:
         return [f"(k) the relay step's comment must live only in {CLARIFY} (other sites "
@@ -764,6 +792,32 @@ def _relay_dropped_mutant(tree):
     return _yaml_edit(tree, INTAKE, edit)
 
 
+def _spec_review_relay_dropped_mutant(tree):
+    def edit(doc):
+        steps = steps_of(doc, "act")
+        for i, s in enumerate(steps):
+            if str(s.get("uses", "")).endswith(RELAY_USES_SUFFIX):
+                steps.pop(i)
+                return
+    return _yaml_edit(tree, SPEC_PR_REVIEW, edit)
+
+
+def _spec_review_relay_unwaited_mutant(tree):
+    t = dict(tree)
+    t[SPEC_PR_REVIEW] = t[SPEC_PR_REVIEW].replace(
+        " && steps.relay-note.outcome == 'success'", "", 1)
+    return t
+
+
+def _spec_review_relay_other_issue_mutant(tree):
+    def edit(doc):
+        for s in steps_of(doc, "act"):
+            if str(s.get("uses", "")).endswith(RELAY_USES_SUFFIX):
+                s["with"]["issue-number"] = "${{ needs.select.outputs.pr-number }}"
+                return
+    return _yaml_edit(tree, SPEC_PR_REVIEW, edit)
+
+
 def _copy_mutant(tree):
     para = relay_paragraph(tree)
     t = dict(tree)
@@ -942,6 +996,11 @@ MUTANTS = (
     ("(e) the e2e decision admits the issue's author", _e2e_mutant),
     ("(f) clarify is granted gh issue view", _grant_mutant),
     ("(g) intake's questions lose the relay composite", _relay_dropped_mutant),
+    ("(g) spec-pr-review's questions lose the relay composite", _spec_review_relay_dropped_mutant),
+    ("(g) spec-pr-review's questions do not wait for the relay composite under !cancelled()",
+     _spec_review_relay_unwaited_mutant),
+    ("(g) spec-pr-review's relay composite reads the PR, not the lifecycle issue",
+     _spec_review_relay_other_issue_mutant),
     ("(h) the relay paragraph is copied into clarify.yml", _copy_mutant),
     ("(h) the relay paragraph is copied into intake.yml as 40-column comment lines",
      _wrapped_copy_mutant),

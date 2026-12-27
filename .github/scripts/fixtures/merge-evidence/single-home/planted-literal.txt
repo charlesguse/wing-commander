@@ -1,0 +1,8 @@
+"""A merger that names a verdict condition itself: a planted copy (must fail)."""
+CONDITIONS = ("switch_on", "checks_green", "merge_verdict")
+
+
+def decide(payload):
+    fresh = payload.get("fresh")
+    return {"may_merge": bool(fresh) and bool(payload["snapshot"].get("checks_green")),
+            "unmet_reason": "checks_green"}

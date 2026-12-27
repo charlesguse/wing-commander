@@ -61,7 +61,8 @@
       "project": "",
       "default_allowed": "Read,Bash(.specify/scripts/bash/check-prerequisites.sh:*),Bash(bash .specify/scripts/bash/setup-plan.sh:*)",
       "allowed": ["Read", "Bash(.specify/scripts/bash/check-prerequisites.sh:*)", "Bash(bash .specify/scripts/bash/setup-plan.sh:*)"],
-      "not_denied": [".claude/", "--no-verify"]
+      "denied": [".claude/**", ".git/**", ".wing-commander-pipeline/**"],
+      "not_denied": ["**/.claude/", "--no-verify"]
     }
   },
   "containment": {

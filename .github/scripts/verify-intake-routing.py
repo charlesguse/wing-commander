@@ -700,6 +700,7 @@ def check_label_first_rescue(data, doc, bindir, errors):
     # the containment failure is the run's only red.
     fail_ctx = {"cancelled()": False, "steps.agent.outcome": "success", "inputs.routing-label-prefix": "node:",
                 "steps.num.outputs.project": "ideas/alpha", "steps.containment.outcome": "failure",
+                "steps.pipeline-rm.outcome": "success", "steps.pipeline-recheckout.outcome": "success",
                 "steps.label-first.outcome": "skipped", "steps.label-first.outputs.slug": "",
                 "steps.publish-stranded.outputs.push-ok": "", "steps.created-ref.outputs.slug": ""}
     if evaluate_if(str(lf_step.get("if", "")), fail_ctx):
@@ -728,7 +729,8 @@ def judge_refused_publish(steps, tag, project, lf_outcome, slug, push_ok, want_f
            "steps.num.outputs.project": project, "steps.label-first.outcome": lf_outcome if project else "skipped",
            "steps.label-first.outputs.slug": slug, "steps.publish-stranded.outputs.push-ok": push_ok,
            "steps.created-ref.outputs.slug": created,
-           "steps.containment.outcome": "success" if project else "skipped"}
+           "steps.containment.outcome": "success" if project else "skipped",
+           "steps.pipeline-rm.outcome": "success", "steps.pipeline-recheckout.outcome": "success"}
     fires = evaluate_if(step["if"], ctx)
     if fires != want_fail:
         errors.append(f"{tag}: refused-publish {'fires' if fires else 'stays quiet'} "

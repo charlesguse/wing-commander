@@ -1,0 +1,22 @@
+name: fixture
+on: workflow_call
+jobs:
+  act:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail on agent API error
+        id: act-result
+        env:
+          PERMISSION_BRANCH: ${{ steps.route.outputs.permission-branch }}
+        run: |
+          artifact_url=$(gh pr list -R "$GITHUB_REPOSITORY" --state open --json url,title \
+            --jq "[.[] | select(.title == env.PERM_TITLE)] | .[0].url // empty")
+          echo "artifact-url=$artifact_url" >> "$GITHUB_OUTPUT"
+
+      - name: File the spin-off (permission-request label)
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-act-file-issue
+        with:
+          kind: pr-label
+          label: permission-request
+          target: ${{ steps.act-result.outputs.artifact-url }}
+          head-ref: ${{ steps.route.outputs.permission-branch }}

@@ -113,8 +113,10 @@ fires only when the ones above it don't apply:
         determination, same as clause 2b) is False -- the head matches the
         last converged review, so do not re-review; step = "review"
         otherwise (a moved or unresolvable head), the same outcome clause 2
-        already produces for every other stalled marker. nr_head_sha is
-        not compared here.
+        already produces for every other stalled marker, with a fresh
+        round budget (round 0, as clause 2b -- a person's removal of
+        `board:stalled` starts a new budget; specs/144-exact-head-evidence
+        FR-007). nr_head_sha is not compared here.
    A stalled marker lacking either field is unaffected and falls through
    unchanged to clause 2 below. A handover whose pr has since been merged
    or closed falls to clause 4's triage, with the pr cleared like the rest

@@ -362,6 +362,33 @@ def render_options(parts, identifier):
         {"options": text})
 
 
+QUESTION_PARTS = (
+    ("line", "The line"),
+    ("issue", "The issue"),
+    ("why_it_matters", "Why it matters"),
+    ("options", "Options"),
+    ("evidence", "Evidence"),
+    ("recommendation", "Recommendation"),
+)
+
+
+def render_question(parts, identifier):
+    """specs/149 FR-002/FR-003: the one-decision question on the backlog
+    issue, rendered here and nowhere else (verify-board-message-parts's
+    single-home check). The line identifier opens the comment in a hidden
+    marker (the answer parser's anchor) and in the text, with how to
+    answer; every part is filled or gap text, agent text fenced."""
+    _check_identifier(identifier)
+    if not re.match(r"^bl-", identifier):
+        raise Refusal("a one-decision question names a backlog line (bl-<hex>)")
+    import board_decision_answer as bda
+    title = ("Board loop: one decision is needed for backlog line `{0}`. Reply on this issue "
+             "with `{0}` and the key of one option (or a `Custom:` line); the first maintainer "
+             "answer is taken.".format(identifier))
+    return (bda.QUESTION_MARKER.format(identifier) + "\n"
+            + _assemble(title, QUESTION_PARTS, parts))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument(

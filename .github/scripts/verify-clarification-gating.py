@@ -772,6 +772,10 @@ def run_scenario(stage, steps, sc, tmproot):
     ctx = {
         "steps.lifecycle-gate.outputs.is-open": "true",
         "steps.agent.outcome": "success",
+        # A healthy run's post-agent restore (remove, then re-checkout)
+        # succeeded; stages that gate steps on it (specs/142) read these.
+        "steps.pipeline-rm.outcome": "success",
+        "steps.pipeline-recheckout.outcome": "success",
         # Baseline for every scenario here: a healthy agent run. These
         # scenarios exercise clarification-shape defects downstream of the
         # verdict, not the verdict computation itself (that is Gate 185's

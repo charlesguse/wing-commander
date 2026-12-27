@@ -92,6 +92,8 @@ case "$1" in
       list)    cat "$WD_FIXTURES/issue-search.json" 2>/dev/null || echo '[]';;
       comment) exit 0;;
       create)  exit 0;;
+      close)   exit 0;;
+      reopen)  exit 0;;
       *) echo "gh-stub: unmodelled issue subcommand $2" >&2; exit 1;;
     esac;;
   *) echo "gh-stub: unmodelled command $1" >&2; exit 1;;
@@ -272,17 +274,158 @@ scenarios() {
     fail "$tag s6: expected one 'issue comment 42' and zero creates; got comment=$commented create=$created rc=$rc"
   fi
 
-  # s16 (#962): the same-fingerprint issue carries board:stalled, which the
-  # board loop never re-reads -> a comment there is invisible, so a new
-  # issue is filed instead.
+  # s16: the same-fingerprint issue carries board:stalled. It waits on the
+  # owner and the Board status report lists it, so the repeat is a comment
+  # there -- filing anew after every stall made ten issues of one outage
+  # (#1583 to #1605; owner decision 2026-12-12, reversing #962).
   issue_fixture '[{"name": "pipeline-defect"}, {"name": "board:stalled"}]' "$fp"
+  run_scenario "$script" '' true
+  commented="$(grep -c '^issue comment 42' "$work/calls.log" || true)"
+  created="$(grep -c '^issue create' "$work/calls.log" || true)"
+  if [ "$rc" = "1" ] && [ "$commented" = "1" ] && [ "$created" = "0" ]; then
+    ok "$tag s16: a board:stalled match gets the comment, not a duplicate"
+  else
+    fail "$tag s16: expected one 'issue comment 42' and zero creates; got comment=$commented create=$created rc=$rc"
+  fi
+
+  # s35 (#962): the same-fingerprint issue is excluded from the board for
+  # any other reason (here a settled disposition) -> it is not this
+  # failure's tracker, a comment there is read by nothing, so a new issue
+  # is filed instead.
+  issue_fixture '[{"name": "pipeline-defect"}, {"name": "disposition:wontfix"}]' "$fp"
   run_scenario "$script" '' true
   commented="$(grep -c '^issue comment' "$work/calls.log" || true)"
   created="$(grep -c '^issue create' "$work/calls.log" || true)"
   if [ "$rc" = "1" ] && [ "$commented" = "0" ] && [ "$created" = "1" ]; then
-    ok "$tag s16: a board:stalled match is not appended to -- a new issue is filed"
+    ok "$tag s35: a match excluded for another reason is not appended to -- a new issue is filed"
   else
-    fail "$tag s16: expected zero comments and one create; got comment=$commented create=$created rc=$rc"
+    fail "$tag s35: expected zero comments and one create; got comment=$commented create=$created rc=$rc"
+  fi
+  # ... and board:stalled beside that other reason changes nothing:
+  # is_excluded() names board:stalled first, so a check on its reason
+  # alone would comment on an issue that is stalled AND settled.
+  issue_fixture '[{"name": "pipeline-defect"}, {"name": "board:stalled"}, {"name": "disposition:wontfix"}]' "$fp"
+  run_scenario "$script" '' true
+  commented="$(grep -c '^issue comment' "$work/calls.log" || true)"
+  created="$(grep -c '^issue create' "$work/calls.log" || true)"
+  if [ "$rc" = "1" ] && [ "$commented" = "0" ] && [ "$created" = "1" ]; then
+    ok "$tag s35: a stalled match that is also excluded for another reason is not appended to"
+  else
+    fail "$tag s35: stalled and settled: expected zero comments and one create; got comment=$commented create=$created rc=$rc"
+  fi
+  # ... and the same holds for a CLOSED match: one the board would exclude
+  # by label is not reopened (s36 covers the closed match that is).
+  issue_fixture '[{"name": "pipeline-defect"}, {"name": "disposition:wontfix"}]' "$fp"
+  sed -i 's/"state": "OPEN"/"state": "CLOSED"/' "$work/fixtures/issue-search.json"
+  run_scenario "$script" '' true
+  reopened="$(grep -c '^issue reopen' "$work/calls.log" || true)"
+  created="$(grep -c '^issue create' "$work/calls.log" || true)"
+  if [ "$rc" = "1" ] && [ "$reopened" = "0" ] && [ "$created" = "1" ]; then
+    ok "$tag s35: a closed match excluded by label stays closed -- a new issue is filed"
+  else
+    fail "$tag s35: closed and settled: expected zero reopens and one create; got reopen=$reopened create=$created rc=$rc"
+  fi
+
+  # s36: the same-fingerprint issue is CLOSED (close_recovered closed it on
+  # a healthy run, or a person did) and the failure is back -> it is
+  # reopened and takes the comment; no new issue.
+  issue_fixture '[{"name": "pipeline-defect"}]' "$fp"
+  sed -i 's/"state": "OPEN"/"state": "CLOSED"/' "$work/fixtures/issue-search.json"
+  run_scenario "$script" '' true
+  reopened="$(grep -c '^issue reopen 42' "$work/calls.log" || true)"
+  commented="$(grep -c '^issue comment 42' "$work/calls.log" || true)"
+  created="$(grep -c '^issue create' "$work/calls.log" || true)"
+  if [ "$rc" = "1" ] && [ "$reopened" = "1" ] && [ "$commented" = "1" ] && [ "$created" = "0" ]; then
+    ok "$tag s36: a closed match is reopened and commented on, not duplicated"
+  else
+    fail "$tag s36: expected one reopen and one comment on 42 and zero creates; got reopen=$reopened comment=$commented create=$created rc=$rc"
+  fi
+
+  # s37: a HEALTHY run closes the open issue this script filed (a marker
+  # line in its body), and only that one: an issue under the same title
+  # base with no marker line is somebody else's and stays open. With
+  # CREATE_ISSUE off nothing is listed or closed.
+  sed -i 's/"conclusion": "failure"/"conclusion": "success"/' "$work/fixtures/run.json"
+  jq -n --arg fp "$fp" \
+    '[{number: 42, state: "OPEN", labels: [{name: "pipeline-defect"}, {name: "board:stalled"}],
+       title: ("watchdog-verify: stage 8 run failed deterministic verification [" + $fp + "]"),
+       body: ("earlier failure\n<!-- watchdog-verify-fingerprint: " + $fp + " -->")},
+      {number: 43, state: "OPEN", labels: [{name: "pipeline-defect"}],
+       title: "watchdog-verify: stage 8 run failed deterministic verification (notes)",
+       body: "a person wrote this; it quotes `<!-- watchdog-verify-fingerprint: 000000000000 -->` mid-line"}]' \
+    > "$work/fixtures/issue-search.json"
+  run_scenario "$script" '' true
+  closed42="$(grep -c '^issue close 42' "$work/calls.log" || true)"
+  closed="$(grep -c '^issue close' "$work/calls.log" || true)"
+  if [ "$rc" = "0" ] && [ "$closed42" = "1" ] && [ "$closed" = "1" ]; then
+    ok "$tag s37: a healthy run closes the verifier's own open issue, and only that"
+  else
+    fail "$tag s37: expected rc 0 and exactly one close, of 42; got rc=$rc close42=$closed42 close=$closed: $(tail -2 <<<"$out")"
+  fi
+  # A marker line a person re-saved with CRLF endings is still the
+  # verifier's own, as it is to the filing arm.
+  jq -n --arg fp "$fp" \
+    '[{number: 42, state: "OPEN", labels: [{name: "pipeline-defect"}],
+       title: ("watchdog-verify: stage 8 run failed deterministic verification [" + $fp + "]"),
+       body: ("earlier failure\r\n<!-- watchdog-verify-fingerprint: " + $fp + " -->\r\nedited by hand\r\n")}]' \
+    > "$work/fixtures/issue-search.json"
+  run_scenario "$script" '' true
+  closed42="$(grep -c '^issue close 42' "$work/calls.log" || true)"
+  if [ "$rc" = "0" ] && [ "$closed42" = "1" ]; then
+    ok "$tag s37: a marker line with a CRLF ending still closes on recovery"
+  else
+    fail "$tag s37: CRLF body: expected rc 0 and one close of 42; got rc=$rc close42=$closed42"
+  fi
+  run_scenario "$script" '' false
+  touched="$(grep -c '^issue ' "$work/calls.log" || true)"
+  if [ "$rc" = "0" ] && [ "$touched" = "0" ]; then
+    ok "$tag s37: with CREATE_ISSUE off a healthy run touches no issue"
+  else
+    fail "$tag s37: CREATE_ISSUE off: expected rc 0 and no issue calls; got rc=$rc calls=$touched"
+  fi
+  run_scenario "$script" 'issue list' true
+  closed="$(grep -c '^issue close' "$work/calls.log" || true)"
+  if [ "$rc" = "0" ] && [ "$closed" = "0" ] && grep -q "stay open" <<<"$out"; then
+    ok "$tag s37: a failed list on a healthy run closes nothing and stays green"
+  else
+    fail "$tag s37: failed list: expected rc 0, zero closes and a 'stay open' warning; got rc=$rc close=$closed"
+  fi
+  sed -i 's/"conclusion": "success"/"conclusion": "failure"/' "$work/fixtures/run.json"
+
+  # s38: the search comes back at its 100-issue ceiling with no match for
+  # this fingerprint -> an older issue carrying it may lie outside the
+  # window, so nothing is filed (a new issue there could be a duplicate).
+  # At the ceiling WITH a match in the window, the match takes the comment.
+  jq -n '[range(100) | {number: (. + 100), state: "CLOSED", labels: [{name: "pipeline-defect"}],
+       title: "notes on watchdog-verify: stage 8 run failed deterministic verification",
+       body: "the title search matches this, the title base does not"}]' \
+    > "$work/fixtures/issue-search.json"
+  run_scenario "$script" '' true
+  created="$(grep -c '^issue create' "$work/calls.log" || true)"
+  if [ "$rc" = "1" ] && [ "$created" = "0" ] && grep -q "100-issue ceiling" <<<"$out"; then
+    ok "$tag s38: a search at its ceiling with no match files nothing"
+  else
+    fail "$tag s38: expected rc 1, zero creates and a ceiling notice; got rc=$rc create=$created"
+  fi
+  jq --arg fp "$fp" '.[0] |= (.number = 42 | .state = "OPEN"
+       | .title = ("watchdog-verify: stage 8 run failed deterministic verification [" + $fp + "]")
+       | .body = ("earlier failure\n<!-- watchdog-verify-fingerprint: " + $fp + " -->"))' \
+    "$work/fixtures/issue-search.json" > "$work/fixtures/issue-search.json.tmp" \
+    && mv "$work/fixtures/issue-search.json.tmp" "$work/fixtures/issue-search.json"
+  run_scenario "$script" '' true
+  commented="$(grep -c '^issue comment 42' "$work/calls.log" || true)"
+  created="$(grep -c '^issue create' "$work/calls.log" || true)"
+  if [ "$rc" = "1" ] && [ "$commented" = "1" ] && [ "$created" = "0" ]; then
+    ok "$tag s38: at the ceiling, a match inside the window still takes the comment"
+  else
+    fail "$tag s38: ceiling with a match: expected one comment on 42 and zero creates; got comment=$commented create=$created rc=$rc"
+  fi
+  # The search itself is narrowed to this failure's fingerprint, so closed
+  # issues for OTHER failures can never fill the window and block filing.
+  if grep -E '^issue list ' "$work/calls.log" | grep -q -- "--search .* $fp in:title"; then
+    ok "$tag s38: the duplicate search is narrowed to this fingerprint"
+  else
+    fail "$tag s38: the duplicate search does not name fingerprint $fp: $(grep -E '^issue list ' "$work/calls.log" | head -1)"
   fi
 
   # s17 (#962): an open, eligible issue under the same title base but with
@@ -646,6 +789,28 @@ JSON
     fail "$tag s13: expected exit 1 + 'neither of collect's reporters ran', got rc=$rc: $(tail -5 <<<"$out")"
   fi
 
+  # s13b: collect itself was skipped (an upstream job such as
+  # verify-image-prerequisites failed): no reporter was owed, so the
+  # "recorded nothing" reason must not be added on top of the failed job.
+  sed -i '/"name": "watchdog \/ collect"/s/"conclusion": "success"/"conclusion": "skipped"/' "$work/fixtures/jobs.json"
+  run_scenario "$script" '' false
+  if ! grep -q "neither of collect's reporters ran" <<<"$out"; then
+    ok "$tag s13b: a skipped collect does not draw the 'recorded nothing' reason"
+  else
+    fail "$tag s13b: skipped collect still drew 'neither of collect's reporters ran': $(tail -5 <<<"$out")"
+  fi
+
+  # s13c: no collect job in the jobs list at all (not skipped): that is not
+  # a collect that decided nothing, it is a run whose shape we cannot read,
+  # so the "recorded nothing" reason must still fire.
+  sed -i '/"name": "watchdog \/ collect"/s/"name": "watchdog \/ collect"/"name": "watchdog \/ other"/' "$work/fixtures/jobs.json"
+  run_scenario "$script" '' false
+  if grep -q "neither of collect's reporters ran" <<<"$out"; then
+    ok "$tag s13c: a missing collect job still draws the 'recorded nothing' reason"
+  else
+    fail "$tag s13c: missing collect job drew no 'neither of collect's reporters ran': $(tail -5 <<<"$out")"
+  fi
+
   mv "$work/run.json.bak_cp" "$work/fixtures/run.json"
   mv "$work/jobs.json.bak_cp" "$work/fixtures/jobs.json"
   mv "$work/history.json.bak_cp" "$work/fixtures/history.json"
@@ -909,12 +1074,57 @@ sed 's/reason "diagnose was skipped but neither of collect'"'"'s reporters ran â
   "$SCRIPT" > "$mut"
 run_mutation "$mut" "m4" "s13" "a skipped agent that recorded nothing must not read as healthy"
 
-# m5 (#962): the dedup arm stops asking board_eligibility.is_excluded(),
-# so a same-fingerprint board:stalled issue is appended to again, where
-# nothing reads it. s16 must catch it.
-sed 's/       and not is_excluded(issue)\[0\]:$/       and True:/' \
+# m5: the dedup arm loses the board:stalled exception, so a repeat of a
+# failure whose issue the board loop stalled files a new issue every time.
+# s16 must catch it.
+sed 's/       and not is_excluded(dict(issue, labels=kept, state="OPEN"))\[0\]:$/       and not is_excluded(dict(issue, state="OPEN"))[0]:/' \
   "$SCRIPT" > "$mut"
-run_mutation "$mut" "m5" "s16" "appending to a board:stalled issue is caught"
+run_mutation "$mut" "m5" "s16" "filing anew beside a board:stalled issue is caught"
+
+# m22 (#962): the dedup arm stops asking board_eligibility.is_excluded(),
+# so a same-fingerprint issue the board excludes for another reason is
+# appended to, where nothing reads it. s35 must catch it.
+sed 's/       and not is_excluded(dict(issue, labels=kept, state="OPEN"))\[0\]:$/       and True:/' \
+  "$SCRIPT" > "$mut"
+run_mutation "$mut" "m22" "s35" "appending to an otherwise-excluded issue is caught"
+
+# m23: the board:stalled exception is read off is_excluded()'s reason,
+# which names board:stalled ahead of every other exclusion, so an issue
+# that is stalled AND settled takes the comment. s35 must catch it.
+sed 's/       and not is_excluded(dict(issue, labels=kept, state="OPEN"))\[0\]:$/       and is_excluded(dict(issue, state="OPEN"))[1] in (None, STALLED_LABEL):/' \
+  "$SCRIPT" > "$mut"
+run_mutation "$mut" "m23" "s35" "a stalled reason masking another exclusion is caught"
+
+# m24: the dedup arm forgets a closed match, so a failure that comes back
+# after its issue closed on recovery files a new issue. s36 must catch it.
+sed 's/^        closed = issue\["number"\]$/        closed = None/' \
+  "$SCRIPT" > "$mut"
+run_mutation "$mut" "m24" "s36" "filing anew beside a closed same-fingerprint issue is caught"
+
+# m25: a healthy run no longer closes the verifier's open issues, so they
+# outlive the failure they report. s37 must catch it.
+sed 's/^  \[ "\${CREATE_ISSUE:-false}" != "true" \] || close_recovered$/  :/' \
+  "$SCRIPT" > "$mut"
+run_mutation "$mut" "m25" "s37" "leaving recovered issues open is caught"
+
+# m26: the ceiling guard is gone, so a search that may have missed an older
+# same-fingerprint issue files a duplicate. s38 must catch it.
+sed 's/|| echo 100)" -ge 100 \]; then$/|| echo 100)" -ge 999999999 ]; then/' \
+  "$SCRIPT" > "$mut"
+run_mutation "$mut" "m26" "s38" "filing at the search ceiling is caught"
+
+# m28: the duplicate search is no longer narrowed to the fingerprint, so
+# closed issues for other failures fill its window and, at the ceiling,
+# block every new filing. s38 must catch it.
+sed 's/ --search "\\"\$title_base\\" \$fingerprint in:title" / --search "\\"$title_base\\" in:title" /' \
+  "$SCRIPT" > "$mut"
+run_mutation "$mut" "m28" "s38" "an un-narrowed duplicate search is caught"
+
+# m27: close_recovered reads a CRLF marker line as not its own, so a
+# hand-edited issue is never closed on recovery. s37 must catch it.
+sed 's/ | map(rtrimstr("\\r")) | any(test(/ | any(test(/' \
+  "$SCRIPT" > "$mut"
+run_mutation "$mut" "m27" "s37" "a CRLF marker line left open on recovery is caught"
 
 # m6 (#962): the dedup arm stops requiring the fingerprint marker, so any
 # open issue under the title base absorbs every later failure. s17 must
@@ -1033,5 +1243,5 @@ else
   fail "single home: bare fromdateiso8601 outside JQ_EPOCH; use epoch: $bare"
 fi
 
-echo "Gate 36: 34 scenario(s) x 21 runs + 20 mutation(s) + 1 single-home check; $bad failure(s)."
+echo "Gate 36: 38 scenario(s) x 28 runs + 27 mutation(s) + 1 single-home check; $bad failure(s)."
 exit $([ "$bad" -eq 0 ] && echo 0 || echo 1)

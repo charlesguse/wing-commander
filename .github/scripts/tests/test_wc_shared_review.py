@@ -447,10 +447,18 @@ class GuardAndBudget(unittest.TestCase):
         self.assertEqual(sr.guard("refs/heads/feat", "main", "fix", "")[0], False)
         self.assertIn("refused", sr.guard("refs/heads/feat", "main", "fix", "")[1])
         self.assertEqual(sr.guard("refs/heads/main", "main", "spec", "")[0], False)
-        self.assertEqual(sr.guard("refs/heads/main", "main", "fix", "true"), (False, "paused"))
+        paused = (False, "paused by WING_COMMANDER_SHARED_REVIEWER_PAUSED")
+        # One pause, one wording: a fix round and a final round read the
+        # same reason the workflow's guard job writes to the summary.
+        self.assertEqual(sr.guard("refs/heads/main", "main", "fix", "true"), paused)
+        self.assertEqual(sr.guard("refs/heads/main", "main", "final", "true"), paused)
+        wf = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "workflows",
+                          "shared-pr-reviewer.yml")
+        with open(wf, encoding="utf-8") as fh:
+            self.assertIn('echo "{0}" >> "$GITHUB_STEP_SUMMARY"'.format(paused[1]), fh.read())
         # #889, the one switch rule: `true` in any case pauses; nothing else does.
         for value in ("True", "TRUE"):
-            self.assertEqual(sr.guard("refs/heads/main", "main", "fix", value), (False, "paused"), value)
+            self.assertEqual(sr.guard("refs/heads/main", "main", "fix", value), paused, value)
         for value in ("1", "yes", "true ", "false", None):
             self.assertEqual(sr.guard("refs/heads/main", "main", "fix", value), (True, None), value)
         self.assertEqual(sr.guard("refs/heads/main", "main", "fix", ""), (True, None))
@@ -1006,9 +1014,13 @@ class ReviewRound3Fixes(unittest.TestCase):
         agent = next(s for s in wf["jobs"]["check"]["steps"] if s.get("id") == "agent")
         schema = json.loads(re.search(r"--json-schema '([^']*)'", agent["with"]["claude_args"]).group(1))
         answers = schema["properties"]["answers"]
-        self.assertEqual(sorted(answers.get("required") or []), sorted(sr.ANSWER_KEYS))
+        # One check agent serves every kind: a fix round answers
+        # ANSWER_KEYS, a `final` round the purpose (spec 151 FR-004), so the
+        # schema requires neither and validate_output decides per kind.
+        self.assertEqual(answers.get("required") or [], [])
         for key in sr.ANSWER_KEYS:
             self.assertEqual(sorted(answers["properties"][key]["enum"]), sorted(sr.ANSWER_VALUES))
+        self.assertEqual(sorted(answers["properties"]["purpose"]["enum"]), sorted(sr.FINAL_PURPOSE_VALUES))
         outcome = schema["properties"]["checks"]["items"]["properties"]["outcome"]["enum"]
         self.assertEqual(sorted(outcome), sorted(sr.CHECK_OUTCOMES))
 

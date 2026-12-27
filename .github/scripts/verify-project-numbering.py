@@ -10,7 +10,7 @@ Runs the real shell over fixtures/project-numbering/cases.json:
     landed directory keeps its number taken;
   * wing-commander-project's "Allocate feature number" and "Release
     feature-number reservation" steps (the real run blocks), with a fake
-    `gh` whose label store creates atomically (mkdir) and answers a
+    `gh` whose label store creates atomically (O_EXCL) and answers a
     second create of one name `already_exists`, as GitHub does: a taken
     number moves on, a number a branch took while it was being reserved is
     given back and the next one won, any other API error fails holding
@@ -49,8 +49,13 @@ echo "fake gh: unexpected $*" >&2; exit 2
 
 
 # A label store with GitHub's create semantics: POST of an existing name is a
-# 422 `already_exists` (body on stdout, status on stderr, exit 1). mkdir is
-# the atomic create. FAKE_RACE_NUM: when that number's label is created,
+# 422 `already_exists` (body on stdout, status on stderr, exit 1). The atomic
+# create is bash's own noclobber redirection, an open(2) with O_EXCL, never
+# the `mkdir` binary: uutils mkdir up to 0.11 (Ubuntu 26.04's coreutils)
+# checks exists() before mkdir(2) and exits 0 on the EEXIST that loses the
+# race, so two concurrent creates of one name both succeeded and the
+# three-intake case read ['006', '007', '007'] (#1534). FAKE_RACE_NUM: when
+# that number's label is created,
 # first push a branch carrying it, as a spec whose intake already released
 # its reservation would. FAKE_FAIL: every POST is a 500.
 FAKE_LABEL_GH = r"""#!/usr/bin/env bash
@@ -66,14 +71,14 @@ if [ "$1 $2 $3" = "api -X POST" ] && [ "$4" = "repos/$GH_REPO/labels" ]; then
   if [ -n "${FAKE_RACE_NUM:-}" ] && [ "${name##*/}" = "spec-number:$FAKE_RACE_NUM" -o "${name##*/}" = "$FAKE_RACE_NUM" ]; then
     git push -q origin "HEAD:refs/heads/spec-draft/${FAKE_RACE_PROJECT:+$FAKE_RACE_PROJECT/}$FAKE_RACE_NUM-race" >/dev/null 2>&1
   fi
-  if mkdir "$store/$enc" 2>/dev/null; then echo "{\"name\":\"$name\"}"; exit 0; fi
+  if (set -C; : >"$store/$enc") 2>/dev/null; then echo "{\"name\":\"$name\"}"; exit 0; fi
   echo '{"message":"Validation Failed","errors":[{"resource":"Label","code":"already_exists","field":"name"}]}'
   echo "gh: Validation Failed (HTTP 422)" >&2
   exit 1
 fi
 if [ "$1 $2 $3" = "api -X DELETE" ]; then
   enc="${4#repos/$GH_REPO/labels/}"
-  rmdir "$store/$enc" 2>/dev/null && exit 0
+  rm -- "$store/$enc" 2>/dev/null && exit 0
   echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1
 fi
 echo "fake gh: unexpected $*" >&2; exit 2
@@ -169,11 +174,16 @@ def reserve(case, env):
         os.makedirs(store)
         os.makedirs(bindir)
         for name in case.get("labels", []):
-            os.makedirs(os.path.join(store, urllib.parse.quote(name, safe="")))
-        gh = os.path.join(bindir, "gh")
-        with open(gh, "w", encoding="utf-8") as fh:
-            fh.write(FAKE_LABEL_GH)
-        os.chmod(gh, os.stat(gh).st_mode | stat.S_IXUSR)
+            open(os.path.join(store, urllib.parse.quote(name, safe="")), "x", encoding="utf-8").close()
+        # The store's atomicity must not rest on the host's `mkdir` (#1534):
+        # every case runs with one that claims each create and makes nothing,
+        # the least atomic a coreutils can be, so a store that went back to
+        # mkdir hands a taken number out again and fails here on any host.
+        for tool, body in (("gh", FAKE_LABEL_GH), ("mkdir", "#!/usr/bin/env bash\nexit 0\n")):
+            path = os.path.join(bindir, tool)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(body)
+            os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
         full = {**os.environ, **env, **case.get("env", {}), "PATH": bindir + os.pathsep + os.environ.get("PATH", ""),
                 "GH_TOKEN": "fake", "GH_REPO": "o/r", "FAKE_STORE": store, "PROJECT": case["project"]}
         procs = [run_composite("number", work, full, tmp, i) for i in range(case.get("parallel", 1))]

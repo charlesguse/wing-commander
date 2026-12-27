@@ -1,0 +1,16 @@
+{
+  "description": "A finished failing run is still a candidate record, not a verdict (US1 scenario 3).",
+  "facts": {
+    "ref": "refs/heads/main", "default_branch": "main", "switch_paused": false, "repo": "o/r",
+    "pr": {"number": 7, "merged": true, "labels": [], "head": {"repo": {"full_name": "o/r"}}},
+    "changed_paths": [".github/actions/x/action.yml"], "comments": [],
+    "dispatchable": [".github/workflows/wrap.yml"], "paused": [], "agent_bearing": [],
+    "reaching": [".github/workflows/wrap.yml"],
+    "uses_graph": {".github/workflows/wrap.yml": [".github/actions/x/action.yml"]}
+  },
+  "expect": {"action": "dispatch", "reason": "dispatch", "workflow": "wrap.yml"},
+  "merge_sha": "m1",
+  "run": {"conclusion": "failure", "correlation": "found", "dispatch_rejected": "false",
+          "run_id": "100", "run_url": "https://example.test/runs/100", "run_sha": "m1"},
+  "expect_finish": {"kind": "candidate", "reason": "failure", "contains": ["candidate, not a proof"]}
+}

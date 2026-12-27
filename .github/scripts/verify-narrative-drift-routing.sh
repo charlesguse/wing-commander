@@ -51,11 +51,13 @@ if "${{" in script:
               "eligibility' now contains an unresolved ${{ }} expression this "
               "harness does not substitute.")
 
-cases = [(cls, "true") for cls in ("narrative-drift", "denied-tool", "trusted-file-tampered")] + [
+cases = [(cls, "true") for cls in ("narrative-drift", "denied-tool", "trusted-file-tampered",
+                                   "gate-suite-failure", "gate-self-test-failure")] + [
     (cls, "false") for cls in
     ("lost-progress", "stage-mismatch", "turn-budget-trend", "cost-line-missing",
      "cost-line-malformed", "spec-number-collision", "denied-tool-x",
-     "narrative-drifts", "trusted-file-tampered-x", "trusted-file", "")
+     "narrative-drifts", "trusted-file-tampered-x", "trusted-file", "",
+     "gate-suite", "gate-suite-failures", "gate-self-test")
 ]
 failures = []
 for cls, expect in cases:

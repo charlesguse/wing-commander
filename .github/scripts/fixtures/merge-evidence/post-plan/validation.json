@@ -1,0 +1,15 @@
+{
+  "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "cases": [
+    {"name": "whole", "plan": {"schema": 1, "entries": [{"pr": 7, "head": "H", "outcome": "pass", "first_unmet": null}]}, "kept": 1, "skipped": 0},
+    {"name": "wrong-schema", "plan": {"schema": 2, "entries": []}, "kept": 0, "skipped": 1},
+    {"name": "not-an-object", "plan": [], "kept": 0, "skipped": 1},
+    {"name": "no-entries-list", "plan": {"schema": 1}, "kept": 0, "skipped": 1},
+    {"name": "unknown-field", "plan": {"schema": 1, "entries": [{"pr": 7, "head": "H", "outcome": "pass", "first_unmet": null, "extra": 1}]}, "kept": 0, "skipped": 1},
+    {"name": "missing-field", "plan": {"schema": 1, "entries": [{"pr": 7, "head": "H", "outcome": "pass"}]}, "kept": 0, "skipped": 1},
+    {"name": "bad-head", "plan": {"schema": 1, "entries": [{"pr": 7, "head": "abc", "outcome": "pass", "first_unmet": null}]}, "kept": 0, "skipped": 1},
+    {"name": "bad-outcome", "plan": {"schema": 1, "entries": [{"pr": 7, "head": "H", "outcome": "pending", "first_unmet": null}]}, "kept": 0, "skipped": 1},
+    {"name": "bool-pr", "plan": {"schema": 1, "entries": [{"pr": true, "head": "H", "outcome": "pass", "first_unmet": null}]}, "kept": 0, "skipped": 1},
+    {"name": "one-bad-one-good", "plan": {"schema": 1, "entries": [{"pr": 0, "head": "H", "outcome": "pass", "first_unmet": null}, {"pr": 8, "head": "H", "outcome": "unmet", "first_unmet": "round_clean"}]}, "kept": 1, "skipped": 1}
+  ]
+}

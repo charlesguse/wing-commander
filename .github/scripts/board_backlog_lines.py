@@ -18,7 +18,7 @@ LINE_RE = re.compile(r"^- \[( |x|X)\] (.*)$")
 ANNOTATION_RE = re.compile(r"\[wc:([a-z0-9-]{1,40}) ([a-z-]+)(?: ([^\]\n]*))?\]")
 FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 
-STATES = ("in-progress", "held", "proposal", "fixed", "evidence")
+STATES = ("in-progress", "held", "proposal", "fixed", "evidence", "asked", "answered")
 
 
 def _sanitise(detail):
@@ -106,10 +106,14 @@ def _replace(body, index, new_raw):
 # Which current states each annotation may replace (None = un-annotated):
 # a stale progress write must not un-hold a held line, nor a proposal.
 ANNOTATE_FROM = {
-    "in-progress": (None, "in-progress"),
-    "held": (None, "in-progress", "held"),
-    "proposal": (None, "in-progress", "proposal"),
+    "in-progress": (None, "in-progress", "answered"),
+    "held": (None, "in-progress", "held", "answered"),
+    "proposal": (None, "in-progress", "proposal", "answered"),
+    "asked": (None, "in-progress"),
+    "answered": ("asked",),
 }
+
+ANSWERED_DETAIL_RE = re.compile(r"^answered:([a-z0-9-]{1,40}) (\d+)(?: |$)")
 
 
 def annotate(body, line_id, state, detail=""):
@@ -124,6 +128,25 @@ def annotate(body, line_id, state, detail=""):
         return None
     if line["state"] not in ANNOTATE_FROM.get(state, (line["state"],)):
         return None
+    if state == "asked" and ANSWERED_DETAIL_RE.match(line["detail"] or ""):
+        return None  # a bound answer is never replaced by a new question
+    if state in ("in-progress", "held"):
+        # FR-005c: an answered line's option and answer id ride as a prefix of
+        # every in-progress and held rewrite, so a later release restores
+        # `answered`.
+        carry = None
+        if line["state"] == "answered":
+            option, _sep, answer = (line["detail"] or "").partition(" ")
+            carry = "answered:{0} {1}".format(option, answer)
+        elif line["state"] in ("in-progress", "held"):
+            found = ANSWERED_DETAIL_RE.match(line["detail"] or "")
+            if found:
+                carry = "answered:{0} {1}".format(found.group(1), found.group(2))
+        if carry:
+            note = _sanitise(detail)
+            if note.startswith(carry):
+                note = note[len(carry):].strip()
+            detail = carry + (" " + note if note else "")
     token = "[wc:{0} {1}{2}]".format(line_id, state, " " + _sanitise(detail) if _sanitise(detail) else "")
     return _replace(body, line["index"], _rewrite(line, " ", token))
 
@@ -139,6 +162,46 @@ def claim(body, line_id, text):
             return _replace(body, line["index"],
                             _rewrite(line, " ", "[wc:{0} in-progress]".format(line_id)))
     return None
+
+
+def _unannotated(body, text=None, key=None):
+    """Topmost unchecked un-annotated line whose text equals `text`, or
+    whose text_key is `key`."""
+    import board_decision_answer as bda
+    for line in parse_lines(body):
+        if line["checked"] or line["id"] is not None:
+            continue
+        if (text is not None and line["text"] == text) or (key is not None
+                                                           and bda.text_key(line["text"]) == key):
+            return line
+    return None
+
+
+def ask(body, line_id, text, question_id):
+    """FR-005: the topmost unchecked un-annotated line whose text equals
+    `text` becomes `asked <question comment id>` under `line_id`. None when
+    nothing matches or `line_id` is already present."""
+    if any(line["id"] == line_id for line in parse_lines(body)):
+        return None
+    line = _unannotated(body, text=text)
+    if line is None:
+        return None
+    token = "[wc:{0} asked {1}]".format(line_id, _sanitise(question_id))
+    return _replace(body, line["index"], _rewrite(line, " ", token))
+
+
+def restore_answered(body, line_id, text, option, answer):
+    """FR-005d: a held answered line whose token was deleted by hand gets
+    its `answered` token back (the App-authored line marker is the record;
+    decide_line_item() found the line by the marker's text key and names its
+    `text`). None when none matches or `line_id` is present."""
+    if any(line["id"] == line_id for line in parse_lines(body)):
+        return None
+    line = _unannotated(body, text=text)
+    if line is None:
+        return None
+    token = "[wc:{0} answered {1} {2}]".format(line_id, _sanitise(option), int(answer))
+    return _replace(body, line["index"], _rewrite(line, " ", token))
 
 
 def tick(body, line_id, annotation_state, detail=""):
@@ -169,6 +232,11 @@ def clear_note(body, line_id, states=("held",)):
         return None
     rest = line["raw"][6:]
     match = ANNOTATION_RE.search(rest)
+    answered = ANSWERED_DETAIL_RE.match(line["detail"] or "") if line["state"] == "held" else None
+    if answered and match:
+        # FR-005d: releasing a held answered line restores `answered`.
+        token = "[wc:{0} answered {1} {2}]".format(line_id, answered.group(1), answered.group(2))
+        return _replace(body, line["index"], _rewrite(line, " ", token))
     return _replace(body, line["index"],
                     "- [ ] " + (rest[:match.start()].rstrip() + rest[match.end():]).rstrip())
 
@@ -217,8 +285,14 @@ def note_proof(body, line_id, reason, url=""):
 
 
 def select_line(body):
-    """The topmost unchecked, un-annotated line, or None."""
-    for line in parse_lines(body):
+    """The topmost unchecked `answered` line, else the topmost unchecked,
+    un-annotated line, or None (FR-005c; asked, held, in-progress, proposal,
+    fixed and evidence lines are skipped)."""
+    lines = parse_lines(body)
+    for line in lines:
+        if not line["checked"] and line["state"] == "answered":
+            return line
+    for line in lines:
         if not line["checked"] and line["id"] is None:
             return line
     return None
@@ -518,15 +592,65 @@ STOOD_DOWN_STEP = "stood-down"
 
 
 def _line_markers(comments, bot_login):
-    """{line_id: newest loop-authored line marker} on the backlog issue."""
+    """{line_id: newest loop-authored line marker} on the backlog issue.
+
+    The prove job's markers name no PR (board-loop.yml writes `pr` null on
+    them), so a prove or proven marker takes the last PR a qualifying marker
+    named since the line's last let-go step; a hold in between may name none.
+    Without that a merged line whose tick was lost could never be
+    recovered: from 2026-12-22 the loop resumed one such line every hour, at
+    a step no job works, and every run ended green (#889)."""
     import os
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import board_item_marker as bim
-    newest = {}
+    newest, named = {}, {}
     for created_at, marker in bim.find_markers_matching(
             comments, bot_login, bim.is_line_marker, include_line=True):
-        newest[marker["line"]] = marker  # oldest first, so the last wins
+        line_id = marker["line"]
+        if marker_class(marker) != "qualifying":
+            named.pop(line_id, None)
+        elif marker.get("pr") is not None:
+            named[line_id] = marker["pr"]
+        elif marker.get("step") in PROOF_STEPS:
+            marker = dict(marker, pr=named.get(line_id))
+        newest[line_id] = marker  # oldest first, so the last wins
     return newest
+
+
+# The proof outcomes whose run the prove job links (specs/121 FR-011); the
+# others dispatched or correlated no run, so their note has the reason alone.
+LINKED_PROOF_REASONS = ("failure", "not-started", "unfinished")
+
+
+def _proof_run_url(comments, bot_login, line_id):
+    """The proof run linked by the loop's newest prove comment for `line_id`,
+    or "". The marker does not carry the link; the comment around it does
+    (board-loop.yml's "Record the proof outcome")."""
+    import board_item_marker as bim
+    from board_triage import any_run_url_pattern
+    newest = ("", "")
+    for comment in comments or []:
+        if not bim.is_loop_marker_author(comment, bot_login):
+            continue
+        body = comment.get("body") or ""
+        marker = bim.read_marker_payload(body)
+        if (marker and marker.get("line") == line_id and marker.get("step") == "prove"
+                and (comment.get("created_at") or "") >= newest[0]):
+            newest = (comment.get("created_at") or "", body)
+    link = re.search(any_run_url_pattern(), newest[1])
+    return link.group(0) if link else ""
+
+
+def newest_line_steps(comments, bot_login):
+    """{line_id: {"last_step", "last_step_at", "last_pr"}} of each line's
+    newest loop-authored marker, for the Board status report."""
+    import os
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import board_item_marker as bim
+    return {marker["line"]: {"last_step": marker.get("step"), "last_step_at": created_at,
+                             "last_pr": marker.get("pr")}
+            for created_at, marker in bim.find_markers_matching(
+                comments, bot_login, bim.is_line_marker, include_line=True)}
 
 
 def loop_bot_login(comments):
@@ -636,6 +760,12 @@ def _recover_lines(lines, by_id, markers, request, issue, out):
             if step == STALLED_STEP:
                 out["unrecorded_holds"].append(line_id)
                 skip.add(line_id)
+            elif step in PROOF_STEPS:
+                # No job works a line at these steps, so resuming it would
+                # hold the board every run and do nothing (rule 5).
+                out["notes"].append("line {0}: its newest marker is {1} and none names a PR -- not resumed; "
+                                    "a person ticks the line".format(line_id, step))
+                skip.add(line_id)
             continue
         state = _pr_state(pr_states, pr)
         if state == "closed":
@@ -659,8 +789,17 @@ def _recover_lines(lines, by_id, markers, request, issue, out):
                 # Only a prove-job marker (prove, proven) shows a proof ran; a
                 # "merged" marker shows only that the merge job ran, so its
                 # line is ticked with a recovery proof requested (rule 3).
-                out["recover"].append({"line_id": line_id, "pr": pr, "action": "tick",
-                                       "proof": step not in PROOF_STEPS})
+                # A "prove" marker's outcome is why the fix is not proven. The
+                # prove job could not note it on a line still unticked, so the
+                # tick carries it (specs/121 FR-011).
+                entry = {"line_id": line_id, "pr": pr, "action": "tick", "proof": step not in PROOF_STEPS}
+                if step == "prove" and marker.get("outcome_reason"):
+                    entry["not_proven"] = marker["outcome_reason"]
+                    url = (_proof_run_url(request.get("comments"), request.get("bot_login") or "", line_id)
+                           if marker["outcome_reason"] in LINKED_PROOF_REASONS else "")
+                    if url:
+                        entry["proof_url"] = url
+                out["recover"].append(entry)
         else:
             # An open PR on a line the loop still works (resumed, awaiting a
             # merge) is routine and noted nowhere; a held line waiting on its
@@ -668,7 +807,10 @@ def _recover_lines(lines, by_id, markers, request, issue, out):
             if state == "unreadable" or step == STALLED_STEP or line["state"] == "held":
                 out["notes"].append("line {0}: PR #{1} is {2} -- nothing changes".format(
                     line_id, pr, "unreadable" if state == "unreadable" else "open"))
-            if step == STALLED_STEP:
+            # Nor is a line past its merge resumed because the PR read failed:
+            # no job works it, and after a proven marker resume would triage
+            # the merged fix again (rule 5).
+            if step == STALLED_STEP or step in PROOF_STEPS:
                 skip.add(line_id)
     return skip
 
@@ -728,7 +870,8 @@ def decide_line_item(request):
     The 139 outputs, empty by default: `claimed_outside` (an unchecked
     in-progress line no qualifying loop marker names -- never resumed,
     selected, held, ticked or edited), `recover` ({line_id, pr, action
-    release|tick, proof}), `unrecorded_holds` (held-step markers naming no
+    release|tick, proof, and not_proven (the proof run's recorded reason) and
+    proof_url (its run, when linked) when it did not succeed}), `unrecorded_holds` (held-step markers naming no
     PR) and `notes` (one line each, naming line and PR, no closing keyword).
 
     Returns {"action", "issue", "line_id", "text", "reason", "stand_down",
@@ -749,7 +892,8 @@ def decide_line_item(request):
     (release_attempt()) before anything is claimed (#1135, option (c))."""
     out = {"action": "none", "issue": None, "line_id": None, "text": None,
            "reason": None, "stand_down": [], "pr": None, "awaiting": [], "released": [],
-           "claimed_outside": [], "recover": [], "unrecorded_holds": [], "notes": []}
+           "claimed_outside": [], "recover": [], "unrecorded_holds": [], "notes": [],
+           "restore": [], "withdrawn": [], "answered": None}
     issue, reason = resolve_backlog(request.get("tracking_issues") or [],
                                     request.get("bot_login") or "")
     if issue is None:
@@ -762,6 +906,7 @@ def decide_line_item(request):
     for line in lines:
         if line["id"]:
             by_id.setdefault(line["id"], []).append(line)
+    out.update(answer_records(request, body, by_id))
     markers = _line_markers(request.get("comments") or [], request.get("bot_login") or "")
     from board_item_marker import STALLED_STEP
     for line_id, marker in sorted(markers.items()):
@@ -798,6 +943,9 @@ def decide_line_item(request):
         out.update(action="resume", line_id=claimed[0]["id"], text=claimed[0]["text"],
                    pr=(markers.get(claimed[0]["id"]) or {}).get("pr"))
         return out
+    if out["restore"]:
+        out["reason"] = "held answered line(s) to restore first"
+        return out
     if request.get("issue_selected"):
         return out
     ok, reason = selection_gate({"backlog_lines_switch": request.get("switch"),
@@ -810,7 +958,65 @@ def decide_line_item(request):
     if line is None:
         out["reason"] = "no unchecked, unclaimed backlog line on #{0}".format(issue)
         return out
+    if line["state"] == "answered":
+        # FR-005c: an answered line keeps its id; the bound option rides along.
+        option, _sep, answer = (line["detail"] or "").partition(" ")
+        out.update(action="claim", line_id=line["id"], text=line["text"],
+                   answered={"option": option, "answer": int(answer) if answer.isdigit() else None})
+        return out
     out.update(action="claim", line_id=mint_id(body), text=line["text"])
+    return out
+
+
+def answer_records(request, body, by_id):
+    """FR-005b/d/e: what a deleted `answered` or `asked` token means. Returns
+    {"restore": [...], "withdrawn": [ids]} from the App-authored line markers
+    and question comments only: an `answered` line whose token is gone is
+    restored when its marker says it was held and no later loop marker for
+    the line ended that hold, else withdrawn; an `asked`
+    line whose token is gone is withdrawn. An id already withdrawn is left."""
+    import board_decision_answer as bda
+    comments = request.get("comments") or []
+    bot = request.get("bot_login") or ""
+    import board_item_marker as bim
+    done = bda.withdrawn_ids(comments, bot)
+    out = {"restore": [], "withdrawn": []}
+    markers = bda.line_markers(comments, bot)
+    item_markers = bim.find_markers_matching(comments, bot, bim.is_line_marker, include_line=True)
+
+    def hold_ended(line_id, since):
+        # A held=true line marker speaks for the line only until the loop
+        # works the line again: any newer loop marker for it other than the
+        # stall itself (a release's record, a re-claim) ends that hold, so a
+        # stale held=true never restores a token deleted after a release.
+        return any(m.get("line") == line_id and created > since and m.get("step") != bim.STALLED_STEP
+                   for created, m in item_markers)
+
+    for line_id, marker in sorted(markers.items()):
+        if line_id in by_id or line_id in done:
+            continue
+        line = _unannotated(body, key=marker["text_key"])
+        if line is None:
+            continue
+        if marker["held"] and not hold_ended(line_id, marker["created_at"]):
+            out["restore"].append({"line_id": line_id, "option": marker["option"],
+                                   "answer": marker["answer"], "text": line["text"]})
+        else:
+            out["withdrawn"].append(line_id)
+    # The question's `The line` part is bda.one_line() of the line's title
+    # (board-loop.yml's Ask step, fed by --line-title): the same derivation
+    # here, compared whole -- never a substring of the comment.
+    unannotated = {bda.one_line(title_for(line["text"], prefix="")) for line in parse_lines(body)
+                   if not line["checked"] and line["id"] is None}
+    for line_id, question in sorted(bda.question_ids(comments, bot).items()):
+        if line_id in by_id or line_id in done or line_id in markers \
+                or line_id in out["withdrawn"]:
+            continue
+        # Only a question whose line is still on the backlog, token gone, is
+        # withdrawn; a pruned, ticked or released line has nothing to withdraw.
+        asked_line = bda.question_part(question.get("body"), "The line")
+        if asked_line and asked_line in unannotated:
+            out["withdrawn"].append(line_id)
     return out
 
 
@@ -936,8 +1142,9 @@ def release_attempt(issue, line_id, run=None, repository=None, sleep=None, close
     repository = repository or os.environ.get("GITHUB_REPOSITORY", "")
     branch = branch_for(issue, line_id)
     proc = run(["gh", "api", "repos/{0}/pulls".format(repository), "-X", "GET", "--paginate",
-                "-f", "state=open", "-f", "head={0}:{1}".format(repository.split("/")[0], branch),
-                "--jq", '.[] | {number, body: (.body // ""), repo: (.head.repo.full_name // "")}'],
+                "-f", "state=all", "-f", "head={0}:{1}".format(repository.split("/")[0], branch),
+                "--jq", '.[] | {number, state, merged: (.merged_at != null), body: (.body // ""), '
+                        'repo: (.head.repo.full_name // "")}'],
                capture_output=True, text=True)
     if proc.returncode != 0:
         print("::error::board_backlog_lines: could not list the open pull requests on {0} -- "
@@ -951,6 +1158,10 @@ def release_attempt(issue, line_id, run=None, repository=None, sleep=None, close
               file=sys.stderr)
         return None
     prs = [pr for pr in prs if pr.get("repo") == repository and pr_cites_line(pr.get("body"), issue, line_id)]
+    merged = [pr for pr in prs if pr.get("merged")]
+    # A merged PR is never closed, but the record is still posted: its
+    # stood-down marker is what ends the id's `released` state.
+    prs = [pr for pr in prs if pr.get("state", "open") == "open" and not pr.get("merged")]
     pr_note = ("Board loop: backlog line `{0}` on #{1} was released from its hold, so this attempt "
                "is closed: its merge could no longer tick the line, which can now be claimed fresh "
                "under a new id and branch. Branch `{2}` is left in place.").format(line_id, issue, branch)
@@ -989,6 +1200,9 @@ def release_attempt(issue, line_id, run=None, repository=None, sleep=None, close
                 "branch: `gh pr close {0} -R {2} --comment \"Backlog line {3} was released.\"`".format(
                     number, _sanitise(why).replace("`", "'") or "no reason given",
                     repository, line_id))
+    if merged:
+        lines.append("Its pull request {0} already merged, so nothing was closed.".format(
+            ", ".join("#{0}".format(pr["number"]) for pr in merged)))
     if not prs:
         lines.append("It has no open pull request to close.")
     lines.append("The line can now be claimed fresh under a new id and branch.")
@@ -1005,6 +1219,9 @@ def release_attempt(issue, line_id, run=None, repository=None, sleep=None, close
     if closed:
         return "closed pull request {0}, branch {1} kept".format(
             ", ".join("#{0}".format(n) for n in closed), branch)
+    if merged:
+        return "pull request {0} already merged, record posted".format(
+            ", ".join("#{0}".format(pr["number"]) for pr in merged))
     return "no open pull request to close"
 
 
@@ -1143,16 +1360,23 @@ def main():
             result = closing_keyword_hits(request.get("title", ""), body,
                                           request.get("commits", []))
         elif op in ("claim", "progress", "hold", "recover-release", "route-proposal",
-                    "tick-evidence", "tick-fixed", "note-proof"):
+                    "tick-evidence", "tick-fixed", "note-proof", "ask", "answer", "restore"):
             import board_backlog_edit as bbe
             detail = request.get("detail", "")
             if op == "tick-fixed" and request.get("pr") is not None:
                 detail = tick_record(request["pr"], request.get("decided", "merged"),
                                      request.get("url", ""))
             apply_fn, verify = bbe._operations(op, request["line_id"], detail,
-                                               request.get("url", ""))
-            result = bbe.edit(request["issue"], apply_fn, verify,
-                              fetch=bbe.gh_fetch, write=bbe.gh_write)
+                                               request.get("url", ""),
+                                               not_proven=request.get("not_proven") or "",
+                                               proof_url=request.get("proof_url") or "")
+            try:
+                result = bbe.edit(request["issue"], apply_fn, verify,
+                                  fetch=bbe.gh_fetch, write=bbe.gh_write)
+            except bbe.BodyTooLarge as exc:
+                if not request.get("quiet"):
+                    bbe.report_refusal(request["issue"], op, request["line_id"], exc)
+                raise
             if not request.get("quiet"):
                 bbe.report(request["issue"], op, request["line_id"], result)
         else:

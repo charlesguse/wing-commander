@@ -1,0 +1,11 @@
+{
+  "fn": "weakening-gates",
+  "input": {
+    "gates": ["gate:Gate 7"],
+    "suite_workflow": ".github/workflows/lint-workflows.yml",
+    "suite_text": "      - name: Gate 7 - thing\n        run: |\n          a=1\n          b=2\n          c=3\n          d=4\n          e=5\n          f=6\n          g=7\n          h=8\n          i=9\n          j=10\n          k=11\n          l=12\n          python3 .github/scripts/verify-thing.py\n      - name: Gate 8 - other\n        run: python3 .github/scripts/verify-other.py\n",
+    "waiver_paths": [],
+    "files": [{"path": ".github/scripts/verify-thing.py", "status": "modified", "patch": "@@ -1 +1 @@\n-x\n+y"}]
+  },
+  "expected": {"weakens": true, "reasons": ["script:.github/scripts/verify-thing.py"]}
+}

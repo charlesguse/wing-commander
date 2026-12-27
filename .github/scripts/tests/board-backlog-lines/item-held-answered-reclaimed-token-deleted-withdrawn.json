@@ -1,0 +1,27 @@
+{
+  "op": "line-item",
+  "_comment": "Hold, release, re-claim, then the token deleted by hand: the re-claim's newer loop marker ended the hold, so the stale held=true marker does not restore the line -- it is withdrawn (round-3 review of #1532).",
+  "body": "- [ ] the answered line\n",
+  "markers": [
+    [
+      "stalled",
+      "bl-0a1b2c3d"
+    ],
+    [
+      "triage",
+      "bl-0a1b2c3d"
+    ]
+  ],
+  "extra_comments": [
+    {
+      "body": "<!-- wing-commander-line-marker id=bl-0a1b2c3d option=opt-a answer=4002 held=true text={KEY:the answered line} -->",
+      "at": "2026-01-01T12:00:00Z"
+    }
+  ],
+  "expect": {
+    "restore": [],
+    "withdrawn": [
+      "bl-0a1b2c3d"
+    ]
+  }
+}

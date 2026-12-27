@@ -99,6 +99,12 @@ WRAPPERS = frozenset(("env", "command", "exec", "sudo", "xargs", "nohup", "nice"
                       "nsenter", "unshare", "runuser", "sg", "strace", "busybox",
                       "time",                 # `X=1 time gh`: /usr/bin/time, not the keyword
                       )) | EVALUATORS
+# The `_shared/*.sh` scripts that run their own arguments as a command (`timeout
+# "$@"`): `bash <path>/<name> gh ...` is a gh call, read as `gh ...`. A script
+# that runs its arguments belongs here; a script that does not stays main's.
+RUNNER_SCRIPTS = ("lifecycle-issue-state.sh",)
+RUNNER_SCRIPT = re.compile(r"(?:^|/)_shared/(?:%s)[\"']?$" % "|".join(
+    map(re.escape, RUNNER_SCRIPTS)))
 PWSH = frozenset(("pwsh", "powershell"))    # `-Command`/`-EncodedCommand`, any case
 SHELLS = frozenset(("bash", "sh", "dash", "zsh", "ksh", "mksh", "ash", "yash", "posh",
                     "csh", "tcsh", "fish", "su")) | PWSH
@@ -681,8 +687,17 @@ class _Scan:
         if k >= len(words):
             if timeout:                # `timeout "$@"`: the duration is an argument too
                 self._fn_args(words[k - 2:])
+                if EXP in words[k - 1].pat:
+                    self.bare.append(words[k - 1].off)     # see locate()
             return
         head, args = words[k], words[k + 1:]
+        if (_base(head.lit) in ("bash", "sh") and args
+                and RUNNER_SCRIPT.search(args[0].raw)):
+            # `bash .../_shared/runner.sh gh ...`: the script runs its arguments
+            # (`timeout N "$@"`), so they are the command, under this env prefix.
+            ctx.first = was_first
+            self._end(words[:k] + args[1:], ctx)
+            return
         self._fn_args(words[k:])
         if _reads_stdin(words[k:]):    # its script arrives on stdin, from anything before it
             self._condemn(self.fed, "shell-stdin")
@@ -1057,6 +1072,12 @@ def _compose(path):
     folded into the mapping holding it the way yaml.safe_load folds it, so
     a step that inherits its `run:` is read like any other."""
     import yaml
+    import os
+    import sys
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    from wc_workflow_step_scripts import step_script_body
     with open(path, encoding="utf-8") as fh:
         root = yaml.compose(fh)
     loader, seen, todo = yaml.SafeLoader(""), set(), [root]
@@ -1068,6 +1089,13 @@ def _compose(path):
             seen.add(id(node))
             if isinstance(node, yaml.MappingNode):
                 loader.flatten_mapping(node)
+                # A `run:` that calls a step script is read as the body it
+                # runs (wc_workflow_step_scripts.py); its line stays the call's.
+                for k, v in node.value:
+                    if getattr(k, "value", None) == "run" and isinstance(v, yaml.ScalarNode):
+                        body = step_script_body(v.value, path)
+                        if body is not None:
+                            v.value, v.style = body, "|"
                 todo.extend(v for kv in node.value for v in kv)
             elif isinstance(node, yaml.SequenceNode):
                 todo.extend(node.value)

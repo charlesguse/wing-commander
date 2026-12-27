@@ -76,6 +76,16 @@ inputs:
       `Bash(git push:*)`, spec 114 FR-014). Ignored for a root lifecycle.
     required: false
     default: ""
+  always-deny-tools:
+    description: >
+      Comma-separated tools denied for every project layout, root or
+      subfolder (specs/146-agent-grant-write-boundary, research D4),
+      appended after the override/extra composition so nothing reopens
+      them, and left out of the tooling statement and shell-commands. A
+      caller passes the commands its agent must never run (the git
+      write-to-file prefixes, the issue and label writes).
+    required: false
+    default: ""
 
 outputs:
   allowed-tools:
@@ -106,9 +116,10 @@ outputs:
       not target with Edit/Write, derived from no-write-paths the same way
       shell-commands is derived from the composed tool lists
       (specs/090-stage-write-boundary, contracts/write-boundary-mechanism.md
-      §2): "This run's agent may write any path in the checkout." when
-      no-write-paths is empty, or "This run's agent may not write:
-      <comma-joined, deduped, trimmed list>." otherwise.
+      §2): "This run's agent may not write: <comma-joined, deduped,
+      trimmed list>." The list always names .claude/, .git/ and
+      .wing-commander-pipeline/, whatever no-write-paths holds (spec 146,
+      FR-007), so the "may write any path" sentence no longer renders.
     value: ${{ steps.compose.outputs.write-paths-statement }}
 
 runs:
@@ -128,6 +139,7 @@ runs:
         NO_WRITE_PATHS: ${{ inputs.no-write-paths }}
         PROJECT: ${{ inputs.project }}
         PROJECT_DENY: ${{ inputs.project-deny-tools }}
+        ALWAYS_DENY: ${{ inputs.always-deny-tools }}
         # Spec 114: the hook-skipping push forms a subfolder agent is denied
         # (step 5 below). A constant tool list, not a command. The second
         # entry catches the flag after other arguments (`git push origin
@@ -469,15 +481,17 @@ runs:
         # Project-aware denies (spec 114 FR-022): folded into the one
         # no-write-paths definition so the statement, the globs and the
         # classifier all see the same list.
+        # The root denies are re-asserted piecewise (never as the
+        # one-declaration default literal, which lives solely in
+        # implement.yml) so an overridden no-write-paths cannot drop them.
+        # Spec 146 (FR-007): for every layout, root or subfolder, and
+        # whatever no-write-paths holds -- the dedupe below keeps each once.
+        project_denies=".claude/"
+        project_denies="$project_denies,.git/"
+        # The trusted pipeline checkout: its composites and _shared/
+        # helpers run after the agent (MF-34).
+        project_denies="$project_denies,.wing-commander-pipeline/"
         if [ -n "${PROJECT:-}" ]; then
-          # The root denies are re-asserted piecewise (never as the
-          # one-declaration default literal, which lives solely in
-          # implement.yml) so an overridden no-write-paths cannot drop them.
-          project_denies=".claude/"
-          project_denies="$project_denies,.git/"
-          # The trusted pipeline checkout: its composites and _shared/
-          # helpers run after the agent (MF-34).
-          project_denies="$project_denies,.wing-commander-pipeline/"
           ancestor=""
           rest="$PROJECT"
           while [[ "$rest" == */* ]]; do
@@ -486,8 +500,8 @@ runs:
             project_denies="$project_denies,${ancestor}.claude/"
           done
           project_denies="$project_denies,$PROJECT/.claude/,$PROJECT/**/.claude/"
-          NO_WRITE_PATHS="${NO_WRITE_PATHS:+$NO_WRITE_PATHS,}$project_denies"
         fi
+        NO_WRITE_PATHS="${NO_WRITE_PATHS:+$NO_WRITE_PATHS,}$project_denies"
 
         write_paths_list=""
         write_paths_glob_denies=""
@@ -553,6 +567,13 @@ runs:
         # override reopens it.
         if [ -n "${PROJECT:-}" ]; then
           effective_disallowed="${effective_disallowed:+$effective_disallowed,}$HOOK_BYPASS_DENIES"
+        fi
+        # Spec 146 (research D4): the caller's always-deny-tools, for every
+        # layout, appended after step 3 so no extra-allowed-tools or
+        # override reopens them, and after step 4 so the tooling statement
+        # does not name them.
+        if [ -n "${ALWAYS_DENY:-}" ]; then
+          effective_disallowed="${effective_disallowed:+$effective_disallowed,}$(compose_list "$ALWAYS_DENY" "")"
         fi
         # #1310: the /proc denies, for every caller, appended after step 3
         # so no extra-allowed-tools or override reopens them, and after

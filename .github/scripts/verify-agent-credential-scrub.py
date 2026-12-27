@@ -7,9 +7,10 @@ WHY THIS EXISTS
 #1310: `wing-commander-context` mints the App installation token and writes
 it to `$GITHUB_ENV` as `WC_BOT_TOKEN`, so every later step in the job has it
 in its environment. `anthropics/claude-code-action` hands its whole
-environment to Claude. Three agent steps are deliberately given the job's
-read-only `github.token` instead of the App token (lifecycle-review-gate's
-Reviewer, spec-pr-review's Reviewer, watchdog's Diagnose shadow), yet they
+environment to Claude. Agent steps were deliberately given the job's
+read-only `github.token` instead of the App token (spec-pr-review's
+Reviewer, watchdog's Diagnose shadow, and lifecycle-review-gate's Reviewer
+until spec 151 moved its round to the shared reviewer), yet they
 still carried the write-capable `WC_BOT_TOKEN`, and their grants (a bare
 `Read`, `Bash(cat:*)`) reach `/proc/self/environ`. Each such step now sets
 `WC_BOT_TOKEN: ''` in its own `env:`, which hides the job's value from that
@@ -104,7 +105,6 @@ LITERAL_DENY_STEPS = (
 # The read-only agent steps this gate was written for: the self-test
 # removes each one's override and expects a failure naming it.
 READ_ONLY_STEPS = (
-    ("lifecycle-review-gate.yml", "review", "Reviewer"),
     ("spec-pr-review.yml", "review", "Reviewer"),
     ("watchdog.yml", "diagnose", "Diagnose shadow"),
 )
@@ -352,12 +352,12 @@ def self_test(docs, action_text, bash):
            "inherits the job's App token")
 
     d = copy.deepcopy(docs)
-    _find(d, *READ_ONLY_STEPS[1])["env"]["GH_TOKEN"] = "${{ env.WC_BOT_TOKEN }}"
+    _find(d, *READ_ONLY_STEPS[0])["env"]["GH_TOKEN"] = "${{ env.WC_BOT_TOKEN }}"
     expect("an App token under another env: name", check_docs(d),
            "env: GH_TOKEN is '${{ env.WC_BOT_TOKEN }}', which hands it")
 
     d = copy.deepcopy(docs)
-    step = _find(d, *READ_ONLY_STEPS[1])
+    step = _find(d, *READ_ONLY_STEPS[0])
     del step["with"]["github_token"]
     del step["env"]["WC_BOT_TOKEN"]
     expect("a step with no github_token and no override", check_docs(d),

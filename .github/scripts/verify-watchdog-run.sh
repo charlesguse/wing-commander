@@ -26,7 +26,8 @@
 #                 CREATE_ISSUE=true)
 #   REPO          (required) owner/name
 #   CREATE_ISSUE  "true" to file/append a pipeline-defect issue on failure,
-#                 one per distinct failure fingerprint (see the filing arm)
+#                 one per distinct failure fingerprint (see the filing arm),
+#                 and to close the open ones when a run verifies healthy
 #                 (default "false" — report-only, for tests)
 #   GITHUB_STEP_SUMMARY  honored when set
 #
@@ -246,7 +247,14 @@ if [ "$diagnose_conclusion" = "skipped" ]; then
   # the silent-success shape this whole verifier exists to refuse.
   c="$(step collect 'Report "passed inspection" to lifecycle issue (empty signal set, no agent)')"
   cni="$(step collect 'Report "could not inspect" to lifecycle issue')"
-  if { [ -z "$c" ] || [ "$c" = "skipped" ]; } && \
+  # A collect that never started (an upstream job such as
+  # verify-image-prerequisites failed, so collect was skipped) decided
+  # nothing: the failed-jobs check above already names the real cause.
+  collect_conclusion="$(jq -r '[.jobs[] | select(.name == "collect" or (.name | endswith("/ collect"))) | .conclusion] | first // "missing"' <<<"$jobs_json")"
+  # A collect job absent from the list (or with no conclusion yet) reads
+  # "missing", not skipped, so it still reaches the reason below.
+  if [ "$collect_conclusion" != "skipped" ] && \
+     { [ -z "$c" ] || [ "$c" = "skipped" ]; } && \
      { [ -z "$cni" ] || [ "$cni" = "skipped" ]; }; then
     reason "diagnose was skipped but neither of collect's reporters ran — the run decided something and recorded nothing"
   fi
@@ -368,8 +376,42 @@ fi
 # ── Verdict ─────────────────────────────────────────────────────────────────
 summary() { [ -n "${GITHUB_STEP_SUMMARY:-}" ] && echo "$1" >> "$GITHUB_STEP_SUMMARY"; echo "$1"; }
 
+title_base="watchdog-verify: stage 8 run failed deterministic verification"
+
+# Close on recovery (owner decision, 2026-12-13): a run that verifies
+# healthy closes every open issue this script filed, with a comment naming
+# the run. The issues exist to say "the watchdog is broken"; once a
+# watchdog run works end to end that is no longer true, and nothing else
+# ever closed them (the registry outage of 7 to 9 December left ten open
+# for days after it cleared). A failure that comes back reopens its issue
+# through the filing arm below, so the history stays on one issue. Only an
+# issue carrying a fingerprint marker as a whole body line is this
+# script's own; a line a person re-saved with CRLF endings still counts,
+# as it does to the filing arm's splitlines(). Best effort: a list or close that fails is a warning,
+# never a red verdict on a healthy run.
+close_recovered() {
+  local open n
+  if ! open="$(gh issue list -R "$REPO" --state open --label pipeline-defect --limit 100 \
+       --search "\"$title_base\" in:title" --json number,title,body)"; then
+    echo "::warning::verify-watchdog: could not list the open verifier issues to close on recovery - any that exist stay open."
+    return 0
+  fi
+  for n in $(jq -r --arg t "$title_base" '.[]
+      | select((.title // "") | startswith($t))
+      | select((.body // "") | split("\n") | map(rtrimstr("\r")) | any(test("^<!-- watchdog-verify-fingerprint: [0-9a-f]{12} -->$")))
+      | .number' <<<"$open" 2>/dev/null); do
+    if gh issue close "$n" -R "$REPO" --reason completed \
+         --comment "🐕‍🦺 **Watchdog verifier** — run [$RUN_ID]($run_url) verified healthy, so this is closed as recovered. It reopens if the same failure comes back."; then
+      note "closed issue #$n on recovery"
+    else
+      echo "::warning::verify-watchdog: could not close issue #$n on recovery - it stays open."
+    fi
+  done
+}
+
 if [ "${#fail_reasons[@]}" -eq 0 ]; then
   summary "✅ **watchdog run [$RUN_ID]($run_url) verified healthy** — conclusion, duration (${duration}s), step-level outcomes, and diagnose output all check out."
+  [ "${CREATE_ISSUE:-false}" != "true" ] || close_recovered
   exit 0
 fi
 
@@ -398,7 +440,6 @@ if [ "${CREATE_ISSUE:-false}" = "true" ]; then
   [ "${#fp_basis[@]}" -gt 0 ] || fp_basis=("${fail_reasons[@]}")
   fingerprint="$(printf '%s\n' "${fp_basis[@]}" | sed -E 's/[0-9]+/N/g' | LC_ALL=C sort -u | sha256sum | cut -c1-12)"
   fp_marker="<!-- watchdog-verify-fingerprint: $fingerprint -->"
-  title_base="watchdog-verify: stage 8 run failed deterministic verification"
   title="$title_base [$fingerprint]"
 
   # Deterministic pointers a triager needs, from data already fetched above:
@@ -455,35 +496,73 @@ if [ "${CREATE_ISSUE:-false}" = "true" ]; then
   # same shape (#169). On search failure, skip filing - the verification
   # failure above still turns the caller red, and a skipped filing is
   # recoverable while a duplicate issue is noise someone must triage.
-  # A found issue is only a duplicate when it carries this failure's
-  # marker AND the board loop will still read it: board_eligibility.
-  # is_excluded() is the one home for "the board loop will not act on this
-  # issue" (board:stalled, disposition:*, lifecycle labels), so a comment
-  # never lands where nothing reads it. It is imported from this script's
-  # own directory, never the caller's cwd. The marker must be a whole body
+  # A found issue is a duplicate when it carries this failure's marker AND
+  # either the board loop will still read it or it is held under
+  # board:stalled. board_eligibility.is_excluded() is the one home for
+  # "the board loop will not act on this issue"; an issue it excludes for
+  # any other reason (disposition:*, lifecycle labels) is somebody else's
+  # and gets no comment. A stalled issue is the exception (owner decision,
+  # 2026-12-12, reversing #962's "file anew"): it waits on the owner, the
+  # Board status report lists it, and filing anew each time the loop
+  # stalled the last one turned one two-day registry outage into ten
+  # issues (#1583 to #1605). The exception is taken by asking is_excluded()
+  # about the issue without that one label, never by reading its reason:
+  # it names board:stalled first, so the reason alone would also admit an
+  # issue that is stalled AND settled. It is imported from this script's
+  # own directory, never the caller's cwd. With no open match, the newest
+  # closed issue carrying the marker is reopened and takes the comment:
+  # close_recovered above closes on a healthy run, and a failure that
+  # comes back belongs on the issue that already holds its history. A
+  # closed issue the board would exclude by label is left closed, as an
+  # open one would be left alone. The marker must be a whole body
   # line, so log text quoted into a body can never pass for one. A
   # classifier that cannot run is reported as itself and, like a failed
   # search, files nothing.
   scripts_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  if ! candidates="$(gh issue list -R "$REPO" --state open --label pipeline-defect --limit 100 \
-       --search "\"$title_base\" in:title" --json number,title,state,labels,body)"; then
+  if ! candidates="$(gh issue list -R "$REPO" --state all --label pipeline-defect --limit 100 \
+       --search "\"$title_base\" $fingerprint in:title" --json number,title,state,labels,body)"; then
     echo "::error::verify-watchdog: the pipeline-defect issue search FAILED - not filing, to avoid creating a duplicate of an issue the search could not see (#167). The verification failure above still stands."
   elif ! existing="$(python3 -I -c '
 import json, sys
 sys.path.insert(0, sys.argv[3])
-from board_eligibility import is_excluded
+from board_eligibility import STALLED_LABEL, is_excluded
 title_base, marker = sys.argv[1], sys.argv[2]
+closed = None
 for issue in sorted(json.loads(sys.stdin.read().strip() or "[]"), key=lambda i: i["number"]):
+    kept = [l for l in (issue.get("labels") or [])
+            if (l.get("name") if isinstance(l, dict) else l) != STALLED_LABEL]
+    is_open = (issue.get("state") or "").upper() != "CLOSED"
     if (issue.get("title") or "").startswith(title_base) \
        and marker in (issue.get("body") or "").splitlines() \
-       and not is_excluded(issue)[0]:
-        print(issue["number"])
-        break
+       and not is_excluded(dict(issue, labels=kept, state="OPEN"))[0]:
+        if is_open:
+            print(issue["number"], "open")
+            break
+        closed = issue["number"]
+else:
+    if closed is not None:
+        print(closed, "closed")
 ' "$title_base" "$fp_marker" "$scripts_dir" <<<"$candidates")"; then
     echo "::error::verify-watchdog: classifying the found pipeline-defect issues FAILED (board_eligibility could not run) - not filing, to avoid a duplicate of an issue that could not be classified. The verification failure above still stands."
   elif [ -n "$existing" ]; then
+    existing_state="${existing#* }"
+    existing="${existing%% *}"
+    if [ "$existing_state" = "closed" ]; then
+      gh issue reopen "$existing" -R "$REPO" \
+        && note "reopened issue #$existing (same fingerprint $fingerprint came back)"
+    fi
     gh issue comment "$existing" -R "$REPO" --body "$body" \
       && note "appended to existing issue #$existing (same fingerprint $fingerprint)"
+  elif [ "$(jq 'length' <<<"$candidates" 2>/dev/null || echo 100)" -ge 100 ]; then
+    # The search read open and closed issues together and came back at its
+    # --limit 100 ceiling with no match: an older issue carrying this
+    # fingerprint may sit outside the window, so "no match" is not known.
+    # Same bias as a failed search - file nothing rather than a duplicate.
+    # The search is narrowed to THIS fingerprint (it is in every title this
+    # script writes), so closed issues for other failures never fill the
+    # window: reaching the ceiling takes 100 issues titled with this one
+    # fingerprint, which the reopen above keeps from accumulating.
+    echo "::error::verify-watchdog: the pipeline-defect issue search returned its 100-issue ceiling with no match for fingerprint $fingerprint - not filing, since an older issue with it may lie outside the window. The verification failure above still stands."
   else
     gh issue create -R "$REPO" --title "$title" --label pipeline-defect --body "$body" \
       && note "created pipeline-defect issue (fingerprint $fingerprint)"

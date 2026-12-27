@@ -1,1 +1,12 @@
-{"issue": 1450, "spec_dir": "specs/140-red-main-board-handoff", "feature_num": "140", "stage": "spec", "iteration": 0, "spec_branch": null}
+{
+  "issue": 1450,
+  "spec_dir": "specs/140-red-main-board-handoff",
+  "feature_num": "140",
+  "stage": "implement",
+  "iteration": 8,
+  "spec_branch": "spec/140-red-main-board-handoff",
+  "truncated_count": 0,
+  "truncated_tier": null,
+  "gate_suite_ready": true,
+  "pending_re_review_from": []
+}

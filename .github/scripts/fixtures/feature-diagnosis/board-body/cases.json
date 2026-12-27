@@ -1,0 +1,9 @@
+{
+  "now": "2026-12-25T12:00:00",
+  "one_day_gap": {"updated": "2026-12-24 06:00", "comments": [], "paused": false, "expect": 0},
+  "three_day_gap": {"updated": "2026-12-22 06:00", "comments": [], "paused": false, "expect": 1, "expect_marker": "wc-board-stale:2026-12-22"},
+  "already_commented": {"updated": "2026-12-22 06:00", "comments": ["<!-- wc-board-stale:2026-12-22 -->"], "paused": false, "expect": 0},
+  "recovered": {"updated": "2026-12-25 06:00", "comments": ["<!-- wc-board-stale:2026-12-22 -->"], "paused": false, "expect": 1, "expect_marker": "wc-board-recovered:2026-12-25"},
+  "recovered_once": {"updated": "2026-12-25 06:00", "comments": ["<!-- wc-board-stale:2026-12-22 -->", "<!-- wc-board-recovered:2026-12-25 -->"], "paused": false, "expect": 0},
+  "board_status_paused": {"updated": "2026-12-22 06:00", "comments": [], "paused": true, "expect": 0}
+}

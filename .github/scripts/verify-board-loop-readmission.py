@@ -135,6 +135,7 @@ FIXTURES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests",
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from board_item_marker import head_moved_since_last_review  # noqa: E402
 import wc_shell_harness  # noqa: E402
+from wc_workflow_step_scripts import read_workflow_text  # noqa: E402
 
 
 def _load_json(path):
@@ -536,8 +537,7 @@ def main():
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--workflow", default=WORKFLOW)
     args = parser.parse_args()
-    with open(args.workflow, encoding="utf-8") as fh:
-        text = fh.read()
+    text = read_workflow_text(args.workflow)
     if args.self_test:
         return run_selftest(text)
     try:

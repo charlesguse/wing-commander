@@ -67,7 +67,9 @@ second literal default appearing anywhere else in `implement.yml`.
 **(b) Statement fidelity (FR-004, FR-005, SC-001, SC-007).** For a fixture
 table of `no-write-paths` values (empty; `.claude/`; `.claude/,.git/`), the
 shipped `compose` step's rendered `write-paths-statement` states exactly
-the given prefixes and no others — the SC-007 drift mutation (hand-editing
+the given prefixes plus the three protected paths (`.claude/`, `.git/`,
+`.wing-commander-pipeline/`, always rendered once each; amended by
+specs/146-agent-grant-write-boundary FR-007) and no others — the SC-007 drift mutation (hand-editing
 the rendered string to add or drop an entry not present in the input)
 fails this check.
 

@@ -81,7 +81,7 @@ remote_refs() { # remote_refs <ref-pattern> -> match count
   git ls-remote "$PWD/../origin.git" "$1" 2>/dev/null | wc -l | tr -d ' '
 }
 
-ROLLBACK_STEP='auto-update-spec-kit__act__*rollback*.sh'
+ROLLBACK_STEP='auto-update-spec-kit__act__*rollback-health-check*.sh'
 FAILURE_ISSUE_STEP='actions__wing-commander-durable-failure-issue__*'
 
 # specs/049-single-home-release-idioms: the rollback step now only decides

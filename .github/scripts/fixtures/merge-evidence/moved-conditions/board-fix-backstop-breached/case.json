@@ -1,0 +1,2 @@
+{"base": "board-fix", "patch": {"verdict_head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "backstop_holds": false},
+ "expect": {"kind": "board-fix", "first_unmet": "size_path_backstop", "complete": true, "rule_applied": "all-statuses"}}

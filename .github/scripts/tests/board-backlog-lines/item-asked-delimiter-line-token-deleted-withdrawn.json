@@ -1,0 +1,15 @@
+{
+  "op": "line-item",
+  "_comment": "A line whose text the question's sanitiser changed (a comment delimiter removed) is still found again once its asked token is deleted (round-3 review of #1532).",
+  "body": "- [ ] fix the <!-- x --> marker\n",
+  "extra_comments": [
+    {
+      "body": "{QUESTION:bl-0a1b2c3f:fix the <!-- x --> marker}"
+    }
+  ],
+  "expect": {
+    "withdrawn": [
+      "bl-0a1b2c3f"
+    ]
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "fn": "triage",
+  "input": {"gates": ["gate:Gate 47", "gate:Gate 12"], "latest_run": {"url": "https://github.com/example/repo/actions/runs/201", "conclusion": "failure", "failed_gates": ["gate:Gate 12"]}},
+  "expected": {"outcome": "proceed", "ground": null, "run_url": null}
+}

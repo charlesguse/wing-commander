@@ -1,0 +1,7 @@
+{
+  "first_run": {"raw": null, "markers": "none", "expect_status": "empty"},
+  "lost_record": {"raw": null, "markers": "some", "expect_status": "missing", "expect_notice": "fresh_episode_record"},
+  "unreadable_proof": {"raw": null, "markers": "unreadable", "expect_status": "unreadable"},
+  "bad_file": {"raw": "{not json", "markers": "some", "expect_status": "unreadable"},
+  "good_file": {"raw": "{\"version\": 1, \"episodes\": {}}", "markers": "some", "expect_status": "ok"}
+}

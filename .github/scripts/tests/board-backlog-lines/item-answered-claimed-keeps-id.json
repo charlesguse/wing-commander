@@ -1,0 +1,6 @@
+{
+  "op": "line-item",
+  "body": "- [ ] plain\n- [ ] the answered line [wc:bl-0a1b2c3d answered opt-a 4002]\n",
+  "expect": {"action": "claim", "line_id": "bl-0a1b2c3d", "text": "the answered line",
+             "answered": {"option": "opt-a", "answer": 4002}}
+}

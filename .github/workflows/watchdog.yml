@@ -598,7 +598,7 @@ jobs:
           # token does not have (docs/setup.md) — the swallowed failure
           # below would otherwise silently read as "no artifact" on every
           # single run instead of the permission error it actually was.
-          if ! GH_TOKEN="$ACTIONS_TOKEN" gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -p 'claude-execution-output*' -D "$dl_dir" >"$RUNNER_TEMP/eo-dl.log" 2>&1; then
+          if ! GH_TOKEN="$ACTIONS_TOKEN" gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -p 'claude-execution-output*' -D "$RUNNER_TEMP/execution-output" >"$RUNNER_TEMP/eo-dl.log" 2>&1; then
             echo "No claude-execution-output-* artifact found for run $RUN_ID (or it has expired past retention) — treated as a successful empty contribution." >> "$GITHUB_STEP_SUMMARY"
             # gh's genuine not-found/no-match condition is distinguished by
             # its own message text from any other failure (permission,
@@ -784,7 +784,7 @@ jobs:
           esac
           dl_dir="$RUNNER_TEMP/cycle-outcome"
           mkdir -p "$dl_dir"
-          if ! GH_TOKEN="$ACTIONS_TOKEN" gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -p 'wing-commander-cycle-outcome-*' -D "$dl_dir" >"$RUNNER_TEMP/co-dl.log" 2>&1; then
+          if ! GH_TOKEN="$ACTIONS_TOKEN" gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -p 'wing-commander-cycle-outcome-*' -D "$RUNNER_TEMP/cycle-outcome" >"$RUNNER_TEMP/co-dl.log" 2>&1; then
             echo "No wing-commander-cycle-outcome-* artifact found for run $RUN_ID (not an implement run, predates this feature, or the upload never happened) — treated as a successful empty contribution." >> "$GITHUB_STEP_SUMMARY"
             co_outcome="ok"
             grep -qiE "no artifact|no valid artifacts|no artifacts" "$RUNNER_TEMP/co-dl.log" 2>/dev/null || co_outcome="failed"
@@ -1011,7 +1011,7 @@ jobs:
             # saves the others the redundant `gh run download` round-trip.
             mr_dir="$RUNNER_TEMP/metrics-record-shared"
             mkdir -p "$mr_dir" 2>/dev/null || true
-            if [ -n "$(find "$mr_dir" -type f -name '*.json' 2>/dev/null)" ] || { [ -n "$RUN_ID" ] && GH_TOKEN="$ACTIONS_TOKEN" gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -p 'metrics-record*' -D "$mr_dir" >/dev/null 2>&1; }; then
+            if [ -n "$(find "$mr_dir" -type f -name '*.json' 2>/dev/null)" ] || { [ -n "$RUN_ID" ] && GH_TOKEN="$ACTIONS_TOKEN" gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -p 'metrics-record*' -D "$RUNNER_TEMP/metrics-record-shared" >/dev/null 2>&1; }; then
               while IFS= read -r rec; do
                 avail="$(jq -r '.branch_advance.available // false' "$rec" 2>/dev/null || true)"
                 [ "$avail" = "true" ] || continue
@@ -1645,7 +1645,7 @@ jobs:
             # artifact, same run.
             dl_dir="$RUNNER_TEMP/metrics-record-shared"
             mkdir -p "$dl_dir"
-            if [ -n "$(find "$dl_dir" -type f -name '*.json' 2>/dev/null)" ] || GH_TOKEN="$ACTIONS_TOKEN" gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -p 'metrics-record*' -D "$dl_dir" >"$RUNNER_TEMP/tb-dl.log" 2>&1; then
+            if [ -n "$(find "$dl_dir" -type f -name '*.json' 2>/dev/null)" ] || GH_TOKEN="$ACTIONS_TOKEN" gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -p 'metrics-record*' -D "$RUNNER_TEMP/metrics-record-shared" >"$RUNNER_TEMP/tb-dl.log" 2>&1; then
               # specs/050-branch-drift-sha-baseline added a fourth,
               # transcript-less `metrics-record-branch-advance` artifact
               # alongside cycle/retry/progress (`turns.available`/
@@ -1858,7 +1858,7 @@ jobs:
           dl_dir="$RUNNER_TEMP/metrics-record-shared"
           mkdir -p "$dl_dir"
           own_record=""
-          if [ -n "$(find "$dl_dir" -type f -name '*.json' 2>/dev/null)" ] || GH_TOKEN="$ACTIONS_TOKEN" gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -p 'metrics-record*' -D "$dl_dir" >"$RUNNER_TEMP/cr-dl.log" 2>&1; then
+          if [ -n "$(find "$dl_dir" -type f -name '*.json' 2>/dev/null)" ] || GH_TOKEN="$ACTIONS_TOKEN" gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -p 'metrics-record*' -D "$RUNNER_TEMP/metrics-record-shared" >"$RUNNER_TEMP/cr-dl.log" 2>&1; then
             # Named-artifact-first selection -- see collect-turn-budget.
             for known in cycle retry progress; do
               f="$dl_dir/metrics-record-$known/wing-commander-metrics-record.json"
@@ -2260,9 +2260,14 @@ jobs:
                                else "main-directory:" + (.dir // "") end) | sort)}}
                elif ($src | startswith("gate-suite"))
                # data-model.md: two runs whose most recent cycle broke on the
-               # same first-failing check produce the same id.
+               # same first-failing check produce the same id. The suite
+               # prints that check as "FAIL <seconds>s <check>", and the
+               # seconds differ on every run, so the status word and the
+               # duration are dropped before hashing: #1571, #1575 and #1582
+               # were one check at 30.2s, 31.4s and 44.2s, filed three times.
                then {kind: "gate-suite-failure",
-                     ident: {"first-failure": ($fx["first-failure"] // "" | ascii_downcase)}}
+                     ident: {"first-failure": ($fx["first-failure"] // "" | ascii_downcase
+                                               | sub("^\\s*fail\\s+[0-9.]+s\\s+"; ""))}}
                else {kind: ($src | split(" ") | .[0]),
                      ident: ($fx | with_entries(select(.value | type == "string")) | map_values(ascii_downcase)),
                      unmapped: true}
@@ -2638,7 +2643,7 @@ jobs:
               job_name="$(jq -r --arg id "$job_id" '.[] | select((.id|tostring) == $id) | .name' "$fetch_dir/jobs.json")"
               job_conclusion="$(jq -r --arg id "$job_id" '.[] | select((.id|tostring) == $id) | .conclusion' "$fetch_dir/jobs.json")"
               file=""
-              if [ -s "$fetch_dir/$job_id.log" ] && cp "$fetch_dir/$job_id.log" "$log_dir/$job_id.log"; then
+              if [ -s "$fetch_dir/$job_id.log" ] && cp "$RUNNER_TEMP/dj-fetch/$job_id.log" "$RUNNER_TEMP/watchdog-job-logs/$job_id.log"; then
                 file="$log_dir/$job_id.log"
               elif [ "$fetch_out" != "ok" ]; then
                 # `log-read` only when the helper named it; a helper that died
@@ -2678,7 +2683,7 @@ jobs:
               echo "::warning::watchdog: the untrusted-collectors list was unreadable; recording job-logs alone"
               updated='["job-logs"]'
             fi
-            if ! { printf '%s' "$updated" > "$untrusted_file.tmp" && mv -fT "$untrusted_file.tmp" "$untrusted_file"; }; then
+            if ! { printf '%s' "$updated" > "$untrusted_file.tmp" && mv -fT "$RUNNER_TEMP/watchdog-untrusted-collectors.json.tmp" "$RUNNER_TEMP/watchdog-untrusted-collectors.json"; }; then
               echo "::error::watchdog: could not record job-logs in $untrusted_file"
               exit 1
             fi
@@ -2746,8 +2751,11 @@ jobs:
           # exact match (a signal class filed as a defect), the evidence
           # gate's key list, and the closed-issue suppression that reads
           # `🐕 · turn-budget-trend`. The enum is never free text.
-          builtin_classes='["cost-line-malformed","cost-line-missing","denied-tool","lost-progress","missing-spec-metadata","narrative-drift","spec-number-collision","stage-mismatch","token-budget-warning","trusted-file-tampered","turn-budget-trend"]'
-          classes="$(gh label list --repo "$GITHUB_REPOSITORY" --limit 200 --json name \
+          builtin_classes='["cost-line-malformed","cost-line-missing","denied-tool","gate-self-test-failure","gate-suite-failure","lost-progress","missing-spec-metadata","narrative-drift","spec-number-collision","stage-mismatch","token-budget-warning","trusted-file-tampered","turn-budget-trend"]'
+          # --limit 1000: gh lists the oldest labels first, and spec: labels
+          # alone number in the hundreds, so a low cap drops newer registered
+          # classes out of the enum.
+          classes="$(gh label list --repo "$GITHUB_REPOSITORY" --limit 1000 --json name \
             --jq '[.[].name | select(startswith($ENV.LABEL_PREFIX)) | sub("^" + $ENV.LABEL_PREFIX; "")
                    | ascii_downcase | gsub("[^a-z0-9-]"; "")] | map(select(length > 0)) | unique' \
             2>/dev/null)" || classes='[]'
@@ -3034,7 +3042,7 @@ jobs:
       # -- see specs/037-agent-turn-budget-guard/data-model.md.
       - name: Compute agent run verdict
         id: diagnose-verdict
-        if: always() && steps.diagnose.outcome != 'skipped'
+        if: always() && steps.diagnose.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-verdict
         with:
           intended-turns: ${{ inputs.diagnose-max-turns }}
@@ -3070,7 +3078,7 @@ jobs:
 
       - name: Agent run metrics summary
         id: metrics-summary
-        if: always() && steps.diagnose.outcome != 'skipped'
+        if: always() && steps.diagnose.outcome != 'skipped' && steps.pipeline-rm.outcome == 'success' && steps.pipeline-recheckout.outcome == 'success'
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-metrics-summary
         with:
@@ -3620,7 +3628,7 @@ jobs:
       # or absent when the shadow died before writing one.
       - name: Compute diagnose shadow verdict
         id: diagnose-shadow-verdict
-        if: always() && steps.diagnose-shadow.outcome != 'skipped'
+        if: always() && steps.diagnose-shadow.outcome != 'skipped' && steps.pipeline-rm-shadow.outcome == 'success' && steps.pipeline-recheckout-shadow.outcome == 'success'
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-verdict
         with:
@@ -3680,7 +3688,7 @@ jobs:
       # turn-budget collector, skip it by that label (FR-011).
       - name: Agent run metrics summary (diagnose shadow)
         id: diagnose-shadow-metrics
-        if: steps.diagnose-shadow-findings.outcome == 'success'
+        if: steps.diagnose-shadow-findings.outcome == 'success' && steps.pipeline-rm-shadow.outcome == 'success' && steps.pipeline-recheckout-shadow.outcome == 'success'
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-metrics-summary
         with:
@@ -3701,7 +3709,7 @@ jobs:
       # (specs/110-haiku-5-5-tier-trial/contracts/trial-record.md).
       - name: Write the diagnose shadow trial record
         id: diagnose-shadow-trial
-        if: steps.diagnose-shadow-metrics.outcome == 'success'
+        if: steps.diagnose-shadow-metrics.outcome == 'success' && steps.pipeline-rm-shadow.outcome == 'success' && steps.pipeline-recheckout-shadow.outcome == 'success'
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-trial-record
         with:
@@ -3922,6 +3930,15 @@ jobs:
       #                      `git push -u`, #1167); the pipeline's own push
       #                      names its destination, so the restore is a
       #                      recovery, not a defect.
+      #   gate-suite-failure, gate-self-test-failure  a red gate suite on
+      #                      a spec branch is that lifecycle's unfinished
+      #                      work, and its stall is already reported on the
+      #                      lifecycle issue. The board loop's fixer branches
+      #                      from main, where the suite is green, so all 17
+      #                      such issues open on 2026-12-12 ended
+      #                      board:stalled with nothing to fix (owner
+      #                      decision, 2026-12-13). A suite red on main is
+      #                      red-main-handoff.yml's to file.
       # turn-budget-trend is deliberately NOT exempt: closing its issue is
       # how a maintainer acknowledges a trend (collect-turn-budget's
       # suppression pre-check reads closed issues by fingerprint), so an
@@ -3936,7 +3953,7 @@ jobs:
         run: |
           set -uo pipefail
           case "$FINDING_CLASS" in
-            narrative-drift|denied-tool|trusted-file-tampered)
+            narrative-drift|denied-tool|trusted-file-tampered|gate-suite-failure|gate-self-test-failure)
               echo "issueless=true" >> "$GITHUB_OUTPUT" ;;
             *)
               echo "issueless=false" >> "$GITHUB_OUTPUT" ;;

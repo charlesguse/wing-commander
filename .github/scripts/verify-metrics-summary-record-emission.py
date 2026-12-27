@@ -80,6 +80,7 @@ import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from wc_gate_registry import ACTIONS_DIR, workflow_files  # noqa: E402
+from wc_workflow_step_scripts import read_workflow_text  # noqa: E402
 from wc_shell_harness import (  # noqa: E402
     ensure_jq, find_step, resolve_bash, run_step, use_utf8_stdout)
 from wc_shell_pin import (  # noqa: E402
@@ -139,8 +140,17 @@ def note(msg):
 # also the single place an unparseable workflow gets reported -- see
 # verify-gate-23.py's convention this mirrors: an unreadable workflow is an
 # unchecked workflow, not a file quietly dropped from every case's coverage.
+#
+# Every workflow is read through read_workflow_text(), which puts back each
+# step body that moved into .github/scripts/board-loop-steps/*.sh: a paste
+# in a moved body is a paste in its workflow (case_moved_step_bodies_are_scanned).
 _WORKFLOW_DOCS = None
 _WORKFLOW_TEXTS = None
+
+
+def _read_workflow(path):
+    """A workflow's text with its moved step bodies back in place."""
+    return read_workflow_text(path)
 
 
 def _workflow_docs(case):
@@ -150,7 +160,7 @@ def _workflow_docs(case):
         docs = {}
         for path in workflow_files():
             try:
-                docs[path] = yaml.safe_load(open(path, encoding="utf-8")) or {}
+                docs[path] = yaml.safe_load(_read_workflow(path)) or {}
             except yaml.YAMLError as exc:
                 docs[path] = None
                 fail(case, f"{path}: could not parse as YAML ({exc}) -- "
@@ -165,7 +175,7 @@ def _workflow_texts():
     """Every .github/workflows/*.yml, raw text, read once and cached."""
     global _WORKFLOW_TEXTS
     if _WORKFLOW_TEXTS is None:
-        _WORKFLOW_TEXTS = {path: open(path, encoding="utf-8").read()
+        _WORKFLOW_TEXTS = {path: _read_workflow(path)
                            for path in workflow_files()}
     return _WORKFLOW_TEXTS
 
@@ -1116,6 +1126,43 @@ def case_uploaded_agent_records_read_only_their_own_transcript():
          f"agent step read only their own agent's transcript")
 
 
+def _cost_line_formatter_hits(sources):
+    """The paths in {path: text} that carry a copy of the cost-line formatter."""
+    return [path for path, text in sorted(sources.items())
+            if "def usd(" in text or "costpart" in text]
+
+
+def case_moved_step_bodies_are_scanned():
+    """A workflow step body that moved into a step script
+    (.github/scripts/board-loop-steps/*.sh, to keep board-loop.yml under
+    GitHub's size limit) is still that workflow's text to the single-home
+    scans above: a formatter or retired-report copy pasted there is found
+    in the workflow that calls it."""
+    case = "moved step bodies are scanned"
+    with tempfile.TemporaryDirectory() as tmp:
+        steps_dir = os.path.join(tmp, ".github", "scripts", "board-loop-steps")
+        wf_dir = os.path.join(tmp, ".github", "workflows")
+        os.makedirs(steps_dir)
+        os.makedirs(wf_dir)
+        with open(os.path.join(steps_dir, "x-moved.sh"), "w", encoding="utf-8") as fh:
+            fh.write("costpart=\"$(jq -r '.total_cost_usd' r.json)\"\n"
+                     "echo 'Report cost of an auto-mode hand-off'\n")
+        path = os.path.join(wf_dir, "moved.yml")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("on: push\njobs:\n  x:\n    runs-on: ubuntu-latest\n"
+                     "    steps:\n      - id: moved\n"
+                     "        run: bash -e .github/scripts/board-loop-steps/x-moved.sh\n")
+        text = _read_workflow(path)
+        if _cost_line_formatter_hits({path: text}) != [path]:
+            fail(case, "a cost-line formatter copy in a moved step body is not "
+                       "found in the workflow that calls it")
+        elif not _cost_report_single_home_hits(case, {path: text}):
+            fail(case, "a retired cost-report step name in a moved step body is "
+                       "not found in the workflow that calls it")
+        else:
+            note("a paste in a moved step body is found in its workflow")
+
+
 def case_cost_line_formatter_has_exactly_one_home():
     """The 12-site paste this gate's docstring describes must not creep
     back: a workflow or composite action needing the cost line consumes
@@ -1127,14 +1174,10 @@ def case_cost_line_formatter_has_exactly_one_home():
     prescribed home for shared shell/jq, so the likeliest paste target —
     excluding only the canonical home (ACTION) itself."""
     case = "cost-line formatter single home"
-    hits = []
+    hits = _cost_line_formatter_hits(_workflow_texts())
 
     def scan(path, text):
-        if "def usd(" in text or "costpart" in text:
-            hits.append(path)
-
-    for path, text in _workflow_texts().items():
-        scan(path, text)
+        hits.extend(_cost_line_formatter_hits({path: text}))
 
     actions_dir = ".github/actions"
     canonical = os.path.normpath(ACTION)
@@ -1637,6 +1680,7 @@ CASES = [
     case_permission_denials_missing_list_is_unavailable,
     case_board_loop_writer_records_are_uploaded,
     case_uploaded_agent_records_read_only_their_own_transcript,
+    case_moved_step_bodies_are_scanned,
     case_cost_line_formatter_has_exactly_one_home,
     case_cost_report_has_exactly_one_home,
     case_container_pipefail_steps_pin_shell_bash,
