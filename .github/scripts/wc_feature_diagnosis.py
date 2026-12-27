@@ -886,12 +886,16 @@ class GhIo:
         return self._backlog_edit(line)
 
     def _backlog_edit(self, line):
-        issue = None
-        for i in list_pages(self.gh, "repos/{0}/issues?state=open&labels=disposition:tracking".format(self.repo)):
-            if (i.get("title") or "").startswith("Maintenance backlog"):
-                issue = i["number"]
+        # The one home of the lookup: exactly one open issue, written by a
+        # maintainer or the App (board_backlog_lines.resolve_backlog).
+        import board_backlog_lines as bbl
+        tracking = [dict(i, author=(i.get("user") or {}).get("login"))
+                    for i in list_pages(self.gh, "repos/{0}/issues?state=open&labels=disposition:tracking"
+                                        .format(self.repo))
+                    if "pull_request" not in i]
+        issue, reason = bbl.resolve_backlog(tracking, os.environ.get("BOT_LOGIN") or "")
         if issue is None:
-            return "no Maintenance backlog issue"
+            return reason
         import board_backlog_edit as bbe
         try:
             result = bbe.edit(issue, lambda body: body.rstrip("\n") + "\n" + line + "\n",
