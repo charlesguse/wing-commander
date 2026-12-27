@@ -46,6 +46,7 @@ BOARD_LOOP = "board loop"
 MAX_RECORD_CHARS = 60000   # a comment holds 65,536; leave room for the fixed text
 LIST_CAP = 25              # items shown per evidence list
 ITEM_CHARS = 400           # characters shown per free-text item
+LINE_ERRORS = 3            # error annotations quoted in a backlog line
 # The three builders whose own staleness is read from their run history
 # (FR-012): builder workflow file -> (registry feature, kill switch).
 BUILDERS = {
@@ -306,6 +307,9 @@ def inert(text):
     t = t.replace("<!--", "&lt;!--").replace("-->", "--&gt;")
     t = re.sub(r"@(?=[A-Za-z0-9_])", "@\u200b", t)
     t = re.sub(r"\b(wing-commander|wc)-([a-z][a-z-]*)(?=:)", lambda m: m.group(1) + "\u200b-" + m.group(2), t)
+    # A `[wc:<id> held]` token in gathered text would claim or hold the line
+    # it lands in (board_backlog_lines.ANNOTATION_RE).
+    t = t.replace("[wc:", "[wc\u200b:")
     # Every `#N` and `GH-N` is broken, not only those after a keyword: the
     # closing-keyword pattern has one home (board_backlog_lines.CLOSING_RE).
     t = re.sub(r"#(?=\d)", "#\u200b", t)
@@ -350,14 +354,16 @@ def _link(item):
     return "[{0}]({1})".format(inert(item.get("label") or item["url"]), item["url"]) if item.get("url") else inert(item.get("label", ""))
 
 
+def _one_line(text):
+    """Gathered text on one line: whitespace runs collapsed, neutralised,
+    then cut to ITEM_CHARS."""
+    return inert(" ".join(str(text).split()))[:ITEM_CHARS]
+
+
 def render_evidence(ev):
     """The state's evidence section as Markdown lines (FR-004); every item
     carries its link, every unreadable item is named."""
-    out = []
-
-    def one(text):
-        """One line: whitespace runs collapsed, then cut to ITEM_CHARS."""
-        return inert(" ".join(str(text).split()))[:ITEM_CHARS]
+    out, one = [], _one_line
 
     def capped(items):
         """The first LIST_CAP items; a final line says how many were left out."""
@@ -382,6 +388,11 @@ def render_evidence(ev):
                 "{0} {1}".format(inert(j["name"]), inert(j["conclusion"])) for j in ev[key]))
     for a in capped(ev.get("annotations")):
         out.append("- Annotation: {0}".format(one(a)))
+    if ev.get("newest_bad"):
+        out.append("- Newest failing run: [{0}]({1}) started {2}".format(
+            ev["newest_bad"]["id"], ev["newest_bad"]["url"], ev["newest_bad"]["start"]))
+    for a in capped(ev.get("newest_annotations")):
+        out.append("- Annotation, newest failing run: {0}".format(one(a)))
     if ev.get("last_run"):
         out.append("- Last run: [{0}]({1}) started {2}".format(ev["last_run"]["id"], ev["last_run"]["url"],
                                                                ev["last_run"]["start"]))
@@ -441,8 +452,39 @@ def render_record(due, ev, cause, no_cause_reason, backlog, owner):
     return "\n".join(lines) + "\n"
 
 
-def backlog_line(feature, url):
-    return "- [ ] diagnosis: {0} — {1}".format(feature, url)
+# The runner's own line under every failed step: it names no error.
+_BARE_EXIT = re.compile(r"(?:^|: )Process completed with exit code \d+\.?$")
+
+
+def backlog_line(due, ev, cause, url):
+    """The Maintenance backlog line (contracts/diagnosis-record.md "Backlog
+    line"). It states the defect itself: the board loop's fixer reads this
+    text only and cannot open the record it links, so a line that was just a
+    link was held as "no defect stated" (2026-12-27). The newest failing run's
+    error comes before the first one's, since the first may be a different
+    failure, long fixed. Always one line, with no annotation token."""
+    where = " (`{0}`)".format(inert(ev["workflow"])) if ev.get("workflow") else ""
+    state = "stale (its report is no longer built)" if due["state"] == "stale" else inert(due["state"])
+    parts = ["{0}{1} is {2}, called out since {3}.".format(
+        inert(due["feature"]), where, state, due["called_out_since"])]
+    if ev.get("last_good"):
+        parts.append("Last good run: {0}.".format(ev["last_good"]["start"][:10]))
+    if ev.get("first_bad"):
+        parts.append("{0}: {1}.".format("Oldest failing run read" if ev.get("oldest_failing_read") else "First bad run",
+                                        ev["first_bad"]["start"][:10]))
+    for run, key in (("newest_bad", "newest_annotations"), ("first_bad", "annotations")):
+        errors = [a for a in ev.get(key) or [] if not _BARE_EXIT.search(str(a))][:LINE_ERRORS]
+        if errors:
+            parts.append("Error in the run of {0}: {1}.".format(
+                ((ev.get(run) or {}).get("start") or "an unknown date")[:10], "; ".join(_one_line(a) for a in errors)))
+            break
+    for key, label in (("missed_cadence", "Missed cadence"), ("last_signal", "Last output signal"),
+                       ("reason", "Reason feature health recorded")):
+        if ev.get(key):
+            parts.append("{0}: {1}.".format(label, _one_line(ev[key])))
+    parts.append("Likely cause (a proposal, check it first): {0}".format(cause["cause"]) if cause
+                 else "The cause was not worked out.")
+    return "- [ ] diagnosis: {0} Record: {1}".format(" ".join(parts), url)
 
 
 def stale_check_plan(body, comments, now, paused):
@@ -532,10 +574,11 @@ def post_records(due, evidence, agent, owner, io, episodes, daily_limit_features
             backlog = "none is filed for the board loop"
         else:
             try:
-                err = io.add_backlog(backlog_line(name, url))
+                err = io.add_backlog(backlog_line(d, ev, cause, url))
             except Exception as exc:  # noqa: BLE001 -- named in the record, never stops the loop
                 err = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
-            backlog = "could not be written ({0})".format(inert(err)) if err else backlog_line(name, url)
+            backlog = ("could not be written ({0})".format(inert(err)) if err
+                       else "filed on the Maintenance backlog issue as \"diagnosis: {0}\"".format(inert(name)))
         try:
             try:
                 io.patch_comment(url, render_record(d, ev, cause, why, backlog, owner))
@@ -579,7 +622,7 @@ def list_pages(gh, path, max_pages=20):
 
 def link_set(ev):
     urls = []
-    for key in ("last_good", "first_bad", "last_run"):
+    for key in ("last_good", "first_bad", "newest_bad", "last_run"):
         if ev.get(key):
             urls.append(ev[key]["url"])
     for key in ("runs", "commits", "open_prs", "own_records"):
@@ -754,19 +797,32 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
             ev["no_last_good"] = True
         if first_bad:
             ev["first_bad"] = _run_ref(first_bad)
+
+        def failure_annotations(jobs):
+            ann = []
+            for j in jobs:
+                got = attempt("annotations of job {0}".format(j["id"]), lambda j=j: gh(
+                    "repos/{0}/check-runs/{1}/annotations?per_page=100".format(repo, j["id"])) or [], [])
+                ann += ["{0}: {1}".format(j["name"], a.get("message", "")) for a in got
+                        if a.get("annotation_level") == "failure"]
+            return ann
+
         for key, run in (("jobs_good", good), ("jobs_bad", first_bad)):
             if run:
                 jobs = attempt("jobs of run {0}".format(run["id"]), lambda run=run: gh(
                     "repos/{0}/actions/runs/{1}/jobs?per_page=100".format(repo, run["id"])).get("jobs") or [], [])
                 ev[key] = [{"name": j["name"], "conclusion": j.get("conclusion") or "other"} for j in jobs]
                 if key == "jobs_bad":
-                    ann = []
-                    for j in jobs:
-                        got = attempt("annotations of job {0}".format(j["id"]), lambda j=j: gh(
-                            "repos/{0}/check-runs/{1}/annotations?per_page=100".format(repo, j["id"])) or [], [])
-                        ann += ["{0}: {1}".format(j["name"], a.get("message", "")) for a in got
-                                if a.get("annotation_level") == "failure"]
-                    ev["annotations"] = ann
+                    ev["annotations"] = failure_annotations(jobs)
+        # A feature that has failed for weeks may fail for another reason now:
+        # what the newest failing run says is what a fix has to answer.
+        newest = next((r for r in bad if r["conclusion"] not in ("skipped", "cancelled")), None)
+        if newest and first_bad and newest["id"] != first_bad["id"]:
+            ev["newest_bad"] = _run_ref(newest)
+            jobs = attempt("jobs of run {0}".format(newest["id"]), lambda: gh(
+                "repos/{0}/actions/runs/{1}/jobs?per_page=100".format(repo, newest["id"])).get("jobs") or [], [])
+            ev["newest_annotations"] = failure_annotations(
+                [j for j in jobs if j.get("conclusion") not in ("success", "skipped")])
         commits_since = (ev.get("last_good") or {}).get("start")
         commits_until = (ev.get("first_bad") or {}).get("start")
     else:

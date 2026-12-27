@@ -637,6 +637,57 @@ def check_record_limits(problems):
         problems.append("record-limits: the episode record was not saved after a refused post")
 
 
+def check_backlog_line(problems):
+    """The backlog line states the defect itself. The board loop's fixer reads
+    the line's text only, so a line that was just a link to the record was
+    held twice as "states no defect" (2026-12-27)."""
+    import board_backlog_lines as bbl
+    fx = load("runs", "failing.json")
+    due = dict(fx["due"], reason="two-build", fresh=False)
+    now = datetime.datetime(2026, 12, 25)
+    cause = {"cause": "The build reads a field GitHub no longer sends.", "links": []}
+
+    def filed(d, ev, agent):
+        io = StubIo()
+        fd.post_records([d], {"demo": ev}, {"valid": agent, "invalid": {}}, "owner", io, {})
+        if len(io.backlog) != 1:
+            problems.append("backlog-line: {0} line(s) filed, want 1".format(len(io.backlog)))
+            return "", ""
+        return io.backlog[0], io.comments[0]
+
+    def want(name, line, needles):
+        for needle in needles:
+            if needle not in line:
+                problems.append("backlog-line/{0}: the line does not say {1!r}: {2}".format(name, needle, line))
+
+    ev = fd.gather_one(fx["entry"], due, "own/repo", now, stub_gh(fx["responses"]))
+    line, record = filed(due, ev, {"demo": cause})
+    # The newest failing run's error (run 3), not the first one's bare exit.
+    want("failing", line, ("diagnosis: demo (`ci.yml`) is failing", "called out since 2026-12-23", "Last good run: 2026-12-20",
+                           "First bad run: 2026-12-23", "Error in the run of 2026-12-24: build: KeyError: 'sha'",
+                           "Likely cause (a proposal, check it first): " + cause["cause"], "https://example.test/c/1"))
+    if "Process completed with exit code" in line:
+        problems.append("backlog-line/failing: the runner's bare exit line was quoted as the error")
+    want("record", record, ("Backlog line: filed on the Maintenance backlog issue", "Newest failing run: [3]", "KeyError"))
+    # Gathered text can neither add a line, claim this one, nor close an issue.
+    parsed = bbl.parse_lines("# Backlog\n" + line + "\n")
+    if len(line.splitlines()) != 1 or [(p["checked"], p["id"]) for p in parsed] != [(False, None)]:
+        problems.append("backlog-line/inert: gathered text forged a line or an annotation: {0!r}".format(line))
+    if bbl.closing_keyword_refs(line, "own/repo") or "@someone" in line:
+        problems.append("backlog-line/inert: a live closing keyword or mention reached the line: {0!r}".format(line))
+    # A newest run that names no error falls back to the first bad run's.
+    first = dict(ev, annotations=["build: HTTP 502"], newest_annotations=["build: Process completed with exit code 1."])
+    line, _record = filed(due, first, {})
+    want("first-bad", line, ("Error in the run of 2026-12-23: build: HTTP 502", "The cause was not worked out."))
+    for state, key, text in (("quiet", "last_signal", "last output 2026-12-20"),
+                             ("not running", "missed_cadence", "no run since 2026-12-20"),
+                             ("unreadable", "reason", "no build line")):
+        line, _record = filed(dict(due, state=state), {"workflow": "ci.yml", key: text}, {})
+        want(state, line, ("(`ci.yml`) is " + state, text))
+    line, _record = filed(dict(due, state="stale"), {"workflow": "ci.yml"}, {})
+    want("stale", line, ("its report is no longer built",))
+
+
 def check_backlog_result(problems):
     """FR-009 (MF-015): board_backlog_edit.edit() reports a lost write by its
     return value, so a FAILED return is named, never shown as filed."""
@@ -1080,7 +1131,7 @@ def self_check(problems):
 def main():
     problems = []
     for check in (check_sequences, check_evidence, check_stale_evidence, check_episodes, check_agent, check_stale,
-                  check_enrich, check_runtime, check_builder_reading, check_quiet_commits, check_diagnosis_signal, check_record_limits, check_backlog_result, check_single_home, check_board_status, check_round_fixes, check_review_round1, check_maintainer_feedback, check_multi_workflow_and_paused, check_workflow, self_check):
+                  check_enrich, check_runtime, check_builder_reading, check_quiet_commits, check_diagnosis_signal, check_record_limits, check_backlog_line, check_backlog_result, check_single_home, check_board_status, check_round_fixes, check_review_round1, check_maintainer_feedback, check_multi_workflow_and_paused, check_workflow, self_check):
         try:
             check(problems)
         except Exception as exc:  # noqa: BLE001 -- a crashing check is a finding
