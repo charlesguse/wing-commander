@@ -130,7 +130,7 @@ for _nwp_item in "${_nwp_items[@]}"; do
 done
 
 UNCHECKED_ITEMS="$UNCHECKED_ITEMS" NO_WRITE_PATHS="$NORMALIZED_NO_WRITE_PATHS" \
-TASKS_PATH="$TASKS_PATH" SPEC_DIR="$SPEC_DIR" python3 - <<'PYEOF'
+TASKS_PATH="$TASKS_PATH" SPEC_DIR="$SPEC_DIR" python3 -I - <<'PYEOF'
 import json
 import os
 import re

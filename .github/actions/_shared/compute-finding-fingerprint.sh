@@ -48,7 +48,7 @@ if [ -z "$STAGE" ] || [ -z "$FILE_PATH" ] || [ "$#" -lt 3 ]; then
 fi
 shift 2
 
-STAGE="$STAGE" FILE_PATH="$FILE_PATH" python3 - "$@" <<'PYEOF'
+STAGE="$STAGE" FILE_PATH="$FILE_PATH" python3 -I - "$@" <<'PYEOF'
 import hashlib
 import os
 import re
