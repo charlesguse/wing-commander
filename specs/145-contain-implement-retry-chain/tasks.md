@@ -6,7 +6,7 @@
 
 **Guidance (prose, not tasks)**: Workflow comments are load-bearing (gates byte-compare them), so treat comment edits as code edits. Shared shell goes in a composite under `.github/actions/`, never pasted into a second workflow. Edits to `if:`/`continue-on-error:` warrant a `review-step-gating` pass, and new `container:` jobs a `container-shell-safety` pass. The implement agent runs only the gates for files it changed, by name (`python .github/scripts/run-local-gates.py <name>`).
 
-**Before building (prose, not tasks; formerly T001 and T002)**: read `.github/workflows/implement.yml`, `.github/workflows/pr-conversation.yml`, `.github/scripts/wc_gate_suite_sites.py` and the spec 095 main-leg jobs (`gate-suite-implement-cycle`, `implement-publish`), noting the existing guards (concurrency, lifecycle `if:`, kill-switch step) each parent job carries, to copy exactly. Also locate the Gate 193 script, the git-hardening check, and the guard check (grep `.github/scripts/` for `verify-*` covering post-agent verdict, `git -c core.hooksPath`, and concurrency) to know which existing gate each later task extends. Nothing from this reading is committed; start building at T003.
+**Before building (prose, not tasks; formerly T001 and T002)**: read `.github/workflows/implement.yml`, `.github/workflows/pr-conversation.yml`, `.github/scripts/wc_gate_suite_sites.py` and the spec 095 main-leg jobs (`gate-suite-implement-cycle`, `implement-publish`), noting the existing guards (concurrency, lifecycle `if:`, kill-switch step) each parent job carries, to copy exactly. Also locate the Gate 193 script, the git-hardening check, and the guard check (grep `.github/scripts/` for `verify-*` covering post-agent verdict, `git -c core.hooksPath`, and concurrency) to know which existing gate each later task extends. Nothing from this reading is committed; start building at T003, then T005.
 
 ## Format: `[ID] [P?] [Story] Description`
 
@@ -21,9 +21,8 @@ No setup tasks: the reading this phase used to list is guidance above (see "Befo
 **Purpose**: shared shell and registry pieces every story relies on.
 
 - [ ] T003 Add or extend a composite under `.github/actions/` (shared scripts in `.github/actions/_shared/`) holding the guard/preflight shell that the new gate-suite and publish jobs repeat (lifecycle check, kill-switch re-check, verdict read with missing-verdict ⇒ fail), per contracts/job-layout.md; call sites keep at most a one-line fallback.
-- [ ] T004 Update `.github/scripts/wc_gate_suite_sites.py`: register the `implement-retry` site (`implement.yml`, `gate-suite-implement-retry`, reader `implement-retry`) per data-model.md "Gate-suite site", leaving `EXEMPT_GATE_SUITE_SITES` entry removal to T010.
 
-**Checkpoint**: composite and site registry ready.
+**Checkpoint**: composite ready.
 
 ---
 
@@ -33,12 +32,15 @@ No setup tasks: the reading this phase used to list is guidance above (see "Befo
 
 **Independent Test**: credential-containment gate passes with `EXEMPT_GATE_SUITE_SITES` empty; mutating a gate-suite step back into a credentialed job fails naming the step.
 
-- [ ] T005 [US1] In `.github/workflows/implement.yml` add job `gate-suite-implement-retry`: no App token/private key/scratch token/id-token, runs after the cycle-agent job, runs the head's own suite in a separate worktree with the verdict writer and suite-existence check from the trusted checkout (as the main leg does), records `pass`/`fail` on the unchanged head when the agent made no commits, and treats a cancelled/lost job's missing verdict as failure for readers (FR-001, FR-002, spec edge cases).
-- [ ] T006 [US1] In `.github/workflows/implement.yml` move the retry agent into new job `implement-retry` (after T005) that reads the retry verdict for its prompt instead of re-running the suite, holding the credential set in data-model.md "Agent job credential set" (depends on T005).
-- [ ] T007 [US1] In `.github/workflows/implement.yml` add job `implement-retry-publish` (App token, no agent code) that pushes the retry agent's commits and exports the published head (depends on T006).
+- [ ] T005 [US1] Split the retry chain out of the `implement` job in one change (this task now also holds the former T004, T006, T007 and T010). The parts depend on each other: registering the site before its job exists turns Gate 152 red, and moving the retry steps without rewiring the outputs that read them breaks the workflow. Build all of the parts below, then commit and push them together; do not push a half-split workflow. Update in the same commit any existing gate or comment pointer the move turns red.
+  - **Site registry (was T004)**: in `.github/scripts/wc_gate_suite_sites.py` register the `implement-retry` site (`implement.yml`, `gate-suite-implement-retry`, reader `implement-retry`) per data-model.md "Gate-suite site".
+  - **Suite job (was T005)**: in `.github/workflows/implement.yml` add job `gate-suite-implement-retry`: no App token/private key/scratch token/id-token, runs after the cycle-agent job, runs the head's own suite in a separate worktree with the verdict writer and suite-existence check from the trusted checkout (as the main leg does), records `pass`/`fail` on the unchanged head when the agent made no commits, and treats a cancelled/lost job's missing verdict as failure for readers (FR-001, FR-002, spec edge cases).
+  - **Retry agent job (was T006)**: in `.github/workflows/implement.yml` move the retry agent into new job `implement-retry` that reads the retry verdict for its prompt instead of re-running the suite, holding the credential set in data-model.md "Agent job credential set".
+  - **Retry publish job (was T007)**: in `.github/workflows/implement.yml` add job `implement-retry-publish` (App token, no agent code) that pushes the retry agent's commits and exports the published head.
+  - **Output wiring**: point every reader of the moved steps' outputs (the `implement` job's own outputs, `stalled`, `fold-turn-release`, `implement-dispatch`) at the new jobs.
+  - **Exemption (was T010)**: empty `EXEMPT_GATE_SUITE_SITES` in `.github/scripts/wc_gate_suite_sites.py` (FR-003) and remove any waiver-register citation of #1464 in `.github/scripts/*-waivers.json` / `EXEMPT_*` tables, repointing per Gate 124 (FR-004).
 - [ ] T008 [P] [US1] Extend `.github/scripts/verify-gate-suite-credential-free.py` to cover the `implement-retry` site, with a self-test mutation moving the retry suite step into a credentialed job.
 - [ ] T009 [P] [US1] Extend `.github/scripts/verify-snapshot-integrity-statement.py` and `.github/scripts/verify-implement-gate-suite-preflight.py` for the retry site and its separate-worktree behaviour, each with a self-test.
-- [ ] T010 [US1] Empty `EXEMPT_GATE_SUITE_SITES` in `.github/scripts/wc_gate_suite_sites.py` (FR-003) and remove any waiver-register citation of #1464 in `.github/scripts/*-waivers.json` / `EXEMPT_*` tables, repointing per Gate 124 (FR-004) (depends on T005–T009).
 
 **Checkpoint**: retry leg contained; MVP.
 
@@ -92,7 +94,7 @@ No setup tasks: the reading this phase used to list is guidance above (see "Befo
 - [ ] T021 [US5] In `.github/workflows/implement.yml` (and the preflight composite/script it uses) record verdict `fail` with reason `gate-suite prerequisite missing: <name>`, post one lifecycle-issue escalation comment carrying the fixed marker line from data-model.md "Stop marker", and make automatic implement dispatch a no-op while the marker stands; a manual dispatch clears it (FR-012). A repository with no gate-suite script is not treated as missing a prerequisite.
 - [ ] T022 [US5] Extend `.github/scripts/verify-implement-gate-suite-preflight.py` with self-tests for: configured+missing ⇒ fail+escalate+stop, second cycle no-op, manual dispatch clears, no-suite repo unchanged.
 - [ ] T023 [US5] Amend spec 133's live contract under `specs/133-post-agent-gate-verdict/contracts/` and the Gate 193 script (missing prerequisite below cap now stops after escalation; post-agent suite gates the published head: retry publish head if a retry ran, else implement head — FR-012, FR-015), with a Gate 193 self-test.
-- [ ] T024 [US5] Point the spec 133 post-agent suite jobs in `.github/workflows/implement.yml` (`gate-suite-implement-post` / `implement-dispatch`) at the published head per data-model.md "Post-agent verdict head" (depends on T007, T023).
+- [ ] T024 [US5] Point the spec 133 post-agent suite jobs in `.github/workflows/implement.yml` (`gate-suite-implement-post` / `implement-dispatch`) at the published head per data-model.md "Post-agent verdict head" (depends on T005, T023).
 
 ---
 
@@ -114,13 +116,13 @@ No setup tasks: the reading this phase used to list is guidance above (see "Befo
 
 ## Dependencies & Execution Order
 
-- Phase 1 → Phase 2 → stories. US1 and US2 (both P1) touch `implement.yml`, so do US1 first (T005→T010), then US2. T012–T013 (`pr-conversation.yml`) are independent of the implement tasks and can run in parallel with them.
-- US3 depends on T005; US4 on T003 and the new jobs; US5 T024 depends on T007 and T023.
+- Phase 1 → Phase 2 → stories. US1 and US2 (both P1) touch `implement.yml`, so do US1 first (T005, then T008 and T009), then US2. T012–T013 (`pr-conversation.yml`) are independent of the implement tasks and can run in parallel with them.
+- US3 depends on T005; US4 on T003 and the new jobs; US5 T024 depends on T005 and T023.
 - Maintainer phase runs after merge.
 
 ## Parallel Opportunities
 
-- T008 and T009 (different gate scripts); T012–T013 against T005–T007; T018 and T025 (docs).
+- T008 and T009 (different gate scripts); T012–T013 against T005; T018 and T025 (docs).
 
 ## Implementation Strategy
 
