@@ -749,11 +749,48 @@ def check_backlog_line(problems):
         "workflow_runs": fx["responses"]["actions/workflows/ci.yml/runs"]["workflow_runs"][:2]}})
     want("no-last-good", line, ("Last good run: none in the window read.",))
     # A run history that could not be read is named, never told as a missed run.
-    for state in ("stale", "not running"):
+    for state in ("stale", "not running", "failing"):
         line, ev = gathered(dict(due, state=state), refuse="actions/workflows/ci.yml/runs")
+        if "Last good run" in line:
+            problems.append("backlog-line/runs-unreadable: an unread history was told as having no good run: " + line)
         want("runs-unreadable", line, ("Unreadable: runs of ci.yml (HTTP 403: refused).",))
         if ev.get("missed_cadence") or "no run since" in line:
             problems.append("backlog-line/runs-unreadable: an unread history was told as a missed run: " + line)
+    # A pull request's own newer red run is not the feature failing: only the
+    # registry's events are read, as feature health reads them.
+    all_runs = fx["responses"]["actions/workflows/ci.yml/runs"]["workflow_runs"]
+    pr_run = dict(all_runs[0], id=9, event="pull_request", run_started_at="2026-12-24T09:00:00Z")
+    pr_entry = dict(fx["entry"], workflows=[dict(fx["entry"]["workflows"][0], events=["schedule", "push"])])
+    ev = fd.gather_one(pr_entry, due, "own/repo", now, stub_gh(dict(
+        {"&event=schedule": {"workflow_runs": all_runs[1:]}, "&event=push": {"workflow_runs": all_runs[:1]},
+         "actions/runs/9/jobs": {"jobs": [{"id": 90, "name": "lint", "conclusion": "failure"}]},
+         "check-runs/90/annotations": fails("the pull request's own error")},
+        **dict(fx["responses"], **{"actions/workflows/ci.yml/runs": {"workflow_runs": [pr_run] + all_runs}}))))
+    line, _record = filed(due, ev, {})
+    want("registry-events", line, ("Last good run: 2026-12-20", "Error in the run of 2026-12-24: build: KeyError: 'sha'"))
+    if "pull request's own" in line:
+        problems.append("backlog-line/registry-events: a pull request's own error was quoted as the feature's: " + line)
+    # GitHub's other cancellation messages name no error either.
+    for message in ("Canceling since a higher priority waiting request for wing-commander-proof-list exists",
+                    "The run was canceled by @someone."):
+        line, _ev = gathered(**{"check-runs/31/annotations": fails(message)})
+        want("cancelled-queue", line, ("The newest failing run, of 2026-12-24, gave no readable error.",))
+    # Errors past the ones quoted are counted, never left out unsaid.
+    line, _ev = gathered(**{"check-runs/31/annotations": fails("e1", "e2", "e3", "e4", "e5")})
+    want("more-errors", line, ("build: e1; build: e2; build: e3; and 2 more.",))
+    # A stale builder that ran green and built nothing did run; one whose
+    # newest run is its last good build did not.
+    green = {"actions/workflows/ci.yml/runs": {"workflow_runs": [dict(all_runs[0], conclusion="success")] + all_runs[1:]}}
+    newest_at = all_runs[0]["run_started_at"]
+    for good_at, text in (("2026-12-20T01:00:00Z", "the newest run, of {0}, finished without building the report"),
+                          (None, "the newest run, of {0}, finished without building the report"),
+                          (newest_at, "no run since {0}")):
+        line, _ev = gathered(dict(due, state="stale", last_good_at=good_at), **green)
+        want("stale-green", line, ("Missed cadence: " + text.format(newest_at),))
+    # "Not running" counts from the newest run, a cancelled one too.
+    line, _ev = gathered(dict(due, state="not running"), **{"actions/workflows/ci.yml/runs": {
+        "workflow_runs": [dict(all_runs[0], conclusion="cancelled")] + all_runs[1:]}})
+    want("not-running-cancelled", line, ("Missed cadence: no run since " + newest_at,))
     for state, key, text in (("quiet", "last_signal", "last output 2026-12-20"),
                              ("not running", "missed_cadence", "no run since 2026-12-20"),
                              ("unreadable", "reason", "no build line")):

@@ -456,7 +456,9 @@ def render_record(due, ev, cause, no_cause_reason, backlog, owner):
 # whole: they name no error. A longer message that ends the same way
 # ("TaskCanceledException: The operation was canceled.") is a real one.
 _NO_ERROR = re.compile(r"Process completed with exit code -?\d+\.?|The operation was canceled\.?"
-                       r"|The (?:job|strategy configuration) was canceled because .*", re.S)
+                       r"|The (?:job|strategy configuration) was canceled because .*"
+                       r"|The run was canceled by @\S+"
+                       r"|Canceling since a higher priority waiting request for .* exists", re.S)
 
 
 def backlog_line(due, ev, url):
@@ -482,9 +484,12 @@ def backlog_line(due, ev, url):
     for run, key, label in (("newest_bad", "newest_errors", "Newest failing run"), ("first_bad", "errors", first)):
         if not ev.get(run):
             continue
-        day, errors = ev[run]["start"][:10], (ev.get(key) or [])[:LINE_ERRORS]
+        day, errors = ev[run]["start"][:10], ev.get(key) or []
         if errors:
-            parts.append("Error in the run of {0}: {1}.".format(day, "; ".join(_one_line(e) for e in errors)))
+            shown = [_one_line(e) for e in errors[:LINE_ERRORS]]
+            if len(errors) > LINE_ERRORS:
+                shown.append("and {0} more".format(len(errors) - LINE_ERRORS))
+            parts.append("Error in the run of {0}: {1}.".format(day, "; ".join(shown)))
             break
         # Said, so an older error below is not read as the current one, nor a
         # line with no error as one that forgot it (FR-005).
@@ -713,19 +718,25 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
     state = due["state"]
     ev["state"] = state
     workflows = [w["file"] for w in entry["workflows"]]
+    # Only the events feature health counts: a pull request's own red run is
+    # not this feature failing.
+    events = {w["file"]: w.get("events") or (None,) for w in entry["workflows"]}
     file = workflows[0]
     runs_by_file = {}
 
     def read_runs(f):
-        base = "repos/{0}/actions/workflows/{1}/runs?per_page=100".format(repo, f)
-        body = gh(base + "&status=completed")
-        rows = {r["id"]: r for r in body.get("workflow_runs") or []}
-        if (body.get("total_count") or 0) > len(rows):
-            # A cut-off read: also read each conclusion's newest page, as
-            # wc_feature_health.fetch_runs does, and merge by run id.
-            for s in wc_feature_health.RUN_STATUSES:
-                for r in gh(base + "&status={0}".format(s)).get("workflow_runs") or []:
-                    rows[r["id"]] = r
+        rows = {}
+        for event in events[f]:
+            base = "repos/{0}/actions/workflows/{1}/runs?per_page=100".format(repo, f)
+            if event:
+                base += "&event={0}".format(event)
+            bodies = [gh(base + "&status=completed")]
+            if (bodies[0].get("total_count") or 0) > len(bodies[0].get("workflow_runs") or []):
+                # A cut-off read: also read each conclusion's newest page, as
+                # wc_feature_health.fetch_runs does, and merge by run id.
+                bodies += [gh(base + "&status={0}".format(s)) for s in wc_feature_health.RUN_STATUSES]
+            for body in bodies:
+                rows.update((r["id"], r) for r in body.get("workflow_runs") or [])
         return list(rows.values())
 
     def started_of(r):
@@ -757,6 +768,9 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
                     or min(scheduled, key=lambda f: started_of(runs_by_file[f][0])))
     ev["workflow"] = file
     runs = runs_by_file.get(file, [])
+    # A history that could not be read shows no missed run and no missing
+    # good run (FR-005).
+    unread = any(u["item"] == "runs of {0}".format(file) for u in ev["unreadable_items"])
     good_at = due.get("last_good_at")
     window_pair = None
     if state == "stale" and good_at and runs:
@@ -806,7 +820,7 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
             good, first_bad = window_pair
         if good:
             ev["last_good"] = _run_ref(good)
-        else:
+        elif not unread:
             ev["no_last_good"] = True
         if first_bad:
             ev["first_bad"] = _run_ref(first_bad)
@@ -851,14 +865,17 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
         commits_since = (ev.get("last_good") or {}).get("start")
         commits_until = (ev.get("first_bad") or {}).get("start")
     else:
-        ev_run = qualifying[0] if qualifying else (runs[0] if runs else None)
+        # "Not running" is judged on the newest run whatever its conclusion.
+        ev_run = qualifying[0] if qualifying and state != "not running" else (runs[0] if runs else None)
         if ev_run:
             ev["last_run"] = _run_ref(ev_run)
             commits_since = ev["last_run"]["start"]
-        # A history that could not be read shows no missed run (FR-005).
-        if state in ("not running", "stale") and not any(
-                u["item"] == "runs of {0}".format(file) for u in ev["unreadable_items"]):
+        if state in ("not running", "stale") and not unread:
             ev["missed_cadence"] = "no run since {0}".format((ev.get("last_run") or {}).get("start", "the window"))
+            if state == "stale" and ev_run and not (good_at and parse_time(started_of(ev_run)) <= parse_time(good_at)):
+                # Green, but after the last good build: it ran and built nothing.
+                ev["missed_cadence"] = "the newest run, of {0}, finished without building the report".format(
+                    ev["last_run"]["start"])
         if state == "quiet":
             ev["last_signal"] = due.get("last_signal") or "see the feature health report"
             ev["runs"] = [_run_ref(r) for r in runs[:5]]
