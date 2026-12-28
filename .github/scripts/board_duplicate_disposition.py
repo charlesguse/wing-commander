@@ -43,6 +43,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import board_roadmap  # noqa: E402  (#1209: the Roadmap's Proposed line)
+import wc_json_lines  # noqa: E402
 from board_eligibility import DISPOSITION_LABEL, DUPLICATE_STEP  # noqa: E402
 from board_item_marker import (  # noqa: E402
     current_line_id, is_loop_marker_author, read_marker_payload, write_marker)
@@ -87,7 +88,7 @@ def _fetch_comments(issue_number, repository, run):
     if proc.returncode != 0:
         return None, False
     try:
-        parsed = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+        parsed = wc_json_lines.parse(proc.stdout)
     except ValueError:
         return None, False
     return parsed, True

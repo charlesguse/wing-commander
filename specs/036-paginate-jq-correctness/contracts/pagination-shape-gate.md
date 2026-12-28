@@ -49,14 +49,21 @@ scanned sources above):
    it (research.md D3). A bare `wc-pagination-exempt` with no reason text
    does not exempt the site.
 
+A checked-in Python script that parses each line of a `.splitlines()` as
+JSON **fails** too (`json-splitlines`), with the same exemption:
+`splitlines()` also breaks at U+2028, U+2029 and U+0085, which JSON allows
+raw inside a string and `gh` leaves raw. `wc_json_lines.parse()` is the one
+home for reading one JSON value a line; the self-test checks that it keeps
+such a value whole.
+
 ## Output
 
 - Exit 0, no output beyond a one-line summary, when every scanned site
   passes.
 - Exit 1 when any site fails. For each failing site, one
   `::error file=<path>,line=<N>::` line naming: the file and line
-  (FR-007), which rule fired (`array-collecting` vs `no-filter`), and the
-  required correct form — `gh api "<path>" --paginate --jq '.[] |
+  (FR-007), which rule fired (`array-collecting`, `no-filter` or
+  `json-splitlines`), and the required correct form — `gh api "<path>" --paginate --jq '.[] |
   <per-item filter>' | jq -s '.'` — so SC-006 ("a maintainer given only
   the check's failure output can rewrite the offending call... without
   consulting anything else") holds without the maintainer reading this

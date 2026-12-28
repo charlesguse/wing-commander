@@ -205,7 +205,9 @@ you have never seen fail is not monitoring.
   filter that itself wraps results in `[...]`, and never no `--jq` at all on
   an array/object endpoint — both resolve to page-shaped garbage once a read
   passes its first page, silently, since neither raises a step failure.
-  Gate 18 (`lint-workflows.yml`) flags any call not written this way.
+  A Python reader parses those lines with `wc_json_lines.parse()`, never
+  with `splitlines()`, which also breaks at a U+2028 inside a JSON string.
+  Gate 18 (`lint-workflows.yml`) flags any call or read not written this way.
 - **A field flag turns `gh api` into a POST.** `gh api` is a GET only until
   it is handed a body: pass `-f`, `-F`, `--field`, `--raw-field` or
   `--input` without `-X`/`--method` and it silently switches to POST, so a

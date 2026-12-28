@@ -806,10 +806,12 @@ def _gh(args):
 
 
 def _gh_lines(path, jq):
+    _scripts_on_path()
+    import wc_json_lines
     # `gh --jq` prints a string result raw rather than JSON-encoded, so
     # every program is wrapped in `tojson`: one JSON value per line.
     out = _gh(["api", "--paginate", path, "--jq", "{0} | tojson".format(jq)])
-    return [json.loads(line) for line in out.splitlines() if line.strip()]
+    return wc_json_lines.parse(out)
 
 
 def _gh_json(path, absent_on_404=False):

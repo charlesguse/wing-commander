@@ -23,6 +23,7 @@ time rather than copied here, so there is no second copy to fall out of sync
 Usage: python3 .github/scripts/verify-gate-18.py
 """
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -208,7 +209,57 @@ CASES = [
      "still caught, not hidden by the join",
      {".github/workflows/w.yml": wf([SPLIT_BROKEN_LINE1, SPLIT_BROKEN_LINE2])},
      True, ("array-collecting",)),
+
+    ("a script that parses each line of a splitlines() as JSON, in a "
+     "comprehension",
+     {".github/scripts/foo.py": "import json\n\nrows = [json.loads(r) for r in out.splitlines() if r.strip()]\n"},
+     True, ("json-splitlines", "wc_json_lines.parse", "file=.github/scripts/foo.py,line=3::")),
+
+    ("the same read as a for loop, stripping each line first",
+     {".github/scripts/foo.py": "for r in (out or '').splitlines():\n    if r:\n        json.loads(r.strip())\n"},
+     True, ("json-splitlines", "file=.github/scripts/foo.py,line=3::")),
+
+    ("the same read with a reasoned exemption on the line before",
+     {".github/scripts/foo.py": "# wc-pagination-exempt: a local file, ASCII only\n"
+                                "rows = [json.loads(r) for r in out.splitlines()]\n"},
+     False, ()),
+
+    ("a splitlines() loop that parses only part of a line, and a read "
+     "through wc_json_lines: neither is this shape",
+     {".github/scripts/foo.py": "for r in body.splitlines():\n    json.loads(r[len(PREFIX):])\n"
+                                "rows = wc_json_lines.parse(out)\n"},
+     False, ()),
 ]
+
+
+def check_json_lines_reader():
+    """The shared reader keeps a value whole at each character that only
+    splitlines() breaks at, and the read that stopped the merge evidence
+    audit goes through it."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import board_merge
+    import wc_json_lines
+    items = [{"filename": "a.py", "patch": "x{0}y".format(chr(code))} for code in (0x2028, 0x2029, 0x85)]
+    text = "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in items) + "\n"
+    problems = []
+    if len(text.splitlines()) == len(items) + 1:
+        problems.append("the sample holds none of the characters splitlines() breaks at")
+    real = board_merge._gh
+    board_merge._gh = lambda args, token=None: text
+    try:
+        for name, read in (("wc_json_lines.parse", lambda: wc_json_lines.parse(text)),
+                           ("board_merge._gh_items", lambda: board_merge._gh_items("repos/x/y/pulls/1/files"))):
+            try:
+                got = read()
+            except ValueError as exc:
+                got = "ValueError: {0}".format(exc)
+            if got != items:
+                problems.append("{0} read {1!r}".format(name, got))
+    finally:
+        board_merge._gh = real
+    if wc_json_lines.parse(None) != [] or wc_json_lines.parse("") != []:
+        problems.append("no output is not read as no values")
+    return problems
 
 
 def check_zero_script_sweep_guard(gate_path, root):
@@ -269,7 +320,7 @@ def main():
     io.open(gate_path, "w", encoding="utf-8").write(gate_src)
 
     failures = []
-    total = len(CASES) + 1
+    total = len(CASES) + 2
     try:
         for name, files, expect_fail, must_mention in CASES:
             case_dir = tempfile.mkdtemp(prefix="case_", dir=root)
@@ -312,6 +363,14 @@ def main():
         name, problems, out = check_zero_script_sweep_guard(gate_path, root)
         if problems:
             failures.append((name, problems, out))
+
+        problems = check_json_lines_reader()
+        print("{0}  a JSON value holding a raw U+2028, U+2029 or U+0085 is read whole".format(
+            "FAIL" if problems else "ok  "))
+        for p in problems:
+            print(f"        - {p}")
+        if problems:
+            failures.append(("the shared JSON-lines reader", problems, ""))
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

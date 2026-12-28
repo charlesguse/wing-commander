@@ -7,6 +7,13 @@ first. A filter that collects results into an array (`--jq '[...]'`), or no
 `--jq` at all, therefore resolves to page-shaped garbage the moment a read
 passes its first page - silently (spec 036, issue #182).
 
+What a safe filter prints is one JSON value a line, and a Python reader can
+still break it: str.splitlines() also splits at U+2028, U+2029 and U+0085,
+which JSON allows raw inside a string. One changed file holding a U+2028
+stopped the merge evidence audit for 27 days. wc_json_lines.parse() is the
+one home for that read, and a script that parses each line of a
+.splitlines() as JSON fails here.
+
 This is the repository-wide scan. `verify-gate-18.py` is its self-test, and
 the two answer different questions: this one asks whether the tree is clean,
 that one asks whether the detector can still detect. Both are needed, and a
@@ -31,7 +38,7 @@ produces evidence of the wrong thing (#213).
 
 Usage: python3 .github/scripts/verify-gate-18-scan.py
 """
-import glob, os, re, sys, yaml
+import ast, glob, os, re, sys, warnings, yaml
 
 EXCLUDE_DIR = ".wing-commander-pipeline"
 
@@ -118,6 +125,47 @@ def scan(path, lines, offset, failures):
             f"produce one array per page, add a same-line or "
             f"immediately-preceding `# wc-pagination-exempt: "
             f"<reason>` comment.")
+
+
+def json_line_readers(tree):
+    """The line of every loop or comprehension over a `.splitlines()` that
+    gives the line itself to `json.loads`."""
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.For, ast.AsyncFor)):
+            loops, body = [node], node.body
+        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            loops, body = node.generators, [node]
+        else:
+            continue
+        for loop in loops:
+            if not any(isinstance(n, ast.Attribute) and n.attr == "splitlines" for n in ast.walk(loop.iter)):
+                continue
+            names = {n.id for n in ast.walk(loop.target) if isinstance(n, ast.Name)}
+            for call in (n for part in body for n in ast.walk(part) if isinstance(n, ast.Call) and n.args):
+                arg = call.args[0]
+                if isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute):
+                    arg = arg.func.value  # line.strip()
+                if (isinstance(call.func, ast.Attribute) and call.func.attr == "loads"
+                        and isinstance(arg, ast.Name) and arg.id in names):
+                    yield call.lineno
+
+
+def scan_readers(path, source, failures):
+    lines = source.split("\n")
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # a docstring's `\w` is not this gate's business
+            tree = ast.parse(source, path)
+    except SyntaxError:
+        return  # broken on purpose (a fixture), or a script that cannot run at all
+    for number in sorted(set(json_line_readers(tree))):
+        if not is_exempt(lines, number - 1):
+            failures.append(
+                f"::error file={path},line={number}::Gate 18: this read parses each line of "
+                f"a splitlines() as JSON (json-splitlines). splitlines() also breaks at U+2028, "
+                f"U+2029 and U+0085, which JSON allows raw inside a string. Use "
+                f"`wc_json_lines.parse(text)`, or add a same-line or immediately-preceding "
+                f"`# wc-pagination-exempt: <reason>` comment.")
 
 
 def posix(path):
@@ -241,8 +289,10 @@ if "--fixture-root" not in sys.argv and not script_paths:
 for path in script_paths:
     norm = posix(path)
     with open(path, encoding="utf-8") as fh:
-        lines = fh.read().splitlines()
-    scan(norm, lines, 0, failures)
+        source = fh.read()
+    scan(norm, source.splitlines(), 0, failures)
+    if norm.endswith(".py"):
+        scan_readers(norm, source, failures)
 
 for f in failures:
     print(f)

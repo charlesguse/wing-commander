@@ -37,6 +37,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import wc_json_lines  # noqa: E402
 from board_item_marker import (BUMP_VERIFICATION_MARKER, is_loop_marker_author,  # noqa: E402
                                app_slug as _slug,
                                loop_branch_pattern, marker_regexes, read_marker_payload,
@@ -530,7 +531,7 @@ def _gh_items(path, token=None, items=".[]"):
     """Every item of a paginated REST list (`items` picks it out of each
     page), read as one compact JSON object a line."""
     out = _gh(["api", path, "--paginate", "--jq", items + " | tojson"], token)
-    return [json.loads(line) for line in out.splitlines() if line.strip()]
+    return wc_json_lines.parse(out)
 
 
 def _fetch_verification_run(repo, record, token):
