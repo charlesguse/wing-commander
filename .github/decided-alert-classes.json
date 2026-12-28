@@ -12,7 +12,7 @@
     "location": {"file": ".github/workflows/clarify.yml", "job": "clarify", "step": "Record agent-ran signal"},
     "precondition": ["python3", ".github/scripts/preconditions/step_after_recheckout.py", "--workflow", ".github/workflows/clarify.yml", "--job", "clarify", "--step", "Record agent-ran signal"],
     "reason": "won't fix",
-    "note": "toctou-recheckout-clarify-agent-ran: the pipeline code this step runs is deleted and checked out again, at the same ref, after the job's last agent step; a precondition proves it on main. Accepted: what the agent could leave elsewhere on the runner."
+    "note": "toctou-recheckout-clarify-agent-ran: the pipeline code this step runs is deleted and checked out again, at the same ref, after the last agent step before it; a precondition proves it on main. Accepted: what the agent could leave elsewhere on the runner."
   },
   {
     "id": "toctou-recheckout-clarify-verdict",
@@ -20,7 +20,7 @@
     "location": {"file": ".github/workflows/clarify.yml", "job": "clarify", "step": "Compute agent run verdict"},
     "precondition": ["python3", ".github/scripts/preconditions/step_after_recheckout.py", "--workflow", ".github/workflows/clarify.yml", "--job", "clarify", "--step", "Compute agent run verdict"],
     "reason": "won't fix",
-    "note": "toctou-recheckout-clarify-verdict: the pipeline code this step runs is deleted and checked out again, at the same ref, after the job's last agent step; a precondition proves it on main. Accepted: what the agent could leave elsewhere on the runner."
+    "note": "toctou-recheckout-clarify-verdict: the pipeline code this step runs is deleted and checked out again, at the same ref, after the last agent step before it; a precondition proves it on main. Accepted: what the agent could leave elsewhere on the runner, and the actions in between."
   },
   {
     "id": "toctou-recheckout-evaluate-path-verdict",
@@ -28,7 +28,7 @@
     "location": {"file": ".github/workflows/auto-update-spec-kit.yml", "job": "evaluate-path", "step": "Compute agent run verdict"},
     "precondition": ["python3", ".github/scripts/preconditions/step_after_recheckout.py", "--workflow", ".github/workflows/auto-update-spec-kit.yml", "--job", "evaluate-path", "--step", "Compute agent run verdict"],
     "reason": "won't fix",
-    "note": "toctou-recheckout-evaluate-path-verdict: the pipeline code this step runs is deleted and checked out again, at the same ref, after the job's last agent step; a precondition proves it on main. Accepted: what the agent could leave elsewhere on the runner."
+    "note": "toctou-recheckout-evaluate-path-verdict: the pipeline code this step runs is deleted and checked out again, at the same ref, after the last agent step before it; a precondition proves it on main. Accepted: what the agent could leave elsewhere on the runner."
   },
   {
     "id": "toctou-recheckout-e2e-agent-ran",
@@ -36,7 +36,7 @@
     "location": {"file": ".github/workflows/auto-update-spec-kit.yml", "job": "e2e-agent", "step": "Record agent-ran signal"},
     "precondition": ["python3", ".github/scripts/preconditions/step_after_recheckout.py", "--workflow", ".github/workflows/auto-update-spec-kit.yml", "--job", "e2e-agent", "--step", "Record agent-ran signal"],
     "reason": "won't fix",
-    "note": "toctou-recheckout-e2e-agent-ran: the pipeline code this step runs is deleted and checked out again, at the same ref, after the job's last agent step; a precondition proves it on main. Accepted: what the agent could leave elsewhere on the runner."
+    "note": "toctou-recheckout-e2e-agent-ran: the pipeline code this step runs is deleted and checked out again, at the same ref, after the last agent step before it; a precondition proves it on main. Accepted: what the agent could leave elsewhere on the runner."
   },
   {
     "id": "toctou-recheckout-e2e-verdict",
@@ -44,7 +44,7 @@
     "location": {"file": ".github/workflows/auto-update-spec-kit.yml", "job": "e2e-agent", "step": "Compute agent run verdict"},
     "precondition": ["python3", ".github/scripts/preconditions/step_after_recheckout.py", "--workflow", ".github/workflows/auto-update-spec-kit.yml", "--job", "e2e-agent", "--step", "Compute agent run verdict"],
     "reason": "won't fix",
-    "note": "toctou-recheckout-e2e-verdict: the pipeline code this step runs is deleted and checked out again, at the same ref, after the job's last agent step; a precondition proves it on main. Accepted: what the agent could leave elsewhere on the runner."
+    "note": "toctou-recheckout-e2e-verdict: the pipeline code this step runs is deleted and checked out again, at the same ref, after the last agent step before it; a precondition proves it on main. Accepted: what the agent could leave elsewhere on the runner, and the action in between."
   },
   {
     "id": "toctou-recheckout-comment-reply-verdict",
@@ -52,6 +52,6 @@
     "location": {"file": ".github/workflows/auto-update-spec-kit.yml", "job": "comment-reply", "step": "Compute agent run verdict"},
     "precondition": ["python3", ".github/scripts/preconditions/step_after_recheckout.py", "--workflow", ".github/workflows/auto-update-spec-kit.yml", "--job", "comment-reply", "--step", "Compute agent run verdict"],
     "reason": "won't fix",
-    "note": "toctou-recheckout-comment-reply-verdict: the pipeline code this step runs is deleted and checked out again, at the same ref, after the job's last agent step; a precondition proves it on main. Accepted: what the agent could leave elsewhere on the runner."
+    "note": "toctou-recheckout-comment-reply-verdict: the pipeline code this step runs is deleted and checked out again, at the same ref, after the last agent step before it; a precondition proves it on main. Accepted: what the agent could leave elsewhere on the runner."
   }
 ]
