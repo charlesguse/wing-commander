@@ -273,7 +273,11 @@ def self_test():
          implement_text.replace("separate job, and the runner it assumes -- see board-loop.yml.",
                                 "separate job, and the runner it assumes.", 1),
          None, "does not point at the runner assumption"),
-        ("the retry site without its exemption", board, implement_text, {}, "later pushes"),
+        ("the retry's gate job pushes", board,
+         implement_text.replace("      - name: Run the retry-start gate suite (credential-free)\n",
+                                "      - name: Push\n        run: git push origin HEAD\n"
+                                "      - name: Run the retry-start gate suite (credential-free)\n", 1),
+         None, "later pushes"),
         ("fix-agent stops recording its own failure",
          board.replace("      - name: Record run outcome (fix, fixer job failed)\n        if: failure()",
                        "      - name: Record run outcome (fix, fixer job failed)\n        if: always()", 1),

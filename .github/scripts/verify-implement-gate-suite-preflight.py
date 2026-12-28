@@ -36,8 +36,11 @@ fail-closed) and keeps the summary step. The verdict is read exactly when
 the gate job said the suite was ready (it was started), so a suite that
 crashed or hung reads red; outputs the gate job never set (it ended before
 its preflight) read as a named missing prerequisite -- a skip, never green
-and never a red suite the agent would chase. The retry leg is unchanged (its containment is a
-recorded deferral, wc_gate_suite_sites.EXEMPT_GATE_SUITE_SITES).
+and never a red suite the agent would chase. Spec 145 moved the retry leg the
+same way: gate-suite-implement-retry (RETRY_GATE_JOB) runs its suite, only
+when the implement job says a retry is due, and implement-retry reads the
+verdict -- also when the gate job did not succeed, so a lost verdict reads
+red there.
 
 This harness EXECUTES the shipped preflight, summary and cycle-outcome steps
 of both legs (cycle and retry) with wc_shell_harness.run_step, in a working
@@ -63,6 +66,10 @@ WRAPPER = ".github/workflows/wing-commander-5-implement.yml"
 JOB = "implement"
 GATE_JOB = "gate-suite-implement-cycle"
 NEEDS = "needs.{0}.outputs.".format(GATE_JOB)
+RETRY_GATE_JOB = "gate-suite-implement-retry"
+RETRY_NEEDS = "needs.{0}.".format(RETRY_GATE_JOB)
+RETRY_JOB = "implement-retry"
+FINISH_JOB = "implement-finish"
 SCRIPT = ".github/scripts/run-local-gates.py"
 PREPARE = ".github/actions/wing-commander-gate-suite-prepare/action.yml"
 LEGS = ("cycle", "retry")
@@ -121,8 +128,8 @@ TIER_DUE = ("(steps.effective-model.outputs.model != inputs.escalation-model || 
 
 
 def due_only(cond):
-    """The retry suite's if: is a pure conjunction carrying the retry
-    agent's own ok/escalation-model conditions, so no || can let the suite
+    """The retry-due step's if: is a pure conjunction carrying the retry
+    own ok/escalation-model conditions, so no || can let the suite
     run on a converged cycle. The one || allowed is the tier condition's own
     parenthesised pair: a cycle that built nothing is retried on any tier."""
     rest = cond.replace(TIER_DUE, "TIER_DUE", 1)
@@ -346,11 +353,10 @@ MUTATIONS = (
 )
 
 
-def load_prepare():
-    """The shared prepare composite's steps by id (the cycle-start and the
-    post-agent gate jobs both call it; spec 133 FR-011). Its run text is
-    returned with the leg placeholder filled in as `cycle`, so it compares
-    with the retry leg's inline copy exactly as the inline cycle copy did."""
+def load_prepare(leg="cycle"):
+    """The shared prepare composite's steps by id (every implement gate job
+    calls it; spec 133 FR-011), its run text with the leg placeholder
+    filled in."""
     import yaml
     with open(PREPARE, encoding="utf-8") as fh:
         doc = yaml.safe_load(fh)
@@ -358,7 +364,7 @@ def load_prepare():
     for s in (doc.get("runs") or {}).get("steps") or []:
         s = dict(s)
         if "run" in s:
-            s["run"] = s["run"].replace("$LEG", "cycle")
+            s["run"] = s["run"].replace("$LEG", leg)
         steps[s.get("id")] = s
     return steps
 
@@ -414,7 +420,9 @@ def main():
           "steps={0}".format([(s or {}).get("name") for s in gate_job.get("steps") or []]))
     # The cycle job and the post-agent job export the same output shape
     # (implement.yml: "Same shape as gate-suite-implement-cycle's outputs").
-    for gj_name, gj in ((GATE_JOB, gate_job), (POST_GATE_JOB, find_job(WORKFLOW, POST_GATE_JOB))):
+    retry_gate_job = find_job(WORKFLOW, RETRY_GATE_JOB)
+    for gj_name, gj in ((GATE_JOB, gate_job), (RETRY_GATE_JOB, retry_gate_job),
+                        (POST_GATE_JOB, find_job(WORKFLOW, POST_GATE_JOB))):
         outs = gj.get("outputs") or {}
         check("(cycle) {0} exports the preflight's script-exists, and ready/missing only "
               "with the pipeline checked out, a refused prepare named".format(gj_name),
@@ -476,31 +484,56 @@ def main():
           "timeout-minutes={0!r} suite-timeout-minutes={1!r}".format(step_min, budget))
     check("(gate) a suite budget one minute under the step timeout is refused",
           not budget_fits(30, "29") and budget_fits(30, "25") and not budget_fits(30, "0"), "")
-    retry_step = by_id.get("gate-suite-retry") or {}
-    check("(retry) the retry suite step allows at least 30 minutes",
-          isinstance(retry_step.get("timeout-minutes"), int)
-          and retry_step.get("timeout-minutes") >= 30,
-          "timeout-minutes={0!r}".format(retry_step.get("timeout-minutes")))
-    retry_if = str(retry_step.get("if", ""))
-    check("(retry) the retry suite runs only when the retry agent is due, never on a "
-          "converged cycle",
+    # spec 145: the retry leg's suite is contained the same way.
+    retry_job = find_job(WORKFLOW, RETRY_JOB)
+    retry_steps = retry_job.get("steps") or []
+    retry_by_id = {(s or {}).get("id"): s for s in retry_steps}
+    retry_suites = [s for s in retry_gate_job.get("steps") or []
+                    if "wing-commander-contained-gate-suite" in str((s or {}).get("uses", ""))]
+    check("(retry) {0} runs the suite through the contained composite, only when ready".format(
+              RETRY_GATE_JOB),
+          len(retry_suites) == 1
+          and str(retry_suites[0].get("if", "")) == ("steps.prepare.outputs.ready == 'true'"
+                                                     " && steps.pipeline-checkout.outcome == 'success'")
+          and (retry_suites[0].get("with") or {}).get("site") == "implement-retry",
+          "steps={0}".format(retry_suites))
+    retry_suite = retry_suites[0] if retry_suites else {}
+    retry_budget = str((retry_suite.get("with") or {}).get("suite-timeout-minutes", ""))
+    retry_min = retry_suite.get("timeout-minutes")
+    check("(retry) the retry suite step allows at least 30 minutes, with the suite budget under it",
+          isinstance(retry_min, int) and retry_min >= 30 and budget_fits(retry_min, retry_budget),
+          "timeout-minutes={0!r} suite-timeout-minutes={1!r}".format(retry_min, retry_budget))
+    retry_if = str((by_id.get("retry-base") or {}).get("if", ""))
+    check("(retry) a retry is due only after a failed cycle, never a converged one",
           due_only(retry_if), "if={0}".format(retry_if))
-    check("(gate) a retry suite if: that ORs in the retry conditions is refused",
+    check("(gate) a retry-due if: that ORs in the retry conditions is refused",
           not due_only("a == 'true' || steps.outcome.outputs.ok == 'false' && "
                        + TIER_DUE)
           and due_only(retry_if), "")
-    ids = [(s or {}).get("id") for s in steps]
-    uses = {(s or {}).get("id"): str((s or {}).get("uses", "")) for s in steps}
-    order = [i for i in ("gate-suite-retry", "reestablish-pre-retry", "refresh-remote-pre-retry",
-                         "retry") if i in ids]
-    check("(retry) the App token is re-minted and the remote refreshed after the retry suite, "
-          "before the retry agent",
-          order == ["gate-suite-retry", "reestablish-pre-retry", "refresh-remote-pre-retry",
-                    "retry"]
-          and [ids.index(i) for i in order] == sorted(ids.index(i) for i in order)
-          and uses.get("reestablish-pre-retry", "").endswith("/wing-commander-context")
-          and uses.get("refresh-remote-pre-retry", "").endswith("/wing-commander-refresh-remote"),
-          "order={0}".format(order))
+    due = "needs.implement.outputs.retry-base-sha != ''"
+    for name, j in ((RETRY_GATE_JOB, retry_gate_job), (RETRY_JOB, retry_job)):
+        cond = str(j.get("if", ""))
+        check("(retry) {0} runs only when the implement job says a retry is due".format(name),
+              "||" not in cond and due in cond and "implement" in (j.get("needs") or []),
+              "if={0}".format(cond))
+    check("(retry) the implement job exports the retry-due step's head as retry-base-sha",
+          (job.get("outputs") or {}).get("retry-base-sha")
+          == OPEN + "steps.retry-base.outputs.base-sha" + CLOSE,
+          "outputs={0}".format((job.get("outputs") or {}).get("retry-base-sha")))
+    check("(retry) {0} waits for {1}".format(RETRY_JOB, RETRY_GATE_JOB),
+          RETRY_GATE_JOB in (retry_job.get("needs") or []), "needs={0}".format(retry_job.get("needs")))
+    retry_reader = retry_by_id.get("gate-suite-retry") or {}
+    check("(retry) {0} reads the verdict for its own starting head through "
+          "wing-commander-gate-verdict".format(RETRY_JOB),
+          "wing-commander-gate-verdict" in str(retry_reader.get("uses", ""))
+          and (retry_reader.get("with") or {}).get("site") == "implement-retry"
+          and (retry_reader.get("with") or {}).get("expected-head-sha")
+          == OPEN + "steps.retry-base.outputs.base-sha" + CLOSE,
+          "step={0}".format(retry_reader))
+    check("(retry) the verdict is read when the suite was started and when the gate job was lost",
+          str(retry_reader.get("if", "")).endswith(
+              "&& " + RETRY_NEEDS + "outputs.ready != 'false'"),
+          "if={0}".format(retry_reader.get("if")))
     reader = by_id.get("gate-suite-cycle") or {}
     rif = str(reader.get("if", ""))
     check("(cycle) the implement job reads the verdict fail-closed through wing-commander-gate-verdict",
@@ -511,20 +544,25 @@ def main():
     check("(cycle) the verdict is read exactly when the gate job started the suite (ready == 'true')",
           rif.endswith("&& " + NEEDS + "ready == 'true'") and "!= 'false'" not in rif,
           "if={0}".format(rif))
+    retry_by_name = {(s or {}).get("name"): s for s in retry_steps}
+    finish_by_name = {(s or {}).get("name"): s
+                      for s in find_job(WORKFLOW, FINISH_JOB).get("steps") or []}
+    homes = {"cycle": {"summary": (by_name, JOB), "record": (by_name, JOB),
+                       "agent": (by_name, JOB)},
+             "retry": {"summary": (retry_by_name, RETRY_JOB),
+                       "record": (finish_by_name, FINISH_JOB),
+                       "agent": (retry_by_name, RETRY_JOB)}}
     for leg in LEGS:
-        names = {"preflight": "Preflight: gate-suite prerequisites ({0})".format(leg),
-                 "summary": "Summarize gate-suite outcome ({0})".format(leg),
+        names = {"summary": "Summarize gate-suite outcome ({0})".format(leg),
                  "record": "Record cycle outcome for watchdog ({0})".format(leg),
                  "agent": AGENT_STEP[leg]}
-        found = {}
+        # spec 133: the shared composite is the one home of the preflight.
+        prepare = load_prepare(leg)
+        if "preflight" not in prepare:
+            sys.exit("::error file={0}::no preflight step in {1}".format(PREPARE, PREPARE))
+        found = {"preflight": prepare["preflight"]}
         for key, name in names.items():
-            if (leg, key) == ("cycle", "preflight"):
-                # spec 133: the shared composite is the one home of this text.
-                if "preflight" not in prepare_by_id:
-                    sys.exit("::error file={0}::no preflight step in {1}".format(PREPARE, PREPARE))
-                found[key] = prepare_by_id["preflight"]
-                continue
-            home, where = by_name, JOB
+            home, where = homes[leg][key]
             if name not in home:
                 sys.exit("::error file={0}::no step named {1!r} in job {2!r}. If it was renamed, "
                          "update the workflow and this harness together.".format(WORKFLOW, name, where))
@@ -544,9 +582,16 @@ def main():
                                + "missing || 'the gate-suite-implement-cycle job "
                                "(it ended before its preflight ran)'" + CLOSE}
         else:
-            want = {k: OPEN + "steps.gate-suite-preflight-{0}.outputs.{1}".format(leg, v) + CLOSE
-                    for k, v in (("SCRIPT_EXISTS", "script-exists"), ("READY", "ready"),
-                                 ("MISSING", "missing"))}
+            # The reader step runs for a started suite and for a lost gate
+            # job alike, so "it ran" is what makes a verdict readable here.
+            mismatch = "steps.gate-suite-retry.outputs.reason"
+            want = {"SCRIPT_EXISTS": OPEN + RETRY_NEEDS + "outputs.script-exists || 'true'" + CLOSE,
+                    "READY": OPEN + "steps.gate-suite-retry.outcome == 'success' && " + mismatch
+                             + " != 'head_sha mismatch' && 'true' || 'false'" + CLOSE,
+                    "MISSING": OPEN + mismatch + " == 'head_sha mismatch' && 'a verdict for this "
+                               "head (the spec branch moved while the gate suite ran)' || "
+                               + RETRY_NEEDS + "outputs.missing || 'the gate-suite-implement-retry job "
+                               "(it ended before its preflight ran)'" + CLOSE}
         for key, value in want.items():
             check("({0}) the summary step reads {1} from {2}".format(leg, key, value),
                   env.get(key) == value, "env={0}".format(env))
@@ -559,6 +604,16 @@ def main():
         if leg == "cycle":
             own = ("steps.gate-suite-cycle.outputs.reason != 'head_sha mismatch' && "
                    + own + " || 'skipped'")
+        else:
+            # Handed over in the retry context artifact, which records ''
+            # (read as skipped) for a verdict of another head.
+            own = "steps.retry-context.outputs.gate-suite-outcome"
+            ctx_env = (retry_by_id.get("retry-context") or {}).get("env") or {}
+            other = "steps.gate-suite-retry.outputs.reason != 'head_sha mismatch' && "
+            for key, out_name in (("GATE_OUTCOME", "outcome"), ("FIRST_FAILURE", "first-failure")):
+                check("(retry) the retry context carries the verdict's {0}".format(out_name),
+                      ctx_env.get(key) == OPEN + other + "steps.gate-suite-retry.outputs."
+                      + out_name + " || ''" + CLOSE, "env={0}".format(ctx_env))
         check("({0}) the cycle-outcome artifact reads the suite step's own outcome".format(leg),
               record_env.get("GATE_OUTCOME") == OPEN + own + CLOSE,
               "env={0}".format(record_env))

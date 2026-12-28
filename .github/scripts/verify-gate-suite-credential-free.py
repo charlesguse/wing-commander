@@ -111,8 +111,8 @@ import yaml
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from wc_gate_suite_sites import (CONTAINED_COMPOSITE, COVERED_WORKFLOWS, Exemption,  # noqa: E402
-                                 EXEMPT_GATE_SUITE_SITES, SITES, SUITE_INVOCATION_RE, Site,
-                                 suite_steps)
+                                 EXEMPT_GATE_SUITE_SITES, SITES, SUITE_INVOCATION_RE,
+                                 Site, suite_steps)
 from wc_gha_expr import segments  # noqa: E402
 from wc_regex_probe import finishes  # noqa: E402
 
@@ -690,13 +690,15 @@ def _mutations():
             "gate-suite-review-fixup")
 
     def stale_exemption(docs):
-        steps = docs["implement.yml"]["jobs"]["implement"]["steps"]
-        for s in steps:
-            if s.get("id") == "gate-suite-retry":
-                s["run"] = "true\n"
+        # No exemption is shipped, so one is invented for a step that runs
+        # no suite.
+        return {("implement.yml", "implement-retry", "gate-suite-retry"): Exemption(
+            reason="self-test", issue=(1,))}
 
-    def retry_unexempted(docs):
-        return {}
+    def suite_back_in_retry(docs):
+        docs["implement.yml"]["jobs"]["implement-retry"]["steps"].append(
+            {"id": "suite-inline", "uses": "./.wing-commander-pipeline/.github/actions/"
+             + CONTAINED_COMPOSITE})
 
     def post_gate_write(docs):
         docs["implement.yml"]["jobs"]["gate-suite-implement-post"]["permissions"][
@@ -870,9 +872,9 @@ def _mutations():
          "no step timeout-minutes"),
         ("review-fixup-publish no longer needs its gate job", reader_not_waiting,
          "cannot wait for the verdict"),
-        ("the retry exemption outlives its step", stale_exemption, "is stale"),
-        ("the retry site without its exemption", retry_unexempted,
-         "holds credentials and its step 'gate-suite-retry'"),
+        ("an exemption outlives its step", stale_exemption, "is stale"),
+        ("the retry leg's suite moves back beside its agent", suite_back_in_retry,
+         "holds credentials and its step 'suite-inline'"),
         ("gate-suite-implement-post granted contents: write", post_gate_write, "above read"),
         ("gate-suite-implement-post mints the App token", post_gate_ctx,
          "mints the App token"),

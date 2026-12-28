@@ -26,4 +26,6 @@ the prerequisite. Transition: none → escalated (one cycle) → cleared by manu
 dispatch. While escalated, automatic implement dispatch is a no-op.
 
 ## Post-agent verdict head (spec 133 amendment)
-published_head = retry publish job head if a retry ran, else implement head.
+published_head = retry publish job head if a retry ran, else implement head,
+read back from the branch by `implement-finish` (`head-sha`), whose own
+lifecycle-record commit may sit on top of it.

@@ -950,7 +950,13 @@ things to know before you bind one:
      (the agent can still run the suite itself). The `gate-suite-implement-post`
      job (specs/133-post-agent-gate-verdict) is the same shape and is
      unbound for the same reason: it runs the full suite on the head the
-     cycle pushed, and the verdict it writes is read by the acting job.
+     cycle pushed, and the verdict it writes is read by the acting job. So
+     is `gate-suite-implement-retry`, which runs the suite a failed cycle's
+     retry starts from. The `implement-retry` job that runs the retry's
+     agent is bound, but it too reads the pipeline repository with its own
+     `GITHUB_TOKEN` only: where that token cannot read a private pipeline
+     repository, a failed cycle is not retried, and the stall notice says
+     the retry never ran.
   4. **`auto-update-spec-kit`'s `prepare-candidate`, `e2e-scaffold`,
      `e2e-agent` and `verify` jobs.** They run code from the Spec Kit
      release being evaluated — its CLI, the agent that drives its scripts

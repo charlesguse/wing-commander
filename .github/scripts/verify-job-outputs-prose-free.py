@@ -175,21 +175,31 @@ EXCEPTIONS = {
         "the e2e-stage-diagnostics artifact's detail.",
     (".github/workflows/auto-update-spec-kit.yml", "verify", "tier"):
         "ENUM: lightweight / lightweight+end-to-end, from the release type.",
-    (".github/workflows/implement.yml", "implement", "final-ok"):
+    (".github/workflows/implement.yml", "implement-finish", "final-ok"):
         "ENUM: true/false chosen by the consolidate step.",
-    (".github/workflows/implement.yml", "implement", "final-tier"):
+    (".github/workflows/implement.yml", "implement-finish", "final-tier"):
         "ENUM: a model name copied from an input or a step output.",
-    (".github/workflows/implement.yml", "implement", "converged"):
+    (".github/workflows/implement.yml", "implement-finish", "converged"):
         "ENUM: true/false chosen by the consolidate step.",
+    # specs/145-contain-implement-retry-chain: the retry agent's verdict,
+    # lifted for implement-finish; the prose reason stays in that job's log.
+    (".github/workflows/implement.yml", "implement-retry", "verdict"):
+        "ENUM: healthy / exhausted / the composite's other verdict words.",
+    (".github/workflows/implement.yml", "implement-retry", "reported-turns"):
+        "COUNT: a turn number, or empty.",
+    (".github/workflows/implement.yml", "implement-retry", "counted-turns"):
+        "COUNT: a turn number, or empty.",
+    (".github/workflows/implement.yml", "implement-retry", "over-budget"):
+        "ENUM: true/false.",
     # specs/133-post-agent-gate-verdict: the flags the post-agent gate job's
     # `if:` and implement-dispatch read, each a bare true/false.
-    (".github/workflows/implement.yml", "implement", "tasks-converged"):
+    (".github/workflows/implement.yml", "implement-finish", "tasks-converged"):
         "ENUM: true/false chosen by the consolidate step.",
-    (".github/workflows/implement.yml", "implement", "handoff"):
+    (".github/workflows/implement.yml", "implement-finish", "handoff"):
         "ENUM: true/false chosen by the consolidate step.",
-    (".github/workflows/implement.yml", "implement", "routed"):
+    (".github/workflows/implement.yml", "implement-finish", "routed"):
         "ENUM: true/false chosen by the consolidate step.",
-    (".github/workflows/implement.yml", "implement", "truncated"):
+    (".github/workflows/implement.yml", "implement-finish", "truncated"):
         "ENUM: true/false chosen by the consolidate step.",
     (".github/workflows/watchdog.yml", "diagnose", "outcome"):
         "ENUM: diagnose-failed / passed-inspection / findings.",

@@ -158,8 +158,8 @@ each way this could regress -- a post-agent step's credential reference
 reverted to the stale form or spelled with bracket notation, fromJSON(...)
 with or without nested parens/bracket key, a bare toJSON(...) outputs
 dump, a whole-step or whole-steps-context toJSON(...) dump (#410 item 2),
-or full bracket notation on every segment; the refresh step between
-implement.yml's retry and progress agent steps deleted;
+or full bracket notation on every segment; implement-finish's
+refresh after its progress agent deleted;
 `continue-on-error: true` stripped from clarify.yml's canonical
 over-budget step (and from a suffixed variant); clarify.yml's only
 post-agent refresh deleted; a subject job's agent step replaced with a
@@ -168,8 +168,8 @@ a single-home composite call reverted to a non-composite step (for each of
 the four single-homed step kinds); the refresh-remote step deleted
 entirely; the credential-status step renamed away from its recognized name
 with its `uses:` reverted; the "Determine failed post-agent step" step
-deleted outright (hole (a)); implement.yml's progress-agent-step
-credential-status call deleted while cycle's is duplicated, leaving the
+deleted outright (hole (a)); board-loop.yml's review-fixup
+credential-status call deleted while the reviewer's is duplicated, leaving the
 job-wide total unchanged (hole (c)); rebase.yml's publish arm reverted to
 the pre-agent credential, its post-agent context re-mint deleted, and its
 refresh-remote call deleted; each exempt entry's condition broken in the
@@ -380,7 +380,8 @@ NO_REMOTE_REFRESH_JOBS = {
 FAILED_STEP_REQUIRED_JOBS = {
     ".github/workflows/clarify.yml": "clarify",
     ".github/workflows/finalize.yml": "finalize",
-    ".github/workflows/implement.yml": "implement",
+    # implement-finish runs what followed the cycle and its retry (spec 145).
+    ".github/workflows/implement.yml": ("implement", "implement-finish"),
     ".github/workflows/intake.yml": "intake",
     ".github/workflows/pr-conversation.yml": "classify-and-announce",
     ".github/workflows/tasks.yml": "tasks",
@@ -528,6 +529,18 @@ def _credential_free_ok(job):
     return True
 
 
+READ_ONLY_PERMISSIONS = {("contents", "read"), ("issues", "read"), ("id-token", "write")}
+
+
+def _read_only_token_ok(job):
+    """As _credential_free_ok, for an agent job that also reads the lifecycle
+    issue and may assume the Bedrock role (spec 145, FR-006): no permission
+    above that, so its own token writes nothing, and no App credential."""
+    perms = (job or {}).get("permissions")
+    return (isinstance(perms, dict) and set(perms.items()) <= READ_ONLY_PERMISSIONS
+            and _credential_free_ok(dict(job, permissions={"contents": "read"})))
+
+
 # path -> set of job names -- the checked-in floor a derived subject's
 # disappearance is compared against (research.md D3; contract Section 2).
 # Nine pre-existing entries (spec 052's FR-007 stages) plus seven this
@@ -542,7 +555,7 @@ SUBJECT_FLOOR = {
     ".github/workflows/clarify.yml": {"clarify"},
     ".github/workflows/plan.yml": {"plan"},
     ".github/workflows/tasks.yml": {"tasks"},
-    ".github/workflows/implement.yml": {"implement"},
+    ".github/workflows/implement.yml": {"implement", "implement-retry", "implement-finish"},
     ".github/workflows/finalize.yml": {"finalize"},
     ".github/workflows/pr-conversation.yml": {"classify-and-announce", "act"},
     ".github/workflows/rebase.yml": {"rebase"},
@@ -598,6 +611,20 @@ EXEMPT_JOBS = {
             "credential."),
         decided_by=(1350,),
         condition=_credential_free_ok,
+    ),
+    # Spec 145, FR-006: the implement retry's agent commits locally and
+    # implement-retry-publish pushes, so it holds no App credential.
+    (".github/workflows/implement.yml", "implement-retry"): ExemptionEntry(
+        reason=(
+            "agent job with a read-only job token and no App token minted -- "
+            "nothing to re-mint or refresh after the agent (spec 145, FR-006)"),
+        issue=(),
+        permanent=True,
+        permanent_reason=(
+            "The retry agent holds no write credential by design; a job "
+            "that mints none has no stale credential."),
+        decided_by=(1504,),
+        condition=_read_only_token_ok,
     ),
     # Spec 150, FR-010: the alert agent holds the model credential only.
     (".github/workflows/propose-alert-resolutions.yml", "agent"): ExemptionEntry(
@@ -993,7 +1020,8 @@ def check_job_full_subject(path, job_name, job):
     # merely be well-formed when present under a recognized name) -- third
     # maintainer review of PR #407, Gate 68 hole (a).
     required_job = FAILED_STEP_REQUIRED_JOBS.get(path)
-    if required_job == job_name:
+    required = (required_job,) if isinstance(required_job, str) else required_job or ()
+    if job_name in required:
         marker = "wing-commander-failed-post-agent-step"
         if not any(marker in str((s or {}).get("uses", "")) for s in steps):
             failures.append(
@@ -1007,8 +1035,15 @@ def check_job_full_subject(path, job_name, job):
 
 
 NOTICE_COMPOSITE = "wing-commander-chain-stop-notice"
+# One entry job, or a later job that consolidates it with the entry job behind
+# it as the fallback (implement-finish || implement, spec 145).
 _AGENT_RAN_NEEDS_RE = re.compile(
-    r"^\$\{\{\s*needs\.([A-Za-z0-9_-]+)\.outputs\.agent-ran\s*\}\}$")
+    r"^\$\{\{\s*needs\.([A-Za-z0-9_-]+)\.outputs\.agent-ran"
+    r"(?:\s*\|\|\s*needs\.([A-Za-z0-9_-]+)\.outputs\.agent-ran)?\s*\}\}$")
+# One source an entry job's agent-ran reads: a signal step of its own, or
+# another job's agent-ran output.
+_RAN_SOURCE_RE = re.compile(
+    r"(steps\.[A-Za-z0-9_-]+\.outputs\.)ran\b|(needs\.[A-Za-z0-9_-]+\.outputs\.)agent-ran\b")
 
 # Agent-ran signal step ids whose `started` must never feed a job's
 # agent-started output (code review of PR #978): implement's progress
@@ -1020,19 +1055,71 @@ AGENT_STARTED_EXCLUDED_SIGNALS = {
 }
 
 # Jobs whose agent-started reads 'true' when ANY of its signal steps says
-# 'true', rather than most-recent-wins: implement's retry clears the cycle's
-# transcript first, so a retry that fails in its own setup reports 'false'
-# after a cycle agent that ran and pushed (code review of #1239;
+# 'true', rather than most-recent-wins: a retry that fails in its own setup reports 'false' after
+# a cycle agent that ran and pushed (code review of #1239;
 # verify-implement-retry-leg-guards.py evaluates the expression).
 AGENT_STARTED_ANY_TRUE = {".github/workflows/implement.yml"}
 
 
-def agent_started_expr(path, ids):
-    chain = " || ".join("steps.%s.outputs.started" % i for i in ids)
-    if path in AGENT_STARTED_ANY_TRUE and len(ids) > 1:
-        anyt = " || ".join("steps.%s.outputs.started == 'true'" % i for i in ids)
+def agent_started_expr(path, refs):
+    """The expression agent-started must be, over its sources' references."""
+    chain = " || ".join(refs)
+    if path in AGENT_STARTED_ANY_TRUE and len(refs) > 1:
+        anyt = " || ".join("%s == 'true'" % r for r in refs)
         return "${{ (%s) && 'true' || %s }}" % (anyt, chain)
     return "${{ %s }}" % chain
+
+
+def _signal_step_ids(job):
+    return {str((s or {}).get("id", "")) for s in (job or {}).get("steps") or []
+            if "wing-commander-agent-ran-signal" in str((s or {}).get("uses", ""))}
+
+
+def check_published_agent_started(path, wf, entry):
+    """-> list[str]. One entry job's agent-started output reads `started`
+    from exactly the sources its agent-ran reads (its own signal steps, or
+    other jobs' outputs, each checked the same way), minus the excluded."""
+    entry_job = ((wf or {}).get("jobs") or {}).get(entry) or {}
+    outputs = entry_job.get("outputs") or {}
+    published = str(outputs.get("agent-started", ""))
+    failures = []
+    # Pass-2 review of PR #978: a bare "outputs.started" substring let a
+    # mistyped step id, an unrelated step, or a dropped `||` arm through.
+    # agent-started must read exactly agent-ran's own signal steps, in the
+    # same most-recent-wins order (any-true first for AGENT_STARTED_ANY_TRUE),
+    # minus the excluded ones -- and each of those ids must be a
+    # wing-commander-agent-ran-signal step of the entry job.
+    signal_ids = _signal_step_ids(entry_job)
+    excluded = AGENT_STARTED_EXCLUDED_SIGNALS.get(path, set())
+    want_refs, bad_source = [], False
+    for step_ref, need_ref in _RAN_SOURCE_RE.findall(str(outputs.get("agent-ran", ""))):
+        name = (step_ref or need_ref).split(".")[1]
+        if step_ref:
+            if name in excluded:
+                continue
+            want_refs.append(step_ref + "started")
+            bad_source = bad_source or name not in signal_ids
+        else:
+            want_refs.append(need_ref + "agent-started")
+            failures += check_published_agent_started(path, wf, name)
+    want_expr = agent_started_expr(path, want_refs)
+    if not want_refs or bad_source or published.strip() != want_expr:
+        failures.append(
+            f"{path} [{entry}]: agent-started must read "
+            f"wing-commander-agent-ran-signal's `started` from exactly the "
+            f"signal steps agent-ran reads, in the same order ({want_expr!r}"
+            f"), got {published!r} -- a missing, mistyped or foreign step "
+            f"id reads empty and the stall path cannot tell an agent that "
+            f"never started from one that ran (#889)")
+    for sid in sorted(excluded):
+        if f"steps.{sid}.outputs.started" in published:
+            failures.append(
+                f"{path} [{entry}]: agent-started reads steps.{sid}'s "
+                f"`started` -- that agent step runs only after the work-"
+                f"bearing one succeeded and never pushes, so its own setup "
+                f"failure would report no agent work while that work is on "
+                f"the branch (FR-015, code review of PR #978)")
+    return failures
 
 
 def check_agent_started_wiring(path, job, wf, job_name="stalled"):
@@ -1052,48 +1139,15 @@ def check_agent_started_wiring(path, job, wf, job_name="stalled"):
         return [f"{path} [{job_name}] step {REASON_STEP_NAME!r}: agent-ran is "
                 f"not a needs.<job>.outputs.agent-ran reference ({ran!r}) "
                 f"-- cannot check its agent-started wiring (#889)"]
-    entry = m.group(1)
-    want = "${{ needs.%s.outputs.agent-started }}" % entry
-    entry_job = ((wf or {}).get("jobs") or {}).get(entry) or {}
-    outputs = entry_job.get("outputs") or {}
-    published = str(outputs.get("agent-started", ""))
-    # Pass-2 review of PR #978: a bare "outputs.started" substring let a
-    # mistyped step id, an unrelated step, or a dropped `||` arm through.
-    # agent-started must read exactly agent-ran's own signal steps, in the
-    # same most-recent-wins order (any-true first for AGENT_STARTED_ANY_TRUE),
-    # minus the excluded ones -- and each of those ids must be a
-    # wing-commander-agent-ran-signal step of the entry job.
-    signal_ids = {str((s or {}).get("id", "")) for s in
-                  entry_job.get("steps") or []
-                  if "wing-commander-agent-ran-signal" in
-                  str((s or {}).get("uses", ""))}
-    excluded = AGENT_STARTED_EXCLUDED_SIGNALS.get(path, set())
-    ran_ids = re.findall(r"steps\.([A-Za-z0-9_-]+)\.outputs\.ran",
-                         str(outputs.get("agent-ran", "")))
-    want_ids = [i for i in ran_ids if i not in excluded]
-    got_ids = re.findall(r"steps\.([A-Za-z0-9_-]+)\.outputs\.started",
-                         published)
-    want_expr = agent_started_expr(path, want_ids)
-    if path in AGENT_STARTED_ANY_TRUE and len(want_ids) > 1:
-        want_ids = want_ids * 2
-    if (not want_ids or got_ids != want_ids
-            or published.strip() != want_expr
-            or any(i not in signal_ids for i in got_ids)):
-        failures.append(
-            f"{path} [{entry}]: agent-started must read "
-            f"wing-commander-agent-ran-signal's `started` from exactly the "
-            f"signal steps agent-ran reads, in the same order ({want_expr!r}"
-            f"), got {published!r} -- a missing, mistyped or foreign step "
-            f"id reads empty and the stall path cannot tell an agent that "
-            f"never started from one that ran (#889)")
-    for sid in sorted(AGENT_STARTED_EXCLUDED_SIGNALS.get(path, ())):
-        if f"steps.{sid}.outputs.started" in published:
-            failures.append(
-                f"{path} [{entry}]: agent-started reads steps.{sid}'s "
-                f"`started` -- that agent step runs only after the work-"
-                f"bearing one succeeded and never pushes, so its own setup "
-                f"failure would report no agent work while that work is on "
-                f"the branch (FR-015, code review of PR #978)")
+    entries = [e for e in m.groups() if e]
+    want_ref = " || ".join("needs.%s.outputs.agent-started" % e for e in entries)
+    want = "${{ %s }}" % want_ref
+    # A fallback the first entry already reads is checked once, through it.
+    failures = check_published_agent_started(path, wf, entries[0])
+    for entry in entries[1:]:
+        for msg in check_published_agent_started(path, wf, entry):
+            if msg not in failures:
+                failures.append(msg)
     for step in job.get("steps") or []:
         uses = str((step or {}).get("uses", ""))
         if REASON_COMPOSITE not in uses and NOTICE_COMPOSITE not in uses:
@@ -1107,16 +1161,16 @@ def check_agent_started_wiring(path, job, wf, job_name="stalled"):
                 f"agent-ran but not agent-started: {want} (#889) -- got "
                 f"{w.get('agent-started')!r}")
         restart = str(w.get("restart-command", ""))
-        guard = "needs.%s.outputs.agent-started != 'false'" % entry
+        guard = "needs.%s.outputs.agent-started != 'false'" % entries[0]
         # The guard must sit in the very `&&` arm that yields the "pushed
         # commits" string, not merely somewhere in the expression (code
         # review of PR #978): every quoted alternative carrying that phrase
         # is preceded directly by `<guard> && `.
         arms = re.findall(r"(?:(\S+)\s*!=\s*'false'\s*&&\s*)?'[^']*pushed "
                           r"commits are on the branch[^']*'", restart)
-        want_ref = "needs.%s.outputs.agent-started" % entry
+        guard_ref = "needs.%s.outputs.agent-started" % entries[0]
         if "pushed commits are on the branch" in restart and (
-                not arms or any(a != want_ref for a in arms)):
+                not arms or any(a != guard_ref for a in arms)):
             failures.append(
                 f"{path} [{job_name}] step {step.get('name')!r}: its "
                 f"restart-command offers \"its pushed commits are on the "
@@ -1462,10 +1516,10 @@ def mut_shadow_env_relay(loaded):
     steps.insert(ctx_idx + 1, shadow_step)
 
 
-def mut_drop_retry_progress_refresh(loaded):
-    job = loaded[".github/workflows/implement.yml"]["jobs"]["implement"]
+def mut_drop_progress_refresh(loaded):
+    job = loaded[".github/workflows/implement.yml"]["jobs"]["implement-finish"]
     steps = job["steps"]
-    name = "Re-establish Wing Commander context (post-agent, retry)"
+    name = "Re-establish Wing Commander context (post-agent, progress)"
     idx = next((i for i, s in enumerate(steps) if (s or {}).get("name") == name), None)
     assert idx is not None, "fixture assumption broken: step renamed"
     del steps[idx]
@@ -1616,22 +1670,22 @@ def mut_failed_step_pasted_under_new_name(loaded):
 
 
 def mut_credential_status_position_swap(loaded):
-    """Hole (c): implement.yml's progress-agent-step credential-status call
-    deleted while cycle's is duplicated -- the job-wide TOTAL stays the
-    same (3 calls either way), so only a position-aware check catches
-    that the progress agent step's own window now has zero."""
-    job = loaded[".github/workflows/implement.yml"]["jobs"]["implement"]
+    """Hole (c): board-loop.yml's review-fixup credential-status call
+    deleted while the reviewer's is duplicated -- the job-wide TOTAL stays
+    the same (2 calls either way), so only a position-aware check catches
+    that the review-fixup agent step's own window now has zero."""
+    job = loaded[".github/workflows/board-loop.yml"]["jobs"]["review"]
     steps = job["steps"]
-    progress_idx = next((i for i, s in enumerate(steps)
-                         if (s or {}).get("name") == "Determine post-agent credential status (progress)"), None)
-    cycle_idx = next((i for i, s in enumerate(steps)
-                      if (s or {}).get("name") == "Determine post-agent credential status (cycle)"), None)
-    assert progress_idx is not None, "fixture assumption broken: step renamed"
-    assert cycle_idx is not None, "fixture assumption broken: step renamed"
-    dup = copy.deepcopy(steps[cycle_idx])
-    dup["id"] = "credential-status-cycle-dup"
-    del steps[progress_idx]
-    steps.insert(cycle_idx + 1, dup)
+    fixup_idx = next((i for i, s in enumerate(steps)
+                      if (s or {}).get("id") == "credential-status-review-fixup"), None)
+    review_idx = next((i for i, s in enumerate(steps)
+                       if (s or {}).get("id") == "credential-status-review"), None)
+    assert fixup_idx is not None, "fixture assumption broken: step renamed"
+    assert review_idx is not None, "fixture assumption broken: step renamed"
+    dup = copy.deepcopy(steps[review_idx])
+    dup["id"] = "credential-status-review-dup"
+    del steps[fixup_idx]
+    steps.insert(review_idx + 1, dup)
 
 
 def mut_stall_reason_single_home_reverted(loaded):
@@ -1714,7 +1768,7 @@ def mut_restart_command_guard_on_wrong_arm(loaded):
 def mut_implement_agent_started_reads_progress(loaded):
     """Code review of PR #978: implement's agent-started output reads the
     non-pushing progress composer's `started` again."""
-    job = loaded[".github/workflows/implement.yml"]["jobs"]["implement"]
+    job = loaded[".github/workflows/implement.yml"]["jobs"]["implement-finish"]
     out = job["outputs"]["agent-started"]
     assert "agent-ran-progress" not in out, \
         "fixture assumption broken: progress already read"
@@ -1961,15 +2015,15 @@ def mut_clarify_refresh_outcome_dropped(loaded):
 
 
 def mut_implement_refresh_outcome_cross_wired(loaded):
-    """Check 11: the progress agent step's credential-status call reads the
-    cycle agent step's refresh outcome -- check 6 still sees its own
+    """Check 11: the progress agent step's credential-status call reads a
+    step other than its own refresh -- check 6 still sees its own
     mint-outcome, so only check 11 catches it."""
-    job = loaded[".github/workflows/implement.yml"]["jobs"]["implement"]
+    job = loaded[".github/workflows/implement.yml"]["jobs"]["implement-finish"]
     step = _find_step(job, "Determine post-agent credential status (progress)")
     assert step is not None, "fixture assumption broken: step renamed"
     assert step["with"]["refresh-outcome"] == "${{ steps.refresh-remote-progress.outcome }}", \
         "fixture assumption broken: refresh-outcome changed"
-    step["with"]["refresh-outcome"] = "${{ steps.refresh-remote-cycle.outcome }}"
+    step["with"]["refresh-outcome"] = "${{ steps.reestablish-progress.outcome }}"
 
 
 def mut_clarify_refresh_outcome_conclusion(loaded):
@@ -2047,8 +2101,8 @@ def mut_exempt_job_deleted(loaded):
 def mut_implement_diagnostic_requires_guard_success(loaded):
     """Check 12, spec 142 review round 1: implement.yml's credential-status
     call reverted to requiring the truncation guard's success alone."""
-    job = loaded[".github/workflows/implement.yml"]["jobs"]["implement"]
-    step = _find_step(job, "Determine post-agent credential status (cycle)")
+    job = loaded[".github/workflows/implement.yml"]["jobs"]["implement-finish"]
+    step = _find_step(job, "Determine post-agent credential status (progress)")
     assert step is not None, "fixture assumption broken: step renamed"
     old = ("(steps.truncation-guard.outcome == 'success' || "
            "steps.record-truncation-commit.outcome == 'skipped')")
@@ -2101,8 +2155,7 @@ SIMPLE_MUTATIONS = [
     ("a post-agent step's credential reference spelled "
      "fromJSON(toJSON(steps)).ctx.outputs.token -- the whole steps context (#410)",
      mut_whole_steps_context_dump),
-    ("the refresh step between implement.yml's retry and progress agent "
-     "steps deleted", mut_drop_retry_progress_refresh),
+    ("the refresh step after implement-finish's progress agent deleted", mut_drop_progress_refresh),
     ("continue-on-error: true stripped from clarify.yml's canonical "
      "over-budget step", mut_drop_tolerance),
     ("clarify.yml's only post-agent refresh (after its only agent step) "
@@ -2155,8 +2208,8 @@ SIMPLE_MUTATIONS = [
      mut_failed_step_deleted_entirely),
     ("the old inline jq pasted back under an unrecognized step name with "
      "no uses: at all", mut_failed_step_pasted_under_new_name),
-    ("implement.yml's progress-agent-step credential-status call deleted "
-     "while cycle's is duplicated (job-wide total unchanged)",
+    ("board-loop.yml's review-fixup credential-status call deleted while "
+     "the reviewer's is duplicated (job-wide total unchanged)",
      mut_credential_status_position_swap),
     ("a pre-agent step relaying the pre-agent token into a $GITHUB_ENV "
      "variable other than WC_BOT_TOKEN/WC_SCRATCH_TOKEN", mut_shadow_env_relay),
@@ -2191,7 +2244,7 @@ SIMPLE_MUTATIONS = [
     ("clarify.yml's credential-status refresh-outcome dropped",
      mut_clarify_refresh_outcome_dropped),
     ("implement.yml's progress credential-status refresh-outcome pointed at "
-     "the cycle agent step's refresh", mut_implement_refresh_outcome_cross_wired),
+     "another step", mut_implement_refresh_outcome_cross_wired),
     ("clarify.yml's credential-status refresh-outcome reads the refresh "
      "step's .conclusion", mut_clarify_refresh_outcome_conclusion),
     ("board-loop.yml's triage credential-status refresh-outcome pointed at "
@@ -2257,7 +2310,7 @@ def self_test():
              "call 'Determine post-agent credential status' for agent step "
              "'Fold answers into the draft spec' has no refresh-outcome"),
             (mut_implement_refresh_outcome_cross_wired,
-             ".github/workflows/implement.yml [implement]: credential-status "
+             ".github/workflows/implement.yml [implement-finish]: credential-status "
              "call 'Determine post-agent credential status (progress)'"),
             (mut_clarify_refresh_outcome_conclusion,
              ".github/workflows/clarify.yml [clarify]: credential-status "

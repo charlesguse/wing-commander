@@ -522,15 +522,18 @@ def check_built_nothing_findings(steps, root):
                          ("RETRY_BUILT_NOTHING", "retry-outcome")):
         if final_env.get(name) != "${{ steps.%s.outputs.built-nothing }}" % source:
             failures.append(f"{FINAL_STEP!r} does not read {name} from the {source!r} step")
-    last, moved = "claude-execution-output.json", "claude-execution-output-cycle.json"
+    # Each attempt's transcript is its own artifact, unpacked apart (spec 145).
+    cycle_file = "implement-cycle/claude-execution-output.json"
+    retry_file = "implement-retry/claude-execution-output.json"
     for label, primary, retry_ran, retry, ok, want_cycle, want_retry in (
-            ("cycle built nothing, no retry", "true", "false", "", "false", last, ""),
-            ("cycle built nothing, retry succeeded", "true", "true", "false", "true", moved, ""),
-            ("both built nothing", "true", "true", "true", "false", moved, last),
+            ("cycle built nothing, no retry", "true", "false", "", "false", cycle_file, ""),
+            ("cycle built nothing, retry succeeded", "true", "true", "false", "true",
+             cycle_file, ""),
+            ("both built nothing", "true", "true", "true", "false", cycle_file, retry_file),
             ("cycle failed otherwise, retry built nothing", "false", "true", "true", "false",
-             "", last),
+             "", retry_file),
             ("cycle built nothing, retry failed otherwise", "true", "true", "false", "false",
-             moved, ""),
+             cycle_file, ""),
             ("nothing of the kind", "false", "false", "", "true", "", "")):
         runner_temp = tempfile.mkdtemp(dir=root)
         env = {"RETRY_RAN": retry_ran, "PRIMARY_BUILT_NOTHING": primary,
@@ -548,7 +551,7 @@ def check_built_nothing_findings(steps, root):
                             f"rc={rc} {outputs.get('built-nothing')!r} {out.strip()}")
         for output, want in (("built-nothing-cycle-transcript", want_cycle),
                              ("built-nothing-retry-transcript", want_retry)):
-            got = os.path.basename(outputs.get(output, ""))
+            got = outputs.get(output, "").replace(runner_temp + "/", "", 1)
             if got != want:
                 failures.append(f"{FINAL_STEP} ({label}): expected {output}={want!r}, got "
                                 f"{got!r}; that attempt's findings are lost or misread")

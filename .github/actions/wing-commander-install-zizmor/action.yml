@@ -2,8 +2,7 @@
 # .github/scripts/zizmor-pin.txt onto PATH for the rest of the job, so
 # Gate 179 (verify-zizmor.py) scans wherever the gate suite runs.
 # board-loop's gate-suite-fix and gate-suite-review-fixup jobs and
-# implement's gate-suite-implement-cycle and gate-suite-implement-post jobs
-# use it. The install itself is _shared/install-zizmor.sh, its one home,
+# implement's gate-suite-implement-cycle, -retry and -post jobs use it. The install itself is _shared/install-zizmor.sh, its one home,
 # which lint-workflows.yml's Gate 179 step also runs (Gate 194,
 # verify-install-zizmor.py).
 # Constitution VII: no inputs.

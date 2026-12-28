@@ -313,12 +313,22 @@ def _paragraphs(text, start, end):
             for m in re.finditer(pat, text, re.M | re.S)]
 
 
+RETRY_PROMPT_WORDS = (
+    ("steps.paths.outputs.runner-temp", "steps.ctx.outputs.runner-temp"),
+    ("or commit a working part of it", "or commit and push a working part of it"))
+
+
 def prompt_parity_failures(impl, tasks, kinds):
     """The [maintainer]/blocker prose is necessarily repeated in each agent
     prompt (a prompt cannot point at another), so the copies are held
     byte-identical here and the blocker kinds are held to the validator's
-    closed list -- the drift CLAUDE.md's single-home rule guards against."""
+    closed list -- the drift CLAUDE.md's single-home rule guards against.
+    The implement retry's copy differs in exactly two places (spec 145): its
+    job has no App token, so it names its own paths step, and a later job
+    pushes for it. Both are read back to the cycle's wording first."""
     out = []
+    for retry_words, cycle_words in RETRY_PROMPT_WORDS:
+        impl = impl.replace(retry_words, cycle_words)
     for name, text, start, end in (
             ("implement.yml blocker paragraph", impl,
              "Tasks marked `[maintainer]` are for the repository owner", "the next cycle runs."),
@@ -624,14 +634,18 @@ def check_task_identity_across_cycles():
         if needle not in impl:
             fail(f"implement.yml: the dropped-id carry is not wired: missing {needle!r}")
     doc = yaml.safe_load(impl)
-    steps = {st.get("id"): st for job in doc["jobs"].values() for st in job.get("steps", [])}
-    for sid in ("blocker-cycle", "blocker-retry"):
+    # By job: implement-finish loads the cycle's read-back under the same id.
+    steps = {(name, st.get("id")): st for name, job in doc["jobs"].items()
+             for st in job.get("steps", [])}
+    for job, sid, base in (("implement", "blocker-cycle", "steps.base.outputs.base-sha"),
+                           ("implement-finish", "blocker-retry",
+                            "needs.implement.outputs.base-sha")):
         CASES += 1
-        if ((steps.get(sid) or {}).get("with") or {}).get("meta-ref") != "${{ steps.base.outputs.base-sha }}":
+        if ((steps.get((job, sid)) or {}).get("with") or {}).get("meta-ref") != "${{ %s }}" % base:
             fail(f"implement.yml: {sid} must read dropped_task_ids at the cycle base")
-    for sid in ("outcome", "retry-outcome"):
+    for job, sid in (("implement", "outcome"), ("implement-finish", "retry-outcome")):
         CASES += 1
-        body = (steps.get(sid) or {}).get("run", "")
+        body = (steps.get((job, sid)) or {}).get("run", "")
         if 'echo "dropped-ids=$dropped_ids"' not in body or 'echo "dropped-known=$dropped_known"' not in body:
             fail(f"implement.yml: {sid} must output dropped-ids and dropped-known")
 
@@ -712,15 +726,15 @@ def check_implement_wiring():
     if re.search(r"\|\s*\.num_turns\b", impl):
         fail("implement.yml reads .num_turns inline; take wing-commander-agent-verdict's "
              "reported-turns output instead")
-    for name, vid in (("Read back cycle outcome", "cycle-verdict"),
-                      ("Read back retry outcome", "retry-verdict")):
+    for name, src in (("Read back cycle outcome", "steps.cycle-verdict"),
+                      ("Read back retry outcome", "needs.implement-retry")):
         st = _workflow_step(name)
         CASES += 1
         if ((st.get("env") or {}).get("TURNS_REPORTED")
-                != f"${{{{ steps.{vid}.outputs.reported-turns }}}}"
+                != f"${{{{ {src}.outputs.reported-turns }}}}"
                 or 'turns_used="${TURNS_REPORTED:-}"' not in st.get("run", "")):
             fail(f"implement.yml: {name!r} must take turns used from "
-                 f"steps.{vid}.outputs.reported-turns")
+                 f"{src}.outputs.reported-turns")
 
 
 def run_dispatch_step(env_over):

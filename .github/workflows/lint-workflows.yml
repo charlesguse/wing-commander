@@ -925,6 +925,9 @@ jobs:
                           # specs/133-post-agent-gate-verdict: the same shape,
                           # the full suite after the agent.
                           ("implement.yml", "gate-suite-implement-post"),
+                          # specs/145-contain-implement-retry-chain: the
+                          # same shape, the retry leg's suite.
+                          ("implement.yml", "gate-suite-implement-retry"),
                           # The Spec Kit updater's verify job runs the
                           # prepared candidate's own .specify/scripts
                           # holding `contents: read` and no App token, so
@@ -5394,7 +5397,7 @@ jobs:
         run: python3 .github/scripts/verify-zizmor.py --self-test
       # Gate 194 — every credential-free gate-suite job (board-loop's
       # gate-suite-fix and gate-suite-review-fixup, implement's
-      # gate-suite-implement-cycle and gate-suite-implement-post) installs
+      # gate-suite-implement-cycle, -retry and -post) installs
       # the pinned zizmor through wing-commander-install-zizmor, from its
       # trusted copy, continue-on-error, before the suite, never setting
       # WING_COMMANDER_REQUIRE_ZIZMOR; the composite passes the pin beside

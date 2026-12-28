@@ -2,8 +2,9 @@
 # credential-free implement gate-suite job runs before the suite: resolve
 # the spec branch to gate, then preflight the suite's prerequisites
 # (specs/133-post-agent-gate-verdict FR-011). Called by
-# gate-suite-implement-cycle (cycle start) and gate-suite-implement-post
-# (after the agent) in implement.yml, so the two cannot drift.
+# gate-suite-implement-cycle (cycle start), gate-suite-implement-retry
+# (retry start) and gate-suite-implement-post (after the agent) in
+# implement.yml, so the three cannot drift.
 #
 # The caller checks the consumer repository and the pipeline out first and
 # installs actionlint (tolerated) before this runs; this composite reads

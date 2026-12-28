@@ -9,7 +9,16 @@
 | `gate-suite-implement-retry` | none | gate suite (own budget) | cycle head |
 | `implement-retry` | model cred, read-only token | retry agent | retry verdict |
 | `implement-retry-publish` | App token | none | retry head |
+| `implement-finish` | App token, model cred | progress composer (read-only agent) | cycle and retry results |
 | `gate-suite-implement-post` / `implement-dispatch` | as today | as today | published head (FR-015) |
+
+`implement-finish` holds the steps the `implement` job ran after its retry:
+the retry read-back, the consolidated outcome, findings, the progress comment
+and the lifecycle record. They need the retry's published commits, so they
+cannot stay in a job the retry waits for. It runs on every cycle, retry or
+not; `stalled` also fires when it fails. Between jobs, flags and SHAs travel
+as job outputs and prose as artifacts (`implement-cycle-context`,
+`implement-retry-context`).
 
 Every gate-suite and publish job carries its parent's concurrency group,
 lifecycle `if:` and kill-switch check (FR-010).

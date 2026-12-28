@@ -127,6 +127,9 @@ def dead_failure_arms(expr):
 CALL_SITES = [
     {"file": ".github/workflows/implement.yml", "job_id": "stalled",
      "entry": "implement", "upstream": ["verify-image-prerequisites"],
+     # The later job that consolidates the cycle and its retry (spec 145):
+     # it reports final-ok, and its own death must be announced too.
+     "finish": "implement-finish",
      "exhausted_retry": True, "mode": None},
     {"file": ".github/workflows/clarify.yml", "job_id": "stalled",
      "entry": "clarify", "upstream": ["verify-image-prerequisites"],
@@ -198,8 +201,15 @@ def fixtures_for(site):
         upstream: {"result": "failure"}, entry: {"result": "skipped"}}, False)
     row("run cancelled", {entry: {"result": "failure"}}, False, cancelled=True)
     if site["exhausted_retry"]:
+        finish = site["finish"]
         row("exhausted retry: entry success, final-ok false, no refusal", {
-            entry: {"outputs": {"final-ok": "false"}}}, True)
+            finish: {"outputs": {"final-ok": "false"}}}, True)
+        row("consolidating job failure, no final-ok", {
+            finish: {"result": "failure"}}, True)
+        row("consolidating job cancelled while the run was not", {
+            finish: {"result": "cancelled"}}, True)
+        row("consolidating job skipped (a skipped cycle)", {
+            finish: {"result": "skipped"}}, False)
     if len(site["upstream"]) > 1:
         extra = site["upstream"][1]
         row(f"{extra} refused, entry job also failed/skipped", {

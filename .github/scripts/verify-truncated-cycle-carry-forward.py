@@ -103,6 +103,7 @@ EFFECTIVE_MODEL_STEP = "Resolve effective model tier (cycle)"
 CYCLE_ANNOTATION_STEP = "Report exhausted cycle classification (cycle)"
 RETRY_ANNOTATION_STEP = "Report exhausted cycle classification (retry)"
 RETRY_VERDICT_STEP = "Compute agent run verdict (retry)"
+RETRY_CONTEXT_STEP = "Write retry context"
 VERDICT_ACTION = ".github/actions/wing-commander-agent-verdict/action.yml"
 VERDICT_ACTION_STEP = "Classify agent run verdict"
 
@@ -416,25 +417,28 @@ LAST_FINAL_RUNNER_TEMP = None
 
 
 def run_final_step(steps, env_overrides, root, transcript=None,
-                   verdict_run=None):
+                   verdict_run=None, normalised=""):
     """`verdict_run`, when given, is the shipped agent-verdict composite's
     `run:` text: it runs first, against the same transcript and
     RUNNER_TEMP, with keep-normalised-transcript 'true' -- as "Compute
     agent run verdict (retry)" does -- and its normalised-transcript
-    output becomes RETRY_NORMALISED. Without it RETRY_NORMALISED is empty,
-    standing in for a verdict step that never ran."""
+    output goes to the shipped "Write retry context" step, whose artifact
+    implement-finish unpacks into implement-retry/ (spec 145). Without it
+    that step is given no copy, standing in for a verdict step that never
+    ran. `normalised`, when given, is handed to that step instead."""
     global LAST_FINAL_RUNNER_TEMP
     workdir = tempfile.mkdtemp(dir=root)
     runner_temp = os.path.join(workdir, "runner_temp")
     os.makedirs(runner_temp, exist_ok=True)
     LAST_FINAL_RUNNER_TEMP = runner_temp
-    raw_path = os.path.join(runner_temp, "claude-execution-output.json")
+    # The retry's transcript, exactly where the shipped step's refusal probe
+    # reads it: the claude-execution-output-retry artifact's directory.
+    retry_dir = os.path.join(runner_temp, "implement-retry")
+    os.makedirs(retry_dir)
+    raw_path = os.path.join(retry_dir, "claude-execution-output.json")
     if transcript is not None:
-        # The last attempt's transcript, exactly where the shipped step's
-        # refusal probe reads it ($RUNNER_TEMP/claude-execution-output.json).
         with open(raw_path, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(transcript)
-    normalised = ""
     if verdict_run is not None:
         vdir = os.path.join(workdir, "verdict")
         os.makedirs(vdir, exist_ok=True)
@@ -445,6 +449,15 @@ def run_final_step(steps, env_overrides, root, transcript=None,
                 os.path.dirname(VERDICT_ACTION)),
             "KEEP_NORMALISED": "true"}, runner_temp)
         normalised = vout.get("normalised-transcript", "")
+    if verdict_run is not None or normalised:
+        rc, out, _, _ = run_step(BASH, STEPS_CACHE[RETRY_CONTEXT_STEP], workdir, {
+            "NORMALISED": normalised, "COST_LINE": "", "GATE_OUTCOME": "",
+            "FIRST_FAILURE": ""}, runner_temp)
+        if rc != 0:
+            sys.exit(f"::error::{RETRY_CONTEXT_STEP!r} exited {rc}: {out}")
+        packed = os.path.join(runner_temp, "implement-retry-context")
+        for name in os.listdir(packed):
+            os.replace(os.path.join(packed, name), os.path.join(retry_dir, name))
     env = {
         "RETRY_RAN": "false",
         "PRIMARY_OK": "true", "PRIMARY_TRUNCATED": "false",
@@ -454,7 +467,6 @@ def run_final_step(steps, env_overrides, root, transcript=None,
         "RETRY_REMAINING": "",
         "PRIMARY_REASON": "", "RETRY_REASON": "",
         "ESCALATION_MODEL": ESCALATION_MODEL,
-        "RETRY_NORMALISED": normalised,
     }
     env.update(env_overrides)
     return run_step(BASH, steps[FINAL_STEP], workdir, env, runner_temp)
@@ -1162,7 +1174,7 @@ def _ndjson(records):
 _REFUSED_RECS = json.loads(REFUSED_RETRY_TRANSCRIPT)
 _SERVED_RECS = json.loads(SERVED_RETRY_TRANSCRIPT)
 
-# (label, transcript, run the verdict composite?, RETRY_NORMALISED override,
+# (label, transcript, run the verdict composite?, normalised-copy override,
 #  expected `refused`, expected tier). A None expected `refused` means only
 #  "not true" is asserted: that row pins the degrade path, whose value is
 #  whatever today's per-document read makes of the raw file.
@@ -1202,11 +1214,10 @@ def _run_refusal_probe_scenarios(final_run, verdict_run, root):
     for (label, transcript, with_verdict, override, want_refused,
          want_tier) in REFUSAL_PROBE_SCENARIOS:
         overrides = dict(RETRY_FAILED_ENV)
-        if override is not None:
-            overrides["RETRY_NORMALISED"] = override
         rc, out, outputs, _ = run_final_step(
             steps, overrides, root, transcript=transcript,
-            verdict_run=verdict_run if with_verdict else None)
+            verdict_run=verdict_run if with_verdict else None,
+            normalised=override or "")
         refused = _read_refused()
         problem = None
         if rc != 0:
@@ -1250,18 +1261,18 @@ def check_final_refusal_probe_reads_normalised(root):
             failures.append(f"final(refusal probe: {label}): {problem}")
 
     # The wiring the scenarios above assume: the retry verdict step keeps
-    # its copy, and the consolidate step is handed its path.
+    # its copy, and the retry context step is handed its path.
     verdict_with = (find_step(STAGE, RETRY_VERDICT_STEP).get("with") or {})
     if str(verdict_with.get("keep-normalised-transcript")) != "true":
         failures.append(
             f"{RETRY_VERDICT_STEP!r} no longer passes "
             f"keep-normalised-transcript: 'true', so the refusal probe in "
             f"{FINAL_STEP!r} always reads the raw transcript per document.")
-    final_env = (find_step(STAGE, FINAL_STEP).get("env") or {})
+    context_env = (find_step(STAGE, RETRY_CONTEXT_STEP).get("env") or {})
     if "steps.retry-verdict.outputs.normalised-transcript" not in str(
-            final_env.get("RETRY_NORMALISED", "")):
+            context_env.get("NORMALISED", "")):
         failures.append(
-            f"{FINAL_STEP!r} no longer sets RETRY_NORMALISED from "
+            f"{RETRY_CONTEXT_STEP!r} no longer sets NORMALISED from "
             f"steps.retry-verdict.outputs.normalised-transcript.")
     return failures
 
@@ -1272,14 +1283,14 @@ def check_refusal_probe_source_mutations(root):
     failures = []
     shipped = STEPS_CACHE[FINAL_STEP]
     verdict_run = find_step(VERDICT_ACTION, VERDICT_ACTION_STEP)["run"]
-    guard = ('if [ -n "$RETRY_NORMALISED" ] && [ -s "$RETRY_NORMALISED" ]; '
-             'then probe_source="$RETRY_NORMALISED"; fi')
+    guard = ('if [ -s "$retry_normalised" ]; '
+             'then probe_source="$retry_normalised"; fi')
     for label, mutated, verdict_mut in (
         ("read the raw transcript per document even when a normalised "
          "copy exists (the #575 defect)",
          shipped.replace(guard, ":"), None),
-        ("read RETRY_NORMALISED unguarded, with no raw-file fallback",
-         shipped.replace(guard, 'probe_source="$RETRY_NORMALISED"'), None),
+        ("read the normalised copy unguarded, with no raw-file fallback",
+         shipped.replace(guard, 'probe_source="$retry_normalised"'), None),
         ("the verdict composite deletes the copy it was asked to keep",
          shipped,
          verdict_run.replace(
@@ -1799,7 +1810,8 @@ STEPS_CACHE = {}
 
 def load_steps():
     for name in (CYCLE_STEP, RETRY_STEP, FINAL_STEP, COUNT_STEP, COUNT_REPORT_STEP, DISPATCH_STEP,
-                 EFFECTIVE_MODEL_STEP, CYCLE_ANNOTATION_STEP, RETRY_ANNOTATION_STEP):
+                 EFFECTIVE_MODEL_STEP, CYCLE_ANNOTATION_STEP, RETRY_ANNOTATION_STEP,
+                 RETRY_CONTEXT_STEP):
         STEPS_CACHE[name] = find_step(STAGE, name)["run"]
     return STEPS_CACHE
 

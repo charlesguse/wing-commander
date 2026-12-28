@@ -308,12 +308,49 @@ def writes(tool_list):
     return any(t.strip().split("(")[0] in ("Edit", "Write") for t in tool_list.split(","))
 
 
+# What a job may hold and still be unable to publish: its own token reads,
+# and the OIDC token only names the run.
+CANNOT_PUBLISH = {("contents", "read"), ("issues", "read"), ("id-token", "write")}
+
+
+def guarded_by_publisher(jobs, job_name):
+    """True when the agent's job can push nothing itself and every job that
+    publishes for it is guarded (spec 145): the job holds only read
+    permissions and no App credential, and each job that needs it and calls
+    wing-commander-publish-stranded-commits runs the containment check
+    before that call. At least one such job must exist. The check then runs
+    on a runner the agent never touched."""
+    job = jobs[job_name]
+    perms = job.get("permissions")
+    if not isinstance(perms, dict) or not set(perms.items()) <= CANNOT_PUBLISH:
+        return False
+    text = json.dumps(job)
+    if any(t in text for t in ("app-private-key", "wing-commander-context", "scoped-app-token", "create-github-app-token")):
+        return False
+    publishers = 0
+    for other in jobs.values():
+        needs = other.get("needs") or []
+        if job_name not in ([needs] if isinstance(needs, str) else needs):
+            continue
+        checked = False
+        for s in other.get("steps") or []:
+            uses = str(s.get("uses", ""))
+            if uses.endswith("/wing-commander-containment") and str((s.get("with") or {}).get("mode", "check")) == "check":
+                checked = True
+            if uses.endswith("/wing-commander-publish-stranded-commits"):
+                publishers += 1
+                if not checked:
+                    return False
+    return publishers > 0
+
+
 def check_guard_coverage(errors, wf_dir=None):
     """FR-021: every Edit/Write agent in a project-wired job is followed by a
     containment guard -- the wing-commander-containment composite, or a run
     step that calls the test's single home, _shared/containment.sh (the
     pre-push hook an agent that pushes itself needs, or rebase's scope
-    check). A job is project-wired when it resolves a project or hands one to
+    check). An agent job that can push nothing may leave the guard to the
+    job that publishes for it (guarded_by_publisher). A job is project-wired when it resolves a project or hands one to
     wing-commander-tool-args."""
     wf_dir = wf_dir or os.path.join(ROOT, ".github", "workflows")
     covered = 0
@@ -350,7 +387,7 @@ def check_guard_coverage(errors, wf_dir=None):
                     for j, t in enumerate(steps)
                     if j != i
                 )
-                if not guarded:
+                if not guarded and not guarded_by_publisher(doc["jobs"], job_name):
                     errors.append(f"{fn}:{job_name}: Edit/Write agent {s.get('name')!r} in a project-wired job has no containment guard (FR-021)")
                 else:
                     covered += 1
@@ -575,6 +612,41 @@ jobs:
         with:
           claude_args: --allowedTools "${{ steps.tool-args.outputs.allowed-tools }}"
 """
+
+
+SPLIT_PUBLISH = """\
+jobs:
+  retry:
+    permissions:
+      contents: read
+    steps:
+      - id: tool-args
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
+        with:
+          default-allowed-tools: "Read,Write"
+          project: ${{ needs.build.outputs.project }}
+      - name: Agent
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_args: --allowedTools "${{ steps.tool-args.outputs.allowed-tools }}"
+  publish:
+    needs: [build, retry]
+    steps:
+      - uses: ./.wing-commander-pipeline/.github/actions/wing-commander-containment
+        with:
+          project: ${{ needs.build.outputs.project }}
+      - uses: ./.wing-commander-pipeline/.github/actions/wing-commander-publish-stranded-commits
+"""
+
+# (label, text replaced, replacement, must be flagged)
+SPLIT_CASES = (
+    ("guarded publisher", "", "", False),
+    ("the publisher has no check", "/wing-commander-containment", "/wing-commander-other", True),
+    ("the publisher's step only installs the hook", "        with:\n          project: ${{ needs.build.outputs.project }}\n      - uses: ./.wing-commander-pipeline/.github/actions/wing-commander-publish", "        with:\n          mode: install-pre-push\n      - uses: ./.wing-commander-pipeline/.github/actions/wing-commander-publish", True),
+    ("the publisher does not wait for the agent", "needs: [build, retry]", "needs: [build]", True),
+    ("the agent's token can push", "contents: read", "contents: write", True),
+    ("the agent's job mints an App token", "      - name: Agent\n", "      - uses: ./.wing-commander-pipeline/.github/actions/wing-commander-context\n      - name: Agent\n", True),
+)
 
 
 UNSCOPED_RESCUE = """\
@@ -1529,6 +1601,20 @@ def main():
         check_guard_coverage(probe, tmp)
         if not any("no containment guard" in p for p in probe):
             errors.append("guard coverage: an unguarded Edit/Write agent in a project-wired job was not flagged")
+        # Spec 145: the publishing job's check covers an agent job that can
+        # push nothing, and nothing less does.
+        for label, old, new, flagged in SPLIT_CASES:
+            text = SPLIT_PUBLISH.replace(old, new, 1)
+            if old and text == SPLIT_PUBLISH:
+                errors.append(f"guard coverage: split case {label!r} changed nothing")
+            split_dir = os.path.join(tmp, "split")
+            os.makedirs(split_dir, exist_ok=True)
+            with open(os.path.join(split_dir, "split.yml"), "w", encoding="utf-8") as fh:
+                fh.write(text)
+            split_probe = []
+            check_guard_coverage(split_probe, split_dir)
+            if any("no containment guard" in p for p in split_probe) != flagged:
+                errors.append(f"guard coverage: split case {label!r} was {'not ' if flagged else ''}flagged")
         if not any("no containment pre-push hook" in p for p in probe):
             errors.append("guard coverage: a pushing agent with no pre-push hook before it was not flagged")
     if errors:
