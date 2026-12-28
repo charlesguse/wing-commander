@@ -51,6 +51,7 @@ asserts the suite then fails.
 Usage: python3 .github/scripts/verify-implement-gate-suite-preflight.py
 Requires: bash, jq, pyyaml.
 """
+import copy
 import json
 import os
 import shutil
@@ -115,6 +116,47 @@ def gate_outputs_ok(outs):
             and missing.startswith(OPEN + MISSING_HEAD + "'")
             and "steps.pipeline-checkout.outcome == 'failure' && '" in missing
             and missing.endswith(" || " + MISSING_TAIL + CLOSE))
+
+
+RETRY_TOLERATED = ("Resolve pipeline ref", "Checkout pipeline repository (shared composite actions)",
+                   "Install actionlint for the gate suite", "Prepare the gate suite (retry)")
+PREPARED_REF = OPEN + "steps.prepare.outputs.ref" + CLOSE
+
+
+def retry_gate_problems(job):
+    """spec 145 T009: why gate-suite-implement-retry does not run the head's
+    own suite in a separate worktree with the writer from the trusted
+    checkout, as the cycle leg does ([] when it does)."""
+    problems = []
+    steps = [s for s in job.get("steps") or [] if isinstance(s, dict)]
+    first = steps[0] if steps else {}
+    with_ = first.get("with") or {}
+    if not (str(first.get("uses", "")).startswith("actions/checkout@")
+            and "ref" not in with_ and "repository" not in with_
+            and with_.get("persist-credentials") is False and with_.get("fetch-depth") == 0):
+        problems.append("the first step is not the trusted-commit checkout (no ref, full "
+                        "history, no credential kept)")
+    preps = [s for s in steps if "wing-commander-gate-suite-prepare" in str(s.get("uses", ""))]
+    if not (len(preps) == 1 and preps[0].get("id") == "prepare"
+            and (preps[0].get("with") or {}).get("leg") == "retry"):
+        problems.append("it does not prepare once through the shared composite with leg: retry")
+    if any("script-exists=" in str(s.get("run", "")) or "refusing to guess" in str(s.get("run", ""))
+           for s in steps):
+        problems.append("it carries an inline copy of the prepare composite's shell")
+    by_name = {s.get("name"): s for s in steps}
+    for name in RETRY_TOLERATED:
+        if (by_name.get(name) or {}).get("continue-on-error") is not True:
+            problems.append("its {0!r} is not tolerated, so a failure there skips the "
+                            "preflight".format(name))
+    inst = by_name.get("Install actionlint for the gate suite") or {}
+    if "hashFiles('.github/scripts/run-local-gates.py') != ''" not in str(inst.get("if", "")):
+        problems.append("it installs actionlint where there is no suite to run (#935)")
+    suites = [s for s in steps if "wing-commander-contained-gate-suite" in str(s.get("uses", ""))]
+    head = (suites[0].get("with") or {}).get("head-ref") if len(suites) == 1 else None
+    if head != PREPARED_REF:
+        problems.append("its suite does not gate the prepared spec branch (head-ref {0!r}), "
+                        "so the head is not checked out in a worktree of its own".format(head))
+    return problems
 
 
 def budget_fits(step_min, budget):
@@ -497,6 +539,47 @@ def main():
                                                      " && steps.pipeline-checkout.outcome == 'success'")
           and (retry_suites[0].get("with") or {}).get("site") == "implement-retry",
           "steps={0}".format(retry_suites))
+    got = retry_gate_problems(retry_gate_job)
+    check("(retry) {0} runs the head's own suite in a separate worktree, its writer from the "
+          "trusted checkout".format(RETRY_GATE_JOB), not got, "; ".join(got))
+    # The predicate's own self-test: each way back to an unsafe shape is refused.
+    def _step(j, pred):
+        return next(s for s in j["steps"] if pred(s))
+
+    def _named(name):
+        return lambda j: _step(j, lambda s: s.get("name") == name)
+
+    def _suite(j):
+        return _step(j, lambda s: "wing-commander-contained-gate-suite" in str(s.get("uses", "")))
+
+    retry_mutations = (
+        ("the checkout keeps its credential",
+         lambda j: j["steps"][0]["with"].update({"persist-credentials": True}), "trusted-commit"),
+        ("the checkout takes the agent's branch instead of the trusted commit",
+         lambda j: j["steps"][0]["with"].update({"ref": "spec/x"}), "trusted-commit"),
+        ("the checkout is shallow, so origin/<spec branch> is absent",
+         lambda j: j["steps"][0]["with"].pop("fetch-depth"), "trusted-commit"),
+        ("prepare runs for the cycle leg",
+         lambda j: _step(j, lambda s: s.get("id") == "prepare")["with"].update({"leg": "cycle"}),
+         "leg: retry"),
+        ("an inline copy of the preflight's shell",
+         lambda j: j["steps"].append({"run": 'echo "script-exists=true" >> "$GITHUB_OUTPUT"\n'}),
+         "inline copy"),
+        ("a failed pipeline checkout skips the preflight",
+         lambda j: _named("Checkout pipeline repository (shared composite actions)")(j).pop(
+             "continue-on-error"), "not tolerated"),
+        ("actionlint installed where there is no suite",
+         lambda j: _named("Install actionlint for the gate suite")(j).update(
+             {"if": "steps.pipeline-checkout.outcome == 'success'"}), "#935"),
+        ("the suite gates a bundle instead of the prepared branch",
+         lambda j: _suite(j)["with"].pop("head-ref"), "worktree of its own"),
+    )
+    for name, mutate, expect in retry_mutations:
+        bad = copy.deepcopy(retry_gate_job)
+        mutate(bad)
+        got = retry_gate_problems(bad)
+        check("(gate) retry mutation caught: {0}".format(name),
+              any(expect in p for p in got), "problems={0}".format(got))
     retry_suite = retry_suites[0] if retry_suites else {}
     retry_budget = str((retry_suite.get("with") or {}).get("suite-timeout-minutes", ""))
     retry_min = retry_suite.get("timeout-minutes")

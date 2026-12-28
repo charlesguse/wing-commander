@@ -39,8 +39,8 @@ No setup tasks: the reading this phase used to list is guidance above (see "Befo
   - **Retry publish job (was T007)**: in `.github/workflows/implement.yml` add job `implement-retry-publish` (App token, no agent code) that pushes the retry agent's commits and exports the published head.
   - **Output wiring**: point every reader of the moved steps' outputs (the `implement` job's own outputs, `stalled`, `fold-turn-release`, `implement-dispatch`) at the new jobs.
   - **Exemption (was T010)**: empty `EXEMPT_GATE_SUITE_SITES` in `.github/scripts/wc_gate_suite_sites.py` (FR-003) and remove any waiver-register citation of #1464 in `.github/scripts/*-waivers.json` / `EXEMPT_*` tables, repointing per Gate 124 (FR-004).
-- [ ] T008 [P] [US1] Extend `.github/scripts/verify-gate-suite-credential-free.py` to cover the `implement-retry` site, with a self-test mutation moving the retry suite step into a credentialed job.
-- [ ] T009 [P] [US1] Extend `.github/scripts/verify-snapshot-integrity-statement.py` and `.github/scripts/verify-implement-gate-suite-preflight.py` for the retry site and its separate-worktree behaviour, each with a self-test.
+- [x] T008 [P] [US1] Extend `.github/scripts/verify-gate-suite-credential-free.py` to cover the `implement-retry` site, with a self-test mutation moving the retry suite step into a credentialed job.
+- [x] T009 [P] [US1] Extend `.github/scripts/verify-snapshot-integrity-statement.py` and `.github/scripts/verify-implement-gate-suite-preflight.py` for the retry site and its separate-worktree behaviour, each with a self-test.
 
 **Checkpoint**: retry leg contained; MVP.
 

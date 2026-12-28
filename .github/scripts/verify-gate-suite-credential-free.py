@@ -700,6 +700,31 @@ def _mutations():
             {"id": "suite-inline", "uses": "./.wing-commander-pipeline/.github/actions/"
              + CONTAINED_COMPOSITE})
 
+    def _retry_suite_step(docs):
+        steps = docs["implement.yml"]["jobs"]["gate-suite-implement-retry"]["steps"]
+        return next(s for s in steps if CONTAINED_COMPOSITE in str(s.get("uses", "")))
+
+    def retry_suite_moved_to_publish(docs):
+        # spec 145 T008: the retry suite step moved out of its credential-free
+        # job into the job that holds the App token to push.
+        jobs = docs["implement.yml"]["jobs"]
+        step = _retry_suite_step(docs)
+        jobs["gate-suite-implement-retry"]["steps"].remove(step)
+        jobs["implement-retry-publish"]["steps"].append(dict(step, id="retry-suite-moved"))
+
+    def retry_gate_write(docs):
+        docs["implement.yml"]["jobs"]["gate-suite-implement-retry"]["permissions"][
+            "contents"] = "write"
+
+    def retry_gate_ctx(docs):
+        docs["implement.yml"]["jobs"]["gate-suite-implement-retry"]["steps"].insert(
+            1, {"name": "ctx", "uses": "./.wing-commander-pipeline/.github/actions/"
+                "wing-commander-context"})
+
+    def retry_reader_not_waiting(docs):
+        docs["implement.yml"]["jobs"]["implement-retry"]["needs"].remove(
+            "gate-suite-implement-retry")
+
     def post_gate_write(docs):
         docs["implement.yml"]["jobs"]["gate-suite-implement-post"]["permissions"][
             "contents"] = "write"
@@ -875,6 +900,15 @@ def _mutations():
         ("an exemption outlives its step", stale_exemption, "is stale"),
         ("the retry leg's suite moves back beside its agent", suite_back_in_retry,
          "holds credentials and its step 'suite-inline'"),
+        ("the retry suite step moves into implement-retry-publish",
+         retry_suite_moved_to_publish,
+         "job 'implement-retry-publish' holds credentials and its step 'retry-suite-moved'"),
+        ("gate-suite-implement-retry granted contents: write", retry_gate_write,
+         "site implement-retry: gate-suite-implement-retry: permissions contents: write"),
+        ("gate-suite-implement-retry mints the App token", retry_gate_ctx,
+         "site implement-retry: gate-suite-implement-retry: step 'ctx' mints the App token"),
+        ("implement-retry no longer needs its gate job", retry_reader_not_waiting,
+         "site implement-retry: job 'implement-retry' does not need"),
         ("gate-suite-implement-post granted contents: write", post_gate_write, "above read"),
         ("gate-suite-implement-post mints the App token", post_gate_ctx,
          "mints the App token"),
