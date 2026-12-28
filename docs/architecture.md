@@ -650,7 +650,7 @@ vars.WING_COMMANDER_MAX_ITERATIONS`).
    tier, or a pass whose agent never started (the action failed in its own
    setup, so the retry would fail the same way) — marks the spec `stalled`
    (label, `spec-meta.json`, issue comment, which lists the unchecked tasks
-   when the last attempt built nothing);
+   when either attempt built nothing);
    restart is manual: re-dispatch the workflow with the iteration the issue
    comment names (the one recorded in `spec-meta.json` plus one).
 

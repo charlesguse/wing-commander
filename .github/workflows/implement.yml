@@ -3242,6 +3242,13 @@ jobs:
           else
             built_nothing="$PRIMARY_BUILT_NOTHING"; ok="$PRIMARY_OK"; truncated="$PRIMARY_TRUNCATED"; converged="$PRIMARY_CONVERGED"; progressed="$PRIMARY_PROGRESSED"; handoff="$PRIMARY_HANDOFF"; remaining="$PRIMARY_REMAINING"; tier="$PRIMARY_TIER"; reason="$PRIMARY_REASON"; routed="$PRIMARY_ROUTED"; write_boundary_findings_json="$PRIMARY_WRITE_BOUNDARY_FINDINGS_JSON"; stall_comment="$PRIMARY_STALL_COMMENT"; cycle_outcome="$PRIMARY_CYCLE_OUTCOME"; dropped_ids="$PRIMARY_DROPPED_IDS"; dropped_known="$PRIMARY_DROPPED_KNOWN"
           fi
+          # A retry that failed some other way (refused, setup, out of turns)
+          # after a cycle that built nothing still stalls that cycle's work,
+          # which a healthy agent read: the out-of-boundary tasks and the
+          # unchecked list are reported as for a retry that built nothing.
+          if [ "$ok" != "true" ] && [ "$PRIMARY_BUILT_NOTHING" = "true" ]; then
+            built_nothing=true
+          fi
           # A retry the API refused before its first model response — e.g. a
           # spend/rate-limit kill, observed live on issue #231's stall notice —
           # never actually ran on the escalation tier: its transcript's result
@@ -3400,8 +3407,8 @@ jobs:
       # least one out-of-boundary task (`write-boundary-findings-json !=
       # '[]'`) AND the loop is ending for any reason -- a clean routed
       # hand-off, spec 059's own stall hand-off, the iteration cap, or a
-      # final attempt that built nothing (ok=false, but it finished healthy
-      # and the lifecycle stalls) --
+      # stall after an attempt that built nothing (ok=false, but that agent
+      # finished healthy) --
       # never only on the narrow all-out-of-boundary path. Excludes a
       # truncated run (FR-013), mirroring "File findings from this run"'s
       # own position and continue-on-error safety net.
@@ -3490,7 +3497,7 @@ jobs:
       # #309: written to a file for the artifact below, together with the
       # consolidated reason, rather than lifted as job outputs -- see the
       # outputs: block above in this file.
-      # A final attempt that built nothing stalls here even at the iteration
+      # An attempt that built nothing stalls here even at the iteration
       # cap, where the lifecycle issue must list the unfinished tasks (specs/123
       # FR-015), so its reason carries the list the cap hand-off would post.
       - name: Extract agent final message
@@ -4137,7 +4144,10 @@ jobs:
       # (iteration recorded+1), so a completed later cycle lifts the
       # `stage:stalled` label the first-cycle flip above never reaches.
       # Removing an absent label is a no-op, so ordinary later cycles
-      # change nothing.
+      # change nothing. "Report stalled on lifecycle issue" also removed
+      # `stage:implement`, and a cycle that built nothing always resumes past
+      # iteration 1, so a stalled issue gets that label back here: without
+      # it the board reads a running lifecycle as still in intake.
       - name: Lift stalled label (resumed cycle)
         id: lift-stalled
         if: >-
@@ -4151,6 +4161,11 @@ jobs:
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
           ISSUE: ${{ inputs.issue-number }}
         run: |
+          stalled="$(gh issue view "$ISSUE" --json labels --jq 'any(.labels[].name; . == "stage:stalled")' || true)"
+          if [ "$stalled" = "true" ]; then
+            gh label create "stage:implement" --color 1D76DB --description "Implement/converge loop running" --force || true
+            gh issue edit "$ISSUE" --add-label "stage:implement" || true
+          fi
           gh issue edit "$ISSUE" --remove-label "stage:stalled" 2>/dev/null || true
 
       # specs/133-post-agent-gate-verdict: the outbound hand-off no longer

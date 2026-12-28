@@ -68,9 +68,10 @@ Checks (on implement.yml's `implement` job):
             implement-previous-attempt.md (replacing a planted link, not
             following it), and the retry prompt names that file as data and
             never interpolates the text.
-  tasks     the stall diagnostics of a final attempt that built nothing list
-            the unchecked tasks (specs/123 FR-015: such an attempt stalls
-            here even at the iteration cap), and no other failure's do.
+  tasks     the stall diagnostics list the unchecked tasks when the
+            consolidated outcome says an attempt built nothing (specs/123
+            FR-015: that stalls here even at the iteration cap), and no
+            other failure's do.
 
 Usage: verify-implement-retry-leg-guards.py [--root DIR]
        verify-implement-retry-leg-guards.py --self-test

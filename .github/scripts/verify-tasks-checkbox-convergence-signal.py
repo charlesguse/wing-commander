@@ -540,7 +540,9 @@ def check_built_nothing_findings(steps, root):
         env.update({"PRIMARY_OK": ok if retry_ran == "false" else "false",
                     "RETRY_OK": ok, "ESCALATION_MODEL": "m"})
         rc, out, outputs, _ = run_step(BASH, steps[FINAL_STEP], runner_temp, env, runner_temp)
-        effective = retry if retry_ran == "true" else primary
+        # A stall after an empty cycle reports its tasks whatever then
+        # failed the retry; a retry that succeeded supersedes it.
+        effective = "true" if ok == "false" else (retry if retry_ran == "true" else primary)
         if rc != 0 or outputs.get("built-nothing") != effective:
             failures.append(f"{FINAL_STEP} ({label}): expected built-nothing={effective!r}, got "
                             f"rc={rc} {outputs.get('built-nothing')!r} {out.strip()}")

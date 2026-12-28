@@ -970,6 +970,44 @@ def check_reentry_lifecycle_notice():
              f"remaining (FR-011); rc={proc.returncode} gh calls={got!r} stderr={proc.stderr}")
 
 
+def check_resumed_cycle_labels():
+    """"Report stalled on lifecycle issue" removes stage:implement, so the
+    cycle that lifts stage:stalled must put it back; an ordinary later cycle
+    (or one resumed while its final PR is in review) adds nothing."""
+    global CASES
+    name = "Lift stalled label (resumed cycle)"
+    script = _workflow_step(name)["run"]
+    for labels, want in ((["stage:stalled"], {"stage:implement"}),
+                         (["stage:stalled", "stage:implement"], {"stage:implement"}),
+                         (["stage:review"], {"stage:review"})):
+        tmp = _tmpdir("wc-117-lift-")
+        store = os.path.join(tmp, "labels.json")
+        with open(store, "w", encoding="utf-8") as fh:
+            json.dump({"labels": [{"name": n} for n in labels]}, fh)
+        with open(os.path.join(tmp, "gh"), "w", encoding="utf-8") as fh:
+            fh.write("""#!/bin/sh
+case "$1 $2 $4" in
+  "issue view --json") jq -r "$7" "$LABELS" ;;
+  "issue edit --add-label") f='.labels += [{name: $n}]' ;;
+  "issue edit --remove-label") f='.labels |= map(select(.name != $n))' ;;
+  "label create "*) ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+if [ -n "${f:-}" ]; then
+  jq --arg n "$5" "$f" "$LABELS" > "$LABELS.new" && mv "$LABELS.new" "$LABELS"
+fi
+""")
+        os.chmod(os.path.join(tmp, "gh"), 0o755)
+        env = {**os.environ, "PATH": tmp + os.pathsep + os.environ["PATH"],
+               "LABELS": store, "ISSUE": "1"}
+        proc = run_under_shell(script, _step_shell("implement.yml", name), env=env)
+        got = {label["name"] for label in json.loads(read(store))["labels"]}
+        CASES += 1
+        if proc.returncode != 0 or got != want:
+            fail(f"{name}: an issue labelled {labels} ends with {sorted(got)}, want "
+                 f"{sorted(want)}; rc={proc.returncode} stderr={proc.stderr}")
+
+
 def check_single_home():
     """No copy of the classification, stop rule or remaining-work rendering
     in a workflow run: block outside the _shared scripts (CLAUDE.md "Shared
@@ -1037,6 +1075,7 @@ def main():
     check_recorded_iteration_validated()
     check_prompt_parity()
     check_reentry_lifecycle_notice()
+    check_resumed_cycle_labels()
     check_review_explained_lookup()
     if FAILURES:
         print(f"verify-implement-stall-handoff: {len(FAILURES)} failure(s) in {CASES} case(s)")

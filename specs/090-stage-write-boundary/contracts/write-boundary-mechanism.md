@@ -203,10 +203,11 @@ review, item 12: `routed` requires every remaining unchecked task to be
 out-of-boundary, so a MIXED remainder (one out-of-boundary task beside an
 ordinary one) never reaches `routed=true` and was silently dropped by the
 narrower guard the moment the loop stalled or hit its cap instead of
-ending on a clean hand-off). Since the 2026-12-27 owner decision a final
-attempt that built nothing (`steps.final.outputs.built-nothing == 'true'`,
-specs/117 contracts/shared-scripts.md) also fires it, although its `ok` is
-`false`: that agent finished healthy and the lifecycle stalls there.
+ending on a clean hand-off). Since the 2026-12-27 owner decision a stall
+after an attempt that built nothing (`steps.final.outputs.built-nothing ==
+'true'`: the last attempt, or the cycle when its retry then failed another
+way; specs/117 contracts/shared-scripts.md) also fires it, although its `ok`
+is `false`: that agent finished healthy and the lifecycle stalls there.
 
 ```yaml
 with:
