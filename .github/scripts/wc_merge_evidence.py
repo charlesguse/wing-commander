@@ -1835,13 +1835,24 @@ def _closed_pulls_since(repo, default_branch, start, read=None):
     read = read or (lambda page: json.loads(_gh_ok(["api", (
         "repos/{0}/pulls?state=closed&base={1}&sort=updated&direction=desc&per_page=100&page={2}"
         .format(repo, default_branch, page))])))
-    out, page = [], 1
+    # A PR updated while the list is read moves to the front, which shifts the
+    # rows: one can be read twice (kept once, by number) or jump over the page
+    # being read. So page 1 is read again at the end, until it holds nothing new.
+    seen, page = {}, 1
     while True:
         items = read(page)
-        out += items
+        for p in items:
+            seen[p["number"]] = p
         if len(items) < 100 or min((p.get("updated_at") or "") for p in items) < start:
-            return out
+            break
         page += 1
+    while True:
+        fresh = [p for p in read(1)
+                 if p["number"] not in seen or seen[p["number"]].get("updated_at") != p.get("updated_at")]
+        if not fresh:
+            return list(seen.values())
+        for p in fresh:
+            seen[p["number"]] = p
 
 
 def main(argv=None):
