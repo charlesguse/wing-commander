@@ -127,3 +127,8 @@ No setup tasks: the reading this phase used to list is guidance above (see "Befo
 ## Implementation Strategy
 
 MVP = Phase 1–3 (User Story 1): contained retry leg with the exemption emptied. Then US2 (completes "no agent job holds a write credential"), then US3/US4, then US5, then polish. Each story ships with its gate self-test.
+
+## Phase 9: Convergence
+
+- [ ] T031 In `.github/scripts/verify-gate-suite-credential-free.py`, derive the publish jobs the split-job guard check holds from the workflows themselves (any job in `wc_gate_suite_sites.COVERED_WORKFLOWS` that uses `wing-commander-publish-stranded-commits` or `wing-commander-hardened-push`, or otherwise pushes after a gate verdict) instead of the hand-kept `PUBLISH_JOBS` set, so `implement-publish` (T011) and `act-publish` (T012) fail as unlisted in `SPLIT_FROM` until their guards are held; add a self-test mutation adding an unguarded publish job per FR-011 (partial)
+- [ ] T032 Give `gate-suite-implement-cycle` in `.github/workflows/implement.yml` a lifecycle guard, through a job-level `if:` on a lifecycle-gated upstream output (Gate 152 forbids the lifecycle read's token in the job itself). If no such output can exist before the cycle agent's job, record in Gate 152's docstring and `SPLIT_FROM` comment that a credential-free gate job's lifecycle check is carried by its reader, and hold that reading with a self-test, per FR-010 (partial)
