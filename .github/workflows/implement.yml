@@ -3490,13 +3490,21 @@ jobs:
       # #309: written to a file for the artifact below, together with the
       # consolidated reason, rather than lifted as job outputs -- see the
       # outputs: block above in this file.
+      # A final attempt that built nothing stalls here even at the iteration
+      # cap, where the lifecycle issue must list the unfinished tasks (specs/123
+      # FR-015), so its reason carries the list the cap hand-off would post.
       - name: Extract agent final message
         id: agentmsg
         if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.guard.outputs.skip != 'true' && steps.final.outputs.ok == 'false'
         shell: bash
         env:
           REASON: ${{ steps.final.outputs.reason }}
+          BUILT_NOTHING: ${{ steps.final.outputs.built-nothing }}
+          REMAINING: ${{ steps.final.outputs.remaining }}
         run: |
+          if [ "$BUILT_NOTHING" = "true" ] && [ -n "$REMAINING" ]; then
+            REASON=$(printf '%s\n\n**Still unchecked**:\n\n````markdown\n%s\n````' "$REASON" "$REMAINING")
+          fi
           file="$RUNNER_TEMP/claude-execution-output.json"
           if [ ! -f "$file" ]; then
             file="$RUNNER_TEMP/claude-execution-output-cycle.json"

@@ -68,6 +68,9 @@ Checks (on implement.yml's `implement` job):
             implement-previous-attempt.md (replacing a planted link, not
             following it), and the retry prompt names that file as data and
             never interpolates the text.
+  tasks     the stall diagnostics of a final attempt that built nothing list
+            the unchecked tasks (specs/123 FR-015: such an attempt stalls
+            here even at the iteration cap), and no other failure's do.
 
 Usage: verify-implement-retry-leg-guards.py [--root DIR]
        verify-implement-retry-leg-guards.py --self-test
@@ -475,6 +478,39 @@ def check_message(doc):
     return errs
 
 
+def check_tasks(doc):
+    job = (doc.get("jobs") or {}).get(JOB) or {}
+    extract = next((s for s in job.get("steps") or [] if s.get("name") == EXTRACT_STEP), None)
+    if extract is None or not extract.get("run"):
+        return []  # check_message reports it
+    errs = []
+    env = extract.get("env") or {}
+    for name, output in (("BUILT_NOTHING", "built-nothing"), ("REMAINING", "remaining")):
+        if env.get(name) != "${{ steps.final.outputs.%s }}" % output:
+            errs.append("tasks: {0!r} does not read steps.final.outputs.{1} as {2}".format(
+                EXTRACT_STEP, output, name))
+    items = "- [ ] T012 write a\n- [ ] T015 write b"
+    for built_nothing, want in (("true", True), ("false", False), ("", False)):
+        with tempfile.TemporaryDirectory() as workdir, \
+                tempfile.TemporaryDirectory() as runner_temp:
+            given = {"REASON": "why-failed", "BUILT_NOTHING": built_nothing, "REMAINING": items}
+            rc, log, _, _ = run_step(resolve_bash(), extract["run"], workdir,
+                                     {k: v for k, v in given.items() if k in env},
+                                     runner_temp, shell=production_shell(extract, job, doc))
+            try:
+                with open(os.path.join(runner_temp, "implement-stall-diagnostics.json"),
+                          encoding="utf-8") as fh:
+                    reason = json.load(fh).get("reason") or ""
+            except (OSError, ValueError):
+                reason = ""
+        if rc != 0 or not reason.startswith("why-failed") or (items in reason) != want:
+            errs.append("tasks: with built-nothing={0!r} the stall reason must {1} the "
+                        "unchecked tasks (rc={2}): {3!r} {4}".format(
+                            built_nothing, "list" if want else "not list", rc, reason,
+                            log[-200:]))
+    return errs
+
+
 # (commits-published, push-ok) pairs one publish-stranded-commits call can
 # leave: never ran, nothing to publish, or commits pushed or refused.
 PUBLISH_PAIRS = (("", ""), ("0", "true"), ("0", "false"), ("2", "true"),
@@ -523,7 +559,8 @@ def run_checks(stage_text, workflow_texts):
         return ["{0} has no {1!r} job steps".format(WORKFLOW, JOB)]
     return (check_clear(steps) + check_started(steps) + check_pointers(workflow_texts)
             + check_output(doc) + check_published(doc) + check_stall(doc)
-            + check_message(doc) + check_empty(steps) + check_account(doc))
+            + check_message(doc) + check_empty(steps) + check_account(doc)
+            + check_tasks(doc))
 
 
 def load(root):
@@ -678,7 +715,17 @@ def self_test(root):
         s = next(x for x in doc["jobs"][JOB]["steps"] if x.get("name") == EXTRACT_STEP)
         s["run"] = s["run"].replace('if [ ! -f "$file" ]; then', "if true; then", 1)
 
-    doc_cases = [("agent-started most-recent-wins", output_most_recent, "output:"),
+    def extract_lists_no_tasks(doc):
+        s = next(x for x in doc["jobs"][JOB]["steps"] if x.get("name") == EXTRACT_STEP)
+        s["env"].pop("REMAINING")
+
+    def extract_always_lists(doc):
+        s = next(x for x in doc["jobs"][JOB]["steps"] if x.get("name") == EXTRACT_STEP)
+        s["run"] = s["run"].replace('[ "$BUILT_NOTHING" = "true" ]', "true", 1)
+
+    doc_cases = [("the empty attempt's stall lists no tasks", extract_lists_no_tasks, "tasks:"),
+                 ("every stall lists the tasks", extract_always_lists, "tasks:"),
+                 ("agent-started most-recent-wins", output_most_recent, "output:"),
                  ("commits-published/push-ok most-recent-wins", published_most_recent, "published:"),
                  ("push-ok read from a different chain", published_mixed_chains, "published:"),
                  ("never-started headline names a higher tier", stall_names_tier, "stall:"),

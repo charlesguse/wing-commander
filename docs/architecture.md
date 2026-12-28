@@ -649,8 +649,10 @@ vars.WING_COMMANDER_MAX_ITERATIONS`).
    same model. A failed retry — or any other failure already on the top
    tier, or a pass whose agent never started (the action failed in its own
    setup, so the retry would fail the same way) — marks the spec `stalled`
-   (label, `spec-meta.json`, issue comment);
-   restart is manual: re-dispatch the workflow with the same iteration.
+   (label, `spec-meta.json`, issue comment, which lists the unchecked tasks
+   when the last attempt built nothing);
+   restart is manual: re-dispatch the workflow with the iteration the issue
+   comment names (the one recorded in `spec-meta.json` plus one).
 
 ## Stage 5 — Finalize (`finalize.yml`, wrapper `wing-commander-6-finalize.yml` — see `specs/006-finalize-stage/`)
 

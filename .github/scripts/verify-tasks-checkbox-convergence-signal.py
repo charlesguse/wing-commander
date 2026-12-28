@@ -483,7 +483,7 @@ def check_built_nothing_both_arms(steps, root):
         if (rc != 0 or outputs.get("ok") != "false"
                 or "built nothing" not in outputs.get("reason", "")
                 or "built nothing" not in summary
-                or (arm == CYCLE_STEP and outputs.get("built-nothing") != "true")):
+                or outputs.get("built-nothing") != "true"):
             failures.append(f"{arm}: a cycle that built nothing must be ok=false with a "
                             f"reason saying so, got rc={rc} ok={outputs.get('ok')!r} "
                             f"reason={outputs.get('reason')!r} {out.strip()}")
@@ -517,6 +517,11 @@ def check_built_nothing_findings(steps, root):
         if (filing[output].get("with") or {}).get("execution-output-path") != \
                 "${{ steps.final.outputs.%s }}" % output:
             failures.append(f"{name!r} does not read the transcript {FINAL_STEP!r} names")
+    final_env = find_step(STAGE, FINAL_STEP).get("env") or {}
+    for name, source in (("PRIMARY_BUILT_NOTHING", "outcome"),
+                         ("RETRY_BUILT_NOTHING", "retry-outcome")):
+        if final_env.get(name) != "${{ steps.%s.outputs.built-nothing }}" % source:
+            failures.append(f"{FINAL_STEP!r} does not read {name} from the {source!r} step")
     last, moved = "claude-execution-output.json", "claude-execution-output-cycle.json"
     for label, primary, retry_ran, retry, ok, want_cycle, want_retry in (
             ("cycle built nothing, no retry", "true", "false", "", "false", last, ""),
