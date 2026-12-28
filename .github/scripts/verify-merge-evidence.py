@@ -1302,10 +1302,23 @@ def check_review_round4():
 
     def read(page):
         pages.append(page)
-        return [{"updated_at": "2026-01-01T00:00:00Z"} for _ in range(100)]
+        return [{"number": i, "updated_at": "2026-01-01T00:00:00Z"} for i in range(100)]
     me._closed_pulls_since("o/r", "main", "2026-06-01T00:00:00Z", read=read)
-    if pages != [1]:
+    if pages != [1, 1]:
         problems.append("round4: the closed-PR read paged past the window start: {0}".format(pages))
+    # A PR updated mid-read moves to the front: it is read once, and one that
+    # jumped past the page being read is still found by the final page-1 reread.
+    def shifting(page, state={"n": 0}):
+        state["n"] += 1
+        row = lambda n, t: {"number": n, "updated_at": t}
+        if state["n"] == 1:
+            return [row(i, "2026-12-01T00:00:00Z") for i in range(1, 101)]
+        if state["n"] == 2:
+            return [row(100, "2026-12-01T00:00:00Z")] + [row(i, "2026-01-01T00:00:00Z") for i in range(101, 150)]
+        return [row(500, "2026-12-02T00:00:00Z"), row(1, "2026-12-01T00:00:00Z")]
+    got = [p["number"] for p in me._closed_pulls_since("o/r", "main", "2026-06-01T00:00:00Z", read=shifting)]
+    if sorted(got) != sorted(set(got)) or 500 not in got or len(got) != 150:
+        problems.append("round4: a PR updated mid-read was read twice or skipped: {0}".format(len(got)))
     # A queued check run with no time is kept as not finished.
     cut, left = me.cut_rollup([{"name": "x", "workflowName": "w", "status": "QUEUED", "conclusion": ""}],
                               "2026-11-01T00:00:00Z")
