@@ -493,6 +493,10 @@ class NotFound(ReadError):
 # build is idempotent and the next daily run rebuilds it.
 RATE_LIMIT_FLOOR = 600
 RUN_CAP = 1000
+# A run list is counted, then read. A run created in its range can finish in
+# between, and the API drops the oldest runs past RUN_CAP with no error, so a
+# list is read whole only while its count leaves room for those.
+RUN_LIST_MAX = 900
 SECONDARY_RE = re.compile(r"secondary rate limit", re.I)
 SECONDARY_DEFAULT_WAIT = 30
 RETRY_AFTER_RE = re.compile(r"retry-after:?\s*(\d+)", re.I)
@@ -1009,12 +1013,18 @@ class Collector:
     def completed_runs(self, list_path, label):
         """Every completed run in `list_path` (a run-list endpoint) created
         since the aged-out day began: one paged read, or, when the window
-        holds more than RUN_CAP, since the API lists no further, one per
+        holds more than RUN_LIST_MAX (the API lists no further than RUN_CAP), one per
         slice of it. The window is halved until each slice fits, so a slice
         fills its pages: one slice per day read 31 part-filled ones."""
         query = "{0}?status=completed&per_page=100&created=%3E%3D{1}".format(list_path, utc_text(self.since))
-        if run_total(query) <= RUN_CAP:
-            return api(query, paginate=True)
+
+        def listed(q):
+            rows = api(q, paginate=True)
+            if len(rows) >= RUN_CAP:
+                raise ReadError("{0}: a run list reached the API's {1} while it was read".format(label, RUN_CAP))
+            return rows
+        if run_total(query) <= RUN_LIST_MAX:
+            return listed(query)
 
         def between(first, last):
             """The queries that together list the runs created from `first` to
@@ -1027,15 +1037,15 @@ class Collector:
                 q = "{0}?status=completed&per_page=100&created={1}..{2}".format(
                     list_path, utc_text(low), utc_text(high))
                 total = run_total(q)
-                if total <= RUN_CAP:
+                if total <= RUN_LIST_MAX:
                     queries += [q] if total else []
                 elif low == high:
-                    raise ReadError("{0}: more than {1} runs in one second".format(label, RUN_CAP))
+                    raise ReadError("{0}: more than {1} runs in one second".format(label, RUN_LIST_MAX))
                 else:
                     queries += between(low, high)
             return queries
         slices = between(self.since.replace(microsecond=0), self.end.replace(microsecond=0))
-        return [run for rows in read_all([lambda q=q: api(q, paginate=True) for q in slices]) for run in rows]
+        return [run for rows in read_all([lambda q=q: listed(q) for q in slices]) for run in rows]
 
     def workflow_runs(self, path):
         if path in self.run_lists:

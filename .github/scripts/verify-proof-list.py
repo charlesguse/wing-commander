@@ -244,13 +244,13 @@ def check_failed_reads():
         ("runs past the cap in one second",
          [("*--paginate*workflows/wrap.yml/runs*", _PAGES_OF_NONE),
           ("*workflows/wrap.yml/runs*", '{"total_count": 2000}')],
-         lambda c: c.workflow_runs(runs), pl.ReadError, "more than 1000 runs in one second"),
+         lambda c: c.workflow_runs(runs), pl.ReadError, "more than 900 runs in one second"),
         ("a deleted workflow's fallback list past the cap",
          [("*workflows/wrap.yml/runs*", ("404", "Not Found")),
           ("*--paginate*actions/runs?*", _PAGES_OF_NONE),
           ("*actions/runs?*", '{"total_count": 2000}')],
          lambda c: c.workflow_runs(runs), pl.ReadError,
-         "wrap.yml (deleted; the repository's runs): more than 1000 runs in one second"),
+         "wrap.yml (deleted; the repository's runs): more than 900 runs in one second"),
     ]
     old_path, saved_gh = os.environ["PATH"], pl.gh_text
     for label, arms, act, want, text in cases:
@@ -1160,6 +1160,24 @@ def check_run_list_cost():
             len(wide), len(counts), wide[:1]))
     if any("per_page=100" not in q for q in paged):
         problems.append("run list cost: a paged read is not at per_page=100")
+    # Runs that finish between a list's count and its read: 20 more still fit,
+    # in the whole window's list or in a slice of it, and a list they fill to
+    # the API's cap is a failed read. The API drops the oldest with no error.
+    for before, late, fits in ((990, 20, True), (1980, 20, True), (850, 200, False)):
+        spread = [(n, start + n * datetime.timedelta(minutes=20)) for n in range(before)]
+        joined = [(before + n, spread[-1][1] - n * second) for n in range(late)]
+
+        def finishing(path, paginate, spread=spread, joined=joined):
+            return _RunList((joined if paginate else []) + spread)(path, paginate)
+        with _FakeReads(api=finishing):
+            try:
+                got = pl.Collector("own/repo", "2026-11-10T12:00:00Z").workflow_runs(".github/workflows/wrap.yml")
+                if not fits or len(got) != before + late:
+                    problems.append("run list cost: {0} of {1} runs read, {2} of them finished after the count, and "
+                                    "no failure".format(len(got), before + late, late))
+            except pl.ReadError as exc:
+                if fits:
+                    problems.append("run list cost: {0} late runs failed the read: {1}".format(late, exc))
     # More runs in one second than the API lists is a failed read, never a partial list.
     crowd = [(n, start + second) for n in range(pl.RUN_CAP + 1)]
     with _FakeReads(api=_RunList(crowd)):
