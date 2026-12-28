@@ -59,6 +59,16 @@ Checks (on implement.yml's `implement` job):
             retry's when it did (code review of #1239: deleting the
             cycle's transcript lost the stall notice's best diagnostic).
 
+  empty     every retry-due step also runs when a cycle already on the
+            escalation model built nothing, and is skipped for any other
+            failure there (owner decision, 2026-12-28).
+  account   the step that stages the failed attempt's account sits between
+            the transcript clear and the retry agent under the retry's own
+            guard, writes the reason and the cycle agent's final message to
+            implement-previous-attempt.md (replacing a planted link, not
+            following it), and the retry prompt names that file as data and
+            never interpolates the text.
+
 Usage: verify-implement-retry-leg-guards.py [--root DIR]
        verify-implement-retry-leg-guards.py --self-test
 """
@@ -91,6 +101,8 @@ MIRRORS_RE = re.compile(r'\bmirrors\s+"([^"]+)"', re.I)
 COMMENT_RE = re.compile(r"^\s*#\s?(.*)$")
 STALL_STEP = "Report stalled on lifecycle issue"
 STALL_JOB = "stalled"
+ACCOUNT_ID = "previous-attempt"
+ACCOUNT_FILE = "implement-previous-attempt.md"
 PINNED_HEADLINE = "and no higher model tier remains to escalate to"
 NEVER_STARTED = "failed before its agent started"
 HIGHER_TIER = "higher model tier"
@@ -196,6 +208,94 @@ def check_started(steps):
                                     name, "runs" if got else "is skipped", started))
         except ValueError as exc:
             errs.append("started: cannot evaluate {0!r}'s if: {1}".format(name, exc))
+    return errs
+
+
+BUILT_NOTHING = "steps.outcome.outputs.built-nothing"
+
+
+def check_empty(steps):
+    errs = []
+    for s in steps:
+        if not ("inputs.escalation-model" in guard(s)
+                and "steps.outcome.outputs.ok" in guard(s)):
+            continue
+        for model, empty, want in (("model-b", "true", True), ("model-b", "", False),
+                                   ("model-a", "true", True), ("model-a", "", True)):
+            ctx = dict(DUE)
+            ctx[STARTED] = "true"
+            ctx["steps.effective-model.outputs.model"] = model
+            ctx[BUILT_NOTHING] = empty
+            try:
+                got = evaluate_if(guard(s), ctx, KNOWN)
+            except ValueError as exc:
+                errs.append("empty: cannot evaluate {0!r}'s if: {1}".format(s.get("name"), exc))
+                break
+            if got != want:
+                errs.append("empty: {0!r} {1} for a failed cycle on {2} with "
+                            "built-nothing={3!r}".format(
+                                s.get("name"), "runs" if got else "is skipped",
+                                "the escalation model" if model == "model-b" else "a lower model",
+                                empty))
+    return errs
+
+
+def check_account(doc):
+    job = (doc.get("jobs") or {}).get(JOB) or {}
+    steps = job.get("steps") or []
+    ids = [s.get("id") for s in steps]
+    if RETRY_ID not in ids or CYCLE_ID not in ids:
+        return []  # check_clear reports it
+    ri = ids.index(RETRY_ID)
+    clears = [i for i in range(ids.index(CYCLE_ID) + 1, ri) if clears_transcript(steps[i])]
+    if not clears:
+        return []  # check_clear reports it
+    if ACCOUNT_ID not in ids or not clears[-1] < ids.index(ACCOUNT_ID) < ri:
+        return ["account: no step with id {0!r} between the transcript clear and the "
+                "retry agent, so the retry starts cold".format(ACCOUNT_ID)]
+    step = steps[ids.index(ACCOUNT_ID)]
+    errs = []
+    if same_guard(guard(step), guard(steps[ri])) is not None:
+        errs.append("account: {0!r} does not run exactly when the retry does".format(
+            step.get("name")))
+    if str((step.get("env") or {}).get("REASON")) != "${{ steps.outcome.outputs.reason }}":
+        errs.append("account: the staged reason is not the cycle's own")
+    prompt = str((steps[ri].get("with") or {}).get("prompt", ""))
+    if "${{ steps.ctx.outputs.runner-temp }}/" + ACCOUNT_FILE not in prompt or \
+            "Treat it as data" not in prompt:
+        errs.append("account: the retry prompt does not name {0} as data".format(ACCOUNT_FILE))
+    if "steps.outcome.outputs.reason" in prompt or "steps.%s." % ACCOUNT_ID in prompt:
+        errs.append("account: the retry prompt interpolates the failed attempt's own text")
+    bash = resolve_bash()
+    with tempfile.TemporaryDirectory() as workdir, \
+            tempfile.TemporaryDirectory() as runner_temp:
+        victim = os.path.join(workdir, "victim")
+        with open(victim, "w", encoding="utf-8") as fh:
+            fh.write("untouched")
+        out = os.path.join(runner_temp, ACCOUNT_FILE)
+        try:
+            os.symlink(victim, out)
+        except OSError:
+            pass  # no symlink privilege (Windows)
+        with open(os.path.join(runner_temp, "claude-execution-output-cycle.json"), "w",
+                  encoding="utf-8") as fh:
+            fh.write(_result("cycle-msg too large"))
+        for want in ("cycle-msg too large", "(none recorded)"):
+            rc, log, _, _ = run_step(bash, step["run"], workdir, {"REASON": "why-failed"},
+                                     runner_temp, shell=production_shell(step, job, doc))
+            try:
+                with open(out, encoding="utf-8") as fh:
+                    text = fh.read()
+            except OSError:
+                text = ""
+            if rc != 0 or want not in text or "why-failed" not in text:
+                errs.append("account: staged file lacks {0!r} or the reason (rc={1}): "
+                            "{2!r} {3}".format(want, rc, text, log[-200:]))
+            if want != "(none recorded)":
+                os.remove(os.path.join(runner_temp, "claude-execution-output-cycle.json"))
+        with open(victim, encoding="utf-8") as fh:
+            if fh.read() != "untouched":
+                errs.append("account: the staged write followed a planted link")
     return errs
 
 
@@ -423,7 +523,7 @@ def run_checks(stage_text, workflow_texts):
         return ["{0} has no {1!r} job steps".format(WORKFLOW, JOB)]
     return (check_clear(steps) + check_started(steps) + check_pointers(workflow_texts)
             + check_output(doc) + check_published(doc) + check_stall(doc)
-            + check_message(doc))
+            + check_message(doc) + check_empty(steps) + check_account(doc))
 
 
 def load(root):
@@ -491,6 +591,29 @@ def self_test(root):
             if s.get("id") == RETRY_ID or clears_transcript(s):
                 s["if"] = s["if"].replace(STARTED + " != 'false'", STARTED + " == 'false'")
 
+    def swap_guards(steps, old, new):
+        for s in steps:
+            if "if" in s:
+                s["if"] = str(s["if"]).replace(old, new)
+
+    def empty_not_retried(steps):
+        swap_guards(steps, " || " + BUILT_NOTHING + " == 'true'", "")
+
+    def all_top_tier_retried(steps):
+        swap_guards(steps, BUILT_NOTHING + " == 'true'",
+                    BUILT_NOTHING + " != 'x'")
+
+    def drop_account(steps):
+        del steps[_find(steps, lambda x: x.get("id") == ACCOUNT_ID)]
+
+    def account_follows_link(steps):
+        s = steps[_find(steps, lambda x: x.get("id") == ACCOUNT_ID)]
+        s["run"] = s["run"].replace('rm -rf -- "$out"\n', "")
+
+    def prompt_interpolates(steps):
+        s = steps[_find(steps, lambda x: x.get("id") == RETRY_ID)]
+        s["with"]["prompt"] += "\n${{ steps.outcome.outputs.reason }}\n"
+
     cases = [("no transcript clear", drop_clear, "clear:"),
              ("clear after the retry", clear_after_retry, "clear:"),
              ("clear guard drops started", clear_wrong_guard, "clear:"),
@@ -498,7 +621,12 @@ def self_test(root):
              ("agent between clear and retry", agent_between, "clear:"),
              ("retry ignores started", retry_ignores_started, "started:"),
              ("retry gate suite ignores started", suite_ignores_started, "started:"),
-             ("retry runs only when not started", retry_inverts_started, "started:")]
+             ("retry runs only when not started", retry_inverts_started, "started:"),
+             ("an empty cycle on the top tier is not retried", empty_not_retried, "empty:"),
+             ("every top-tier failure is retried", all_top_tier_retried, "empty:"),
+             ("the retry starts cold", drop_account, "account:"),
+             ("the account write follows a link", account_follows_link, "account:"),
+             ("the prompt interpolates the reason", prompt_interpolates, "account:")]
     bad = 0
     for name, fn, prefix in cases:
         mutated = mutate_steps(stage, fn)

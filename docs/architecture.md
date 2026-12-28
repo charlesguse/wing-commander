@@ -643,7 +643,10 @@ vars.WING_COMMANDER_MAX_ITERATIONS`).
    blocker was named — `built-nothing` from `decide-implement-outcome.sh`),
    auto-retries the
    same iteration once, one model tier up (`claude-sonnet-5-5` →
-   `claude-opus-5-5`). A failed retry — or a failure already on the top
+   `claude-opus-5-5`). The retry agent is given a data file with why the pass
+   was judged failed and that agent's final message, so it does not start
+   cold. A pass that built nothing on the top tier is retried there, on the
+   same model. A failed retry — or any other failure already on the top
    tier, or a pass whose agent never started (the action failed in its own
    setup, so the retry would fail the same way) — marks the spec `stalled`
    (label, `spec-meta.json`, issue comment);

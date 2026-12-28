@@ -70,7 +70,8 @@ reads as `false`). A task ticked while another is unticked counts as checked,
 by id (`IMPL_UNCHECKED_IDS_TIP`). When it is `true`, `converged` and
 `progressed` are empty, `handoff` is `false`, and `stall-reason` says what was missing. The read-back arms set
 `ok=false` with that reason, so the cycle takes the failed-pass path: one
-retry on the escalation model, then stalled. It is decided before the
+retry on the escalation model (also when the cycle already ran on it, owner
+decision 2026-12-28), then stalled. It is decided before the
 iteration cap.
 
 ## render-remaining-work.sh `<maintainer-items-file> <impl-items-file>`

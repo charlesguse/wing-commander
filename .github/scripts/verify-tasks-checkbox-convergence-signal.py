@@ -482,7 +482,8 @@ def check_built_nothing_both_arms(steps, root):
         rc, out, outputs, summary = drive(steps, arm, False)
         if (rc != 0 or outputs.get("ok") != "false"
                 or "built nothing" not in outputs.get("reason", "")
-                or "built nothing" not in summary):
+                or "built nothing" not in summary
+                or (arm == CYCLE_STEP and outputs.get("built-nothing") != "true")):
             failures.append(f"{arm}: a cycle that built nothing must be ok=false with a "
                             f"reason saying so, got rc={rc} ok={outputs.get('ok')!r} "
                             f"reason={outputs.get('reason')!r} {out.strip()}")
