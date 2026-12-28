@@ -2,21 +2,30 @@
 
 ## Jobs in `implement.yml`
 
-- `implement` — outputs added: `tasks-converged` (today's tasks-only
-  reading), `handoff`, `routed`, `truncated`, `head-sha`, plus the values
-  `implement-dispatch` needs. It no longer dispatches.
-- `gate-suite-implement-post` — `needs: [implement]`;
-  `if: !cancelled() && needs.implement.result == 'success' &&
-  (needs.implement.outputs.tasks-converged == 'true' ||
-  needs.implement.outputs.handoff == 'true')`; `permissions: contents: read`;
+- `implement-finish` (spec 145 moved these from the `implement` job, which
+  the escalation retry's own jobs now follow) — outputs: `tasks-converged`
+  (today's tasks-only reading), `handoff`, `routed`, `truncated`,
+  `head-sha`, plus the values `implement-dispatch` needs. Neither it nor
+  `implement` dispatches.
+- **Published head** (spec 145 FR-015): `head-sha` is the head this cycle
+  published -- `implement-retry-publish`'s push when a retry ran, else the
+  cycle's own -- read back from the spec branch by `implement-finish`'s
+  `branch-advance` step after every publish job has finished
+  (`implement-finish` needs `implement-retry-publish`). Its own
+  lifecycle-record commit may sit on top of it.
+- `gate-suite-implement-post` — `needs: [implement-finish]`;
+  `if: !cancelled() && needs.implement-finish.result == 'success' &&
+  (needs.implement-finish.outputs.tasks-converged == 'true' ||
+  needs.implement-finish.outputs.handoff == 'true')`; `permissions: contents: read`;
   no App token, no `environment:` secrets; same `runs-on`/`container` as
   `gate-suite-implement-cycle`; `timeout-minutes: 30`; composite input
   `suite-timeout-minutes: "25"` (budget < timeout); outputs `script-exists`,
   `ready`, `missing`.
-- `implement-dispatch` — `needs: [implement, gate-suite-implement-post]`;
-  `if: !cancelled() && needs.implement.result == 'success'`; holds the App
+- `implement-dispatch` — `needs: [implement-finish, gate-suite-implement-post]`;
+  `if: !cancelled() && needs.implement-finish.result == 'success' &&
+  needs.implement-finish.outputs.final-ok == 'true'`; holds the App
   token; reads the verdict with `wing-commander-gate-verdict`
-  (`site: implement-post`, `expected-head-sha: needs.implement.outputs.head-sha`,
+  (`site: implement-post`, `expected-head-sha: needs.implement-finish.outputs.head-sha`,
   `gate-job-result`). Publishes the final `converged`. When the post job
   never reached the prepare composite (`script-exists` empty), whether the
   repository has a suite is read off this job's own checkout of the same
@@ -79,4 +88,5 @@ partial, by decision).
   source, finalize's inputs, the reason strings and the by-name guidance,
   runs the "Decide convergence" script under bash against every row of
   data-model.md's "Cycle decision" table, and pins the `stalled` and
-  `fold-turn-release` edges and the tolerated issue note).
+  `fold-turn-release` edges and the tolerated issue note, and the published
+  head the verdict is bound to).
