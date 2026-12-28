@@ -1366,7 +1366,8 @@ jobs:
             to ${{ steps.ctx.outputs.runner-temp }}/implement-blocker.json -- never inside the repository
             or .claude/. It is validated by code; anything malformed is
             ignored. A large or tightly coupled task is not a blocker: build
-            it, or commit and push a working part of it. A run that ends
+            it, or commit and push a working part of it. Commits that touch
+            only the spec folder do not count as building. A run that ends
             having built nothing, with no valid blocker, counts as failed
             and is retried or stalled; otherwise the next cycle runs.
 
@@ -1718,13 +1719,10 @@ jobs:
       # without ever running the convergence scan (never inferred from
       # tasks.md's state for a run that was cut off). Exhausted with no
       # progress, or exhausted without the lifecycle record advancing, takes
-      # today's failed path unchanged. A healthy (non-truncated) cycle that
-      # leaves tasks outstanding, lands no "converge:" commit, AND whose
-      # checked-task count did not rise against its own base hands off to
-      # finalize early rather than looping to the iteration cap (FR-010,
-      # "Dispatch next step" below) — a spec whose only leftovers are
-      # human-only work costs one extra cycle, not the whole remaining
-      # budget.
+      # today's failed path unchanged. So does a healthy cycle that built
+      # nothing while buildable tasks remain. When a healthy cycle hands off
+      # to finalize before the iteration cap, and what counts as building
+      # nothing, are decide-implement-outcome.sh's rules.
       # The spec-meta.json read has one home, the wing-commander-spec-meta
       # composite (#340, Gate 61); the read-back compares its outputs.
       - name: Read spec-meta.json from the spec branch (cycle)
@@ -1857,6 +1855,7 @@ jobs:
           INTENDED_TURNS: ${{ inputs.max-turns }}
           IMPL_UNCHECKED_IDS_BASE: ${{ steps.checkbox-base-cycle.outputs.impl-unchecked-ids }}
           IMPL_IDS_TIP: ${{ steps.checkbox-tip-cycle.outputs.impl-ids }}
+          IMPL_UNCHECKED_IDS_TIP: ${{ steps.checkbox-tip-cycle.outputs.impl-unchecked-ids }}
           # Ids earlier cycles dropped (spec-meta.json's dropped_task_ids at
           # the cycle base) -- see wing-commander-implement-outcome.
           CARRIED_DROPPED_IDS: ${{ steps.blocker-cycle.outputs.carried-dropped-ids }}
@@ -1996,6 +1995,7 @@ jobs:
             echo "Cycle: $reason — treating the attempt as failed." >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "ok=$ok" >> "$GITHUB_OUTPUT"
+          echo "built-nothing=$(pick built-nothing)" >> "$GITHUB_OUTPUT"
           # specs/090-stage-write-boundary (FR-007/FR-011, research.md D5;
           # PR #836 review, item 2): routed = ok && !truncated &&
           # all-unchecked-out-of-boundary -- deliberately NOT gated on spec
@@ -2049,7 +2049,7 @@ jobs:
               elif [ "${#parts[@]}" -eq 1 ]; then
                 reason="${parts[0]}"
               else
-                reason="the cycle built something but checked no new buildable task, so the next cycle runs"
+                reason="the cycle checked no new buildable task, so the next cycle runs"
               fi
             fi
           fi
@@ -2461,7 +2461,8 @@ jobs:
             to ${{ steps.ctx.outputs.runner-temp }}/implement-blocker.json -- never inside the repository
             or .claude/. It is validated by code; anything malformed is
             ignored. A large or tightly coupled task is not a blocker: build
-            it, or commit and push a working part of it. A run that ends
+            it, or commit and push a working part of it. Commits that touch
+            only the spec folder do not count as building. A run that ends
             having built nothing, with no valid blocker, counts as failed
             and is retried or stalled; otherwise the next cycle runs.
 
@@ -2896,6 +2897,7 @@ jobs:
           INTENDED_TURNS: ${{ inputs.max-turns }}
           IMPL_UNCHECKED_IDS_BASE: ${{ steps.checkbox-base-retry.outputs.impl-unchecked-ids }}
           IMPL_IDS_TIP: ${{ steps.checkbox-tip-retry.outputs.impl-ids }}
+          IMPL_UNCHECKED_IDS_TIP: ${{ steps.checkbox-tip-retry.outputs.impl-unchecked-ids }}
           # The retry's base already carries the primary attempt's tasks.md
           # edits, so the ids the primary dropped are carried too.
           CARRIED_DROPPED_IDS: ${{ steps.blocker-retry.outputs.carried-dropped-ids }} ${{ steps.outcome.outputs.dropped-ids }}
@@ -3013,6 +3015,7 @@ jobs:
             echo "Retry attempt ($ESCALATION_MODEL) also failed: $reason — the specification will be marked stalled." >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "ok=$ok" >> "$GITHUB_OUTPUT"
+          echo "built-nothing=$(pick built-nothing)" >> "$GITHUB_OUTPUT"
           # specs/090-stage-write-boundary (FR-007/FR-011, research.md D5;
           # PR #836 review, item 2): mirrors the cycle arm's identical
           # routed computation above -- NOT gated on handoff.
@@ -3049,7 +3052,7 @@ jobs:
               elif [ "${#parts[@]}" -eq 1 ]; then
                 reason="${parts[0]}"
               else
-                reason="the cycle built something but checked no new buildable task, so the next cycle runs"
+                reason="the cycle checked no new buildable task, so the next cycle runs"
               fi
             fi
           fi
@@ -3150,6 +3153,8 @@ jobs:
         env:
           RETRY_RAN: ${{ (steps.retry.outcome == 'success' || steps.retry.outcome == 'failure') && 'true' || 'false' }}
           PRIMARY_OK: ${{ steps.outcome.outputs.ok }}
+          PRIMARY_BUILT_NOTHING: ${{ steps.outcome.outputs.built-nothing }}
+          RETRY_BUILT_NOTHING: ${{ steps.retry-outcome.outputs.built-nothing }}
           PRIMARY_TRUNCATED: ${{ steps.outcome.outputs.truncated }}
           PRIMARY_CONVERGED: ${{ steps.outcome.outputs.converged }}
           PRIMARY_PROGRESSED: ${{ steps.outcome.outputs.progressed }}
@@ -3180,9 +3185,9 @@ jobs:
           RETRY_NORMALISED: ${{ steps.retry-verdict.outputs.normalised-transcript }}
         run: |
           if [ "$RETRY_RAN" = "true" ]; then
-            ok="$RETRY_OK"; truncated="$RETRY_TRUNCATED"; converged="$RETRY_CONVERGED"; progressed="$RETRY_PROGRESSED"; handoff="$RETRY_HANDOFF"; remaining="$RETRY_REMAINING"; tier="$ESCALATION_MODEL"; reason="$RETRY_REASON"; routed="$RETRY_ROUTED"; write_boundary_findings_json="$RETRY_WRITE_BOUNDARY_FINDINGS_JSON"; stall_comment="$RETRY_STALL_COMMENT"; cycle_outcome="$RETRY_CYCLE_OUTCOME"; dropped_ids="$RETRY_DROPPED_IDS"; dropped_known="$RETRY_DROPPED_KNOWN"
+            built_nothing="$RETRY_BUILT_NOTHING"; ok="$RETRY_OK"; truncated="$RETRY_TRUNCATED"; converged="$RETRY_CONVERGED"; progressed="$RETRY_PROGRESSED"; handoff="$RETRY_HANDOFF"; remaining="$RETRY_REMAINING"; tier="$ESCALATION_MODEL"; reason="$RETRY_REASON"; routed="$RETRY_ROUTED"; write_boundary_findings_json="$RETRY_WRITE_BOUNDARY_FINDINGS_JSON"; stall_comment="$RETRY_STALL_COMMENT"; cycle_outcome="$RETRY_CYCLE_OUTCOME"; dropped_ids="$RETRY_DROPPED_IDS"; dropped_known="$RETRY_DROPPED_KNOWN"
           else
-            ok="$PRIMARY_OK"; truncated="$PRIMARY_TRUNCATED"; converged="$PRIMARY_CONVERGED"; progressed="$PRIMARY_PROGRESSED"; handoff="$PRIMARY_HANDOFF"; remaining="$PRIMARY_REMAINING"; tier="$PRIMARY_TIER"; reason="$PRIMARY_REASON"; routed="$PRIMARY_ROUTED"; write_boundary_findings_json="$PRIMARY_WRITE_BOUNDARY_FINDINGS_JSON"; stall_comment="$PRIMARY_STALL_COMMENT"; cycle_outcome="$PRIMARY_CYCLE_OUTCOME"; dropped_ids="$PRIMARY_DROPPED_IDS"; dropped_known="$PRIMARY_DROPPED_KNOWN"
+            built_nothing="$PRIMARY_BUILT_NOTHING"; ok="$PRIMARY_OK"; truncated="$PRIMARY_TRUNCATED"; converged="$PRIMARY_CONVERGED"; progressed="$PRIMARY_PROGRESSED"; handoff="$PRIMARY_HANDOFF"; remaining="$PRIMARY_REMAINING"; tier="$PRIMARY_TIER"; reason="$PRIMARY_REASON"; routed="$PRIMARY_ROUTED"; write_boundary_findings_json="$PRIMARY_WRITE_BOUNDARY_FINDINGS_JSON"; stall_comment="$PRIMARY_STALL_COMMENT"; cycle_outcome="$PRIMARY_CYCLE_OUTCOME"; dropped_ids="$PRIMARY_DROPPED_IDS"; dropped_known="$PRIMARY_DROPPED_KNOWN"
           fi
           # A retry the API refused before its first model response — e.g. a
           # spend/rate-limit kill, observed live on issue #231's stall notice —
@@ -3224,8 +3229,20 @@ jobs:
               if [ -n "$reason" ]; then reason="$reason — $refusal_note"; else reason="$refusal_note"; fi
             fi
           fi
+          # The transcript of the latest attempt that built nothing, if any.
+          # Its agent finished healthy, so its findings are still filed
+          # ("File findings from an attempt that built nothing"). The retry
+          # moved the cycle's transcript aside.
+          built_nothing_transcript=""
+          if [ "$built_nothing" = "true" ]; then
+            built_nothing_transcript="$RUNNER_TEMP/claude-execution-output.json"
+          elif [ "$RETRY_RAN" = "true" ] && [ "$PRIMARY_BUILT_NOTHING" = "true" ]; then
+            built_nothing_transcript="$RUNNER_TEMP/claude-execution-output-cycle.json"
+          fi
           {
             echo "ok=$ok"
+            echo "built-nothing=$built_nothing"
+            echo "built-nothing-transcript=$built_nothing_transcript"
             echo "truncated=$truncated"
             echo "converged=$converged"
             echo "progressed=$progressed"
@@ -3273,6 +3290,26 @@ jobs:
           label-prefix: ${{ inputs.findings-label-prefix }}
           cap: ${{ inputs.findings-cap }}
 
+      # An attempt that built nothing is judged failed (ok=false), or was
+      # superseded by the retry, but its agent finished healthy: what it
+      # reported (often why it stopped) is filed, never lost with the
+      # verdict. Fires beside the step above only when the retry succeeded.
+      - name: File findings from an attempt that built nothing
+        if: ${{ !cancelled() && steps.final.outcome == 'success' && steps.final.outputs.built-nothing-transcript != '' }}
+        continue-on-error: true
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-stage-findings
+        with:
+          token: ${{ env.WC_BOT_TOKEN }}
+          stage: implement
+          enabled: ${{ inputs.findings-filing-enabled }}
+          channel-mode: fenced-block
+          execution-output-path: ${{ steps.final.outputs.built-nothing-transcript }}
+          spec-dir: ${{ steps.spec.outputs.spec-dir }}
+          run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          lifecycle-issue-number: ${{ inputs.issue-number }}
+          label-prefix: ${{ inputs.findings-label-prefix }}
+          cap: ${{ inputs.findings-cap }}
+
       # specs/090-stage-write-boundary (FR-007, FR-013): files each
       # out-of-boundary task this cycle classified as a tracked, non-
       # authorizing item -- never left to resurface every cycle or
@@ -3285,13 +3322,15 @@ jobs:
       # loss FR-007 exists to end. Fires whenever this cycle classified at
       # least one out-of-boundary task (`write-boundary-findings-json !=
       # '[]'`) AND the loop is ending for any reason -- a clean routed
-      # hand-off, spec 059's own stall hand-off, or the iteration cap --
+      # hand-off, spec 059's own stall hand-off, the iteration cap, or a
+      # final attempt that built nothing (ok=false, but it finished healthy
+      # and the lifecycle stalls) --
       # never only on the narrow all-out-of-boundary path. Excludes a
       # truncated run (FR-013), mirroring "File findings from this run"'s
       # own position and continue-on-error safety net.
       - name: Route out-of-boundary tasks
         id: route-out-of-boundary
-        if: ${{ !cancelled() && steps.final.outcome == 'success' && steps.final.outputs.ok == 'true' && steps.final.outputs.truncated != 'true' && steps.final.outputs.write-boundary-findings-json != '[]' && !(steps.final.outputs.routed != 'true' && steps.final.outputs.handoff != 'true' && fromJSON(inputs.iteration) < fromJSON(steps.cap.outputs.max)) }}
+        if: ${{ !cancelled() && steps.final.outcome == 'success' && !(steps.final.outputs.ok != 'true' && steps.final.outputs.built-nothing != 'true') && steps.final.outputs.truncated != 'true' && steps.final.outputs.write-boundary-findings-json != '[]' && !(steps.final.outputs.built-nothing != 'true' && steps.final.outputs.routed != 'true' && steps.final.outputs.handoff != 'true' && fromJSON(inputs.iteration) < fromJSON(steps.cap.outputs.max)) }}
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-stage-findings
         with:

@@ -66,8 +66,9 @@ healthy, untruncated cycle that leaves buildable work (or dropped ids)
 unchecked, checked no implementation task, landed no `converge:` commit, named
 no valid blocker, is not a routed remainder, and whose agent committed nothing
 outside the spec folder (new input `BUILT_OUTSIDE_SPEC`, `true`/`false`; unset
-reads as `false`). `converged` and `progressed` are then empty, `handoff` is
-`false`, and `stall-reason` says what was missing. The read-back arms set
+reads as `false`). A task ticked while another is unticked counts as checked,
+by id (`IMPL_UNCHECKED_IDS_TIP`). When it is `true`, `converged` and
+`progressed` are empty, `handoff` is `false`, and `stall-reason` says what was missing. The read-back arms set
 `ok=false` with that reason, so the cycle takes the failed-pass path: one
 retry on the escalation model, then stalled. It is decided before the
 iteration cap.

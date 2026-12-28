@@ -455,10 +455,20 @@ def check_task_identity():
     for needle in ("IMPL_UNCHECKED_IDS_BASE: ${{ steps.checkbox-base-cycle.outputs.impl-unchecked-ids }}",
                    "IMPL_IDS_TIP: ${{ steps.checkbox-tip-cycle.outputs.impl-ids }}",
                    "IMPL_UNCHECKED_IDS_BASE: ${{ steps.checkbox-base-retry.outputs.impl-unchecked-ids }}",
-                   "IMPL_IDS_TIP: ${{ steps.checkbox-tip-retry.outputs.impl-ids }}"):
+                   "IMPL_IDS_TIP: ${{ steps.checkbox-tip-retry.outputs.impl-ids }}",
+                   "IMPL_UNCHECKED_IDS_TIP: ${{ steps.checkbox-tip-cycle.outputs.impl-unchecked-ids }}",
+                   "IMPL_UNCHECKED_IDS_TIP: ${{ steps.checkbox-tip-retry.outputs.impl-unchecked-ids }}"):
         CASES += 1
         if needle not in impl:
             fail(f"implement.yml: a read-back arm does not pass {needle!r} to the stop rule")
+    # Both agents are told what the built-nothing rule does not count.
+    for step in ("Implement and converge (cycle)",
+                 "Implement and converge (retry at escalation model)"):
+        CASES += 1
+        prompt = " ".join(_workflow_step(step)["with"]["prompt"].split())
+        if "only the spec folder do not count as building" not in prompt:
+            fail(f"implement.yml: {step!r}'s prompt does not say that commits touching only "
+                 f"the spec folder do not count as building")
 
 
 def _workflow_step(name):

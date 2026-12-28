@@ -56,5 +56,9 @@
   {"name": "fold-ticked-is-not-built-nothing", "env": {"OK": "true", "TRUNCATED": "false", "IMPL_CHECKED_BASE": "3", "IMPL_CHECKED_TIP": "4", "IMPL_UNCHECKED_TIP": "2", "ITERATION": "2", "MAX_ITERATIONS": "5", "BUILDABLE_CHECKED_BASE": "3", "BUILDABLE_CHECKED_TIP": "3", "BUILDABLE_UNCHECKED_TIP": "2"},
    "expect": {"converged": "false", "progressed": "false", "handoff": "false", "built-nothing": "false", "stall-comment": ""}},
   {"name": "oob-with-dropped-id-can-build-nothing", "env": {"OK": "true", "TRUNCATED": "false", "IMPL_CHECKED_BASE": "3", "IMPL_CHECKED_TIP": "3", "IMPL_UNCHECKED_TIP": "1", "ITERATION": "2", "MAX_ITERATIONS": "5", "IMPL_UNCHECKED_IDS_BASE": "T002 T004", "IMPL_IDS_TIP": "T001 T004", "WRITE_BOUNDARY_ALL_OOB": "true"},
-   "expect": {"converged": "", "handoff": "false", "built-nothing": "true", "dropped-ids": "T002"}}
+   "expect": {"converged": "", "handoff": "false", "built-nothing": "true", "dropped-ids": "T002"}},
+  {"name": "task-ticked-while-another-is-unticked-is-not-built-nothing", "env": {"OK": "true", "TRUNCATED": "false", "IMPL_CHECKED_BASE": "1", "IMPL_CHECKED_TIP": "1", "IMPL_UNCHECKED_TIP": "2", "ITERATION": "2", "MAX_ITERATIONS": "5", "IMPL_UNCHECKED_IDS_BASE": "T002 T003", "IMPL_IDS_TIP": "T001 T002 T003", "IMPL_UNCHECKED_IDS_TIP": "T001 T003"},
+   "expect": {"converged": "false", "progressed": "false", "handoff": "false", "built-nothing": "false", "stall-comment": ""}},
+  {"name": "same-ids-still-unchecked-is-built-nothing", "env": {"OK": "true", "TRUNCATED": "false", "IMPL_CHECKED_BASE": "1", "IMPL_CHECKED_TIP": "1", "IMPL_UNCHECKED_TIP": "2", "ITERATION": "2", "MAX_ITERATIONS": "5", "IMPL_UNCHECKED_IDS_BASE": "T002 T003", "IMPL_IDS_TIP": "T001 T002 T003", "IMPL_UNCHECKED_IDS_TIP": "T002 T003"},
+   "expect": {"converged": "", "handoff": "false", "built-nothing": "true"}}
 ]

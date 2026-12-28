@@ -38,6 +38,7 @@ Requires: bash, jq, git (all present on ubuntu-latest runners).
 import copy
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -46,6 +47,7 @@ import tempfile
 import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from wc_gha_expr import evaluate_if  # noqa: E402
 from wc_shell_harness import (ensure_jq, find_step, resolve_bash, run_step,
                               use_utf8_stdout)
 
@@ -265,6 +267,20 @@ def build_scenario(root, *, base_tasks_md, tip_tasks_md, converge=False,
     return work, repo, base_sha, branch
 
 
+def task_id_env(repo, base_sha):
+    """The task-id outputs of the same count composite calls."""
+    script = os.path.abspath(COUNT_TASKS_CHECKBOXES).replace("\\", "/")
+    kv = {}
+    for side, ref in (("BASE", base_sha), ("TIP", f"origin/{SPEC_PREFIX}{SLUG}")):
+        proc = sh(f"cd '{repo}' && bash '{script}' '{ref}' '{SPEC_DIR}/tasks.md'", repo)
+        for line in proc.stdout.splitlines():
+            for key, name in (("impl-ids=", "IMPL_IDS_"),
+                              ("impl-unchecked-ids=", "IMPL_UNCHECKED_IDS_")):
+                if line.startswith(key):
+                    kv[name + side] = line[len(key):]
+    return kv
+
+
 def decide_env(checked_base, checked_tip, unchecked_tip):
     """The env the read-back steps now take from the blocker composite and the
     classified counts (specs/117): these fixtures carry no [maintainer] or
@@ -292,6 +308,7 @@ def run_cycle_step(steps, repo, base_sha, *, verdict, cycle_result,
            "UNCHECKED_TIP": unchecked_tip, "REMAINING_TIP": items_tip}
     env.update(read_spec_meta_env(repo))
     env.update(decide_env(checked_base, checked_tip, unchecked_tip))
+    env.update(task_id_env(repo, base_sha))
     return run_step(BASH, steps[CYCLE_STEP], repo, env, runner_temp)
 
 
@@ -312,6 +329,7 @@ def run_retry_step(steps, repo, base_sha, *, verdict, retry_result):
            "UNCHECKED_TIP": unchecked_tip, "REMAINING_TIP": items_tip}
     env.update(read_spec_meta_env(repo))
     env.update(decide_env(checked_base, checked_tip, unchecked_tip))
+    env.update(task_id_env(repo, base_sha))
     return run_step(BASH, steps[RETRY_STEP], repo, env, runner_temp)
 
 
@@ -356,7 +374,8 @@ SIGNAL_SCENARIOS = [
          base_tasks_md=_tasks_md(0, 3), tip_tasks_md=_tasks_md(0, 3),
          outside_file=True, converge=False, verdict="healthy", cycle_result="success",
          expect=dict(ok="true", truncated="false", converged="false",
-                     progressed="false", handoff="false")),
+                     progressed="false", handoff="false",
+                     reason="the cycle checked no new buildable task, so the next cycle runs")),
     dict(name=BUILT_NOTHING_SCENARIO,
          base_tasks_md=_tasks_md(0, 3), tip_tasks_md=_tasks_md(0, 3),
          converge=False, verdict="healthy", cycle_result="success",
@@ -373,7 +392,7 @@ SIGNAL_SCENARIOS = [
               "no progress, even though a box moved",
          base_tasks_md="- [x] T001 done\n- [ ] T002 todo\n- [ ] T003 todo\n",
          tip_tasks_md="- [ ] T001 todo\n- [x] T002 done\n- [ ] T003 todo\n",
-         outside_file=True, converge=False, verdict="healthy", cycle_result="success",
+         converge=False, verdict="healthy", cycle_result="success",
          expect=dict(ok="true", truncated="false", progressed="false")),
 ]
 
@@ -478,6 +497,48 @@ def check_built_nothing_both_arms(steps, root):
         if mutated[arm] == steps[arm] or rc != 0 or outputs.get("ok") != "true":
             failures.append(f"{arm}: ignoring the built-nothing verdict was not caught "
                             f"(rc={rc}, ok={outputs.get('ok')!r})")
+    return failures
+
+
+BUILT_NOTHING_FINDINGS_STEP = "File findings from an attempt that built nothing"
+
+
+def check_built_nothing_findings(steps, root):
+    """The shipped consolidation names the transcript of the attempt that
+    built nothing, whichever arm it was, and the filing step reads it."""
+    failures = []
+    filing = find_step(STAGE, BUILT_NOTHING_FINDINGS_STEP)
+    if (filing.get("with") or {}).get("execution-output-path") != \
+            "${{ steps.final.outputs.built-nothing-transcript }}":
+        failures.append(f"{BUILT_NOTHING_FINDINGS_STEP!r} does not read the transcript "
+                        f"{FINAL_STEP!r} names")
+    last, moved = "claude-execution-output.json", "claude-execution-output-cycle.json"
+    for label, primary, retry_ran, retry, ok, want in (
+            ("cycle built nothing, no retry", "true", "false", "", "false", last),
+            ("cycle built nothing, retry succeeded", "true", "true", "false", "true", moved),
+            ("both built nothing", "true", "true", "true", "false", last),
+            ("cycle failed otherwise, retry built nothing", "false", "true", "true", "false", last),
+            ("nothing of the kind", "false", "false", "", "true", "")):
+        runner_temp = tempfile.mkdtemp(dir=root)
+        env = {"RETRY_RAN": retry_ran, "PRIMARY_BUILT_NOTHING": primary,
+               "RETRY_BUILT_NOTHING": retry}
+        for name in re.findall(r"\$\{?((?:PRIMARY|RETRY)_[A-Z_]+)", steps[FINAL_STEP]):
+            env.setdefault(name, "")
+        env.update({"PRIMARY_OK": ok if retry_ran == "false" else "false",
+                    "RETRY_OK": ok, "ESCALATION_MODEL": "m"})
+        rc, out, outputs, _ = run_step(BASH, steps[FINAL_STEP], runner_temp, env, runner_temp)
+        got = os.path.basename(outputs.get("built-nothing-transcript", ""))
+        effective = retry if retry_ran == "true" else primary
+        if rc != 0 or got != want or outputs.get("built-nothing") != effective:
+            failures.append(f"{FINAL_STEP} ({label}): expected transcript {want!r} and "
+                            f"built-nothing={effective!r}, got rc={rc} {got!r} "
+                            f"{outputs.get('built-nothing')!r} {out.strip()}")
+        fires = evaluate_if(str(filing.get("if", "")), {
+            "cancelled()": False, "steps.final.outcome": "success",
+            "steps.final.outputs.built-nothing-transcript": got}, known=("steps.",))
+        if fires != bool(want):
+            failures.append(f"{BUILT_NOTHING_FINDINGS_STEP!r} ({label}): fires={fires}, "
+                            f"expected {bool(want)}")
     return failures
 
 
@@ -870,6 +931,7 @@ def main():
         failures.extend(suite_cycle(steps, root))
         failures.extend(check_arms_agree(steps, root))
         failures.extend(check_built_nothing_both_arms(steps, root))
+        failures.extend(check_built_nothing_findings(steps, root))
         failures.extend(check_single_home_no_pasted_idiom())
         failures.extend(check_unreadable_tasks_md(root))
         failures.extend(check_dispatch_next_cycle(steps, root))

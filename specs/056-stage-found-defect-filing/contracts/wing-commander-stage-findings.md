@@ -144,7 +144,7 @@ instead names the specific signal that is only true on a healthy run:
 | `clarify` | `steps.<read-back-id>.outcome != 'skipped'` (unchanged) |
 | `plan` | `steps.<read-back-id>.outcome != 'skipped'` (unchanged) |
 | `tasks` | `steps.<read-back-id>.outcome != 'skipped'` (unchanged) |
-| `implement` | `steps.final.outputs.ok == 'true'` |
+| `implement` | `steps.final.outputs.ok == 'true'`; a second call files the findings of an attempt that built nothing (`steps.final.outputs.built-nothing-transcript != ''`), whose agent finished healthy |
 | `finalize` | `steps.summarize-verdict.outputs.verdict == 'healthy'` |
 
 ## Gate coverage

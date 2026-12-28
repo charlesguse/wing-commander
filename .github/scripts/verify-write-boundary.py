@@ -1041,6 +1041,33 @@ def check_termination_and_reason(steps, root):
                                 f"fire {ROUTE_STEP!r} -- if: was {route_if!r}, "
                                 f"context was {route_context!r}")
 
+    # The same mixed remainder when the attempt built nothing: judged failed
+    # (ok=false, handoff=false), below the cap. The lifecycle stalls there, so
+    # the out-of-boundary task must still be filed; an attempt that failed any
+    # other way files nothing (FR-013).
+    work, repo, base_sha, _ = build_scenario(root, base_tasks_md=base3, tip_tasks_md=base3)
+    rc, out, outputs, _ = run_cycle_step(steps, repo, base_sha, verdict="healthy",
+                                         cycle_result="success")
+    if rc != 0 or outputs.get("ok") != "false" or outputs.get("built-nothing") != "true":
+        failures.append(f"(d) scenario 7: expected ok=false built-nothing=true, got rc={rc} "
+                        f"ok={outputs.get('ok')!r} built-nothing="
+                        f"{outputs.get('built-nothing')!r}: {out.strip()}")
+    for built_nothing, want in ((outputs.get("built-nothing", ""), True), ("false", False)):
+        fires = eval_if_expr(_find_route_if_expr(), {
+            "steps.final.outcome": "success",
+            "steps.final.outputs.ok": "false",
+            "steps.final.outputs.built-nothing": built_nothing,
+            "steps.final.outputs.truncated": "false",
+            "steps.final.outputs.routed": outputs.get("routed", ""),
+            "steps.final.outputs.handoff": outputs.get("handoff", ""),
+            "steps.final.outputs.write-boundary-findings-json":
+                outputs.get("write-boundary-findings-json", ""),
+            "inputs.iteration": "1", "steps.cap.outputs.max": "5"})
+        if fires != want:
+            failures.append(f"(d) scenario 7: a failed attempt with built-nothing="
+                            f"{built_nothing!r} must {'' if want else 'not '}fire "
+                            f"{ROUTE_STEP!r} for a mixed remainder")
+
     # Retry arm (PR #836 review, item 4): mirrors scenario 1 exactly, but
     # drives the shipped "Read back retry outcome" step -- RETRY_STEP was
     # loaded into STEPS_CACHE but no scenario had ever exercised it.

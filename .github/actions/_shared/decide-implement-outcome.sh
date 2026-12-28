@@ -13,7 +13,8 @@
 # 25 seconds and built nothing, seven cycles running, and because each one
 # read as healthy the escalation retry never ran. built-nothing=true when an
 # otherwise healthy cycle leaves buildable work unchecked and shows none of:
-# a newly checked task, a converge commit, a commit of the agent's outside
+# a newly checked task (by count, or by id when the same cycle unticked
+# another: IMPL_UNCHECKED_IDS_TIP), a converge commit, a commit of the agent's outside
 # the spec folder (BUILT_OUTSIDE_SPEC), a validated blocker, or a remainder
 # that is routed as outside the write boundary. The caller then sets
 # ok=false with stall-reason as the reason, so the ordinary failure path
@@ -26,7 +27,8 @@
 # only, as count-tasks-checkboxes.sh classifies them):
 #   OK TRUNCATED IMPL_CHECKED_BASE IMPL_CHECKED_TIP IMPL_UNCHECKED_TIP
 #   CONVERGE_SHA ITERATION MAX_ITERATIONS BLOCKER_VALID BLOCKER_TEXT
-#   IMPL_UNCHECKED_IDS_BASE IMPL_IDS_TIP CARRIED_DROPPED_IDS (space-separated
+#   IMPL_UNCHECKED_IDS_BASE IMPL_UNCHECKED_IDS_TIP IMPL_IDS_TIP
+#   CARRIED_DROPPED_IDS (space-separated
 #   task ids) WRITE_BOUNDARY_ALL_OOB (the write-boundary classifier's
 #   all-unchecked-out-of-boundary, already in both read-back arms' env)
 #   BUILT_OUTSIDE_SPEC (true when the agent committed outside the spec folder
@@ -87,6 +89,16 @@ for id in ${IMPL_UNCHECKED_IDS_BASE:-} ${CARRIED_DROPPED_IDS:-}; do
   dropped_count=$((dropped_count + 1))
 done
 unchecked=$((unchecked + dropped_count))
+# An id unchecked at base and checked at the tip is a task this cycle
+# finished, even when it also unticked another and the counts net to zero.
+newly_ticked=false
+if [ -n "${IMPL_UNCHECKED_IDS_TIP+set}" ]; then
+  for id in ${IMPL_UNCHECKED_IDS_BASE:-}; do
+    case " ${IMPL_IDS_TIP:-} " in *" $id "*) ;; *) continue ;; esac
+    case " $IMPL_UNCHECKED_IDS_TIP " in *" $id "*) continue ;; esac
+    newly_ticked=true
+  done
+fi
 # specs/123: progress and the cap/blocker hand-off key on BUILDABLE tasks (a
 # folded review finding or a human-only line must not consume the budget or
 # hold a hand-off open). Unset means a caller that predates the buildable
@@ -142,7 +154,7 @@ elif [ "$ok" = "true" ]; then
     elif [ "$blocker_valid" = "true" ]; then
       handoff=true
       stall_reason="the agent reported a blocker: $blocker_text"
-    elif [ "$built_outside" != "true" ] && [ "$tip" -le "$base" ] \
+    elif [ "$built_outside" != "true" ] && [ "$tip" -le "$base" ] && [ "$newly_ticked" != "true" ] \
         && { [ "$all_oob" != "true" ] || [ -n "$dropped" ]; }; then
       built_nothing=true
       converged=""
