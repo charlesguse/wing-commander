@@ -865,8 +865,7 @@ def check_label_first(steps, bindir, errors):
     # MF-49: the pipeline creates and applies the label and opens the PR,
     # so the routed agent is denied those calls too, keeping issue comments.
     denied = [t.strip() for t in str(targs.get("project-deny-tools", "")).split(",")]
-    for tool in ("Bash(python3 -I .wing-commander-pipeline/.github/scripts/"
-                 "git_push.py:*)", "Bash(git push:*)", "Bash(gh label create:*)",
+    for tool in ("Bash(git push:*)", "Bash(gh label create:*)",
                  "Bash(gh issue edit:*)", "Bash(gh pr create:*)"):
         if tool not in denied:
             errors.append(f"label-first: the routed intake agent is not denied {tool} (project-deny-tools)")

@@ -269,24 +269,16 @@ runs:
         if [ -n "${PROJECT:-}" ]; then
           project_grants=""
           ws_esc="$(printf '%s' "${GITHUB_WORKSPACE:-}" | sed 's/[#&\\]/\\&/g')"
-          # ",<twin>" for each Bash entry of a list that names such a path; a
-          # denied command (project-deny-tools) needs its twin denied too.
-          ws_twins() {
-            local twin_items twin_item twin_abs
-            IFS=',' read -ra twin_items <<< "$1"
-            for twin_item in "${twin_items[@]}"; do
-              [ -n "$ws_esc" ] && [[ "$twin_item" == "Bash("* ]] || continue
-              twin_abs="$(printf '%s' "$twin_item" | sed -E "s#([^A-Za-z0-9_/.}])([.]wing-commander-pipeline/|[.]github/scripts/)#\\1${ws_esc}/\\2#g")"
-              [ "$twin_abs" = "$twin_item" ] || printf ',%s' "$twin_abs"
-            done
-          }
           IFS=',' read -ra grant_items <<< "$effective_allowed"
           for item in "${grant_items[@]}"; do
             case "$item" in
               "Bash(.specify/"*) project_grants="$project_grants,Bash($PROJECT/${item#Bash(}" ;;
               "Bash(bash .specify/"*) project_grants="$project_grants,Bash(bash $PROJECT/${item#Bash(bash }" ;;
             esac
-            project_grants="$project_grants$(ws_twins "$item")"
+            if [ -n "$ws_esc" ] && [[ "$item" == "Bash("* ]]; then
+              abs="$(printf '%s' "$item" | sed -E "s#([^A-Za-z0-9_/.}])([.]wing-commander-pipeline/|[.]github/scripts/)#\\1${ws_esc}/\\2#g")"
+              [ "$abs" = "$item" ] || project_grants="$project_grants,$abs"
+            fi
           done
           if [ -n "$project_grants" ]; then
             effective_allowed="$(compose_list "$effective_allowed$project_grants" "")"
@@ -301,8 +293,32 @@ runs:
           # The caller's own subfolder-only denies (project-deny-tools),
           # placed the same way, so no override reopens them either.
           if [ -n "${PROJECT_DENY:-}" ]; then
-            effective_disallowed="$effective_disallowed,$(compose_list "$PROJECT_DENY$(ws_twins "$PROJECT_DENY")" "")"
+            effective_disallowed="$effective_disallowed,$(compose_list "$PROJECT_DENY" "")"
           fi
+        fi
+
+        # An agent pushes through git_push.py, never raw `git push`, so a deny
+        # written for `git push` (or for all of git) is carried over to the
+        # script, whichever input it came from. After step 3, so no override
+        # reopens it, and before step 4, so the statement does not claim it.
+        push_denies=""
+        IFS=',' read -ra allowed_items <<< "$effective_allowed"
+        IFS=',' read -ra denied_items <<< "$effective_disallowed"
+        for item in "${allowed_items[@]}"; do
+          [[ "$item" == "Bash("*"/git_push.py:*)" ]] || continue
+          for deny in "${denied_items[@]}"; do
+            # Matched after its `Bash(git` prefix: Gate 80 reads the whole
+            # command in run: text as this step pushing.
+            [[ "$deny" == "Bash(git"* ]] || continue
+            deny="${deny#Bash(git}"
+            case "$deny" in
+              ':*)' | ' *)' | '*)') push_denies="$push_denies,$item" ;;
+              ' push'*) push_denies="$push_denies,${item%:\*)}${deny# push}" ;;
+            esac
+          done
+        done
+        if [ -n "$push_denies" ]; then
+          effective_disallowed="$(compose_list "$effective_disallowed$push_denies" "")"
         fi
 
         # 4. Render "shell-commands" as a complete sentence stating exactly
