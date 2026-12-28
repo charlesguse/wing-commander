@@ -234,6 +234,9 @@ def check_failed_reads():
          lambda c: c.thread("issue", 5), pl.ReadError, "(HTTP 500)"),
         ("a 403 primary rate limit", [("*issues/comments*", ("403", "API rate limit exceeded"))],
          lambda c: c.thread("issue", 5), pl.ReadError, "API rate limit exceeded"),
+        ("a named issue that was deleted is on no row of the comment list",
+         [("*issues/comments*", "[]"), ("*issues/5/comments*", ("404", "Not Found"))],
+         lambda c: c.thread("issue", 5), pl.NotFound, "(HTTP 404)"),
         ("a 404 on a named run is told apart", [("*actions/runs/7*", ("404", "Not Found"))],
          lambda c: pl.api("repos/own/repo/actions/runs/7"), pl.NotFound, "(HTTP 404)"),
         ("under 600 requests left", [("'api rate_limit --jq .resources.core.remaining'", "100")],
@@ -1177,7 +1180,7 @@ def check_parallel_reads():
     if pl.read_all([lambda n=n: n for n in range(20)]) != list(range(20)):
         problems.append("read_all: the results are not in the order of the reads")
 
-    # A long list is read a batch of pages at a time, to its short last page.
+    # A long list is read a batch of pages at a time, to its first empty one.
     rows = list(range(1450))
 
     def paged(path, paginate):
@@ -1186,6 +1189,10 @@ def check_parallel_reads():
     with _FakeReads(api=paged) as fake:
         if pl.api_pages("repos/own/repo/issues/comments?per_page=100") != rows or len(fake.calls) > 18:
             problems.append("api_pages: 1,450 rows were not read whole and in order in 18 reads or fewer")
+    # GitHub can leave a row out of a page before the last one.
+    with _FakeReads(api=lambda path, paginate: [n for n in paged(path, paginate) if n != 250]):
+        if pl.api_pages("repos/own/repo/issues/comments?per_page=100") != rows[:250] + rows[251:]:
+            problems.append("api_pages: the pages after a short one were dropped")
 
     def fail(text):
         raise pl.ReadError(text)

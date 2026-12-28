@@ -645,7 +645,8 @@ def read_all(reads):
 
 def api_pages(path):
     """A long list (`path` at per_page=100), READ_WORKERS pages at a time, up
-    to its first short page. api(path, paginate=True) reads a list in one
+    to its first empty one: GitHub can leave rows out of a page before the
+    last, so a short page is not the end. api(path, paginate=True) reads a list in one
     `gh` call, which a list of thousands would not finish in CALL_TIMEOUT."""
     out, page = [], 1
     while True:
@@ -654,9 +655,9 @@ def api_pages(path):
         for rows in batch:
             if not isinstance(rows, list):
                 raise ReadError("gh api {0}: a page is not a list".format(path))
-            out += rows
-            if len(rows) < 100:
+            if not rows:
                 return out
+            out += rows
         page += READ_WORKERS
 
 
@@ -978,7 +979,11 @@ class Collector:
                               self.repository, number), True)
                           if not is_pending_review(c)]
             else:
-                items = [(c, "issue {0}".format(number)) for c in self.comments_on("issues", number)]
+                # An issue that was deleted, moved or never existed is on no
+                # row of the list, as a quiet one is: its own read fails (FR-013).
+                rows = self.comments_on("issues", number) or api(
+                    "repos/{0}/issues/{1}/comments?per_page=100".format(self.repository, number), True)
+                items = [(c, "issue {0}".format(number)) for c in rows]
             since = self.thread_since.get(key)
             items = [(c, w) for c, w in items
                      if since is None or w == "pr-review" or parse_time(c["updated_at"]) >= since]
