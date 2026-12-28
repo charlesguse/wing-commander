@@ -3282,20 +3282,27 @@ jobs:
               if [ -n "$reason" ]; then reason="$reason — $refusal_note"; else reason="$refusal_note"; fi
             fi
           fi
-          # The transcript of the latest attempt that built nothing, if any.
-          # Its agent finished healthy, so its findings are still filed
-          # ("File findings from an attempt that built nothing"). The retry
-          # moved the cycle's transcript aside.
-          built_nothing_transcript=""
-          if [ "$built_nothing" = "true" ]; then
-            built_nothing_transcript="$RUNNER_TEMP/claude-execution-output.json"
-          elif [ "$RETRY_RAN" = "true" ] && [ "$PRIMARY_BUILT_NOTHING" = "true" ]; then
-            built_nothing_transcript="$RUNNER_TEMP/claude-execution-output-cycle.json"
+          # The transcript of each attempt that built nothing. Its agent
+          # finished healthy, so its findings are still filed ("File findings
+          # from a cycle that built nothing" and its retry twin), one per
+          # attempt: when both built nothing, neither's report is lost. The
+          # retry moved the cycle's transcript aside.
+          built_nothing_cycle_transcript=""
+          built_nothing_retry_transcript=""
+          if [ "$PRIMARY_BUILT_NOTHING" = "true" ]; then
+            built_nothing_cycle_transcript="$RUNNER_TEMP/claude-execution-output.json"
+            if [ "$RETRY_RAN" = "true" ]; then
+              built_nothing_cycle_transcript="$RUNNER_TEMP/claude-execution-output-cycle.json"
+            fi
+          fi
+          if [ "$RETRY_RAN" = "true" ] && [ "$RETRY_BUILT_NOTHING" = "true" ]; then
+            built_nothing_retry_transcript="$RUNNER_TEMP/claude-execution-output.json"
           fi
           {
             echo "ok=$ok"
             echo "built-nothing=$built_nothing"
-            echo "built-nothing-transcript=$built_nothing_transcript"
+            echo "built-nothing-cycle-transcript=$built_nothing_cycle_transcript"
+            echo "built-nothing-retry-transcript=$built_nothing_retry_transcript"
             echo "truncated=$truncated"
             echo "converged=$converged"
             echo "progressed=$progressed"
@@ -3346,9 +3353,10 @@ jobs:
       # An attempt that built nothing is judged failed (ok=false), or was
       # superseded by the retry, but its agent finished healthy: what it
       # reported (often why it stopped) is filed, never lost with the
-      # verdict. Fires beside the step above only when the retry succeeded.
-      - name: File findings from an attempt that built nothing
-        if: ${{ !cancelled() && steps.final.outcome == 'success' && steps.final.outputs.built-nothing-transcript != '' }}
+      # verdict. One step per attempt, each with its own findings cap; a
+      # defect both report is deduplicated by its fingerprint.
+      - name: File findings from a cycle that built nothing
+        if: ${{ !cancelled() && steps.final.outcome == 'success' && steps.final.outputs.built-nothing-cycle-transcript != '' }}
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-stage-findings
         with:
@@ -3356,7 +3364,23 @@ jobs:
           stage: implement
           enabled: ${{ inputs.findings-filing-enabled }}
           channel-mode: fenced-block
-          execution-output-path: ${{ steps.final.outputs.built-nothing-transcript }}
+          execution-output-path: ${{ steps.final.outputs.built-nothing-cycle-transcript }}
+          spec-dir: ${{ steps.spec.outputs.spec-dir }}
+          run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          lifecycle-issue-number: ${{ inputs.issue-number }}
+          label-prefix: ${{ inputs.findings-label-prefix }}
+          cap: ${{ inputs.findings-cap }}
+
+      - name: File findings from a retry that built nothing
+        if: ${{ !cancelled() && steps.final.outcome == 'success' && steps.final.outputs.built-nothing-retry-transcript != '' }}
+        continue-on-error: true
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-stage-findings
+        with:
+          token: ${{ env.WC_BOT_TOKEN }}
+          stage: implement
+          enabled: ${{ inputs.findings-filing-enabled }}
+          channel-mode: fenced-block
+          execution-output-path: ${{ steps.final.outputs.built-nothing-retry-transcript }}
           spec-dir: ${{ steps.spec.outputs.spec-dir }}
           run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           lifecycle-issue-number: ${{ inputs.issue-number }}

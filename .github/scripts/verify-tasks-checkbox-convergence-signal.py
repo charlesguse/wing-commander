@@ -501,25 +501,32 @@ def check_built_nothing_both_arms(steps, root):
     return failures
 
 
-BUILT_NOTHING_FINDINGS_STEP = "File findings from an attempt that built nothing"
+BUILT_NOTHING_FINDINGS_STEPS = {
+    "built-nothing-cycle-transcript": "File findings from a cycle that built nothing",
+    "built-nothing-retry-transcript": "File findings from a retry that built nothing"}
 
 
 def check_built_nothing_findings(steps, root):
-    """The shipped consolidation names the transcript of the attempt that
-    built nothing, whichever arm it was, and the filing step reads it."""
+    """The shipped consolidation names the transcript of every attempt that
+    built nothing -- both, when both did -- and each filing step reads its
+    own."""
     failures = []
-    filing = find_step(STAGE, BUILT_NOTHING_FINDINGS_STEP)
-    if (filing.get("with") or {}).get("execution-output-path") != \
-            "${{ steps.final.outputs.built-nothing-transcript }}":
-        failures.append(f"{BUILT_NOTHING_FINDINGS_STEP!r} does not read the transcript "
-                        f"{FINAL_STEP!r} names")
+    filing = {}
+    for output, name in BUILT_NOTHING_FINDINGS_STEPS.items():
+        filing[output] = find_step(STAGE, name)
+        if (filing[output].get("with") or {}).get("execution-output-path") != \
+                "${{ steps.final.outputs.%s }}" % output:
+            failures.append(f"{name!r} does not read the transcript {FINAL_STEP!r} names")
     last, moved = "claude-execution-output.json", "claude-execution-output-cycle.json"
-    for label, primary, retry_ran, retry, ok, want in (
-            ("cycle built nothing, no retry", "true", "false", "", "false", last),
-            ("cycle built nothing, retry succeeded", "true", "true", "false", "true", moved),
-            ("both built nothing", "true", "true", "true", "false", last),
-            ("cycle failed otherwise, retry built nothing", "false", "true", "true", "false", last),
-            ("nothing of the kind", "false", "false", "", "true", "")):
+    for label, primary, retry_ran, retry, ok, want_cycle, want_retry in (
+            ("cycle built nothing, no retry", "true", "false", "", "false", last, ""),
+            ("cycle built nothing, retry succeeded", "true", "true", "false", "true", moved, ""),
+            ("both built nothing", "true", "true", "true", "false", moved, last),
+            ("cycle failed otherwise, retry built nothing", "false", "true", "true", "false",
+             "", last),
+            ("cycle built nothing, retry failed otherwise", "true", "true", "false", "false",
+             moved, ""),
+            ("nothing of the kind", "false", "false", "", "true", "", "")):
         runner_temp = tempfile.mkdtemp(dir=root)
         env = {"RETRY_RAN": retry_ran, "PRIMARY_BUILT_NOTHING": primary,
                "RETRY_BUILT_NOTHING": retry}
@@ -528,18 +535,22 @@ def check_built_nothing_findings(steps, root):
         env.update({"PRIMARY_OK": ok if retry_ran == "false" else "false",
                     "RETRY_OK": ok, "ESCALATION_MODEL": "m"})
         rc, out, outputs, _ = run_step(BASH, steps[FINAL_STEP], runner_temp, env, runner_temp)
-        got = os.path.basename(outputs.get("built-nothing-transcript", ""))
         effective = retry if retry_ran == "true" else primary
-        if rc != 0 or got != want or outputs.get("built-nothing") != effective:
-            failures.append(f"{FINAL_STEP} ({label}): expected transcript {want!r} and "
-                            f"built-nothing={effective!r}, got rc={rc} {got!r} "
-                            f"{outputs.get('built-nothing')!r} {out.strip()}")
-        fires = evaluate_if(str(filing.get("if", "")), {
-            "cancelled()": False, "steps.final.outcome": "success",
-            "steps.final.outputs.built-nothing-transcript": got}, known=("steps.",))
-        if fires != bool(want):
-            failures.append(f"{BUILT_NOTHING_FINDINGS_STEP!r} ({label}): fires={fires}, "
-                            f"expected {bool(want)}")
+        if rc != 0 or outputs.get("built-nothing") != effective:
+            failures.append(f"{FINAL_STEP} ({label}): expected built-nothing={effective!r}, got "
+                            f"rc={rc} {outputs.get('built-nothing')!r} {out.strip()}")
+        for output, want in (("built-nothing-cycle-transcript", want_cycle),
+                             ("built-nothing-retry-transcript", want_retry)):
+            got = os.path.basename(outputs.get(output, ""))
+            if got != want:
+                failures.append(f"{FINAL_STEP} ({label}): expected {output}={want!r}, got "
+                                f"{got!r}; that attempt's findings are lost or misread")
+            fires = evaluate_if(str(filing[output].get("if", "")), {
+                "cancelled()": False, "steps.final.outcome": "success",
+                f"steps.final.outputs.{output}": got}, known=("steps.",))
+            if fires != bool(want):
+                failures.append(f"{BUILT_NOTHING_FINDINGS_STEPS[output]!r} ({label}): "
+                                f"fires={fires}, expected {bool(want)}")
     return failures
 
 
