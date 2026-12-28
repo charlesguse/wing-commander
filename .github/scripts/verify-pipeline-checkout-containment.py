@@ -120,45 +120,57 @@ def check_tool_args(data, errors):
 
 
 def check_push_deny(errors):
-    """A deny written for `git push` also denies git_push.py, the script an
-    agent pushes with, by its relative path and its absolute twin."""
+    """A deny a `git push` can match also denies git_push.py, the script an
+    agent pushes with, whatever form the script is granted in."""
     form = "Bash(python3 -I {}.wing-commander-pipeline/.github/scripts/git_push.py{})"
-    grant = "Read," + form.format("", ":*")
-    whole = [form.format("", ":*")]
+    script = form.format("", ":*")
+    full = ["Bash(*python*git_push.py*)"]
+    whole = full + [script]
     twins = whole + [form.format(WS + "/", ":*")]
+
+    def narrowed(*tails):
+        return [f"Bash(*python*git_push.py{t})" for t in tails]
+
+    for deny, want in (
+            ("Bash(git push:*)", whole), ("Bash(git push *)", whole), ("Bash(git push*)", whole),
+            ("Bash(git:*)", whole), ("Bash(git *)", whole), ("Bash(git p*)", whole),
+            ("Bash(*git push*)", whole), ("Bash(*git *)", whole), ("Bash(*push*)", whole),
+            ("Bash(git push)", narrowed("")),
+            ("Bash(git push origin main)", narrowed(" origin main")),
+            ("Bash(git push origin main:*)", narrowed(" origin main", " origin main *")),
+            ("Bash(git * main)", narrowed("* main")),
+            ("Bash(git * main:*)", narrowed("* main", "* main *")),
+            ("Bash(git p* origin main*)", narrowed("* origin main*")),
+            ("Bash(*push origin main*)", narrowed(" origin main*")),
+            # No push matches these, or they reach the script as written.
+            ("Bash(git pull:*),Bash(git stash push:*),Bash(git add:*)", []),
+            ("Bash(python3 x:*),Bash(g:*),Bash(*main*),Bash(git -C *)", [])):
+        got = [e for e in compose("Read," + script, "", "disallowed-tools", EXTRA_DISALLOWED=deny)
+               if "git_push.py" in e]
+        if sorted(got) != sorted(want):
+            errors.append(f"tool_args deny {deny}: script denies {got}, expected {want}")
+
+    deny = "Bash(git push:*)"
     for label, project, inputs, want in (
-            ("project-deny-tools", "ideas/alpha", {"PROJECT_DENY": "Bash(git push:*)"}, twins),
+            ("project-deny-tools", "ideas/alpha", {"PROJECT_DENY": deny}, twins),
             ("project-deny-tools over an extra-allowed script", "ideas/alpha",
-             {"PROJECT_DENY": "Bash(git push:*)", "EXTRA_ALLOWED": whole[0]}, twins),
-            ("extra-disallowed-tools", "", {"EXTRA_DISALLOWED": "Bash(git push:*)"}, whole),
-            ("extra-disallowed-tools", "", {"EXTRA_DISALLOWED": "Bash(git push *)"}, [form.format("", " *")]),
-            ("extra-disallowed-tools", "", {"EXTRA_DISALLOWED": "Bash(git push origin main:*)"},
-             [form.format("", " origin main:*")]),
-            ("disallowed-tools-override", "", {"DISALLOWED_OVERRIDE": "Bash(git:*)"}, whole),
-            ("always-deny-tools", "", {"ALWAYS_DENY": "Bash(git push:*)"}, whole),
-            ("a wildcard deny", "", {"EXTRA_DISALLOWED": "Bash(*git push*)"}, [form.format("", "*")]),
-            ("a wildcard deny", "", {"EXTRA_DISALLOWED": "Bash(git p*)"}, whole),
-            ("an exact deny", "", {"EXTRA_DISALLOWED": "Bash(git push)"}, [form.format("", "")]),
-            ("a deny of another command", "", {"EXTRA_DISALLOWED": "Bash(git pull:*),Bash(python3 x:*)"}, []),
-            ("a space-star script grant", "",
-             {"ALLOWED_OVERRIDE": form.format("", " *"), "EXTRA_DISALLOWED": "Bash(git push:*)"}, whole),
-            ("an exact script grant", "",
-             {"ALLOWED_OVERRIDE": form.format("", ""), "EXTRA_DISALLOWED": "Bash(git push:*)"}, whole),
+             {"PROJECT_DENY": deny, "EXTRA_ALLOWED": script}, twins),
+            ("root project-deny-tools", "", {"PROJECT_DENY": deny}, []),
+            ("disallowed-tools-override", "", {"DISALLOWED_OVERRIDE": deny}, whole),
+            ("always-deny-tools", "", {"ALWAYS_DENY": deny}, whole),
             ("a narrowed script grant", "",
-             {"ALLOWED_OVERRIDE": form.format("", " origin:*"), "EXTRA_DISALLOWED": "Bash(git push:*)"}, whole),
-            ("a grant of every command", "",
-             {"ALLOWED_OVERRIDE": "Bash", "EXTRA_DISALLOWED": "Bash(git push:*)"}, ["Bash(*git_push.py*)"]),
-            ("a grant wide enough to run the script", "",
-             {"ALLOWED_OVERRIDE": "Bash(python3:*)", "EXTRA_DISALLOWED": "Bash(git push origin main:*)"},
-             ["Bash(*git_push.py origin main*)"]),
-            ("a grant that cannot run the script", "",
-             {"ALLOWED_OVERRIDE": "Bash(cat:*)", "EXTRA_DISALLOWED": "Bash(git push:*)"}, []),
-            ("no push deny", "", {"EXTRA_DISALLOWED": "Bash(git add:*)"}, []),
-            ("root project-deny-tools", "", {"PROJECT_DENY": "Bash(git push:*)"}, [])):
-        got = [e for e in compose(grant, project, "disallowed-tools", **inputs) if "git_push.py" in e
-               and "--no-veri" not in e]
+             {"ALLOWED_OVERRIDE": form.format("", " origin:*"), "EXTRA_DISALLOWED": deny},
+             full + [form.format("", " origin:*")]),
+            ("a grant that does not name the script", "",
+             {"ALLOWED_OVERRIDE": "Bash(python3 .wing-commander-pipeline/.github/scripts/*)",
+              "EXTRA_DISALLOWED": deny}, full),
+            ("a grant of every command", "", {"ALLOWED_OVERRIDE": "Bash", "EXTRA_DISALLOWED": deny}, full)):
+        got = [e for e in compose("Read," + script, project, "disallowed-tools", **inputs) if "git_push.py" in e]
         if sorted(got) != sorted(want):
             errors.append(f"tool_args {label} {inputs}: script denies {got}, expected {want}")
+    statement = ",".join(compose("Bash(cat:*)," + script, "", "shell-commands", EXTRA_DISALLOWED=deny))
+    if "git_push.py" in statement or "`cat`" not in statement:
+        errors.append(f"tool_args: the statement claims a denied push: {statement}")
 
 
 def check_workflows(errors):
