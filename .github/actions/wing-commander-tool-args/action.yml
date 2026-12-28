@@ -604,6 +604,11 @@ runs:
           write_paths_statement="This run's agent may not write: $write_paths_list."
         fi
 
+        # The pipeline scripts an agent runs are granted by a relative path,
+        # so no folder anywhere may hold a second copy. The glob above covers
+        # every depth of the workspace; this one covers the rest of the disk.
+        write_paths_glob_denies="$write_paths_glob_denies,Edit(//**/.wing-commander-pipeline/**)"
+
         # Appended to effective_disallowed AFTER compose_list's own
         # explicit-allow subtraction above (step 3), so neither
         # extra-allowed-tools nor disallowed-tools-override can silently

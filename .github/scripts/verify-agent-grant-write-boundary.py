@@ -31,7 +31,7 @@ step's own denies (`default-disallowed-tools`, `always-deny-tools`, or
 4. Root denies (FR-008): rendering `wing-commander-tool-args` for a root
    lifecycle (empty project) with a `no-write-paths` that omits a protected
    path still yields `Edit(<path>**)` and `Write(<path>**)` for all three,
-   once each.
+   once each, and denies a pipeline checkout path outside the workspace.
 5. Filing label (FR-005, bl-cd9207b6): no step that calls the
    `wing-commander-act-file-issue` composite passes `label: spec-request`.
    The deterministic new-spec filing step files a `spec-proposal`; only the
@@ -114,6 +114,7 @@ PR_LABEL_WRITES = ("gh pr edit",)
 PR_CREATE = "gh pr create"
 PR_CREATE_DENIES = ("Bash(gh pr create*--label*)", "Bash(gh pr create*-l *)",
                     "Bash(gh pr create*-l?*)")
+PIPELINE_ANYWHERE = "Edit(//**/.wing-commander-pipeline/**)"
 PROTECTED_PATHS = (".claude/", ".git/", ".wing-commander-pipeline/")
 
 
@@ -378,6 +379,10 @@ def check_root_denies(action_path):
                     out.append(f"(4 root) root lifecycle with no-write-paths="
                                f"{nwp!r}: {want} appears {n} times in "
                                f"disallowed-tools, expected exactly once.")
+        if PIPELINE_ANYWHERE not in denied:
+            out.append(f"(4 root) root lifecycle with no-write-paths={nwp!r}: "
+                       f"{PIPELINE_ANYWHERE} is missing from "
+                       f"disallowed-tools.")
     return out
 
 
