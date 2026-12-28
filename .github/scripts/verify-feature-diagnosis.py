@@ -819,7 +819,8 @@ def check_backlog_line(problems):
     # Several workflows: a state no one of them is known to hold names them
     # all, and a feature whose newest runs succeeded is not told as failing now.
     many = dict(fx["entry"], workflows=[{"file": "a.yml", "cadence": "event"}, {"file": "ci.yml", "cadence": "event"}])
-    a_runs = {"actions/workflows/a.yml/runs": {"workflow_runs": [dict(all_runs[2], id=8)]}}
+    a_runs = {"actions/workflows/a.yml/runs": {"workflow_runs": [dict(all_runs[2], id=8)]},
+              "actions/runs/8/jobs": {"jobs": []}}
     for state, runs, text in (("quiet", {}, "demo (`a.yml, ci.yml`) is quiet"), ("unreadable", {}, "demo (`a.yml, ci.yml`) is unreadable"),
                               ("failing", {}, "demo (`ci.yml`) is failing"), ("failing", green, "demo (`a.yml, ci.yml`) is failing")):
         ev = fd.gather_one(many, dict(due, state=state), "own/repo", now, stub_gh(dict(fx["responses"], **dict(a_runs, **runs))))
