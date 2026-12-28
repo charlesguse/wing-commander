@@ -1179,6 +1179,14 @@ def check_run_list_cost():
             except pl.ReadError as exc:
                 if fits:
                     problems.append("run list cost: {0} late runs failed the read: {1}".format(late, exc))
+    # A run shifted onto two pages while the list is read counts once.
+    def repeating(path, paginate):
+        rows = _RunList(runs[:5])(path, paginate)
+        return rows + rows[-1:] if paginate else rows
+    with _FakeReads(api=repeating):
+        got = pl.Collector("own/repo", "2026-11-10T12:00:00Z").workflow_runs(".github/workflows/wrap.yml")
+    if len(got) != len({r["id"] for r in got}):
+        problems.append("run list cost: a run listed on two pages is counted twice")
     # More runs in one second than the API lists is a failed read, never a partial list.
     crowd = [(n, start + second) for n in range(pl.RUN_CAP + 1)]
     with _FakeReads(api=_RunList(crowd)):
