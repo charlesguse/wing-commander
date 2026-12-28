@@ -4102,6 +4102,9 @@ jobs:
       # research.md D6), as needs.select.outputs.round does across runs.
       round: ${{ steps.pr.outputs.round }}
       reviewed-sha: ${{ steps.checkout-pr.outputs.head-sha }}
+      # review-fixup-publish's own kill-switch re-check records the PR's
+      # base in its stop marker, as this job's does (spec 145 FR-010).
+      base-sha: ${{ steps.checkout-pr.outputs.base-sha }}
       fixup-head-sha: ${{ steps.fixup-bundle.outputs.head-sha }}
     # specs/121-board-backlog-line-items: empty for an issue item; a
     # Maintenance backlog line's id otherwise -- see
@@ -5530,9 +5533,35 @@ jobs:
           # (fixer)" above in this file.
           gate-job-result: ${{ needs.gate-suite-review-fixup.result }}
 
+      # spec 145 FR-010: the kill switch, re-checked here before this job's
+      # own durable action, as review re-checks it before its own -- the
+      # switch can be set between review's check and this push.
+      - name: Re-check kill switch and stop requests before any durable action
+        id: killswitch-recheck
+        if: steps.gate-suite-review-fixup.outputs.outcome == 'pass'
+        uses: ./.wc-pristine-repo/.github/actions/wing-commander-board-stop-check
+        with:
+          token: ${{ env.WC_BOT_TOKEN }}
+          cancel-token: ${{ github.token }}
+          bot-login: ${{ steps.ctx.outputs.bot-slug }}[bot]
+          issue-number: ${{ needs.select.outputs.issue-number || inputs.directed-issue }}
+          initial-paused: ${{ vars.WING_COMMANDER_BOARD_LOOP_PAUSED == 'true' }}
+          marker-branch: ${{ needs.review.outputs.branch }}
+          marker-base-sha: ${{ needs.review.outputs.base-sha }}
+
+      # specs/097-recorded-stop-point FR-014 -- see "Record the stand-down
+      # (review)" above in this file.
+      - name: Record the stand-down (review-fixup)
+        if: steps.gate-suite-review-fixup.outputs.outcome == 'pass' && steps.killswitch-recheck.outputs.paused == 'true'
+        env:
+          STOP_CAUSE_PHRASE: ${{ steps.killswitch-recheck.outputs.stop-cause-phrase }}
+        run: |
+          set -uo pipefail
+          echo "board-loop: $STOP_CAUSE_PHRASE found immediately before review-fixup-publish's durable action -- standing down without acting." >> "$GITHUB_STEP_SUMMARY"
+
       - name: Hold a workflow-file follow-up for a maintainer (review-fixup)
         id: push-hold
-        if: steps.gate-suite-review-fixup.outputs.outcome == 'pass'
+        if: steps.gate-suite-review-fixup.outputs.outcome == 'pass' && steps.killswitch-recheck.outputs.paused != 'true'
         env:
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
           ISSUE_NUMBER: ${{ needs.select.outputs.issue-number || inputs.directed-issue }}

@@ -524,6 +524,13 @@ jobs:
         # no Docker: the same opt-out, for the same reason, as the implement
         # job's own container env below (#989).
         WC_GATE_SUITE_DOCKERLESS: "true"
+    # The implement job's group (spec 145 FR-010), so the suite never runs
+    # while another run of this spec's cycle can push to the spec branch. A
+    # job replaced while pending leaves no verdict, which the implement job
+    # reads as a failure, never as a pass.
+    concurrency:
+      group: wing-commander-${{ inputs.spec-dir }}
+      cancel-in-progress: false
     permissions:
       contents: read
     # ready is 'true' only when the suite can actually run here: the

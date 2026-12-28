@@ -80,8 +80,8 @@ No setup tasks: the reading this phase used to list is guidance above (see "Befo
 
 **Independent Test**: guards gate fails on a job missing any guard; kill switch set before review-fixup publish stops it.
 
-- [ ] T019 [US4] Add the missing concurrency group, lifecycle `if:` and kill-switch re-check to spec 095's gate-suite and publish jobs in `.github/workflows/implement.yml` and `.github/workflows/board-loop.yml` (review-fixup publish job re-checks the kill switch before publishing), using the T003 composite (FR-010).
-- [ ] T020 [US4] Extend the guard gate found in T002 (or `verify-gate-suite-credential-free.py` if none fits) to fail naming the job and missing guard for every job in `wc_gate_suite_sites.SITES` and every publish job, with a self-test per guard (FR-011).
+- [x] T019 [US4] Add the missing concurrency group, lifecycle `if:` and kill-switch re-check to spec 095's gate-suite and publish jobs in `.github/workflows/implement.yml` and `.github/workflows/board-loop.yml` (review-fixup publish job re-checks the kill switch before publishing), using the T003 composite (FR-010).
+- [x] T020 [US4] Extend the guard gate found in T002 (or `verify-gate-suite-credential-free.py` if none fits) to fail naming the job and missing guard for every job in `wc_gate_suite_sites.SITES` and every publish job, with a self-test per guard (FR-011).
 
 ---
 
