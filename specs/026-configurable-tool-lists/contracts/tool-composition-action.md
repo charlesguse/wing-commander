@@ -55,6 +55,10 @@ run with a clear error if the inputs conflict (FR-010).
      where `explicit_allow` is `extra-allowed` (append mode) or the full
      `allowed-tools-override` list (override mode) — never
      `default-allowed-tools`.
+   - A deny that covers `git push`, from any input, `always-deny-tools`
+     included, also denies `git_push.py`, the script a stage agent pushes
+     with, wherever the composed allowed list can run it. A narrower deny
+     (`Bash(git push origin main:*)`) carries over in its narrower form.
 3. **Deduplicate and join**: split each composed set on `,`, trim
    whitespace, drop exact-duplicate entries (edge case: same tool named
    twice collapses to one), rejoin with `,` preserving first-seen order for

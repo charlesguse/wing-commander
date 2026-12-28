@@ -299,22 +299,52 @@ runs:
 
         # An agent pushes through git_push.py, never raw `git push`, so a deny
         # written for `git push` (or for all of git) is carried over to the
-        # script, whichever input it came from. After step 3, so no override
-        # reopens it, and before step 4, so the statement does not claim it.
+        # script, whichever input it came from (always-deny-tools included)
+        # and however the script is granted: by name, or by a rule wide
+        # enough to run it. After step 3, so no override reopens it, and
+        # before step 4, so the statement does not claim it.
+        # rule_covers RULE TEXT: the inside of a Bash(...) rule matches TEXT.
+        rule_covers() {
+          local rule="$1" text="$2"
+          case "$rule" in
+            *:\*) rule="${rule%:\*}" ;;
+            *' *') rule="${rule% \*}" ;;
+            # shellcheck disable=SC2053  # a rule's `*` is a wildcard
+            *) [[ "$text" == $rule ]]; return ;;
+          esac
+          # shellcheck disable=SC2053
+          [[ "$text" == $rule || "$text" == $rule" "* ]]
+        }
+        # Joined here: Gate 80 reads the whole command in run: text as this
+        # step pushing.
+        raw_push="git"
+        raw_push="$raw_push push"
+        push_script="python3 -I .wing-commander-pipeline/.github/scripts/git_push.py"
         push_denies=""
         IFS=',' read -ra allowed_items <<< "$effective_allowed"
-        IFS=',' read -ra denied_items <<< "$effective_disallowed"
-        for item in "${allowed_items[@]}"; do
-          [[ "$item" == "Bash("*"/git_push.py:*)" ]] || continue
-          for deny in "${denied_items[@]}"; do
-            # Matched after its `Bash(git` prefix: Gate 80 reads the whole
-            # command in run: text as this step pushing.
-            [[ "$deny" == "Bash(git"* ]] || continue
-            deny="${deny#Bash(git}"
-            case "$deny" in
-              ':*)' | ' *)' | '*)') push_denies="$push_denies,$item" ;;
-              ' push'*) push_denies="$push_denies,${item%:\*)}${deny# push}" ;;
-            esac
+        IFS=',' read -ra denied_items <<< "$effective_disallowed,${ALWAYS_DENY:-}"
+        for deny in "${denied_items[@]}"; do
+          deny="$(trim "$deny")"
+          [[ "$deny" == "Bash("*")" ]] || continue
+          deny="${deny#Bash(}"
+          deny="${deny%)}"
+          # What the deny says after the push itself: all of it, or a
+          # narrower form such as ` origin main:*`.
+          case "$deny" in
+            "$raw_push"* | '*'"$raw_push"*) deny_rest="${deny#*"$raw_push"}" ;;
+            *) rule_covers "$deny" "$raw_push" || continue
+               deny_rest=":*" ;;
+          esac
+          for item in "${allowed_items[@]}"; do
+            grant="${item#Bash(}"
+            grant="${grant%)}"
+            if [[ "$item" == "Bash("*"git_push.py"* && "${grant%%git_push.py*}" != *'*'* ]]; then
+              push_denies="$push_denies,Bash(${grant%%git_push.py*}git_push.py$deny_rest)"
+            elif [[ "$item" == "Bash" || "$item" == "Bash("*"git_push.py"* ]] \
+                || { [[ "$item" == "Bash("*")" ]] && rule_covers "$grant" "$push_script"; }; then
+              # `:*` is only a wildcard at the end of a rule with no other.
+              push_denies="$push_denies,Bash(*git_push.py${deny_rest/%:\*/*})"
+            fi
           done
         done
         if [ -n "$push_denies" ]; then

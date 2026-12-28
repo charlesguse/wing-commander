@@ -22,11 +22,14 @@ and Gate 121 fails on another module that spells the grant regex.
 import re
 
 # The grant regex's own escaped spelling of the entry; Gate 121's check
-# also fails on a module outside this one that spells it (a pasted copy
-# of PUSH_GRANT_RE, as Gate 80 held until #889).
-PUSH_GRANT_TOKEN = (r"Bash\((?:git push|python3 -I [^\s,]*"
-                    r"\.wing-commander-pipeline/\.github/scripts/git_push\.py)"
-                    r":\*\)")
+# also fails on a module outside this one that spells it, or spells either
+# entry alone (a pasted copy of PUSH_GRANT_RE, as Gate 80 held until #889).
+_RAW_PUSH = r"git push"
+_SCRIPT_PUSH = (r"python3 -I [^\s,]*"
+                r"\.wing-commander-pipeline/\.github/scripts/git_push\.py")
+PUSH_GRANT_TOKEN = rf"Bash\((?:{_RAW_PUSH}|{_SCRIPT_PUSH}):\*\)"
+PUSH_GRANT_SPELLINGS = (PUSH_GRANT_TOKEN, rf"Bash\({_RAW_PUSH}:\*\)",
+                        rf"Bash\({_SCRIPT_PUSH}:\*\)")
 PUSH_GRANT_RE = re.compile(r"(?:^|,)\s*" + PUSH_GRANT_TOKEN + r"\s*(?:,|$)")
 ALLOWED_TOOLS_REF_RE = re.compile(r"steps\.([\w-]+)\.outputs\.allowed-tools")
 INLINE_ALLOWED_TOOLS_RE = re.compile(r"--allowedTools\s+\"([^\"]*)\"")
