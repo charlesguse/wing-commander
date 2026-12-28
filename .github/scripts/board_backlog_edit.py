@@ -17,6 +17,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import board_backlog_lines as bbl  # noqa: E402
+import wc_json_lines  # noqa: E402
 
 APPLIED = "applied"
 STAND_DOWN = "stand_down"
@@ -61,7 +62,7 @@ def gh_comments(issue):
     """The issue's comments, as the REST API returns them."""
     out = _gh(["api", _issue_path(issue) + "/comments", "--paginate", "--jq",
                '.[] | {created_at, body: (.body // ""), user: {login: .user.login, type: .user.type}}'])
-    return [json.loads(row) for row in out.splitlines() if row.strip()]
+    return wc_json_lines.parse(out)
 
 
 def newest_marker(comments, line_id, bot_login=None):

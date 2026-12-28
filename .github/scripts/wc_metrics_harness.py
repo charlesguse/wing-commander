@@ -33,6 +33,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import wc_json_lines  # noqa: E402
 from wc_shell_harness import (ensure_jq, find_step, resolve_bash,  # noqa: E402
                               run_step)
 
@@ -401,8 +402,7 @@ def read_branch_state(repo):
     return {
         "records": [ln for ln in (records or "").splitlines() if ln.strip()],
         "sweep_state": json.loads(state) if state else None,
-        "unpersisted": [json.loads(ln) for ln in (ledger or "").splitlines()
-                        if ln.strip()],
+        "unpersisted": wc_json_lines.parse(ledger),
         "commits": commits,
     }
 

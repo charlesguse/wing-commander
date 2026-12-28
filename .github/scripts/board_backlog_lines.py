@@ -1138,6 +1138,7 @@ def release_attempt(issue, line_id, run=None, repository=None, sleep=None, close
     import subprocess
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import board_item_marker as bim
+    import wc_json_lines
     run = run or subprocess.run
     repository = repository or os.environ.get("GITHUB_REPOSITORY", "")
     branch = branch_for(issue, line_id)
@@ -1152,7 +1153,7 @@ def release_attempt(issue, line_id, run=None, repository=None, sleep=None, close
                   branch, line_id, (proc.stderr or "").strip()), file=sys.stderr)
         return None
     try:
-        prs = [json.loads(row) for row in (proc.stdout or "").splitlines() if row.strip()]
+        prs = wc_json_lines.parse(proc.stdout)
     except ValueError:
         print("::error::board_backlog_lines: unreadable pull request list for {0}.".format(branch),
               file=sys.stderr)
