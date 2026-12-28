@@ -72,7 +72,7 @@ on:
         # being spent to avoid the expensive one.
         default: 180
       escalation-model:
-        description: "Model for the one-tier-up retry after a failed attempt (constitution II escalation default)"
+        description: "Model for the one-tier-up retry after a failed attempt (constitution II escalation default). A cycle already on this model is retried on it once if it built nothing"
         type: string
         required: false
         default: claude-opus-5-5
@@ -3500,6 +3500,8 @@ jobs:
       # An attempt that built nothing stalls here even at the iteration
       # cap, where the lifecycle issue must list the unfinished tasks (specs/123
       # FR-015), so its reason carries the list the cap hand-off would post.
+      # The list is cut at whole lines: GitHub refuses a comment over 65536
+      # characters, which would lose the reason and the restart runbook too.
       - name: Extract agent final message
         id: agentmsg
         if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.guard.outputs.skip != 'true' && steps.final.outputs.ok == 'false'
@@ -3510,6 +3512,11 @@ jobs:
           REMAINING: ${{ steps.final.outputs.remaining }}
         run: |
           if [ "$BUILT_NOTHING" = "true" ] && [ -n "$REMAINING" ]; then
+            REMAINING=$(printf '%s\n' "$REMAINING" | LC_ALL=C awk '
+              { size += length($0) + 3 }
+              size > 50000 { left++; next }
+              { print }
+              END { if (left) printf "(%d more not shown: see tasks.md)\n", left }')
             REASON=$(printf '%s\n\n**Still unchecked**:\n\n````markdown\n%s\n````' "$REASON" "$REMAINING")
           fi
           file="$RUNNER_TEMP/claude-execution-output.json"

@@ -71,7 +71,8 @@ Checks (on implement.yml's `implement` job):
   tasks     the stall diagnostics list the unchecked tasks when the
             consolidated outcome says an attempt built nothing (specs/123
             FR-015: that stalls here even at the iteration cap), and no
-            other failure's do.
+            other failure's do. A list too long for one GitHub comment is
+            cut at a whole line and says how many tasks it leaves out.
 
 Usage: verify-implement-retry-leg-guards.py [--root DIR]
        verify-implement-retry-leg-guards.py --self-test
@@ -490,8 +491,12 @@ def check_tasks(doc):
         if env.get(name) != "${{ steps.final.outputs.%s }}" % output:
             errs.append("tasks: {0!r} does not read steps.final.outputs.{1} as {2}".format(
                 EXTRACT_STEP, output, name))
-    items = "- [ ] T012 write a\n- [ ] T015 write b"
-    for built_nothing, want in (("true", True), ("false", False), ("", False)):
+    short = ["- [ ] T012 write a", "- [ ] T015 write b"]
+    # 87 long tasks, the size of spec 062's own list: over GitHub's limit.
+    long = ["- [ ] T{0:03d} {1}".format(n, "x" * 940) for n in range(1, 88)]
+    for built_nothing, lines, want in (("true", short, True), ("false", short, False),
+                                       ("", short, False), ("true", long, None)):
+        items = "\n".join(lines)
         with tempfile.TemporaryDirectory() as workdir, \
                 tempfile.TemporaryDirectory() as runner_temp:
             given = {"REASON": "why-failed", "BUILT_NOTHING": built_nothing, "REMAINING": items}
@@ -504,7 +509,16 @@ def check_tasks(doc):
                     reason = json.load(fh).get("reason") or ""
             except (OSError, ValueError):
                 reason = ""
-        if rc != 0 or not reason.startswith("why-failed") or (items in reason) != want:
+        if want is None:
+            shown = [ln for ln in reason.splitlines() if ln.startswith("- [ ]")]
+            if rc != 0 or not reason.startswith("why-failed") or len(reason) > 55000 or \
+                    not shown or shown != lines[:len(shown)] or \
+                    "({0} more not shown".format(len(lines) - len(shown)) not in reason:
+                errs.append("tasks: a list over GitHub's comment limit must be cut at a whole "
+                            "line, with the number left out (rc={0}): {1} characters, {2} of {3} "
+                            "tasks {4}".format(rc, len(reason), len(shown), len(lines),
+                                               log[-200:]))
+        elif rc != 0 or not reason.startswith("why-failed") or (items in reason) != want:
             errs.append("tasks: with built-nothing={0!r} the stall reason must {1} the "
                         "unchecked tasks (rc={2}): {3!r} {4}".format(
                             built_nothing, "list" if want else "not list", rc, reason,
@@ -724,7 +738,12 @@ def self_test(root):
         s = next(x for x in doc["jobs"][JOB]["steps"] if x.get("name") == EXTRACT_STEP)
         s["run"] = s["run"].replace('[ "$BUILT_NOTHING" = "true" ]', "true", 1)
 
-    doc_cases = [("the empty attempt's stall lists no tasks", extract_lists_no_tasks, "tasks:"),
+    def extract_unbounded_list(doc):
+        s = next(x for x in doc["jobs"][JOB]["steps"] if x.get("name") == EXTRACT_STEP)
+        s["run"] = s["run"].replace("size > 50000", "size < 0", 1)
+
+    doc_cases = [("the task list is not cut to fit a comment", extract_unbounded_list, "tasks:"),
+                 ("the empty attempt's stall lists no tasks", extract_lists_no_tasks, "tasks:"),
                  ("every stall lists the tasks", extract_always_lists, "tasks:"),
                  ("agent-started most-recent-wins", output_most_recent, "output:"),
                  ("commits-published/push-ok most-recent-wins", published_most_recent, "published:"),
