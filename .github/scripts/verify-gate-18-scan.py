@@ -9,8 +9,8 @@ passes its first page - silently (spec 036, issue #182).
 
 What a safe filter prints is one JSON value a line, and a Python reader can
 still break it: str.splitlines() also splits at U+2028, U+2029 and U+0085,
-which JSON allows raw inside a string. One changed file holding a U+2028
-stopped the merge evidence audit for 27 days. wc_json_lines.parse() is the
+which JSON allows raw inside a string. Changed files holding a U+2028
+stopped the merge evidence audit from 2026-12-21. wc_json_lines.parse() is the
 one home for that read, and a script that parses each line of a
 .splitlines() as JSON fails here.
 
@@ -143,8 +143,9 @@ def json_line_readers(tree):
             names = {n.id for n in ast.walk(loop.target) if isinstance(n, ast.Name)}
             for call in (n for part in body for n in ast.walk(part) if isinstance(n, ast.Call) and n.args):
                 arg = call.args[0]
-                if isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute):
-                    arg = arg.func.value  # line.strip()
+                if (isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute)
+                        and arg.func.attr in ("strip", "lstrip", "rstrip")):
+                    arg = arg.func.value  # still the whole line
                 if (isinstance(call.func, ast.Attribute) and call.func.attr == "loads"
                         and isinstance(arg, ast.Name) and arg.id in names):
                     yield call.lineno

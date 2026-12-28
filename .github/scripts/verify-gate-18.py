@@ -229,6 +229,12 @@ CASES = [
      {".github/scripts/foo.py": "for r in body.splitlines():\n    json.loads(r[len(PREFIX):])\n"
                                 "rows = wc_json_lines.parse(out)\n"},
      False, ()),
+
+    ("a splitlines() loop that parses what a method makes of the line -- the "
+     "part after a prefix, or the file it names: not the line itself",
+     {".github/scripts/foo.py": "for r in body.splitlines():\n    json.loads(r.removeprefix(PREFIX))\n"
+                                "for p in map(Path, out.splitlines()):\n    json.loads(p.read_text())\n"},
+     False, ()),
 ]
 
 
