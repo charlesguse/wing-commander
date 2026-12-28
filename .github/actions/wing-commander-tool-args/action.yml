@@ -307,6 +307,9 @@ runs:
         # step pushing.
         raw_push="git"
         raw_push="$raw_push push"
+        # By its path in the pipeline checkout, so a command that names this
+        # repository's own copy of the file (to read or commit it) still runs.
+        push_script="*python*.wing-commander-pipeline/.github/scripts/git_push.py"
         push_denies=""
         IFS=',' read -ra denied_items <<< "$effective_disallowed,${ALWAYS_DENY:-}"
         for deny in "${denied_items[@]}"; do
@@ -333,9 +336,9 @@ runs:
           case "$rest" in
             ' *') rest="*" ;;
             # A final ` *` also matches nothing, as `:*` does.
-            *' *') push_denies="$push_denies,Bash(*python*git_push.py${rest% \*})" ;;
+            *' *') push_denies="$push_denies,Bash($push_script${rest% \*})" ;;
           esac
-          push_denies="$push_denies,Bash(*python*git_push.py$rest)"
+          push_denies="$push_denies,Bash($push_script$rest)"
           # Denied in full: the script's own grants too, which is the form
           # the statement subtracts.
           if [ "$rest" = "*" ]; then

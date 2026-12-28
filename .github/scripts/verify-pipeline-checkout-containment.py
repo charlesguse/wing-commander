@@ -28,6 +28,7 @@ Checks:
 
 Exit 0 when everything behaves; 1 otherwise.
 """
+import fnmatch
 import json
 import os
 import re
@@ -124,12 +125,13 @@ def check_push_deny(errors):
     agent pushes with, whatever form the script is granted in."""
     form = "Bash(python3 -I {}.wing-commander-pipeline/.github/scripts/git_push.py{})"
     script = form.format("", ":*")
-    full = ["Bash(*python*git_push.py*)"]
+    path = "*python*.wing-commander-pipeline/.github/scripts/git_push.py"
+    full = [f"Bash({path}*)"]
     whole = full + [script]
     twins = whole + [form.format(WS + "/", ":*")]
 
     def narrowed(*tails):
-        return [f"Bash(*python*git_push.py{t})" for t in tails]
+        return [f"Bash({path}{t})" for t in tails]
 
     for deny, want in (
             ("Bash(git push:*)", whole), ("Bash(git push *)", whole), ("Bash(git push*)", whole),
@@ -168,6 +170,17 @@ def check_push_deny(errors):
         got = [e for e in compose("Read," + script, project, "disallowed-tools", **inputs) if "git_push.py" in e]
         if sorted(got) != sorted(want):
             errors.append(f"tool_args {label} {inputs}: script denies {got}, expected {want}")
+    # Matched as Claude Code does, `*` standing for any text: running
+    # the script is denied, and a command that only names the file is not.
+    denies = [e[len("Bash("):-1] for e in compose(script, "", "disallowed-tools", EXTRA_DISALLOWED=deny)
+              if e.startswith("Bash(*")]
+    run = form.format("", "")[len("Bash("):-1]
+    for command, want in (
+            (run, True), (run + " origin HEAD", True), (run.replace("-I ", f"-I {WS}/"), True),
+            ("python3 -I .wing-commander-pipeline/.github/scripts/git_read.py log -- .github/scripts/git_push.py", False),
+            ('git commit -m "python: reword git_push.py"', False)):
+        if any(fnmatch.fnmatchcase(command, d) for d in denies) != want:
+            errors.append(f"tool_args deny {deny}: `{command}` should {'' if want else 'not '}be denied by {denies}")
     statement = ",".join(compose("Bash(cat:*)," + script, "", "shell-commands", EXTRA_DISALLOWED=deny))
     if "git_push.py" in statement or "`cat`" not in statement:
         errors.append(f"tool_args: the statement claims a denied push: {statement}")
