@@ -182,7 +182,14 @@ elif [ "${#bound[@]}" -gt 0 ] && [ "$elapsed" -ge "$suite_seconds" ] \
      && { [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ] || [ "$rc" -eq 143 ]; }; then
   # 143: BusyBox's timeout reports the TERM it sent, not 124.
   first="$(grep -m1 -E '^(FAIL|ERROR)\b' "$log" | cut -c1-400)"
-  write_verdict fail "$rc" "$head_sha" "gate suite did not finish within its time budget (${suite_seconds}s); stopped${first:+; first failure before the stop: $first}"
+  # The retry leg's budget is its own (spec 145 FR-008): its reason names
+  # the leg, the minutes and the timeout, so it never reads as a skip.
+  if [ "$site" = "implement-retry" ]; then
+    stop_reason="retry-leg suite exceeded its ${suite_minutes}-minute budget (timeout)"
+  else
+    stop_reason="gate suite did not finish within its time budget (${suite_seconds}s)"
+  fi
+  write_verdict fail "$rc" "$head_sha" "${stop_reason}; stopped${first:+; first failure before the stop: $first}"
 else
   first="$(grep -m1 -E '^(FAIL|ERROR)\b' "$log" | cut -c1-500)"
   write_verdict fail "$rc" "$head_sha" "${first:-gate suite exited $rc}"

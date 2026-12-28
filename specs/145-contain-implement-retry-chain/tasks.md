@@ -68,9 +68,9 @@ No setup tasks: the reading this phase used to list is guidance above (see "Befo
 
 **Independent Test**: harness forces a timeout; verdict is `fail` naming timeout and budget, watchdog record distinct from `skipped`.
 
-- [ ] T016 [US3] In `.github/workflows/implement.yml` give `gate-suite-implement-retry` a fixed budget of its own, below the job `timeout-minutes`, passed to the contained-gate-suite composite `.github/actions/wing-commander-contained-gate-suite`; on expiry write verdict `fail` with reason `retry-leg suite exceeded its <N>-minute budget (timeout)` (data-model.md "Gate verdict"), never `skipped`, and ensure a timeout never reads as converged (FR-008, FR-009).
-- [ ] T017 [US3] Make the watchdog/metrics record keep the timeout distinct from `skipped` (edit the relevant composite/script under `.github/actions/` or `.github/scripts/`) and extend the matching gate with a self-test that a timeout recorded as `skipped` fails.
-- [ ] T018 [P] [US3] List the retry-leg budget and the new timeout reason in `docs/reference.md` (FR-013).
+- [x] T016 [US3] In `.github/workflows/implement.yml` give `gate-suite-implement-retry` a fixed budget of its own, below the job `timeout-minutes`, passed to the contained-gate-suite composite `.github/actions/wing-commander-contained-gate-suite`; on expiry write verdict `fail` with reason `retry-leg suite exceeded its <N>-minute budget (timeout)` (data-model.md "Gate verdict"), never `skipped`, and ensure a timeout never reads as converged (FR-008, FR-009).
+- [x] T017 [US3] Make the watchdog/metrics record keep the timeout distinct from `skipped` (edit the relevant composite/script under `.github/actions/` or `.github/scripts/`) and extend the matching gate with a self-test that a timeout recorded as `skipped` fails.
+- [x] T018 [P] [US3] List the retry-leg budget and the new timeout reason in `docs/reference.md` (FR-013).
 
 ---
 

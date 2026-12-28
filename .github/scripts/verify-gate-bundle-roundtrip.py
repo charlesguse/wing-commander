@@ -416,6 +416,19 @@ def budget_checks(shared):
                and "before the stop: FAIL  verify-y.py" in v.get("first_failure", ""),
                "verdict={0}\n{1}".format(v, out[-800:]))
         with tempfile.TemporaryDirectory() as tmp:
+            # spec 145 FR-008: the retry leg's own budget, named with its leg.
+            v, out, *_rest = round_trip(shared, tmp,
+                                        commit_file(".github/scripts/run-local-gates.py",
+                                                    SLOW_SUITE), site="implement-retry",
+                                        gate_env={"WC_GATE_SUITE_TIMEOUT_SECONDS": "2",
+                                                  "WC_GATE_SUITE_TIMEOUT_MINUTES": "25"})
+            ck("a retry-leg suite that outlives its budget is a fail naming the leg's own "
+               "budget and the timeout, never a skip",
+               v is not None and v.get("outcome") == "fail" and v.get("site") == "implement-retry"
+               and v.get("first_failure", "").startswith(
+                   "retry-leg suite exceeded its 25-minute budget (timeout)"),
+               "verdict={0}\n{1}".format(v, out[-800:]))
+        with tempfile.TemporaryDirectory() as tmp:
             stub = stub_timeout(tmp, SHORT_OPTS_TIMEOUT.format(shutil.which("timeout")))
             v, out, *_rest = round_trip(shared, tmp,
                                         commit_file(".github/scripts/run-local-gates.py",
@@ -528,6 +541,8 @@ BUDGET_MUTATIONS = (
      [("contained-gate-suite.sh", '|| [ "$rc" -eq 143 ]; }', '; }')]),
     ("an unbounded suite runs silently",
      [("contained-gate-suite.sh", '[ "${#bound[@]}" -gt 0 ] || echo "::warning::', '[ "${#bound[@]}" -gt 0 ] || true "')]),
+    ("a retry-leg timeout reads as the generic budget reason, not its own",
+     [("contained-gate-suite.sh", 'if [ "$site" = "implement-retry" ]; then', "if false; then")]),
     ("a leading-zero budget is read as octal",
      [("contained-gate-suite.sh", 'suite_minutes=$((10#$suite_minutes))',
        'suite_minutes=$((suite_minutes))')]),

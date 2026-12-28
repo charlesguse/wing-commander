@@ -2267,6 +2267,10 @@ jobs:
       needs.implement.result == 'success' &&
       needs.implement.outputs.retry-base-sha != ''
     runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
+    # The retry leg's fixed budget (spec 145 FR-008): suite 25 min < step 30
+    # < job 45, so a slow suite ends as a fail verdict naming the retry-leg
+    # budget, never as a cancelled job.
+    timeout-minutes: 45
     container:
       image: ${{ inputs.container-image }}
       credentials: >-

@@ -81,6 +81,10 @@ CLOSE = " }}"
 AGENT_STEP = {"cycle": "Implement and converge (cycle)",
               "retry": "Implement and converge (retry at escalation model)"}
 NO_SUITE = "skipped — no local gate suite in this repository"
+# The reasons contained-gate-suite.sh writes for a suite stopped at its
+# budget (Gate 155 drives the script itself).
+TIMEOUT_REASON = {"cycle": "gate suite did not finish within its time budget (1500s); stopped",
+                  "retry": "retry-leg suite exceeded its 25-minute budget (timeout); stopped"}
 
 BASH = None
 failures = []
@@ -163,6 +167,12 @@ def budget_fits(step_min, budget):
     """The composite's suite budget leaves its step timeout room for
     timeout's 60-second kill grace plus the checkout and upload around it."""
     return str(budget).isdigit() and 0 < int(budget) and int(budget) + 3 <= step_min
+
+
+def job_fits(job_min, step_min):
+    """A fixed job timeout (an int, never an expression) above the step's."""
+    return (isinstance(job_min, int) and not isinstance(job_min, bool)
+            and isinstance(step_min, int) and job_min > step_min)
 
 
 TIER_DUE = ("(steps.effective-model.outputs.model != inputs.escalation-model || "
@@ -370,6 +380,22 @@ def suite(leg, steps, quiet=False):
     ck("no suite script: the cycle-outcome artifact records skipped, never fail",
        got.get("gate-suite-outcome") == "skipped" and got.get("gate-suite-first-failure") is None,
        "rc={0} artifact={1!r}\n{2}".format(rc, blob, out))
+
+    # spec 145 FR-008/T017: a suite stopped at its budget is a fail verdict
+    # whose reason names the timeout; the watchdog record keeps both, never
+    # folding it into skipped.
+    stopped = TIMEOUT_REASON[leg]
+    rc, out, o, _s, files = run_plain(record, {"CONVERGED": "false", "HANDOFF": "",
+                                               "GATE_OUTCOME": "fail", "FIRST_FAILURE": stopped})
+    blob = files.get("wing-commander-cycle-outcome-{0}.json".format(leg), "")
+    try:
+        got = json.loads(blob)
+    except ValueError:
+        got = {}
+    ck("a timed-out suite: the cycle-outcome artifact records fail with the timeout reason, "
+       "never skipped",
+       got.get("gate-suite-outcome") == "fail" and got.get("gate-suite-first-failure") == stopped,
+       "rc={0} artifact={1!r}\n{2}".format(rc, blob, out))
     return failed
 
 
@@ -390,6 +416,8 @@ MUTATIONS = (
     ("summary", "a red suite with no failure line leaves the summary blank",
      '${{FIRST_FAILURE:-none recorded (the suite step ended without a result; it may have timed out)}}',
      '$FIRST_FAILURE'),
+    ("record", "a fail verdict (a timed-out suite) is recorded as skipped (#1368)",
+     "pass|fail) : ;;", "pass) : ;;"),
     ("preflight", "the preflight stops emitting its missing output",
      'echo "missing=${{missing# }}" >> "$GITHUB_OUTPUT"\n', ''),
 )
@@ -586,6 +614,16 @@ def main():
     check("(retry) the retry suite step allows at least 30 minutes, with the suite budget under it",
           isinstance(retry_min, int) and retry_min >= 30 and budget_fits(retry_min, retry_budget),
           "timeout-minutes={0!r} suite-timeout-minutes={1!r}".format(retry_min, retry_budget))
+    # spec 145 FR-008: the retry leg's budget is fixed and below its job's
+    # timeout, so a slow suite is a named fail, never a cancelled job.
+    job_min = retry_gate_job.get("timeout-minutes")
+    check("(retry) {0}'s job timeout-minutes is fixed and above its suite step's".format(
+              RETRY_GATE_JOB),
+          job_fits(job_min, retry_min),
+          "job timeout-minutes={0!r} step={1!r}".format(job_min, retry_min))
+    check("(gate) a retry job timeout at or below its step's, or computed, is refused",
+          job_fits(45, 30) and not job_fits(30, 30) and not job_fits(None, 30)
+          and not job_fits("${{ inputs.x }}", 30), "")
     retry_if = str((by_id.get("retry-base") or {}).get("if", ""))
     check("(retry) a retry is due only after a failed cycle, never a converged one",
           due_only(retry_if), "if={0}".format(retry_if))
