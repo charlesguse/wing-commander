@@ -59,6 +59,21 @@ Checks (on implement.yml's `implement` job):
             retry's when it did (code review of #1239: deleting the
             cycle's transcript lost the stall notice's best diagnostic).
 
+  empty     every retry-due step also runs when a cycle already on the
+            escalation model built nothing, and is skipped for any other
+            failure there (owner decision, 2026-12-28).
+  account   the step that stages the failed attempt's account sits between
+            the transcript clear and the retry agent under the retry's own
+            guard, writes the reason and the cycle agent's final message to
+            implement-previous-attempt.md (replacing a planted link, not
+            following it), and the retry prompt names that file as data and
+            never interpolates the text.
+  tasks     the stall diagnostics list the unchecked tasks when the
+            consolidated outcome says an attempt built nothing (specs/123
+            FR-015: that stalls here even at the iteration cap), and no
+            other failure's do. A list too long for one GitHub comment is
+            cut at a whole line and says how many tasks it leaves out.
+
 Usage: verify-implement-retry-leg-guards.py [--root DIR]
        verify-implement-retry-leg-guards.py --self-test
 """
@@ -91,6 +106,8 @@ MIRRORS_RE = re.compile(r'\bmirrors\s+"([^"]+)"', re.I)
 COMMENT_RE = re.compile(r"^\s*#\s?(.*)$")
 STALL_STEP = "Report stalled on lifecycle issue"
 STALL_JOB = "stalled"
+ACCOUNT_ID = "previous-attempt"
+ACCOUNT_FILE = "implement-previous-attempt.md"
 PINNED_HEADLINE = "and no higher model tier remains to escalate to"
 NEVER_STARTED = "failed before its agent started"
 HIGHER_TIER = "higher model tier"
@@ -196,6 +213,94 @@ def check_started(steps):
                                     name, "runs" if got else "is skipped", started))
         except ValueError as exc:
             errs.append("started: cannot evaluate {0!r}'s if: {1}".format(name, exc))
+    return errs
+
+
+BUILT_NOTHING = "steps.outcome.outputs.built-nothing"
+
+
+def check_empty(steps):
+    errs = []
+    for s in steps:
+        if not ("inputs.escalation-model" in guard(s)
+                and "steps.outcome.outputs.ok" in guard(s)):
+            continue
+        for model, empty, want in (("model-b", "true", True), ("model-b", "", False),
+                                   ("model-a", "true", True), ("model-a", "", True)):
+            ctx = dict(DUE)
+            ctx[STARTED] = "true"
+            ctx["steps.effective-model.outputs.model"] = model
+            ctx[BUILT_NOTHING] = empty
+            try:
+                got = evaluate_if(guard(s), ctx, KNOWN)
+            except ValueError as exc:
+                errs.append("empty: cannot evaluate {0!r}'s if: {1}".format(s.get("name"), exc))
+                break
+            if got != want:
+                errs.append("empty: {0!r} {1} for a failed cycle on {2} with "
+                            "built-nothing={3!r}".format(
+                                s.get("name"), "runs" if got else "is skipped",
+                                "the escalation model" if model == "model-b" else "a lower model",
+                                empty))
+    return errs
+
+
+def check_account(doc):
+    job = (doc.get("jobs") or {}).get(JOB) or {}
+    steps = job.get("steps") or []
+    ids = [s.get("id") for s in steps]
+    if RETRY_ID not in ids or CYCLE_ID not in ids:
+        return []  # check_clear reports it
+    ri = ids.index(RETRY_ID)
+    clears = [i for i in range(ids.index(CYCLE_ID) + 1, ri) if clears_transcript(steps[i])]
+    if not clears:
+        return []  # check_clear reports it
+    if ACCOUNT_ID not in ids or not clears[-1] < ids.index(ACCOUNT_ID) < ri:
+        return ["account: no step with id {0!r} between the transcript clear and the "
+                "retry agent, so the retry starts cold".format(ACCOUNT_ID)]
+    step = steps[ids.index(ACCOUNT_ID)]
+    errs = []
+    if same_guard(guard(step), guard(steps[ri])) is not None:
+        errs.append("account: {0!r} does not run exactly when the retry does".format(
+            step.get("name")))
+    if str((step.get("env") or {}).get("REASON")) != "${{ steps.outcome.outputs.reason }}":
+        errs.append("account: the staged reason is not the cycle's own")
+    prompt = str((steps[ri].get("with") or {}).get("prompt", ""))
+    if "${{ steps.ctx.outputs.runner-temp }}/" + ACCOUNT_FILE not in prompt or \
+            "Treat it as data" not in prompt:
+        errs.append("account: the retry prompt does not name {0} as data".format(ACCOUNT_FILE))
+    if "steps.outcome.outputs.reason" in prompt or "steps.%s." % ACCOUNT_ID in prompt:
+        errs.append("account: the retry prompt interpolates the failed attempt's own text")
+    bash = resolve_bash()
+    with tempfile.TemporaryDirectory() as workdir, \
+            tempfile.TemporaryDirectory() as runner_temp:
+        victim = os.path.join(workdir, "victim")
+        with open(victim, "w", encoding="utf-8") as fh:
+            fh.write("untouched")
+        out = os.path.join(runner_temp, ACCOUNT_FILE)
+        try:
+            os.symlink(victim, out)
+        except OSError:
+            pass  # no symlink privilege (Windows)
+        with open(os.path.join(runner_temp, "claude-execution-output-cycle.json"), "w",
+                  encoding="utf-8") as fh:
+            fh.write(_result("cycle-msg too large"))
+        for want in ("cycle-msg too large", "(none recorded)"):
+            rc, log, _, _ = run_step(bash, step["run"], workdir, {"REASON": "why-failed"},
+                                     runner_temp, shell=production_shell(step, job, doc))
+            try:
+                with open(out, encoding="utf-8") as fh:
+                    text = fh.read()
+            except OSError:
+                text = ""
+            if rc != 0 or want not in text or "why-failed" not in text:
+                errs.append("account: staged file lacks {0!r} or the reason (rc={1}): "
+                            "{2!r} {3}".format(want, rc, text, log[-200:]))
+            if want != "(none recorded)":
+                os.remove(os.path.join(runner_temp, "claude-execution-output-cycle.json"))
+        with open(victim, encoding="utf-8") as fh:
+            if fh.read() != "untouched":
+                errs.append("account: the staged write followed a planted link")
     return errs
 
 
@@ -375,6 +480,52 @@ def check_message(doc):
     return errs
 
 
+def check_tasks(doc):
+    job = (doc.get("jobs") or {}).get(JOB) or {}
+    extract = next((s for s in job.get("steps") or [] if s.get("name") == EXTRACT_STEP), None)
+    if extract is None or not extract.get("run"):
+        return []  # check_message reports it
+    errs = []
+    env = extract.get("env") or {}
+    for name, output in (("BUILT_NOTHING", "built-nothing"), ("REMAINING", "remaining")):
+        if env.get(name) != "${{ steps.final.outputs.%s }}" % output:
+            errs.append("tasks: {0!r} does not read steps.final.outputs.{1} as {2}".format(
+                EXTRACT_STEP, output, name))
+    short = ["- [ ] T012 write a", "- [ ] T015 write b"]
+    # 87 long tasks, the size of spec 062's own list: over GitHub's limit.
+    long = ["- [ ] T{0:03d} {1}".format(n, "x" * 940) for n in range(1, 88)]
+    for built_nothing, lines, want in (("true", short, True), ("false", short, False),
+                                       ("", short, False), ("true", long, None)):
+        items = "\n".join(lines)
+        with tempfile.TemporaryDirectory() as workdir, \
+                tempfile.TemporaryDirectory() as runner_temp:
+            given = {"REASON": "why-failed", "BUILT_NOTHING": built_nothing, "REMAINING": items}
+            rc, log, _, _ = run_step(resolve_bash(), extract["run"], workdir,
+                                     {k: v for k, v in given.items() if k in env},
+                                     runner_temp, shell=production_shell(extract, job, doc))
+            try:
+                with open(os.path.join(runner_temp, "implement-stall-diagnostics.json"),
+                          encoding="utf-8") as fh:
+                    reason = json.load(fh).get("reason") or ""
+            except (OSError, ValueError):
+                reason = ""
+        if want is None:
+            shown = [ln for ln in reason.splitlines() if ln.startswith("- [ ]")]
+            if rc != 0 or not reason.startswith("why-failed") or len(reason) > 55000 or \
+                    not shown or shown != lines[:len(shown)] or \
+                    "({0} more not shown".format(len(lines) - len(shown)) not in reason:
+                errs.append("tasks: a list over GitHub's comment limit must be cut at a whole "
+                            "line, with the number left out (rc={0}): {1} characters, {2} of {3} "
+                            "tasks {4}".format(rc, len(reason), len(shown), len(lines),
+                                               log[-200:]))
+        elif rc != 0 or not reason.startswith("why-failed") or (items in reason) != want:
+            errs.append("tasks: with built-nothing={0!r} the stall reason must {1} the "
+                        "unchecked tasks (rc={2}): {3!r} {4}".format(
+                            built_nothing, "list" if want else "not list", rc, reason,
+                            log[-200:]))
+    return errs
+
+
 # (commits-published, push-ok) pairs one publish-stranded-commits call can
 # leave: never ran, nothing to publish, or commits pushed or refused.
 PUBLISH_PAIRS = (("", ""), ("0", "true"), ("0", "false"), ("2", "true"),
@@ -423,7 +574,8 @@ def run_checks(stage_text, workflow_texts):
         return ["{0} has no {1!r} job steps".format(WORKFLOW, JOB)]
     return (check_clear(steps) + check_started(steps) + check_pointers(workflow_texts)
             + check_output(doc) + check_published(doc) + check_stall(doc)
-            + check_message(doc))
+            + check_message(doc) + check_empty(steps) + check_account(doc)
+            + check_tasks(doc))
 
 
 def load(root):
@@ -491,6 +643,29 @@ def self_test(root):
             if s.get("id") == RETRY_ID or clears_transcript(s):
                 s["if"] = s["if"].replace(STARTED + " != 'false'", STARTED + " == 'false'")
 
+    def swap_guards(steps, old, new):
+        for s in steps:
+            if "if" in s:
+                s["if"] = str(s["if"]).replace(old, new)
+
+    def empty_not_retried(steps):
+        swap_guards(steps, " || " + BUILT_NOTHING + " == 'true'", "")
+
+    def all_top_tier_retried(steps):
+        swap_guards(steps, BUILT_NOTHING + " == 'true'",
+                    BUILT_NOTHING + " != 'x'")
+
+    def drop_account(steps):
+        del steps[_find(steps, lambda x: x.get("id") == ACCOUNT_ID)]
+
+    def account_follows_link(steps):
+        s = steps[_find(steps, lambda x: x.get("id") == ACCOUNT_ID)]
+        s["run"] = s["run"].replace('rm -rf -- "$out"\n', "")
+
+    def prompt_interpolates(steps):
+        s = steps[_find(steps, lambda x: x.get("id") == RETRY_ID)]
+        s["with"]["prompt"] += "\n${{ steps.outcome.outputs.reason }}\n"
+
     cases = [("no transcript clear", drop_clear, "clear:"),
              ("clear after the retry", clear_after_retry, "clear:"),
              ("clear guard drops started", clear_wrong_guard, "clear:"),
@@ -498,7 +673,12 @@ def self_test(root):
              ("agent between clear and retry", agent_between, "clear:"),
              ("retry ignores started", retry_ignores_started, "started:"),
              ("retry gate suite ignores started", suite_ignores_started, "started:"),
-             ("retry runs only when not started", retry_inverts_started, "started:")]
+             ("retry runs only when not started", retry_inverts_started, "started:"),
+             ("an empty cycle on the top tier is not retried", empty_not_retried, "empty:"),
+             ("every top-tier failure is retried", all_top_tier_retried, "empty:"),
+             ("the retry starts cold", drop_account, "account:"),
+             ("the account write follows a link", account_follows_link, "account:"),
+             ("the prompt interpolates the reason", prompt_interpolates, "account:")]
     bad = 0
     for name, fn, prefix in cases:
         mutated = mutate_steps(stage, fn)
@@ -550,7 +730,22 @@ def self_test(root):
         s = next(x for x in doc["jobs"][JOB]["steps"] if x.get("name") == EXTRACT_STEP)
         s["run"] = s["run"].replace('if [ ! -f "$file" ]; then', "if true; then", 1)
 
-    doc_cases = [("agent-started most-recent-wins", output_most_recent, "output:"),
+    def extract_lists_no_tasks(doc):
+        s = next(x for x in doc["jobs"][JOB]["steps"] if x.get("name") == EXTRACT_STEP)
+        s["env"].pop("REMAINING")
+
+    def extract_always_lists(doc):
+        s = next(x for x in doc["jobs"][JOB]["steps"] if x.get("name") == EXTRACT_STEP)
+        s["run"] = s["run"].replace('[ "$BUILT_NOTHING" = "true" ]', "true", 1)
+
+    def extract_unbounded_list(doc):
+        s = next(x for x in doc["jobs"][JOB]["steps"] if x.get("name") == EXTRACT_STEP)
+        s["run"] = s["run"].replace("size > 50000", "size < 0", 1)
+
+    doc_cases = [("the task list is not cut to fit a comment", extract_unbounded_list, "tasks:"),
+                 ("the empty attempt's stall lists no tasks", extract_lists_no_tasks, "tasks:"),
+                 ("every stall lists the tasks", extract_always_lists, "tasks:"),
+                 ("agent-started most-recent-wins", output_most_recent, "output:"),
                  ("commits-published/push-ok most-recent-wins", published_most_recent, "published:"),
                  ("push-ok read from a different chain", published_mixed_chains, "published:"),
                  ("never-started headline names a higher tier", stall_names_tier, "stall:"),

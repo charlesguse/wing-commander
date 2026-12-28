@@ -172,8 +172,11 @@ git config user.name 'claude[bot]'
 
 
 def build_scenario(root, *, base_tasks_md, tip_tasks_md, advance=True,
-                    iteration=ITERATION):
+                    iteration=ITERATION, outside_file=False):
     work, repo, base_sha, branch = make_workspace(root, base_tasks_md)
+    if outside_file:
+        write_file(repo, "src/feature.py", "feature\n")
+        git_commit(repo, "implement: part of an unfinished task")
     if tip_tasks_md != base_tasks_md:
         write_file(repo, f"{SPEC_DIR}/tasks.md", tip_tasks_md)
         git_commit(repo, "implement: tick tasks")
@@ -978,9 +981,12 @@ def check_termination_and_reason(steps, root):
 
     # Mixed unchecked set (one out-of-boundary, one ordinary).
     base3 = "- [ ] T001 edit `.claude/skills/foo/SKILL.md`\n- [ ] T002 write docs\n"
-    work, repo, base_sha, _ = build_scenario(root, base_tasks_md=base3, tip_tasks_md=base3)
-    # specs/117: a zero-progress cycle with no blocker hands off only at the
-    # iteration cap, so this mixed-stall scenario runs as the capped cycle.
+    work, repo, base_sha, _ = build_scenario(root, base_tasks_md=base3, tip_tasks_md=base3,
+                                             outside_file=True)
+    # specs/117: a cycle that ticked nothing and named no blocker hands off
+    # only at the iteration cap, so this mixed-stall scenario runs as the
+    # capped cycle. It commits code: one that built nothing is a failed
+    # attempt instead (decide-implement-outcome.sh).
     rc, out, outputs, _ = _run_read_back_step(
         steps, CYCLE_STEP, repo, base_sha, verdict="healthy",
         result_key="CYCLE_RESULT", result_value="success",
@@ -1034,6 +1040,33 @@ def check_termination_and_reason(steps, root):
                                 f"out-of-boundary findings-json must still "
                                 f"fire {ROUTE_STEP!r} -- if: was {route_if!r}, "
                                 f"context was {route_context!r}")
+
+    # The same mixed remainder when the attempt built nothing: judged failed
+    # (ok=false, handoff=false), below the cap. The lifecycle stalls there, so
+    # the out-of-boundary task must still be filed; an attempt that failed any
+    # other way files nothing (FR-013).
+    work, repo, base_sha, _ = build_scenario(root, base_tasks_md=base3, tip_tasks_md=base3)
+    rc, out, outputs, _ = run_cycle_step(steps, repo, base_sha, verdict="healthy",
+                                         cycle_result="success")
+    if rc != 0 or outputs.get("ok") != "false" or outputs.get("built-nothing") != "true":
+        failures.append(f"(d) scenario 7: expected ok=false built-nothing=true, got rc={rc} "
+                        f"ok={outputs.get('ok')!r} built-nothing="
+                        f"{outputs.get('built-nothing')!r}: {out.strip()}")
+    for built_nothing, want in ((outputs.get("built-nothing", ""), True), ("false", False)):
+        fires = eval_if_expr(_find_route_if_expr(), {
+            "steps.final.outcome": "success",
+            "steps.final.outputs.ok": "false",
+            "steps.final.outputs.built-nothing": built_nothing,
+            "steps.final.outputs.truncated": "false",
+            "steps.final.outputs.routed": outputs.get("routed", ""),
+            "steps.final.outputs.handoff": outputs.get("handoff", ""),
+            "steps.final.outputs.write-boundary-findings-json":
+                outputs.get("write-boundary-findings-json", ""),
+            "inputs.iteration": "1", "steps.cap.outputs.max": "5"})
+        if fires != want:
+            failures.append(f"(d) scenario 7: a failed attempt with built-nothing="
+                            f"{built_nothing!r} must {'' if want else 'not '}fire "
+                            f"{ROUTE_STEP!r} for a mixed remainder")
 
     # Retry arm (PR #836 review, item 4): mirrors scenario 1 exactly, but
     # drives the shipped "Read back retry outcome" step -- RETRY_STEP was

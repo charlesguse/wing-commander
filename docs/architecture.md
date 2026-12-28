@@ -611,8 +611,9 @@ vars.WING_COMMANDER_MAX_ITERATIONS`).
    follow-up" phase) is skipped by the loop; both are classified in the one
    shared `count-tasks-checkboxes.sh`. The stop rule is one shared script
    (`decide-implement-outcome.sh`): progress made, or a `converge:` commit
-   ⇒ another cycle is dispatched; a cycle that checked nothing new no
-   longer ends the loop by itself. The loop hands off to finalize early
+   ⇒ another cycle is dispatched; a cycle that checked nothing new but
+   committed code does not end the loop by itself, and one that built
+   nothing at all is a failed pass (item 5). The loop hands off to finalize early
    (item 3) only when the agent wrote a **validated blocker**
    (`implement-blocker.json` in the runner temp directory with exactly
    `task`, `kind` — `missing-tool`, `missing-permission`,
@@ -636,13 +637,22 @@ vars.WING_COMMANDER_MAX_ITERATIONS`).
 4. Post a brief progress comment (`claude-haiku-5-5` summary) each iteration.
 5. **Failure ≠ non-convergence** (FR-013): an outright pass failure (step
    fails, or `spec-meta.json` didn't advance as instructed — read through the
-   `wing-commander-spec-meta` composite, #340) auto-retries the
+   `wing-commander-spec-meta` composite, #340), or a pass that built nothing
+   (buildable tasks remain, yet no task was checked, no `converge:` commit
+   landed, the agent committed nothing outside the spec folder and no valid
+   blocker was named — `built-nothing` from `decide-implement-outcome.sh`),
+   auto-retries the
    same iteration once, one model tier up (`claude-sonnet-5-5` →
-   `claude-opus-5-5`). A failed retry — or a failure already on the top
+   `claude-opus-5-5`). The retry agent is given a data file with why the pass
+   was judged failed and that agent's final message, so it does not start
+   cold. A pass that built nothing on the top tier is retried there, on the
+   same model. A failed retry — or any other failure already on the top
    tier, or a pass whose agent never started (the action failed in its own
    setup, so the retry would fail the same way) — marks the spec `stalled`
-   (label, `spec-meta.json`, issue comment);
-   restart is manual: re-dispatch the workflow with the same iteration.
+   (label, `spec-meta.json`, issue comment, which lists the unchecked tasks
+   when either attempt built nothing);
+   restart is manual: re-dispatch the workflow with the iteration the issue
+   comment names (the one recorded in `spec-meta.json` plus one).
 
 ## Stage 5 — Finalize (`finalize.yml`, wrapper `wing-commander-6-finalize.yml` — see `specs/006-finalize-stage/`)
 
