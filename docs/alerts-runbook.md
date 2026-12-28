@@ -94,10 +94,21 @@ precondition is still published when the sandbox faults.
 - **Claim**: content checked out earlier can change between the check and its
   use.
 - **Diagnosis**: answer question 2 by step order within the job.
-- **Action**: when the step runs before any agent step in its job, or after
-  the checkout is removed and redone, register the case at its step (won't
-  fix) with the step-order precondition; otherwise remediate.
-- **Dismissal note**: `toctou-before-agent: the step runs before any agent step in its job, or after the checkout is removed and redone; the guard proves the order on main.`
+- **Action**: when the step runs before any agent step in its job, and the
+  checkout is removed and redone after it and before the first agent step,
+  register the case at its step (won't fix) with `step_before_agent.py`. When
+  it runs after an agent step, from a checkout that was removed and redone
+  right after the last agent step before it, register it (won't fix) with
+  `step_after_recheckout.py`, after judging what that script's "Not proven
+  here" text lists: what the agent can leave elsewhere on the runner, what the
+  actions in between do, and what names the checked-out repository and ref.
+  Otherwise remediate. Each entry's id must be unique, so it names the job as
+  well as the step.
+- **Dismissal note**: `toctou-before-agent-<job>-<step>: the step runs before any agent step in its job, and the checkout is redone before the first; a precondition proves the order on main.`
+  or, after an agent, `toctou-recheckout-<job>-<step>: the pipeline code this step runs is deleted and checked out again, at the same ref, after the last agent step before it; a precondition proves it on main. Accepted: what the agent could leave elsewhere on the runner.`
+  When actions run between the second checkout and the step, that note ends
+  `on the runner, and the actions in between.` A note holds at most 280
+  characters.
 
 ## Rule: actions/code-injection/medium
 
