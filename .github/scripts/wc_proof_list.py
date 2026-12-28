@@ -1023,7 +1023,9 @@ class Collector:
             rows = api(q, paginate=True)
             if len(rows) >= RUN_CAP:
                 raise ReadError("{0}: a run list reached the API's {1} while it was read".format(label, RUN_CAP))
-            return rows
+            # Read by page number, a run that finishes or is deleted mid-read
+            # shifts later rows, so one run can come on two pages: count it once.
+            return list({r["id"]: r for r in rows}.values())
         if run_total(query) <= RUN_LIST_MAX:
             return listed(query)
 
