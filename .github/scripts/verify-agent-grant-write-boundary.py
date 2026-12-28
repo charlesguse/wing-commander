@@ -513,17 +513,28 @@ def check_push_script():
     import git_push
     fixed = ["git", "push", "--receive-pack=git-receive-pack"]
     out = []
-    for argv in ([], ["origin"], ["origin", "HEAD"],
-                 ["origin", "spec-draft/012-a_b.c"],
-                 ["origin", "HEAD:refs/heads/plan/012-x"]):
-        if git_push.refusal(argv) or git_push.command(argv) != fixed + argv:
-            out.append(f"(1 git) git_push.py does not run {argv!r} as is.")
+    draft = "refs/heads/spec-draft/012-a_b.c"
+    for argv, runs in (
+            ([], []), (["origin"], ["origin"]),
+            (["origin", "HEAD"], ["origin", "HEAD"]),
+            (["origin", "spec-draft/012-a_b.c"],
+             ["origin", f"{draft}:{draft}"]),
+            (["origin", draft], ["origin", f"{draft}:{draft}"]),
+            (["origin", "HEAD:plan/012-x"],
+             ["origin", "HEAD:refs/heads/plan/012-x"]),
+            (["origin", "HEAD:refs/heads/plan/012-x"],
+             ["origin", "HEAD:refs/heads/plan/012-x"])):
+        if git_push.refusal(argv) or git_push.command(argv) != fixed + runs:
+            out.append(f"(1 git) git_push.py does not run {argv!r} as "
+                       f"{runs!r}.")
     for argv in (["-u", "origin", "x"], ["origin", "x", "--set-upstream"],
                  ["--anything"], ["origin", "--", "x"], ["origin", "-f"],
                  ["."], ["/tmp/x", "HEAD"], ["https://example.com/x"],
                  ["x::y"], [""], ["origin", "+x"], ["origin", ":x"],
                  ["origin", "x:"], ["origin", "a b"], ["origin", "x\n"],
-                 ["origin", "x:y:z"], ["origin", "refs/heads/*"]):
+                 ["origin", "x:y:z"], ["origin", "refs/heads/*"],
+                 ["origin", "refs/tags/v0"], ["origin", "x:refs/tags/v0"],
+                 ["origin", "HEAD:refs/notes/x"]):
         if not git_push.refusal(argv):
             out.append(f"(1 git) git_push.py accepts {argv!r}.")
     # End to end: a branch reaches a bare `origin`, and a refused call
@@ -552,6 +563,16 @@ def check_push_script():
         if pushed.returncode != 0 or "topic" not in after.stdout:
             out.append(f"(1 git) git_push.py did not push a branch: "
                        f"{pushed.stderr.strip()}")
+        # A short name that is not a branch is not pushed as another ref.
+        run("git", "tag", "v0", cwd=work)
+        short = run(*script, "origin", "v0", cwd=work)
+        run(*script, "origin", "HEAD:next", cwd=work)
+        refs = run("git", "for-each-ref", "--format=%(refname)",
+                   cwd=os.path.join(tmp, "origin.git")).stdout.split()
+        if short.returncode == 0 or refs != ["refs/heads/next",
+                                             "refs/heads/topic"]:
+            out.append(f"(1 git) git_push.py pushed something that is not a "
+                       f"branch: origin holds {refs}.")
     return out
 
 

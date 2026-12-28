@@ -15,8 +15,10 @@ What it accepts, and nothing else:
 
 It takes no option at all, `-u` and `--set-upstream` included (#1167: they
 write tracking lines into .git/config). A refspec that forces (`+x`), deletes
-(`:x`) or holds anything but a plain ref name is refused too. The remote's
-own program is named here, so no setting picks another.
+(`:x`) or holds anything but a plain ref name is refused too. Only branches
+are pushed: each name is written out under `refs/heads/`, and a destination
+under any other `refs/` is refused. The remote's own program is named here,
+so no setting picks another.
 
 Hooks still run: the containment and run-attribution hooks depend on it.
 
@@ -35,6 +37,7 @@ import sys
 USAGE = ("usage: python3 -I <pipeline checkout>/.github/scripts/git_push.py "
          "[origin [<branch> | HEAD | <src>:<dst>]...]")
 REF = r"[A-Za-z0-9_][A-Za-z0-9_./-]*"
+HEADS = "refs/heads/"
 REFSPEC = re.compile(rf"{REF}(?::{REF})?")
 
 
@@ -52,12 +55,28 @@ def refusal(argv):
         if not REFSPEC.fullmatch(arg):
             return (f"refused: {arg!r} is not a plain branch, HEAD or "
                     f"<src>:<dst> (no force, no delete). {USAGE}")
+        dst = arg.split(":")[-1]
+        if dst.startswith("refs/") and not dst.startswith(HEADS):
+            return f"refused: {arg!r} does not push to a branch. {USAGE}"
     return None
+
+
+def branch_refspec(arg):
+    """`arg` with its branch names in full, so git cannot read a short name
+    as any other kind of ref. `HEAD` alone is the current branch to git."""
+    if arg == "HEAD":
+        return arg
+    src, colon, dst = arg.partition(":")
+
+    def full(name):
+        return name if name.startswith(HEADS) else HEADS + name
+    return f"{src}:{full(dst)}" if colon else f"{full(src)}:{full(src)}"
 
 
 def command(argv):
     """The git command line a permitted `argv` runs."""
-    return ["git", "push", "--receive-pack=git-receive-pack", *argv]
+    return ["git", "push", "--receive-pack=git-receive-pack", *argv[:1],
+            *map(branch_refspec, argv[1:])]
 
 
 def main(argv):
