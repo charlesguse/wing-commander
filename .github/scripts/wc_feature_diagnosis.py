@@ -478,6 +478,8 @@ def backlog_line(due, ev, url):
         parts.append("Last good run: {0}.".format(ev["last_good"]["start"][:10]))
     elif ev.get("no_last_good"):
         parts.append("Last good run: none in the window read.")
+    if ev.get("recovered"):
+        parts.append("Its newest run succeeded, so it may have recovered since the report that called it out.")
     first = "Oldest failing run read" if ev.get("oldest_failing_read") else "First bad run"
     if ev.get("first_bad"):
         parts.append("{0}: {1}.".format(first, ev["first_bad"]["start"][:10]))
@@ -723,11 +725,15 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
     events = {w["file"]: w.get("events") or (None,) for w in entry["workflows"]}
     file = workflows[0]
     runs_by_file = {}
+    # A builder's staleness is read from its default-branch runs
+    # (wc_board_status.section_snapshot): a dispatch refused on another branch
+    # is not its failure.
+    on_branch = "&branch={0}".format(default_branch) if state == "stale" else ""
 
     def read_runs(f):
         rows = {}
         for event in events[f]:
-            base = "repos/{0}/actions/workflows/{1}/runs?per_page=100".format(repo, f)
+            base = "repos/{0}/actions/workflows/{1}/runs?per_page=100".format(repo, f) + on_branch
             if event:
                 base += "&event={0}".format(event)
             bodies = [gh(base + "&status=completed")]
@@ -748,6 +754,7 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
             # Only the daily audit's runs build the report; an hourly verdict run is not the audit (FR-012).
             runs = [r for r in runs if r.get("display_title") in wc_board_status.MERGE_EVIDENCE_AUDIT_TITLES]
         runs_by_file[f] = sorted(runs, key=started_of, reverse=True)
+    found = None
     if state == "failing":
         cutoff = now - datetime.timedelta(days=wc_feature_health.WINDOW_DAYS)
         counted = {}
@@ -755,18 +762,24 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
             counted[f] = [r for r in runs_by_file[f]
                           if r.get("conclusion") not in wc_feature_health.NOT_QUALIFYING
                           and parse_time(started_of(r)) >= cutoff]
-        file = (next((f for f in workflows
-                      if counted[f] and all(r.get("conclusion") != "success"
-                                            for r in counted[f][:wc_feature_health.FAILING_WINDOW])), None)
-                or next((f for f in workflows
-                         if counted[f] and counted[f][0].get("conclusion") != "success"), None)
-                or file)
+        found = (next((f for f in workflows
+                       if counted[f] and all(r.get("conclusion") != "success"
+                                             for r in counted[f][:wc_feature_health.FAILING_WINDOW])), None)
+                 or next((f for f in workflows
+                          if counted[f] and counted[f][0].get("conclusion") != "success"), None))
+        if found:
+            file = found
+        elif any(counted.values()):
+            # Called out by an earlier report, and no workflow read fails now.
+            file = max((f for f in workflows if counted[f]), key=lambda f: started_of(counted[f][0]))
+            ev["recovered"] = not ev["unreadable_items"]
     elif state == "not running":
         scheduled = [w["file"] for w in entry["workflows"] if w.get("cadence") == "schedule"]
         if scheduled:
             file = (next((f for f in scheduled if not runs_by_file[f]), None)
                     or min(scheduled, key=lambda f: started_of(runs_by_file[f][0])))
-    ev["workflow"] = file
+    # Every workflow, when no one of them is known to be the called-out one.
+    ev["workflow"] = file if found or state in ("not running", "stale") else ", ".join(workflows)
     runs = runs_by_file.get(file, [])
     # A history that could not be read shows no missed run and no missing
     # good run (FR-005).
@@ -785,7 +798,7 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
             day = datetime.datetime.strptime(good_at[:10], "%Y-%m-%d")
             end = (day + datetime.timedelta(days=2)).strftime("%Y-%m-%d")
             got = gh("repos/{0}/actions/workflows/{1}/runs?status=completed&created={2}..{3}&per_page=100".format(
-                repo, file, good_at[:10], end)).get("workflow_runs") or []
+                repo, file, good_at[:10], end) + on_branch).get("workflow_runs") or []
             if file == "wing-commander-merge-evidence.yml":
                 got = [r for r in got if r.get("display_title") in wc_board_status.MERGE_EVIDENCE_AUDIT_TITLES]
             return sorted(got, key=started)
@@ -829,12 +842,16 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
             """(every error annotation, for the record; the distinct ones that
             name an error, for the backlog line), failed jobs' before
             cancelled ones'. A job that succeeded holds no error of the run,
-            whatever a continue-on-error step in it annotated."""
-            ann, errors = [], {}
+            whatever a continue-on-error step in it annotated. A job whose
+            annotations could not be read is counted among the quoted
+            errors, so a partial read is not told as the whole (FR-005)."""
+            ann, errors, unread_jobs = [], {}, 0
             for j in sorted(jobs, key=lambda j: j.get("conclusion") in ("cancelled", "success", "skipped")):
                 got = attempt("annotations of job {0}".format(j["id"]), lambda j=j: gh(
-                    "repos/{0}/check-runs/{1}/annotations?per_page=100".format(repo, j["id"])) or [], [])
-                for a in got:
+                    "repos/{0}/check-runs/{1}/annotations?per_page=100".format(repo, j["id"])) or [])
+                if got is None:
+                    unread_jobs += j.get("conclusion") not in ("success", "skipped")
+                for a in got or []:
                     if a.get("annotation_level") != "failure":
                         continue
                     message = str(a.get("message") or "").strip()
@@ -842,7 +859,10 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
                     if (message and j.get("conclusion") not in ("success", "skipped")
                             and not _NO_ERROR.fullmatch(message)):
                         errors.setdefault(message, ann[-1])
-            return ann, list(errors.values())
+            quoted = list(errors.values())
+            if quoted and unread_jobs:
+                quoted.insert(LINE_ERRORS - 1, "the errors of {0} more job(s) could not be read".format(unread_jobs))
+            return ann, quoted
 
         for key, run in (("jobs_good", good), ("jobs_bad", first_bad)):
             if run:

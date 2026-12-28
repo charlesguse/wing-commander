@@ -791,6 +791,42 @@ def check_backlog_line(problems):
     line, _ev = gathered(dict(due, state="not running"), **{"actions/workflows/ci.yml/runs": {
         "workflow_runs": [dict(all_runs[0], conclusion="cancelled")] + all_runs[1:]}})
     want("not-running-cancelled", line, ("Missed cadence: no run since " + newest_at,))
+    # A stale builder's dispatch refused on another branch is not its failure:
+    # its staleness is read from the default branch's runs.
+    refused = dict(all_runs[0], id=9, head_branch="fix/x", run_started_at="2026-12-24T09:00:00Z")
+    for good_at in (None, "2026-12-20T01:00:00Z"):
+        asked = []
+
+        def branch_gh(path, method=None, fields=None):
+            if "ci.yml/runs" in path:
+                asked.append(path)
+                return {"workflow_runs": all_runs if "&branch=main" in path else [refused] + all_runs}
+            return stub_gh(dict({"actions/runs/9/jobs": {"jobs": [{"id": 90, "name": "guard", "conclusion": "failure"}]},
+                                 "check-runs/90/annotations": fails("only on the default branch")}, **fx["responses"]))(path)
+        ev = fd.gather_one(fx["entry"], dict(due, state="stale", last_good_at=good_at), "own/repo", now, branch_gh)
+        line, _record = filed(dict(due, state="stale"), ev, {})
+        want("stale-branch", line, ("Error in the run of 2026-12-24: build: KeyError: 'sha'",))
+        if any("&branch=main" not in p for p in asked):
+            problems.append("backlog-line/stale-branch: a run history was read across branches: {0}".format(asked))
+    # A partial read of the run's errors says so, however many were read.
+    two = {"actions/runs/3/jobs": {"jobs": [{"id": 31, "name": "build", "conclusion": "failure"},
+                                            {"id": 32, "name": "test", "conclusion": "failure"}]}}
+    for messages, text in ((("e1",), "build: e1; the errors of 1 more job(s) could not be read."),
+                           (("e1", "e2", "e3", "e4"),
+                            "build: e1; build: e2; the errors of 1 more job(s) could not be read; and 2 more.")):
+        line, _ev = gathered(refuse="check-runs/32/annotations", **dict(two, **{"check-runs/31/annotations": fails(*messages)}))
+        want("partial-errors", line, (text,))
+    # Several workflows: a state no one of them is known to hold names them
+    # all, and a feature whose newest runs succeeded is not told as failing now.
+    many = dict(fx["entry"], workflows=[{"file": "a.yml", "cadence": "event"}, {"file": "ci.yml", "cadence": "event"}])
+    a_runs = {"actions/workflows/a.yml/runs": {"workflow_runs": [dict(all_runs[2], id=8)]}}
+    for state, runs, text in (("quiet", {}, "demo (`a.yml, ci.yml`) is quiet"), ("unreadable", {}, "demo (`a.yml, ci.yml`) is unreadable"),
+                              ("failing", {}, "demo (`ci.yml`) is failing"), ("failing", green, "demo (`a.yml, ci.yml`) is failing")):
+        ev = fd.gather_one(many, dict(due, state=state), "own/repo", now, stub_gh(dict(fx["responses"], **dict(a_runs, **runs))))
+        line, _record = filed(dict(due, state=state), ev, {})
+        want("several-workflows", line, (text,) + (("Last good run: 2026-12-24. Its newest run succeeded",) if runs else ()))
+        if not runs and "Its newest run succeeded" in line:
+            problems.append("backlog-line/several-workflows: told as recovered: " + line)
     for state, key, text in (("quiet", "last_signal", "last output 2026-12-20"),
                              ("not running", "missed_cadence", "no run since 2026-12-20"),
                              ("unreadable", "reason", "no build line")):
