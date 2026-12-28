@@ -94,10 +94,15 @@ precondition is still published when the sandbox faults.
 - **Claim**: content checked out earlier can change between the check and its
   use.
 - **Diagnosis**: answer question 2 by step order within the job.
-- **Action**: when the step runs before any agent step in its job, or after
-  the checkout is removed and redone, register the case at its step (won't
-  fix) with the step-order precondition; otherwise remediate.
-- **Dismissal note**: `toctou-before-agent: the step runs before any agent step in its job, or after the checkout is removed and redone; the guard proves the order on main.`
+- **Action**: when the step runs before any agent step in its job, register
+  the case at its step (won't fix) with `step_before_agent.py`. When it runs
+  after the last agent step, from a checkout that was removed and redone in
+  between, register it (won't fix) with `step_after_recheckout.py`, after
+  judging what that script's "Not proven here" text lists: what the agent can
+  leave elsewhere on the runner, and what the actions in between do. Otherwise
+  remediate.
+- **Dismissal note**: `toctou-before-agent: the step runs before any agent step in its job, and the checkout is redone before the first; a precondition proves the order on main.`
+  or, after an agent, `toctou-recheckout-<step>: the pipeline code this step runs is deleted and checked out again, at the same ref, after the job's last agent step; a precondition proves it on main. Accepted: what the agent could leave elsewhere on the runner.`
 
 ## Rule: actions/code-injection/medium
 

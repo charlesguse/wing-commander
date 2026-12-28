@@ -5,5 +5,53 @@
     "precondition": ["python3", ".github/scripts/preconditions/no_actions_cache.py"],
     "reason": "false positive",
     "note": "no-actions-cache: no workflow file in this repository restores or saves an Actions cache; a precondition proves it on main. CodeQL's default setup keeps its own cache, which this does not cover. Revisit if a cache is added."
+  },
+  {
+    "id": "toctou-recheckout-clarify-agent-ran",
+    "rule_id": "actions/untrusted-checkout-toctou/critical",
+    "location": {"file": ".github/workflows/clarify.yml", "job": "clarify", "step": "Record agent-ran signal"},
+    "precondition": ["python3", ".github/scripts/preconditions/step_after_recheckout.py", "--workflow", ".github/workflows/clarify.yml", "--job", "clarify", "--step", "Record agent-ran signal"],
+    "reason": "won't fix",
+    "note": "toctou-recheckout-clarify-agent-ran: the pipeline code this step runs is deleted and checked out again, at the same ref, after the job's last agent step; a precondition proves it on main. Accepted: what the agent could leave elsewhere on the runner."
+  },
+  {
+    "id": "toctou-recheckout-clarify-verdict",
+    "rule_id": "actions/untrusted-checkout-toctou/critical",
+    "location": {"file": ".github/workflows/clarify.yml", "job": "clarify", "step": "Compute agent run verdict"},
+    "precondition": ["python3", ".github/scripts/preconditions/step_after_recheckout.py", "--workflow", ".github/workflows/clarify.yml", "--job", "clarify", "--step", "Compute agent run verdict"],
+    "reason": "won't fix",
+    "note": "toctou-recheckout-clarify-verdict: the pipeline code this step runs is deleted and checked out again, at the same ref, after the job's last agent step; a precondition proves it on main. Accepted: what the agent could leave elsewhere on the runner."
+  },
+  {
+    "id": "toctou-recheckout-evaluate-path-verdict",
+    "rule_id": "actions/untrusted-checkout-toctou/critical",
+    "location": {"file": ".github/workflows/auto-update-spec-kit.yml", "job": "evaluate-path", "step": "Compute agent run verdict"},
+    "precondition": ["python3", ".github/scripts/preconditions/step_after_recheckout.py", "--workflow", ".github/workflows/auto-update-spec-kit.yml", "--job", "evaluate-path", "--step", "Compute agent run verdict"],
+    "reason": "won't fix",
+    "note": "toctou-recheckout-evaluate-path-verdict: the pipeline code this step runs is deleted and checked out again, at the same ref, after the job's last agent step; a precondition proves it on main. Accepted: what the agent could leave elsewhere on the runner."
+  },
+  {
+    "id": "toctou-recheckout-e2e-agent-ran",
+    "rule_id": "actions/untrusted-checkout-toctou/critical",
+    "location": {"file": ".github/workflows/auto-update-spec-kit.yml", "job": "e2e-agent", "step": "Record agent-ran signal"},
+    "precondition": ["python3", ".github/scripts/preconditions/step_after_recheckout.py", "--workflow", ".github/workflows/auto-update-spec-kit.yml", "--job", "e2e-agent", "--step", "Record agent-ran signal"],
+    "reason": "won't fix",
+    "note": "toctou-recheckout-e2e-agent-ran: the pipeline code this step runs is deleted and checked out again, at the same ref, after the job's last agent step; a precondition proves it on main. Accepted: what the agent could leave elsewhere on the runner."
+  },
+  {
+    "id": "toctou-recheckout-e2e-verdict",
+    "rule_id": "actions/untrusted-checkout-toctou/critical",
+    "location": {"file": ".github/workflows/auto-update-spec-kit.yml", "job": "e2e-agent", "step": "Compute agent run verdict"},
+    "precondition": ["python3", ".github/scripts/preconditions/step_after_recheckout.py", "--workflow", ".github/workflows/auto-update-spec-kit.yml", "--job", "e2e-agent", "--step", "Compute agent run verdict"],
+    "reason": "won't fix",
+    "note": "toctou-recheckout-e2e-verdict: the pipeline code this step runs is deleted and checked out again, at the same ref, after the job's last agent step; a precondition proves it on main. Accepted: what the agent could leave elsewhere on the runner."
+  },
+  {
+    "id": "toctou-recheckout-comment-reply-verdict",
+    "rule_id": "actions/untrusted-checkout-toctou/critical",
+    "location": {"file": ".github/workflows/auto-update-spec-kit.yml", "job": "comment-reply", "step": "Compute agent run verdict"},
+    "precondition": ["python3", ".github/scripts/preconditions/step_after_recheckout.py", "--workflow", ".github/workflows/auto-update-spec-kit.yml", "--job", "comment-reply", "--step", "Compute agent run verdict"],
+    "reason": "won't fix",
+    "note": "toctou-recheckout-comment-reply-verdict: the pipeline code this step runs is deleted and checked out again, at the same ref, after the job's last agent step; a precondition proves it on main. Accepted: what the agent could leave elsewhere on the runner."
   }
 ]
