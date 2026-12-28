@@ -1717,6 +1717,16 @@ def _evidence_reader(repo):
     return read
 
 
+def parse_window_log(text):
+    """Commits from `git log -z --format=%H%x00%an%x00%cn%x00%cI`. NUL cannot occur in a
+    name, so a tab or U+2028 in an author or committer name no longer drops the commit."""
+    fields = [f.strip("\n") for f in text.split("\0")]
+    if fields and fields[-1] == "":
+        fields.pop()
+    return [{"sha": f[0], "author": f[1], "committer": f[2], "committed_at": f[3]}
+            for f in (fields[i:i + 4] for i in range(0, len(fields) - 3, 4))]
+
+
 def run_audit(repo, bot_login, default_branch, out_path, final_prefix, spec_prefix, window=None):
     """Rebuilds the whole window; `window` is supplied by a test only (FR-012)."""
     check_rate_limit()
@@ -1753,12 +1763,8 @@ def run_audit(repo, bot_login, default_branch, out_path, final_prefix, spec_pref
     merged, entries = [info for info, _entry in read], [entry for _info, entry in read]
     entries.sort(key=lambda e: e["merged_at"], reverse=True)
     log = _run(["git", "log", "--first-parent", "--since", window["start"],
-                                                "--format=%H%x09%an%x09%cn%x09%cI", "origin/" + default_branch])
-    commits = []
-    for line in (log.stdout if log.returncode == 0 else "").splitlines():
-        parts = line.split("\t")
-        if len(parts) == 4:
-            commits.append({"sha": parts[0], "author": parts[1], "committer": parts[2], "committed_at": parts[3]})
+                                                "-z", "--format=%H%x00%an%x00%cn%x00%cI", "origin/" + default_branch])
+    commits = parse_window_log(log.stdout if log.returncode == 0 else "")
     if log.returncode != 0:
         raise RuntimeError("git log of the window failed: {0}".format(log.stderr.strip()))
     open_verdicts = open_verdicts_latest(repo, ledger)
