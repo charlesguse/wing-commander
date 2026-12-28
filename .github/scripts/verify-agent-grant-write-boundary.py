@@ -79,6 +79,7 @@ import yaml
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
+from wc_repo_files import git_env  # noqa: E402
 from wc_shell_harness import (  # noqa: E402
     ensure_jq, resolve_bash, run_step, step_shell)
 
@@ -534,13 +535,14 @@ def check_push_script():
                  ["origin", "x:"], ["origin", "a b"], ["origin", "x\n"],
                  ["origin", "x:y:z"], ["origin", "refs/heads/*"],
                  ["origin", "refs/tags/v0"], ["origin", "x:refs/tags/v0"],
-                 ["origin", "HEAD:refs/notes/x"]):
+                 ["origin", "HEAD:refs/notes/x"], ["origin", "HEAD:HEAD"],
+                 ["origin", "HEAD:heads/x"], ["origin", "heads/x"]):
         if not git_push.refusal(argv):
             out.append(f"(1 git) git_push.py accepts {argv!r}.")
     # End to end: a branch reaches a bare `origin`, and a refused call
     # leaves it alone.
     with tempfile.TemporaryDirectory() as tmp:
-        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull,
+        env = dict(git_env(), GIT_CONFIG_GLOBAL=os.devnull,
                    GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t",
                    GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t",
                    GIT_COMMITTER_EMAIL="t@example.com")
@@ -574,6 +576,33 @@ def check_push_script():
             out.append(f"(1 git) git_push.py pushed something that is not a "
                        f"branch: origin holds {refs}.")
     return out
+
+
+def check_push_script_isolation():
+    """check_push_script with GIT_DIR set, as a git hook sets it,
+    leaves the repository GIT_DIR names alone."""
+    saved = os.environ.get("GIT_DIR")
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(["git", "init", "-q", "--bare", tmp], env=git_env(),
+                       check=True)
+        config = os.path.join(tmp, "config")
+        with open(config, encoding="utf-8") as fh:
+            before = fh.read()
+        os.environ["GIT_DIR"] = tmp
+        try:
+            check_push_script()
+        finally:
+            del os.environ["GIT_DIR"]
+            if saved is not None:
+                os.environ["GIT_DIR"] = saved
+        refs = subprocess.run(["git", "-C", tmp, "for-each-ref"],
+                              env=git_env(), text=True, capture_output=True)
+        with open(config, encoding="utf-8") as fh:
+            after = fh.read()
+    if refs.stdout or after != before:
+        return ["(1 git) with GIT_DIR set, the git_push.py check ran in "
+                "that repository instead of its own."]
+    return []
 
 
 def run_fixtures():
@@ -620,13 +649,15 @@ def main():
     args = sys.argv[1:]
     if args and args[0] in ("--fixtures", "--self-test"):
         failures = (run_fixtures() + check_git_raw_regex()
-                    + check_push_script() + check_file_issue_pr_label())
+                    + check_push_script() + check_push_script_isolation()
+                    + check_file_issue_pr_label())
         what = "fixtures"
     else:
         failures = (run_workflows(sorted(glob.glob(
             os.path.join(WORKFLOWS, "*.yml")))) + check_root_denies(TOOL_ARGS)
             + check_always_deny(TOOL_ARGS) + check_file_issue_pr_label()
-            + run_fixtures() + check_git_raw_regex() + check_push_script())
+            + run_fixtures() + check_git_raw_regex() + check_push_script()
+            + check_push_script_isolation())
         what = "the shipped workflows and fixtures"
     for f in failures:
         print(f"::error::{f}")

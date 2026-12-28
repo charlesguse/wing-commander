@@ -17,8 +17,8 @@ It takes no option at all, `-u` and `--set-upstream` included (#1167: they
 write tracking lines into .git/config). A refspec that forces (`+x`), deletes
 (`:x`) or holds anything but a plain ref name is refused too. Only branches
 are pushed: each name is written out under `refs/heads/`, and a destination
-under any other `refs/` is refused. The remote's own program is named here,
-so no setting picks another.
+under any other `refs/`, or named `HEAD` or `heads/...`, is refused. The
+remote's own program is named here, so no setting picks another.
 
 Hooks still run: the containment and run-attribution hooks depend on it.
 
@@ -55,8 +55,11 @@ def refusal(argv):
         if not REFSPEC.fullmatch(arg):
             return (f"refused: {arg!r} is not a plain branch, HEAD or "
                     f"<src>:<dst> (no force, no delete). {USAGE}")
-        dst = arg.split(":")[-1]
-        if dst.startswith("refs/") and not dst.startswith(HEADS):
+        _, colon, dst = arg.rpartition(":")
+        # `HEAD` and `heads/x` are other refs' names to git, not a branch's:
+        # written out in full, each would make a stray branch.
+        if ((dst.startswith("refs/") and not dst.startswith(HEADS))
+                or dst.startswith("heads/") or (colon and dst == "HEAD")):
             return f"refused: {arg!r} does not push to a branch. {USAGE}"
     return None
 
