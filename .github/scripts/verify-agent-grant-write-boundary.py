@@ -510,6 +510,10 @@ def run_fixture(path):
 
 def check_push_script():
     """git_push.py runs a plain push to `origin` and refuses the rest."""
+    if not os.path.exists(os.path.join(HERE, "git_push.py")):
+        # Reported, not raised, so the grant findings still print.
+        return ["(1 git) git_push.py, the one push form an agent may be "
+                "granted, is missing."]
     sys.path.insert(0, HERE)
     import git_push
     fixed = ["git", "push", "--receive-pack=git-receive-pack"]
