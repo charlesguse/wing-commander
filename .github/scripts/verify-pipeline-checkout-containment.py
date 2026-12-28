@@ -15,7 +15,8 @@ Checks:
   * wing-commander-tool-args, the one home for grants (research D10): for a
     project it composes, beside each relative `.wing-commander-pipeline/` or
     `.github/scripts/` Bash grant, its twin absolute under GITHUB_WORKSPACE,
-    and for the root it composes nothing new (fixtures `tool_args`);
+    and for the root it composes nothing new (fixtures `tool_args`); a
+    `project-deny-tools` script entry gets the same twin denied;
   * the real workflows: in every job that uses wing-commander-project, every
     tool-args call passes the project and its default grants compose those
     twins. The agent itself still starts at the workspace root (research D9:
@@ -69,8 +70,8 @@ def check_case(case):
 WS = "/gate-ws"
 
 
-def compose(default_allowed, project):
-    """-> the allowed-tools wing-commander-tool-args composes (D10's one home)."""
+def compose(default_allowed, project, project_deny="", output="allowed-tools"):
+    """-> one tool list (`output`) wing-commander-tool-args composes (D10's one home)."""
     with open(TOOL_ARGS, encoding="utf-8") as fh:
         step = yaml.safe_load(fh)["runs"]["steps"][0]
     script = step["run"]
@@ -84,12 +85,13 @@ def compose(default_allowed, project):
         env = {**os.environ, **constants, "STEP_LABEL": "gate-161", "DEFAULT_ALLOWED": default_allowed,
                "DEFAULT_DISALLOWED": "", "EXTRA_ALLOWED": "", "EXTRA_DISALLOWED": "",
                "ALLOWED_OVERRIDE": "__unset__", "DISALLOWED_OVERRIDE": "__unset__",
-               "NO_WRITE_PATHS": "", "PROJECT": project, "GITHUB_WORKSPACE": WS,
+               "NO_WRITE_PATHS": "", "PROJECT": project, "PROJECT_DENY": project_deny,
+               "GITHUB_WORKSPACE": WS,
                "GITHUB_OUTPUT": out, "GITHUB_STEP_SUMMARY": summary,
                "GITHUB_ACTION_PATH": os.path.dirname(TOOL_ARGS)}
         r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, check=False)
         with open(out, encoding="utf-8") as fh:
-            m = re.search(r"^allowed-tools=(.*)$", fh.read(), re.M)
+            m = re.search(rf"^{output}=(.*)$", fh.read(), re.M)
     if r.returncode != 0 or not m:
         raise RuntimeError(f"tool-args failed: {r.stderr!r}")
     return m.group(1).split(",")
@@ -116,6 +118,17 @@ def check_tool_args(data, errors):
             errors.append(f"tool_args {name}: no workspace-absolute twin for {missing}")
         if not case["project"] and composed != case["default_allowed"].split(","):
             errors.append(f"tool_args {name}: the root composition changed: {composed!r}")
+
+
+def check_project_deny(errors):
+    """A project-denied script is denied by its absolute twin as well."""
+    deny = "Bash(python3 -I {}.wing-commander-pipeline/.github/scripts/git_push.py:*)"
+    denied = compose("Read", "ideas/alpha", deny.format("") + ",Bash(git push:*)", "disallowed-tools")
+    for want in (deny.format(""), deny.format(WS + "/"), "Bash(git push:*)"):
+        if want not in denied:
+            errors.append(f"tool_args project-deny-tools: {want} is not denied")
+    if any("git_push" in e for e in compose("Read", "", deny.format(""), "disallowed-tools")):
+        errors.append("tool_args project-deny-tools: a root run is denied the entry too")
 
 
 def check_workflows(errors):
@@ -162,6 +175,7 @@ def main():
         if case["expect"] == "fail" and not bad:
             errors.append(f"grant {name}: expected refusal, passed")
     check_tool_args(data, errors)
+    check_project_deny(errors)
     check_workflows(errors)
     check_guard_script(errors)
     if errors:
