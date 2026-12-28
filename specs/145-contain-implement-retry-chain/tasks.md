@@ -20,7 +20,7 @@ No setup tasks: the reading this phase used to list is guidance above (see "Befo
 
 **Purpose**: shared shell and registry pieces every story relies on.
 
-- [ ] T003 Add or extend a composite under `.github/actions/` (shared scripts in `.github/actions/_shared/`) holding the guard/preflight shell that the new gate-suite and publish jobs repeat (lifecycle check, kill-switch re-check, verdict read with missing-verdict ⇒ fail), per contracts/job-layout.md; call sites keep at most a one-line fallback.
+- [x] T003 Add or extend a composite under `.github/actions/` (shared scripts in `.github/actions/_shared/`) holding the guard/preflight shell that the new gate-suite and publish jobs repeat (lifecycle check, kill-switch re-check, verdict read with missing-verdict ⇒ fail), per contracts/job-layout.md; call sites keep at most a one-line fallback.
 
 **Checkpoint**: composite ready.
 
