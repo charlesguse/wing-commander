@@ -34,6 +34,9 @@ import tempfile
 
 import yaml
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from wc_push_grant import PUSH_GRANT_RE  # noqa: E402
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ACTIONS = os.path.join(ROOT, ".github", "actions")
 CASES = os.path.join(ROOT, ".github", "scripts", "fixtures", "project-containment", "cases.json")
@@ -354,10 +357,10 @@ def check_guard_coverage(errors, wf_dir=None):
                     errors.append(f"{fn}:{job_name}: Edit/Write agent {s.get('name')!r} in a project-wired job has no containment guard (FR-021)")
                 else:
                     covered += 1
-                # MF-10: for an agent granted `git push`, the post-agent check
+                # MF-10: for an agent granted a push, the post-agent check
                 # comes after a push it made itself, so a pre-push hook must
                 # already be in place.
-                if not any("Bash(git push" in grants.get(x, "") for x in ids):
+                if not any(PUSH_GRANT_RE.search(grants.get(x, "")) for x in ids):
                     continue
                 hooked = any(
                     str(t.get("uses", "")).endswith("/wing-commander-containment")

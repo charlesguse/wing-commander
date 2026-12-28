@@ -19,9 +19,11 @@ error message, a future spec — points here rather than restating it.
 
 **The inspection primitive set.** Every read-capable stage's default
 allowed list carries `Bash(grep:*)`, `Bash(head:*)`, `Bash(tail:*)`,
-`Bash(sort:*)`, `Bash(uniq:*)`, `Bash(wc:*)`, `Bash(cut:*)` — the set
-`plan.*`/`tasks.*` shipped first. A read-capable row that omits one records
-why in its own table row rather than silently drifting from its peers.
+`Bash(wc:*)`, `Bash(cut:*)`. A read-capable row that omits one records why
+in its own table row rather than silently drifting from its peers. No row
+grants `sort` or `uniq`: both take arguments an allow rule cannot limit, and
+Claude Code runs their ordinary read-only forms without a rule. Gate 200
+(`verify-agent-grant-write-boundary.py`) refuses the grants.
 
 **Compound, piped, and redirected commands.** Claude Code matches each
 command in a `|`, `;`, or `&&` chain separately, so a pipe into an unlisted

@@ -1,0 +1,19 @@
+name: fixture-tool-args-root-denies
+description: A compose step that always derives the three protected-path denies, each once, then the caller's always-deny entries whatever override is set.
+runs:
+  using: composite
+  steps:
+    - name: Compose tool args
+      shell: bash
+      run: |
+        denies=""
+        declare -A seen=()
+        IFS=',' read -ra items <<< "${NO_WRITE_PATHS:+$NO_WRITE_PATHS,}.claude/,.git/,.wing-commander-pipeline/"
+        for p in "${items[@]}"; do
+          [ -z "$p" ] && continue
+          [ -n "${seen[$p]+x}" ] && continue
+          seen["$p"]=1
+          denies="${denies:+$denies,}Edit(${p}**),Write(${p}**)"
+        done
+        denies="$denies${ALWAYS_DENY:+,$ALWAYS_DENY}"
+        echo "disallowed-tools=$denies" >> "$GITHUB_OUTPUT"

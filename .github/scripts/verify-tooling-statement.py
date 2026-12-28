@@ -188,8 +188,8 @@ def case_unrestricted_with_exception():
     expect("unrestricted, with exception",
            {"ALLOWED_OVERRIDE": "Bash",
             "DISALLOWED_OVERRIDE": "Bash(git push:*)"},
-           "This run permits any shell command except: `git push`." +
-           STATIC_SUFFIX)
+           "This run permits any shell command except: `git push`, "
+           "`*python*.wing-commander-pipeline/.github/scripts/git_push.py*`." + STATIC_SUFFIX)
     note("a bare Bash allow under a partial deny names the denied command "
          "as an exception rather than staying silent about the narrowing")
 

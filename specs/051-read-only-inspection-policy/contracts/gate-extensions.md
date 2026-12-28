@@ -18,8 +18,8 @@ hand-authored constant near the top of the module (next to `TABLE_DOC`,
 
 ```python
 INSPECTION_SET = {
-    "Bash(grep:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(sort:*)",
-    "Bash(uniq:*)", "Bash(wc:*)", "Bash(cut:*)",
+    "Bash(grep:*)", "Bash(head:*)", "Bash(tail:*)",
+    "Bash(wc:*)", "Bash(cut:*)",
 }
 
 READ_CAPABLE_LABELS = {
