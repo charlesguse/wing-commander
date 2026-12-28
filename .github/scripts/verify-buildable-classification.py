@@ -179,11 +179,12 @@ def decide_arm_failures(text, fixture="cycle-outcome-line"):
         return [f"implement.yml: expected 2 read-back arms whose inline decide command is followed by "
                 f"cycle_outcome=\"$(pick cycle-outcome)\", found {len(arms)}"]
     shell_vars = {"ok": fx.get("OK", ""), "truncated": fx.get("TRUNCATED", ""),
-                  "converge_sha": fx.get("CONVERGE_SHA", "")}
+                  "converge_sha": fx.get("CONVERGE_SHA", ""),
+                  "arm_b": fx.get("BUILT_OUTSIDE_SPEC", "false")}
     env = {"PATH": os.environ.get("PATH", ""), "DECIDE_SCRIPT": DECIDE,
            "INTENDED_TURNS": fx.get("TURN_BUDGET", ""), "TURNS_REPORTED": fx.get("TURNS_USED", "")}
     for k, v in fx.items():
-        if k not in ("OK", "TRUNCATED", "TURNS_USED", "CONVERGE_SHA", "TURN_BUDGET"):
+        if k not in ("OK", "TRUNCATED", "TURNS_USED", "CONVERGE_SHA", "TURN_BUDGET", "BUILT_OUTSIDE_SPEC"):
             env[k] = v
     for n, arm in enumerate(arms, 1):
         prelude = "".join(f"{k}={shlex.quote(v)}\n" for k, v in shell_vars.items())
