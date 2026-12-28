@@ -16,7 +16,7 @@ One line, via `board_backlog_edit.py` only:
 `- [ ] diagnosis: <feature> (<workflow>) is <state>, called out since <date>. <evidence> Record: <comment url>`
 
 - The line states the defect in its own words. The board loop's fixer reads the line's text only and cannot open the record, so a line that only links the record gives it nothing to fix.
-- `<evidence>`: the dates of the last good run and the first bad run; the error annotations (at most 3) of the newest failing run, or of the first bad run when the newest names none (the line then says so), failed jobs before cancelled ones and none from a job that succeeded, leaving out the runner's own `Process completed with exit code N`; the missed cadence, last output signal or recorded reason, for the states that have one.
+- `<evidence>`: the dates of the last good run (or that the window read holds none) and the first bad run; the distinct error annotations (at most 3) of the newest failing run, or of the first bad run when the newest names none, failed jobs before cancelled ones and none from a job that succeeded, leaving out the runner's own exit-code and cancellation messages; for each of those runs that names no error, that it gave none; the missed cadence, last output signal or recorded reason, for the states that have one; a run history that could not be read, named as unreadable and never told as a missed run.
 - The likely cause is not in the line: the fixer acts on the line, and the system must not act on the cause (spec FR-005). It is in the record.
 - Gathered text in the line is neutralised as in the record, kept on one line, and cannot carry a `[wc:<id> …]` annotation.
 

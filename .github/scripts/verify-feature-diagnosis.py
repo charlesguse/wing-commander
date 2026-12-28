@@ -679,17 +679,22 @@ def check_backlog_line(problems):
     if bbl.closing_keyword_refs(line, "own/repo") or "@someone" in line:
         problems.append("backlog-line/inert: a live closing keyword or mention reached the line: {0!r}".format(line))
     # A newest run that names no error falls back to the first bad run's.
-    first = dict(ev, annotations=["build: HTTP 502"], newest_annotations=["build: Process completed with exit code 1."])
-    line, _record = filed(due, first, {})
+    def fails(*messages):
+        return [{"annotation_level": "failure", "message": m} for m in messages]
+
+    def gathered(d=due, refuse=None, **responses):
+        """The line and the evidence, with `responses` over the fixture's."""
+        got = fd.gather_one(fx["entry"], d, "own/repo", now, stub_gh(dict(fx["responses"], **responses), refuse=refuse))
+        return filed(d, got, {})[0], got
+
+    bare = "Process completed with exit code 1."
+    line, _ev = gathered(**{"check-runs/31/annotations": fails(bare), "check-runs/21/annotations": fails("HTTP 502")})
     want("first-bad", line, ("Error in the run of 2026-12-23: build: HTTP 502",
                              "The newest failing run, of 2026-12-24, gave no readable error."))
     # The newest run's annotations cannot be read: the line says so.
     ev = fd.gather_one(fx["entry"], due, "own/repo", now, stub_gh(fx["responses"], refuse="check-runs/31/annotations"))
     line, _record = filed(due, ev, {})
     want("newest-unreadable", line, ("The newest failing run, of 2026-12-24, gave no readable error.",))
-
-    def fails(*messages):
-        return [{"annotation_level": "failure", "message": m} for m in messages]
 
     # A matrix whose failure cancelled the other shards: the error comes first.
     shards = [{"id": 40 + i, "name": "shard {0}".format(i), "conclusion": "cancelled"} for i in range(3)]
@@ -715,6 +720,40 @@ def check_backlog_line(problems):
         fx["responses"], **{"actions/workflows/ci.yml/runs": {"workflow_runs": runs}, "check-runs/30/annotations": []})))
     if ev.get("newest_bad") or (ev.get("first_bad") or {}).get("id") != 3:
         problems.append("backlog-line/before-good: newest failing run {0}, want none after the last good run".format(ev.get("newest_bad")))
+    # The runner's cancellation messages name no error either: the failed job
+    # gave only its exit code, so the first bad run's error is the one there is.
+    line, _ev = gathered(**{
+        "actions/runs/3/jobs": {"jobs": shards + [{"id": 31, "name": "build", "conclusion": "failure"}]},
+        "check-runs/4": fails("The operation was canceled.", 'The job was canceled because "build" failed.'),
+        "check-runs/31/annotations": fails(bare), "check-runs/21/annotations": fails("HTTP 502")})
+    want("cancelled-only", line, ("2026-12-24, gave no readable error.", "2026-12-23: build: HTTP 502."))
+    if "was canceled" in line:
+        problems.append("backlog-line/cancelled-only: the runner's cancellation was quoted as the error: " + line)
+    # A real error that ends in the same words is kept.
+    line, _ev = gathered(**{"check-runs/31/annotations": fails("TaskCanceledException: The operation was canceled.")})
+    want("cancelled-exception", line, ("build: TaskCanceledException: The operation was canceled.",))
+    # One failing run: job names that share a prefix, and a message repeated by every shard.
+    one_run = {"actions/workflows/ci.yml/runs": {
+        "workflow_runs": fx["responses"]["actions/workflows/ci.yml/runs"]["workflow_runs"][1:]}}
+    line, _ev = gathered(**dict(one_run, **{
+        "actions/runs/2/jobs": {"jobs": [{"id": 20, "name": "build", "conclusion": "success"},
+                                         {"id": 21, "name": "build: unit", "conclusion": "failure"}]},
+        "check-runs/20/annotations": [], "check-runs/21/annotations": fails("same", "same", "same", "HTTP 502")}))
+    want("job-prefix", line, ("build: unit: same; build: unit: HTTP 502.",))
+    # One failing run that names no error, or whose annotations cannot be read.
+    for refuse in (None, "check-runs/21/annotations"):
+        line, _ev = gathered(refuse=refuse, **one_run)
+        want("only-run", line, ("The first bad run, of 2026-12-23, gave no readable error.",))
+    # No good run in what was read: the first bad date is not when it broke.
+    line, _ev = gathered(**{"actions/workflows/ci.yml/runs": {
+        "workflow_runs": fx["responses"]["actions/workflows/ci.yml/runs"]["workflow_runs"][:2]}})
+    want("no-last-good", line, ("Last good run: none in the window read.",))
+    # A run history that could not be read is named, never told as a missed run.
+    for state in ("stale", "not running"):
+        line, ev = gathered(dict(due, state=state), refuse="actions/workflows/ci.yml/runs")
+        want("runs-unreadable", line, ("Unreadable: runs of ci.yml (HTTP 403: refused).",))
+        if ev.get("missed_cadence") or "no run since" in line:
+            problems.append("backlog-line/runs-unreadable: an unread history was told as a missed run: " + line)
     for state, key, text in (("quiet", "last_signal", "last output 2026-12-20"),
                              ("not running", "missed_cadence", "no run since 2026-12-20"),
                              ("unreadable", "reason", "no build line")):

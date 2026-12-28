@@ -452,8 +452,11 @@ def render_record(due, ev, cause, no_cause_reason, backlog, owner):
     return "\n".join(lines) + "\n"
 
 
-# The runner's own line under every failed step: it names no error.
-_BARE_EXIT = re.compile(r"(?:^|: )Process completed with exit code \d+\.?$")
+# The runner's own messages under a failed step or a cancelled job, matched
+# whole: they name no error. A longer message that ends the same way
+# ("TaskCanceledException: The operation was canceled.") is a real one.
+_NO_ERROR = re.compile(r"Process completed with exit code -?\d+\.?|The operation was canceled\.?"
+                       r"|The (?:job|strategy configuration) was canceled because .*", re.S)
 
 
 def backlog_line(due, ev, url):
@@ -471,26 +474,29 @@ def backlog_line(due, ev, url):
         inert(due["feature"]), where, state, due["called_out_since"])]
     if ev.get("last_good"):
         parts.append("Last good run: {0}.".format(ev["last_good"]["start"][:10]))
+    elif ev.get("no_last_good"):
+        parts.append("Last good run: none in the window read.")
+    first = "Oldest failing run read" if ev.get("oldest_failing_read") else "First bad run"
     if ev.get("first_bad"):
-        parts.append("{0}: {1}.".format("Oldest failing run read" if ev.get("oldest_failing_read") else "First bad run",
-                                        ev["first_bad"]["start"][:10]))
-    # A job that succeeded holds no error of the run, whatever a
-    # continue-on-error step in it annotated.
-    passed = tuple(j["name"] + ": " for j in ev.get("jobs_bad") or [] if j["conclusion"] in ("success", "skipped"))
-    for run, key, skip in (("newest_bad", "newest_annotations", ()), ("first_bad", "annotations", passed)):
-        errors = [a for a in ev.get(key) or []
-                  if not _BARE_EXIT.search(str(a)) and not str(a).startswith(skip)][:LINE_ERRORS]
+        parts.append("{0}: {1}.".format(first, ev["first_bad"]["start"][:10]))
+    for run, key, label in (("newest_bad", "newest_errors", "Newest failing run"), ("first_bad", "errors", first)):
+        if not ev.get(run):
+            continue
+        day, errors = ev[run]["start"][:10], (ev.get(key) or [])[:LINE_ERRORS]
         if errors:
-            parts.append("Error in the run of {0}: {1}.".format(
-                ((ev.get(run) or {}).get("start") or "an unknown date")[:10], "; ".join(_one_line(a) for a in errors)))
+            parts.append("Error in the run of {0}: {1}.".format(day, "; ".join(_one_line(e) for e in errors)))
             break
-        if run == "newest_bad" and ev.get(run):
-            # Said, so an older error below is not read as the current one (FR-005).
-            parts.append("The newest failing run, of {0}, gave no readable error.".format(ev[run]["start"][:10]))
+        # Said, so an older error below is not read as the current one, nor a
+        # line with no error as one that forgot it (FR-005).
+        parts.append("The {0}, of {1}, gave no readable error.".format(label[0].lower() + label[1:], day))
     for key, label in (("missed_cadence", "Missed cadence"), ("last_signal", "Last output signal"),
                        ("reason", "Reason feature health recorded")):
         if ev.get(key):
             parts.append("{0}: {1}.".format(label, _one_line(ev[key])))
+    for u in ev.get("unreadable_items") or []:
+        # Without its run history the line rests on nothing read: say so.
+        if u["item"].startswith("runs of "):
+            parts.append("Unreadable: {0} ({1}).".format(_one_line(u["item"]), _one_line(u["reason"])))
     return "- [ ] diagnosis: {0} Record: {1}".format(" ".join(parts), url)
 
 
@@ -806,15 +812,23 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
             ev["first_bad"] = _run_ref(first_bad)
 
         def failure_annotations(jobs):
-            """Failed jobs' annotations first: a cancelled job's only say it
-            was cancelled, and the backlog line quotes the first few."""
-            ann = []
+            """(every error annotation, for the record; the distinct ones that
+            name an error, for the backlog line), failed jobs' before
+            cancelled ones'. A job that succeeded holds no error of the run,
+            whatever a continue-on-error step in it annotated."""
+            ann, errors = [], {}
             for j in sorted(jobs, key=lambda j: j.get("conclusion") in ("cancelled", "success", "skipped")):
                 got = attempt("annotations of job {0}".format(j["id"]), lambda j=j: gh(
                     "repos/{0}/check-runs/{1}/annotations?per_page=100".format(repo, j["id"])) or [], [])
-                ann += ["{0}: {1}".format(j["name"], a.get("message", "")) for a in got
-                        if a.get("annotation_level") == "failure"]
-            return ann
+                for a in got:
+                    if a.get("annotation_level") != "failure":
+                        continue
+                    message = str(a.get("message") or "").strip()
+                    ann.append("{0}: {1}".format(j["name"], message))
+                    if (message and j.get("conclusion") not in ("success", "skipped")
+                            and not _NO_ERROR.fullmatch(message)):
+                        errors.setdefault(message, ann[-1])
+            return ann, list(errors.values())
 
         for key, run in (("jobs_good", good), ("jobs_bad", first_bad)):
             if run:
@@ -822,7 +836,7 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
                     "repos/{0}/actions/runs/{1}/jobs?per_page=100".format(repo, run["id"])).get("jobs") or [], [])
                 ev[key] = [{"name": j["name"], "conclusion": j.get("conclusion") or "other"} for j in jobs]
                 if key == "jobs_bad":
-                    ev["annotations"] = failure_annotations(jobs)
+                    ev["annotations"], ev["errors"] = failure_annotations(jobs)
         # A feature that has failed for weeks may fail for another reason now:
         # what the newest failing run says is what a fix has to answer.
         # Only a run after the last good one: an older failure was fixed.
@@ -832,7 +846,7 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
             ev["newest_bad"] = _run_ref(newest)
             jobs = attempt("jobs of run {0}".format(newest["id"]), lambda: gh(
                 "repos/{0}/actions/runs/{1}/jobs?per_page=100".format(repo, newest["id"])).get("jobs") or [], [])
-            ev["newest_annotations"] = failure_annotations(
+            ev["newest_annotations"], ev["newest_errors"] = failure_annotations(
                 [j for j in jobs if j.get("conclusion") not in ("success", "skipped")])
         commits_since = (ev.get("last_good") or {}).get("start")
         commits_until = (ev.get("first_bad") or {}).get("start")
@@ -841,7 +855,9 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
         if ev_run:
             ev["last_run"] = _run_ref(ev_run)
             commits_since = ev["last_run"]["start"]
-        if state in ("not running", "stale"):
+        # A history that could not be read shows no missed run (FR-005).
+        if state in ("not running", "stale") and not any(
+                u["item"] == "runs of {0}".format(file) for u in ev["unreadable_items"]):
             ev["missed_cadence"] = "no run since {0}".format((ev.get("last_run") or {}).get("start", "the window"))
         if state == "quiet":
             ev["last_signal"] = due.get("last_signal") or "see the feature health report"
