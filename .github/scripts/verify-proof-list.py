@@ -688,7 +688,7 @@ def check_read_cost(fx):
             url = "https://api.github.com/repos/own/repo/{0}/{1}".format(kind, number)
             return {"id": n, "user": user, "body": "x", "created_at": updated, "updated_at": updated,
                     "issue_url" if kind == "issues" else "pull_request_url": url}
-        if "comments?" in path and not path.endswith("&page=1"):
+        if "&page=" in path and not path.endswith("&page=1"):
             return []
         if "/issues/comments?" in path:
             return [row(1, "issues", 100, "2026-11-02T00:00:00Z"), row(2, "issues", 11, "2026-11-04T00:00:00Z"),
@@ -707,8 +707,9 @@ def check_read_cost(fx):
         problems.append("thread reads: kept {0}".format(kept))
     reads = sorted(c[1] for c in fake.calls)
     want = sorted([
-        "repos/own/repo/{0}/comments?per_page=100&sort=created&direction=asc&since=2026-11-01T00:00:00Z"
-        "&page={1}".format(kind, page) for kind in ("issues", "pulls") for page in range(1, pl.READ_WORKERS + 1)
+        "repos/own/repo/{0}/comments?per_page=100&sort=updated&direction=asc&since={1}".format(kind, since)
+        for kind, last in (("issues", "2026-11-06T00:00:00Z"), ("pulls", "2026-11-02T00:00:00Z"))
+        for since in ("2026-11-01T00:00:00Z", last)
     ] + ["repos/own/repo/pulls/{0}/reviews?per_page=100".format(n) for n in (10, 11)])
     if reads != want:
         problems.append("thread reads: {0}, expected {1}".format(reads, want))
@@ -1189,6 +1190,76 @@ def check_run_list_cost():
     return problems
 
 
+class _CommentList:
+    """The repository-wide comment list as GitHub answers it: `since`
+    (inclusive), the two sorts and page numbers, over `rows`. `change` runs
+    once, before the fourth page is served, or before page 3 when pages are
+    asked for by number: the list moves while it is read."""
+
+    def __init__(self, rows, change=lambda rows: None, hidden=()):
+        import threading
+        self.rows, self.change, self.hidden = rows, change, hidden
+        self.reads, self.changed, self.lock = 0, False, threading.Lock()
+
+    def __call__(self, path, paginate):
+        from urllib.parse import parse_qs, urlsplit
+        query = {k: v[0] for k, v in parse_qs(urlsplit(path).query).items()}
+        page = int(query.get("page", 1))
+        with self.lock:
+            self.reads += 1
+            if not self.changed and (page == 3 or self.reads == 4 and "page" not in query):
+                self.changed = True
+                self.change(self.rows)
+            order = {"created": "created_at", "updated": "updated_at"}[query["sort"]]
+            found = sorted((r for r in self.rows if r["updated_at"] >= query["since"]),
+                           key=lambda r: (r[order], r["id"]))[(page - 1) * 100:page * 100]
+            return [dict(r) for r in found if r["id"] not in self.hidden]
+
+
+def check_comment_list():
+    """Collector.comments_on(): a comment edited or deleted while the
+    repository-wide list is read moves no other comment out of it, a row
+    GitHub leaves out of a page does not end the list, and more comments in
+    one second than a page holds is a failed read."""
+    import datetime
+    problems = []
+    start = pl.parse_time("2026-10-20T00:00:00Z")
+
+    def row(n, updated=None):
+        at = pl.utc_text(start + datetime.timedelta(minutes=n))
+        return {"id": n, "created_at": at, "updated_at": updated or at, "issue_url": "https://x/issues/5"}
+
+    def read(fake):
+        with _FakeReads(api=fake):
+            return [r["id"] for r in pl.Collector("own/repo", "2026-11-10T12:00:00Z").comments_on("issues", 5)]
+
+    def edit_old(rows):
+        rows[0]["updated_at"] = "2026-11-10T11:59:00Z"
+
+    def delete(rows):
+        del rows[51]  # comment 50
+    everything = list(range(1, 951))
+    for label, change, hidden, want in (
+            ("an old comment was edited", edit_old, (), [0] + everything),
+            ("a comment was deleted", delete, (), everything),
+            ("GitHub left a row out of a page", lambda rows: None, (250,), [n for n in everything if n != 250])):
+        # Comment 0 is older than the read's bound until it is edited.
+        rows = [row(0, "2026-09-01T00:00:00Z")] + [row(n) for n in everything]
+        got = read(_CommentList(rows, change, hidden))
+        # A deleted comment may be read or not; every other one must be, once.
+        if label == "a comment was deleted":
+            got, want = [n for n in got if n != 50], [n for n in want if n != 50]
+        if got != want:
+            problems.append("comment list: {0} during the read: {1} comments read, expected {2}; missing {3}".format(
+                label, len(got), len(want), sorted(set(want) - set(got))))
+    try:
+        read(_CommentList([row(n, "2026-10-21T00:00:00Z") for n in range(150)]))
+        problems.append("comment list: 150 comments updated in one second read as a whole list")
+    except pl.ReadError:
+        pass
+    return problems
+
+
 def check_parallel_reads():
     """read_all(): the results in order, several reads at once, and the first
     failed read raised. The run lists and the per-PR review reads go through
@@ -1197,20 +1268,6 @@ def check_parallel_reads():
     problems = []
     if pl.read_all([lambda n=n: n for n in range(20)]) != list(range(20)):
         problems.append("read_all: the results are not in the order of the reads")
-
-    # A long list is read a batch of pages at a time, to its first empty one.
-    rows = list(range(1450))
-
-    def paged(path, paginate):
-        page = int(path.rsplit("&page=", 1)[-1])
-        return rows[(page - 1) * 100:page * 100]
-    with _FakeReads(api=paged) as fake:
-        if pl.api_pages("repos/own/repo/issues/comments?per_page=100") != rows or len(fake.calls) > 18:
-            problems.append("api_pages: 1,450 rows were not read whole and in order in 18 reads or fewer")
-    # GitHub can leave a row out of a page before the last one.
-    with _FakeReads(api=lambda path, paginate: [n for n in paged(path, paginate) if n != 250]):
-        if pl.api_pages("repos/own/repo/issues/comments?per_page=100") != rows[:250] + rows[251:]:
-            problems.append("api_pages: the pages after a short one were dropped")
 
     def fail(text):
         raise pl.ReadError(text)
@@ -2212,7 +2269,7 @@ def main():
         print("[ok] verify-proof-list: {0}".format(note))
     problems = (check(fx) + check_report(fx) + check_set_apart_report(fx)
                 + check_failed_reads() + check_main_errors() + check_section_file_home() + check_review_fixes(fx) + check_lifecycle_issue()
-                + check_entries() + check_closed_by_commit(fx) + check_loud_reads() + check_read_cost(fx) + check_classifier_corrections(fx) + check_utc() + check_trees() + check_budget() + check_tree_snapshot() + check_tree_cost() + check_run_list_cost() + check_parallel_reads() + check_pull_list() + check_deleted_workflow_runs() + check_progress() + check_forbidden_homes() + check_workflow()
+                + check_entries() + check_closed_by_commit(fx) + check_loud_reads() + check_read_cost(fx) + check_classifier_corrections(fx) + check_utc() + check_trees() + check_budget() + check_tree_snapshot() + check_tree_cost() + check_run_list_cost() + check_comment_list() + check_parallel_reads() + check_pull_list() + check_deleted_workflow_runs() + check_progress() + check_forbidden_homes() + check_workflow()
                 + check_rebase_merge() + check_run_containment() + check_capture_clip() + check_git_failed_reads()
                 + check_reusable_only_filter() + check_window_edges(fx) + check_report_edges(fx)
                 + check_closed_by_commit_edges() + check_attempt_status(fx)

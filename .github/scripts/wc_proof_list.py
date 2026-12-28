@@ -647,22 +647,24 @@ def read_all(reads):
     return wc_read_all.read_all(reads, READ_WORKERS)
 
 
-def api_pages(path):
-    """A long list (`path` at per_page=100), READ_WORKERS pages at a time, up
-    to its first empty one: GitHub can leave rows out of a page before the
-    last, so a short page is not the end. api(path, paginate=True) reads a list in one
-    `gh` call, which a list of thousands would not finish in CALL_TIMEOUT."""
-    out, page = [], 1
+def comments_since(path, since):
+    """Every comment of the repository-wide list `path` updated at or after
+    `since`, oldest first. Each read starts at the last update time the one
+    before it reached, never at a page number: an old comment edited, or any
+    comment deleted, while the list is read moves the rows of every later
+    page, and one could fall between two pages with no error (FR-013)."""
+    found, cursor = {}, utc_text(since)
     while True:
-        batch = read_all([lambda n=n: api("{0}&page={1}".format(path, n))
-                          for n in range(page, page + READ_WORKERS)])
-        for rows in batch:
-            if not isinstance(rows, list):
-                raise ReadError("gh api {0}: a page is not a list".format(path))
-            if not rows:
-                return out
-            out += rows
-        page += READ_WORKERS
+        rows = api("{0}?per_page=100&sort=updated&direction=asc&since={1}".format(path, cursor))
+        if not isinstance(rows, list):
+            raise ReadError("gh api {0}: a page is not a list".format(path))
+        new = [r for r in rows if r["id"] not in found or found[r["id"]]["updated_at"] != r["updated_at"]]
+        if not new:
+            if len(rows) >= 100:
+                raise ReadError("gh api {0}: a full page of comments updated in one second".format(path))
+            return [found[i] for i in sorted(found)]
+        found.update((r["id"], r) for r in new)
+        cursor = rows[-1]["updated_at"]
 
 
 def check_rate_limit(floor=RATE_LIMIT_FLOOR):
@@ -958,8 +960,7 @@ class Collector:
         if kind not in self.comment_lists:
             since = min(self.thread_since.values(), default=self.since)
             by_number = {}
-            for raw in api_pages("repos/{0}/{1}/comments?per_page=100&sort=created&direction=asc&since={2}".format(
-                    self.repository, kind, utc_text(since))):
+            for raw in comments_since("repos/{0}/{1}/comments".format(self.repository, kind), since):
                 # `issue_url` or `pull_request_url`: .../issues/N, .../pulls/N.
                 where = raw.get("issue_url") or raw.get("pull_request_url") or ""
                 if not where.rsplit("/", 1)[-1].isdigit():
