@@ -46,6 +46,7 @@ BOARD_LOOP = "board loop"
 MAX_RECORD_CHARS = 60000   # a comment holds 65,536; leave room for the fixed text
 LIST_CAP = 25              # items shown per evidence list
 ITEM_CHARS = 400           # characters shown per free-text item
+LINE_ERRORS = 3            # error annotations quoted in a backlog line
 # The three builders whose own staleness is read from their run history
 # (FR-012): builder workflow file -> (registry feature, kill switch).
 BUILDERS = {
@@ -306,6 +307,9 @@ def inert(text):
     t = t.replace("<!--", "&lt;!--").replace("-->", "--&gt;")
     t = re.sub(r"@(?=[A-Za-z0-9_])", "@\u200b", t)
     t = re.sub(r"\b(wing-commander|wc)-([a-z][a-z-]*)(?=:)", lambda m: m.group(1) + "\u200b-" + m.group(2), t)
+    # A `[wc:<id> held]` token in gathered text would claim or hold the line
+    # it lands in (board_backlog_lines.ANNOTATION_RE).
+    t = t.replace("[wc:", "[wc\u200b:")
     # Every `#N` and `GH-N` is broken, not only those after a keyword: the
     # closing-keyword pattern has one home (board_backlog_lines.CLOSING_RE).
     t = re.sub(r"#(?=\d)", "#\u200b", t)
@@ -350,14 +354,16 @@ def _link(item):
     return "[{0}]({1})".format(inert(item.get("label") or item["url"]), item["url"]) if item.get("url") else inert(item.get("label", ""))
 
 
+def _one_line(text):
+    """Gathered text on one line: whitespace runs collapsed, neutralised,
+    then cut to ITEM_CHARS."""
+    return inert(" ".join(str(text).split()))[:ITEM_CHARS]
+
+
 def render_evidence(ev):
     """The state's evidence section as Markdown lines (FR-004); every item
     carries its link, every unreadable item is named."""
-    out = []
-
-    def one(text):
-        """One line: whitespace runs collapsed, then cut to ITEM_CHARS."""
-        return inert(" ".join(str(text).split()))[:ITEM_CHARS]
+    out, one = [], _one_line
 
     def capped(items):
         """The first LIST_CAP items; a final line says how many were left out."""
@@ -382,6 +388,11 @@ def render_evidence(ev):
                 "{0} {1}".format(inert(j["name"]), inert(j["conclusion"])) for j in ev[key]))
     for a in capped(ev.get("annotations")):
         out.append("- Annotation: {0}".format(one(a)))
+    if ev.get("newest_bad"):
+        out.append("- Newest failing run: [{0}]({1}) started {2}".format(
+            ev["newest_bad"]["id"], ev["newest_bad"]["url"], ev["newest_bad"]["start"]))
+    for a in capped(ev.get("newest_annotations")):
+        out.append("- Annotation, newest failing run: {0}".format(one(a)))
     if ev.get("last_run"):
         out.append("- Last run: [{0}]({1}) started {2}".format(ev["last_run"]["id"], ev["last_run"]["url"],
                                                                ev["last_run"]["start"]))
@@ -441,8 +452,59 @@ def render_record(due, ev, cause, no_cause_reason, backlog, owner):
     return "\n".join(lines) + "\n"
 
 
-def backlog_line(feature, url):
-    return "- [ ] diagnosis: {0} — {1}".format(feature, url)
+# The runner's own messages under a failed step or a cancelled job, matched
+# whole: they name no error. A longer message that ends the same way
+# ("TaskCanceledException: The operation was canceled.") is a real one.
+_NO_ERROR = re.compile(r"Process completed with exit code -?\d+\.?|The operation was canceled\.?"
+                       r"|The (?:job|strategy configuration) was canceled because .*"
+                       r"|The run was canceled by @\S+"
+                       r"|Canceling since a higher priority waiting request for .* exists", re.S)
+
+
+def backlog_line(due, ev, url):
+    """The Maintenance backlog line (contracts/diagnosis-record.md "Backlog
+    line"). It states the defect itself: the board loop's fixer reads this
+    text only and cannot open the record it links, so a line that was just a
+    link was held as "no defect stated" (2026-12-27). The newest failing run's
+    error comes before the first one's, since the first may be a different
+    failure, long fixed. The agent's cause stays in the record: the system
+    must not act on it (FR-005), and the fixer acts on this text. Always one
+    line, with no annotation token."""
+    where = " (`{0}`)".format(inert(ev["workflow"])) if ev.get("workflow") else ""
+    state = "stale (its report is no longer built)" if due["state"] == "stale" else inert(due["state"])
+    parts = ["{0}{1} is {2}, called out since {3}.".format(
+        inert(due["feature"]), where, state, due["called_out_since"])]
+    if ev.get("last_good"):
+        parts.append("Last good run: {0}.".format(ev["last_good"]["start"][:10]))
+    elif ev.get("no_last_good"):
+        parts.append("Last good run: none in the window read.")
+    if ev.get("recovered"):
+        parts.append("Its newest run succeeded, so it may have recovered since the report that called it out.")
+    first = "Oldest failing run read" if ev.get("oldest_failing_read") else "First bad run"
+    if ev.get("first_bad"):
+        parts.append("{0}: {1}.".format(first, ev["first_bad"]["start"][:10]))
+    for run, key, label in (("newest_bad", "newest_errors", "Newest failing run"), ("first_bad", "errors", first)):
+        if not ev.get(run):
+            continue
+        day, errors = ev[run]["start"][:10], ev.get(key) or []
+        if errors:
+            shown = [_one_line(e) for e in errors[:LINE_ERRORS]]
+            if len(errors) > LINE_ERRORS:
+                shown.append("and {0} more".format(len(errors) - LINE_ERRORS))
+            parts.append("Error in the run of {0}: {1}.".format(day, "; ".join(shown)))
+            break
+        # Said, so an older error below is not read as the current one, nor a
+        # line with no error as one that forgot it (FR-005).
+        parts.append("The {0}, of {1}, gave no readable error.".format(label[0].lower() + label[1:], day))
+    for key, label in (("missed_cadence", "Missed cadence"), ("last_signal", "Last output signal"),
+                       ("reason", "Reason feature health recorded")):
+        if ev.get(key):
+            parts.append("{0}: {1}.".format(label, _one_line(ev[key])))
+    for u in ev.get("unreadable_items") or []:
+        # Without its run history the line rests on nothing read: say so.
+        if u["item"].startswith("runs of "):
+            parts.append("Unreadable: {0} ({1}).".format(_one_line(u["item"]), _one_line(u["reason"])))
+    return "- [ ] diagnosis: {0} Record: {1}".format(" ".join(parts), url)
 
 
 def stale_check_plan(body, comments, now, paused):
@@ -532,10 +594,11 @@ def post_records(due, evidence, agent, owner, io, episodes, daily_limit_features
             backlog = "none is filed for the board loop"
         else:
             try:
-                err = io.add_backlog(backlog_line(name, url))
+                err = io.add_backlog(backlog_line(d, ev, url))
             except Exception as exc:  # noqa: BLE001 -- named in the record, never stops the loop
                 err = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
-            backlog = "could not be written ({0})".format(inert(err)) if err else backlog_line(name, url)
+            backlog = ("could not be written ({0})".format(inert(err)) if err
+                       else "filed on the Maintenance backlog issue as \"diagnosis: {0}\"".format(inert(name)))
         try:
             try:
                 io.patch_comment(url, render_record(d, ev, cause, why, backlog, owner))
@@ -579,7 +642,7 @@ def list_pages(gh, path, max_pages=20):
 
 def link_set(ev):
     urls = []
-    for key in ("last_good", "first_bad", "last_run"):
+    for key in ("last_good", "first_bad", "newest_bad", "last_run"):
         if ev.get(key):
             urls.append(ev[key]["url"])
     for key in ("runs", "commits", "open_prs", "own_records"):
@@ -657,19 +720,29 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
     state = due["state"]
     ev["state"] = state
     workflows = [w["file"] for w in entry["workflows"]]
+    # Only the events feature health counts: a pull request's own red run is
+    # not this feature failing.
+    events = {w["file"]: w.get("events") or (None,) for w in entry["workflows"]}
     file = workflows[0]
     runs_by_file = {}
+    # A builder's staleness is read from its default-branch runs
+    # (wc_board_status.section_snapshot): a dispatch refused on another branch
+    # is not its failure.
+    on_branch = "&branch={0}".format(default_branch) if state == "stale" else ""
 
     def read_runs(f):
-        base = "repos/{0}/actions/workflows/{1}/runs?per_page=100".format(repo, f)
-        body = gh(base + "&status=completed")
-        rows = {r["id"]: r for r in body.get("workflow_runs") or []}
-        if (body.get("total_count") or 0) > len(rows):
-            # A cut-off read: also read each conclusion's newest page, as
-            # wc_feature_health.fetch_runs does, and merge by run id.
-            for s in wc_feature_health.RUN_STATUSES:
-                for r in gh(base + "&status={0}".format(s)).get("workflow_runs") or []:
-                    rows[r["id"]] = r
+        rows = {}
+        for event in events[f]:
+            base = "repos/{0}/actions/workflows/{1}/runs?per_page=100".format(repo, f) + on_branch
+            if event:
+                base += "&event={0}".format(event)
+            bodies = [gh(base + "&status=completed")]
+            if (bodies[0].get("total_count") or 0) > len(bodies[0].get("workflow_runs") or []):
+                # A cut-off read: also read each conclusion's newest page, as
+                # wc_feature_health.fetch_runs does, and merge by run id.
+                bodies += [gh(base + "&status={0}".format(s)) for s in wc_feature_health.RUN_STATUSES]
+            for body in bodies:
+                rows.update((r["id"], r) for r in body.get("workflow_runs") or [])
         return list(rows.values())
 
     def started_of(r):
@@ -681,6 +754,7 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
             # Only the daily audit's runs build the report; an hourly verdict run is not the audit (FR-012).
             runs = [r for r in runs if r.get("display_title") in wc_board_status.MERGE_EVIDENCE_AUDIT_TITLES]
         runs_by_file[f] = sorted(runs, key=started_of, reverse=True)
+    found = None
     if state == "failing":
         cutoff = now - datetime.timedelta(days=wc_feature_health.WINDOW_DAYS)
         counted = {}
@@ -688,19 +762,28 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
             counted[f] = [r for r in runs_by_file[f]
                           if r.get("conclusion") not in wc_feature_health.NOT_QUALIFYING
                           and parse_time(started_of(r)) >= cutoff]
-        file = (next((f for f in workflows
-                      if counted[f] and all(r.get("conclusion") != "success"
-                                            for r in counted[f][:wc_feature_health.FAILING_WINDOW])), None)
-                or next((f for f in workflows
-                         if counted[f] and counted[f][0].get("conclusion") != "success"), None)
-                or file)
+        found = (next((f for f in workflows
+                       if counted[f] and all(r.get("conclusion") != "success"
+                                             for r in counted[f][:wc_feature_health.FAILING_WINDOW])), None)
+                 or next((f for f in workflows
+                          if counted[f] and counted[f][0].get("conclusion") != "success"), None))
+        if found:
+            file = found
+        elif any(counted.values()):
+            # Called out by an earlier report, and no workflow read fails now.
+            file = max((f for f in workflows if counted[f]), key=lambda f: started_of(counted[f][0]))
+            ev["recovered"] = not ev["unreadable_items"]
     elif state == "not running":
         scheduled = [w["file"] for w in entry["workflows"] if w.get("cadence") == "schedule"]
         if scheduled:
             file = (next((f for f in scheduled if not runs_by_file[f]), None)
                     or min(scheduled, key=lambda f: started_of(runs_by_file[f][0])))
-    ev["workflow"] = file
+    # Every workflow, when no one of them is known to be the called-out one.
+    ev["workflow"] = file if found or state in ("not running", "stale") else ", ".join(workflows)
     runs = runs_by_file.get(file, [])
+    # A history that could not be read shows no missed run and no missing
+    # good run (FR-005).
+    unread = any(u["item"] == "runs of {0}".format(file) for u in ev["unreadable_items"])
     good_at = due.get("last_good_at")
     window_pair = None
     if state == "stale" and good_at and runs:
@@ -715,7 +798,7 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
             day = datetime.datetime.strptime(good_at[:10], "%Y-%m-%d")
             end = (day + datetime.timedelta(days=2)).strftime("%Y-%m-%d")
             got = gh("repos/{0}/actions/workflows/{1}/runs?status=completed&created={2}..{3}&per_page=100".format(
-                repo, file, good_at[:10], end)).get("workflow_runs") or []
+                repo, file, good_at[:10], end) + on_branch).get("workflow_runs") or []
             if file == "wing-commander-merge-evidence.yml":
                 got = [r for r in got if r.get("display_title") in wc_board_status.MERGE_EVIDENCE_AUDIT_TITLES]
             return sorted(got, key=started)
@@ -750,32 +833,69 @@ def gather_one(entry, due, repo, now, gh, default_branch="main"):
             good, first_bad = window_pair
         if good:
             ev["last_good"] = _run_ref(good)
-        else:
+        elif not unread:
             ev["no_last_good"] = True
         if first_bad:
             ev["first_bad"] = _run_ref(first_bad)
+
+        def failure_annotations(jobs):
+            """(every error annotation, for the record; the distinct ones that
+            name an error, for the backlog line), failed jobs' before
+            cancelled ones'. A job that succeeded holds no error of the run,
+            whatever a continue-on-error step in it annotated. A job whose
+            annotations could not be read is counted among the quoted
+            errors, so a partial read is not told as the whole (FR-005)."""
+            ann, errors, unread_jobs = [], {}, 0
+            for j in sorted(jobs, key=lambda j: j.get("conclusion") in ("cancelled", "success", "skipped")):
+                got = attempt("annotations of job {0}".format(j["id"]), lambda j=j: gh(
+                    "repos/{0}/check-runs/{1}/annotations?per_page=100".format(repo, j["id"])) or [])
+                if got is None:
+                    unread_jobs += j.get("conclusion") not in ("success", "skipped")
+                for a in got or []:
+                    if a.get("annotation_level") != "failure":
+                        continue
+                    message = str(a.get("message") or "").strip()
+                    ann.append("{0}: {1}".format(j["name"], message))
+                    if (message and j.get("conclusion") not in ("success", "skipped")
+                            and not _NO_ERROR.fullmatch(message)):
+                        errors.setdefault(message, ann[-1])
+            quoted = list(errors.values())
+            if quoted and unread_jobs:
+                quoted.insert(LINE_ERRORS - 1, "the errors of {0} more job(s) could not be read".format(unread_jobs))
+            return ann, quoted
+
         for key, run in (("jobs_good", good), ("jobs_bad", first_bad)):
             if run:
                 jobs = attempt("jobs of run {0}".format(run["id"]), lambda run=run: gh(
                     "repos/{0}/actions/runs/{1}/jobs?per_page=100".format(repo, run["id"])).get("jobs") or [], [])
                 ev[key] = [{"name": j["name"], "conclusion": j.get("conclusion") or "other"} for j in jobs]
                 if key == "jobs_bad":
-                    ann = []
-                    for j in jobs:
-                        got = attempt("annotations of job {0}".format(j["id"]), lambda j=j: gh(
-                            "repos/{0}/check-runs/{1}/annotations?per_page=100".format(repo, j["id"])) or [], [])
-                        ann += ["{0}: {1}".format(j["name"], a.get("message", "")) for a in got
-                                if a.get("annotation_level") == "failure"]
-                    ev["annotations"] = ann
+                    ev["annotations"], ev["errors"] = failure_annotations(jobs)
+        # A feature that has failed for weeks may fail for another reason now:
+        # what the newest failing run says is what a fix has to answer.
+        # Only a run after the last good one: an older failure was fixed.
+        newest = next((r for r in bad if r["conclusion"] not in ("skipped", "cancelled")
+                       and (good is None or started_of(r) > started_of(good))), None)
+        if newest and first_bad and newest["id"] != first_bad["id"]:
+            ev["newest_bad"] = _run_ref(newest)
+            jobs = attempt("jobs of run {0}".format(newest["id"]), lambda: gh(
+                "repos/{0}/actions/runs/{1}/jobs?per_page=100".format(repo, newest["id"])).get("jobs") or [], [])
+            ev["newest_annotations"], ev["newest_errors"] = failure_annotations(
+                [j for j in jobs if j.get("conclusion") not in ("success", "skipped")])
         commits_since = (ev.get("last_good") or {}).get("start")
         commits_until = (ev.get("first_bad") or {}).get("start")
     else:
-        ev_run = qualifying[0] if qualifying else (runs[0] if runs else None)
+        # "Not running" is judged on the newest run whatever its conclusion.
+        ev_run = qualifying[0] if qualifying and state != "not running" else (runs[0] if runs else None)
         if ev_run:
             ev["last_run"] = _run_ref(ev_run)
             commits_since = ev["last_run"]["start"]
-        if state in ("not running", "stale"):
+        if state in ("not running", "stale") and not unread:
             ev["missed_cadence"] = "no run since {0}".format((ev.get("last_run") or {}).get("start", "the window"))
+            if state == "stale" and ev_run and not (good_at and parse_time(started_of(ev_run)) <= parse_time(good_at)):
+                # Green, but after the last good build: it ran and built nothing.
+                ev["missed_cadence"] = "the newest run, of {0}, finished without building the report".format(
+                    ev["last_run"]["start"])
         if state == "quiet":
             ev["last_signal"] = due.get("last_signal") or "see the feature health report"
             ev["runs"] = [_run_ref(r) for r in runs[:5]]

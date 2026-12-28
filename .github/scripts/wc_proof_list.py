@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sys
+import threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # The one need-a-run rule and the one reach computation (single home, Gate 89);
@@ -20,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from board_prove import actions_only, reaching_workflows  # noqa: E402,F401
 from board_triage import any_run_url_pattern  # noqa: E402
 import wc_board_status  # noqa: E402
+import wc_read_all  # noqa: E402
 # The merge re-drive step's marker and its one attempt-status rule (specs/141).
 from merge_redrive import BOT_LOGIN as MERGE_REDRIVE_LOGIN, attempt_status, parse_marker  # noqa: E402
 
@@ -491,6 +493,10 @@ class NotFound(ReadError):
 # build is idempotent and the next daily run rebuilds it.
 RATE_LIMIT_FLOOR = 600
 RUN_CAP = 1000
+# A run list is counted, then read. A run created in its range can finish in
+# between, and the API drops the oldest runs past RUN_CAP with no error, so a
+# list is read whole only while its count leaves room for those.
+RUN_LIST_MAX = 900
 SECONDARY_RE = re.compile(r"secondary rate limit", re.I)
 SECONDARY_DEFAULT_WAIT = 30
 RETRY_AFTER_RE = re.compile(r"retry-after:?\s*(\d+)", re.I)
@@ -513,6 +519,13 @@ _deadline = [None]  # monotonic seconds, set by start_budget()
 # main() turns it on; they go to stderr, so stdout keeps its one line.
 PROGRESS_EVERY = 10
 _progress = {"stream": None, "started": 0.0, "gh": 0, "git": 0}
+_progress_lock = threading.Lock()  # read_all() counts from several threads
+# How many `gh` calls run at once, however many reads are waiting. A build
+# waits on GitHub for most of its time: one read after another, a month of this
+# repository's runs did not fit the budget (no build from 2026-12-02 to
+# 2026-12-27).
+READ_WORKERS = 8
+_gh_slots = threading.BoundedSemaphore(READ_WORKERS)
 
 
 def start_progress(stream):
@@ -550,13 +563,17 @@ def call_timeout(argv):
 
 def _subprocess(argv, **kwargs):
     """subprocess.run under call_timeout(); a call that outlives it is a failed read."""
+    import contextlib
     import subprocess
-    timeout = call_timeout(argv)
     tool = os.path.basename(argv[0]) if argv else ""
-    if tool in ("gh", "git"):
-        _progress[tool] += 1
+    timeout = CALL_TIMEOUT
     try:
-        return subprocess.run(argv, timeout=timeout, **kwargs)
+        with _gh_slots if tool == "gh" else contextlib.nullcontext():
+            timeout = call_timeout(argv)
+            if tool in ("gh", "git"):
+                with _progress_lock:
+                    _progress[tool] += 1
+            return subprocess.run(argv, timeout=timeout, **kwargs)
     except subprocess.TimeoutExpired:
         if timeout < CALL_TIMEOUT:
             raise ReadError("the build ran past its {0}-minute budget during `{1}`".format(
@@ -564,12 +581,13 @@ def _subprocess(argv, **kwargs):
         raise ReadError("`{0}` gave no answer within {1:.0f} s".format(" ".join(argv[:4]), timeout))
 
 
-def _run(argv, cwd=None, sleep=None):
+def _run(argv, cwd=None, sleep=None, stdin=None):
     import time
     # Bytes, decoded here as strict UTF-8: with text=True a failed decode
     # leaves stdout None on Windows (the reader thread dies), which read as an
     # empty thread (FR-013).
-    proc = _subprocess(argv, capture_output=True, cwd=cwd)
+    proc = _subprocess(argv, capture_output=True, cwd=cwd,
+                       input=None if stdin is None else stdin.encode("utf-8"))
     try:
         out = proc.stdout.decode("utf-8", errors="strict").replace("\r\n", "\n")
     except UnicodeDecodeError as exc:
@@ -622,6 +640,33 @@ def api(path, paginate=False):
     return out
 
 
+def read_all(reads):
+    """wc_read_all.read_all(), READ_WORKERS threads at a time. A read may
+    start its own; _gh_slots caps the calls. Not for the tree scan: it changes
+    directory, which every thread would see."""
+    return wc_read_all.read_all(reads, READ_WORKERS)
+
+
+def comments_since(path, since):
+    """Every comment of the repository-wide list `path` updated at or after
+    `since`, oldest first. Each read starts at the last update time the one
+    before it reached, never at a page number: an old comment edited, or any
+    comment deleted, while the list is read moves the rows of every later
+    page, and one could fall between two pages with no error (FR-013)."""
+    found, cursor = {}, utc_text(since)
+    while True:
+        rows = api("{0}?per_page=100&sort=updated&direction=asc&since={1}".format(path, cursor))
+        if not isinstance(rows, list):
+            raise ReadError("gh api {0}: a page is not a list".format(path))
+        new = [r for r in rows if r["id"] not in found or found[r["id"]]["updated_at"] != r["updated_at"]]
+        if not new:
+            if len(rows) >= 100:
+                raise ReadError("gh api {0}: a full page of comments updated in one second".format(path))
+            return [found[i] for i in sorted(found)]
+        found.update((r["id"], r) for r in new)
+        cursor = rows[-1]["updated_at"]
+
+
 def check_rate_limit(floor=RATE_LIMIT_FLOOR):
     remaining = int(gh_text(["api", "rate_limit", "--jq", ".resources.core.remaining"]).strip() or 0)
     if remaining < floor:
@@ -646,17 +691,32 @@ def first_parent_commits(since=None):
     return out
 
 
-def is_ancestor(ancestor, descendant):
-    proc = _subprocess(["git", "merge-base", "--is-ancestor", ancestor, descendant],
-                       capture_output=True, text=True)
-    if proc.returncode in (0, 1):
-        return proc.returncode == 0
-    raise ReadError("git merge-base failed: {0}".format(proc.stderr.strip()))
+def newest_contained(heads, line):
+    """{head: the position in `line` of the newest commit it contains,
+    len(line) when it contains none}. `line` is newest first and follows one
+    first-parent line, so a head that contains one of its commits contains
+    every older one. A head this repository does not hold is left out.
 
-
-def commit_present(sha):
-    return _subprocess(["git", "cat-file", "-e", "{0}^{{commit}}".format(sha)],
-                       capture_output=True).returncode == 0
+    Two git calls for any number of heads: asking `merge-base` about each head
+    and merge took about 45 ms a time, and a month holds hundreds of
+    thousands of such pairs (2026-12-27)."""
+    heads = sorted({h for h in heads if h})
+    if not heads:
+        return {}
+    known = _run(["git", "cat-file", "--batch-check=%(objectname) %(objecttype)"], stdin="\n".join(heads) + "\n")
+    held = [h for h, found in zip(heads, known.splitlines()) if found == h + " commit"]
+    if not held or not line:
+        return {h: len(line) for h in held}
+    # Parents first, and nothing older than the oldest commit of `line`: what
+    # is left out holds none of them, so an absent parent counts as "none".
+    graph = _run(["git", "rev-list", "--topo-order", "--reverse", "--parents", "--stdin"],
+                 stdin="\n".join(held + ["^" + line[-1] + "^@"]) + "\n")
+    position = {sha: n for n, sha in enumerate(line)}
+    newest = {}
+    for row in graph.splitlines():
+        sha, *parents = row.split()
+        newest[sha] = min([position.get(sha, len(line))] + [newest.get(p, len(line)) for p in parents])
+    return {h: newest.get(h, len(line)) for h in held}
 
 
 def marker_step(body):
@@ -723,8 +783,8 @@ def comment_record(place, raw, kind):
 def run_total(query):
     """`total_count` of a run-list query, read as one run: the count is the
     same at any page size, and a full first page of runs is ~1.5 MB and ~2 s
-    (2026-11-26), while the day-sliced lists ask for a count once per day per
-    workflow over 1,000 runs."""
+    (2026-11-26), while the sliced lists ask for a count once per slice of
+    a workflow over 1,000 runs."""
     probe = query.replace("per_page=100", "per_page=1", 1)
     if probe == query:
         raise ValueError("run_total: {0} has no per_page=100".format(query))
@@ -741,9 +801,39 @@ class Collector:
         self.start, self.end = window(self.built_at)
         self.since = self.start - datetime.timedelta(hours=AGED_OUT_HOURS)
         self.threads, self.named, self.run_lists, self.trees = {}, {}, {}, {}
-        self.present, self.ancestry, self.thread_since = {}, {}, {}
+        self.thread_since, self.contained = {}, {}
+        self.merged_pulls, self.comment_lists = None, {}
 
     # -- entries -----------------------------------------------------------
+    def pull_of(self, sha):
+        """The PR that put `sha` on the default branch, or None. A merge
+        commit is looked up in one list of the PRs closed since the aged-out
+        day began; only a commit that list does not name is asked for by
+        itself (a direct push, or a rebase merge's earlier commits)."""
+        if self.merged_pulls is None:
+            self.merged_pulls, page = {}, 1
+            while True:
+                # Newest update first, so the pages stop once a whole page is
+                # older than the window: a PR is updated when it merges.
+                pulls = api("repos/{0}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page={1}".format(
+                    self.repository, page))
+                for p in pulls:
+                    if p.get("merged_at") and p.get("merge_commit_sha"):
+                        self.merged_pulls.setdefault(p["merge_commit_sha"], p)
+                if len(pulls) < 100 or parse_time(pulls[-1]["updated_at"]) < self.since:
+                    break
+                page += 1
+        if sha in self.merged_pulls:
+            return self.merged_pulls[sha]
+        pulls = api("repos/{0}/commits/{1}/pulls".format(self.repository, sha), paginate=True)
+        pr = next((p for p in pulls if p.get("merge_commit_sha") == sha), None)
+        if pr is None:
+            # A rebase merge leaves only the last commit as merge_commit_sha;
+            # earlier commits of the same merged PR belong to it too.
+            merged = [p for p in pulls if p.get("merged_at")]
+            pr = merged[0] if len(merged) == 1 else None
+        return pr
+
     def entries(self):
         from board_backlog_lines import pr_issue, pr_line
         from board_route_backstop import diff_name_list
@@ -752,13 +842,7 @@ class Collector:
         for sha, when in commits:
             if out and len(out) % PROGRESS_EVERY == 0:
                 progress("entries: {0} of {1} merges read".format(len(out), len(commits)))
-            pulls = api("repos/{0}/commits/{1}/pulls".format(self.repository, sha), paginate=True)
-            pr = next((p for p in pulls if p.get("merge_commit_sha") == sha), None)
-            if pr is None:
-                # A rebase merge leaves only the last commit as merge_commit_sha;
-                # earlier commits of the same merged PR belong to it too.
-                merged = [p for p in pulls if p.get("merged_at")]
-                pr = merged[0] if len(merged) == 1 else None
+            pr = self.pull_of(sha)
             changed = diff_name_list(sha + "^1", sha)
             # diff_name_list runs its own git, outside _subprocess: count it
             # here so the progress lines' git count is every git call.
@@ -857,39 +941,68 @@ class Collector:
         return keys + [("issue", i["number"]) for i in entry.get("named_issues") or ()]
 
     def bound_threads(self, entries):
-        """research D6: each thread is read once, with `?since=` set to the
-        earliest merge among ALL the entries that read it. Done before any
-        read: a bound taken from the first (newest) reader would drop the
-        comments an older entry on the same shared issue needs."""
+        """research D6: each thread is bounded by the earliest merge among ALL
+        the entries that read it. Done before any read: a bound taken from the
+        first (newest) reader would drop the comments an older entry on the
+        same shared issue needs."""
         for entry in entries:
             for key in self.thread_keys(entry):
                 when = parse_time(entry["merged_at"])
                 if key not in self.thread_since or when < self.thread_since[key]:
                     self.thread_since[key] = when
 
+    def comments_on(self, kind, number):
+        """One thread's comments from the repository-wide list `kind`
+        ("issues", which holds a PR's own conversation too, or "pulls", the
+        review comments). Each list is read once, from the earliest merge any
+        thread needs: one list of a month's comments is a quarter of the reads
+        that one per thread was."""
+        if kind not in self.comment_lists:
+            since = min(self.thread_since.values(), default=self.since)
+            by_number = {}
+            for raw in comments_since("repos/{0}/{1}/comments".format(self.repository, kind), since):
+                # `issue_url` or `pull_request_url`: .../issues/N, .../pulls/N.
+                where = raw.get("issue_url") or raw.get("pull_request_url") or ""
+                if not where.rsplit("/", 1)[-1].isdigit():
+                    raise ReadError("comment {0} names no thread".format(raw.get("id")))
+                by_number.setdefault(int(where.rsplit("/", 1)[-1]), []).append(raw)
+            self.comment_lists[kind] = by_number
+        return self.comment_lists[kind].get(number, [])
+
     def thread(self, kind, number):
         key = (kind, number)
         if key not in self.threads:
-            base = "repos/{0}".format(self.repository)
-            # `since` filters by update time, so it only bounds the read; the
-            # classifier still keeps a comment only when it was posted after
-            # its entry's merge. Review bodies take no `since` (D6).
-            since = self.thread_since.get(key)
-            bound = "per_page=100" + ("&since={0}".format(utc_text(since)) if since else "")
+            # The lists are bounded by update time, so the bound only limits
+            # the read; the classifier still keeps a comment only when it was
+            # posted after its entry's merge. Review bodies have no
+            # repository-wide list and take no `since` (D6).
             if kind == "pr":
-                items = [(c, "pr-issue-comment")
-                         for c in api("{0}/issues/{1}/comments?{2}".format(base, number, bound), True)]
-                items += [(c, "pr-review-comment")
-                          for c in api("{0}/pulls/{1}/comments?{2}".format(base, number, bound), True)]
+                items = [(c, "pr-issue-comment") for c in self.comments_on("issues", number)]
+                items += [(c, "pr-review-comment") for c in self.comments_on("pulls", number)]
                 items += [(c, "pr-review")
-                          for c in api("{0}/pulls/{1}/reviews?per_page=100".format(base, number), True)
+                          for c in api("repos/{0}/pulls/{1}/reviews?per_page=100".format(
+                              self.repository, number), True)
                           if not is_pending_review(c)]
             else:
-                items = [(c, "issue {0}".format(number))
-                         for c in api("{0}/issues/{1}/comments?{2}".format(base, number, bound), True)]
+                # An issue that was deleted, moved or never existed is on no
+                # row of the list, as a quiet one is: its own read fails (FR-013).
+                rows = self.comments_on("issues", number) or api(
+                    "repos/{0}/issues/{1}/comments?per_page=100".format(self.repository, number), True)
+                items = [(c, "issue {0}".format(number)) for c in rows]
+            since = self.thread_since.get(key)
+            items = [(c, w) for c, w in items
+                     if since is None or w == "pr-review" or parse_time(c["updated_at"]) >= since]
             place = {"kind": kind, "number": number}
             self.threads[key] = [comment_record(place, c, w) for c, w in items]
         return self.threads[key]
+
+    def read_threads(self, entries):
+        """Every thread of `entries`: the two lists first, then the per-PR
+        review reads several at a time."""
+        keys = list(dict.fromkeys(key for e in entries for key in self.thread_keys(e)))
+        for kind in ("issues", "pulls") if keys else ():
+            self.comments_on(kind, 0)
+        read_all([lambda key=key: self.thread(*key) for key in keys])
 
     def comments_for(self, entry):
         out = []
@@ -900,24 +1013,42 @@ class Collector:
     # -- runs --------------------------------------------------------------
     def completed_runs(self, list_path, label):
         """Every completed run in `list_path` (a run-list endpoint) created
-        since the aged-out day began: one paged read, or one per day when the
-        window holds more than RUN_CAP, since the API lists no further."""
+        since the aged-out day began: one paged read, or, when the window
+        holds more than RUN_LIST_MAX (the API lists no further than RUN_CAP), one per
+        slice of it. The window is halved until each slice fits, so a slice
+        fills its pages: one slice per day read 31 part-filled ones."""
         query = "{0}?status=completed&per_page=100&created=%3E%3D{1}".format(list_path, utc_text(self.since))
-        if run_total(query) <= RUN_CAP:
-            return api(query, paginate=True)
-        runs, day = [], self.since
-        while day < self.end:
-            nxt = day + datetime.timedelta(days=1)
-            # The range is inclusive at both ends: stop one second early.
-            span = "created={0}..{1}".format(
-                utc_text(day),
-                utc_text(nxt - datetime.timedelta(seconds=1)))
-            q = "{0}?status=completed&per_page=100&{1}".format(list_path, span)
-            if run_total(q) > RUN_CAP:
-                raise ReadError("{0}: more than {1} runs in one day".format(label, RUN_CAP))
-            runs += api(q, paginate=True)
-            day = nxt
-        return runs
+
+        def listed(q):
+            rows = api(q, paginate=True)
+            if len(rows) >= RUN_CAP:
+                raise ReadError("{0}: a run list reached the API's {1} while it was read".format(label, RUN_CAP))
+            # Read by page number, a run that finishes or is deleted mid-read
+            # shifts later rows, so one run can come on two pages: count it once.
+            return list({r["id"]: r for r in rows}.values())
+        if run_total(query) <= RUN_LIST_MAX:
+            return listed(query)
+
+        def between(first, last):
+            """The queries that together list the runs created from `first` to
+            `last`, whole seconds, both included (as the API's range is)."""
+            middle = first + datetime.timedelta(seconds=int((last - first).total_seconds()) // 2)
+            queries = []
+            for low, high in ((first, middle), (middle + datetime.timedelta(seconds=1), last)):
+                if low > high:
+                    continue
+                q = "{0}?status=completed&per_page=100&created={1}..{2}".format(
+                    list_path, utc_text(low), utc_text(high))
+                total = run_total(q)
+                if total <= RUN_LIST_MAX:
+                    queries += [q] if total else []
+                elif low == high:
+                    raise ReadError("{0}: more than {1} runs in one second".format(label, RUN_LIST_MAX))
+                else:
+                    queries += between(low, high)
+            return queries
+        slices = between(self.since.replace(microsecond=0), self.end.replace(microsecond=0))
+        return [run for rows in read_all([lambda q=q: listed(q) for q in slices]) for run in rows]
 
     def workflow_runs(self, path):
         if path in self.run_lists:
@@ -928,8 +1059,8 @@ class Collector:
             runs = self.completed_runs("{0}/workflows/{1}/runs".format(base, name), name)
         except NotFound:
             # The file is gone from the default branch: read the repository's
-            # runs, sliced by day the same way (the whole repository passes
-            # the cap in any window), and keep the ones of that path. A run's
+            # runs, sliced the same way (the whole repository passes the cap
+            # in any window), and keep the ones of that path. A run's
             # `path` can carry an `@refs/...` suffix (#889). A later-deleted
             # workflow is still credited (FR-013).
             runs = [r for r in self.completed_runs(
@@ -938,32 +1069,37 @@ class Collector:
         self.run_lists[path] = runs
         return runs
 
+    def locate(self, heads, entries):
+        """Reads what each head contains, all of them at once. `entries` are
+        all of the build's, newest first, as entries() lists them."""
+        line = [e["sha"] for e in entries]
+        found = newest_contained([h for h in heads if h not in self.contained], line)
+        for head in heads:
+            if head not in self.contained:
+                # The merges it contains; None when it is not in this repository.
+                self.contained[head] = set(line[found[head]:]) if head in found else None
+
     def run_record(self, raw, entries):
+        """One FinishedRun or NamedRun; its head was read by locate()."""
         head = raw.get("head_sha")
-        if head not in self.present:
-            self.present[head] = bool(head) and commit_present(head)
-        resolvable = self.present[head]
-        contains = []
+        held = self.contained[head]
         started = raw.get("run_started_at") or raw.get("created_at")
-        for e in entries:
-            if not resolvable:
-                break
-            # A head cannot contain a merge made after the run started.
-            if started and parse_time(started) <= parse_time(e["merged_at"]):
-                continue
-            if (e["sha"], head) not in self.ancestry:
-                self.ancestry[(e["sha"], head)] = is_ancestor(e["sha"], head)
-            if self.ancestry[(e["sha"], head)]:
-                contains.append(e["sha"])
+        when = parse_time(started) if started else None
+        # A head cannot contain a merge made after the run started.
+        contains = [e["sha"] for e in entries if held and e["sha"] in held
+                    and (when is None or when > parse_time(e["merged_at"]))]
         return {"workflow": raw.get("path"), "run_id": raw["id"], "event": raw.get("event"),
                 "status": raw.get("status"), "conclusion": raw.get("conclusion"), "head_sha": head,
                 "run_started_at": raw.get("run_started_at") or raw.get("created_at"),
-                "html_url": raw.get("html_url"), "contains": contains, "resolvable": resolvable}
+                "html_url": raw.get("html_url"), "contains": contains, "resolvable": held is not None}
 
     def runs(self, entries):
         paths = sorted({w["path"] for e in entries for w in e.get("reaching") or ()
                         if w.get("runs_of_its_own", True)})
         out = {}
+        listed = read_all([lambda path=path: self.workflow_runs(path) for path in paths])
+        progress("runs: {0} workflows listed".format(len(paths)))
+        self.locate({r.get("head_sha") for rows in listed for r in rows}, entries)
         for path in paths:
             relevant = [e for e in entries if any(w["path"] == path for w in e.get("reaching") or ())]
             out[path] = [self.run_record(r, relevant) for r in self.workflow_runs(path)]
@@ -985,6 +1121,7 @@ class Collector:
                     if key not in self.named:
                         try:
                             raw = api("repos/{0}/actions/runs/{1}".format(repo, run_id))
+                            self.locate([raw.get("head_sha")], entries)
                             rec = self.run_record(raw, entries)
                             rec.update(kind="found", url=raw.get("html_url"))
                         except NotFound:
@@ -1002,6 +1139,7 @@ def collect(repository, built_at, window=window_for):
     progress("entries: {0} merges read, {1} need a run".format(
         len(entries), sum(1 for e in entries if e["needs_run"])))
     col.bound_threads([e for e in entries if e["needs_run"]])
+    col.read_threads([e for e in entries if e["needs_run"]])
     comments_by_sha = {e["sha"]: col.comments_for(e) for e in entries if e["needs_run"]}
     progress("comments: {0} threads read".format(len(col.threads)))
     runs = col.runs(entries)

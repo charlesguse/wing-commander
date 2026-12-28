@@ -52,6 +52,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wc_alert_location  # noqa: E402
 import wc_constitution  # noqa: E402
+import wc_json_lines  # noqa: E402
 from wc_constitution import CONSTITUTION_PATH  # noqa: E402,F401
 
 REGISTER_PATH = ".github/decided-alert-classes.json"
@@ -133,7 +134,7 @@ def fetch_files(repo, pr):
     pull = json.loads(_gh(["api", pull_path]))
     out = _gh(["api", pull_path + "/files?per_page=100",
                "--paginate", "--jq", ".[] | tojson"])
-    files = [file_entry(json.loads(line)) for line in out.splitlines() if line.strip()]
+    files = [file_entry(f) for f in wc_json_lines.parse(out)]
     head = (pull.get("head") or {}).get("sha")
     after = (json.loads(_gh(["api", pull_path])).get("head") or {}).get("sha")
     return {"files": files,

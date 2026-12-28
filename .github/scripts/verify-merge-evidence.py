@@ -17,6 +17,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -584,6 +585,77 @@ def check_review_round3_kind():
         # Called with the default prefixes: the kind assigned while reading wins.
         if me.evaluate(snap, "wc[bot]", NOW)["kind"] != "final":
             problems.append("kind: evaluate() did not reuse the kind the {0} snapshot was read with".format(label))
+    return problems
+
+
+def check_audit_reads():
+    """The daily audit finishes inside its job's limit: it audits several
+    merges at once, reads an evidence issue's comments once for all of them,
+    keeps every merge's own cut, and still stops at a failed read."""
+    problems, lock, together = [], threading.Lock(), threading.Event()
+    issue_reads, busy, most = [], [0], [0]
+    numbers = list(range(1, 13))
+    times = {n: "2026-11-{0:02d}T00:00:00Z".format(n) for n in numbers}
+
+    def pull(number):
+        return {"number": number, "merged_at": times[number], "merge_commit_sha": "m{0}".format(number),
+                "merged_by": {"login": "o"}, "html_url": "u", "body": "", "user": {"login": "wc[bot]", "type": "Bot"},
+                "head": {"sha": "h{0}".format(number), "ref": "fix/889-bl-{0:08x}".format(number),
+                         "repo": {"full_name": "o/r"}},
+                "base": {"ref": "main"}, "changed_files": 0, "commits": 0, "comments": 0}
+
+    def fake_gh_ok(args):
+        with lock:
+            busy[0] += 1
+            most[0] = max(most[0], busy[0])
+            if busy[0] > 1:
+                together.set()
+        together.wait(2)  # one at a time never sets it
+        with lock:
+            busy[0] -= 1
+        return json.dumps(pull(int(args[1].rsplit("/", 1)[-1])))
+
+    def fake_comments(repo, number):
+        if number == 889:
+            with lock:
+                issue_reads.append(number)
+            return [{"created_at": t, "body": "", "user": {"login": "o", "type": "User"}} for t in times.values()]
+        return []
+
+    seen = {}
+
+    def fake_evaluate(snap, *args, **kwargs):
+        seen[snap["number"]] = len(snap["issue_comments"] or ())
+        return real_evaluate(snap, *args, **kwargs)
+
+    real_evaluate = me.evaluate
+    swaps = dict(check_rate_limit=lambda: 5000, read_ruleset_versions=lambda *a: None,
+                 download_ledger=lambda *a: None, _closed_pulls_since=lambda *a: [pull(n) for n in numbers],
+                 _gh_ok=fake_gh_ok, _issue_comments=fake_comments, _rest_rollup=lambda repo, sha: [],
+                 _head_statuses=lambda repo, sha: [], evaluate=fake_evaluate,
+                 _run=lambda args: subprocess.CompletedProcess(args, 0, "", ""),
+                 open_verdicts_latest=lambda *a: [], board_merge__gh_items=lambda url: [])
+    window = {"start": "2026-10-21T05:41:00Z", "end": NOW}
+    with tempfile.TemporaryDirectory() as tmp, _Patched(**swaps):
+        out = os.path.join(tmp, "section.json")
+        section = me.run_audit("o/r", "wc[bot]", "main", out, "spec/", "spec-draft/", window=window)
+        if [e["pr"] for e in section["entries"]] != numbers[::-1]:
+            problems.append("audit reads: the entries are not every merge, newest first: {0}".format(
+                [e["pr"] for e in section["entries"]]))
+        if issue_reads != [889]:
+            problems.append("audit reads: the shared evidence issue was read {0} times".format(len(issue_reads)))
+        if seen != {n: n for n in numbers}:
+            problems.append("audit reads: a merge was not judged on the comments up to its own time: {0}".format(seen))
+        if not 1 < most[0] <= me.AUDIT_WORKERS:
+            problems.append("audit reads: {0} merges at once, expected 2 to {1}".format(most[0], me.AUDIT_WORKERS))
+        os.remove(out)
+        with _Patched(_head_statuses=lambda repo, sha: 1 / 0 if sha == "h5" else []):
+            try:
+                me.run_audit("o/r", "wc[bot]", "main", out, "spec/", "spec-draft/", window=window)
+                problems.append("audit reads: a merge that could not be audited did not stop the audit")
+            except ZeroDivisionError:
+                if os.path.exists(out):
+                    problems.append("audit reads: a stopped audit still wrote its section")
     return problems
 
 
@@ -1230,10 +1302,23 @@ def check_review_round4():
 
     def read(page):
         pages.append(page)
-        return [{"updated_at": "2026-01-01T00:00:00Z"} for _ in range(100)]
+        return [{"number": i, "updated_at": "2026-01-01T00:00:00Z"} for i in range(100)]
     me._closed_pulls_since("o/r", "main", "2026-06-01T00:00:00Z", read=read)
-    if pages != [1]:
+    if pages != [1, 1]:
         problems.append("round4: the closed-PR read paged past the window start: {0}".format(pages))
+    # A PR updated mid-read moves to the front: it is read once, and one that
+    # jumped past the page being read is still found by the final page-1 reread.
+    def shifting(page, state={"n": 0}):
+        state["n"] += 1
+        row = lambda n, t: {"number": n, "updated_at": t}
+        if state["n"] == 1:
+            return [row(i, "2026-12-01T00:00:00Z") for i in range(1, 101)]
+        if state["n"] == 2:
+            return [row(100, "2026-12-01T00:00:00Z")] + [row(i, "2026-01-01T00:00:00Z") for i in range(101, 150)]
+        return [row(500, "2026-12-02T00:00:00Z"), row(1, "2026-12-01T00:00:00Z")]
+    got = [p["number"] for p in me._closed_pulls_since("o/r", "main", "2026-06-01T00:00:00Z", read=shifting)]
+    if sorted(got) != sorted(set(got)) or 500 not in got or len(got) != 150:
+        problems.append("round4: a PR updated mid-read was read twice or skipped: {0}".format(len(got)))
     # A queued check run with no time is kept as not finished.
     cut, left = me.cut_rollup([{"name": "x", "workflowName": "w", "status": "QUEUED", "conclusion": ""}],
                               "2026-11-01T00:00:00Z")
@@ -1632,6 +1717,7 @@ def main():
         + check_download_errors() \
         + check_review_round1() + check_review_round2() + check_review_round3_rollup() \
         + check_review_round3_open() + check_review_round3_kind() + check_review_round3_linked_issue()
+    problems += check_audit_reads()
     problems += check_cancelled_superseded_reason()
     problems += check_skipped_aggregate_unmet()
     problems += check_single_home(read(".github/scripts/wc_merge_evidence.py"))

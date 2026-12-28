@@ -48,6 +48,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import board_backlog_edit as bbe  # noqa: E402
 import board_backlog_lines as bbl  # noqa: E402
+import wc_json_lines  # noqa: E402
 # `app/<slug>` (gh's GraphQL author), `<slug>[bot]` (REST) and `<slug>` name
 # the same App: board_item_marker.app_slug() is that rule's one home (code
 # review of #1481, pass 2), and not board_merge, whose imports need PyYAML
@@ -212,14 +213,13 @@ def bot_filed_proposal(run, repository, number, bot_login):
 def list_tracking(repository, run):
     """The open `disposition:tracking` issues, in resolve_tracking()'s shape
     -- the same read board-loop.yml's select job makes for the backlog."""
-    import json
     out = _gh_text(run, [
         "api", "repos/{0}/issues".format(repository), "-X", "GET", "--paginate",
         "-f", "state=open", "-f", "labels=disposition:tracking", "-f", "per_page=100",
         "--jq", '.[] | select(has("pull_request") | not) | {number, title, '
                 'author: {login: .user.login}, authorAssociation: .author_association, '
                 'labels: [.labels[] | {name}], state: (.state | ascii_upcase)}'])
-    return [json.loads(line) for line in out.splitlines() if line.strip()]
+    return wc_json_lines.parse(out)
 
 
 def _summary(text):

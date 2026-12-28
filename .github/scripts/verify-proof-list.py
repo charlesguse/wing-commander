@@ -230,24 +230,27 @@ def check_failed_reads():
     problems = []
     runs = ".github/workflows/wrap.yml"
     cases = [
-        ("a 500 on a comment thread", [("*issues/5/comments*", ("500", "Server Error"))],
+        ("a 500 on a comment thread", [("*issues/comments*", ("500", "Server Error"))],
          lambda c: c.thread("issue", 5), pl.ReadError, "(HTTP 500)"),
-        ("a 403 primary rate limit", [("*issues/5/comments*", ("403", "API rate limit exceeded"))],
+        ("a 403 primary rate limit", [("*issues/comments*", ("403", "API rate limit exceeded"))],
          lambda c: c.thread("issue", 5), pl.ReadError, "API rate limit exceeded"),
+        ("a named issue that was deleted is on no row of the comment list",
+         [("*issues/comments*", "[]"), ("*issues/5/comments*", ("404", "Not Found"))],
+         lambda c: c.thread("issue", 5), pl.NotFound, "(HTTP 404)"),
         ("a 404 on a named run is told apart", [("*actions/runs/7*", ("404", "Not Found"))],
          lambda c: pl.api("repos/own/repo/actions/runs/7"), pl.NotFound, "(HTTP 404)"),
         ("under 600 requests left", [("'api rate_limit --jq .resources.core.remaining'", "100")],
          lambda c: pl.check_rate_limit(), pl.ReadError, "only 100 API requests remain"),
-        ("runs past the cap in one day",
+        ("runs past the cap in one second",
          [("*--paginate*workflows/wrap.yml/runs*", _PAGES_OF_NONE),
           ("*workflows/wrap.yml/runs*", '{"total_count": 2000}')],
-         lambda c: c.workflow_runs(runs), pl.ReadError, "more than 1000 runs in one day"),
+         lambda c: c.workflow_runs(runs), pl.ReadError, "more than 900 runs in one second"),
         ("a deleted workflow's fallback list past the cap",
          [("*workflows/wrap.yml/runs*", ("404", "Not Found")),
           ("*--paginate*actions/runs?*", _PAGES_OF_NONE),
           ("*actions/runs?*", '{"total_count": 2000}')],
          lambda c: c.workflow_runs(runs), pl.ReadError,
-         "wrap.yml (deleted; the repository's runs): more than 1000 runs in one day"),
+         "wrap.yml (deleted; the repository's runs): more than 900 runs in one second"),
     ]
     old_path, saved_gh = os.environ["PATH"], pl.gh_text
     for label, arms, act, want, text in cases:
@@ -390,20 +393,6 @@ def check_review_fixes(fx):
     cancelled = {".github/workflows/wrap.yml": [dict(fx["base_run"], conclusion="cancelled")]}
     if pl.classify(entry, cancelled, [], {}, set(), "own/repo") != pl.STATE_RUN_NO_RECORD:
         problems.append("a cancelled run changed the state")
-    # One ancestry check per (merge, head), however many runs share a head.
-    calls = []
-    saved = (pl.is_ancestor, pl.commit_present)
-    pl.is_ancestor = lambda a, d: calls.append((a, d)) or True
-    pl.commit_present = lambda sha: True
-    try:
-        col = pl.Collector("own/repo", "2026-11-10T12:00:00Z")
-        raw = {"id": 1, "head_sha": "h1", "path": "p", "run_started_at": "2026-11-02T00:00:00Z"}
-        col.run_record(raw, [entry])
-        col.run_record(dict(raw, id=2), [entry])
-    finally:
-        pl.is_ancestor, pl.commit_present = saved
-    if len(calls) != 1:
-        problems.append("{0} ancestry checks for two runs of one head, expected 1".format(len(calls)))
     # A malformed section shape is `unreadable`, never an exception.
     def gh_obj(path):
         return []
@@ -520,6 +509,10 @@ def check_lifecycle_issue():
     return problems
 
 
+def _merged_pull(number, sha, updated="2026-11-10T02:00:00Z"):
+    return {"number": number, "merge_commit_sha": sha, "merged_at": updated, "updated_at": updated}
+
+
 def _closing_ref(repo, number):
     owner, name = repo.split("/")
     return {"number": number, "repository": {"name": name, "owner": {"login": owner}},
@@ -537,8 +530,8 @@ def check_entries():
                 "closingIssuesReferences": [_closing_ref("own/repo", 7), _closing_ref("Other/Repo", 8)]}
 
         def api(path, paginate):
-            if path.endswith("/commits/{0}/pulls".format(sha)):
-                return [{"number": 77, "merge_commit_sha": sha}]
+            if "/pulls?state=closed&" in path:
+                return [_merged_pull(77, sha)]
             raise AssertionError("unexpected read " + path)
         reaching = [{"path": ".github/workflows/x.yml", "reached_via": "scan", "runs_of_its_own": True}]
         with _FakeReads(api=api, gh=lambda args: json.dumps(view), tree=lambda s, c: reaching) as fake:
@@ -593,8 +586,8 @@ def check_closed_by_commit(fx):
                   "14": [{"event": "closed", "commit_id": None}]}
 
         def api(path, paginate):
-            if path.endswith("/commits/{0}/pulls".format(sha)):
-                return [{"number": 77, "merge_commit_sha": sha}]
+            if "/pulls?state=closed&" in path:
+                return [_merged_pull(77, sha)]
             for number, rows in events.items():
                 if "/issues/{0}/events".format(number) in path:
                     return rows
@@ -680,27 +673,44 @@ def check_loud_reads():
 
 
 def check_read_cost(fx):
-    """R5 (research D6, D15): each thread is read once, bounded by `since=`
-    at the earliest merge among the entries that read it, at per_page=100;
-    a run is looked up only for a comment that passes steps 1-4."""
+    """R5 (research D6, D15): comments come from the repository's two comment
+    lists, each read once from the earliest merge any thread needs, and each
+    thread keeps only what its own earliest merge bounds; only a PR's reviews
+    are read per PR. A run is looked up only for a comment that passes steps
+    1-4."""
     problems = []
     older = make_entry(fx["base_entry"])  # e1, PR 10, issue 100, merged 2026-11-01
     newer = make_entry(fx["base_entry"], {"sha": "e2", "pr": 11, "merged_at": "2026-11-05T00:00:00Z"})
-    with _FakeReads(api=lambda path, paginate: []) as fake:
+    user = {"login": "owner", "type": "User"}
+
+    def listed(path, paginate):
+        def row(n, kind, number, updated):
+            url = "https://api.github.com/repos/own/repo/{0}/{1}".format(kind, number)
+            return {"id": n, "user": user, "body": "x", "created_at": updated, "updated_at": updated,
+                    "issue_url" if kind == "issues" else "pull_request_url": url}
+        if "&page=" in path and not path.endswith("&page=1"):
+            return []
+        if "/issues/comments?" in path:
+            return [row(1, "issues", 100, "2026-11-02T00:00:00Z"), row(2, "issues", 11, "2026-11-04T00:00:00Z"),
+                    row(3, "issues", 11, "2026-11-06T00:00:00Z"), row(4, "issues", 999, "2026-11-06T00:00:00Z")]
+        if "/pulls/comments?" in path:
+            return [row(5, "pulls", 10, "2026-11-02T00:00:00Z")]
+        return []
+    with _FakeReads(api=listed) as fake:
         col = pl.Collector("own/repo", "2026-11-10T12:00:00Z")
         col.bound_threads([newer, older])
-        col.comments_for(newer)  # the build reads newest first
-        col.comments_for(older)
+        col.read_threads([newer, older])
+        kept = {e["sha"]: sorted((c["comment_id"], c["where"]) for c in col.comments_for(e)) for e in (newer, older)}
+    # Comment 2 was last updated before PR 11 merged; comment 4 is on no thread of an entry.
+    if kept != {"e2": [(1, "issue 100"), (3, "pr-issue-comment")],
+                "e1": [(1, "issue 100"), (5, "pr-review-comment")]}:
+        problems.append("thread reads: kept {0}".format(kept))
     reads = sorted(c[1] for c in fake.calls)
     want = sorted([
-        "repos/own/repo/issues/100/comments?per_page=100&since=2026-11-01T00:00:00Z",
-        "repos/own/repo/issues/10/comments?per_page=100&since=2026-11-01T00:00:00Z",
-        "repos/own/repo/pulls/10/comments?per_page=100&since=2026-11-01T00:00:00Z",
-        "repos/own/repo/pulls/10/reviews?per_page=100",
-        "repos/own/repo/issues/11/comments?per_page=100&since=2026-11-05T00:00:00Z",
-        "repos/own/repo/pulls/11/comments?per_page=100&since=2026-11-05T00:00:00Z",
-        "repos/own/repo/pulls/11/reviews?per_page=100",
-    ])
+        "repos/own/repo/{0}/comments?per_page=100&sort=updated&direction=asc&since={1}".format(kind, since)
+        for kind, last in (("issues", "2026-11-06T00:00:00Z"), ("pulls", "2026-11-02T00:00:00Z"))
+        for since in ("2026-11-01T00:00:00Z", last)
+    ] + ["repos/own/repo/pulls/{0}/reviews?per_page=100".format(n) for n in (10, 11)])
     if reads != want:
         problems.append("thread reads: {0}, expected {1}".format(reads, want))
     base = fx["base_comment"]
@@ -909,8 +919,7 @@ def check_budget():
     try:
         pl.start_budget(0)
         for label, act in (("_run", lambda: pl._run(["git", "--version"])),
-                           ("is_ancestor", lambda: pl.is_ancestor("HEAD", "HEAD")),
-                           ("commit_present", lambda: pl.commit_present("HEAD")),
+                           ("newest_contained", lambda: pl.newest_contained(["HEAD"], ["HEAD"])),
                            ("tree_reaching", lambda: pl.tree_reaching("HEAD", []))):
             try:
                 act()
@@ -1105,64 +1114,271 @@ def check_tree_cost():
     return problems
 
 
-def check_run_list_cost():
-    """A run list's count is read as a one-run page, never a full page that
-    the paged read then fetches again: six workflows pass the 1,000-run cap
-    and are read by day, one count per day each (2026-11-26)."""
-    problems = []
+class _RunList:
+    """A run-list endpoint over `runs` ([(id, created second)]) that answers
+    as GitHub does: `total_count` for a count, at most 1,000 runs for a read,
+    the `created` range inclusive at both ends."""
 
-    def api(path, paginate):
-        if paginate:
-            return []
-        # 1,500 runs over the window sends the read into day slices.
-        return {"total_count": 1500 if "created=%3E%3D" in path else 40, "workflow_runs": []}
-    with _FakeReads(api=api) as fake:
-        col = pl.Collector("own/repo", "2026-11-10T12:00:00Z")
-        col.workflow_runs(".github/workflows/wrap.yml")
+    def __init__(self, runs):
+        self.runs = runs
+
+    def __call__(self, path, paginate):
+        created = path.split("created=")[1].split("&")[0]
+        low, high = (created[len("%3E%3D"):], None) if created.startswith("%3E%3D") else created.split("..")
+        low, high = pl.parse_time(low), high and pl.parse_time(high)
+        found = [{"id": i} for i, at in self.runs if at >= low and (high is None or at <= high)]
+        return found[:pl.RUN_CAP] if paginate else {"total_count": len(found), "workflow_runs": found[:1]}
+
+
+def check_run_list_cost():
+    """A window over the 1,000-run cap is read in slices that together hold
+    every run once, however unevenly the runs fall, in few reads: one slice
+    per day read 31 part-filled ones per workflow, and every build from
+    2026-12-02 to 2026-12-27 ran past its budget. A count is read as a one-run
+    page, never a full page the paged read then fetches again."""
+    import datetime
+    problems = []
+    start = pl.parse_time("2026-10-10T12:00:00Z")  # the aged-out day of the build below
+    end = pl.parse_time("2026-11-10T12:00:00Z")
+    second = datetime.timedelta(seconds=1)
+    # A quiet month, 2,400 runs in one hour, and one at each end of the window.
+    runs = [start + n * datetime.timedelta(hours=1) for n in range(1, 700)]
+    runs += [pl.parse_time("2026-10-25T09:00:00Z") + n * second for n in range(2400)] + [start, end]
+    runs = list(enumerate(runs))
+    with _FakeReads(api=_RunList(runs)) as fake:
+        got = pl.Collector("own/repo", "2026-11-10T12:00:00Z").workflow_runs(".github/workflows/wrap.yml")
+    ids = sorted(r["id"] for r in got)
+    if ids != [i for i, _at in runs]:
+        problems.append("run list cost: the slices hold {0} runs ({1} distinct), expected each of the {2} once".format(
+            len(ids), len(set(ids)), len(runs)))
     counts = [c[1] for c in fake.calls if not c[2]]
     paged = [c[1] for c in fake.calls if c[2]]
-    if not counts or not paged:
-        problems.append("run list cost: the sliced read made {0} counts and {1} paged reads".format(
-            len(counts), len(paged)))
+    if not paged or len(paged) > 12:
+        problems.append("run list cost: {0} slices for {1} runs, expected at most 12".format(len(paged), len(runs)))
     wide = [q for q in counts if "per_page=1&" not in q or "per_page=100" in q]
-    if wide:
+    if not counts or wide:
         problems.append("run list cost: {0} of {1} counts read a full page, e.g. {2}".format(
-            len(wide), len(counts), wide[0]))
+            len(wide), len(counts), wide[:1]))
     if any("per_page=100" not in q for q in paged):
         problems.append("run list cost: a paged read is not at per_page=100")
+    # Runs that finish between a list's count and its read: 20 more still fit,
+    # in the whole window's list or in a slice of it, and a list they fill to
+    # the API's cap is a failed read. The API drops the oldest with no error.
+    for before, late, fits in ((990, 20, True), (1980, 20, True), (850, 200, False)):
+        spread = [(n, start + n * datetime.timedelta(minutes=20)) for n in range(before)]
+        joined = [(before + n, spread[-1][1] - n * second) for n in range(late)]
+
+        def finishing(path, paginate, spread=spread, joined=joined):
+            return _RunList((joined if paginate else []) + spread)(path, paginate)
+        with _FakeReads(api=finishing):
+            try:
+                got = pl.Collector("own/repo", "2026-11-10T12:00:00Z").workflow_runs(".github/workflows/wrap.yml")
+                if not fits or len(got) != before + late:
+                    problems.append("run list cost: {0} of {1} runs read, {2} of them finished after the count, and "
+                                    "no failure".format(len(got), before + late, late))
+            except pl.ReadError as exc:
+                if fits:
+                    problems.append("run list cost: {0} late runs failed the read: {1}".format(late, exc))
+    # A run shifted onto two pages while the list is read counts once.
+    def repeating(path, paginate):
+        rows = _RunList(runs[:5])(path, paginate)
+        return rows + rows[-1:] if paginate else rows
+    with _FakeReads(api=repeating):
+        got = pl.Collector("own/repo", "2026-11-10T12:00:00Z").workflow_runs(".github/workflows/wrap.yml")
+    if len(got) != len({r["id"] for r in got}):
+        problems.append("run list cost: a run listed on two pages is counted twice")
+    # More runs in one second than the API lists is a failed read, never a partial list.
+    crowd = [(n, start + second) for n in range(pl.RUN_CAP + 1)]
+    with _FakeReads(api=_RunList(crowd)):
+        try:
+            pl.Collector("own/repo", "2026-11-10T12:00:00Z").workflow_runs(".github/workflows/wrap.yml")
+            problems.append("run list cost: {0} runs in one second read as a whole list".format(len(crowd)))
+        except pl.ReadError:
+            pass
+    return problems
+
+
+class _CommentList:
+    """The repository-wide comment list as GitHub answers it: `since`
+    (inclusive), the two sorts and page numbers, over `rows`. `change` runs
+    once, before the fourth page is served, or before page 3 when pages are
+    asked for by number: the list moves while it is read."""
+
+    def __init__(self, rows, change=lambda rows: None, hidden=()):
+        import threading
+        self.rows, self.change, self.hidden = rows, change, hidden
+        self.reads, self.changed, self.lock = 0, False, threading.Lock()
+
+    def __call__(self, path, paginate):
+        from urllib.parse import parse_qs, urlsplit
+        query = {k: v[0] for k, v in parse_qs(urlsplit(path).query).items()}
+        page = int(query.get("page", 1))
+        with self.lock:
+            self.reads += 1
+            if not self.changed and (page == 3 or self.reads == 4 and "page" not in query):
+                self.changed = True
+                self.change(self.rows)
+            order = {"created": "created_at", "updated": "updated_at"}[query["sort"]]
+            found = sorted((r for r in self.rows if r["updated_at"] >= query["since"]),
+                           key=lambda r: (r[order], r["id"]))[(page - 1) * 100:page * 100]
+            return [dict(r) for r in found if r["id"] not in self.hidden]
+
+
+def check_comment_list():
+    """Collector.comments_on(): a comment edited or deleted while the
+    repository-wide list is read moves no other comment out of it, a row
+    GitHub leaves out of a page does not end the list, and more comments in
+    one second than a page holds is a failed read."""
+    import datetime
+    problems = []
+    start = pl.parse_time("2026-10-20T00:00:00Z")
+
+    def row(n, updated=None):
+        at = pl.utc_text(start + datetime.timedelta(minutes=n))
+        return {"id": n, "created_at": at, "updated_at": updated or at, "issue_url": "https://x/issues/5"}
+
+    def read(fake):
+        with _FakeReads(api=fake):
+            return [r["id"] for r in pl.Collector("own/repo", "2026-11-10T12:00:00Z").comments_on("issues", 5)]
+
+    def edit_old(rows):
+        rows[0]["updated_at"] = "2026-11-10T11:59:00Z"
+
+    def delete(rows):
+        del rows[51]  # comment 50
+    everything = list(range(1, 951))
+    for label, change, hidden, want in (
+            ("an old comment was edited", edit_old, (), [0] + everything),
+            ("a comment was deleted", delete, (), everything),
+            ("GitHub left a row out of a page", lambda rows: None, (250,), [n for n in everything if n != 250])):
+        # Comment 0 is older than the read's bound until it is edited.
+        rows = [row(0, "2026-09-01T00:00:00Z")] + [row(n) for n in everything]
+        got = read(_CommentList(rows, change, hidden))
+        # A deleted comment may be read or not; every other one must be, once.
+        if label == "a comment was deleted":
+            got, want = [n for n in got if n != 50], [n for n in want if n != 50]
+        if got != want:
+            problems.append("comment list: {0} during the read: {1} comments read, expected {2}; missing {3}".format(
+                label, len(got), len(want), sorted(set(want) - set(got))))
+    try:
+        read(_CommentList([row(n, "2026-10-21T00:00:00Z") for n in range(150)]))
+        problems.append("comment list: 150 comments updated in one second read as a whole list")
+    except pl.ReadError:
+        pass
+    return problems
+
+
+def check_parallel_reads():
+    """read_all(): the results in order, several reads at once, and the first
+    failed read raised. The run lists and the per-PR review reads go through
+    it, so a build does not wait for GitHub one read at a time."""
+    import threading
+    problems = []
+    if pl.read_all([lambda n=n: n for n in range(20)]) != list(range(20)):
+        problems.append("read_all: the results are not in the order of the reads")
+
+    def fail(text):
+        raise pl.ReadError(text)
+    try:
+        pl.read_all([lambda: 1, lambda: fail("first"), lambda: fail("second")])
+        problems.append("read_all: a failed read was not raised")
+    except pl.ReadError as exc:
+        if str(exc) != "first":
+            problems.append("read_all: raised {0!r}, expected the first failed read".format(str(exc)))
+    # Reads that start reads of their own still share one cap on `gh` calls.
+    import subprocess
+    import time
+    flight, seen, lock, real = [0], [], threading.Lock(), subprocess.run
+
+    def run(argv, **kwargs):
+        with lock:
+            flight[0] += 1
+            seen.append(flight[0])
+        time.sleep(0.01)
+        with lock:
+            flight[0] -= 1
+        return subprocess.CompletedProcess(argv, 0, b"[]", b"")
+    subprocess.run = run
+    try:
+        pl.read_all([lambda: pl.read_all([lambda: pl.api("repos/own/repo/x")] * 8)] * 8)
+    finally:
+        subprocess.run = real
+    if len(seen) != 64 or not 1 < max(seen) <= pl.READ_WORKERS:
+        problems.append("parallel reads: {0} calls, {1} at once; expected 64, more than one and at most {2} "
+                        "at once".format(len(seen), max(seen or [0]), pl.READ_WORKERS))
+    # Each pair of reads finishes only when both are under way.
+    entries = [{"sha": "e{0}".format(n), "pr": n, "merged_at": "2026-11-01T00:00:00Z", "named_issues": [],
+                "reaching": [{"path": ".github/workflows/w{0}.yml".format(n), "runs_of_its_own": True}]}
+               for n in (1, 2)]
+    for label, needle, act in (
+            ("run lists", "/actions/workflows/", lambda col: col.runs(entries)),
+            ("review reads", "/reviews?", lambda col: col.read_threads(entries))):
+        gate = threading.Barrier(2, timeout=5)
+
+        def api(path, paginate, gate=gate, needle=needle):
+            if needle in path and paginate:
+                gate.wait()
+            return [] if paginate or "comments?" in path else {"total_count": 1}
+        with _FakeReads(api=api):
+            try:
+                act(pl.Collector("own/repo", "2026-11-10T12:00:00Z"))
+            except threading.BrokenBarrierError:
+                problems.append("parallel reads: the {0} are read one at a time".format(label))
+    return problems
+
+
+def check_pull_list():
+    """pull_of(): the closed PRs are listed until a page ends before the
+    window, and a merge on the list costs no read of its own; a closed,
+    unmerged PR's test merge commit never names an entry."""
+    problems = []
+    first = [_merged_pull(n, "s{0}".format(n)) for n in range(100)]
+    first[5]["merged_at"] = None
+    second = [_merged_pull(200 + n, "t{0}".format(n), "2026-10-20T00:00:00Z") for n in range(99)]
+    second.append(_merged_pull(299, "t99", "2026-10-01T00:00:00Z"))
+
+    def api(path, paginate):
+        if "/pulls?state=closed&" in path:
+            return {"1": first, "2": second}[path.rsplit("page=", 1)[-1]]
+        if path.endswith("/commits/s5/pulls"):
+            return []
+        raise AssertionError("unexpected read " + path)
+    with _FakeReads(api=api) as fake:
+        col = pl.Collector("own/repo", "2026-11-10T12:00:00Z")
+        got = [(col.pull_of(sha) or {}).get("number") for sha in ("s0", "t98", "s5")]
+    if got != [0, 298, None] or len(fake.calls) != 3:
+        problems.append("pull list: found {0} in {1} reads, expected [0, 298, None] in 3 (two pages and the one "
+                        "commit not on the list)".format(got, len(fake.calls)))
     return problems
 
 
 def check_deleted_workflow_runs():
     """#889: a workflow gone from the default branch is read from the
-    repository's run list, sliced by day as the main path is (the repository
-    passes 1,000 runs in any window here), and a run whose `path` carries an
+    repository's run list, sliced as the main path is (the repository passes
+    1,000 runs in any window here), and a run whose `path` carries an
     `@refs/...` suffix is still that workflow's run."""
     problems = []
     gone = ".github/workflows/wrap.yml"
+    paths = [gone + "@refs/heads/main", gone, ".github/workflows/other.yml", gone + ".bak"]
+    listed = _RunList([(n, pl.parse_time("2026-10-{0:02d}T00:00:00Z".format(11 + n % 20))) for n in range(1500)])
 
     def api(path, paginate):
         if "/workflows/wrap.yml/" in path:
             raise pl.NotFound("gh api {0}: (HTTP 404)".format(path))
-        if not paginate:
-            return {"total_count": 1500 if "created=%3E%3D" in path else 40, "workflow_runs": []}
-        if "created=2026-10-10T12:00:00Z.." not in path:
-            return []
-        return [{"id": 1, "path": gone + "@refs/heads/main"}, {"id": 2, "path": gone},
-                {"id": 3, "path": ".github/workflows/other.yml"},
-                {"id": 4, "path": gone + ".bak"}]
+        got = listed(path, paginate)
+        return [dict(r, path=paths[min(r["id"], 2) if r["id"] != 1499 else 3]) for r in got] if paginate else got
     with _FakeReads(api=api) as fake:
         try:
             got = pl.Collector("own/repo", "2026-11-10T12:00:00Z").workflow_runs(gone)
         except pl.ReadError as exc:
             return ["deleted workflow: the repository's run list over the cap failed the read: {0}".format(exc)]
     ids = sorted(r["id"] for r in got)
-    if ids != [1, 2]:
-        problems.append("deleted workflow: kept runs {0}, expected [1, 2] (the @refs suffix "
+    if ids != [0, 1]:
+        problems.append("deleted workflow: kept runs {0}, expected [0, 1] (the @refs suffix "
                         "stripped, other paths dropped)".format(ids))
-    days = [c[1] for c in fake.calls if c[2] and "/actions/runs?" in c[1]]
-    if len(days) != 31:
-        problems.append("deleted workflow: {0} day-sliced paged reads, expected 31".format(len(days)))
+    slices = [c[1] for c in fake.calls if c[2] and "/actions/runs?" in c[1]]
+    if len(slices) < 2:
+        problems.append("deleted workflow: {0} sliced reads of 1,500 runs, expected 2 or more".format(len(slices)))
     return problems
 
 
@@ -1332,6 +1548,8 @@ def check_rebase_merge():
         view = {"title": "x", "headRefName": "fix/x", "body": "", "closingIssuesReferences": []}
         for label, pulls, want in cases:
             def api(path, paginate, pulls=pulls):
+                if "/pulls?state=closed&" in path:
+                    return []  # not on the list: the commit is asked for by itself
                 if path.endswith("/commits/{0}/pulls".format(sha)):
                     return pulls
                 raise AssertionError("unexpected read " + path)
@@ -1347,27 +1565,68 @@ def check_rebase_merge():
     return problems
 
 
-def check_run_ancestry_skip():
-    """Collector.run_record: a run that started at or before a merge cannot
-    contain it, so no ancestry check is made and the run does not count;
-    a run started after it is checked."""
+def check_run_containment():
+    """Collector.runs: which merges each run's head contains is what `git
+    merge-base --is-ancestor` says of every pair, for heads on, beside and off
+    the default branch, in two git calls however many heads there are. A run
+    that started at or before a merge does not count for it, and a head this
+    repository does not hold is unresolvable, not a failed build."""
+    import subprocess
     problems = []
-    entry = {"sha": "e1", "merged_at": "2026-11-01T00:00:00Z"}
-    saved = (pl.is_ancestor, pl.commit_present)
-    for started, want_calls in (("2026-10-31T23:59:59Z", 0), ("2026-11-01T00:00:00Z", 0),
-                                ("2026-11-01T00:00:01Z", 1)):
-        calls = []
-        pl.is_ancestor = lambda a, d, calls=calls: calls.append((a, d)) or True
-        pl.commit_present = lambda sha: True
+    with _InRepo() as repo:
+        def commit(name, day):
+            return _commit(repo.root, {name: name + "\n"}, "2026-10-{0:02d}T00:00:00 +0000".format(day))
+        before = [commit("base", 1), commit("old", 2)]  # older than the window
+        _git(repo.root, "branch", "early")
+        merges = [commit("m{0}".format(n), 12 + n) for n in range(3)]
+        _git(repo.root, "checkout", "-q", "-b", "topic", merges[1])
+        topic = commit("topic", 16)
+        _git(repo.root, "checkout", "-q", "-")
+        # A real merge commit on the line: `topic` reaches main by its second parent.
+        when = "2026-10-17T00:00:00 +0000"
+        _git(repo.root, "merge", "-q", "--no-ff", "-m", "merge", "topic", GIT_COMMITTER_DATE=when,
+             GIT_AUTHOR_DATE=when)
+        merges.append(pl._run(["git", "rev-parse", "HEAD"], cwd=repo.root).strip())
+        merges.append(commit("last", 18))
+        _git(repo.root, "checkout", "-q", "early")
+        early = commit("early", 19)
+        # A branch cut before the window that later merged main in.
+        _git(repo.root, "merge", "-q", "-m", "sync", merges[2], GIT_COMMITTER_DATE=when, GIT_AUTHOR_DATE=when)
+        synced = pl._run(["git", "rev-parse", "HEAD"], cwd=repo.root).strip()
+        entries = [{"sha": sha, "merged_at": "2026-10-20T00:0{0}:00Z".format(n), "pr": n, "named_issues": [],
+                    "reaching": [{"path": ".github/workflows/w.yml", "runs_of_its_own": True}]}
+                   for n, sha in reversed(list(enumerate(merges)))]
+        heads = before + merges + [topic, early, synced]
+        gone = "0123456789" * 4
+
+        def api(path, paginate):
+            # Each head has a run after every merge, and one started as merge 2 landed.
+            rows = [{"id": "{0}/{1}".format(h, at), "head_sha": h, "run_started_at": at}
+                    for h in heads + [gone] for at in ("2026-10-21T00:00:00Z", "2026-10-20T00:02:00Z")]
+            return rows if paginate else {"total_count": len(rows)}
+        calls, real = [], pl._subprocess
+        pl._subprocess = lambda argv, **kw: calls.append(argv) or real(argv, **kw)
         try:
-            rec = pl.Collector("own/repo", "2026-11-10T12:00:00Z").run_record(
-                {"id": 1, "head_sha": "h1", "path": "p", "run_started_at": started}, [entry])
+            with _FakeReads(api=api):
+                got = {r["run_id"]: r for r in
+                       pl.Collector("own/repo", "2026-11-10T12:00:00Z").runs(entries)[".github/workflows/w.yml"]}
         finally:
-            pl.is_ancestor, pl.commit_present = saved
-        if len(calls) != want_calls or (rec["contains"] == ["e1"]) != bool(want_calls):
-            problems.append("run ancestry: a run started {0} for a merge at {1} made {2} ancestry "
-                            "check(s) and contains {3}; expected {4}".format(
-                                started, entry["merged_at"], len(calls), rec["contains"], want_calls))
+            pl._subprocess = real
+        for head in heads:
+            want = [e["sha"] for e in entries if subprocess.run(
+                ["git", "merge-base", "--is-ancestor", e["sha"], head], cwd=repo.root).returncode == 0]
+            late, soon = got[head + "/2026-10-21T00:00:00Z"], got[head + "/2026-10-20T00:02:00Z"]
+            if late["contains"] != want or not late["resolvable"]:
+                problems.append("run containment: head {0} holds {1}, git says {2}".format(
+                    heads.index(head), late["contains"], want))
+            if soon["contains"] != [sha for sha in want if sha in merges[:2]]:
+                problems.append("run containment: a run started as merge 2 landed counts for {0}".format(
+                    [merges.index(sha) for sha in soon["contains"]]))
+        off = got[gone + "/2026-10-21T00:00:00Z"]
+        if off["resolvable"] or off["contains"]:
+            problems.append("run containment: a head not in the repository read as {0}".format(off))
+        if len(calls) != 2:
+            problems.append("run containment: {0} git calls for {1} heads, expected 2".format(len(calls), len(heads)))
     return problems
 
 
@@ -1395,7 +1654,7 @@ def check_capture_clip():
 
 def check_git_failed_reads():
     """FR-013: a shallow checkout, a `git archive` that fails, a
-    `git merge-base` that fails and a lifecycle spec-meta.json that does not
+    `git rev-list` that fails and a lifecycle spec-meta.json that does not
     read each fail the build with their own ReadError, never an empty list."""
     import subprocess
     import tempfile
@@ -1409,7 +1668,7 @@ def check_git_failed_reads():
         col = pl.Collector("own/repo", "2026-11-10T12:00:00Z")
         cases = [
             ("a git archive of a missing commit", lambda: pl.tree_reaching(missing, ["b.txt"]), "git archive"),
-            ("a merge-base of a missing commit", lambda: pl.is_ancestor(missing, sha), "git merge-base failed"),
+            ("a history whose oldest merge is missing", lambda: pl.newest_contained([sha], [missing]), "git rev-list"),
             ("a spec-meta.json that is not JSON",
              lambda: col.lifecycle_issue(sha, "Finalize: own (#5)", "spec/124-own"), "unreadable at"),
             ("a spec-meta.json with no issue",
@@ -2018,8 +2277,8 @@ def main():
         print("[ok] verify-proof-list: {0}".format(note))
     problems = (check(fx) + check_report(fx) + check_set_apart_report(fx)
                 + check_failed_reads() + check_main_errors() + check_section_file_home() + check_review_fixes(fx) + check_lifecycle_issue()
-                + check_entries() + check_closed_by_commit(fx) + check_loud_reads() + check_read_cost(fx) + check_classifier_corrections(fx) + check_utc() + check_trees() + check_budget() + check_tree_snapshot() + check_tree_cost() + check_run_list_cost() + check_deleted_workflow_runs() + check_progress() + check_forbidden_homes() + check_workflow()
-                + check_rebase_merge() + check_run_ancestry_skip() + check_capture_clip() + check_git_failed_reads()
+                + check_entries() + check_closed_by_commit(fx) + check_loud_reads() + check_read_cost(fx) + check_classifier_corrections(fx) + check_utc() + check_trees() + check_budget() + check_tree_snapshot() + check_tree_cost() + check_run_list_cost() + check_comment_list() + check_parallel_reads() + check_pull_list() + check_deleted_workflow_runs() + check_progress() + check_forbidden_homes() + check_workflow()
+                + check_rebase_merge() + check_run_containment() + check_capture_clip() + check_git_failed_reads()
                 + check_reusable_only_filter() + check_window_edges(fx) + check_report_edges(fx)
                 + check_closed_by_commit_edges() + check_attempt_status(fx)
                 + real + check_sc001_fixtures(fx) + fixtures_name_no_live_table(check_sc001_fixtures))

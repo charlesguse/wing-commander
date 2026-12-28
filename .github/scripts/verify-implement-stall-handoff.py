@@ -455,10 +455,20 @@ def check_task_identity():
     for needle in ("IMPL_UNCHECKED_IDS_BASE: ${{ steps.checkbox-base-cycle.outputs.impl-unchecked-ids }}",
                    "IMPL_IDS_TIP: ${{ steps.checkbox-tip-cycle.outputs.impl-ids }}",
                    "IMPL_UNCHECKED_IDS_BASE: ${{ steps.checkbox-base-retry.outputs.impl-unchecked-ids }}",
-                   "IMPL_IDS_TIP: ${{ steps.checkbox-tip-retry.outputs.impl-ids }}"):
+                   "IMPL_IDS_TIP: ${{ steps.checkbox-tip-retry.outputs.impl-ids }}",
+                   "IMPL_UNCHECKED_IDS_TIP: ${{ steps.checkbox-tip-cycle.outputs.impl-unchecked-ids }}",
+                   "IMPL_UNCHECKED_IDS_TIP: ${{ steps.checkbox-tip-retry.outputs.impl-unchecked-ids }}"):
         CASES += 1
         if needle not in impl:
             fail(f"implement.yml: a read-back arm does not pass {needle!r} to the stop rule")
+    # Both agents are told what the built-nothing rule does not count.
+    for step in ("Implement and converge (cycle)",
+                 "Implement and converge (retry at escalation model)"):
+        CASES += 1
+        prompt = " ".join(_workflow_step(step)["with"]["prompt"].split())
+        if "only the spec folder do not count as building" not in prompt:
+            fail(f"implement.yml: {step!r}'s prompt does not say that commits touching only "
+                 f"the spec folder do not count as building")
 
 
 def _workflow_step(name):
@@ -522,7 +532,9 @@ def check_task_identity_across_cycles():
     record_script = _workflow_step("Record truncated-cycle count")["run"]
     record_shell = _step_shell("implement.yml", "Record truncated-cycle count")
 
-    def cycle(base, tip, iteration="2"):
+    # built="true": the cycle committed code, so the stop rule judges it as a
+    # healthy cycle and these cases stay about the dropped ids.
+    def cycle(base, tip, iteration="2", built="true"):
         _, comp = _run_block(outcome_script, outcome_shell, repo, {
             "GITHUB_ACTION_PATH": os.path.join(ROOT, ".github", "actions",
                                                "wing-commander-implement-outcome"),
@@ -539,6 +551,7 @@ def check_task_identity_across_cycles():
                "IMPL_UNCHECKED_IDS_BASE": counts[base].get("impl-unchecked-ids", ""),
                "IMPL_IDS_TIP": counts[tip].get("impl-ids", ""),
                "CARRIED_DROPPED_IDS": comp.get("carried-dropped-ids", ""),
+               "BUILT_OUTSIDE_SPEC": built,
                "ITERATION": iteration, "MAX_ITERATIONS": "5"}
         got = parse_kv(run(["bash", comp.get("decide-script") or os.path.join(
             SHARED, "decide-implement-outcome.sh")], env=env).stdout)
@@ -576,6 +589,13 @@ def check_task_identity_across_cycles():
     if "T002" not in got.get("stall-comment", "") or "dropped_task_ids" not in got.get("stall-comment", ""):
         fail(f"across cycles: the cap's stall comment must name the carried id and how to "
              f"accept it; got {got.get('stall-comment')!r}")
+    # A cycle that built nothing is a failed attempt; it still carries the id.
+    got, recorded, _, _ = cycle(c2, c3, iteration="5", built="false")
+    CASES += 1
+    if (got.get("built-nothing") != "true" or got.get("dropped-ids") != "T002"
+            or recorded != ["T002"] or "T002" not in got.get("stall-reason", "")):
+        fail(f"across cycles: a cycle that built nothing must fail and keep the dropped id; "
+             f"got {got!r} dropped_task_ids={recorded!r}")
     # A maintainer accepting the retag removes the id from dropped_task_ids.
     c5 = commit(meta_with(dropped_task_ids=None), "maintainer: accept the T002 retag")
     got, recorded, _, _ = cycle(c5, c5)
@@ -950,6 +970,44 @@ def check_reentry_lifecycle_notice():
              f"remaining (FR-011); rc={proc.returncode} gh calls={got!r} stderr={proc.stderr}")
 
 
+def check_resumed_cycle_labels():
+    """"Report stalled on lifecycle issue" removes stage:implement, so the
+    cycle that lifts stage:stalled must put it back; an ordinary later cycle
+    (or one resumed while its final PR is in review) adds nothing."""
+    global CASES
+    name = "Lift stalled label (resumed cycle)"
+    script = _workflow_step(name)["run"]
+    for labels, want in ((["stage:stalled"], {"stage:implement"}),
+                         (["stage:stalled", "stage:implement"], {"stage:implement"}),
+                         (["stage:review"], {"stage:review"})):
+        tmp = _tmpdir("wc-117-lift-")
+        store = os.path.join(tmp, "labels.json")
+        with open(store, "w", encoding="utf-8") as fh:
+            json.dump({"labels": [{"name": n} for n in labels]}, fh)
+        with open(os.path.join(tmp, "gh"), "w", encoding="utf-8") as fh:
+            fh.write("""#!/bin/sh
+case "$1 $2 $4" in
+  "issue view --json") jq -r "$7" "$LABELS" ;;
+  "issue edit --add-label") f='.labels += [{name: $n}]' ;;
+  "issue edit --remove-label") f='.labels |= map(select(.name != $n))' ;;
+  "label create "*) ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac
+if [ -n "${f:-}" ]; then
+  jq --arg n "$5" "$f" "$LABELS" > "$LABELS.new" && mv "$LABELS.new" "$LABELS"
+fi
+""")
+        os.chmod(os.path.join(tmp, "gh"), 0o755)
+        env = {**os.environ, "PATH": tmp + os.pathsep + os.environ["PATH"],
+               "LABELS": store, "ISSUE": "1"}
+        proc = run_under_shell(script, _step_shell("implement.yml", name), env=env)
+        got = {label["name"] for label in json.loads(read(store))["labels"]}
+        CASES += 1
+        if proc.returncode != 0 or got != want:
+            fail(f"{name}: an issue labelled {labels} ends with {sorted(got)}, want "
+                 f"{sorted(want)}; rc={proc.returncode} stderr={proc.stderr}")
+
+
 def check_single_home():
     """No copy of the classification, stop rule or remaining-work rendering
     in a workflow run: block outside the _shared scripts (CLAUDE.md "Shared
@@ -1017,6 +1075,7 @@ def main():
     check_recorded_iteration_validated()
     check_prompt_parity()
     check_reentry_lifecycle_notice()
+    check_resumed_cycle_labels()
     check_review_explained_lookup()
     if FAILURES:
         print(f"verify-implement-stall-handoff: {len(FAILURES)} failure(s) in {CASES} case(s)")

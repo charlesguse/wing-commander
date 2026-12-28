@@ -116,12 +116,18 @@ def budget_fits(step_min, budget):
     return str(budget).isdigit() and 0 < int(budget) and int(budget) + 3 <= step_min
 
 
+TIER_DUE = ("(steps.effective-model.outputs.model != inputs.escalation-model || "
+            "steps.outcome.outputs.built-nothing == 'true')")
+
+
 def due_only(cond):
     """The retry suite's if: is a pure conjunction carrying the retry
     agent's own ok/escalation-model conditions, so no || can let the suite
-    run on a converged cycle."""
-    return ("||" not in cond and "steps.outcome.outputs.ok == 'false'" in cond
-            and "steps.effective-model.outputs.model != inputs.escalation-model" in cond)
+    run on a converged cycle. The one || allowed is the tier condition's own
+    parenthesised pair: a cycle that built nothing is retried on any tier."""
+    rest = cond.replace(TIER_DUE, "TIER_DUE", 1)
+    return ("||" not in rest and "TIER_DUE" in rest
+            and "steps.outcome.outputs.ok == 'false'" in rest)
 
 
 def expected_paragraph(leg, summary):
@@ -481,7 +487,7 @@ def main():
           due_only(retry_if), "if={0}".format(retry_if))
     check("(gate) a retry suite if: that ORs in the retry conditions is refused",
           not due_only("a == 'true' || steps.outcome.outputs.ok == 'false' && "
-                       "steps.effective-model.outputs.model != inputs.escalation-model")
+                       + TIER_DUE)
           and due_only(retry_if), "")
     ids = [(s or {}).get("id") for s in steps]
     uses = {(s or {}).get("id"): str((s or {}).get("uses", "")) for s in steps}

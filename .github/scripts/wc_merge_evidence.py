@@ -30,6 +30,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -37,6 +38,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import board_merge  # noqa: E402
 import board_readiness  # noqa: E402
 import wc_board_status  # noqa: E402
+import wc_json_lines  # noqa: E402
+import wc_read_all  # noqa: E402
 import lifecycle_merge_preconditions as lmp  # noqa: E402
 from wc_decided_alert_register import file_entry, touches_register, whole_file_list  # noqa: E402
 import lifecycle_readiness  # noqa: E402
@@ -69,6 +72,10 @@ WINDOW_DAYS = 30
 MERGED_KEEP_DAYS = 31
 CLOSED_KEEP_DAYS = 7
 RATE_LIMIT_FLOOR = 600
+# Merges audited at once. One after another, 188 merges at ten reads each ran
+# past the audit job's 15 minutes (2026-12-03 to 2026-12-20). Four stay under
+# the 900 reads a minute where GitHub starts refusing.
+AUDIT_WORKERS = 4
 # Spec 119 (parked 2026-11-22) defines the hold label; nothing applies it yet.
 HOLD_LABEL = "hold"
 RULE_ALL = "all-statuses"
@@ -1541,36 +1548,30 @@ def _rest_rollup(repo, sha):
     read, each with its times. cut_rollup() picks what stood at the merge."""
     runs = _gh_ok(["api", "repos/{0}/actions/runs?head_sha={1}&per_page=100".format(repo, sha), "--paginate",
                    "--jq", ".workflow_runs[] | {check_suite_id, name} | tojson"])
-    suites = {}
-    for line in runs.splitlines():
-        if line.strip():
-            item = json.loads(line)
-            suites[item["check_suite_id"]] = item["name"]
+    suites = {item["check_suite_id"]: item["name"] for item in wc_json_lines.parse(runs)}
     rollup = []
-    for line in _gh_ok(["api", "repos/{0}/commits/{1}/check-runs?filter=all&per_page=100".format(repo, sha), "--paginate",
-                        "--jq", ".check_runs[] | tojson"]).splitlines():
-        if not line.strip():
-            continue
-        c = json.loads(line)
+    for c in wc_json_lines.parse(_gh_ok(
+            ["api", "repos/{0}/commits/{1}/check-runs?filter=all&per_page=100".format(repo, sha), "--paginate",
+             "--jq", ".check_runs[] | tojson"])):
         rollup.append({"name": c.get("name"), "status": (c.get("status") or "").upper(),
                        "conclusion": (c.get("conclusion") or "").upper(),
                        "completedAt": c.get("completed_at"), "startedAt": c.get("started_at"),
                        "detailsUrl": c.get("details_url") or "",
                        "workflowName": suites.get((c.get("check_suite") or {}).get("id"), "")})
-    for line in _gh_ok(["api", "repos/{0}/commits/{1}/statuses?per_page=100".format(repo, sha), "--paginate",
-                        "--jq", ".[] | tojson"]).splitlines():
-        if not line.strip():
-            continue
-        s = json.loads(line)
+    for s in wc_json_lines.parse(_gh_ok(
+            ["api", "repos/{0}/commits/{1}/statuses?per_page=100".format(repo, sha), "--paginate",
+             "--jq", ".[] | tojson"])):
         rollup.append({"context": s.get("context"), "state": (s.get("state") or "").upper(),
                        "startedAt": s.get("created_at")})
     return rollup
 
 
 def _merged_snapshot(repo, pull, bot_login, actions_token, final_prefix="spec/", spec_prefix="spec-draft/",
-                     base_branch=None):
+                     base_branch=None, evidence=None):
     """A merged PR's snapshot at its last head, from REST, shaped as
-    fetch_snapshot() shapes an open one."""
+    fetch_snapshot() shapes an open one. `evidence(number)` reads an evidence
+    issue's comments (default: afresh each time)."""
+    evidence = evidence or (lambda number: _issue_comments(repo, number))
     number, head = pull["number"], pull["head"]["sha"]
     not_read = []
     snap = {"number": number, "pr_url": pull.get("html_url") or pr_url(repo, number),
@@ -1609,7 +1610,7 @@ def _merged_snapshot(repo, pull, bot_login, actions_token, final_prefix="spec/",
     snap["issue_comments"] = snap["labels"] = snap["label_events"] = None
     if issue is not None:
         try:
-            snap["issue_comments"] = _issue_comments(repo, issue)
+            snap["issue_comments"] = evidence(issue)
             if kind == "final":
                 snap["label_events"] = [{"name": (e.get("label") or {}).get("name"), "event": e.get("event"),
                                          "created_at": e.get("created_at")}
@@ -1701,6 +1702,31 @@ def _head_statuses(repo, sha):
         return None
 
 
+def _evidence_reader(repo):
+    """Reads each evidence issue's comments once for a whole audit: every
+    board-fix merge names the same Maintenance backlog issue, whose 1,434
+    comments took five seconds a merge (2026-12-28). cut_snapshot() cuts them
+    at each merge's own time. A failed read is not kept."""
+    kept, lock = {}, threading.Lock()
+
+    def read(number):
+        with lock:
+            if number not in kept:
+                kept[number] = _issue_comments(repo, number)
+            return kept[number]
+    return read
+
+
+def parse_window_log(text):
+    """Commits from `git log -z --format=%H%x00%an%x00%cn%x00%cI`. NUL cannot occur in a
+    name, so a tab or U+2028 in an author or committer name no longer drops the commit."""
+    fields = [f.strip("\n") for f in text.split("\0")]
+    if fields and fields[-1] == "":
+        fields.pop()
+    return [{"sha": f[0], "author": f[1], "committer": f[2], "committed_at": f[3]}
+            for f in (fields[i:i + 4] for i in range(0, len(fields) - 3, 4))]
+
+
 def run_audit(repo, bot_login, default_branch, out_path, final_prefix, spec_prefix, window=None):
     """Rebuilds the whole window; `window` is supplied by a test only (FR-012)."""
     check_rate_limit()
@@ -1715,28 +1741,30 @@ def run_audit(repo, bot_login, default_branch, out_path, final_prefix, spec_pref
     token = os.environ.get("WC_ACTIONS_TOKEN") or None
     found = [p for p in _closed_pulls_since(repo, default_branch, window["start"])
              if p.get("merged_at") and window["start"] <= p["merged_at"] <= window["end"]]
-    merged, entries = [], []
-    for item in found:
-        pull = json.loads(_gh_ok(["api", "repos/{0}/pulls/{1}".format(repo, item["number"])]))
+    evidence = _evidence_reader(repo)
+
+    def audited(number):
+        """(the merge's facts, its audit entry), or None outside the window."""
+        pull = json.loads(_gh_ok(["api", "repos/{0}/pulls/{1}".format(repo, number)]))
         if not pull.get("merged_at") or not (window["start"] <= pull["merged_at"] <= window["end"]):
-            continue
+            return None
         info = _merge_info(pull)
-        merged.append(info)
         snap = with_ledger_backstop(
-            cut_snapshot(_merged_snapshot(repo, pull, bot_login, token, final_prefix, spec_prefix, default_branch),
+            cut_snapshot(_merged_snapshot(repo, pull, bot_login, token, final_prefix, spec_prefix, default_branch,
+                                          evidence),
                          pull["merged_at"]), ledger, pull["merged_at"])
         verdict = validate_record(evaluate(snap, bot_login, now, final_prefix, spec_prefix, default_branch))
-        entries.append(build_audit_entry(info, verdict, ledger, {
+        return info, build_audit_entry(info, verdict, ledger, {
             "statuses": _head_statuses(repo, info["last_head"]), "slug": slug,
-            "rulesets": rulesets_at(versions, pull["merged_at"])}))
+            "rulesets": rulesets_at(versions, pull["merged_at"])})
+
+    read = [r for r in wc_read_all.read_all([lambda n=item["number"]: audited(n) for item in found], AUDIT_WORKERS)
+            if r is not None]
+    merged, entries = [info for info, _entry in read], [entry for _info, entry in read]
     entries.sort(key=lambda e: e["merged_at"], reverse=True)
     log = _run(["git", "log", "--first-parent", "--since", window["start"],
-                                                "--format=%H%x09%an%x09%cn%x09%cI", "origin/" + default_branch])
-    commits = []
-    for line in (log.stdout if log.returncode == 0 else "").splitlines():
-        parts = line.split("\t")
-        if len(parts) == 4:
-            commits.append({"sha": parts[0], "author": parts[1], "committer": parts[2], "committed_at": parts[3]})
+                                                "-z", "--format=%H%x00%an%x00%cn%x00%cI", "origin/" + default_branch])
+    commits = parse_window_log(log.stdout if log.returncode == 0 else "")
     if log.returncode != 0:
         raise RuntimeError("git log of the window failed: {0}".format(log.stderr.strip()))
     open_verdicts = open_verdicts_latest(repo, ledger)
@@ -1807,13 +1835,24 @@ def _closed_pulls_since(repo, default_branch, start, read=None):
     read = read or (lambda page: json.loads(_gh_ok(["api", (
         "repos/{0}/pulls?state=closed&base={1}&sort=updated&direction=desc&per_page=100&page={2}"
         .format(repo, default_branch, page))])))
-    out, page = [], 1
+    # A PR updated while the list is read moves to the front, which shifts the
+    # rows: one can be read twice (kept once, by number) or jump over the page
+    # being read. So page 1 is read again at the end, until it holds nothing new.
+    seen, page = {}, 1
     while True:
         items = read(page)
-        out += items
+        for p in items:
+            seen[p["number"]] = p
         if len(items) < 100 or min((p.get("updated_at") or "") for p in items) < start:
-            return out
+            break
         page += 1
+    while True:
+        fresh = [p for p in read(1)
+                 if p["number"] not in seen or seen[p["number"]].get("updated_at") != p.get("updated_at")]
+        if not fresh:
+            return list(seen.values())
+        for p in fresh:
+            seen[p["number"]] = p
 
 
 def main(argv=None):

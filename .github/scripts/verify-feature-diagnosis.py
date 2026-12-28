@@ -637,6 +637,206 @@ def check_record_limits(problems):
         problems.append("record-limits: the episode record was not saved after a refused post")
 
 
+def check_backlog_line(problems):
+    """The backlog line states the defect itself. The board loop's fixer reads
+    the line's text only, so a line that was just a link to the record was
+    held twice as "states no defect" (2026-12-27)."""
+    import board_backlog_lines as bbl
+    fx = load("runs", "failing.json")
+    due = dict(fx["due"], reason="two-build", fresh=False)
+    now = datetime.datetime(2026, 12, 25)
+    cause = {"cause": "The build reads a field GitHub no longer sends.", "links": []}
+
+    def filed(d, ev, agent):
+        io = StubIo()
+        fd.post_records([d], {"demo": ev}, {"valid": agent, "invalid": {}}, "owner", io, {})
+        if len(io.backlog) != 1:
+            problems.append("backlog-line: {0} line(s) filed, want 1".format(len(io.backlog)))
+            return "", ""
+        return io.backlog[0], io.comments[0]
+
+    def want(name, line, needles):
+        for needle in needles:
+            if needle not in line:
+                problems.append("backlog-line/{0}: the line does not say {1!r}: {2}".format(name, needle, line))
+
+    ev = fd.gather_one(fx["entry"], due, "own/repo", now, stub_gh(fx["responses"]))
+    line, record = filed(due, ev, {"demo": cause})
+    # The newest failing run's error (run 3), not the first one's bare exit.
+    want("failing", line, ("diagnosis: demo (`ci.yml`) is failing", "called out since 2026-12-23", "Last good run: 2026-12-20",
+                           "First bad run: 2026-12-23", "Error in the run of 2026-12-24: build: KeyError: 'sha'",
+                           "https://example.test/c/1"))
+    if "Process completed with exit code" in line:
+        problems.append("backlog-line/failing: the runner's bare exit line was quoted as the error")
+    # FR-005: the agent's cause is shown in the record and never acted on.
+    if cause["cause"] in line:
+        problems.append("backlog-line/cause: the agent's cause reached the line the fixer acts on")
+    want("record", record, (cause["cause"], "Backlog line: filed on the Maintenance backlog issue", "Newest failing run: [3]", "KeyError"))
+    # Gathered text can neither add a line, claim this one, nor close an issue.
+    parsed = bbl.parse_lines("# Backlog\n" + line + "\n")
+    if len(line.splitlines()) != 1 or [(p["checked"], p["id"]) for p in parsed] != [(False, None)]:
+        problems.append("backlog-line/inert: gathered text forged a line or an annotation: {0!r}".format(line))
+    if bbl.closing_keyword_refs(line, "own/repo") or "@someone" in line:
+        problems.append("backlog-line/inert: a live closing keyword or mention reached the line: {0!r}".format(line))
+    # A newest run that names no error falls back to the first bad run's.
+    def fails(*messages):
+        return [{"annotation_level": "failure", "message": m} for m in messages]
+
+    def gathered(d=due, refuse=None, **responses):
+        """The line and the evidence, with `responses` over the fixture's."""
+        got = fd.gather_one(fx["entry"], d, "own/repo", now, stub_gh(dict(fx["responses"], **responses), refuse=refuse))
+        return filed(d, got, {})[0], got
+
+    bare = "Process completed with exit code 1."
+    line, _ev = gathered(**{"check-runs/31/annotations": fails(bare), "check-runs/21/annotations": fails("HTTP 502")})
+    want("first-bad", line, ("Error in the run of 2026-12-23: build: HTTP 502",
+                             "The newest failing run, of 2026-12-24, gave no readable error."))
+    # The newest run's annotations cannot be read: the line says so.
+    ev = fd.gather_one(fx["entry"], due, "own/repo", now, stub_gh(fx["responses"], refuse="check-runs/31/annotations"))
+    line, _record = filed(due, ev, {})
+    want("newest-unreadable", line, ("The newest failing run, of 2026-12-24, gave no readable error.",))
+
+    # A matrix whose failure cancelled the other shards: the error comes first.
+    shards = [{"id": 40 + i, "name": "shard {0}".format(i), "conclusion": "cancelled"} for i in range(3)]
+    ev = fd.gather_one(fx["entry"], due, "own/repo", now, stub_gh(dict(
+        fx["responses"], **{"actions/runs/3/jobs": {"jobs": shards + [{"id": 31, "name": "build", "conclusion": "failure"}]},
+                            "check-runs/4": fails("The operation was canceled.")})))
+    line, _record = filed(due, ev, {})
+    want("cancelled-shards", line, ("2026-12-24: build: KeyError: 'sha'",))
+    # A job that succeeded is not where the first bad run failed.
+    ev = fd.gather_one(fx["entry"], due, "own/repo", now, stub_gh(dict(
+        fx["responses"], **{"actions/workflows/ci.yml/runs": {"workflow_runs": fx["responses"]["actions/workflows/ci.yml/runs"]["workflow_runs"][1:]},
+                            "actions/runs/2/jobs": {"jobs": [{"id": 20, "name": "lint", "conclusion": "success"},
+                                                             {"id": 21, "name": "build", "conclusion": "failure"}]},
+                            "check-runs/20/annotations": fails("tolerated"), "check-runs/21/annotations": fails("HTTP 502")})))
+    line, _record = filed(due, ev, {})
+    want("passed-job", line, ("2026-12-23: build: HTTP 502",))
+    if "tolerated" in line:
+        problems.append("backlog-line/passed-job: a succeeded job's annotation was quoted as the error: " + line)
+    # A stale builder's cancelled nights: a failure before its last good run is not its newest failure.
+    runs = [dict(r, conclusion=c) for r, c in zip(
+        fx["responses"]["actions/workflows/ci.yml/runs"]["workflow_runs"], ("cancelled", "success", "failure"))]
+    ev = fd.gather_one(fx["entry"], dict(due, state="stale"), "own/repo", now, stub_gh(dict(
+        fx["responses"], **{"actions/workflows/ci.yml/runs": {"workflow_runs": runs}, "check-runs/30/annotations": []})))
+    if ev.get("newest_bad") or (ev.get("first_bad") or {}).get("id") != 3:
+        problems.append("backlog-line/before-good: newest failing run {0}, want none after the last good run".format(ev.get("newest_bad")))
+    # The runner's cancellation messages name no error either: the failed job
+    # gave only its exit code, so the first bad run's error is the one there is.
+    line, _ev = gathered(**{
+        "actions/runs/3/jobs": {"jobs": shards + [{"id": 31, "name": "build", "conclusion": "failure"}]},
+        "check-runs/4": fails("The operation was canceled.", 'The job was canceled because "build" failed.'),
+        "check-runs/31/annotations": fails(bare), "check-runs/21/annotations": fails("HTTP 502")})
+    want("cancelled-only", line, ("2026-12-24, gave no readable error.", "2026-12-23: build: HTTP 502."))
+    if "was canceled" in line:
+        problems.append("backlog-line/cancelled-only: the runner's cancellation was quoted as the error: " + line)
+    # A real error that ends in the same words is kept.
+    line, _ev = gathered(**{"check-runs/31/annotations": fails("TaskCanceledException: The operation was canceled.")})
+    want("cancelled-exception", line, ("build: TaskCanceledException: The operation was canceled.",))
+    # One failing run: job names that share a prefix, and a message repeated by every shard.
+    one_run = {"actions/workflows/ci.yml/runs": {
+        "workflow_runs": fx["responses"]["actions/workflows/ci.yml/runs"]["workflow_runs"][1:]}}
+    line, _ev = gathered(**dict(one_run, **{
+        "actions/runs/2/jobs": {"jobs": [{"id": 20, "name": "build", "conclusion": "success"},
+                                         {"id": 21, "name": "build: unit", "conclusion": "failure"}]},
+        "check-runs/20/annotations": [], "check-runs/21/annotations": fails("same", "same", "same", "HTTP 502")}))
+    want("job-prefix", line, ("build: unit: same; build: unit: HTTP 502.",))
+    # One failing run that names no error, or whose annotations cannot be read.
+    for refuse in (None, "check-runs/21/annotations"):
+        line, _ev = gathered(refuse=refuse, **one_run)
+        want("only-run", line, ("The first bad run, of 2026-12-23, gave no readable error.",))
+    # No good run in what was read: the first bad date is not when it broke.
+    line, _ev = gathered(**{"actions/workflows/ci.yml/runs": {
+        "workflow_runs": fx["responses"]["actions/workflows/ci.yml/runs"]["workflow_runs"][:2]}})
+    want("no-last-good", line, ("Last good run: none in the window read.",))
+    # A run history that could not be read is named, never told as a missed run.
+    for state in ("stale", "not running", "failing"):
+        line, ev = gathered(dict(due, state=state), refuse="actions/workflows/ci.yml/runs")
+        if "Last good run" in line:
+            problems.append("backlog-line/runs-unreadable: an unread history was told as having no good run: " + line)
+        want("runs-unreadable", line, ("Unreadable: runs of ci.yml (HTTP 403: refused).",))
+        if ev.get("missed_cadence") or "no run since" in line:
+            problems.append("backlog-line/runs-unreadable: an unread history was told as a missed run: " + line)
+    # A pull request's own newer red run is not the feature failing: only the
+    # registry's events are read, as feature health reads them.
+    all_runs = fx["responses"]["actions/workflows/ci.yml/runs"]["workflow_runs"]
+    pr_run = dict(all_runs[0], id=9, event="pull_request", run_started_at="2026-12-24T09:00:00Z")
+    pr_entry = dict(fx["entry"], workflows=[dict(fx["entry"]["workflows"][0], events=["schedule", "push"])])
+    ev = fd.gather_one(pr_entry, due, "own/repo", now, stub_gh(dict(
+        {"&event=schedule": {"workflow_runs": all_runs[1:]}, "&event=push": {"workflow_runs": all_runs[:1]},
+         "actions/runs/9/jobs": {"jobs": [{"id": 90, "name": "lint", "conclusion": "failure"}]},
+         "check-runs/90/annotations": fails("the pull request's own error")},
+        **dict(fx["responses"], **{"actions/workflows/ci.yml/runs": {"workflow_runs": [pr_run] + all_runs}}))))
+    line, _record = filed(due, ev, {})
+    want("registry-events", line, ("Last good run: 2026-12-20", "Error in the run of 2026-12-24: build: KeyError: 'sha'"))
+    if "pull request's own" in line:
+        problems.append("backlog-line/registry-events: a pull request's own error was quoted as the feature's: " + line)
+    # GitHub's other cancellation messages name no error either.
+    for message in ("Canceling since a higher priority waiting request for wing-commander-proof-list exists",
+                    "The run was canceled by @someone."):
+        line, _ev = gathered(**{"check-runs/31/annotations": fails(message)})
+        want("cancelled-queue", line, ("The newest failing run, of 2026-12-24, gave no readable error.",))
+    # Errors past the ones quoted are counted, never left out unsaid.
+    line, _ev = gathered(**{"check-runs/31/annotations": fails("e1", "e2", "e3", "e4", "e5")})
+    want("more-errors", line, ("build: e1; build: e2; build: e3; and 2 more.",))
+    # A stale builder that ran green and built nothing did run; one whose
+    # newest run is its last good build did not.
+    green = {"actions/workflows/ci.yml/runs": {"workflow_runs": [dict(all_runs[0], conclusion="success")] + all_runs[1:]}}
+    newest_at = all_runs[0]["run_started_at"]
+    for good_at, text in (("2026-12-20T01:00:00Z", "the newest run, of {0}, finished without building the report"),
+                          (None, "the newest run, of {0}, finished without building the report"),
+                          (newest_at, "no run since {0}")):
+        line, _ev = gathered(dict(due, state="stale", last_good_at=good_at), **green)
+        want("stale-green", line, ("Missed cadence: " + text.format(newest_at),))
+    # "Not running" counts from the newest run, a cancelled one too.
+    line, _ev = gathered(dict(due, state="not running"), **{"actions/workflows/ci.yml/runs": {
+        "workflow_runs": [dict(all_runs[0], conclusion="cancelled")] + all_runs[1:]}})
+    want("not-running-cancelled", line, ("Missed cadence: no run since " + newest_at,))
+    # A stale builder's dispatch refused on another branch is not its failure:
+    # its staleness is read from the default branch's runs.
+    refused = dict(all_runs[0], id=9, head_branch="fix/x", run_started_at="2026-12-24T09:00:00Z")
+    for good_at in (None, "2026-12-20T01:00:00Z"):
+        asked = []
+
+        def branch_gh(path, method=None, fields=None):
+            if "ci.yml/runs" in path:
+                asked.append(path)
+                return {"workflow_runs": all_runs if "&branch=main" in path else [refused] + all_runs}
+            return stub_gh(dict({"actions/runs/9/jobs": {"jobs": [{"id": 90, "name": "guard", "conclusion": "failure"}]},
+                                 "check-runs/90/annotations": fails("only on the default branch")}, **fx["responses"]))(path)
+        ev = fd.gather_one(fx["entry"], dict(due, state="stale", last_good_at=good_at), "own/repo", now, branch_gh)
+        line, _record = filed(dict(due, state="stale"), ev, {})
+        want("stale-branch", line, ("Error in the run of 2026-12-24: build: KeyError: 'sha'",))
+        if any("&branch=main" not in p for p in asked):
+            problems.append("backlog-line/stale-branch: a run history was read across branches: {0}".format(asked))
+    # A partial read of the run's errors says so, however many were read.
+    two = {"actions/runs/3/jobs": {"jobs": [{"id": 31, "name": "build", "conclusion": "failure"},
+                                            {"id": 32, "name": "test", "conclusion": "failure"}]}}
+    for messages, text in ((("e1",), "build: e1; the errors of 1 more job(s) could not be read."),
+                           (("e1", "e2", "e3", "e4"),
+                            "build: e1; build: e2; the errors of 1 more job(s) could not be read; and 2 more.")):
+        line, _ev = gathered(refuse="check-runs/32/annotations", **dict(two, **{"check-runs/31/annotations": fails(*messages)}))
+        want("partial-errors", line, (text,))
+    # Several workflows: a state no one of them is known to hold names them
+    # all, and a feature whose newest runs succeeded is not told as failing now.
+    many = dict(fx["entry"], workflows=[{"file": "a.yml", "cadence": "event"}, {"file": "ci.yml", "cadence": "event"}])
+    a_runs = {"actions/workflows/a.yml/runs": {"workflow_runs": [dict(all_runs[2], id=8)]},
+              "actions/runs/8/jobs": {"jobs": []}}
+    for state, runs, text in (("quiet", {}, "demo (`a.yml, ci.yml`) is quiet"), ("unreadable", {}, "demo (`a.yml, ci.yml`) is unreadable"),
+                              ("failing", {}, "demo (`ci.yml`) is failing"), ("failing", green, "demo (`a.yml, ci.yml`) is failing")):
+        ev = fd.gather_one(many, dict(due, state=state), "own/repo", now, stub_gh(dict(fx["responses"], **dict(a_runs, **runs))))
+        line, _record = filed(dict(due, state=state), ev, {})
+        want("several-workflows", line, (text,) + (("Last good run: 2026-12-24. Its newest run succeeded",) if runs else ()))
+        if not runs and "Its newest run succeeded" in line:
+            problems.append("backlog-line/several-workflows: told as recovered: " + line)
+    for state, key, text in (("quiet", "last_signal", "last output 2026-12-20"),
+                             ("not running", "missed_cadence", "no run since 2026-12-20"),
+                             ("unreadable", "reason", "no build line")):
+        line, _record = filed(dict(due, state=state), {"workflow": "ci.yml", key: text}, {})
+        want(state, line, ("(`ci.yml`) is " + state, text))
+    line, _record = filed(dict(due, state="stale"), {"workflow": "ci.yml"}, {})
+    want("stale", line, ("its report is no longer built",))
+
+
 def check_backlog_result(problems):
     """FR-009 (MF-015): board_backlog_edit.edit() reports a lost write by its
     return value, so a FAILED return is named, never shown as filed."""
@@ -1080,7 +1280,7 @@ def self_check(problems):
 def main():
     problems = []
     for check in (check_sequences, check_evidence, check_stale_evidence, check_episodes, check_agent, check_stale,
-                  check_enrich, check_runtime, check_builder_reading, check_quiet_commits, check_diagnosis_signal, check_record_limits, check_backlog_result, check_single_home, check_board_status, check_round_fixes, check_review_round1, check_maintainer_feedback, check_multi_workflow_and_paused, check_workflow, self_check):
+                  check_enrich, check_runtime, check_builder_reading, check_quiet_commits, check_diagnosis_signal, check_record_limits, check_backlog_line, check_backlog_result, check_single_home, check_board_status, check_round_fixes, check_review_round1, check_maintainer_feedback, check_multi_workflow_and_paused, check_workflow, self_check):
         try:
             check(problems)
         except Exception as exc:  # noqa: BLE001 -- a crashing check is a finding

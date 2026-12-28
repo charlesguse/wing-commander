@@ -289,8 +289,8 @@ def bound_answer(comments, line_id, bot_login):
 
 
 def _fetch_comments(issue):
-    import json
     import subprocess
+    import wc_json_lines
     repo = os.environ.get("GITHUB_REPOSITORY") or "{owner}/{repo}"
     proc = subprocess.run(
         ["gh", "api", "repos/{0}/issues/{1}/comments".format(repo, issue), "--paginate", "--jq",
@@ -299,7 +299,7 @@ def _fetch_comments(issue):
         capture_output=True, text=True)
     if proc.returncode != 0:
         raise SystemExit("could not read the comments of #{0}: {1}".format(issue, proc.stderr.strip()))
-    return [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+    return wc_json_lines.parse(proc.stdout)
 
 
 def main(argv=None):
