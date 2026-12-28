@@ -73,7 +73,7 @@ inputs:
       Comma-separated tools denied only when project is non-empty, appended
       after the override/extra composition so nothing reopens them, and
       left out of the tooling statement (intake denies a routed agent
-      `Bash(git push:*)`, spec 114 FR-014). Ignored for a root lifecycle.
+      a push, spec 114 FR-014). Ignored for a root lifecycle.
     required: false
     default: ""
   always-deny-tools:
@@ -269,16 +269,24 @@ runs:
         if [ -n "${PROJECT:-}" ]; then
           project_grants=""
           ws_esc="$(printf '%s' "${GITHUB_WORKSPACE:-}" | sed 's/[#&\\]/\\&/g')"
+          # ",<twin>" for each Bash entry of a list that names such a path; a
+          # denied command (project-deny-tools) needs its twin denied too.
+          ws_twins() {
+            local twin_items twin_item twin_abs
+            IFS=',' read -ra twin_items <<< "$1"
+            for twin_item in "${twin_items[@]}"; do
+              [ -n "$ws_esc" ] && [[ "$twin_item" == "Bash("* ]] || continue
+              twin_abs="$(printf '%s' "$twin_item" | sed -E "s#([^A-Za-z0-9_/.}])([.]wing-commander-pipeline/|[.]github/scripts/)#\\1${ws_esc}/\\2#g")"
+              [ "$twin_abs" = "$twin_item" ] || printf ',%s' "$twin_abs"
+            done
+          }
           IFS=',' read -ra grant_items <<< "$effective_allowed"
           for item in "${grant_items[@]}"; do
             case "$item" in
               "Bash(.specify/"*) project_grants="$project_grants,Bash($PROJECT/${item#Bash(}" ;;
               "Bash(bash .specify/"*) project_grants="$project_grants,Bash(bash $PROJECT/${item#Bash(bash }" ;;
             esac
-            if [ -n "$ws_esc" ] && [[ "$item" == "Bash("* ]]; then
-              abs="$(printf '%s' "$item" | sed -E "s#([^A-Za-z0-9_/.}])([.]wing-commander-pipeline/|[.]github/scripts/)#\\1${ws_esc}/\\2#g")"
-              [ "$abs" = "$item" ] || project_grants="$project_grants,$abs"
-            fi
+            project_grants="$project_grants$(ws_twins "$item")"
           done
           if [ -n "$project_grants" ]; then
             effective_allowed="$(compose_list "$effective_allowed$project_grants" "")"
@@ -293,7 +301,7 @@ runs:
           # The caller's own subfolder-only denies (project-deny-tools),
           # placed the same way, so no override reopens them either.
           if [ -n "${PROJECT_DENY:-}" ]; then
-            effective_disallowed="$effective_disallowed,$(compose_list "$PROJECT_DENY" "")"
+            effective_disallowed="$effective_disallowed,$(compose_list "$PROJECT_DENY$(ws_twins "$PROJECT_DENY")" "")"
           fi
         fi
 

@@ -899,7 +899,7 @@ jobs:
         id: tool-args-intake
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
         with:
-          default-allowed-tools: "Skill,Read,Write,Edit,Glob,Grep,Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(git checkout:*),Bash(git switch:*),Bash(git push:*),Bash(git branch:*),Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*),Bash(git ls-tree:*),Bash(echo:*),Bash(ls:*),Bash(mkdir:*),Bash(cat:*),Bash(grep:*),Bash(head:*),Bash(tail:*),Bash(sort:*),Bash(uniq:*),Bash(wc:*),Bash(cut:*),Bash(printenv SPECIFY_FEATURE_DIRECTORY),Bash(gh issue view:*),Bash(gh issue comment:*),Bash(gh pr create:*)"
+          default-allowed-tools: "Skill,Read,Write,Edit,Glob,Grep,Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(git checkout:*),Bash(git switch:*),Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_push.py:*),Bash(git branch:*),Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*),Bash(git ls-tree:*),Bash(echo:*),Bash(ls:*),Bash(mkdir:*),Bash(cat:*),Bash(grep:*),Bash(head:*),Bash(tail:*),Bash(wc:*),Bash(cut:*),Bash(printenv SPECIFY_FEATURE_DIRECTORY),Bash(gh issue view:*),Bash(gh issue comment:*),Bash(gh pr create:*)"
           default-disallowed-tools: "WebFetch,ScheduleWakeup,Monitor,SendMessage"
           # Spec 146 (FR-001, FR-006, research D8): the spec and stage labels
           # are written by the deterministic labelling steps below, for a
@@ -917,7 +917,7 @@ jobs:
           # (spec 114 FR-014). The pipeline also creates and applies the spec
           # label and opens the PR, so those calls are denied too; the agent
           # keeps gh issue comment.
-          project-deny-tools: "Bash(git push:*),Bash(gh label create:*),Bash(gh issue edit:*),Bash(gh pr create:*)"
+          project-deny-tools: "Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_push.py:*),Bash(git push:*),Bash(gh label create:*),Bash(gh issue edit:*),Bash(gh pr create:*)"
           step-label: "intake"
 
       - name: Compute agent turn ceiling

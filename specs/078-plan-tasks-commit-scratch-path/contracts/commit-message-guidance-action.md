@@ -23,7 +23,7 @@ contract states behavior, not just shape.
 - `pushes` (optional, default `"false"`; only `"true"` or `"false"`, any
   other value fails the step): `"true"` when the agent the guidance feeds
   may push. Gate 121 requires `"true"` at every site whose tool args grant
-  `Bash(git push:*)` (#1167).
+  a push (#1167).
 
 ## Output
 
@@ -40,7 +40,7 @@ contract states behavior, not just shape.
      by trial (FR-004).
   4. That this only applies to messages longer than one line — an inline
      `-m` one-liner remains available (FR-005).
-  5. When `pushes` is `"true"`: how to push without `-u` or
+  5. When `pushes` is `"true"`: how to push (through `git_push.py`) without `-u` or
      `--set-upstream`, which write tracking lines into `.git/config`
      (#1167).
   6. `extra-note`'s text, if supplied, as a trailing sentence, after

@@ -119,7 +119,8 @@ PUSH_GRANT_HOME = ".github/scripts/wc_push_grant.py"
 PREDICATE_DEF_RE = re.compile(
     r"^\s*def\s+(" + "|".join(PREDICATE_NAMES) + r")\s*\(", re.M)
 # Phrases the pushes-on render must carry and the pushes-off render must not.
-PUSH_SENTENCE_MARKERS = ("--set-upstream", ".git/config", "git push origin <branch>")
+PUSH_SENTENCE_MARKERS = ("--set-upstream", ".git/config",
+                         ".github/scripts/git_push.py", "origin <branch>")
 
 # Sites this gate's dynamic scan discovers (their prompt: mentions "commit")
 # but that do not need the scratch-path guidance -- each commented with why.
