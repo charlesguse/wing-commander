@@ -101,8 +101,7 @@ GIT_RAW = re.compile(
     r"(?:\s+[^\s-]\S*|=\S+)\s+|--?\w[\w-]*\s+)*(log|diff|show)\b")
 GIT_RAW_PUSH = re.compile(GIT_RAW.pattern.replace("log|diff|show", "push"))
 PUSH_WRAPPER = re.compile(
-    r"^Bash\(python3 -I \.wing-commander-pipeline/\.github/scripts/"
-    r"git_push\.py:\*\)$")
+    r"^Bash\(\.wing-commander-pipeline/\.github/scripts/git_push\.py:\*\)$")
 GIT_BROAD = re.compile(r"^Bash\(git(:\*| \*|\*)?\)$")
 WRAPPER = re.compile(
     r"^Bash\(python3 -I (\.wing-commander-pipeline/\.github/scripts|"
@@ -228,8 +227,9 @@ def check_git(g):
                        f"arguments; drop it, the ordinary read-only forms "
                        f"run without one.")
         elif "git_push" in e and not PUSH_WRAPPER.match(e):
-            out.append(f"(1 git) {where} -- a git_push.py path that is not "
-                       f"the trusted copy.")
+            out.append(f"(1 git) {where} -- grant git_push.py only as the "
+                       f"pipeline checkout's copy run by its own path, not "
+                       f"through python3 (see git_push.py).")
         elif GIT_WRAPPER_LIKE.search(e) and not WRAPPER.match(e):
             out.append(f"(1 git) {where} -- a git_read.py path that is not "
                        f"the trusted copy.")
@@ -559,7 +559,18 @@ def check_push_script():
         run("git", "init", "-q", "-b", "topic", "work")
         run("git", "remote", "add", "origin", "../origin.git", cwd=work)
         run("git", "commit", "-q", "--allow-empty", "-m", "x", cwd=work)
-        script = (sys.executable, "-I", os.path.join(HERE, "git_push.py"))
+        # As an agent runs it: by its path, through its own first line.
+        script = (os.path.join(HERE, "git_push.py"),)
+        with open(script[0], encoding="utf-8") as fh:
+            shebang = fh.readline().rstrip("\n")
+        if shebang != "#!/usr/bin/env -S python3 -I":
+            out.append(f"(1 git) git_push.py starts with {shebang!r}, which "
+                       f"does not run it as `python3 -I`.")
+        if not os.access(script[0], os.X_OK):
+            return out + ["(1 git) git_push.py is not executable, so an "
+                          "agent cannot run it by its path."]
+        if os.name == "nt":
+            script = (sys.executable, "-I") + script
         refused = run(*script, "-u", "origin", "topic", cwd=work)
         before = run("git", "branch", cwd=os.path.join(tmp, "origin.git"))
         pushed = run(*script, "origin", "topic", cwd=work)

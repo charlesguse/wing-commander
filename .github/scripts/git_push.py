@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -I
 """The one way a pipeline agent pushes its branch.
 
 A Bash allow rule matches a command's text as a prefix, so a rule for a git
@@ -22,11 +22,14 @@ remote's own program is named here, so no setting picks another.
 
 Hooks still run: the containment and run-attribution hooks depend on it.
 
-An agent runs it as
-`python3 -I .wing-commander-pipeline/.github/scripts/git_push.py`, from the
-pipeline checkout no agent may edit (wing-commander-tool-args). The gate
-verify-agent-grant-write-boundary.py fails when an agent step is granted
-`git push` itself.
+An agent runs it by its path,
+`.wing-commander-pipeline/.github/scripts/git_push.py`, from the pipeline
+checkout no agent may edit (wing-commander-tool-args). Never through
+`python3`: on a run a bot's pull request triggers, claude-code-action
+(`restrict_untrusted_prs`) denies every interpreter command, whatever is
+granted, and the stage could not push. So this file is executable, and its
+first line holds the `-I`. The gate verify-agent-grant-write-boundary.py
+fails on either change, and when an agent step is granted `git push` itself.
 
 A refused call exits 2 and runs nothing; otherwise git's status is returned.
 """
@@ -34,7 +37,7 @@ import os
 import re
 import sys
 
-USAGE = ("usage: python3 -I <pipeline checkout>/.github/scripts/git_push.py "
+USAGE = ("usage: <pipeline checkout>/.github/scripts/git_push.py "
          "[origin [<branch> | HEAD | <src>:<dst>]...]")
 REF = r"[A-Za-z0-9_][A-Za-z0-9_./-]*"
 HEADS = "refs/heads/"

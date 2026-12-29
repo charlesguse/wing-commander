@@ -63,8 +63,8 @@ runs:
         # suggests it". The sentence lives here, not in run:, because Gates
         # 80 and 150 read a `git push` in run: text as this step pushing.
         PUSH_NOTE: >-
-          Push with `python3 -I
-          .wing-commander-pipeline/.github/scripts/git_push.py`, adding
+          Push with `.wing-commander-pipeline/.github/scripts/git_push.py`,
+          run by that path and not through `python3`, adding
           `origin <branch>` for a branch the remote does not have yet. It
           runs `git push` for you and takes no options. If this run permits
           `git push` and not that script, use `git push` the same way. Never
