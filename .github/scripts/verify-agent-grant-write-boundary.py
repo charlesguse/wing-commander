@@ -102,6 +102,8 @@ GIT_RAW = re.compile(
 GIT_RAW_PUSH = re.compile(GIT_RAW.pattern.replace("log|diff|show", "push"))
 PUSH_WRAPPER = re.compile(
     r"^Bash\(\.wing-commander-pipeline/\.github/scripts/git_push\.py:\*\)$")
+# How git_push.py starts itself; its docstring says why not `env -S`.
+PUSH_SCRIPT_HEAD = '#!/bin/sh\n"exec" "python3" "-I" "$0" "$@"\n'
 GIT_BROAD = re.compile(r"^Bash\(git(:\*| \*|\*)?\)$")
 WRAPPER = re.compile(
     r"^Bash\(python3 -I (\.wing-commander-pipeline/\.github/scripts|"
@@ -559,13 +561,20 @@ def check_push_script():
         run("git", "init", "-q", "-b", "topic", "work")
         run("git", "remote", "add", "origin", "../origin.git", cwd=work)
         run("git", "commit", "-q", "--allow-empty", "-m", "x", cwd=work)
-        # As an agent runs it: by its path, through its own first line.
+        # A module only a run without `-I` would import.
+        planted = os.path.join(tmp, "planted")
+        os.mkdir(planted)
+        with open(os.path.join(planted, "re.py"), "w", encoding="utf-8") as fh:
+            fh.write("raise SystemExit('not isolated: PYTHONPATH was read')\n")
+        env["PYTHONPATH"] = planted
+        # As an agent runs it: by its path, through its own first lines.
         script = (os.path.join(HERE, "git_push.py"),)
         with open(script[0], encoding="utf-8") as fh:
-            shebang = fh.readline().rstrip("\n")
-        if shebang != "#!/usr/bin/env -S python3 -I":
-            out.append(f"(1 git) git_push.py starts with {shebang!r}, which "
-                       f"does not run it as `python3 -I`.")
+            head = fh.readline() + fh.readline()
+        if head != PUSH_SCRIPT_HEAD:
+            return out + [f"(1 git) git_push.py starts with {head!r}, not "
+                          f"{PUSH_SCRIPT_HEAD!r}, which runs it as "
+                          f"`python3 -I` in every supported image."]
         if not os.access(script[0], os.X_OK):
             return out + ["(1 git) git_push.py is not executable, so an "
                           "agent cannot run it by its path."]

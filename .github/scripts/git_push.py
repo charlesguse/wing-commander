@@ -1,4 +1,5 @@
-#!/usr/bin/env -S python3 -I
+#!/bin/sh
+"exec" "python3" "-I" "$0" "$@"
 """The one way a pipeline agent pushes its branch.
 
 A Bash allow rule matches a command's text as a prefix, so a rule for a git
@@ -28,8 +29,10 @@ checkout no agent may edit (wing-commander-tool-args). Never through
 `python3`: on a run a bot's pull request triggers, claude-code-action
 (`restrict_untrusted_prs`) denies every interpreter command, whatever is
 granted, and the stage could not push. So this file is executable, and its
-first line holds the `-I`. The gate verify-agent-grant-write-boundary.py
-fails on either change, and when an agent step is granted `git push` itself.
+second line, which Python reads as a string, has sh start `python3 -I` on it.
+Not `env -S`: BusyBox's env has no `-S`, and an adopter's image may use it.
+The gate verify-agent-grant-write-boundary.py fails on either change, and
+when an agent step is granted `git push` itself.
 
 A refused call exits 2 and runs nothing; otherwise git's status is returned.
 """
