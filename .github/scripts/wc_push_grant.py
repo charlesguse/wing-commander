@@ -25,7 +25,7 @@ import re
 # also fails on a module outside this one that spells it, or spells either
 # entry alone (a pasted copy of PUSH_GRANT_RE, as Gate 80 held until #889).
 _RAW_PUSH = r"git push"
-_SCRIPT_PUSH = (r"python3 -I [^\s,]*"
+_SCRIPT_PUSH = (r"[^\s,()]*"
                 r"\.wing-commander-pipeline/\.github/scripts/git_push\.py")
 PUSH_GRANT_TOKEN = rf"Bash\((?:{_RAW_PUSH}|{_SCRIPT_PUSH}):\*\)"
 PUSH_GRANT_SPELLINGS = (PUSH_GRANT_TOKEN, rf"Bash\({_RAW_PUSH}:\*\)",

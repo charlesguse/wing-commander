@@ -123,9 +123,9 @@ def check_tool_args(data, errors):
 def check_push_deny(errors):
     """A deny a `git push` can match also denies git_push.py, the script an
     agent pushes with, whatever form the script is granted in."""
-    form = "Bash(python3 -I {}.wing-commander-pipeline/.github/scripts/git_push.py{})"
+    form = "Bash({}.wing-commander-pipeline/.github/scripts/git_push.py{})"
     script = form.format("", ":*")
-    path = "*python*.wing-commander-pipeline/.github/scripts/git_push.py"
+    path = "*.wing-commander-pipeline/.github/scripts/git_push.py"
     full = [f"Bash({path}*)"]
     whole = full + [script]
     twins = whole + [form.format(WS + "/", ":*")]
@@ -176,7 +176,7 @@ def check_push_deny(errors):
               if e.startswith("Bash(*")]
     run = form.format("", "")[len("Bash("):-1]
     for command, want in (
-            (run, True), (run + " origin HEAD", True), (run.replace("-I ", f"-I {WS}/"), True),
+            (run, True), (run + " origin HEAD", True), (f"{WS}/{run}", True), (f"python3 -I {run}", True),
             ("python3 -I .wing-commander-pipeline/.github/scripts/git_read.py log -- .github/scripts/git_push.py", False),
             ('git commit -m "python: reword git_push.py"', False)):
         if any(fnmatch.fnmatchcase(command, d) for d in denies) != want:

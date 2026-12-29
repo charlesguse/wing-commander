@@ -7,7 +7,7 @@ jobs:
       - name: Compose tool args (clarify)
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
         with:
-          default-allowed-tools: "Read,Edit,Write,Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_push.py:*),Bash(git ls-tree:*),Bash(git branch:*),Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*),Bash(gh pr edit:*)"
+          default-allowed-tools: "Read,Edit,Write,Bash(.wing-commander-pipeline/.github/scripts/git_push.py:*),Bash(git ls-tree:*),Bash(git branch:*),Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*),Bash(gh pr edit:*)"
           default-disallowed-tools: "WebFetch"
           always-deny-tools: "Bash(git log:*),Bash(git diff:*),Bash(git show:*)"
           step-label: "clarify"
