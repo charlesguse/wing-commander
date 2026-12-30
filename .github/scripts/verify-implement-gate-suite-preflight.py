@@ -42,6 +42,14 @@ when the implement job says a retry is due, and implement-retry reads the
 verdict -- also when the gate job did not succeed, so a lost verdict reads
 red there.
 
+Spec 145 FR-012: a configured suite missing a prerequisite gives a fail
+verdict, one escalation carrying the stop marker and no next dispatch; the
+next automatic cycle no-ops at the idempotency guard, a manual dispatch
+clears the stop, and a repository with no suite still converges on tasks
+alone. stop_suite() EXECUTES those steps (the implement job's stop check,
+guard and clear, implement-dispatch's decide and dispatch) with a gh stub,
+and STOP_MUTATIONS revert each rule.
+
 This harness EXECUTES the shipped preflight, summary and cycle-outcome steps
 of both legs (cycle and retry) with wc_shell_harness.run_step, in a working
 directory with and without the script. Static checks pin the env, the
@@ -397,6 +405,194 @@ def suite(leg, steps, quiet=False):
        got.get("gate-suite-outcome") == "fail" and got.get("gate-suite-first-failure") == stopped,
        "rc={0} artifact={1!r}\n{2}".format(rc, blob, out))
     return failed
+
+
+# spec 145 FR-012 (data-model.md "Stop marker"): a configured suite missing a
+# prerequisite escalates once and stops; the next automatic cycle no-ops; a
+# manual dispatch clears the stop; a repository with no suite is unchanged.
+# The steps run for real, with a gh stub that logs its calls and answers
+# `gh api ... --jq F` by running jq F over STUB_COMMENTS.
+STOP_MARKER = "<!-- wing-commander:gate-suite-prerequisite-stop -->"
+CLEAR_MARKER = "<!-- wing-commander:gate-suite-prerequisite-stop-cleared -->"
+DISPATCH_JOB = "implement-dispatch"
+GH_STUB = """#!/bin/sh
+printf '%s\\n' "$*" >> "$GH_LOG"
+if [ "$1" = api ]; then
+  while [ $# -gt 0 ]; do
+    if [ "$1" = --jq ]; then shift; exec jq -r "$1" "$STUB_COMMENTS"; fi
+    shift
+  done
+fi
+exit 0
+"""
+DECIDE_ENV = {
+    "TASKS_CONVERGED": "true", "HANDOFF": "false", "ROUTED": "false", "ITERATION": "2",
+    "MAX": "5", "HEAD_SHA": "a" * 40, "POST_RESULT": "success", "SCRIPT_EXISTS": "true",
+    "READY": "true", "MISSING": "", "VERDICT_OUTCOME": "", "VERDICT_REASON": "",
+    "FIRST_FAILURE": "", "CYCLE_RESULT": "success", "CYCLE_SCRIPT_EXISTS": "true",
+    "CYCLE_READY": "true", "CYCLE_MISSING": "",
+}
+DISPATCH_ENV = {
+    "APP_TOKEN": "app", "DISPATCH_TOKEN": "gh", "SPEC_DIR": "specs/001-x", "ISSUE": "7",
+    "ITERATION": "2", "MAX": "5", "CONVERGED": "false", "PREREQ_STOP": "",
+    "PREREQ_MISSING": "", "TRUNCATED": "false", "TRUNCATED_COUNT": "", "HANDOFF": "false",
+    "ROUTED": "false", "REASON": "", "STALL_COMMENT": "", "CYCLE_OUTCOME": "",
+    "BUILDABLE_RETRY": "", "BUILDABLE_CYCLE": "", "TIER": "m", "REMAINING": "",
+    "SELF_WORKFLOW": "implement.yml", "NEXT_WORKFLOW": "finalize.yml", "COST_LINE": "",
+    "GITHUB_SERVER_URL": "https://example.invalid", "GITHUB_REPOSITORY": "o/r",
+    "GITHUB_RUN_ID": "1",
+}
+
+
+def run_with_gh(script, env, comments=(), suite_file=True):
+    """Run one step with the gh stub; -> (rc, output, outputs, summary, gh calls)."""
+    root = tempfile.mkdtemp(prefix="wc-prereq-stop-")
+    try:
+        work = os.path.join(root, "work")
+        os.makedirs(os.path.join(work, ".github", "scripts"))
+        if suite_file:
+            open(os.path.join(work, SCRIPT), "w").close()
+        runner_temp = os.path.join(root, "runner-temp")
+        os.makedirs(runner_temp)
+        bindir = os.path.join(root, "bin")
+        os.makedirs(bindir)
+        with open(os.path.join(bindir, "gh"), "w", newline="\n") as fh:
+            fh.write(GH_STUB)
+        os.chmod(os.path.join(bindir, "gh"), 0o755)
+        log = os.path.join(root, "gh.log")
+        data = os.path.join(root, "comments.json")
+        with open(data, "w", encoding="utf-8") as fh:
+            json.dump([{"user": {"type": t}, "body": b} for t, b in comments], fh)
+        full = dict(env)
+        full.update({"GH_LOG": log, "STUB_COMMENTS": data, "GH_TOKEN": "t", "GH_REPO": "o/r",
+                     "ISSUE_NUMBER": "7", "PATH": bindir + os.pathsep + os.environ["PATH"]})
+        rc, out, outputs, summary = run_step(BASH, script, work, full, runner_temp)
+        calls = open(log, encoding="utf-8").read() if os.path.exists(log) else ""
+        return rc, out, outputs, summary, calls
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def stop_suite(steps, quiet=False):
+    """Every FR-012 scenario; -> list of failed names."""
+    failed = []
+
+    def ck(name, cond, detail=""):
+        name = "(stop) " + name
+        if not cond:
+            failed.append(name)
+        if not quiet:
+            check(name, cond, detail)
+
+    def decide(**over):
+        suite_file = over.pop("_suite", True)
+        env = dict(DECIDE_ENV)
+        env.update(over)
+        return run_with_gh(steps["decide"], env, suite_file=suite_file)
+
+    def dispatch(**over):
+        env = dict(DISPATCH_ENV)
+        env.update(over)
+        return run_with_gh(steps["dispatch"], env)
+
+    # Configured suite, a prerequisite missing: fail verdict, one escalation, no dispatch.
+    rc, out, o, _s, _c = decide(READY="false", MISSING="pyyaml")
+    ck("configured suite missing pyyaml: the verdict is fail and the loop is told to stop",
+       rc == 0 and o.get("suite-outcome") == "fail" and o.get("prereq-stop") == "true"
+       and o.get("prereq-missing") == "pyyaml" and o.get("converged") == "false",
+       "rc={0} outputs={1}\n{2}".format(rc, o, out))
+    rc, out, o, _s, calls = dispatch(PREREQ_STOP="true", PREREQ_MISSING="pyyaml")
+    ck("configured suite missing pyyaml: one escalation carrying the stop marker, naming it, "
+       "and no cycle dispatched",
+       rc == 0 and calls.count("issue comment") == 1 and STOP_MARKER in calls
+       and "gate-suite prerequisite missing: pyyaml" in calls and "workflow run" not in calls,
+       "rc={0} calls={1!r}\n{2}".format(rc, calls, out))
+    rc, out, o, _s, _c = decide(TASKS_CONVERGED="false", POST_RESULT="skipped",
+                                SCRIPT_EXISTS="", READY="", CYCLE_READY="false",
+                                CYCLE_MISSING="pyyaml")
+    ck("cycle-start suite missing pyyaml, gate-run tasks left unchecked: the loop is told to stop",
+       rc == 0 and o.get("prereq-stop") == "true" and o.get("prereq-missing") == "pyyaml",
+       "rc={0} outputs={1}\n{2}".format(rc, o, out))
+
+    # The next automatic cycle no-ops while the stop stands.
+    stop = [("Bot", "older"), ("Bot", STOP_MARKER + "\nstopped"), ("User", CLEAR_MARKER)]
+    rc, out, o, _s, _c = run_with_gh(steps["check"], {"ACTOR": "github-actions[bot]"}, stop)
+    ck("second cycle, dispatched by a bot: the stop stands (a person quoting the clear marker "
+       "does not clear it)",
+       rc == 0 and o.get("standing") == "true" and o.get("clear") == "false",
+       "rc={0} outputs={1}\n{2}".format(rc, o, out))
+    guard_env = {"STAGE": "implement", "RECORDED": "2", "ITERATION": "3"}
+    rc, out, o, summary, _c = run_with_gh(steps["guard"], dict(guard_env, STOP_STANDING="true"))
+    ck("second cycle, dispatched by a bot: the idempotency guard no-ops it",
+       rc == 0 and o.get("skip") == "true" and "prerequisite stop stands" in summary,
+       "rc={0} outputs={1} summary={2!r}".format(rc, o, summary))
+
+    # A manual dispatch clears the stop.
+    rc, out, o, _s, _c = run_with_gh(steps["check"], {"ACTOR": "a-maintainer"}, stop)
+    ck("manual dispatch: the stop is cleared, not standing",
+       rc == 0 and o.get("standing") == "false" and o.get("clear") == "true",
+       "rc={0} outputs={1}\n{2}".format(rc, o, out))
+    rc, out, o, _s, _c = run_with_gh(steps["guard"], dict(guard_env, STOP_STANDING="false"))
+    ck("manual dispatch: the idempotency guard admits the cycle",
+       rc == 0 and o.get("skip") == "false", "rc={0} outputs={1}".format(rc, o))
+    rc, out, o, _s, calls = run_with_gh(steps["clear"], {"ISSUE": "7", "ACTOR": "a-maintainer"})
+    ck("manual dispatch: the clear marker is posted",
+       rc == 0 and CLEAR_MARKER in calls and "issue comment" in calls,
+       "rc={0} calls={1!r}".format(rc, calls))
+    cleared = stop + [("Bot", CLEAR_MARKER + "\ncleared")]
+    rc, out, o, _s, _c = run_with_gh(steps["check"], {"ACTOR": "github-actions[bot]"}, cleared)
+    ck("after the clear, an automatic dispatch runs again",
+       rc == 0 and o.get("standing") == "false" and o.get("clear") == "false",
+       "rc={0} outputs={1}\n{2}".format(rc, o, out))
+
+    # A repository with no suite is unchanged: converges on tasks alone.
+    rc, out, o, _s, _c = decide(SCRIPT_EXISTS="false", READY="false", CYCLE_SCRIPT_EXISTS="false",
+                                CYCLE_READY="false", _suite=False)
+    ck("no suite in the repository: tasks alone converge, never a prerequisite stop",
+       rc == 0 and o.get("converged") == "true" and "prereq-stop" not in o,
+       "rc={0} outputs={1}\n{2}".format(rc, o, out))
+    rc, out, o, _s, calls = dispatch(CONVERGED="true")
+    ck("no suite in the repository: finalize is dispatched as before, no stop marker",
+       rc == 0 and "workflow run finalize.yml" in calls and STOP_MARKER not in calls,
+       "rc={0} calls={1!r}".format(rc, calls))
+    return failed
+
+
+STOP_MUTATIONS = (
+    ("dispatch", "the stop branch removed: a missing prerequisite re-dispatches",
+     'elif [ "$PREREQ_STOP" = "true" ] && [ "$ITERATION" -lt "$MAX" ]; then',
+     'elif false; then'),
+    ("decide", "decide never sets prereq-stop",
+     'echo "prereq-stop=true" >> "$GITHUB_OUTPUT"', ':'),
+    ("decide", "the missing prerequisite reads as no verdict, not fail",
+     'outcome=fail; detail="gate-suite prerequisite missing:',
+     'outcome=none; detail="gate-suite prerequisite missing:'),
+    ("check", "a person's comment counts as the stop's clear",
+     'select(.user.type == "Bot")', 'select(true)'),
+    ("check", "a bot dispatch clears the stop",
+     "*'[bot]') standing=true ;;", "*'[nobody]') standing=true ;;"),
+    ("guard", "the guard ignores a standing stop",
+     'if [ "$STOP_STANDING" = "true" ]; then', 'if false; then'),
+    ("clear", "the clear posts no marker",
+     '"<!-- wing-commander:gate-suite-prerequisite-stop-cleared -->"', '""'),
+)
+
+
+def stop_steps():
+    impl = {(s or {}).get("id"): s for s in find_job(WORKFLOW, JOB).get("steps") or []}
+    disp = find_job(WORKFLOW, DISPATCH_JOB).get("steps") or []
+    disp_by_id = {(s or {}).get("id"): s for s in disp}
+    clear = next((s for s in find_job(WORKFLOW, JOB).get("steps") or []
+                  if (s or {}).get("name") == "Clear the gate-suite prerequisite stop "
+                  "(manual dispatch)"), None)
+    found = {"check": impl.get("prereq-stop"), "guard": impl.get("guard"), "clear": clear,
+             "decide": disp_by_id.get("decide"), "dispatch": disp_by_id.get("dispatch-next")}
+    for key, st in found.items():
+        if not st or "run" not in st:
+            sys.exit("::error file={0}::no {1!r} step for the prerequisite stop. If it was "
+                     "renamed, update the workflow and this harness together.".format(
+                         WORKFLOW, key))
+    return {k: str(v["run"]) for k, v in found.items()}
 
 
 MUTATIONS = (
@@ -764,6 +960,21 @@ def main():
         check("the cycle and retry {0} steps match but for the leg name".format(target),
               texts["cycle"][target] == texts["retry"][target].replace("retry", "cycle"),
               "a change landed in one leg only -- make the same edit in both")
+    # spec 145 FR-012: the missing-prerequisite stop, executed.
+    if os.name == "posix":
+        s_steps = stop_steps()
+        for target, name, old, _new in STOP_MUTATIONS:
+            if s_steps[target].count(old) != 1:
+                sys.exit("::error file={0}::stop mutation {1!r} no longer matches the {2} step "
+                         "exactly once. Update the mutation with the step.".format(
+                             WORKFLOW, name, target))
+        stop_suite(s_steps)
+        for target, name, old, new in STOP_MUTATIONS:
+            mutated = dict(s_steps)
+            mutated[target] = mutated[target].replace(old, new)
+            check("(stop) mutation caught: {0}".format(name),
+                  bool(stop_suite(mutated, quiet=True)),
+                  "the suite stayed green with this rule reverted")
     if failures:
         print("verify-implement-gate-suite-preflight: {0} failure(s)".format(len(failures)))
         sys.exit(1)

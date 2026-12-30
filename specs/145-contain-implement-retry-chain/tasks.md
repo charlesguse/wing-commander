@@ -91,9 +91,9 @@ No setup tasks: the reading this phase used to list is guidance above (see "Befo
 
 **Independent Test**: missing pyyaml with a suite configured escalates once and stops; no suite configured still converges on tasks alone.
 
-- [ ] T021 [US5] In `.github/workflows/implement.yml` (and the preflight composite/script it uses) record verdict `fail` with reason `gate-suite prerequisite missing: <name>`, post one lifecycle-issue escalation comment carrying the fixed marker line from data-model.md "Stop marker", and make automatic implement dispatch a no-op while the marker stands; a manual dispatch clears it (FR-012). A repository with no gate-suite script is not treated as missing a prerequisite.
-- [ ] T022 [US5] Extend `.github/scripts/verify-implement-gate-suite-preflight.py` with self-tests for: configured+missing ⇒ fail+escalate+stop, second cycle no-op, manual dispatch clears, no-suite repo unchanged.
-- [ ] T023 [US5] Amend spec 133's live contract under `specs/133-post-agent-gate-verdict/contracts/` and the Gate 193 script (missing prerequisite below cap now stops after escalation; post-agent suite gates the published head: retry publish head if a retry ran, else implement head — FR-012, FR-015), with a Gate 193 self-test.
+- [x] T021 [US5] In `.github/workflows/implement.yml` (and the preflight composite/script it uses) record verdict `fail` with reason `gate-suite prerequisite missing: <name>`, post one lifecycle-issue escalation comment carrying the fixed marker line from data-model.md "Stop marker", and make automatic implement dispatch a no-op while the marker stands; a manual dispatch clears it (FR-012). A repository with no gate-suite script is not treated as missing a prerequisite.
+- [x] T022 [US5] Extend `.github/scripts/verify-implement-gate-suite-preflight.py` with self-tests for: configured+missing ⇒ fail+escalate+stop, second cycle no-op, manual dispatch clears, no-suite repo unchanged.
+- [x] T023 [US5] Amend spec 133's live contract under `specs/133-post-agent-gate-verdict/contracts/` and the Gate 193 script (missing prerequisite below cap now stops after escalation; post-agent suite gates the published head: retry publish head if a retry ran, else implement head — FR-012, FR-015), with a Gate 193 self-test.
 - [x] T024 [US5] Point the spec 133 post-agent suite jobs in `.github/workflows/implement.yml` (`gate-suite-implement-post` / `implement-dispatch`) at the published head per data-model.md "Post-agent verdict head" (depends on T005, T023).
 
 ---

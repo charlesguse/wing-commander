@@ -1011,12 +1011,44 @@ jobs:
           kind: action
           summary: "This stage could not start — ${{ steps.meta.outputs.reason }}"
 
+      # spec 145 FR-012 (data-model.md "Stop marker"): a cycle that found a
+      # configured gate suite missing a prerequisite escalated once and
+      # stopped ("Dispatch next step" in implement-dispatch posts the stop
+      # marker). The stop stands while its marker is the newer of the stop
+      # and clear markers among bot comments. An automatic dispatch (a bot
+      # triggered it) then no-ops at the idempotency guard; a manual dispatch
+      # (a person triggered it) clears the stop and runs. A failed read
+      # leaves both outputs empty, so the cycle runs, and escalates again if
+      # the prerequisite is still missing.
+      - name: Check for a standing gate-suite prerequisite stop
+        id: prereq-stop
+        if: steps.lifecycle-gate.outputs.is-open == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ inputs.issue-number }}
+          ACTOR: ${{ github.triggering_actor }}
+        run: |
+          last=$(gh api --paginate "repos/$GH_REPO/issues/$ISSUE_NUMBER/comments" --jq '.[] | select(.user.type == "Bot") | .body | if contains("<!-- wing-commander:gate-suite-prerequisite-stop-cleared -->") then "cleared" elif contains("<!-- wing-commander:gate-suite-prerequisite-stop -->") then "stop" else empty end' | tail -n 1)
+          standing=false
+          clear=false
+          if [ "$last" = "stop" ]; then
+            case "$ACTOR" in
+              *'[bot]') standing=true ;;
+              *) clear=true ;;
+            esac
+          fi
+          echo "standing=$standing" >> "$GITHUB_OUTPUT"
+          echo "clear=$clear" >> "$GITHUB_OUTPUT"
+
       # (stage, iteration) in spec-meta.json is the idempotency guard.
       # A cycle runs only as the next expected step; "stalled" admits the
       # recorded+1 iteration because manual re-dispatch of the failed
       # iteration IS the documented restart path. Everything else —
       # already "review"/"done", or a re-delivered/out-of-order iteration —
-      # no-ops: no cycle, no comment, no dispatch.
+      # no-ops: no cycle, no comment, no dispatch. So does an automatic
+      # dispatch while a gate-suite prerequisite stop stands (above).
       - name: Idempotency guard
         id: guard
         if: steps.lifecycle-gate.outputs.is-open == 'true'
@@ -1024,7 +1056,13 @@ jobs:
           STAGE: ${{ steps.meta.outputs.stage }}
           RECORDED: ${{ steps.meta.outputs.recorded-iteration }}
           ITERATION: ${{ inputs.iteration }}
+          STOP_STANDING: ${{ steps.prereq-stop.outputs.standing }}
         run: |
+          if [ "$STOP_STANDING" = "true" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "A gate-suite prerequisite stop stands on this lifecycle (spec 145 FR-012): this automatic dispatch is a no-op until a person dispatches implement manually." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           next=$((RECORDED + 1))
           if { [ "$STAGE" = "tasks" ] && [ "$ITERATION" -eq 1 ]; } \
              || { [ "$STAGE" = "implement" ] && [ "$ITERATION" -eq "$next" ]; } \
@@ -1077,6 +1115,21 @@ jobs:
           kind: info
           summary: "Implement did nothing: this lifecycle is already in review"
           body: "A dispatch at iteration ${{ inputs.iteration }} was skipped because spec-meta.json records stage `review` (iteration ${{ steps.meta.outputs.recorded-iteration }}). No cycle ran. To send work back to implement, comment on the implementation PR: the PR-conversation stage folds a maintainer comment into a Maintainer Feedback cycle, which is the only re-entry from review. <!-- wing-commander-review-explained: recorded=${{ steps.meta.outputs.recorded-iteration }} dispatched=${{ inputs.iteration }} -->"
+
+      # The manual dispatch that clears a standing prerequisite stop records
+      # it, so the next automatic dispatch runs (spec 145 FR-012). Not
+      # tolerated: a clear that did not post would no-op the next cycle.
+      - name: Clear the gate-suite prerequisite stop (manual dispatch)
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.guard.outputs.skip != 'true' && steps.prereq-stop.outputs.clear == 'true'
+        env:
+          GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
+          ISSUE: ${{ inputs.issue-number }}
+          ACTOR: ${{ github.triggering_actor }}
+        run: |
+          body=$(printf '%s\n%s' \
+            "<!-- wing-commander:gate-suite-prerequisite-stop-cleared -->" \
+            "▶️ **Gate-suite prerequisite stop cleared** by \`$ACTOR\`'s manual dispatch: automatic implement cycles resume for this lifecycle.")
+          gh issue comment "$ISSUE" --body "$body"
 
       # The iteration cap, from the max-iterations input (research.md D5).
       - name: Resolve iteration cap
@@ -5131,7 +5184,9 @@ jobs:
   # outputs. A stall hand-off's verdict is informational: it is reported on
   # the issue and never blocks the hand-off (FR-014).
   implement-dispatch:
-    needs: [verify-image-prerequisites, implement-finish, gate-suite-implement-post]
+    # gate-suite-implement-cycle: its missing prerequisite, if any, stops the
+    # loop too (spec 145 FR-012, "Decide convergence").
+    needs: [verify-image-prerequisites, implement-finish, gate-suite-implement-post, gate-suite-implement-cycle]
     if: >-
       !cancelled() &&
       needs.verify-image-prerequisites.result != 'failure' &&
@@ -5276,6 +5331,10 @@ jobs:
           VERDICT_OUTCOME: ${{ steps.verdict.outputs.outcome }}
           VERDICT_REASON: ${{ steps.verdict.outputs.reason }}
           FIRST_FAILURE: ${{ steps.verdict.outputs.first-failure }}
+          CYCLE_RESULT: ${{ needs.gate-suite-implement-cycle.result }}
+          CYCLE_SCRIPT_EXISTS: ${{ needs.gate-suite-implement-cycle.outputs.script-exists }}
+          CYCLE_READY: ${{ needs.gate-suite-implement-cycle.outputs.ready }}
+          CYCLE_MISSING: ${{ needs.gate-suite-implement-cycle.outputs.missing }}
         run: |
           # The prepare composite never ran in the post job (its pipeline
           # checkout failed, or the job died first): whether a suite exists
@@ -5289,6 +5348,11 @@ jobs:
             outcome=none; detail="the post-agent gate job did not run"
           elif [ "$SCRIPT_EXISTS" = "false" ]; then
             outcome=none; detail="this repository has no gate suite"
+          elif [ "$READY" != "true" ] && [ "$POST_RESULT" = "success" ]; then
+            # spec 145 FR-012: the suite is configured and its job ran, but
+            # a prerequisite is missing -- a fail verdict naming it.
+            outcome=fail; detail="gate-suite prerequisite missing: ${MISSING:-unknown}"
+            detail="$(printf '%s' "$detail" | tr -d '`\r' | tr '\n' ' ')"
           elif [ "$READY" != "true" ]; then
             outcome=none; detail="missing prerequisite(s): ${MISSING:-unknown}"
             detail="$(printf '%s' "$detail" | tr -d '`\r' | tr '\n' ' ')"
@@ -5306,6 +5370,22 @@ jobs:
           fi
           echo "converged=$converged" >> "$GITHUB_OUTPUT"
           echo "suite-outcome=$outcome" >> "$GITHUB_OUTPUT"
+          # spec 145 FR-012: a configured suite whose post-agent or
+          # cycle-start job ran and found a prerequisite missing stops the
+          # loop ("Dispatch next step"), whatever the tasks say -- else the
+          # gate-run tasks would stay unchecked across cycles. A job that
+          # died is not a missing prerequisite, and a repository with no
+          # suite is never stopped.
+          prereq=""
+          if [ "$POST_RESULT" = "success" ] && [ "$SCRIPT_EXISTS" != "false" ] && [ "$READY" != "true" ]; then
+            prereq="${MISSING:-unknown}"
+          elif [ "$CYCLE_RESULT" = "success" ] && [ "$CYCLE_SCRIPT_EXISTS" = "true" ] && [ "$CYCLE_READY" != "true" ]; then
+            prereq="${CYCLE_MISSING:-unknown}"
+          fi
+          if [ -n "$prereq" ] && [ "$converged" != "true" ]; then
+            echo "prereq-stop=true" >> "$GITHUB_OUTPUT"
+            echo "prereq-missing=$(printf '%s' "$prereq" | tr -d '`\r' | tr '\n' ' ' | cut -c1-300)" >> "$GITHUB_OUTPUT"
+          fi
           fence='```'
           ff="$(printf '%s' "$FIRST_FAILURE" | tr -d '`')"
           head_text="${HEAD_SHA:-none}"
@@ -5392,6 +5472,8 @@ jobs:
           ITERATION: ${{ inputs.iteration }}
           MAX: ${{ steps.load-context.outputs.max }}
           CONVERGED: ${{ steps.decide.outputs.converged }}
+          PREREQ_STOP: ${{ steps.decide.outputs.prereq-stop }}
+          PREREQ_MISSING: ${{ steps.decide.outputs.prereq-missing }}
           TRUNCATED: ${{ needs.implement-finish.outputs.truncated }}
           TRUNCATED_COUNT: ${{ steps.load-context.outputs.truncated-count }}
           HANDOFF: ${{ needs.implement-finish.outputs.handoff }}
@@ -5567,6 +5649,21 @@ jobs:
                 "⚠️ **Implementation is stalled** — the loop is ending here after cycle $ITERATION rather than dispatching another cycle. Remaining work identified by the last convergence pass:" \
                 "Cycle $ITERATION stopped the loop with implementation outstanding — handing off: $STALL_COMMENT"
             fi
+          elif [ "$PREREQ_STOP" = "true" ] && [ "$ITERATION" -lt "$MAX" ]; then
+            # spec 145 FR-012 (data-model.md "Stop marker"): escalate once
+            # and stop below the cap; the implement job no-ops an automatic
+            # dispatch while this marker stands, and a manual one clears it.
+            body=$(printf '%s\n' \
+              "<!-- wing-commander:gate-suite-prerequisite-stop -->" \
+              "🛑 **Implementation stopped — gate-suite prerequisite missing: $PREREQ_MISSING.** The gate suite is configured but could not run in cycle $ITERATION, so its verdict is \`fail\` and gate-run tasks cannot be checked. No further implement cycle is dispatched automatically for this lifecycle." \
+              "" \
+              "Fix the runner or container image, then dispatch the implement workflow manually with \`spec_dir=$SPEC_DIR\`, \`issue=$ISSUE\`, \`iteration=$((ITERATION + 1))\`: a manual dispatch clears this stop." \
+              "" \
+              "_[Cycle run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})_" \
+              "" \
+              "$COST_LINE")
+            GH_TOKEN="$APP_TOKEN" gh issue comment "$ISSUE" --body "$body"
+            echo "Cycle $ITERATION: gate-suite prerequisite missing ($PREREQ_MISSING) — escalated on the issue and stopped; no next cycle dispatched." >> "$GITHUB_STEP_SUMMARY"
           elif [ "$ITERATION" -lt "$MAX" ]; then
             if [ -n "$SELF_WORKFLOW" ]; then
               GH_TOKEN="$DISPATCH_TOKEN" gh workflow run "$SELF_WORKFLOW" \
