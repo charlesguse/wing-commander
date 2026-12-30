@@ -1,0 +1,30 @@
+# Hardens every later git call of the job it runs in, a step's or a
+# composite's, against the hooks and config an agent's checkout could carry
+# (specs/145-contain-implement-retry-chain FR-007). For a job that holds a
+# write credential and handles what an agent wrote: call it right after the
+# pipeline checkout, with no `if:`, so no git call comes before it. Gate 150
+# (verify-hardened-push.py) holds each such job to that.
+#
+# What it sets, and why, is _shared/git-push-hardening.sh's wc_harden_git_env.
+# It cannot neutralise a `url.<base>.insteadOf` in the repository's own
+# config, so a push still goes through wc_push_from_shim. With
+# core.hooksPath off, a hook the job installs for itself does not run either.
+#
+# Resolved from the pipeline repository's own checkout -- see
+# .github/actions/wing-commander-context/action.yml for the verified
+# self-checkout snippet.
+name: wing-commander-harden-git
+description: >
+  Exports the git hardening environment (no hooks, no fsmonitor, no global or
+  system config, no replace refs) to every later step of the job.
+
+runs:
+  using: composite
+  steps:
+    - name: Harden git for the rest of the job
+      shell: bash
+      run: |
+        set -euo pipefail
+        # shellcheck source=../_shared/git-push-hardening.sh
+        . "$GITHUB_ACTION_PATH/../_shared/git-push-hardening.sh"
+        wc_harden_git_job

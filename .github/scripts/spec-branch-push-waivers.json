@@ -51,8 +51,8 @@
     },
     {
       "file": ".github/workflows/pr-conversation.yml",
-      "job": "act",
-      "pushes": "fold commits onto spec/<NNN-slug>, through the agent's Bash(git push:*) grant",
+      "job": "act-publish",
+      "pushes": "fold commits onto spec/<NNN-slug> (wing-commander-fold-commit), and a spin-off's commits onto the branch the stage named for the leg",
       "issue": null,
       "permanent": true,
       "permanent_reason": "The group resolves to the per-spec group at run time; the gate cannot read a needs.* expression.",

@@ -541,6 +541,17 @@ def _read_only_token_ok(job):
             and _credential_free_ok(dict(job, permissions={"contents": "read"})))
 
 
+def _own_token_ok(job):
+    """As _read_only_token_ok, for an agent whose one write is a comment
+    (spec 145, FR-016): the token is the job's own github.token, valid until
+    the job ends, so none goes stale, and it cannot write contents."""
+    perms = (job or {}).get("permissions")
+    return (isinstance(perms, dict)
+            and set(perms.items()) <= READ_ONLY_PERMISSIONS | {
+                ("issues", "write"), ("pull-requests", "write")}
+            and _credential_free_ok(dict(job, permissions={"contents": "read"})))
+
+
 # path -> set of job names -- the checked-in floor a derived subject's
 # disappearance is compared against (research.md D3; contract Section 2).
 # Nine pre-existing entries (spec 052's FR-007 stages) plus seven this
@@ -637,6 +648,20 @@ EXEMPT_JOBS = {
             "that mints none has no stale credential."),
         decided_by=(1504,),
         condition=_read_only_token_ok,
+    ),
+    # Spec 145, FR-016: the act agent comments with the job's own token;
+    # act-publish pushes, opens, files and labels with an App token of its own.
+    (".github/workflows/pr-conversation.yml", "act"): ExemptionEntry(
+        reason=(
+            "agent job that holds its own github.token and no App token -- "
+            "nothing to re-mint or refresh after the agent (spec 145, FR-016)"),
+        issue=(),
+        permanent=True,
+        permanent_reason=(
+            "The act agent holds no App credential by design; the job's own "
+            "token lives as long as the job."),
+        decided_by=(1504,),
+        condition=_own_token_ok,
     ),
     # Spec 150, FR-010: the alert agent holds the model credential only.
     (".github/workflows/propose-alert-resolutions.yml", "agent"): ExemptionEntry(

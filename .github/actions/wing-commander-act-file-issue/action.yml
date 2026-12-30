@@ -1,26 +1,32 @@
 # The deterministic filing step of an act route (specs/146-agent-grant-write-
 # boundary, FR-004/FR-006, research D1/D6): the one place an issue is created
 # or a label is applied on a spin-off, so the act agent holds no issue-create,
-# issue-edit, label-create, `gh api` or `gh pr edit` grant. The agent drafts a
-# title and body (or opens a PR with no label); this step files and labels.
+# issue-edit, label-create, `gh api`, `gh pr create` or `gh pr edit` grant. The
+# title and body are the classified draft's; this step files and labels.
 #
 # kind=issue: creates an issue from `title` and `body`, labelled `label`. An
 # empty title or body files nothing (no draft, no issue). An issue this run's
 # bot already created with the same title since `leg-start` is reused, so a
 # re-run does not file a second.
+# kind=pr: opens a pull request from `head-ref`, a branch the calling stage
+# named and pushed (spec 145 FR-017), into `base-ref`, with `title` and `body`
+# and no label. An open one this bot already opened from `head-ref` is reused.
 # kind=pr-label: puts `label` on the PR at `target`, which must be an open PR
 # of this repository authored by `bot-login` since `leg-start` whose head is
 # `head-ref`, the branch the calling stage named for this leg -- the
-# agent-reported URL is checked, never trusted. The head ref, not the PR
-# title: the agent may reword a title, and another bot PR of the same window
-# cannot have a head ref this leg's stage chose.
+# URL is checked, never trusted. The head ref, not the PR title: another bot PR
+# of the same window cannot have a head ref this leg's stage chose.
+#
+# `gh ... --json author` renders an App as `app/<slug>`, while `bot-login` is
+# the API's `<slug>[bot]`; `who` below reads both as the latter.
 #
 # `gh` calls stay inline: Gate 12 resolves a call's token from this step's
 # own env.
 name: wing-commander-act-file-issue
 description: >
   Files an act route's spin-off: creates the issue from a drafted title and
-  body and labels it, or labels the pull request the agent opened. Writes the
+  body and labels it, opens a pull request from the leg's branch, or labels
+  that pull request. Writes the
   resulting URL to its `url` output (empty when nothing was filed).
 
 inputs:
@@ -28,17 +34,18 @@ inputs:
     description: Token to act with (the bot token)
     required: true
   kind:
-    description: issue | pr-label
+    description: issue | pr | pr-label
     required: true
   label:
-    description: The label to apply (spec-proposal for a new-spec issue, never spec-request, permission-request for a needs-permission PR)
-    required: true
+    description: The label to apply (spec-proposal for a new-spec issue, never spec-request, permission-request for a needs-permission PR); required but for kind=pr, which applies none
+    required: false
+    default: ""
   title:
-    description: Drafted issue title (kind=issue)
+    description: Drafted title (kind=issue, kind=pr)
     required: false
     default: ""
   body:
-    description: Drafted issue body (kind=issue)
+    description: Drafted body (kind=issue, kind=pr)
     required: false
     default: ""
   target:
@@ -46,7 +53,11 @@ inputs:
     required: false
     default: ""
   head-ref:
-    description: Branch the calling stage told the agent to open its PR from; the PR at `target` must have this head (kind=pr-label)
+    description: Branch the calling stage named for this leg; the PR is opened from it (kind=pr), and the PR at `target` must have it as its head (kind=pr-label)
+    required: false
+    default: ""
+  base-ref:
+    description: Branch the PR is opened against (kind=pr)
     required: false
     default: ""
   dedupe-key:
@@ -62,7 +73,7 @@ inputs:
 
 outputs:
   url:
-    description: The created issue's URL, or the labelled PR's URL; empty when nothing was filed
+    description: The created issue's or PR's URL, or the labelled PR's URL; empty when nothing was filed
     value: ${{ steps.file.outputs.url }}
 
 runs:
@@ -79,6 +90,7 @@ runs:
         BODY: ${{ inputs.body }}
         TARGET: ${{ inputs.target }}
         HEAD_REF: ${{ inputs.head-ref }}
+        BASE_REF: ${{ inputs.base-ref }}
         BOT_LOGIN: ${{ inputs.bot-login }}
         LEG_START: ${{ inputs.leg-start }}
         DEDUPE_KEY: ${{ inputs.dedupe-key }}
@@ -102,7 +114,7 @@ runs:
           fi
         }
 
-        if [ -z "$LABEL" ]; then
+        if [ -z "$LABEL" ] && [ "$KIND" != "pr" ]; then
           echo "::error::wing-commander-act-file-issue: no label was given."
           exit 1
         fi
@@ -128,7 +140,7 @@ runs:
             fi
             if ! existing="$(gh issue list -R "$GITHUB_REPOSITORY" --state all --limit 200 \
               --json url,title,body,createdAt,author \
-              --jq 'def ts: sub("\\.[0-9]+"; "") | sub("(Z|[+-]00:00)$"; "Z") | fromdateiso8601; [.[] | select(.author.login == env.BOT_LOGIN) | select(if (env.MARKER // "") != "" then ((.body | contains(env.MARKER)) and .title == env.TITLE) else (.title == env.TITLE and (.createdAt | ts >= (env.LEG_START | ts))) end)] | .[0].url // empty')"; then
+              --jq 'def who: .author.login | sub("^app/(?<s>.+)$"; "\(.s)[bot]"); def ts: sub("\\.[0-9]+"; "") | sub("(Z|[+-]00:00)$"; "Z") | fromdateiso8601; [.[] | select(who == env.BOT_LOGIN) | select(if (env.MARKER // "") != "" then ((.body | contains(env.MARKER)) and .title == env.TITLE) else (.title == env.TITLE and (.createdAt | ts >= (env.LEG_START | ts))) end)] | .[0].url // empty')"; then
               echo "::error::wing-commander-act-file-issue: could not list issues to check for an earlier filing of this draft, so nothing was filed."
               exit 1
             fi
@@ -140,6 +152,33 @@ runs:
             ensure_label
             if ! url="$(gh issue create -R "$GITHUB_REPOSITORY" --title "$TITLE" --body "$BODY" --label "$LABEL")"; then
               echo "::error::wing-commander-act-file-issue: gh issue create failed for the drafted issue."
+              exit 1
+            fi
+            out "$url"
+            ;;
+          pr)
+            if [ -z "$TITLE" ] || [ -z "$BODY" ]; then
+              echo "::warning::wing-commander-act-file-issue: the draft has no title or no body, so no pull request was opened."
+              out ""
+              exit 0
+            fi
+            if [ -z "$HEAD_REF" ] || [ -z "$BASE_REF" ]; then
+              echo "::error::wing-commander-act-file-issue: kind pr needs head-ref and base-ref."
+              exit 1
+            fi
+            if ! existing="$(gh pr list -R "$GITHUB_REPOSITORY" --head "$HEAD_REF" --state open --limit 50 \
+              --json url,author,headRefName \
+              --jq 'def who: .author.login | sub("^app/(?<s>.+)$"; "\(.s)[bot]"); [.[] | select(who == env.BOT_LOGIN and .headRefName == env.HEAD_REF)] | .[0].url // empty')"; then
+              echo "::error::wing-commander-act-file-issue: could not list pull requests to check for one already open from $HEAD_REF, so none was opened."
+              exit 1
+            fi
+            if [ -n "$existing" ]; then
+              echo "wing-commander-act-file-issue: $existing is already open from $HEAD_REF; not opening another." >> "$GITHUB_STEP_SUMMARY"
+              out "$existing"
+              exit 0
+            fi
+            if ! url="$(gh pr create -R "$GITHUB_REPOSITORY" --head "$HEAD_REF" --base "$BASE_REF" --title "$TITLE" --body "$BODY")"; then
+              echo "::error::wing-commander-act-file-issue: gh pr create failed for $HEAD_REF."
               exit 1
             fi
             out "$url"
@@ -157,7 +196,7 @@ runs:
               exit 0
             fi
             if ! pr="$(gh pr view "$number" -R "$GITHUB_REPOSITORY" --json state,author,createdAt,headRefName 2>/dev/null)" \
-              || [ "$(printf '%s' "$pr" | jq -r --arg b "$BOT_LOGIN" --arg s "$LEG_START" --arg h "$HEAD_REF" 'def ts: sub("\\.[0-9]+"; "") | sub("(Z|[+-]00:00)$"; "Z") | fromdateiso8601; .state == "OPEN" and .author.login == $b and .headRefName == $h and (.createdAt | ts) >= ($s | ts)')" != "true" ]; then
+              || [ "$(printf '%s' "$pr" | jq -r --arg b "$BOT_LOGIN" --arg s "$LEG_START" --arg h "$HEAD_REF" 'def who: .author.login | sub("^app/(?<s>.+)$"; "\(.s)[bot]"); def ts: sub("\\.[0-9]+"; "") | sub("(Z|[+-]00:00)$"; "Z") | fromdateiso8601; .state == "OPEN" and who == $b and .headRefName == $h and (.createdAt | ts) >= ($s | ts)')" != "true" ]; then
               echo "::warning::wing-commander-act-file-issue: PR #$number is not an open PR this bot opened from $HEAD_REF since $LEG_START, so it was not labelled."
               out ""
               exit 0
@@ -170,7 +209,7 @@ runs:
             out "$TARGET"
             ;;
           *)
-            echo "::error::wing-commander-act-file-issue: kind '$KIND' is neither issue nor pr-label."
+            echo "::error::wing-commander-act-file-issue: kind '$KIND' is none of issue, pr and pr-label."
             exit 1
             ;;
         esac

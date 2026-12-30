@@ -4,7 +4,7 @@
 # spec-meta.json's stage back to "implement", union actor-login into
 # pending_re_review_from, and commit+push both files together in one
 # commit -- CLAUDE.md's "Shared logic has exactly one home" applied to
-# pr-conversation.yml's `act` job (a leg's own fold) and
+# pr-conversation.yml's `act-publish` job (a leg's own fold) and
 # lifecycle-review-gate.yml's `disposition` job (a review round's fold),
 # its two callers. Runs inside the caller's existing checkout, on a remote
 # the caller has already authenticated (e.g. via
@@ -37,6 +37,13 @@ inputs:
   fold-summary:
     description: One-line commit-message summary.
     required: true
+  commit-trailer:
+    description: >-
+      Optional. One trailer line for the fold commit (pr-conversation's
+      `Wing-Commander-Run-Id: <run id>`, which wing-commander-fold-evidence
+      reads). Empty (the default) adds none.
+    required: false
+    default: ""
   push-token:
     description: >-
       Optional. A write token for an explicit push URL
@@ -84,6 +91,7 @@ runs:
         SECTION_FILE: ${{ inputs.section-file }}
         FOLD_ID: ${{ inputs.fold-id }}
         FOLD_SUMMARY: ${{ inputs.fold-summary }}
+        COMMIT_TRAILER: ${{ inputs.commit-trailer }}
         ACTOR_LOGIN: ${{ inputs.actor-login }}
         PUSH_TOKEN: ${{ inputs.push-token }}
         EXPECTED_BRANCH: ${{ inputs.branch }}
@@ -111,19 +119,17 @@ runs:
           bot_login=""
         fi
         [ -n "$bot_login" ] || bot_login="wing-commander-bot[bot]"
-        git config user.name  "$bot_login"
-        git config user.email "${bot_login}@users.noreply.github.com"
-        git add "$SPEC_DIR/tasks.md" "$SPEC_DIR/spec-meta.json"
-        git commit -m "fold(${FOLD_ID}): ${FOLD_SUMMARY}"
-        # spec 095 FR-015/FR-016: pr-conversation's act agent ran in this
-        # job before this push, so it runs with hooks, fsmonitor and
-        # global/system config neutralised -- see
-        # _shared/git-push-hardening.sh. Only the push: the commit above
-        # keeps the caller's own hooksPath (pr-conversation's
-        # run-attribution hook).
+        # spec 095 FR-015/FR-016, spec 145 FR-007: an agent's work may be in
+        # this checkout, so every git call here runs with hooks, fsmonitor
+        # and global/system config neutralised -- see
+        # _shared/git-push-hardening.sh.
         # shellcheck source=../_shared/git-push-hardening.sh
         . "$GITHUB_ACTION_PATH/../_shared/git-push-hardening.sh"
         wc_harden_git_env
+        git config user.name  "$bot_login"
+        git config user.email "${bot_login}@users.noreply.github.com"
+        git add "$SPEC_DIR/tasks.md" "$SPEC_DIR/spec-meta.json"
+        git commit -m "fold(${FOLD_ID}): ${FOLD_SUMMARY}" ${COMMIT_TRAILER:+-m "$COMMIT_TRAILER"}
         branch="$(wc_current_branch)"
         if [ -n "$EXPECTED_BRANCH" ] && [ "$branch" != "$EXPECTED_BRANCH" ]; then
           echo "::error::wing-commander-fold-commit: the checkout is on '$branch', not '$EXPECTED_BRANCH' -- the fold is not pushed."

@@ -286,6 +286,7 @@ CANDIDATE_ARTIFACTS = (
     "auto-update-spec-kit-e2e-scaffold",
     "auto-update-spec-kit-e2e-agent-output",
 )
+EXPRESSION_RE = re.compile(r"\$\{\{.*?\}\}", re.S)
 UV_ACTION = "astral-sh/setup-uv@"
 # A shell command that is `uvx` (not one that names it in an echo or a
 # comment): at the start of a line or after `;`, `&&`, `||`, `|`, `(`, `$(`
@@ -362,17 +363,20 @@ def _expand_braces(pattern):
 def downloads_candidate(step):
     """True when a download-artifact step can fetch a candidate artifact:
     by name, by a `pattern:` that matches one, or with neither (every
-    artifact of the run)."""
+    artifact of the run). An expression in either stands for any text."""
     if not str(step.get("uses", "")).startswith("actions/download-artifact@"):
         return False
     with_ = step.get("with") or {}
     name, pattern = with_.get("name"), with_.get("pattern")
     if name:
-        return str(name) in CANDIDATE_ARTIFACTS or "${{" in str(name)
+        name = re.sub(r"[\[\]*?]", "[\\g<0>]", EXPRESSION_RE.sub("\0", str(name)))
+        return any(fnmatch.fnmatchcase(a, name.replace("\0", "*"))
+                   for a in CANDIDATE_ARTIFACTS)
     if not pattern:
         return True
-    return any(fnmatch.fnmatchcase(a, p) for p in _expand_braces(str(pattern))
-               for a in CANDIDATE_ARTIFACTS) or "${{" in str(pattern)
+    pattern = EXPRESSION_RE.sub("*", str(pattern))
+    return any(fnmatch.fnmatchcase(a, p) for p in _expand_braces(pattern)
+               for a in CANDIDATE_ARTIFACTS)
 
 
 def names_candidate_credential(node):
@@ -625,13 +629,11 @@ SPLIT_FROM = {
     ("board-loop.yml", "fix"): "fix-agent",
     ("board-loop.yml", "gate-suite-review-fixup"): "review",
     ("board-loop.yml", "review-fixup-publish"): "review",
-    # act publishes through its fold commit and stranded-commit rescue; until
-    # spec 145's act-publish split lands, its guards are its own.
-    ("pr-conversation.yml", "act"): "act",
+    ("pr-conversation.yml", "act-publish"): "act",
 }
 # The composites a job publishes through. Every job in COVERED_WORKFLOWS that
 # uses one is a publish job (publish_jobs), derived from the workflows, never
-# hand-kept, so a new publisher (act-publish, say) fails as
+# hand-kept, so a new publisher fails as
 # unlisted in SPLIT_FROM until its guards are held (spec 145 FR-011).
 PUBLISH_COMPOSITES = ("wing-commander-publish-stranded-commits",
                       "wing-commander-hardened-push")

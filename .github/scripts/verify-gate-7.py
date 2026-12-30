@@ -95,9 +95,9 @@ BOUND_WRONG_INPUT = """\
 
 UNBOUND = ""
 
-# Deliberately non-forwarding, mirroring the real pr-conversation.yml `act`
+# Deliberately non-forwarding, mirroring the real pr-conversation.yml `act-publish`
 # job's per-leg confirm binding — the exact shape Gate 7's EXCEPTIONS dict
-# names as (pr-conversation.yml, act).
+# names as (pr-conversation.yml, act-publish).
 BOUND_MATRIX_LEG = """\
     environment:
       name: ${{ matrix['confirm-environment'] }}
@@ -197,20 +197,38 @@ CASES = [
     # to deviate from verbatim forwarding, but ONLY that exact pair — the
     # exception must not read as "any job with this binding shape passes"
     # or "any job in this file passes".
-    ("registered exception: pr-conversation.yml's act job may bind its "
-     "own matrix leg instead of forwarding inputs.environment verbatim",
-     {"pr-conversation.yml": stage(job("act", BOUND_MATRIX_LEG))},
+    ("registered exception: pr-conversation.yml's act-stop and act-publish "
+     "jobs may bind their own matrix leg instead of forwarding "
+     "inputs.environment verbatim",
+     {"pr-conversation.yml": stage(job("act-stop", BOUND_MATRIX_LEG),
+                                   job("act-publish", BOUND_MATRIX_LEG))},
      False, ()),
+
+    ("the act-publish exception is about what it binds, not whether: "
+     "unbound, it fails",
+     {"pr-conversation.yml": stage(job("act-publish", UNBOUND))},
+     True, ("'act-publish'", "no environment")),
+
+    ("registered exemption: act-pre and act are unbound beside act-publish",
+     {"pr-conversation.yml": stage(job("act-pre", UNBOUND), job("act", UNBOUND),
+                                   job("act-publish", BOUND_MATRIX_LEG))},
+     False, ()),
+
+    ("the act exemption is asserted, not merely skipped: binding the agent "
+     "job back fails",
+     {"pr-conversation.yml": stage(job("act", BOUND_MATRIX_LEG),
+                                   job("act-publish", BOUND_MATRIX_LEG))},
+     True, ("'act'", "environment:")),
 
     ("the same non-forwarding binding on a job NOT named in the exception "
      "list still fails, even in the exact registered file",
      {"pr-conversation.yml": stage(job("other", BOUND_MATRIX_LEG))},
      True, ("'other'",)),
 
-    ("the same non-forwarding binding on a job named 'act' in a "
+    ("the same non-forwarding binding on a job named 'act-publish' in a "
      "DIFFERENT file still fails — the exception is not file-agnostic",
-     {"stage.yml": stage(job("act", BOUND_MATRIX_LEG))},
-     True, ("'act'",)),
+     {"stage.yml": stage(job("act-publish", BOUND_MATRIX_LEG))},
+     True, ("'act-publish'",)),
 
     # specs/038-runner-container-passthrough: verify-image-prerequisites is
     # the one job deliberately left UNBOUND, and the gate asserts that in

@@ -16,6 +16,17 @@ Static half:
      GIT_CONFIG_NOSYSTEM) is spelled nowhere outside
      _shared/git-push-hardening.sh -- no workflow, composite or other
      shared script pastes it.
+  4. Every git call, not only the push (specs/145-contain-implement-retry-
+     chain FR-007): each HARDENED_JOBS job, a job that holds a write
+     credential and handles what an agent wrote, calls
+     wing-commander-harden-git with no `if:` or `continue-on-error:`, and
+     before it nothing but the two bootstrap checkouts and steps that run no
+     git. The composite exports the hardening to every later step, so a git
+     call added anywhere in the job is hardened; no later step may set a
+     GIT_CONFIG_* or GIT_NO_REPLACE_OBJECTS variable or a hooks path of its
+     own over it. A job that publishes for one of these workflows and is not
+     listed fails too. An agent job that holds no App credential is out of
+     scope (FR-007 covers credentialed jobs only; Gate 181 holds the rest).
 
 Behavioural half: the shared script is driven against a real local git
 repository and a temp bare remote with (a) a planted `pre-push` hook and
@@ -24,7 +35,9 @@ hook must not run and the push must land on the real remote, not the decoy.
 And (c) a GIT_CONFIG_KEY_0 the caller already set (a container job's
 safe.directory) survives the hardening: its entries are appended, never
 written over -- overwriting it makes every git call in a container job
-refuse the workspace as dubious ownership. The self-test runs (a) and the
+refuse the workspace as dubious ownership. And (d) the shipped
+wing-commander-harden-git step is run, and what it wrote to GITHUB_ENV must
+make a later step's plain `git commit` skip a planted hook. The self-test runs (a) and the
 shim guards again under safe.bareRepository=explicit, as the agent's
 session runs git: the gate reads each fixture remote by naming its git
 directory, never by discovery, which that setting refuses.
@@ -38,6 +51,7 @@ Usage:
     python3 .github/scripts/verify-hardened-push.py
     python3 .github/scripts/verify-hardened-push.py --self-test
 """
+import copy
 import os
 import re
 import shutil
@@ -64,8 +78,21 @@ COMPOSITE = "wing-commander-hardened-push"
 COVERED_JOBS = {
     "board-loop.yml": ("fix-agent", "fix", "review", "review-fixup-publish"),
     "implement.yml": ("implement-publish", "implement-retry-publish", "implement-finish"),
-    "pr-conversation.yml": ("act",),
+    "pr-conversation.yml": ("act-publish",),
 }
+
+# The jobs rule 4 holds, all listed above too: the credentialed jobs of the
+# two workflows whose agents work in jobs of their own (spec 145 FR-007).
+HARDENED_JOBS = {
+    "implement.yml": COVERED_JOBS["implement.yml"],
+    "pr-conversation.yml": COVERED_JOBS["pr-conversation.yml"],
+}
+HARDEN_COMPOSITE = "wing-commander-harden-git"
+PUBLISH_COMPOSITES = ("wing-commander-publish-stranded-commits", "wing-commander-fold-commit",
+                      COMPOSITE)
+GIT_CALL_RE = re.compile(r"(?<![\w./-])git\s+[-\w]")
+OVERRIDE_RE = re.compile(r"\bGIT_CONFIG(?:_\w+)?\b|\bGIT_NO_REPLACE_OBJECTS\b"
+                         r"|core\.(?:hooksPath|fsmonitor)", re.IGNORECASE)
 
 # git's own options may come first, some with a separate argument
 # (`git -C "$dir" push`, `git -c k=v push`, `git --git-dir "$d" push`).
@@ -74,8 +101,8 @@ COVERED_JOBS = {
 # long run backtracks exponentially before failing. The self-test times one.
 RAW_PUSH_RE = re.compile(
     r"(?<![\w-])git\s+(?:(?:-C|-c|--git-dir|--work-tree|--namespace)\s+[^-\s]\S*\s+|-\S+\s+)*push\b")
-# The hardening's own spellings -- not every core.hooksPath (pr-conversation
-# points it at its run-attribution hook on purpose).
+# The hardening's own spellings -- not every core.hooksPath (the containment
+# composite points it at its pre-push hook on purpose).
 IDIOM_RE = re.compile(r"GIT_CONFIG_NOSYSTEM|core\.hooksPath[\s=\"']+/dev/null"
                       r"|GIT_CONFIG_VALUE_\w*\s*[=:]\s*[\"']?/dev/null")
 HARDEN_CALL = "wc_harden_git_env"
@@ -105,6 +132,48 @@ def check_doc(name, doc, jobs):
                                   "site; use the {3} composite".format(
                                       name, job_id, step.get("name") or step.get("id"),
                                       COMPOSITE))
+    return errors
+
+
+def _uses(step):
+    return str((step or {}).get("uses") or "").rstrip("/").rsplit("/", 1)[-1]
+
+
+def harden_errors(docs):
+    """Rule 4 over HARDENED_JOBS."""
+    errors = []
+    for name, listed in HARDENED_JOBS.items():
+        jobs = (docs.get(name) or {}).get("jobs") or {}
+        for job_id, job in jobs.items():
+            steps = [s for s in (job or {}).get("steps") or [] if isinstance(s, dict)]
+            if job_id not in listed:
+                if any(_uses(s) in PUBLISH_COMPOSITES for s in steps):
+                    errors.append("{0}: job {1!r} publishes commits but is not in "
+                                  "HARDENED_JOBS, so nothing holds its git calls".format(
+                                      name, job_id))
+                continue
+            where = "{0}: job {1!r}".format(name, job_id)
+            at = next((i for i, s in enumerate(steps) if _uses(s) == HARDEN_COMPOSITE), None)
+            if at is None:
+                errors.append("{0} never calls {1}: its git calls run whatever hook or config "
+                              "the agent's checkout carries, with the App token (spec 145 "
+                              "FR-007)".format(where, HARDEN_COMPOSITE))
+                continue
+            if "if" in steps[at] or steps[at].get("continue-on-error"):
+                errors.append("{0}: the {1} step can be skipped or fail unnoticed; give it no "
+                              "if: and no continue-on-error:".format(where, HARDEN_COMPOSITE))
+            for i, step in enumerate(steps):
+                label = step.get("name") or step.get("id")
+                run = _code(str(step.get("run", "")))
+                if i < at and (GIT_CALL_RE.search(run) or (
+                        step.get("uses") and
+                        not str(step["uses"]).startswith("actions/checkout@"))):
+                    errors.append("{0} step {1!r} comes before {2}, so its git calls are not "
+                                  "hardened".format(where, label, HARDEN_COMPOSITE))
+                if i > at and OVERRIDE_RE.search(run + "\n" + "\n".join(
+                        "{0}={1}".format(k, v) for k, v in (step.get("env") or {}).items())):
+                    errors.append("{0} step {1!r} sets git config through the environment or a "
+                                  "hooks path, over the hardening".format(where, label))
     return errors
 
 
@@ -299,6 +368,59 @@ def check_preserves_caller_config(hardening=HARDENING):
     return []
 
 
+def check_job_hardening(root=ROOT):
+    """(d): a later step of a job that ran wing-commander-harden-git commits
+    without the planted hook, and keeps the container's safe.directory."""
+    path = os.path.join(root, ".github", "actions", HARDEN_COMPOSITE, "action.yml")
+    with open(path, encoding="utf-8") as fh:
+        steps = yaml.safe_load(fh)["runs"]["steps"]
+    if len(steps) != 1 or "if" in steps[0] or steps[0].get("continue-on-error"):
+        return ["{0}: expected one step, with no if: and no continue-on-error:".format(
+            HARDEN_COMPOSITE)]
+    errors = []
+    for count in ("", "1"):
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file, marker = os.path.join(tmp, "env"), os.path.join(tmp, "hook-ran")
+            work = os.path.join(tmp, "work")
+            os.makedirs(work)
+            _git(["init", "--quiet"], work)
+            for hook in ("pre-commit", "post-commit"):
+                with open(os.path.join(work, ".git", "hooks", hook), "w") as fh:
+                    fh.write("#!/bin/sh\ntouch '{0}'\n".format(marker))
+                os.chmod(os.path.join(work, ".git", "hooks", hook), 0o755)
+            env = {k: v for k, v in git_env().items() if not k.startswith("GIT_CONFIG")}
+            if count:
+                env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="user.nickname",
+                           GIT_CONFIG_VALUE_0="caller-entry")
+            open(env_file, "w").close()
+            got = subprocess.run(
+                ["bash", "-eo", "pipefail", "-c", steps[0]["run"]], cwd=work,
+                env=dict(env, GITHUB_ENV=env_file, GITHUB_ACTION_PATH=os.path.dirname(path)),
+                capture_output=True, text=True)
+            if got.returncode:
+                errors.append("{0} failed: {1}".format(
+                    HARDEN_COMPOSITE, (got.stdout + got.stderr)[-300:]))
+                continue
+            with open(env_file, encoding="utf-8") as fh:
+                env.update(line.split("=", 1) for line in fh.read().splitlines())
+            done = subprocess.run(
+                ["git", "-c", "user.email=t@x.invalid", "-c", "user.name=t", "commit",
+                 "--quiet", "--allow-empty", "-m", "c"], cwd=work, env=env,
+                capture_output=True, text=True)
+            if done.returncode or os.path.exists(marker):
+                errors.append("a commit after {0} ran a planted hook or failed: {1}".format(
+                    HARDEN_COMPOSITE, (done.stdout + done.stderr)[-300:]))
+            kept = subprocess.run(["git", "config", "--get", "user.nickname"], cwd=work, env=env,
+                                  capture_output=True, text=True).stdout.strip()
+            if count and kept != "caller-entry":
+                errors.append("{0} loses the GIT_CONFIG_KEY_0 the job already had".format(
+                    HARDEN_COMPOSITE))
+            if env.get("GIT_CONFIG_NOSYSTEM") != "1" or not env.get("GIT_CONFIG_GLOBAL") \
+                    or env.get("GIT_NO_REPLACE_OBJECTS") != "1":
+                errors.append("{0} does not export the whole hardening".format(HARDEN_COMPOSITE))
+    return errors
+
+
 def check_shim_guards(hardening=HARDENING):
     """(d) wc_push_from_shim refuses a detached HEAD's `HEAD` as a branch
     name (the old bare `git push` refused it too), and (e) pushes from a
@@ -413,12 +535,13 @@ def static_errors(docs, root=ROOT):
         errors += composite_errors("_shared/hardened-push.sh", fh.read())
     errors += single_home_errors(idiom_paths(root))
     errors += shim_push_errors(docs, root)
+    errors += harden_errors(docs)
     return errors
 
 
 def run():
     errors = (static_errors(_load_workflows()) + check_behaviour(hardened_push)
-              + check_preserves_caller_config() + check_shim_guards())
+              + check_preserves_caller_config() + check_shim_guards() + check_job_hardening())
     for err in errors:
         print("::error::Gate 150: " + err)
     if not errors:
@@ -461,6 +584,61 @@ def self_test():
             break
     if not any("without push-token" in e for e in static_errors(unshimmed)):
         failures.append("a covered publish-stranded call without push-token not detected")
+    # Rule 4: each way a git call of a credentialed job escapes the hardening.
+    def is_harden(step):
+        return _uses(step) == HARDEN_COMPOSITE
+
+    def harden_of(steps):
+        return next(s for s in steps if is_harden(s))
+
+    raw = {"name": "x", "run": "git fetch origin main\n"}
+    for name, jobs in HARDENED_JOBS.items():
+        for job_id in jobs:
+            for label, change, needle in (
+                    ("no harden step", lambda s: s.remove(harden_of(s)), "never calls"),
+                    ("a harden step with an if:", lambda s: harden_of(s).update(
+                        {"if": "steps.x.outcome == 'success'"}), "can be skipped"),
+                    ("a tolerated harden step", lambda s: harden_of(s).update(
+                        {"continue-on-error": True}), "can be skipped"),
+                    ("a git call before it", lambda s: s.insert(s.index(harden_of(s)), raw),
+                     "comes before"),
+                    ("a composite before it", lambda s: s.insert(s.index(harden_of(s)), {
+                        "name": "x", "uses": "./.github/actions/wing-commander-spec-meta"}),
+                     "comes before"),
+                    ("a hooks path after it", lambda s: s.append(
+                        {"name": "x", "run": "git -c core.hooksPath=h commit\n"}),
+                     "over the hardening"),
+                    ("a config count after it", lambda s: s.append(
+                        {"name": "x", "run": "git status\n", "env": {"GIT_CONFIG_COUNT": "0"}}),
+                     "over the hardening")):
+                mutated = copy.deepcopy(docs)
+                change(mutated[name]["jobs"][job_id]["steps"])
+                if not any(needle in e and "{0!r}".format(job_id) in e
+                           for e in harden_errors(mutated)):
+                    failures.append("{0} {1}: {2} not detected".format(name, job_id, label))
+        mutated = copy.deepcopy(docs)
+        mutated[name]["jobs"]["planted"] = {"steps": [
+            {"uses": "./.github/actions/wing-commander-publish-stranded-commits"}]}
+        if not any("'planted' publishes" in e for e in harden_errors(mutated)):
+            failures.append("{0}: an unlisted publish job not detected".format(name))
+    with tempfile.TemporaryDirectory() as tmp:
+        for part in (HARDEN_COMPOSITE, "_shared"):
+            shutil.copytree(os.path.join(ROOT, ".github", "actions", part),
+                            os.path.join(tmp, ".github", "actions", part))
+        path = os.path.join(tmp, ".github", "actions", "_shared", os.path.basename(HARDENING))
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        for old, new in (("  wc_harden_git_env\n  {\n", "  {\n"),
+                         ("n = first;", "n = GIT_CONFIG_COUNT;"),
+                         ("GIT_CONFIG_NOSYSTEM GIT_NO_REPLACE_OBJECTS GIT_CONFIG_COUNT;",
+                          "GIT_CONFIG_NOSYSTEM GIT_NO_REPLACE_OBJECTS;")):
+            if text.count(old) != 1:
+                sys.exit("::error::Gate 150 self-test: {0!r} not once in {1}".format(old, path))
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text.replace(old, new))
+            if not check_job_hardening(tmp):
+                failures.append("{0} without {1!r}, and nothing failed".format(
+                    HARDEN_COMPOSITE, old.strip()))
     if not RAW_PUSH_RE.search('git -C "$WORKDIR" push origin HEAD'):
         failures.append("`git -C <dir> push` not recognised as a push")
     for cmd in ("git push", "git -c k=v push", 'git --git-dir "$d" push', "git --git-dir=x push",

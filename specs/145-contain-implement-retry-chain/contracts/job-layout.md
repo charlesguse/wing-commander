@@ -34,13 +34,38 @@ Every gate-suite and publish job carries its parent's concurrency group,
 lifecycle `if:` and kill-switch check (FR-010).
 
 ## pr-conversation.yml
-`act-pre` (App token, relay-risk marker, no agent) → `act` (narrowed token,
-comment-only `gh` allowlist) → `act-publish` (push, open PR, create issue +
-`spec-request`, apply `permission-request` to the needs-permission PR).
-Stop leg keeps its own job with `actions: write`.
+| Job | Credentials | Runs agent code | Matrix |
+|---|---|---|---|
+| `act-pre` | App token | none | every leg |
+| `act-stop` | App token, `actions: write` | none | `stop` legs |
+| `act` | model cred, narrowed token (`issues`/`pull-requests: write`) | act agent | the other legs |
+| `act-publish` | App token | none | the other legs |
+
+`act-pre` posts the relay-risk marker, routes the leg and names the branch a
+spin-off's commits go to. `act` works on that branch with a comment-only `gh`
+allowlist. `act-publish` checks and pushes the commits, opens the PR or files
+the issue from the classified draft, applies `permission-request` to the
+needs-permission PR, commits a fold and replies. The new-spec issue is a
+`spec-proposal`: FR-016 keeps the label "where that route applies it today",
+and that has been `spec-proposal` since the owner's decision of 2026-12-03.
+
+The leg's confirmation environment is on `act-publish` and `act-stop`, not on
+`act`: a job starts only when every leg of the matrix it needs has finished,
+so a held `act` leg would hold back every other leg's publishing (spec 033
+FR-020). The agent of a held leg may not comment, so nothing leaves the run
+before the approval.
+
+Between jobs a leg travels as artifacts: `pr-conversation-leg-<id>` (act-pre's
+context), `pr-conversation-act-<id>` (the agent's result),
+`pr-conversation-fold-section-<id>` (a fold's drafted section, which the next
+leg's agent reads) and the commit bundle.
 
 ## Gate obligations
 - Gate 181: credential set and `act` allowlist denials.
 - credential-free gate: retry site registered, exemption empty.
 - guards gate: concurrency, lifecycle, kill switch on every gate-suite/publish job.
-- git-hardening: hardened git calls after an agent step in credential-bearing jobs only.
+- git-hardening (Gate 150): hardened git calls in credential-bearing jobs only.
+  `implement-publish`, `implement-retry-publish`, `implement-finish` and
+  `act-publish` call `wing-commander-harden-git` before any other git call; it
+  covers every later step, so no hook a job installs for itself runs. A fold
+  commit's run id is therefore a `commit-trailer` input, not a hook.

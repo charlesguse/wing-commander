@@ -14,9 +14,9 @@
 #
 # A commit counts as THIS run's evidence only when its subject matches
 # `fold(<id>): <summary>` AND its full body carries the exact trailer line
-# `Wing-Commander-Run-Id: <run-id>` — appended by a `prepare-commit-msg` git
-# hook the `act` job installs on each leg's checkout (research.md D1), never
-# written by the agent's own commit message. A commit with no trailer at
+# `Wing-Commander-Run-Id: <run-id>` — the
+# `commit-trailer` pr-conversation's act-publish job passes to
+# wing-commander-fold-commit (research.md D1), never written by an agent. A commit with no trailer at
 # all (made before this feature shipped, or made by a human directly on the
 # spec branch) is absent from the returned evidence, not reinterpreted as
 # anyone's (FR-007, FR-013) — the conservative direction spec.md's

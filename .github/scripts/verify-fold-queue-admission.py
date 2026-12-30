@@ -25,8 +25,8 @@ who gets notified or redispatched).
 
 WHAT THIS GATE LOADS (Principle VIII -- verbatim, never restated)
 -------------------------------------------------------------
-- `pr-conversation.yml`: `fold-turn-act`'s/`act`'s/`fold-turn-dispatch`'s/
-  `dispatch-once`'s `if:`, `needs:`, and (`act`/`dispatch-once`'s)
+- `pr-conversation.yml`: `fold-turn-act`'s/ACT_JOBS'/`fold-turn-dispatch`'s/
+  `dispatch-once`'s `if:`, `needs:`, and (ACT_GROUP_JOBS'/`dispatch-once`'s)
   `concurrency.group`.
 - `implement.yml`: `fold-turn-implement`'s/`implement-pre`'s/`stalled`'s
   `if:`, `needs:`, and (SPEC_GROUP_JOBS') `concurrency.group`.
@@ -53,15 +53,16 @@ than reaching around it.
 SCENARIOS (`suite(subject)`, contracts/gates.md)
 -------------------------------------------------
 1. Single run, no contention -- fold-turn-act's ticket grants immediately
-   (modelled as `needs.fold-turn-act.result == 'success'`); `act` then runs.
+   (modelled as `needs.fold-turn-act.result == 'success'`); `act-pre`, `act`
+   and `act-publish` then run, in one concurrency group (spec 145).
    The zero-extra-poll-iteration guarantee itself is
    `wing-commander-fold-queue-admit`'s own contract, proven by its T009
    fixtures ("a clean immediate grant") -- this gate's own scope is the
    workflow-level consequence: the ticket gates entry at all.
-2. Two overlapping runs -- `act` must not run ahead of its OWN fold-turn-act
-   ticket (modelled as that ticket's result being anything but 'success'),
-   and `act`'s `needs:` must still name it (so GitHub itself blocks
-   scheduling, never merely `if:`).
+2. Two overlapping runs -- none of the three may run ahead of the run's OWN
+   fold-turn-act ticket (modelled as that ticket's result being anything but
+   'success'), and each one's `needs:` must still name it (so GitHub itself
+   blocks scheduling, never merely `if:`).
 3. Three overlapping runs -- the identical two checks extended to
    `dispatch-once`/`fold-turn-dispatch` and
    `implement-pre`/`fold-turn-implement`,
@@ -76,10 +77,11 @@ SCENARIOS (`suite(subject)`, contracts/gates.md)
    (it is not at the queue head) -- `claim-dispatch` against it is a
    caller-error, not a second `true` (FR-009/SC-003).
 6. A `stop`-only run (every classified leg is `stop` -- the stop procedure
-   runs INSIDE `act`, so `legs` is never `[]` for this case; T054/B2) --
+   runs in `act-pre` and `act-stop`, so `legs` is never `[]` for this case;
+   T054/B2) --
    `fold-turn-act`'s/`fold-turn-dispatch`'s `if:` resolve false whenever
    classify-and-announce's `stop-only` output is `true`, so their only
-   `enqueue` step never runs, and `act`/`dispatch-once` accept that skip
+   `enqueue` step never runs, and `act-pre`/`dispatch-once` accept that skip
    ONLY when `stop-only` agrees it was deliberate, never as a blanket
    substitute for a real grant (FR-005/SC-009/FR-017a).
 7. `fold-cycle-guard`'s `decide` step: never-started + a correlated entrant
@@ -170,7 +172,7 @@ MUTATIONS (each proven to break the gate -- FR-022)
   contradicting this file's own "every transform is idempotent under
   retry"). Fails scenario 14.
 - `mut_drop_stop_only_handling` -- reverts fold-turn-act/fold-turn-dispatch
-  to admitting a ticket even for a stop-only run, and act/dispatch-once to
+  to admitting a ticket even for a stop-only run, and act-pre/dispatch-once to
   requiring a bare `success` result from them (the T054/B2 defect
   restored). Fails scenario 6.
 - `mut_ticket_job_gains_concurrency_group` -- simulates an admit/
@@ -246,13 +248,20 @@ def load_ticket_composite_users():
     return users
 
 
+# The jobs that carry a review's legs (spec 145, FR-016), and the ones that
+# hold the per-spec group while they do. act-stop holds none: it cancels the
+# run that may be holding it.
+ACT_JOBS = ("act-pre", "act-stop", "act", "act-publish")
+ACT_GROUP_JOBS = ("act-pre", "act", "act-publish")
+
+
 def load_expr_subject():
     subject = {}
-    for jid in ("fold-turn-act", "act", "fold-turn-dispatch", "dispatch-once"):
+    for jid in ("fold-turn-act", *ACT_JOBS, "fold-turn-dispatch", "dispatch-once"):
         job = find_job(PR_CONV, jid)
         subject[f"{jid}:if"] = str(job.get("if") or "")
         subject[f"{jid}:needs"] = needs_of(job)
-    for jid in ("act", "dispatch-once"):
+    for jid in (*ACT_JOBS, "dispatch-once"):
         job = find_job(PR_CONV, jid)
         subject[f"{jid}:group"] = str((job.get("concurrency") or {}).get("group") or "")
 
@@ -312,6 +321,7 @@ def load_expr_subject():
 # --------------------------------------------------------------------------
 def pr_ctx(legs='["leg-1"]', qualifies="true", fold_turn_act="success",
            fold_turn_dispatch="success", stop_only="false"):
+    stop = stop_only == "true"
     return {
         "cancelled()": False,
         "always()": True,
@@ -319,7 +329,11 @@ def pr_ctx(legs='["leg-1"]', qualifies="true", fold_turn_act="success",
         "needs.classify-and-announce.result": "success",
         "needs.classify-and-announce.outputs.qualifies": qualifies,
         "needs.classify-and-announce.outputs.legs": legs,
+        "needs.classify-and-announce.outputs.stop-legs": legs if stop else "[]",
+        "needs.classify-and-announce.outputs.work-legs": "[]" if stop else legs,
         "needs.classify-and-announce.outputs.stop-only": stop_only,
+        "needs.act-pre.result": "success",
+        "needs.act.result": "success",
         "needs.fold-turn-act.result": fold_turn_act,
         "needs.fold-turn-dispatch.result": fold_turn_dispatch,
     }
@@ -346,28 +360,36 @@ def scenario_single_run_no_contention(subject):
     if not truthy(evaluate(subject["fold-turn-act:if"], ctx)):
         failures.append("scenario 1: fold-turn-act:if did not run for a "
                         "qualifying review with a granted ticket")
-    if not truthy(evaluate(subject["act:if"], ctx)):
-        failures.append("scenario 1: act:if did not run once its own "
-                        "fold-turn-act ticket was granted (result=success)")
-    if subject["act:group"] != EXPECTED_ACT_GROUP:
-        failures.append(f"scenario 1: act's concurrency.group is "
-                        f"{subject['act:group']!r}, expected "
-                        f"{EXPECTED_ACT_GROUP!r} -- unchanged by contract")
+    for jid in ACT_GROUP_JOBS:
+        if not truthy(evaluate(subject[f"{jid}:if"], ctx)):
+            failures.append(f"scenario 1: {jid}:if did not run once the run's "
+                            f"fold-turn-act ticket was granted (result=success)")
+        if subject[f"{jid}:group"] != EXPECTED_ACT_GROUP:
+            failures.append(f"scenario 1: {jid}'s concurrency.group is "
+                            f"{subject[f'{jid}:group']!r}, expected "
+                            f"{EXPECTED_ACT_GROUP!r} -- unchanged by contract")
+    if truthy(evaluate(subject["act-stop:if"], ctx)):
+        failures.append("scenario 1: act-stop:if ran for a review with no "
+                        "stop leg")
+    if subject["act-stop:group"]:
+        failures.append(f"scenario 1: act-stop joins the group "
+                        f"{subject['act-stop:group']!r} -- a stop leg must not "
+                        f"wait for, or evict, the run it cancels")
     return failures
 
 
 def scenario_two_overlapping(subject):
     failures = []
-    if "fold-turn-act" not in subject["act:needs"]:
-        failures.append("scenario 2: act:needs does not name fold-turn-act "
-                        "-- GitHub's own needs: skip-propagation is the only "
-                        "lever that stops a second run's act from joining "
-                        "the concurrency group ahead of its ticket")
-        return failures
     ctx = pr_ctx(fold_turn_act="failure")
-    if truthy(evaluate(subject["act:if"], ctx)):
-        failures.append("scenario 2: act:if ran despite fold-turn-act not "
-                        "having granted the ticket (result=failure)")
+    for jid in ACT_GROUP_JOBS:
+        if "fold-turn-act" not in subject[f"{jid}:needs"]:
+            failures.append(f"scenario 2: {jid}:needs does not name fold-turn-act "
+                            f"-- GitHub's own needs: skip-propagation is the only "
+                            f"lever that stops a second run's {jid} from joining "
+                            f"the concurrency group ahead of its ticket")
+        elif truthy(evaluate(subject[f"{jid}:if"], ctx)):
+            failures.append(f"scenario 2: {jid}:if ran despite fold-turn-act not "
+                            f"having granted the ticket (result=failure)")
     return failures
 
 
@@ -427,11 +449,11 @@ def scenario_ticket_jobs_carry_no_concurrency_group(subject):
 
 
 def scenario_stop_only(subject):
-    """T054 (B2): the stop procedure runs INSIDE `act` (contracts/
-    workflow-changes.md), so a stop-only run's `legs` is never `[]` -- it
+    """T054 (B2): the stop procedure runs in `act-pre` and `act-stop`
+    (contracts/workflow-changes.md; spec 145), so a stop-only run's `legs` is never `[]` -- it
     carries the stop leg itself. classify-and-announce's `stop-only` output
     (true only when every classified leg is `stop`) is what fold-turn-act/
-    fold-turn-dispatch skip on, not an empty `legs`; the downstream `act`/
+    fold-turn-dispatch skip on, not an empty `legs`; the downstream `act-pre`/
     `dispatch-once` jobs must then accept that skip, but ONLY when
     stop-only agrees -- a skip for any other reason (a real admission
     timeout on a mutating run) must still block them."""
@@ -453,25 +475,31 @@ def scenario_stop_only(subject):
                             f"claim ticket for a run with no folds to "
                             f"dispatch (FR-005/SC-009)")
 
-    # `act` must accept its own fold-turn-act's skip, but only when
+    # `act-pre` must accept its own fold-turn-act's skip, but only when
     # classify-and-announce agrees this run is stop-only.
     ctx = pr_ctx(legs=real_stop_legs, stop_only="true", fold_turn_act="skipped")
-    if not truthy(evaluate(subject["act:if"], ctx)):
-        failures.append("scenario 6: act:if did not run for a stop-only "
-                        "review whose fold-turn-act skipped as designed -- "
-                        "the stop leg itself (run inside act) would never "
-                        "execute, and the run it targets would wait out "
-                        "the very ticket this fix removes (FR-005/SC-009)")
+    for jid in ("act-pre", "act-stop"):
+        if not truthy(evaluate(subject[f"{jid}:if"], ctx)):
+            failures.append(f"scenario 6: {jid}:if did not run for a stop-only "
+                            f"review whose fold-turn-act skipped as designed -- "
+                            f"the stop leg itself would never "
+                            f"execute, and the run it targets would wait out "
+                            f"the very ticket this fix removes (FR-005/SC-009)")
+    for jid in ("act", "act-publish"):
+        if truthy(evaluate(subject[f"{jid}:if"], ctx)):
+            failures.append(f"scenario 6: {jid}:if ran for a stop-only review, "
+                            f"which has no leg for an agent and no ticket")
 
     # A skip for any OTHER reason (e.g. a mutating run whose fold-turn-act
     # job was itself skipped by some upstream failure) must NOT be treated
     # as a stop-only pass-through.
     ctx = pr_ctx(legs='["leg-1"]', stop_only="false", fold_turn_act="skipped")
-    if truthy(evaluate(subject["act:if"], ctx)):
-        failures.append("scenario 6: act:if ran despite fold-turn-act "
-                        "skipping on a run classify-and-announce does NOT "
-                        "consider stop-only -- the stop-only skip must not "
-                        "be a blanket substitute for a real ticket grant")
+    for jid in ACT_GROUP_JOBS:
+        if truthy(evaluate(subject[f"{jid}:if"], ctx)):
+            failures.append(f"scenario 6: {jid}:if ran despite fold-turn-act "
+                            f"skipping on a run classify-and-announce does NOT "
+                            f"consider stop-only -- the stop-only skip must not "
+                            f"be a blanket substitute for a real ticket grant")
 
     ctx = pr_ctx(legs=real_stop_legs, stop_only="true", fold_turn_dispatch="skipped")
     if not truthy(evaluate(subject["dispatch-once:if"], ctx)):
@@ -1074,7 +1102,9 @@ def suite(subject, root):
 # --------------------------------------------------------------------------
 def mut_drop_fold_turn_needs(subject):
     s = dict(subject)
-    s["act:needs"] = [n for n in subject["act:needs"] if n != "fold-turn-act"]
+    for jid in ACT_GROUP_JOBS:
+        s[f"{jid}:needs"] = [n for n in subject[f"{jid}:needs"]
+                             if n != "fold-turn-act"]
     s["dispatch-once:needs"] = [n for n in subject["dispatch-once:needs"]
                                 if n != "fold-turn-dispatch"]
     s["implement-pre:needs"] = [n for n in subject["implement-pre:needs"]
@@ -1243,7 +1273,7 @@ def mut_win_retry_declines(subject):
 
 def mut_drop_stop_only_handling(subject):
     """T054 (B2): reverts fold-turn-act/fold-turn-dispatch to admitting a
-    ticket even for a stop-only run, and act/dispatch-once to requiring a
+    ticket even for a stop-only run, and act-pre/dispatch-once to requiring a
     bare 'success' result from them -- the defect restored: a stop-only
     run queues behind the very run it was asked to cancel (FR-005/SC-009)."""
     s = dict(subject)
@@ -1256,8 +1286,8 @@ def mut_drop_stop_only_handling(subject):
         r"\(needs\.fold-turn-act\.result == 'success' \|\|"
         r"\s*\(needs\.fold-turn-act\.result == 'skipped' && "
         r"needs\.classify-and-announce\.outputs\.stop-only == 'true'\)\)")
-    s["act:if"] = accept_act.sub(
-        "needs.fold-turn-act.result == 'success'", subject["act:if"])
+    s["act-pre:if"] = accept_act.sub(
+        "needs.fold-turn-act.result == 'success'", subject["act-pre:if"])
     accept_dispatch = re.compile(
         r"\(needs\.fold-turn-dispatch\.result == 'success' \|\|"
         r"\s*\(needs\.fold-turn-dispatch\.result == 'skipped' && "
@@ -1265,6 +1295,22 @@ def mut_drop_stop_only_handling(subject):
     s["dispatch-once:if"] = accept_dispatch.sub(
         "needs.fold-turn-dispatch.result == 'success'", subject["dispatch-once:if"])
     return s
+
+
+def mut_agent_accepts_a_skipped_ticket(subject):
+    """act and act-publish no longer read the ticket's result: a run whose
+    fold-turn-act skipped for some other reason drafts and commits its folds
+    unticketed (spec 145, FR-016)."""
+    s = dict(subject)
+    for jid in ("act", "act-publish"):
+        s[f"{jid}:if"] = subject[f"{jid}:if"].replace(
+            "needs.fold-turn-act.result == 'success'", "true")
+    return s
+
+
+def mut_stop_leg_joins_the_group(subject):
+    """act-stop waits in the group the run it cancels may be holding."""
+    return dict(subject, **{"act-stop:group": subject["act:group"]})
 
 
 MUTATIONS = [
@@ -1280,6 +1326,8 @@ MUTATIONS = [
     ("standalone mode still enqueues an implement ticket", mut_standalone_still_enqueues),
     ("a retried win declines instead of winning again", mut_win_retry_declines),
     ("stop-only skip-and-accept handling reverted", mut_drop_stop_only_handling),
+    ("act and act-publish run on any fold-turn-act result", mut_agent_accepts_a_skipped_ticket),
+    ("act-stop joins the review's concurrency group", mut_stop_leg_joins_the_group),
     ("an admit/claim-dispatch call lands inside dispatch-once, which carries its own concurrency: group", mut_ticket_job_gains_concurrency_group),
 ]
 
