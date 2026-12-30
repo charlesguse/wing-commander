@@ -258,6 +258,19 @@ runs:
         effective_allowed="$(compose_list "$raw_allowed" "")"
         effective_disallowed="$(compose_list "$raw_disallowed" "subtract")"
 
+        # `Edit(./**)` is how a stage limits its agent's file writes to the
+        # checkout (an Edit rule covers the Write tool too). Claude Code reads
+        # `./` from the agent's current folder, which a `cd` moves, so the
+        # rule goes out absolute. With no workspace it stays as written.
+        if [ -n "${GITHUB_WORKSPACE:-}" ]; then
+          IFS=',' read -ra edit_items <<< "$effective_allowed"
+          effective_allowed=""
+          for item in "${edit_items[@]}"; do
+            [ "$item" != "Edit(./**)" ] || item="Edit(/$GITHUB_WORKSPACE/**)"
+            effective_allowed="${effective_allowed:+$effective_allowed,}$item"
+          done
+        fi
+
         # Project-local Spec Kit scripts (spec 114, FR-006): a subfolder
         # project's skills run the project's own P/.specify/scripts, so each
         # granted `.specify/` script command gains its P-prefixed twin.

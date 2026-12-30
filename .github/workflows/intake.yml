@@ -899,7 +899,7 @@ jobs:
         id: tool-args-intake
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
         with:
-          default-allowed-tools: "Skill,Read,Write,Edit,Glob,Grep,Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(git checkout:*),Bash(git switch:*),Bash(.wing-commander-pipeline/.github/scripts/git_push.py:*),Bash(git branch:*),Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*),Bash(git ls-tree:*),Bash(echo:*),Bash(ls:*),Bash(mkdir:*),Bash(cat:*),Bash(grep:*),Bash(head:*),Bash(tail:*),Bash(wc:*),Bash(cut:*),Bash(printenv SPECIFY_FEATURE_DIRECTORY),Bash(gh issue view:*),Bash(gh issue comment:*),Bash(gh pr create:*)"
+          default-allowed-tools: "Skill,Read,Edit(./**),Edit(/${{ steps.ctx.outputs.runner-temp }}/intake-commit-message.txt),Edit(/${{ steps.ctx.outputs.runner-temp }}/intake-pr-body.md),Glob,Grep,Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(git checkout:*),Bash(git switch:*),Bash(.wing-commander-pipeline/.github/scripts/git_push.py:*),Bash(git branch:*),Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*),Bash(git ls-tree:*),Bash(echo:*),Bash(ls:*),Bash(mkdir:*),Bash(cat:*),Bash(grep:*),Bash(head:*),Bash(tail:*),Bash(wc:*),Bash(cut:*),Bash(printenv SPECIFY_FEATURE_DIRECTORY),Bash(gh issue view:*),Bash(gh issue comment:*),Bash(gh pr create:*)"
           default-disallowed-tools: "WebFetch,ScheduleWakeup,Monitor,SendMessage"
           # Spec 146 (FR-001, FR-006, research D8): the spec and stage labels
           # are written by the deterministic labelling steps below, for a
@@ -1095,8 +1095,9 @@ jobs:
               `gh workflow list` will not explain it. `gh api` is not granted
               in this run; read PRs and issues with whichever `gh pr ...` /
               `gh issue ...` verbs this run permits.
-            - Bash cannot reach paths outside the checkout, but the Write tool
-              can. Never mkdir or ls a temp path first to prepare it.
+            - Outside the checkout, the Write and Edit tools reach only the temp
+              files this prompt tells you to write, and Bash writes nothing
+              there. Never mkdir or ls a temp path first to prepare it.
             A denial is not a hint to retry a variant. Switch to the allowed form
             above, or record the limitation for the human and move on.
 

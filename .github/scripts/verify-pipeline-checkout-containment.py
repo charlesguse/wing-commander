@@ -120,6 +120,19 @@ def check_tool_args(data, errors):
             errors.append(f"tool_args {name}: the root composition changed: {composed!r}")
 
 
+def check_edit_scope(errors):
+    """`Edit(./**)` names the checkout absolutely, from any input; a narrower
+    path is left as written."""
+    rule = f"Edit(/{WS}/**)"
+    for label, project, inputs in (
+            ("the defaults", "", {}), ("the defaults, for a project", "ideas/alpha", {}),
+            ("extra-allowed-tools", "", {"EXTRA_ALLOWED": "Edit(./**)"}),
+            ("allowed-tools-override", "", {"ALLOWED_OVERRIDE": "Edit(./**),Edit(./docs/**)"})):
+        got = [e for e in compose("Read,Edit(./**),Edit(./docs/**)", project, **inputs) if e.startswith("Edit(")]
+        if got != [rule, "Edit(./docs/**)"]:
+            errors.append(f"tool_args {label}: the file grant is {got}, expected {rule} and Edit(./docs/**)")
+
+
 def check_push_deny(errors):
     """A deny a `git push` can match also denies git_push.py, the script an
     agent pushes with, whatever form the script is granted in."""
@@ -230,6 +243,7 @@ def main():
         if case["expect"] == "fail" and not bad:
             errors.append(f"grant {name}: expected refusal, passed")
     check_tool_args(data, errors)
+    check_edit_scope(errors)
     check_push_deny(errors)
     check_workflows(errors)
     check_guard_script(errors)

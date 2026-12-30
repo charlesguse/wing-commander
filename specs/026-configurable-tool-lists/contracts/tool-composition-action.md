@@ -60,6 +60,9 @@ run with a clear error if the inputs conflict (FR-010).
      stage agent pushes with, whatever the composed allowed list holds. A
      narrower deny (`Bash(git push origin main:*)`, `Bash(git * main)`)
      carries over in its narrower form.
+   - An allowed `Edit(./**)`, from any input, is emitted as
+     `Edit(/<GITHUB_WORKSPACE>/**)`, so it names the checkout from any
+     working directory. An `Edit(...)` rule covers the `Write` tool too.
 3. **Deduplicate and join**: split each composed set on `,`, trim
    whitespace, drop exact-duplicate entries (edge case: same tool named
    twice collapses to one), rejoin with `,` preserving first-seen order for

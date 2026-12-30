@@ -940,7 +940,7 @@ jobs:
         if: inputs.sync-method != 'merge'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
         with:
-          default-allowed-tools: "Read,Edit,Grep,Glob,Bash(git status:*),Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*),Bash(git add:*),Bash(git rebase --continue:*),Bash(git rebase --abort:*)"
+          default-allowed-tools: "Read,Edit(./**),Edit(/${{ steps.ctx.outputs.runner-temp }}/conflict-manifest.txt),Grep,Glob,Bash(git status:*),Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*),Bash(git add:*),Bash(git rebase --continue:*),Bash(git rebase --abort:*)"
           default-disallowed-tools: "WebSearch,WebFetch,ScheduleWakeup,Monitor,SendMessage"
           always-deny-tools: "Bash(git log:*),Bash(git diff:*),Bash(git show:*)"
           extra-allowed-tools: ${{ inputs.extra-allowed-tools }}
@@ -956,7 +956,7 @@ jobs:
         if: inputs.sync-method == 'merge'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
         with:
-          default-allowed-tools: "Read,Edit,Grep,Glob,Bash(git status:*),Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*),Bash(git add:*),Bash(git merge --continue:*),Bash(git merge --abort:*)"
+          default-allowed-tools: "Read,Edit(./**),Edit(/${{ steps.ctx.outputs.runner-temp }}/conflict-manifest.txt),Grep,Glob,Bash(git status:*),Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*),Bash(git add:*),Bash(git merge --continue:*),Bash(git merge --abort:*)"
           default-disallowed-tools: "WebSearch,WebFetch,ScheduleWakeup,Monitor,SendMessage"
           always-deny-tools: "Bash(git log:*),Bash(git diff:*),Bash(git show:*)"
           extra-allowed-tools: ${{ inputs.extra-allowed-tools }}
