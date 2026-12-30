@@ -408,8 +408,15 @@ jobs:
   # before `implement` (whose own wing-commander-<spec-dir> concurrency
   # group below is unchanged) is even scheduled. When the token is empty
   # (a manual/standalone dispatch, or any caller predating this feature),
-  # this job succeeds immediately as a no-op so `implement`'s `needs:`
+  # this job awaits nothing and succeeds so `implement`'s `needs:`
   # stays uniform either way, preserving today's behavior exactly (FR-019).
+  #
+  # Either way it also reads the lifecycle issue's live state, and
+  # gate-suite-implement-cycle runs only when that read says open: the
+  # credential-free suite job may not hold the read's token (Gate 152), so
+  # its lifecycle guard is this job's output (spec 145 FR-010). A failed
+  # read leaves the output empty, which skips the suite; the implement job's
+  # own lifecycle check still decides the run.
   fold-turn-implement:
     needs: verify-image-prerequisites
     if: "!cancelled() && needs.verify-image-prerequisites.result != 'failure'"
@@ -433,20 +440,21 @@ jobs:
     permissions:
       contents: write
       actions: read
+      issues: read
       id-token: write
     outputs:
       token: ${{ steps.admit.outputs.token }}
       round: ${{ steps.admit.outputs.round }}
+      # 'true' only when the lifecycle issue read back open.
+      lifecycle-open: ${{ steps.lifecycle-gate.outputs.is-open }}
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
-        if: inputs.fold-queue-token != ''
         uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Resolve pipeline ref
         id: pipeline-ref
-        if: inputs.fold-queue-token != ''
         shell: bash
         env:
           JOB_WORKFLOW_SHA: ${{ github.job_workflow_sha }}
@@ -468,7 +476,6 @@ jobs:
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
       - name: Checkout pipeline repository (shared composite actions)
-        if: inputs.fold-queue-token != ''
         uses: actions/checkout@v7
         with:
           repository: ${{ inputs.pipeline-repo }}
@@ -476,6 +483,17 @@ jobs:
           token: ${{ secrets.pipeline-repo-token || github.token }}
           path: .wing-commander-pipeline
           persist-credentials: false
+
+      # The suite job's lifecycle guard -- see this job's header. Tolerated:
+      # a failed read only skips the suite, never this job, whose success
+      # the implement job and the ticket release below depend on.
+      - name: Check lifecycle issue state (gate-suite guard)
+        id: lifecycle-gate
+        continue-on-error: true
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-lifecycle-gate
+        with:
+          issue-number: ${{ inputs.issue-number }}
+          token: ${{ github.token }}
 
       - name: Await this cycle's already-enqueued implement ticket
         id: admit
@@ -502,10 +520,13 @@ jobs:
   # (specs/145-contain-implement-retry-chain).
   gate-suite-implement-cycle:
     needs: [verify-image-prerequisites, fold-turn-implement]
+    # The lifecycle guard is fold-turn-implement's read (spec 145 FR-010):
+    # a closed or unread lifecycle runs no suite.
     if: >-
       !cancelled() &&
       needs.verify-image-prerequisites.result != 'failure' &&
-      needs.fold-turn-implement.result == 'success'
+      needs.fold-turn-implement.result == 'success' &&
+      needs.fold-turn-implement.outputs.lifecycle-open == 'true'
     runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
     container:
       image: ${{ inputs.container-image }}

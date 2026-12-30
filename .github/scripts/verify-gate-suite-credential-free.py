@@ -49,11 +49,16 @@ invokes run-local-gates.py and no step uses the contained composite --
 except a (workflow, job, step id) listed in EXEMPT_GATE_SUITE_SITES, and an
 exemption whose step no longer runs the suite is itself a failure.
 Split-job guards (spec 145 FR-010/FR-011): every gate-suite job, verdict
-reader and publish job (SPLIT_FROM, which must list each one) holds the
+reader and publish job (SPLIT_FROM, which must list each one; a publish
+job is any job in a covered workflow that uses PUBLISH_COMPOSITES, found
+from the workflows themselves) holds the
 concurrency group of the job it was split from, with cancel-in-progress:
 false; one that acts (a reader or a publisher) also runs the parent's
 lifecycle check (wing-commander-lifecycle-gate) and, when the parent reads
 the kill switch at all, re-checks it (wing-commander-board-stop-check).
+A gate-suite job whose parent runs the lifecycle check carries it through
+its job-level `if:`, which reads an output of a job it needs that runs the
+check itself (fold-turn-implement for gate-suite-implement-cycle).
 Fails LOUD when the job graph cannot be determined: a covered workflow that
 is missing or does not parse, a `needs:` naming a job that does not exist,
 a site whose jobs are missing.
@@ -612,21 +617,53 @@ SPLIT_FROM = {
     ("implement.yml", "gate-suite-implement-retry"): "implement",
     ("implement.yml", "implement-retry"): "implement",
     ("implement.yml", "implement-retry-publish"): "implement",
+    ("implement.yml", "implement-finish"): "implement",
     ("implement.yml", "gate-suite-implement-post"): "implement",
     ("implement.yml", "implement-dispatch"): "implement",
     ("board-loop.yml", "gate-suite-fix"): "fix-agent",
     ("board-loop.yml", "fix"): "fix-agent",
     ("board-loop.yml", "gate-suite-review-fixup"): "review",
     ("board-loop.yml", "review-fixup-publish"): "review",
+    # act publishes through its fold commit and stranded-commit rescue; until
+    # spec 145's act-publish split lands, its guards are its own.
+    ("pr-conversation.yml", "act"): "act",
 }
-# Jobs that publish what a gate-suite job judged (beyond SITES' readers).
-PUBLISH_JOBS = {("implement.yml", "implement-retry-publish")}
+# The composites a job publishes through. Every job in COVERED_WORKFLOWS that
+# uses one is a publish job (publish_jobs), derived from the workflows, never
+# hand-kept, so a new publisher (implement-publish, act-publish) fails as
+# unlisted in SPLIT_FROM until its guards are held (spec 145 FR-011).
+PUBLISH_COMPOSITES = ("wing-commander-publish-stranded-commits",
+                      "wing-commander-hardened-push")
 LIFECYCLE_CHECK = "wing-commander-lifecycle-gate"
 KILL_SWITCH_CHECK = "wing-commander-board-stop-check"
 
 
 def _uses_step(job, composite):
     return any(composite in str(s.get("uses", "")) for s in _steps(job))
+
+
+def _lifecycle_gated_if(job, jobs):
+    """True when the job's own if: reads an output of a job in its needs:
+    that runs the lifecycle check."""
+    cond = str(job.get("if", ""))
+    for need in _needs(job):
+        upstream = jobs.get(need)
+        if (isinstance(upstream, dict) and _uses_step(upstream, LIFECYCLE_CHECK)
+                and "needs.{0}.outputs.".format(need) in cond):
+            return True
+    return False
+
+
+def publish_jobs(docs):
+    """(workflow, job) for every job in a covered workflow that pushes
+    through one of PUBLISH_COMPOSITES."""
+    found = set()
+    for name in COVERED_WORKFLOWS:
+        jobs = (docs.get(name) or {}).get("jobs") or {}
+        for job_id, job in jobs.items():
+            if isinstance(job, dict) and any(_uses_step(job, c) for c in PUBLISH_COMPOSITES):
+                found.add((name, job_id))
+    return found
 
 
 def guard_problems(docs, sites=SITES, split_from=None, publish=None):
@@ -636,7 +673,7 @@ def guard_problems(docs, sites=SITES, split_from=None, publish=None):
     verdict artifact, and Gate 152 keeps the lifecycle read's token out of
     it) also re-runs the parent's lifecycle check and kill-switch re-check."""
     split_from = SPLIT_FROM if split_from is None else split_from
-    publish = PUBLISH_JOBS if publish is None else publish
+    publish = publish_jobs(docs) if publish is None else publish
     gate_jobs = {(s.workflow, s.gate_job) for s in sites.values()}
     acting = {(s.workflow, s.reader) for s in sites.values()} | set(publish)
     problems = []
@@ -659,6 +696,14 @@ def guard_problems(docs, sites=SITES, split_from=None, publish=None):
             problems.append("{0}: job {1!r} does not hold {2!r}'s concurrency group {3!r} with "
                             "cancel-in-progress: false (FR-010)".format(name, job_id, parent_id,
                                                                         want))
+        # A gate-suite job may not hold the lifecycle read's token (rule 2),
+        # so its lifecycle guard is a job-level if: on an output of a job it
+        # needs that ran the lifecycle check itself.
+        if ((name, job_id) in gate_jobs and _uses_step(parent, LIFECYCLE_CHECK)
+                and not _lifecycle_gated_if(job, jobs)):
+            problems.append("{0}: gate-suite job {1!r} has no job-level if: on an output of a "
+                            "job it needs that runs {2!r}'s lifecycle check ({3}) "
+                            "(FR-010)".format(name, job_id, parent_id, LIFECYCLE_CHECK))
         if job_id == parent_id or (name, job_id) not in acting:
             continue
         # A parent that reads the kill switch at all -- a re-check step, or
@@ -710,6 +755,13 @@ def _guard_mutations():
         ("implement-retry-publish loses its lifecycle check",
          lambda d: drop_steps(jobs(d, "implement.yml")["implement-retry-publish"], LIFECYCLE_CHECK),
          "job 'implement-retry-publish' acts without 'implement''s lifecycle check"),
+        ("gate-suite-implement-cycle's if: drops the lifecycle read",
+         lambda d: jobs(d, "implement.yml")["gate-suite-implement-cycle"].update(
+             {"if": "!cancelled() && needs.fold-turn-implement.result == 'success'"}),
+         "gate-suite job 'gate-suite-implement-cycle' has no job-level if: on an output"),
+        ("fold-turn-implement loses the lifecycle read the cycle suite is gated on",
+         lambda d: drop_steps(jobs(d, "implement.yml")["fold-turn-implement"], LIFECYCLE_CHECK),
+         "gate-suite job 'gate-suite-implement-cycle' has no job-level if: on an output"),
         ("implement-dispatch loses its lifecycle check",
          lambda d: drop_steps(jobs(d, "implement.yml")["implement-dispatch"], LIFECYCLE_CHECK),
          "job 'implement-dispatch' acts without 'implement''s lifecycle check"),
@@ -737,6 +789,17 @@ def guard_self_test(base):
     if not any("'implement-retry-publish' is a gate-suite, reader or publish job with no entry"
                in p for p in got):
         failures.append("a publish job missing from SPLIT_FROM not caught: {0}".format(got))
+    # A new publisher is found from the workflow itself, not from a list.
+    docs = copy.deepcopy(base)
+    docs["implement.yml"]["jobs"]["implement-publish"] = {
+        "needs": ["implement"], "runs-on": "ubuntu-latest",
+        "steps": [{"uses": "./.wing-commander-pipeline/.github/actions/"
+                           "wing-commander-hardened-push"}]}
+    got = guards(docs)
+    if not any("'implement-publish' is a gate-suite, reader or publish job with no entry"
+               in p for p in got):
+        failures.append("an unguarded publish job added to a workflow not caught: {0}".format(
+            got))
     return failures
 
 
