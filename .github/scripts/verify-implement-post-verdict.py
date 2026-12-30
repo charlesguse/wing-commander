@@ -309,27 +309,27 @@ def check_prereq_stop(jobs):
     if "gate-suite-implement-cycle" not in ((jobs.get(READER_JOB) or {}).get("needs") or []):
         problems.append("{0}: needs does not name gate-suite-implement-cycle, so a cycle-start "
                         "missing prerequisite never stops the loop (FR-012)".format(READER_JOB))
-    impl = _steps(jobs.get("implement"))
+    impl = _steps(jobs.get("implement-pre"))
     by_id = {s.get("id"): s for s in impl}
     check = by_id.get("prereq-stop") or {}
     guard = by_id.get("guard") or {}
     names = [s.get("id") for s in impl]
     if (STOP_MARKER not in str(check.get("run", "")) or CLEAR_MARKER not in str(
             check.get("run", "")) or "triggering_actor" not in str(check.get("env", ""))):
-        problems.append("implement: no 'prereq-stop' step reads the stop and clear markers and "
+        problems.append("implement-pre: no 'prereq-stop' step reads the stop and clear markers and "
                         "who triggered the run (FR-012)")
     elif "guard" not in names or names.index("prereq-stop") > names.index("guard"):
-        problems.append("implement: the 'prereq-stop' check does not run before the "
+        problems.append("implement-pre: the 'prereq-stop' check does not run before the "
                         "idempotency guard (FR-012)")
     if "steps.prereq-stop.outputs.standing" not in str((guard.get("env") or {}).get(
             "STOP_STANDING", "")) or 'if [ "$STOP_STANDING" = "true" ]' not in str(
             guard.get("run", "")):
-        problems.append("implement: the idempotency guard does not no-op an automatic dispatch "
+        problems.append("implement-pre: the idempotency guard does not no-op an automatic dispatch "
                         "while the prerequisite stop stands (FR-012)")
     clears = [s for s in impl if CLEAR_MARKER in str(s.get("run", ""))
               and "steps.prereq-stop.outputs.clear == 'true'" in str(s.get("if", ""))]
     if not clears or any(s.get("continue-on-error") for s in clears):
-        problems.append("implement: no untolerated step posts {0} when a manual dispatch clears "
+        problems.append("implement-pre: no untolerated step posts {0} when a manual dispatch clears "
                         "the stop (FR-012)".format(CLEAR_MARKER))
     return problems
 
@@ -568,12 +568,12 @@ def _mutations():
                 'detail="missing prerequisite(s): ${MISSING:-unknown}"')
 
     def guard_ignores_stop(impl, fin):
-        for st in impl["jobs"]["implement"]["steps"]:
+        for st in impl["jobs"]["implement-pre"]["steps"]:
             if st.get("id") == "guard":
                 st["run"] = st["run"].replace('if [ "$STOP_STANDING" = "true" ]', 'if false')
 
     def clear_tolerated(impl, fin):
-        for st in impl["jobs"]["implement"]["steps"]:
+        for st in impl["jobs"]["implement-pre"]["steps"]:
             if CLEAR_MARKER in str(st.get("run", "")) and st.get("id") != "prereq-stop":
                 st["continue-on-error"] = True
 

@@ -935,10 +935,10 @@ things to know before you bind one:
   3. **`implement`'s `gate-suite-implement-cycle` job.** It runs the spec
      branch's own local gate suite (code earlier cycles' agents wrote)
      holding read-only permissions and no App token, and hands its verdict
-     to the `implement` job. It is deliberately unbound: binding it would
+     to the `implement-pre` and `implement` jobs. It is deliberately unbound: binding it would
      bring the environment's secrets into the one job built to hold none,
      and cost a prompt per cycle for a job that writes nothing. The
-     `implement` job, which acts on the verdict, is bound normally. In a
+     jobs that act on the verdict are bound normally. In a
      repository with no `.github/scripts/run-local-gates.py` it only checks
      out and reports that there is no suite. It holds no `id-token` either,
      so where `github.job_workflow_sha` comes through empty it cannot find
@@ -952,11 +952,10 @@ things to know before you bind one:
      unbound for the same reason: it runs the full suite on the head the
      cycle pushed, and the verdict it writes is read by the acting job. So
      is `gate-suite-implement-retry`, which runs the suite a failed cycle's
-     retry starts from. The `implement-retry` job that runs the retry's
-     agent is bound, but it too reads the pipeline repository with its own
-     `GITHUB_TOKEN` only: where that token cannot read a private pipeline
-     repository, a failed cycle is not retried, and the stall notice says
-     the retry never ran.
+     retry starts from. The `implement` and `implement-retry` jobs that run
+     the agents are bound. They hold no App token; the one repository
+     secret they use is `pipeline-repo-token`, for the checkout of a private
+     pipeline repository only.
   4. **`auto-update-spec-kit`'s `prepare-candidate`, `e2e-scaffold`,
      `e2e-agent` and `verify` jobs.** They run code from the Spec Kit
      release being evaluated — its CLI, the agent that drives its scripts
@@ -979,7 +978,7 @@ things to know before you bind one:
   | Stage call | Jobs that run | Prompts per call |
   |---|---|---|
   | `intake`, `clarify`, `finalize` | 1 | 1 |
-  | `implement` | `implement` (plus `stalled` only on failure) | 1 |
+  | `implement` | `fold-turn-implement` → `implement-pre` → `implement` (the agent) → `implement-publish` → `implement-finish` → `implement-dispatch` → `fold-turn-release` (plus `implement-retry` and `implement-retry-publish` when a cycle is retried, and `stalled` only on failure) | 7, plus 2 for a retry |
   | `plan` | `resolve-spec` → `plan` | 2 |
   | `tasks` (`generate` or `approved`) | `resolve-spec` → one mode job | 2 |
   | `cleanup` | `select` → one outcome job | 2 |
@@ -989,8 +988,9 @@ things to know before you bind one:
   | `auto-update-spec-kit` (scheduled) | `health-check` → `detect` → `settle` → `evaluate-path` → `prepare-candidate` → `prepare` → `e2e-scaffold` → `e2e-agent` → `e2e-stage` (these three for minor and major candidates only) → `verify` → `act` | 6 for a patch candidate, 7 for a minor or major one, sequentially (`prepare-candidate`, `e2e-scaffold`, `e2e-agent` and `verify` are unbound, exception 4 above) |
 
   So the cheapest possible gate is a one-job stage (`intake`, `clarify`,
-  `finalize`), and `auto-update-spec-kit` is the most expensive by an order of
-  magnitude — six or seven serial approvals, each blocking the next. Every row of
+  `finalize`), and `implement` and `auto-update-spec-kit` are the most
+  expensive by an order of magnitude — six or more serial approvals, each
+  blocking the next. Every row of
   that table also carries a `verify-image-prerequisites` job, but no prompt
   for it, per exception 2 above — and no job at all when you set no
   `container-image`.

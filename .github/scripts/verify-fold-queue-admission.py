@@ -28,8 +28,8 @@ WHAT THIS GATE LOADS (Principle VIII -- verbatim, never restated)
 - `pr-conversation.yml`: `fold-turn-act`'s/`act`'s/`fold-turn-dispatch`'s/
   `dispatch-once`'s `if:`, `needs:`, and (`act`/`dispatch-once`'s)
   `concurrency.group`.
-- `implement.yml`: `fold-turn-implement`'s/`implement`'s/`stalled`'s `if:`,
-  `needs:`, and (`implement`/`stalled`'s) `concurrency.group`.
+- `implement.yml`: `fold-turn-implement`'s/`implement-pre`'s/`stalled`'s
+  `if:`, `needs:`, and (SPEC_GROUP_JOBS') `concurrency.group`.
 - `fold-cycle-guard.yml`'s `guard` job, step id `decide` ("Detect a lost
   cycle and react") -- run directly (`wc_shell_harness.run_step`, the same
   technique Gate 34/71 use), never re-typed as a description of what it does.
@@ -63,7 +63,8 @@ SCENARIOS (`suite(subject)`, contracts/gates.md)
    and `act`'s `needs:` must still name it (so GitHub itself blocks
    scheduling, never merely `if:`).
 3. Three overlapping runs -- the identical two checks extended to
-   `dispatch-once`/`fold-turn-dispatch` and `implement`/`fold-turn-implement`,
+   `dispatch-once`/`fold-turn-dispatch` and
+   `implement-pre`/`fold-turn-implement`,
    proving the invariant is not special-cased to one call site.
 4. Dispatch claim while a fold is still outstanding -- a dispatch ticket
    reaches the queue head with an `act`-kind ticket still queued behind it;
@@ -208,6 +209,9 @@ BASH = None
 
 EXPECTED_ACT_GROUP = "${{ needs.classify-and-announce.outputs.concurrency-group }}"
 EXPECTED_SPEC_GROUP = "wing-commander-${{ inputs.spec-dir }}"
+# implement-pre is the cycle's entry into the group; the agent and publish
+# jobs after it take the same group (spec 145).
+SPEC_GROUP_JOBS = ("implement-pre", "implement", "implement-publish", "stalled")
 
 
 # --------------------------------------------------------------------------
@@ -252,11 +256,11 @@ def load_expr_subject():
         job = find_job(PR_CONV, jid)
         subject[f"{jid}:group"] = str((job.get("concurrency") or {}).get("group") or "")
 
-    for jid in ("fold-turn-implement", "implement", "stalled"):
+    for jid in ("fold-turn-implement", "implement-pre", "stalled"):
         job = find_job(IMPLEMENT, jid)
         subject[f"{jid}:if"] = str(job.get("if") or "")
         subject[f"{jid}:needs"] = needs_of(job)
-    for jid in ("implement", "stalled"):
+    for jid in SPEC_GROUP_JOBS:
         job = find_job(IMPLEMENT, jid)
         subject[f"{jid}:group"] = str((job.get("concurrency") or {}).get("group") or "")
 
@@ -327,9 +331,9 @@ def impl_ctx(fold_turn_implement="success", implement_result="success",
         "cancelled()": False,
         "needs.verify-image-prerequisites.result": "success",
         "needs.fold-turn-implement.result": fold_turn_implement,
-        "needs.implement.result": implement_result,
-        "needs.implement.outputs.final-ok": final_ok,
-        "needs.implement.outputs.refusal-reason": refusal_reason,
+        "needs.implement-pre.result": implement_result,
+        "needs.implement-finish.outputs.final-ok": final_ok,
+        "needs.implement-pre.outputs.refusal-reason": refusal_reason,
     }
 
 
@@ -371,7 +375,7 @@ def scenario_three_overlapping(subject):
     failures = []
     for downstream, ticket, key in (
         ("dispatch-once", "fold-turn-dispatch", "needs.fold-turn-dispatch.result"),
-        ("implement", "fold-turn-implement", "needs.fold-turn-implement.result"),
+        ("implement-pre", "fold-turn-implement", "needs.fold-turn-implement.result"),
     ):
         if ticket not in subject[f"{downstream}:needs"]:
             failures.append(f"scenario 3: {downstream}:needs does not name "
@@ -379,10 +383,10 @@ def scenario_three_overlapping(subject):
                             f"fold-turn-act must hold at every call site, "
                             f"not just the first one")
             continue
-        if downstream == "implement":
+        if downstream == "implement-pre":
             ctx = impl_ctx(fold_turn_implement="failure")
             if truthy(evaluate(subject[f"{downstream}:if"], ctx)):
-                failures.append(f"scenario 3: implement:if ran despite "
+                failures.append(f"scenario 3: implement-pre:if ran despite "
                                 f"fold-turn-implement not having granted "
                                 f"the ticket")
         else:
@@ -391,14 +395,11 @@ def scenario_three_overlapping(subject):
                 failures.append(f"scenario 3: dispatch-once:if ran despite "
                                 f"fold-turn-dispatch not having granted "
                                 f"the ticket")
-    if subject["implement:group"] != EXPECTED_SPEC_GROUP:
-        failures.append(f"scenario 3: implement's concurrency.group is "
-                        f"{subject['implement:group']!r}, expected "
-                        f"{EXPECTED_SPEC_GROUP!r} -- unchanged by contract")
-    if subject["stalled:group"] != EXPECTED_SPEC_GROUP:
-        failures.append(f"scenario 3: stalled's concurrency.group is "
-                        f"{subject['stalled:group']!r}, expected "
-                        f"{EXPECTED_SPEC_GROUP!r} -- unchanged by contract")
+    for jid in SPEC_GROUP_JOBS:
+        if subject[f"{jid}:group"] != EXPECTED_SPEC_GROUP:
+            failures.append(f"scenario 3: {jid}'s concurrency.group is "
+                            f"{subject[f'{jid}:group']!r}, expected "
+                            f"{EXPECTED_SPEC_GROUP!r} -- unchanged by contract")
     return failures
 
 
@@ -1076,8 +1077,8 @@ def mut_drop_fold_turn_needs(subject):
     s["act:needs"] = [n for n in subject["act:needs"] if n != "fold-turn-act"]
     s["dispatch-once:needs"] = [n for n in subject["dispatch-once:needs"]
                                 if n != "fold-turn-dispatch"]
-    s["implement:needs"] = [n for n in subject["implement:needs"]
-                            if n != "fold-turn-implement"]
+    s["implement-pre:needs"] = [n for n in subject["implement-pre:needs"]
+                                if n != "fold-turn-implement"]
     return s
 
 

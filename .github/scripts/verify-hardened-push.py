@@ -59,11 +59,11 @@ SCRIPT = os.path.join(SHARED, "hardened-push.sh")
 HARDENING = os.path.join(SHARED, "git-push-hardening.sh")
 COMPOSITE = "wing-commander-hardened-push"
 # Jobs where an agent wrote the checkout, or that publish what one wrote.
-# implement-retry-publish and implement-finish hold the App token and push
-# the retry agent's commits and the cycle's records (spec 145 FR-007).
+# implement-publish, implement-retry-publish and implement-finish hold the App
+# token and push the agents' commits and the cycle's records (spec 145 FR-007).
 COVERED_JOBS = {
     "board-loop.yml": ("fix-agent", "fix", "review", "review-fixup-publish"),
-    "implement.yml": ("implement", "implement-retry-publish", "implement-finish"),
+    "implement.yml": ("implement-publish", "implement-retry-publish", "implement-finish"),
     "pr-conversation.yml": ("act",),
 }
 
@@ -455,7 +455,7 @@ def self_test():
     if static_errors(docs):
         failures.append("the shipped workflows already fail: {0}".format(static_errors(docs)))
     unshimmed = _load_workflows()
-    for step in unshimmed["implement.yml"]["jobs"]["implement"]["steps"]:
+    for step in unshimmed["implement.yml"]["jobs"]["implement-publish"]["steps"]:
         if "wing-commander-publish-stranded-commits" in str(step.get("uses", "")):
             step["with"].pop("push-token")
             break

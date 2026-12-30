@@ -612,8 +612,20 @@ EXEMPT_JOBS = {
         decided_by=(1350,),
         condition=_credential_free_ok,
     ),
-    # Spec 145, FR-006: the implement retry's agent commits locally and
-    # implement-retry-publish pushes, so it holds no App credential.
+    # Spec 145, FR-006: both implement agents commit locally and a publish
+    # job of their own pushes, so neither holds an App credential.
+    (".github/workflows/implement.yml", "implement"): ExemptionEntry(
+        reason=(
+            "agent job with a read-only job token and no App token minted -- "
+            "nothing to re-mint or refresh after the agent (spec 145, FR-006)"),
+        issue=(),
+        permanent=True,
+        permanent_reason=(
+            "The cycle agent holds no write credential by design; a job "
+            "that mints none has no stale credential."),
+        decided_by=(1504,),
+        condition=_read_only_token_ok,
+    ),
     (".github/workflows/implement.yml", "implement-retry"): ExemptionEntry(
         reason=(
             "agent job with a read-only job token and no App token minted -- "
@@ -1548,9 +1560,9 @@ def mut_drop_clarify_only_refresh(loaded):
 
 def mut_drop_suffixed_tolerance(loaded):
     """Hole (b): the over-budget check must match suffixed variants like
-    "(cycle)", not only the bare name."""
-    job = loaded[".github/workflows/implement.yml"]["jobs"]["implement"]
-    step = _find_step(job, "Report over-budget agent run (cycle)")
+    "(progress comment)", not only the bare name."""
+    job = loaded[".github/workflows/implement.yml"]["jobs"]["implement-finish"]
+    step = _find_step(job, "Report over-budget agent run (progress comment)")
     assert step is not None, "fixture assumption broken: step renamed"
     assert step.get("continue-on-error") is True, \
         "fixture assumption broken: tolerance already missing"
@@ -2161,7 +2173,7 @@ SIMPLE_MUTATIONS = [
     ("clarify.yml's only post-agent refresh (after its only agent step) "
      "deleted", mut_drop_clarify_only_refresh),
     ("continue-on-error: true stripped from a SUFFIXED over-budget step "
-     "(implement.yml's \"(cycle)\" variant)", mut_drop_suffixed_tolerance),
+     "(implement.yml's \"(progress comment)\" variant)", mut_drop_suffixed_tolerance),
     ("a subject job's agent step replaced with a non-agent step",
      mut_job_loses_agent_step),
     ("a SUBJECT_FLOOR member added by THIS feature (board-loop.yml's "

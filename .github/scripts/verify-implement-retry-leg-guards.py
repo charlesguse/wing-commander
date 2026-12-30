@@ -92,12 +92,13 @@ from wc_shell_harness import production_shell, resolve_bash, run_step  # noqa: E
 WORKFLOW = ".github/workflows/implement.yml"
 WORKFLOWS_DIR = ".github/workflows"
 JOB = "implement"
+CYCLE_PUBLISH_JOB = "implement-publish"
 RETRY_JOB = "implement-retry"
 PUBLISH_JOB = "implement-retry-publish"
 FINISH_JOB = "implement-finish"
 SUITE_JOB = "gate-suite-implement-retry"
 DUE_ID = "retry-base"
-DUE_OUTPUT = "needs.implement.outputs.retry-base-sha != ''"
+DUE_OUTPUT = "needs.implement-publish.outputs.retry-base-sha != ''"
 CYCLE_ID = "cycle"
 RETRY_ID = "retry"
 AGENT_USES = "anthropics/claude-code-action"
@@ -105,7 +106,7 @@ TRANSCRIPT = "$RUNNER_TEMP/claude-execution-output.json"
 EXTRACT_STEP = "Extract agent final message"
 FINAL_ID = "final"
 TRANSCRIPT_DIRS = ("${{ runner.temp }}", "${{ runner.temp }}/", "$RUNNER_TEMP")
-STARTED = "steps.agent-ran-cycle.outputs.started"
+STARTED = "needs.implement.outputs.agent-started"
 KNOWN = ("steps.", "inputs.", "needs.")
 REF_RE = re.compile(r"\b((?:steps|inputs)\.[A-Za-z0-9_.\-]+)")
 MIRRORS_RE = re.compile(r'\bmirrors\s+"([^"]+)"', re.I)
@@ -120,15 +121,16 @@ HIGHER_TIER = "higher model tier"
 # The two model references a retry-leg guard compares with each other; each
 # is tried at both ids. Every other reference is tried at each string
 # literal the two guards hold, plus unset and one value neither names.
-MODEL_REFS = ("steps.effective-model.outputs.model", "inputs.escalation-model")
+CYCLE_MODEL = "needs.implement-pre.outputs.model"
+MODEL_REFS = (CYCLE_MODEL, "inputs.escalation-model")
 MODEL_IDS = ("model-a", "model-b")
 LITERAL_RE = re.compile(r"'((?:[^']|'')*)'")
 # The retry is due: lifecycle open, not skipped, the cycle not ok, on a
 # tier below the escalation one.
-DUE = {"steps.lifecycle-gate.outputs.is-open": "true",
-       "steps.guard.outputs.skip": "",
+DUE = {"steps.publish-guard.outputs.proceed": "true",
+       "needs.implement.result": "success",
        "steps.outcome.outputs.ok": "false",
-       "steps.effective-model.outputs.model": "model-a",
+       CYCLE_MODEL: "model-a",
        "inputs.escalation-model": "model-b"}
 
 
@@ -191,13 +193,13 @@ def check_clear(doc):
 
 
 def check_started(doc):
-    steps = job_steps(doc, JOB)
+    steps = job_steps(doc, CYCLE_PUBLISH_JOB)
     jobs = doc.get("jobs") or {}
     errs = []
-    if ((jobs.get(JOB) or {}).get("outputs") or {}).get("retry-base-sha") != \
+    if ((jobs.get(CYCLE_PUBLISH_JOB) or {}).get("outputs") or {}).get("retry-base-sha") != \
             "${{ steps.%s.outputs.base-sha }}" % DUE_ID:
         errs.append("started: the {0} job's retry-base-sha output is not the retry-due "
-                    "step's own".format(JOB))
+                    "step's own".format(CYCLE_PUBLISH_JOB))
     for name in (SUITE_JOB, RETRY_JOB):
         cond = str((jobs.get(name) or {}).get("if", ""))
         if DUE_OUTPUT not in cond or "||" in cond:
@@ -239,7 +241,7 @@ def check_empty(steps):
                                    ("model-a", "true", True), ("model-a", "", True)):
             ctx = dict(DUE)
             ctx[STARTED] = "true"
-            ctx["steps.effective-model.outputs.model"] = model
+            ctx[CYCLE_MODEL] = model
             ctx[BUILT_NOTHING] = empty
             try:
                 got = evaluate_if(guard(s), ctx, KNOWN)
@@ -557,7 +559,7 @@ def check_published(doc):
     errs = []
     for retry, cycle in itertools.product(PUBLISH_PAIRS, repeat=2):
         ctx = {}
-        for sid, (count, ok) in ((PUBLISH_JOB, retry), (JOB, cycle)):
+        for sid, (count, ok) in ((PUBLISH_JOB, retry), (CYCLE_PUBLISH_JOB, cycle)):
             ctx["needs.{0}.outputs.commits-published".format(sid)] = count
             ctx["needs.{0}.outputs.push-ok".format(sid)] = ok
         if retry[0] not in ("", "0"):
@@ -588,7 +590,8 @@ def run_checks(stage_text, workflow_texts):
         return ["{0} has no {1!r} job steps".format(WORKFLOW, JOB)]
     return (check_clear(doc) + check_started(doc) + check_pointers(workflow_texts)
             + check_output(doc) + check_published(doc) + check_stall(doc)
-            + check_message(doc) + check_empty(steps) + check_account(doc)
+            + check_message(doc) + check_empty(job_steps(doc, CYCLE_PUBLISH_JOB))
+            + check_account(doc)
             + check_tasks(doc))
 
 
@@ -667,10 +670,10 @@ def self_test(root):
              ("the cycle's transcript unpacked at the retry's path",
               transcript_unpacked_over, "clear:", RETRY_JOB),
              ("the retry agent back beside the cycle's", retry_beside_cycle, "clear:", JOB),
-             ("retry-due ignores started", due_ignores_started, "started:", JOB),
-             ("retry due only when not started", due_inverts_started, "started:", JOB),
-             ("an empty cycle on the top tier is not retried", empty_not_retried, "empty:", JOB),
-             ("every top-tier failure is retried", all_top_tier_retried, "empty:", JOB),
+             ("retry-due ignores started", due_ignores_started, "started:", CYCLE_PUBLISH_JOB),
+             ("retry due only when not started", due_inverts_started, "started:", CYCLE_PUBLISH_JOB),
+             ("an empty cycle on the top tier is not retried", empty_not_retried, "empty:", CYCLE_PUBLISH_JOB),
+             ("every top-tier failure is retried", all_top_tier_retried, "empty:", CYCLE_PUBLISH_JOB),
              ("the retry starts cold", drop_account, "account:", RETRY_JOB),
              ("the account never gets the reason", account_without_reason, "account:", RETRY_JOB),
              ("the prompt interpolates the reason", prompt_interpolates, "account:", RETRY_JOB)]
@@ -691,12 +694,12 @@ def self_test(root):
         outs = doc["jobs"][FINISH_JOB]["outputs"]
         for key in ("commits-published", "push-ok"):
             outs[key] = ("${{ needs.implement-retry-publish.outputs.%s || "
-                         "needs.implement.outputs.%s }}" % (key, key))
+                         "needs.implement-publish.outputs.%s }}" % (key, key))
 
     def published_mixed_chains(doc):
         doc["jobs"][FINISH_JOB]["outputs"]["push-ok"] = (
             "${{ needs.implement-retry-publish.outputs.push-ok || "
-            "needs.implement.outputs.push-ok }}")
+            "needs.implement-publish.outputs.push-ok }}")
 
     def retry_job_always(doc):
         job = doc["jobs"][RETRY_JOB]

@@ -16,6 +16,9 @@ Allowed: model credential (OIDC role / `CLAUDE_CODE_OAUTH_TOKEN` /
 `ANTHROPIC_API_KEY`), read-only `github.token`,
 `WING_COMMANDER_CONTAINER_REGISTRY_PASSWORD` only in `container.credentials`.
 Forbidden: App token, App private key, `contents: write`.
+Named exception: `pipeline-repo-token`, read-only, only as the `token:` of the
+pipeline repository's own checkout with `persist-credentials: false`. Without
+it no agent can start where the pipeline repository is private.
 Named exception: `act` job, `issues: write` + `pull-requests: write`, plus
 tool-allowlist denials (`git push`, `gh api`, `gh pr create`,
 `gh issue create`, `gh issue edit`, `gh pr edit`, `gh label`).

@@ -637,13 +637,14 @@ def check_task_identity_across_cycles():
     # By job: implement-finish loads the cycle's read-back under the same id.
     steps = {(name, st.get("id")): st for name, job in doc["jobs"].items()
              for st in job.get("steps", [])}
-    for job, sid, base in (("implement", "blocker-cycle", "steps.base.outputs.base-sha"),
+    for job, sid, base in (("implement-publish", "blocker-cycle",
+                            "needs.implement.outputs.base-sha"),
                            ("implement-finish", "blocker-retry",
                             "needs.implement.outputs.base-sha")):
         CASES += 1
         if ((steps.get((job, sid)) or {}).get("with") or {}).get("meta-ref") != "${{ %s }}" % base:
             fail(f"implement.yml: {sid} must read dropped_task_ids at the cycle base")
-    for job, sid in (("implement", "outcome"), ("implement-finish", "retry-outcome")):
+    for job, sid in (("implement-publish", "outcome"), ("implement-finish", "retry-outcome")):
         CASES += 1
         body = (steps.get((job, sid)) or {}).get("run", "")
         if 'echo "dropped-ids=$dropped_ids"' not in body or 'echo "dropped-known=$dropped_known"' not in body:
@@ -726,7 +727,7 @@ def check_implement_wiring():
     if re.search(r"\|\s*\.num_turns\b", impl):
         fail("implement.yml reads .num_turns inline; take wing-commander-agent-verdict's "
              "reported-turns output instead")
-    for name, src in (("Read back cycle outcome", "steps.cycle-verdict"),
+    for name, src in (("Read back cycle outcome", "needs.implement"),
                       ("Read back retry outcome", "needs.implement-retry")):
         st = _workflow_step(name)
         CASES += 1

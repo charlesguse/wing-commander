@@ -613,6 +613,7 @@ def check_docs(docs, sites, exempt, cf_jobs=None):
 SPLIT_FROM = {
     # The cycle verdict's reader is the parent itself: its guards are its own.
     ("implement.yml", "implement"): "implement",
+    ("implement.yml", "implement-publish"): "implement",
     ("implement.yml", "gate-suite-implement-cycle"): "implement",
     ("implement.yml", "gate-suite-implement-retry"): "implement",
     ("implement.yml", "implement-retry"): "implement",
@@ -630,7 +631,7 @@ SPLIT_FROM = {
 }
 # The composites a job publishes through. Every job in COVERED_WORKFLOWS that
 # uses one is a publish job (publish_jobs), derived from the workflows, never
-# hand-kept, so a new publisher (implement-publish, act-publish) fails as
+# hand-kept, so a new publisher (act-publish, say) fails as
 # unlisted in SPLIT_FROM until its guards are held (spec 145 FR-011).
 PUBLISH_COMPOSITES = ("wing-commander-publish-stranded-commits",
                       "wing-commander-hardened-push")
@@ -791,12 +792,12 @@ def guard_self_test(base):
         failures.append("a publish job missing from SPLIT_FROM not caught: {0}".format(got))
     # A new publisher is found from the workflow itself, not from a list.
     docs = copy.deepcopy(base)
-    docs["implement.yml"]["jobs"]["implement-publish"] = {
+    docs["implement.yml"]["jobs"]["planted-publish"] = {
         "needs": ["implement"], "runs-on": "ubuntu-latest",
         "steps": [{"uses": "./.wing-commander-pipeline/.github/actions/"
                            "wing-commander-hardened-push"}]}
     got = guards(docs)
-    if not any("'implement-publish' is a gate-suite, reader or publish job with no entry"
+    if not any("'planted-publish' is a gate-suite, reader or publish job with no entry"
                in p for p in got):
         failures.append("an unguarded publish job added to a workflow not caught: {0}".format(
             got))

@@ -181,8 +181,17 @@ EXCEPTIONS = {
         "ENUM: a model name copied from an input or a step output.",
     (".github/workflows/implement.yml", "implement-finish", "converged"):
         "ENUM: true/false chosen by the consolidate step.",
-    # specs/145-contain-implement-retry-chain: the retry agent's verdict,
-    # lifted for implement-finish; the prose reason stays in that job's log.
+    # specs/145-contain-implement-retry-chain: each agent's verdict, lifted
+    # for implement-publish and implement-finish; the prose reason stays in
+    # the agent job's log.
+    (".github/workflows/implement.yml", "implement", "verdict"):
+        "ENUM: healthy / exhausted / the composite's other verdict words.",
+    (".github/workflows/implement.yml", "implement", "reported-turns"):
+        "COUNT: a turn number, or empty.",
+    (".github/workflows/implement.yml", "implement", "counted-turns"):
+        "COUNT: a turn number, or empty.",
+    (".github/workflows/implement.yml", "implement", "over-budget"):
+        "ENUM: true/false.",
     (".github/workflows/implement.yml", "implement-retry", "verdict"):
         "ENUM: healthy / exhausted / the composite's other verdict words.",
     (".github/workflows/implement.yml", "implement-retry", "reported-turns"):

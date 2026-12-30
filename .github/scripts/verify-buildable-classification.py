@@ -137,16 +137,17 @@ def check_cap_outcome(failures):
 
 def check_prompt(failures):
     """FR-001/FR-002: both implement prompts say a checkpoint is not a
-    stopping point and keep the publish-per-phase rule."""
+    stopping point and keep the commit-per-phase rule."""
     text = open(os.path.join(ROOT, ".github", "workflows", "implement.yml")).read()
     flat = re.sub(r"\s+", " ", text)
-    # The cycle agent pushes; the retry agent commits and a later job pushes
-    # (spec 145), so each prompt words the rule for its own verb.
-    for verb in ("push", "commit"):
+    # Both agents commit and a later job pushes (spec 145), so both prompts
+    # must say commit and neither may say push.
+    for verb, want in (("push", 0), ("commit", 2)):
         for needle in (f"a phase checkpoint is a place to {verb}, not a stopping point",
                        f"{verb} after every phase"):
-            if flat.count(needle) != 1:
-                failures.append(f"implement.yml: exactly one prompt must carry {needle!r}")
+            if flat.count(needle) != want:
+                failures.append(f"implement.yml: {want} prompts must carry {needle!r}, "
+                                f"found {flat.count(needle)}")
 
 
 def decide_arm_failures(text, fixture="cycle-outcome-line"):

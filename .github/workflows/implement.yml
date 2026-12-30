@@ -660,7 +660,12 @@ jobs:
           head-ref: ${{ steps.prepare.outputs.ref }}
           suite-timeout-minutes: "25"
 
-  implement:
+  # specs/145-contain-implement-retry-chain (FR-005): everything a cycle needs
+  # the App token for before its agent runs -- the lifecycle and idempotency
+  # checks, every refusal and note posted on the lifecycle issue -- so that the
+  # agent job (implement) holds no App token at all. It runs no agent. The
+  # agent's commits are pushed, and the cycle read back, in implement-publish.
+  implement-pre:
     # container-image no-op and the runs-on JSON-array branch stay unverified (D2, D3) -- see
     # specs/038-runner-container-passthrough/research.md.
     runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
@@ -677,12 +682,6 @@ jobs:
         GIT_CONFIG_COUNT: "1"
         GIT_CONFIG_KEY_0: safe.directory
         GIT_CONFIG_VALUE_0: "*"
-        # The agent runs gates by name inside this container, which has no
-        # Docker. Gate
-        # 62 (verify-gate-62.py) builds an image, so it reads this to skip
-        # there instead of failing (#989);
-        # on a runner with no container it still fails on a missing docker.
-        WC_GATE_SUITE_DOCKERLESS: "true"
     # environment-binding empirical basis (FR-013) -- see
     # specs/031-stage-environment-binding/contracts/environment-binding.md.
     environment:
@@ -710,51 +709,38 @@ jobs:
       !cancelled() &&
       needs.verify-image-prerequisites.result != 'failure' &&
       needs.fold-turn-implement.result == 'success'
+    # The App token posts the notes; the job's own token posts the refusals
+    # that come before it is minted.
     permissions:
-      contents: write
+      contents: read
       issues: write
-      # Dispatching the finalize wrapper / re-dispatching the implement
-      # wrapper uses the default GITHUB_TOKEN (workflow_dispatch is exempt
-      # from the no-recursive-trigger rule); the wing-commander-bot App token has no
-      # actions permission.
-      actions: write
       id-token: write
-    # The cycle's own readings. implement-finish combines them with the
-    # retry's into the outputs the later jobs act on, and the stalled job
-    # falls back to these when implement-finish never ran. Flags, counts,
-    # ids and SHAs only, never prose (#309) -- see implement-finish.
+    # Flags, counts and ids only, never prose (#309) -- see implement-finish.
+    # refusal-reason is this file's own fixed text.
     outputs:
+      # 'true' when a cycle is due: the lifecycle is open and the idempotency
+      # guard admitted this dispatch. The agent job runs on nothing else.
+      proceed: ${{ steps.guard.outputs.skip == 'false' && 'true' || '' }}
       slug: ${{ steps.spec.outputs.slug }}
       spec-dir: ${{ steps.spec.outputs.spec-dir }}
-      # The subfolder project, empty at the root. The retry jobs read it here:
+      # The subfolder project, empty at the root. The agent jobs read it here:
       # their read-only tokens could not post "Resolve project"'s callout, and
       # this job has already resolved the name.
       project: ${{ steps.project.outputs.project }}
-      # 'true' when a cycle ran and was read back; empty when the closed
-      # lifecycle or the idempotency guard skipped the run.
-      cycle-read: ${{ steps.cycle-context.outcome == 'success' && 'true' || '' }}
-      base-sha: ${{ steps.base.outputs.base-sha }}
+      # The iteration the lifecycle record held when the guard admitted this
+      # dispatch; the agent job checks that it still does.
+      recorded-iteration: ${{ steps.meta.outputs.recorded-iteration }}
       model: ${{ steps.effective-model.outputs.model }}
       # The validated iteration cap ("Resolve iteration cap"), a bare
       # integer: implement-dispatch's decide step reads it here, never off
       # the prose-carrying dispatch context.
       max: ${{ steps.cap.outputs.max }}
-      # The App's slug, for the retry job's allowed_bots: that job mints no
-      # App token of its own.
+      # The App's slug, for the agent jobs' allowed_bots: those jobs mint no
+      # App token of their own.
       bot-slug: ${{ steps.ctx.outputs.bot-slug }}
-      # The head the escalation retry starts from; empty when none is due
-      # ("Record retry base SHA").
-      retry-base-sha: ${{ steps.retry-base.outputs.base-sha }}
       # internal job-to-job wiring only, never a workflow_call output (research.md D3) -- see
       # specs/041-implement-stall-notice/research.md D3.
       refusal-reason: ${{ steps.preflight.outputs.reason || steps.spec.outputs.reason || steps.meta.outputs.reason }}
-      agent-ran: ${{ steps.agent-ran-cycle.outputs.ran }}
-      agent-conclusion: ${{ steps.agent-ran-cycle.outputs.conclusion }}
-      agent-started: ${{ steps.agent-ran-cycle.outputs.started }}
-      credential-refresh-ok: ${{ steps.credential-status-cycle.outputs.ok }}
-      commits-published: ${{ steps.publish-stranded-cycle.outputs.commits-published }}
-      push-ok: ${{ steps.publish-stranded-cycle.outputs.push-ok }}
-      failed-post-agent-step: ${{ steps.failed-step.outputs.step || (steps.pipeline-recheckout-cycle.conclusion == 'failure' && 'Re-checkout pipeline repository (post-agent, cycle)') || (steps.pipeline-rm-cycle.conclusion == 'failure' && 'Remove the agent-writable pipeline checkout (post-agent, cycle)') || '' }}
     steps:
       - name: Checkout consumer repository (bootstrap, default token)
         uses: actions/checkout@v7
@@ -854,16 +840,7 @@ jobs:
           kind: action
           summary: "This stage could not start — ${{ steps.preflight.outputs.reason }}"
 
-      - name: Configure AWS credentials for Bedrock
-        if: steps.lifecycle-gate.outputs.is-open == 'true'
-        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-bedrock-credentials
-        with:
-          use-bedrock: ${{ inputs.use-bedrock }}
-          aws-role-arn: ${{ inputs.aws-role-arn }}
-          aws-region: ${{ inputs.aws-region }}
-
-      # Credential re-establishment (the env.WC_BOT_TOKEN relay and
-      # post-agent refresh) -- see clarify.yml.
+      # No agent runs in this job, so nothing here re-establishes it.
       - name: Wing Commander context
         id: ctx
         if: steps.lifecycle-gate.outputs.is-open == 'true'
@@ -1189,6 +1166,213 @@ jobs:
         run: |
           gh issue comment "$ISSUE" --body "🏗️ **Wing Commander · implement** — cycle $ITERATION started on \`$TIER\` ([run]($RUN_URL), triggered by \`$ACTOR\`)."
 
+      # The project-folder paragraph "Resolve project" built (spec 114, FR-006)
+      # is prose, so it travels in an artifact, never a job output (#309): the
+      # agent job's token could not post "Resolve project"'s callout, so that
+      # job does not resolve the project again.
+      - name: Write project paragraph
+        id: project-paragraph
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.guard.outputs.skip != 'true'
+        env:
+          PROJECT_PARAGRAPH: ${{ steps.project.outputs.prompt-paragraph }}
+        run: |
+          jq -n --arg project_paragraph "$PROJECT_PARAGRAPH" '{"project-paragraph": $project_paragraph}' \
+            > "$RUNNER_TEMP/implement-pre-context.json"
+
+      # `overwrite: true` -- see "Upload stall diagnostics" below in this file.
+      - name: Upload project paragraph
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.guard.outputs.skip != 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: implement-pre-context
+          path: ${{ runner.temp }}/implement-pre-context.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
+
+  # specs/145-contain-implement-retry-chain (FR-005, FR-006): the cycle's
+  # agent, in a job that holds the model credential and a read-only
+  # github.token and nothing that can write -- no App token, no App private
+  # key, no contents: write, and the registry password only in
+  # container.credentials. It reads gate-suite-implement-cycle's verdict for
+  # its prompt instead of running the suite, commits locally, and hands the
+  # commits on as a workspace bundle; implement-publish pushes them and reads
+  # the cycle back. pipeline-repo-token, the read-only credential of a private
+  # pipeline repository, is the one exception: it is given only to the
+  # pipeline checkouts, which do not keep it (data-model.md "Agent job").
+  implement:
+    runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
+    container:
+      image: ${{ inputs.container-image }}
+      credentials: >-
+        ${{
+          (secrets.container-registry-username != '' && secrets.container-registry-password != '')
+            && fromJSON(format('{{"username":{0},"password":{1}}}', toJSON(secrets.container-registry-username), toJSON(secrets.container-registry-password)))
+            || fromJSON('{}')
+        }}
+      # Git safe.directory for the caller's container image -- see clarify.yml.
+      env:
+        GIT_CONFIG_COUNT: "1"
+        GIT_CONFIG_KEY_0: safe.directory
+        GIT_CONFIG_VALUE_0: "*"
+        # The agent runs gates by name inside this container, which has no
+        # Docker. Gate
+        # 62 (verify-gate-62.py) builds an image, so it reads this to skip
+        # there instead of failing (#989);
+        # on a runner with no container it still fails on a missing docker.
+        WC_GATE_SUITE_DOCKERLESS: "true"
+    environment:
+      name: ${{ inputs.environment }}
+      deployment: ${{ inputs.environment-deployment }}
+    concurrency:
+      group: wing-commander-${{ inputs.spec-dir }}
+      cancel-in-progress: false
+    needs: [verify-image-prerequisites, gate-suite-implement-cycle, implement-pre]
+    if: >-
+      !cancelled() &&
+      needs.verify-image-prerequisites.result != 'failure' &&
+      needs.implement-pre.result == 'success' &&
+      needs.implement-pre.outputs.proceed == 'true'
+    permissions:
+      contents: read
+      issues: read
+      # The Bedrock OIDC role (use-bedrock) and "Resolve pipeline ref"'s
+      # fallback.
+      id-token: write
+    # Flags, counts and SHAs only, never prose (#309): the rest travels in the
+    # implement-cycle-agent-context artifact ("Write cycle agent context").
+    outputs:
+      agent-outcome: ${{ steps.cycle.outcome }}
+      agent-ran: ${{ steps.agent-ran-cycle.outputs.ran }}
+      agent-conclusion: ${{ steps.agent-ran-cycle.outputs.conclusion }}
+      agent-started: ${{ steps.agent-ran-cycle.outputs.started }}
+      # Where the branch stood before the agent ran; empty when the closed
+      # lifecycle or the moved record skipped the cycle.
+      base-sha: ${{ steps.base.outputs.base-sha }}
+      # The bundled head, empty when there is nothing to publish.
+      head-sha: ${{ steps.cycle-bundle.outputs.head-sha }}
+      verdict: ${{ steps.cycle-verdict.outputs.verdict }}
+      reported-turns: ${{ steps.cycle-verdict.outputs.reported-turns }}
+      counted-turns: ${{ steps.cycle-verdict.outputs.counted-turns }}
+      over-budget: ${{ steps.cycle-verdict.outputs.over-budget }}
+      ceiling: ${{ steps.cycle-ceiling.outputs.ceiling }}
+      failed-post-agent-step: ${{ steps.failed-step.outputs.step || (steps.pipeline-recheckout-cycle.conclusion == 'failure' && 'Re-checkout pipeline repository (post-agent, cycle)') || (steps.pipeline-rm-cycle.conclusion == 'failure' && 'Remove the agent-writable pipeline checkout (post-agent, cycle)') || '' }}
+    steps:
+      - name: Checkout consumer repository (bootstrap, default token)
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # pin the exact commit, never a branch -- see specs/010-reusable-pipeline/research.md.
+      - name: Resolve pipeline ref
+        id: pipeline-ref
+        env:
+          JOB_WORKFLOW_SHA: ${{ github.job_workflow_sha }}
+          PIPELINE_REF_INPUT: ${{ inputs.pipeline-ref }}
+        run: |
+          ref="${PIPELINE_REF_INPUT:-$JOB_WORKFLOW_SHA}"
+          if [ -z "$ref" ] && [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+            payload=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN"               "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=wing-commander-pipeline-ref"               | jq -r '.value' | cut -d. -f2 | tr '_-' '/+')
+            while [ $(( ${#payload} % 4 )) -ne 0 ]; do payload="$payload="; done
+            ref=$(printf '%s' "$payload" | base64 -d 2>/dev/null | jq -r '.job_workflow_sha // empty' || true)
+          fi
+          if [ -z "$ref" ]; then
+            echo "::error::wing-commander stage: cannot determine the pipeline commit to check out — github.job_workflow_sha is empty and no OIDC token is available. Grant the calling job id-token: write, or set the pipeline-ref input to the same ref as your uses: pin."
+            exit 1
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout pipeline repository (shared composite actions)
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.pipeline-repo }}
+          ref: ${{ steps.pipeline-ref.outputs.ref }}
+          # A private pipeline repository is not readable by the caller's
+          # GITHUB_TOKEN — pipeline-repo-token covers that case (docs/adoption.md).
+          token: ${{ secrets.pipeline-repo-token || github.token }}
+          path: .wing-commander-pipeline
+          persist-credentials: false
+
+      - name: Check lifecycle issue state
+        id: lifecycle-gate
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-lifecycle-gate
+        with:
+          issue-number: ${{ inputs.issue-number }}
+          token: ${{ github.token }}
+
+      - name: Configure AWS credentials for Bedrock
+        if: steps.lifecycle-gate.outputs.is-open == 'true'
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-bedrock-credentials
+        with:
+          use-bedrock: ${{ inputs.use-bedrock }}
+          aws-role-arn: ${{ inputs.aws-role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+
+      # The in-job paths wing-commander-context hands the other agent jobs,
+      # without the App token it mints -- see that composite.
+      - name: Resolve in-job runner paths
+        id: paths
+        run: |
+          echo "runner-temp=$RUNNER_TEMP" >> "$GITHUB_OUTPUT"
+          echo "workspace=$GITHUB_WORKSPACE" >> "$GITHUB_OUTPUT"
+
+      # The spec branch, read with the job's own read-only token, which is
+      # not kept: this job commits and never pushes (spec 145
+      # FR-005, FR-006). clean: false — preserve .wing-commander-pipeline.
+      - name: Checkout spec branch (read-only)
+        if: steps.lifecycle-gate.outputs.is-open == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}
+          token: ${{ github.token }}
+          persist-credentials: false
+          fetch-depth: 0
+          clean: false
+
+      - name: Refuse a branch that tracks .wing-commander-pipeline/
+        id: branch-guard
+        shell: bash
+        if: steps.lifecycle-gate.outputs.is-open == 'true'
+        env:
+          WC_PIPELINE_REF: ${{ steps.pipeline-ref.outputs.ref }}
+        run: |
+          p=.wing-commander-pipeline; want="$(cd "$GITHUB_WORKSPACE" && pwd -P)/$p"
+          if [ -L "$p" ] || [ ! -d "$p" ] || [ -L "$p/.git" ] || [ ! -d "$p/.git" ] || [ "$(git -C "$p" rev-parse --show-toplevel 2>/dev/null)" != "$want" ] || { [[ "${WC_PIPELINE_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "$(git -C "$p" rev-parse HEAD 2>/dev/null)" != "$(git -C "$p" rev-parse --verify -q "${WC_PIPELINE_REF}^{commit}" 2>/dev/null)" ]; }; then rm -rf -- "$p"; echo "::error::wing-commander: $p is no longer the trusted pipeline checkout (a symlink, a missing or replaced .git, or another commit): the branch just checked out replaced it. Removed it so no later step loads branch code from there (#611)."; exit 1; fi
+          git -C "$p" cat-file blob HEAD:.github/scripts/pipeline-checkout-guard.sh | bash -s
+
+      # Stale-folder check (spec 114, T036) -- see clarify.yml. Preflight runs
+      # it here: "Resolve project" would need a token that can comment.
+      - name: Check project folder on the checked-out ref
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && needs.implement-pre.outputs.project != ''
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-preflight
+        with:
+          oauth-token: ${{ secrets.claude-code-oauth-token }}
+          api-key: ${{ secrets.anthropic-api-key }}
+          require-speckit: "true"
+          project: ${{ needs.implement-pre.outputs.project }}
+          use-bedrock: ${{ inputs.use-bedrock }}
+          aws-role-arn: ${{ inputs.aws-role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+
+      # implement-pre released the spec's concurrency group before this job
+      # took it, so another run of the same cycle may have run in between. One
+      # that did moved the recorded iteration: this run then does nothing, as
+      # the idempotency guard would have had it do.
+      - name: Check the cycle is still due
+        id: guard
+        if: steps.lifecycle-gate.outputs.is-open == 'true'
+        env:
+          SPEC_DIR: ${{ needs.implement-pre.outputs.spec-dir }}
+          ADMITTED: ${{ needs.implement-pre.outputs.recorded-iteration }}
+        run: |
+          now=$(jq -r '.iteration // 0' "$SPEC_DIR/spec-meta.json")
+          if [ "$now" = "$ADMITTED" ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "The lifecycle record moved from iteration $ADMITTED while this run waited for its turn: another run built this cycle, so there is nothing to do." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       # The convergence signal is read from the commit range this cycle
       # pushes, so record where the branch stood before the agent ran.
       - name: Record base SHA
@@ -1208,7 +1392,7 @@ jobs:
       # implement agent to run, run deterministically ahead of the agent step
       # so its outcome is known before the agent starts -- in
       # gate-suite-implement-cycle, holding no credential (spec 095), not
-      # here beside the App token. Read only when that job said the suite
+      # here. Read only when that job said the suite
       # was ready, i.e. it was started: from then on the verdict is read
       # fail-closed, so a suite that crashed, hung or uploaded nothing is
       # outcome=fail, red at cycle start, never green. A job that ended
@@ -1290,16 +1474,43 @@ jobs:
           d="wc-gate-suite-eof-$RANDOM$RANDOM$RANDOM"
           printf 'paragraph<<%s\n%s\n%s\n' "$d" "$paragraph" "$d" >> "$GITHUB_OUTPUT"
 
-      # One agent pass runs /speckit-implement then /speckit-converge,
-      # committing directly to the spec branch. continue-on-error so the
-      # deterministic outcome step can inspect the result instead of the job
-      # dying here.
+      - name: Download project paragraph
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.guard.outputs.skip != 'true' && needs.implement-pre.outputs.project != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: implement-pre-context
+          path: ${{ runner.temp }}/implement-pre
+
+      # The project-folder paragraph "Resolve project" built in
+      # implement-pre (spec 114, FR-006). Not tolerated: without it a subfolder agent
+      # would follow the repository root's constitution and skills.
+      - name: Load project paragraph
+        id: project-guidance
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.guard.outputs.skip != 'true' && needs.implement-pre.outputs.project != ''
+        shell: bash
+        run: |
+          f="$RUNNER_TEMP/implement-pre/implement-pre-context.json"
+          if ! jq -e '."project-paragraph" | type == "string" and length > 0' "$f" >/dev/null 2>&1; then
+            echo "::error::implement-pre handed over no project paragraph, so the agent could not be told which project folder it works in."
+            exit 1
+          fi
+          # jq -j, then one newline: the paragraph keeps the blank lines it
+          # opens and closes with.
+          {
+            echo "prompt-paragraph<<WC_PROJECT_GUIDANCE_EOF"
+            jq -j '."project-paragraph"' "$f"
+            echo ""
+            echo "WC_PROJECT_GUIDANCE_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      # pushes: "false" -- implement-publish pushes this agent's commits; the
+      # job holds no credential that could (spec 145 FR-005).
       - name: Compose commit-message guidance (implement.cycle)
         id: commit-guidance-cycle
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-commit-message-guidance
         with:
           scratch-filename: implement-commit-message-cycle.txt
-          pushes: "true"
+          pushes: "false"
 
       - name: Compose tool args (implement.cycle)
         id: tool-args-cycle
@@ -1307,12 +1518,12 @@ jobs:
         with:
           # Gate 12 / T065 class: `gh run view`/`gh run list` were granted
           # here but never referenced by the prompt below, and this step's
-          # GH_TOKEN is the App token, which per docs/setup.md has no
-          # Actions permission — either tool would 403 if the agent ever
-          # reached for it. Dropped rather than re-tokened: every Actions
-          # interaction this stage performs is already owned by the
-          # deterministic dispatch steps further down this job.
-          default-allowed-tools: "Skill,Read,Edit(./**),Edit(/${{ steps.ctx.outputs.runner-temp }}/implement-commit-message-cycle.txt),Edit(/${{ steps.ctx.outputs.runner-temp }}/implement-blocker.json),Glob,Grep,Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(.wing-commander-pipeline/.github/scripts/git_push.py:*),Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*),Bash(git ls-tree:*),Bash(git branch:*),Bash(echo:*),Bash(ls:*),Bash(cat:*),Bash(grep:*),Bash(head:*),Bash(tail:*),Bash(wc:*),Bash(cut:*),Bash(yamllint:*),Bash(actionlint:*),Bash(shellcheck:*),Bash(jq:*),Bash(mkdir:*),Bash(.specify/scripts/bash/check-prerequisites.sh:*),Bash(bash .specify/scripts/bash/check-prerequisites.sh:*),Bash(gh issue view:*),Bash(gh issue comment:*),Bash(git rm:*),Bash(git mv:*),Bash(python .github/scripts/run-local-gates.py:*),Bash(python3 .github/scripts/run-local-gates.py:*),Bash(python .github/scripts/verify-*),Bash(python3 .github/scripts/verify-*)"
+          # token holds no Actions permission — either tool would 403 if the
+          # agent ever reached for it. Every Actions interaction this stage
+          # performs is owned by implement-dispatch's deterministic steps. No
+          # git push, pull, fetch or reset and no gh issue comment (spec 145
+          # FR-005): this job's token only reads.
+          default-allowed-tools: "Skill,Read,Edit(./**),Edit(/${{ steps.paths.outputs.runner-temp }}/implement-commit-message-cycle.txt),Edit(/${{ steps.paths.outputs.runner-temp }}/implement-blocker.json),Glob,Grep,Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*),Bash(git ls-tree:*),Bash(git branch:*),Bash(echo:*),Bash(ls:*),Bash(cat:*),Bash(grep:*),Bash(head:*),Bash(tail:*),Bash(wc:*),Bash(cut:*),Bash(yamllint:*),Bash(actionlint:*),Bash(shellcheck:*),Bash(jq:*),Bash(mkdir:*),Bash(.specify/scripts/bash/check-prerequisites.sh:*),Bash(bash .specify/scripts/bash/check-prerequisites.sh:*),Bash(gh issue view:*),Bash(git rm:*),Bash(git mv:*),Bash(python .github/scripts/run-local-gates.py:*),Bash(python3 .github/scripts/run-local-gates.py:*),Bash(python .github/scripts/verify-*),Bash(python3 .github/scripts/verify-*)"
           default-disallowed-tools: "WebSearch,WebFetch,ScheduleWakeup,Monitor,SendMessage"
           always-deny-tools: "Bash(git log:*),Bash(git diff:*),Bash(git show:*)"
           extra-allowed-tools: ${{ inputs.extra-allowed-tools }}
@@ -1320,7 +1531,7 @@ jobs:
           allowed-tools-override: ${{ inputs.allowed-tools-override }}
           disallowed-tools-override: ${{ inputs.disallowed-tools-override }}
           no-write-paths: ${{ inputs.no-write-paths }}
-          project: ${{ steps.project.outputs.project }}
+          project: ${{ needs.implement-pre.outputs.project }}
           step-label: "implement.cycle"
 
       # The intended budget (inputs.max-turns) keeps its public meaning; the
@@ -1335,40 +1546,35 @@ jobs:
         with:
           intended-turns: ${{ inputs.max-turns }}
 
-      # Containment pre-push hook (spec 114, FR-021) -- see clarify.yml.
-      # The retry agent needs none: it cannot push (implement-retry).
-      - name: Install containment pre-push hook
-        id: containment-hook
-        if: steps.project.outputs.project != ''
-        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-containment
-        with:
-          mode: install-pre-push
-          project: ${{ steps.project.outputs.project }}
-
-      # This step's prompt carries the retry-bound paragraph for the
-      # credential-expiry `git push` signature -- see clarify.yml.
+      # One agent pass runs /speckit-implement then /speckit-converge,
+      # committing to its local copy of the spec branch. continue-on-error so
+      # the deterministic outcome step (implement-publish) can inspect the
+      # result instead of the job dying here.
+      # FR-025 exclusion (specs/071-agent-push-credential): this agent holds
+      # no push credential and is granted no `git push`, so the retry-bound
+      # prompt paragraph does not apply -- implement-publish pushes.
       - name: Implement and converge (cycle)
         id: cycle
         if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.guard.outputs.skip != 'true' && steps.tool-args-cycle.outputs.allowed-tools != ''
         continue-on-error: true
         uses: anthropics/claude-code-action@v1
         env:
-          GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
-          SPECIFY_FEATURE_DIRECTORY: ${{ steps.project.outputs.project && format('{0}/{1}', steps.ctx.outputs.workspace, steps.spec.outputs.spec-dir) || steps.spec.outputs.spec-dir }}
+          GH_TOKEN: ${{ github.token }}
+          SPECIFY_FEATURE_DIRECTORY: ${{ needs.implement-pre.outputs.project && format('{0}/{1}', steps.paths.outputs.workspace, needs.implement-pre.outputs.spec-dir) || needs.implement-pre.outputs.spec-dir }}
           # Spec Kit's project-root override -- see intake.yml.
-          SPECIFY_INIT_DIR: ${{ steps.project.outputs.project && format('{0}/{1}', steps.ctx.outputs.workspace, steps.project.outputs.project) || '' }}
+          SPECIFY_INIT_DIR: ${{ needs.implement-pre.outputs.project && format('{0}/{1}', steps.paths.outputs.workspace, needs.implement-pre.outputs.project) || '' }}
           # subagents forced synchronous, no turn-boundary resume (#1462/#1499) -- see clarify.yml.
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'
         with:
           claude_code_oauth_token: ${{ secrets.claude-code-oauth-token }}
           anthropic_api_key: ${{ secrets.anthropic-api-key }}
           use_bedrock: ${{ inputs.use-bedrock }}
-          github_token: ${{ env.WC_BOT_TOKEN }}
+          github_token: ${{ github.token }}
           # This stage is dispatched by other pipeline stages via
           # GITHUB_TOKEN, so the triggering actor is github-actions[bot];
           # the action rejects bot actors unless allow-listed.
           # the pipeline's own App bot is allow-listed too (bare slug) -- see clarify.yml.
-          allowed_bots: "github-actions,${{ steps.ctx.outputs.bot-slug }}"
+          allowed_bots: "github-actions,${{ needs.implement-pre.outputs.bot-slug }}"
           # Only the validated slug, integer issue number, and integer
           # iteration are interpolated. The spec/plan/tasks content was merged
           # by a maintainer, but is still framed as data, not instructions.
@@ -1378,9 +1584,9 @@ jobs:
             You are the implement/converge stage of this repository's
             spec-driven development pipeline, running build-and-reassess
             cycle ${{ inputs.iteration }}. The approved task list lives in
-            ${{ steps.spec.outputs.spec-dir }}/tasks.md; its lifecycle issue
+            ${{ needs.implement-pre.outputs.spec-dir }}/tasks.md; its lifecycle issue
             is #${{ inputs.issue-number }}. The repo is checked out on the
-            persistent branch ${{ inputs.spec-prefix }}${{ steps.spec.outputs.slug }}.${{ steps.project.outputs.prompt-paragraph }}
+            persistent branch ${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}.${{ steps.project-guidance.outputs.prompt-paragraph }}
 
             ${{ steps.gate-suite-summary-cycle.outputs.paragraph }}
 
@@ -1407,38 +1613,40 @@ jobs:
             "task" (the unchecked task ID, e.g. "T012"), "kind" (one of
             missing-tool, missing-permission, contradictory-spec,
             external-dependency) and "detail" (one line, 1 to 300 characters)
-            to ${{ steps.ctx.outputs.runner-temp }}/implement-blocker.json -- never inside the repository
+            to ${{ steps.paths.outputs.runner-temp }}/implement-blocker.json -- never inside the repository
             or .claude/. It is validated by code; anything malformed is
             ignored. A large or tightly coupled task is not a blocker: build
-            it, or commit and push a working part of it. Commits that touch
+            it, or commit a working part of it. Commits that touch
             only the spec folder do not count as building. A run that ends
             having built nothing, with no valid blocker, counts as failed
             and is retried or stalled; otherwise the next cycle runs.
 
             Steps:
             1. Run the /speckit-implement skill
-               (${{ steps.project.outputs.project && format('{0}/', steps.project.outputs.project) || '' }}.claude/skills/speckit-implement/SKILL.md) for this feature
+               (${{ needs.implement-pre.outputs.project && format('{0}/', needs.implement-pre.outputs.project) || '' }}.claude/skills/speckit-implement/SKILL.md) for this feature
                (SPECIFY_FEATURE_DIRECTORY is already set). Never wait for
-               user input. Commit AND push progress to the current branch as
-               each task phase completes (commit messages prefixed
-               "implement:"); push after every phase — do not defer all
-               pushes to the end, so partial work survives if this run is
-               interrupted (e.g. by the turn budget). Keep building every
-               buildable unchecked task across phases in this one run: a
-               phase checkpoint is a place to push, not a stopping point.
-            2. Update ${{ steps.spec.outputs.spec-dir }}/spec-meta.json to
+               user input. Commit progress to the current branch as each task
+               phase completes (commit messages prefixed "implement:");
+               commit after every phase — only committed work is published,
+               so partial work survives if this run is interrupted (e.g. by
+               the turn budget). Keep building every buildable unchecked
+               task across phases in this one run: a phase checkpoint is a
+               place to commit, not a stopping point.
+            2. Update ${{ needs.implement-pre.outputs.spec-dir }}/spec-meta.json to
                "stage": "implement" and
                "iteration": ${{ inputs.iteration }},
                and commit it (message prefixed "implement:").
             3. Run the /speckit-converge skill
-               (${{ steps.project.outputs.project && format('{0}/', steps.project.outputs.project) || '' }}.claude/skills/speckit-converge/SKILL.md) for this feature.
+               (${{ needs.implement-pre.outputs.project && format('{0}/', needs.implement-pre.outputs.project) || '' }}.claude/skills/speckit-converge/SKILL.md) for this feature.
                If it appends a convergence phase to tasks.md, commit exactly
                that tasks.md change on its own with a message prefixed
                "converge:". If it reports converged (tasks.md unchanged),
                commit nothing further — this workflow's own convergence
                signal is read from tasks.md's checkbox state at the pushed
                tip, not from whether this step committed.
-            4. Push the current branch (${{ inputs.spec-prefix }}${{ steps.spec.outputs.slug }}).
+            4. Do not push. This run holds no write credential: a later job
+               pushes every commit you leave on
+               ${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}.
 
             If, while doing your own task, you notice a defect that is not your
             own task to fix — a gate that cannot fail its subject, a contract
@@ -1471,8 +1679,8 @@ jobs:
             empty array means nothing to report. Then continue your own task
             unchanged.
 
-            Constraints: commit and push ONLY to
-            ${{ inputs.spec-prefix }}${{ steps.spec.outputs.slug }}; open no PRs; never merge or
+            Constraints: commit ONLY to
+            ${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}; open no PRs; never merge or
             approve anything; do not edit files under .github/workflows
             unless the task list explicitly requires it. ${{ steps.commit-guidance-cycle.outputs.guidance }}
 
@@ -1511,7 +1719,7 @@ jobs:
               `SPECIFY_FEATURE_DIRECTORY=... some-script.sh` is denied; the
               variable is already exported for you, so just run the script.
             - The .specify scripts are not executable in this checkout — always
-              invoke them as `bash ${{ steps.project.outputs.project && format('{0}/', steps.project.outputs.project) || '' }}.specify/scripts/bash/<name>.sh ...`.
+              invoke them as `bash ${{ needs.implement-pre.outputs.project && format('{0}/', needs.implement-pre.outputs.project) || '' }}.specify/scripts/bash/<name>.sh ...`.
             - Use bare git verbs from the repo root; `git -C <path> ...` is
               denied.
             - A denied `gh` call is the allowlist refusing it, never an
@@ -1544,14 +1752,8 @@ jobs:
               and never reconstruct an original file to diff warning lists.
             - Tick the tasks.md checkboxes for a whole phase in ONE edit at the end
               of that phase, not one edit per task.
-
-            A `git push` that fails with `remote: Invalid username or token`
-            or `Authentication failed` is a credential problem this
-            pipeline is already handling — retry it at most twice, then
-            commit your work locally if it still fails and continue; do
-            not spend further turns retrying the same push.
           claude_args: |
-            --model ${{ steps.effective-model.outputs.model }}
+            --model ${{ needs.implement-pre.outputs.model }}
             --max-turns ${{ steps.cycle-ceiling.outputs.ceiling }}
             --allowedTools "${{ steps.tool-args-cycle.outputs.allowed-tools }}"
             --disallowedTools "${{ steps.tool-args-cycle.outputs.disallowed-tools }}"
@@ -1574,61 +1776,12 @@ jobs:
           path: .wing-commander-pipeline
           persist-credentials: false
 
-      # !cancelled(), not always() (spec 052, should-fix per maintainer
-      # review of PR #407): a run cancelled during the agent step must not
-      # still perform a network mint and a remote rewrite in the cancel
-      # window -- see clarify.yml.
       - name: Record agent-ran signal (cycle)
         if: "!cancelled() && steps.cycle.outcome != 'skipped' && steps.pipeline-rm-cycle.outcome == 'success' && steps.pipeline-recheckout-cycle.outcome == 'success'"
         id: agent-ran-cycle
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-agent-ran-signal
         with:
           agent-outcome: ${{ steps.cycle.outcome }}
-
-      - name: Re-establish Wing Commander context (post-agent, cycle)
-        id: reestablish-cycle
-        if: "!cancelled() && steps.cycle.outcome != 'skipped' && steps.pipeline-rm-cycle.outcome == 'success' && steps.pipeline-recheckout-cycle.outcome == 'success'"
-        continue-on-error: true
-        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-context
-        with:
-          app-id: ${{ secrets.speckit-app-id }}
-          private-key: ${{ secrets.speckit-app-private-key }}
-
-      - name: Refresh authenticated spec-branch remote (post-agent, cycle)
-        id: refresh-remote-cycle
-        if: "!cancelled() && steps.cycle.outcome != 'skipped' && steps.pipeline-rm-cycle.outcome == 'success' && steps.pipeline-recheckout-cycle.outcome == 'success'"
-        continue-on-error: true
-        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-refresh-remote
-        with:
-          token: ${{ env.WC_BOT_TOKEN }}
-
-      # Containment (spec 114, FR-021) -- see clarify.yml.
-      - name: Check agent changes stay inside the project folder (cycle)
-        id: containment-cycle
-        if: "!cancelled() && steps.cycle.outcome != 'skipped' && steps.pipeline-rm-cycle.outcome == 'success' && steps.pipeline-recheckout-cycle.outcome == 'success' && steps.project.outputs.project != ''"
-        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-containment
-        with:
-          project: ${{ steps.project.outputs.project }}
-          base-sha: ${{ steps.base.outputs.base-sha }}
-          default-branch: ${{ inputs.default-branch }}
-          helpers-dir: ${{ steps.containment-hook.outputs.helpers-dir }}
-
-      # Deterministic rescue for work the agent could not push itself --
-      # runs whether or not a later agent step ever would have carried it
-      # along -- see clarify.yml.
-      - name: Publish stranded commits (post-agent, cycle)
-        id: publish-stranded-cycle
-        if: "!cancelled() && steps.cycle.outcome != 'skipped' && steps.pipeline-rm-cycle.outcome == 'success' && steps.pipeline-recheckout-cycle.outcome == 'success' && steps.containment-cycle.outcome != 'failure'"
-        continue-on-error: true
-        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-publish-stranded-commits
-        with:
-          before-sha: ${{ steps.base.outputs.base-sha }}
-          # spec 095 FR-016/FR-017: an explicit destination, pushed from a shim
-          # repository -- see wing-commander-publish-stranded-commits.
-          push-token: ${{ env.WC_BOT_TOKEN }}
-          push-repo: ${{ github.repository }}
-          branch: ${{ inputs.spec-prefix }}${{ steps.spec.outputs.slug }}
-          project: ${{ steps.project.outputs.project }}
 
       # deterministic, transcript-only verdict -- see specs/037-agent-turn-budget-guard/
       # data-model.md. Guarded like the upload/metrics
@@ -1647,11 +1800,11 @@ jobs:
       # which must still run — the retry and progress-comment copies in their
       # own jobs included — and never as a blanket default; the sites that
       # strand nothing below them keep the hard exit.
-      # "Read back cycle outcome" below is this stage's existing git-state
+      # "Read back cycle outcome" (implement-publish) is this stage's existing git-state
       # stall-detection path (research.md R13) and must still run —
       # including deciding whether the retry fires — regardless of *why* this
       # cycle produced no progress. A hard exit here would kill the job
-      # before that step, before the retry, and before "Consolidate final
+      # before that job, before the retry, and before "Consolidate final
       # outcome" (implement-finish) ever sets final-ok, silently starving the stalled job
       # downstream of the very output it needs to report anything at all.
       # This step still names the reason and still exits 1 (visible as a
@@ -1659,7 +1812,7 @@ jobs:
       # down with it, so the existing retry/stall decision is unchanged.
       # Excludes verdict='exhausted': that verdict alone cannot tell a
       # truncated-but-carried-forward cycle from a genuine no-progress
-      # failure — only "Read back cycle outcome" below knows which, so an
+      # failure — only "Read back cycle outcome" knows which, so an
       # exhausted run's annotation is deferred to "Report exhausted cycle
       # classification (cycle)" after that step runs (FR-013, FR-015).
       - name: Fail loud on non-healthy agent verdict (cycle)
@@ -1692,7 +1845,7 @@ jobs:
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-metrics-summary
         with:
-          model: ${{ steps.effective-model.outputs.model }}
+          model: ${{ needs.implement-pre.outputs.model }}
           max-turns: ${{ inputs.max-turns }}
           ceiling: ${{ steps.cycle-ceiling.outputs.ceiling }}
           run-label: cycle
@@ -1728,9 +1881,280 @@ jobs:
           [ -n "$line" ] || line="**Cost**: metrics unavailable"
           echo "line=$line" >> "$GITHUB_OUTPUT"
 
+      # The cycle's agent's commits, for implement-publish to push. A run
+      # that committed nothing, or that left the checkout on another branch,
+      # publishes nothing, and implement-publish reads the branch back as it stands.
+      - name: Find the cycle's agent's commits
+        id: cycle-head
+        if: "!cancelled() && steps.cycle.outcome != 'skipped' && steps.pipeline-rm-cycle.outcome == 'success' && steps.pipeline-recheckout-cycle.outcome == 'success'"
+        env:
+          BASE_SHA: ${{ steps.base.outputs.base-sha }}
+          BRANCH: ${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}
+        run: |
+          head="$(git rev-parse HEAD)"
+          on="$(git symbolic-ref --quiet --short HEAD || true)"
+          publish=false
+          if [ "$on" != "$BRANCH" ]; then
+            echo "::warning::wing-commander implement stage: the cycle's agent left the checkout on '${on:-a detached HEAD}', not '$BRANCH' -- its commits are not published."
+          elif [ "$head" != "$BASE_SHA" ]; then
+            publish=true
+          else
+            echo "The cycle's agent made no commit; there is nothing to publish." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+
+      - name: Package the cycle's agent's commits
+        id: cycle-bundle
+        if: "!cancelled() && steps.pipeline-rm-cycle.outcome == 'success' && steps.pipeline-recheckout-cycle.outcome == 'success' && steps.cycle-head.outputs.publish == 'true'"
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-gate-bundle
+        with:
+          site: implement-cycle
+          base-sha: ${{ steps.base.outputs.base-sha }}
+
+      # What implement-publish reads of this run besides the job outputs: the
+      # cost line and the first failing gate are text, so they travel in an
+      # artifact (#309), with the agent's blocker record.
+      - name: Write cycle agent context
+        id: agent-context
+        if: "!cancelled() && steps.cycle.outcome != 'skipped'"
+        env:
+          COST_LINE: ${{ steps.cost-line-cycle.outputs.line }}
+          GATE_OUTCOME: ${{ steps.gate-suite-cycle.outputs.reason != 'head_sha mismatch' && steps.gate-suite-cycle.outputs.outcome || '' }}
+          FIRST_FAILURE: ${{ steps.gate-suite-cycle.outputs.reason != 'head_sha mismatch' && steps.gate-suite-cycle.outputs.first-failure || '' }}
+        run: |
+          out="$RUNNER_TEMP/implement-cycle-agent-context"
+          mkdir -p "$out"
+          jq -n --arg cost_line "$COST_LINE" --arg gate_outcome "$GATE_OUTCOME" --arg first_failure "$FIRST_FAILURE" \
+            '{"cost-line": $cost_line, "gate-suite-outcome": $gate_outcome, "gate-suite-first-failure": $first_failure}' \
+            > "$out/implement-cycle-agent-context.json"
+          if [ -f "$RUNNER_TEMP/implement-blocker.json" ] && [ ! -L "$RUNNER_TEMP/implement-blocker.json" ]; then
+            cp -- "$RUNNER_TEMP/implement-blocker.json" "$out/implement-blocker.json"
+          fi
+
+      # continue-on-error: implement-publish reads a missing artifact as a
+      # cycle that recorded no blocker, cost or gate result.
+      - name: Upload cycle agent context
+        if: "!cancelled() && steps.agent-context.outcome == 'success'"
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: implement-cycle-agent-context
+          path: ${{ runner.temp }}/implement-cycle-agent-context
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
+
+      # FR-011: names the specific post-agent step that failed, for the
+      # stalled job to read instead of the generic "a step after it did not
+      # complete" -- see clarify.yml. implement-finish carries the same step
+      # for the progress agent it runs.
+      #
+      # candidates-json lists this job's own hard-failing (non-continue-on-
+      # error) post-agent steps, each read via `.conclusion` -- see
+      # clarify.yml for the single-homed composite. "Fail loud on non-healthy
+      # agent verdict (cycle)" carries continue-on-error (research.md R13, so a non-healthy
+      # verdict never strands the steps that hand the work on) and is
+      # deliberately excluded.
+      - name: Determine failed post-agent step
+        id: failed-step
+        if: "!cancelled() && steps.cycle.outcome != 'skipped' && steps.pipeline-rm-cycle.outcome == 'success' && steps.pipeline-recheckout-cycle.outcome == 'success'"
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-failed-post-agent-step
+        with:
+          candidates-json: >-
+            [
+              {"name": "Remove the agent-writable pipeline checkout (post-agent, cycle)", "conclusion": "${{ steps.pipeline-rm-cycle.conclusion }}"},
+              {"name": "Re-checkout pipeline repository (post-agent, cycle)", "conclusion": "${{ steps.pipeline-recheckout-cycle.conclusion }}"},
+              {"name": "Find the cycle's agent's commits", "conclusion": "${{ steps.cycle-head.conclusion }}"},
+              {"name": "Package the cycle's agent's commits", "conclusion": "${{ steps.cycle-bundle.conclusion }}"}
+            ]
+
+  # specs/145-contain-implement-retry-chain (FR-005, FR-010): pushes the
+  # cycle agent's commits and reads the cycle back from the branch. It holds
+  # the App token and runs no agent code: the commits come from implement's
+  # workspace bundle, accepted only when they are exactly the head that job
+  # reported, and are never executed here. It pushes whatever the agent left
+  # even when the agent job failed after it, and reads the cycle back only when
+  # that job succeeded. It carries the implement jobs' concurrency group and
+  # lifecycle check; implement has no kill switch of its own to re-check.
+  implement-publish:
+    needs: [verify-image-prerequisites, gate-suite-implement-cycle, implement-pre, implement]
+    if: >-
+      !cancelled() &&
+      needs.verify-image-prerequisites.result != 'failure' &&
+      needs.implement-pre.result == 'success' &&
+      needs.implement.outputs.base-sha != ''
+    runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
+    container:
+      image: ${{ inputs.container-image }}
+      credentials: >-
+        ${{
+          (secrets.container-registry-username != '' && secrets.container-registry-password != '')
+            && fromJSON(format('{{"username":{0},"password":{1}}}', toJSON(secrets.container-registry-username), toJSON(secrets.container-registry-password)))
+            || fromJSON('{}')
+        }}
+      # Git safe.directory for the caller's container image -- see clarify.yml.
+      env:
+        GIT_CONFIG_COUNT: "1"
+        GIT_CONFIG_KEY_0: safe.directory
+        GIT_CONFIG_VALUE_0: "*"
+    environment:
+      name: ${{ inputs.environment }}
+      deployment: ${{ inputs.environment-deployment }}
+    concurrency:
+      group: wing-commander-${{ inputs.spec-dir }}
+      cancel-in-progress: false
+    # The App token does the push and the notes; the job's own token only reads.
+    permissions:
+      contents: read
+      issues: read
+      id-token: write
+    # The cycle's own readings. implement-finish combines them with the
+    # retry's into the outputs the later jobs act on, and the stalled job
+    # falls back to these when implement-finish never ran. Flags, counts,
+    # ids and SHAs only, never prose (#309) -- see implement-finish.
+    outputs:
+      # 'true' when a cycle ran and was read back.
+      cycle-read: ${{ steps.cycle-context.outcome == 'success' && 'true' || '' }}
+      # The head the escalation retry starts from; empty when none is due
+      # ("Record retry base SHA").
+      retry-base-sha: ${{ steps.retry-base.outputs.base-sha }}
+      commits-published: ${{ steps.publish-stranded-cycle.outputs.commits-published }}
+      push-ok: ${{ steps.publish-stranded-cycle.outputs.push-ok }}
+      failed-post-agent-step: ${{ (steps.restore.conclusion == 'failure' && 'Restore the agent''s commits') || (steps.commits-guard.conclusion == 'failure' && 'Refuse a branch that tracks .wing-commander-pipeline/ (cycle commits)') || (steps.containment-cycle.conclusion == 'failure' && 'Check agent changes stay inside the project folder (cycle)') || (steps.upload-cycle-context.conclusion == 'failure' && 'Upload cycle context') || '' }}
+    steps:
+      - name: Checkout consumer repository (bootstrap, default token)
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # pin the exact commit, never a branch -- see specs/010-reusable-pipeline/research.md.
+      - name: Resolve pipeline ref
+        id: pipeline-ref
+        env:
+          JOB_WORKFLOW_SHA: ${{ github.job_workflow_sha }}
+          PIPELINE_REF_INPUT: ${{ inputs.pipeline-ref }}
+        run: |
+          ref="${PIPELINE_REF_INPUT:-$JOB_WORKFLOW_SHA}"
+          if [ -z "$ref" ] && [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+            payload=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN"               "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=wing-commander-pipeline-ref"               | jq -r '.value' | cut -d. -f2 | tr '_-' '/+')
+            while [ $(( ${#payload} % 4 )) -ne 0 ]; do payload="$payload="; done
+            ref=$(printf '%s' "$payload" | base64 -d 2>/dev/null | jq -r '.job_workflow_sha // empty' || true)
+          fi
+          if [ -z "$ref" ]; then
+            echo "::error::wing-commander stage: cannot determine the pipeline commit to check out — github.job_workflow_sha is empty and no OIDC token is available. Grant the calling job id-token: write, or set the pipeline-ref input to the same ref as your uses: pin."
+            exit 1
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout pipeline repository (shared composite actions)
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ inputs.pipeline-repo }}
+          ref: ${{ steps.pipeline-ref.outputs.ref }}
+          token: ${{ secrets.pipeline-repo-token || github.token }}
+          path: .wing-commander-pipeline
+          persist-credentials: false
+
+      - name: Check lifecycle issue state
+        id: lifecycle-gate
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-lifecycle-gate
+        with:
+          issue-number: ${{ inputs.issue-number }}
+          token: ${{ github.token }}
+
+      # require-verdict: "false" -- the cycle-start verdict judged the head
+      # before this agent ran, and informs its prompt only; the published head
+      # is gated by gate-suite-implement-post before anything converges.
+      - name: Decide whether to publish the cycle
+        id: publish-guard
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-publish-guard
+        with:
+          is-open: ${{ steps.lifecycle-gate.outputs.is-open }}
+          require-verdict: "false"
+          job-label: implement-publish
+
+      - name: Wing Commander context
+        id: ctx
+        if: steps.lifecycle-gate.outputs.is-open == 'true'
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-context
+        with:
+          app-id: ${{ secrets.speckit-app-id }}
+          private-key: ${{ secrets.speckit-app-private-key }}
+
+      # clean: false — preserve .wing-commander-pipeline (see implement-pre).
+      - name: Checkout spec branch as wing-commander-bot
+        if: steps.lifecycle-gate.outputs.is-open == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}
+          token: ${{ env.WC_BOT_TOKEN }}
+          fetch-depth: 0
+          clean: false
+
+      - name: Refuse a branch that tracks .wing-commander-pipeline/
+        id: branch-guard
+        shell: bash
+        if: steps.lifecycle-gate.outputs.is-open == 'true'
+        env:
+          WC_PIPELINE_REF: ${{ steps.pipeline-ref.outputs.ref }}
+        run: |
+          p=.wing-commander-pipeline; want="$(cd "$GITHUB_WORKSPACE" && pwd -P)/$p"
+          if [ -L "$p" ] || [ ! -d "$p" ] || [ -L "$p/.git" ] || [ ! -d "$p/.git" ] || [ "$(git -C "$p" rev-parse --show-toplevel 2>/dev/null)" != "$want" ] || { [[ "${WC_PIPELINE_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "$(git -C "$p" rev-parse HEAD 2>/dev/null)" != "$(git -C "$p" rev-parse --verify -q "${WC_PIPELINE_REF}^{commit}" 2>/dev/null)" ]; }; then rm -rf -- "$p"; echo "::error::wing-commander: $p is no longer the trusted pipeline checkout (a symlink, a missing or replaced .git, or another commit): the branch just checked out replaced it. Removed it so no later step loads branch code from there (#611)."; exit 1; fi
+          git -C "$p" cat-file blob HEAD:.github/scripts/pipeline-checkout-guard.sh | bash -s
+
+      - name: Restore the agent's commits
+        id: restore
+        if: steps.publish-guard.outputs.proceed == 'true' && needs.implement.outputs.head-sha != ''
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-gate-bundle
+        with:
+          mode: restore
+          site: implement-cycle
+          expected-head-sha: ${{ needs.implement.outputs.head-sha }}
+          branch: ${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}
+
+      # The restore checked the agent's head out at the workspace root -- the
+      # same guard as after the checkout above.
+      - name: Refuse a branch that tracks .wing-commander-pipeline/ (cycle commits)
+        id: commits-guard
+        shell: bash
+        if: steps.restore.outcome == 'success'
+        env:
+          WC_PIPELINE_REF: ${{ steps.pipeline-ref.outputs.ref }}
+        run: |
+          p=.wing-commander-pipeline; want="$(cd "$GITHUB_WORKSPACE" && pwd -P)/$p"
+          if [ -L "$p" ] || [ ! -d "$p" ] || [ -L "$p/.git" ] || [ ! -d "$p/.git" ] || [ "$(git -C "$p" rev-parse --show-toplevel 2>/dev/null)" != "$want" ] || { [[ "${WC_PIPELINE_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "$(git -C "$p" rev-parse HEAD 2>/dev/null)" != "$(git -C "$p" rev-parse --verify -q "${WC_PIPELINE_REF}^{commit}" 2>/dev/null)" ]; }; then rm -rf -- "$p"; echo "::error::wing-commander: $p is no longer the trusted pipeline checkout (a symlink, a missing or replaced .git, or another commit): the branch just checked out replaced it. Removed it so no later step loads branch code from there (#611)."; exit 1; fi
+          git -C "$p" cat-file blob HEAD:.github/scripts/pipeline-checkout-guard.sh | bash -s
+
+      # Containment (spec 114, FR-021) -- see clarify.yml. No helpers-dir: no
+      # agent ran in this job, and the retry agent could push no other branch.
+      - name: Check agent changes stay inside the project folder (cycle)
+        id: containment-cycle
+        if: steps.commits-guard.outcome == 'success' && needs.implement-pre.outputs.project != ''
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-containment
+        with:
+          project: ${{ needs.implement-pre.outputs.project }}
+          base-sha: ${{ needs.implement.outputs.base-sha }}
+          default-branch: ${{ inputs.default-branch }}
+
+      # The cycle's one push: its agent holds no credential to push with. A
+      # refused push is push-ok=false, never a failed job, and the read-back
+      # below then finds a branch that did not advance.
+      - name: Publish stranded commits (post-agent, cycle)
+        id: publish-stranded-cycle
+        if: steps.commits-guard.outcome == 'success' && steps.containment-cycle.outcome != 'failure'
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-publish-stranded-commits
+        with:
+          before-sha: ${{ needs.implement.outputs.base-sha }}
+          # spec 095 FR-016/FR-017: an explicit destination, pushed from a shim
+          # repository -- see wing-commander-publish-stranded-commits.
+          push-token: ${{ env.WC_BOT_TOKEN }}
+          push-repo: ${{ github.repository }}
+          branch: ${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}
+          project: ${{ needs.implement-pre.outputs.project }}
+
       # over-budget is observability, not failure (FR-017) -- see clarify.yml.
       - name: Report over-budget agent run (cycle)
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.cycle.outcome != 'skipped' && steps.cycle-verdict.outputs.verdict == 'healthy' && steps.cycle-verdict.outputs.over-budget == 'true'
+        if: steps.publish-guard.outputs.proceed == 'true' && needs.implement.outputs.verdict == 'healthy' && needs.implement.outputs.over-budget == 'true'
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-callout
         with:
@@ -1739,11 +2163,41 @@ jobs:
           kind: info
           summary: "The implement cycle used its full intended turn budget."
           body: >-
-            Counted ${{ steps.cycle-verdict.outputs.counted-turns }} of an
+            Counted ${{ needs.implement.outputs.counted-turns }} of an
             intended ${{ inputs.max-turns }} turns. The run continued and
             finished successfully — the runaway ceiling
-            (${{ steps.cycle-ceiling.outputs.ceiling }}) is the only hard
+            (${{ needs.implement.outputs.ceiling }}) is the only hard
             stop; this is an observability note, not a failure.
+
+      # What the agent job could not put in a job output (#309): the cost line,
+      # the first failing gate, and the agent's blocker record.
+      # continue-on-error: a cycle whose artifact is missing recorded none.
+      - name: Download cycle agent context
+        if: steps.publish-guard.outputs.proceed == 'true' && needs.implement.result == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: implement-cycle-agent-context
+          path: ${{ runner.temp }}/implement-cycle-agent
+
+      - name: Load cycle agent context
+        id: agent-context
+        if: steps.publish-guard.outputs.proceed == 'true' && needs.implement.result == 'success'
+        shell: bash
+        run: |
+          set -uo pipefail
+          f="$RUNNER_TEMP/implement-cycle-agent/implement-cycle-agent-context.json"
+          for k in cost-line gate-suite-outcome gate-suite-first-failure; do
+            d="wc-cycle-agent-eof-$RANDOM$RANDOM$RANDOM"
+            printf '%s<<%s\n%s\n%s\n' "$k" "$d" "$(jq -r --arg k "$k" '.[$k] // ""' "$f" 2>/dev/null || true)" "$d" >> "$GITHUB_OUTPUT"
+          done
+
+      - name: Download project paragraph
+        if: steps.publish-guard.outputs.proceed == 'true' && needs.implement.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: implement-pre-context
+          path: ${{ runner.temp }}/implement-pre
 
       # Failure detection + convergence signal, all deterministic (no agent
       # turns): the attempt "completed" only if the action exited zero AND
@@ -1769,12 +2223,12 @@ jobs:
       # composite (#340, Gate 61); the read-back compares its outputs.
       - name: Read spec-meta.json from the spec branch (cycle)
         id: meta-cycle
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.guard.outputs.skip != 'true'
+        if: steps.publish-guard.outputs.proceed == 'true' && needs.implement.result == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-spec-meta
         with:
           spec-prefix: ${{ inputs.spec-prefix }}
-          slug: ${{ steps.spec.outputs.slug }}
-          spec-dir: ${{ steps.spec.outputs.spec-dir }}
+          slug: ${{ needs.implement-pre.outputs.slug }}
+          spec-dir: ${{ needs.implement-pre.outputs.spec-dir }}
 
       # FR-001/FR-002/FR-007 (spec 059): the checkbox-count composite is the
       # one home (research.md D2) the convergence signal and the FR-010a
@@ -1786,29 +2240,29 @@ jobs:
       - name: Fetch spec branch for checkbox count (cycle)
         id: fetch-checkbox-cycle
         shell: bash
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.guard.outputs.skip != 'true'
+        if: steps.publish-guard.outputs.proceed == 'true' && needs.implement.result == 'success'
         env:
-          SLUG: ${{ steps.spec.outputs.slug }}
+          SLUG: ${{ needs.implement-pre.outputs.slug }}
           SPEC_PREFIX: ${{ inputs.spec-prefix }}
         run: |
           git fetch origin "+refs/heads/${SPEC_PREFIX}$SLUG:refs/remotes/origin/${SPEC_PREFIX}$SLUG"
 
       - name: Count tasks.md checkboxes at base (cycle)
         id: checkbox-base-cycle
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.guard.outputs.skip != 'true'
+        if: steps.publish-guard.outputs.proceed == 'true' && needs.implement.result == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tasks-checkbox-count
         with:
-          ref: ${{ steps.base.outputs.base-sha }}
-          path: ${{ steps.spec.outputs.spec-dir }}/tasks.md
+          ref: ${{ needs.implement.outputs.base-sha }}
+          path: ${{ needs.implement-pre.outputs.spec-dir }}/tasks.md
           gate-suite-ready: ${{ needs.gate-suite-implement-cycle.outputs.ready == 'true' && 'true' || 'false' }}
 
       - name: Count tasks.md checkboxes at tip (cycle)
         id: checkbox-tip-cycle
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.guard.outputs.skip != 'true'
+        if: steps.publish-guard.outputs.proceed == 'true' && needs.implement.result == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tasks-checkbox-count
         with:
-          ref: origin/${{ inputs.spec-prefix }}${{ steps.spec.outputs.slug }}
-          path: ${{ steps.spec.outputs.spec-dir }}/tasks.md
+          ref: origin/${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}
+          path: ${{ needs.implement-pre.outputs.spec-dir }}/tasks.md
           gate-suite-ready: ${{ needs.gate-suite-implement-cycle.outputs.ready == 'true' && 'true' || 'false' }}
 
       # specs/090-stage-write-boundary (FR-006): classifies the tip's own
@@ -1820,7 +2274,7 @@ jobs:
       # work.
       - name: Classify write-boundary tasks (cycle)
         id: write-boundary-cycle
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.guard.outputs.skip != 'true'
+        if: steps.publish-guard.outputs.proceed == 'true' && needs.implement.result == 'success'
         # continue-on-error (PR #836 review, item 9): a classifier crash
         # must not skip "Read back cycle outcome" below, which uses the
         # implicit success() gate -- the composite's own inner-step
@@ -1832,8 +2286,8 @@ jobs:
         with:
           unchecked-items: ${{ steps.checkbox-tip-cycle.outputs.impl-unchecked-items }}
           no-write-paths: ${{ inputs.no-write-paths }}
-          spec-dir: ${{ steps.spec.outputs.spec-dir }}
-          tasks-path: ${{ steps.spec.outputs.spec-dir }}/tasks.md
+          spec-dir: ${{ needs.implement-pre.outputs.spec-dir }}
+          tasks-path: ${{ needs.implement-pre.outputs.spec-dir }}/tasks.md
 
       # specs/117-implement-stall-handoff (FR-005): validates the agent's
       # optional blocker record and hands back the stop-rule script that
@@ -1847,40 +2301,36 @@ jobs:
         # blocker", and "Read back cycle outcome" falls back when
         # decide-script is empty.
         continue-on-error: true
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.guard.outputs.skip != 'true'
+        if: steps.publish-guard.outputs.proceed == 'true' && needs.implement.result == 'success'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-implement-outcome
         with:
-          blocker-path: ${{ steps.ctx.outputs.runner-temp }}/implement-blocker.json
-          ref: origin/${{ inputs.spec-prefix }}${{ steps.spec.outputs.slug }}
-          path: ${{ steps.spec.outputs.spec-dir }}/tasks.md
-          meta-ref: ${{ steps.base.outputs.base-sha }}
+          blocker-path: ${{ steps.ctx.outputs.runner-temp }}/implement-cycle-agent/implement-blocker.json
+          ref: origin/${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}
+          path: ${{ needs.implement-pre.outputs.spec-dir }}/tasks.md
+          meta-ref: ${{ needs.implement.outputs.base-sha }}
 
-      # FR-008 (spec 052): the WC_BOT_TOKEN relay above keeps every step
-      # after each agent step credentialed. The agent step's OWN push
-      # credential while it is still running is covered separately --
-      # specs/071-agent-push-credential's "Publish stranded commits
-      # (post-agent, cycle)" step above carries to the branch any commit the
-      # agent could not push itself, and implement-retry-publish does so for
-      # the retry agent, which never pushes -- see docs/architecture.md's
-      # "Identity & chaining" section.
+      # Read from the branch itself, after "Publish stranded commits
+      # (post-agent, cycle)" above carried the agent's commits there: neither
+      # the cycle's agent nor the retry's pushes anything -- see
+      # docs/architecture.md's "Identity & chaining" section.
       - name: Read back cycle outcome
         id: outcome
         shell: bash
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.guard.outputs.skip != 'true'
+        if: steps.publish-guard.outputs.proceed == 'true' && needs.implement.result == 'success'
         env:
-          SLUG: ${{ steps.spec.outputs.slug }}
-          SPEC_DIR: ${{ steps.spec.outputs.spec-dir }}
+          SLUG: ${{ needs.implement-pre.outputs.slug }}
+          SPEC_DIR: ${{ needs.implement-pre.outputs.spec-dir }}
           ITERATION: ${{ inputs.iteration }}
-          BASE_SHA: ${{ steps.base.outputs.base-sha }}
+          BASE_SHA: ${{ needs.implement.outputs.base-sha }}
           DEFAULT_BRANCH: ${{ inputs.default-branch }}
-          CYCLE_RESULT: ${{ steps.cycle.outcome }}
+          CYCLE_RESULT: ${{ needs.implement.outputs.agent-outcome }}
           META_IDENTITY_OK: ${{ steps.meta-cycle.outputs.identity-ok }}
           META_STAGE: ${{ steps.meta-cycle.outputs.stage }}
           META_ITERATION: ${{ steps.meta-cycle.outputs.iteration }}
-          VERDICT: ${{ steps.cycle-verdict.outputs.verdict }}
+          VERDICT: ${{ needs.implement.outputs.verdict }}
           # Turns used: the verdict composite's reading of the transcript's
           # .num_turns (digits only), not a jq copy of its own.
-          TURNS_REPORTED: ${{ steps.cycle-verdict.outputs.reported-turns }}
+          TURNS_REPORTED: ${{ needs.implement.outputs.reported-turns }}
           SPEC_PREFIX: ${{ inputs.spec-prefix }}
           CHECKED_BASE: ${{ steps.checkbox-base-cycle.outputs.checked-count }}
           CHECKED_TIP: ${{ steps.checkbox-tip-cycle.outputs.checked-count }}
@@ -1902,7 +2352,7 @@ jobs:
           # Ids earlier cycles dropped (spec-meta.json's dropped_task_ids at
           # the cycle base) -- see wing-commander-implement-outcome.
           CARRIED_DROPPED_IDS: ${{ steps.blocker-cycle.outputs.carried-dropped-ids }}
-          MAX_ITERATIONS: ${{ steps.cap.outputs.max }}
+          MAX_ITERATIONS: ${{ needs.implement-pre.outputs.max }}
           BLOCKER_VALID: ${{ steps.blocker-cycle.outputs.blocker-valid }}
           BLOCKER_TEXT: ${{ steps.blocker-cycle.outputs.blocker-text }}
           DECIDE_SCRIPT: ${{ steps.blocker-cycle.outputs.decide-script }}
@@ -2145,13 +2595,13 @@ jobs:
       - name: Record cycle outcome for watchdog (cycle)
         id: cycle-outcome-artifact
         shell: bash
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.guard.outputs.skip != 'true'
+        if: steps.publish-guard.outputs.proceed == 'true' && needs.implement.result == 'success'
         continue-on-error: true
         env:
           CONVERGED: ${{ steps.outcome.outputs.converged }}
           HANDOFF: ${{ steps.outcome.outputs.handoff }}
-          GATE_OUTCOME: ${{ steps.gate-suite-cycle.outputs.reason != 'head_sha mismatch' && steps.gate-suite-cycle.outputs.outcome || 'skipped' }}
-          FIRST_FAILURE: ${{ steps.gate-suite-cycle.outputs.reason != 'head_sha mismatch' && steps.gate-suite-cycle.outputs.first-failure || '' }}
+          GATE_OUTCOME: ${{ steps.agent-context.outputs.gate-suite-outcome || 'skipped' }}
+          FIRST_FAILURE: ${{ steps.agent-context.outputs.gate-suite-first-failure }}
         run: |
           set -uo pipefail
           outcome="$GATE_OUTCOME"
@@ -2168,7 +2618,7 @@ jobs:
             > "$RUNNER_TEMP/wing-commander-cycle-outcome-cycle.json"
 
       - name: Upload cycle outcome artifact (cycle)
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.guard.outputs.skip != 'true'
+        if: steps.publish-guard.outputs.proceed == 'true' && needs.implement.result == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
@@ -2177,7 +2627,7 @@ jobs:
           if-no-files-found: warn
 
       # Deferred verdict annotation for an exhausted run (FR-013, FR-015) —
-      # see "Fail loud on non-healthy agent verdict (cycle)" above, which
+      # see "Fail loud on non-healthy agent verdict (cycle)" (implement), which
       # skips this classification entirely. Now that "Read back cycle
       # outcome" has run, truncated vs. genuinely-failed is known: a
       # carried-forward cycle gets a green step and a ::notice:: naming the
@@ -2186,10 +2636,9 @@ jobs:
       # unconditional annotation already showed for every exhausted run.
       - name: Report exhausted cycle classification (cycle)
         if: >-
-          always() && steps.cycle.outcome != 'skipped' &&
-          steps.cycle-verdict.outputs.verdict == 'exhausted' &&
-          steps.lifecycle-gate.outputs.is-open == 'true' &&
-          steps.guard.outputs.skip != 'true'
+          always() && steps.publish-guard.outputs.proceed == 'true' &&
+          needs.implement.result == 'success' &&
+          needs.implement.outputs.verdict == 'exhausted'
         continue-on-error: true
         env:
           TRUNCATED: ${{ steps.outcome.outputs.truncated }}
@@ -2215,19 +2664,19 @@ jobs:
       # built nothing: that one is retried on the same model, with the failed
       # attempt's account to read ("Stage the failed attempt's account
       # (retry)") — and when
-      # the cycle's agent never started (agent-ran-cycle started=false, e.g.
+      # the cycle's agent never started (agent-started=false, e.g.
       # an image missing unzip): the retry runs on the same image and would
       # fail its setup the same way.
       - name: Record retry base SHA
         id: retry-base
         if: >-
-          steps.lifecycle-gate.outputs.is-open == 'true' &&
-          steps.guard.outputs.skip != 'true' &&
+          steps.publish-guard.outputs.proceed == 'true' &&
+          needs.implement.result == 'success' &&
           steps.outcome.outputs.ok == 'false' &&
-          (steps.effective-model.outputs.model != inputs.escalation-model || steps.outcome.outputs.built-nothing == 'true') &&
-          steps.agent-ran-cycle.outputs.started != 'false'
+          (needs.implement-pre.outputs.model != inputs.escalation-model || steps.outcome.outputs.built-nothing == 'true') &&
+          needs.implement.outputs.agent-started != 'false'
         env:
-          SLUG: ${{ steps.spec.outputs.slug }}
+          SLUG: ${{ needs.implement-pre.outputs.slug }}
           SPEC_PREFIX: ${{ inputs.spec-prefix }}
         run: |
           git fetch origin "+refs/heads/${SPEC_PREFIX}$SLUG:refs/remotes/origin/${SPEC_PREFIX}$SLUG"
@@ -2240,7 +2689,7 @@ jobs:
       # cycle's values as it did when it ran in this job.
       - name: Write cycle context
         id: cycle-context
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.guard.outputs.skip != 'true'
+        if: steps.publish-guard.outputs.proceed == 'true' && needs.implement.result == 'success'
         env:
           CTX_OK: ${{ steps.outcome.outputs.ok }}
           CTX_BUILT_NOTHING: ${{ steps.outcome.outputs.built-nothing }}
@@ -2256,12 +2705,11 @@ jobs:
           CTX_CYCLE_OUTCOME: ${{ steps.outcome.outputs.cycle-outcome }}
           CTX_DROPPED_IDS: ${{ steps.outcome.outputs.dropped-ids }}
           CTX_DROPPED_KNOWN: ${{ steps.outcome.outputs.dropped-known }}
-          COST_LINE: ${{ steps.cost-line-cycle.outputs.line }}
+          COST_LINE: ${{ steps.agent-context.outputs.cost-line }}
           BUILDABLE_UNCHECKED: ${{ steps.checkbox-tip-cycle.outputs.buildable-unchecked-count }}
-          PROJECT_PARAGRAPH: ${{ steps.project.outputs.prompt-paragraph }}
         run: |
           jq -n \
-            --arg project_paragraph "$PROJECT_PARAGRAPH" \
+            --slurpfile pre "$RUNNER_TEMP/implement-pre/implement-pre-context.json" \
             --arg ok "$CTX_OK" \
             --arg built_nothing "$CTX_BUILT_NOTHING" \
             --arg truncated "$CTX_TRUNCATED" \
@@ -2278,7 +2726,7 @@ jobs:
             --arg dropped_known "$CTX_DROPPED_KNOWN" \
             --arg cost_line "$COST_LINE" \
             --arg buildable "$BUILDABLE_UNCHECKED" \
-            '{"ok": $ok, "built-nothing": $built_nothing, "truncated": $truncated, "converged": $converged, "progressed": $progressed, "handoff": $handoff, "remaining": $remaining, "routed": $routed, "write-boundary-findings-json": $write_boundary_findings_json, "reason": $reason, "stall-comment": $stall_comment, "cycle-outcome": $cycle_outcome, "dropped-ids": $dropped_ids, "dropped-known": $dropped_known, "cost-line": $cost_line, "buildable-unchecked-count": $buildable, "project-paragraph": $project_paragraph}' \
+            '{"ok": $ok, "built-nothing": $built_nothing, "truncated": $truncated, "converged": $converged, "progressed": $progressed, "handoff": $handoff, "remaining": $remaining, "routed": $routed, "write-boundary-findings-json": $write_boundary_findings_json, "reason": $reason, "stall-comment": $stall_comment, "cycle-outcome": $cycle_outcome, "dropped-ids": $dropped_ids, "dropped-known": $dropped_known, "cost-line": $cost_line, "buildable-unchecked-count": $buildable, "project-paragraph": $pre[0]."project-paragraph"}' \
             > "$RUNNER_TEMP/implement-cycle-context.json"
 
       # `overwrite: true` -- see "Upload stall diagnostics" below in this
@@ -2295,44 +2743,6 @@ jobs:
           overwrite: true
           retention-days: 90
 
-      # Deferred to the job's last steps, one per agent-step chain -- see
-      # clarify.yml's copy of this note (review-step-gating skill, spec 052
-      # self-review after the maintainer review of PR #407). Each is a
-      # no-op unless its own chain actually ran (the !cancelled() guard
-      # below, mirroring each chain's own agent-outcome != 'skipped' test).
-      - name: Determine post-agent credential status (cycle)
-        id: credential-status-cycle
-        if: "!cancelled() && steps.cycle.outcome != 'skipped' && steps.pipeline-rm-cycle.outcome == 'success' && steps.pipeline-recheckout-cycle.outcome == 'success'"
-        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-post-agent-credential-status
-        with:
-          mint-outcome: ${{ steps.reestablish-cycle.outcome }}
-          refresh-outcome: ${{ steps.refresh-remote-cycle.outcome }}
-
-      # FR-011: names the specific post-agent step that failed, for the
-      # stalled job to read instead of the generic "a step after it did not
-      # complete" -- see clarify.yml. implement-finish carries the same step
-      # for the progress agent it runs.
-      #
-      # candidates-json lists this job's own hard-failing (non-continue-on-
-      # error) post-agent steps, each read via `.conclusion` -- see
-      # clarify.yml for the single-homed composite. "Fail loud on non-healthy
-      # agent verdict (cycle)" and "Report exhausted cycle classification
-      # (cycle)" carry continue-on-error (research.md R13, so a non-healthy or
-      # exhausted verdict never strands the retry logic below it) and are
-      # deliberately excluded.
-      - name: Determine failed post-agent step
-        id: failed-step
-        if: "!cancelled() && steps.cycle.outcome != 'skipped' && steps.pipeline-rm-cycle.outcome == 'success' && steps.pipeline-recheckout-cycle.outcome == 'success'"
-        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-failed-post-agent-step
-        with:
-          candidates-json: >-
-            [
-              {"name": "Remove the agent-writable pipeline checkout (post-agent, cycle)", "conclusion": "${{ steps.pipeline-rm-cycle.conclusion }}"},
-              {"name": "Re-checkout pipeline repository (post-agent, cycle)", "conclusion": "${{ steps.pipeline-recheckout-cycle.conclusion }}"},
-              {"name": "Check agent changes stay inside the project folder (cycle)", "conclusion": "${{ steps.containment-cycle.conclusion }}"},
-              {"name": "Upload cycle context", "conclusion": "${{ steps.upload-cycle-context.conclusion }}"}
-            ]
-
   # specs/145-contain-implement-retry-chain (FR-001, FR-002): the gate suite
   # the escalation retry starts from, on the head the failed cycle pushed --
   # the unchanged head when that cycle pushed nothing. It ran inside the
@@ -2342,12 +2752,12 @@ jobs:
   # lifecycle's failed cycle). implement-retry reads the verdict for its
   # agent's prompt and never runs the suite. Budget as gate-suite-implement-cycle.
   gate-suite-implement-retry:
-    needs: [verify-image-prerequisites, implement]
+    needs: [verify-image-prerequisites, implement-publish]
     if: >-
       !cancelled() &&
       needs.verify-image-prerequisites.result != 'failure' &&
-      needs.implement.result == 'success' &&
-      needs.implement.outputs.retry-base-sha != ''
+      needs.implement-publish.result == 'success' &&
+      needs.implement-publish.outputs.retry-base-sha != ''
     runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
     # The retry leg's fixed budget (spec 145 FR-008): suite 25 min < step 30
     # < job 45, so a slow suite ends as a fail verdict naming the retry-leg
@@ -2464,16 +2874,15 @@ jobs:
   # container.credentials. It reads gate-suite-implement-retry's verdict for
   # its prompt instead of running the suite, commits locally, and hands the
   # commits on as a workspace bundle; implement-retry-publish pushes them.
-  # A private pipeline repository is not readable with this job's token
-  # (pipeline-repo-token stays out of a job that runs an agent), so such an
-  # adopter gets no retry and the stall notice says so (docs/adoption.md).
+  # pipeline-repo-token is given only to the pipeline checkouts -- see the
+  # implement job.
   implement-retry:
-    needs: [verify-image-prerequisites, implement, gate-suite-implement-retry]
+    needs: [verify-image-prerequisites, implement-pre, implement-publish, gate-suite-implement-retry]
     if: >-
       !cancelled() &&
       needs.verify-image-prerequisites.result != 'failure' &&
-      needs.implement.result == 'success' &&
-      needs.implement.outputs.retry-base-sha != ''
+      needs.implement-publish.result == 'success' &&
+      needs.implement-publish.outputs.retry-base-sha != ''
     runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
     container:
       image: ${{ inputs.container-image }}
@@ -2542,13 +2951,12 @@ jobs:
           fi
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
-      # Only the job's own read-only token -- see gate-suite-implement-cycle.
       - name: Checkout pipeline repository (shared composite actions)
         uses: actions/checkout@v7
         with:
           repository: ${{ inputs.pipeline-repo }}
           ref: ${{ steps.pipeline-ref.outputs.ref }}
-          token: ${{ github.token }}
+          token: ${{ secrets.pipeline-repo-token || github.token }}
           path: .wing-commander-pipeline
           persist-credentials: false
 
@@ -2582,7 +2990,7 @@ jobs:
         if: steps.lifecycle-gate.outputs.is-open == 'true'
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.spec-prefix }}${{ needs.implement.outputs.slug }}
+          ref: ${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}
           token: ${{ github.token }}
           persist-credentials: false
           fetch-depth: 0
@@ -2602,13 +3010,13 @@ jobs:
       # Stale-folder check (spec 114, T036) -- see clarify.yml. Preflight runs
       # it here: "Resolve project" would need a token that can comment.
       - name: Check project folder on the checked-out ref (retry)
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && needs.implement.outputs.project != ''
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && needs.implement-pre.outputs.project != ''
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-preflight
         with:
           oauth-token: ${{ secrets.claude-code-oauth-token }}
           api-key: ${{ secrets.anthropic-api-key }}
           require-speckit: "true"
-          project: ${{ needs.implement.outputs.project }}
+          project: ${{ needs.implement-pre.outputs.project }}
           use-bedrock: ${{ inputs.use-bedrock }}
           aws-role-arn: ${{ inputs.aws-role-arn }}
           aws-region: ${{ inputs.aws-region }}
@@ -2720,7 +3128,7 @@ jobs:
           allowed-tools-override: ${{ inputs.allowed-tools-override }}
           disallowed-tools-override: ${{ inputs.disallowed-tools-override }}
           no-write-paths: ${{ inputs.no-write-paths }}
-          project: ${{ needs.implement.outputs.project }}
+          project: ${{ needs.implement-pre.outputs.project }}
           step-label: "implement.retry"
 
       - name: Compute agent turn ceiling (retry)
@@ -2754,7 +3162,7 @@ jobs:
       # would follow the repository root's constitution and skills.
       - name: Load project paragraph (retry)
         id: project-guidance
-        if: steps.lifecycle-gate.outputs.is-open == 'true' && needs.implement.outputs.project != ''
+        if: steps.lifecycle-gate.outputs.is-open == 'true' && needs.implement-pre.outputs.project != ''
         shell: bash
         run: |
           f="$RUNNER_TEMP/implement-cycle/implement-cycle-context.json"
@@ -2810,9 +3218,9 @@ jobs:
         uses: anthropics/claude-code-action@v1
         env:
           GH_TOKEN: ${{ github.token }}
-          SPECIFY_FEATURE_DIRECTORY: ${{ needs.implement.outputs.project && format('{0}/{1}', steps.paths.outputs.workspace, needs.implement.outputs.spec-dir) || needs.implement.outputs.spec-dir }}
+          SPECIFY_FEATURE_DIRECTORY: ${{ needs.implement-pre.outputs.project && format('{0}/{1}', steps.paths.outputs.workspace, needs.implement-pre.outputs.spec-dir) || needs.implement-pre.outputs.spec-dir }}
           # Spec Kit's project-root override -- see intake.yml.
-          SPECIFY_INIT_DIR: ${{ needs.implement.outputs.project && format('{0}/{1}', steps.paths.outputs.workspace, needs.implement.outputs.project) || '' }}
+          SPECIFY_INIT_DIR: ${{ needs.implement-pre.outputs.project && format('{0}/{1}', steps.paths.outputs.workspace, needs.implement-pre.outputs.project) || '' }}
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'
         with:
           claude_code_oauth_token: ${{ secrets.claude-code-oauth-token }}
@@ -2821,7 +3229,7 @@ jobs:
           github_token: ${{ github.token }}
           # See the cycle step above.
           # the pipeline's own App bot is allow-listed too (bare slug) -- see clarify.yml.
-          allowed_bots: "github-actions,${{ needs.implement.outputs.bot-slug }}"
+          allowed_bots: "github-actions,${{ needs.implement-pre.outputs.bot-slug }}"
           # the settled anchor rule for gate_or_artifact/file_path the
           # prompt below states -- see clarify.yml.
           prompt: |
@@ -2830,9 +3238,9 @@ jobs:
             cycle ${{ inputs.iteration }} after a failed attempt (some work
             from that attempt may already be committed — take the branch as
             you find it). The approved task list lives in
-            ${{ needs.implement.outputs.spec-dir }}/tasks.md; its lifecycle issue
+            ${{ needs.implement-pre.outputs.spec-dir }}/tasks.md; its lifecycle issue
             is #${{ inputs.issue-number }}. The repo is checked out on the
-            persistent branch ${{ inputs.spec-prefix }}${{ needs.implement.outputs.slug }}.${{ steps.project-guidance.outputs.prompt-paragraph }}
+            persistent branch ${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}.${{ steps.project-guidance.outputs.prompt-paragraph }}
 
             ${{ steps.gate-suite-summary-retry.outputs.paragraph }}
 
@@ -2880,7 +3288,7 @@ jobs:
             1. The branch is checked out at its pushed state. Start from it:
                do not fetch, pull, reset or switch branches.
             2. Run the /speckit-implement skill
-               (${{ needs.implement.outputs.project && format('{0}/', needs.implement.outputs.project) || '' }}.claude/skills/speckit-implement/SKILL.md) for this feature
+               (${{ needs.implement-pre.outputs.project && format('{0}/', needs.implement-pre.outputs.project) || '' }}.claude/skills/speckit-implement/SKILL.md) for this feature
                (SPECIFY_FEATURE_DIRECTORY is already set). Never wait for
                user input. Commit progress to the current branch as each task
                phase completes (commit messages prefixed "implement:");
@@ -2889,12 +3297,12 @@ jobs:
                the turn budget). Keep building every buildable unchecked
                task across phases in this one run: a phase checkpoint is a
                place to commit, not a stopping point.
-            3. Update ${{ needs.implement.outputs.spec-dir }}/spec-meta.json to
+            3. Update ${{ needs.implement-pre.outputs.spec-dir }}/spec-meta.json to
                "stage": "implement" and
                "iteration": ${{ inputs.iteration }},
                and commit it (message prefixed "implement:").
             4. Run the /speckit-converge skill
-               (${{ needs.implement.outputs.project && format('{0}/', needs.implement.outputs.project) || '' }}.claude/skills/speckit-converge/SKILL.md) for this feature.
+               (${{ needs.implement-pre.outputs.project && format('{0}/', needs.implement-pre.outputs.project) || '' }}.claude/skills/speckit-converge/SKILL.md) for this feature.
                If it appends a convergence phase to tasks.md, commit exactly
                that tasks.md change on its own with a message prefixed
                "converge:". If it reports converged (tasks.md unchanged),
@@ -2903,7 +3311,7 @@ jobs:
                tip, not from whether this step committed.
             5. Do not push. This run holds no write credential: a later job
                pushes every commit you leave on
-               ${{ inputs.spec-prefix }}${{ needs.implement.outputs.slug }}.
+               ${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}.
 
             If, while doing your own task, you notice a defect that is not your
             own task to fix — a gate that cannot fail its subject, a contract
@@ -2937,7 +3345,7 @@ jobs:
             unchanged.
 
             Constraints: commit ONLY to
-            ${{ inputs.spec-prefix }}${{ needs.implement.outputs.slug }}; open no PRs; never merge or
+            ${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}; open no PRs; never merge or
             approve anything; do not edit files under .github/workflows
             unless the task list explicitly requires it. ${{ steps.commit-guidance-retry.outputs.guidance }}
 
@@ -2976,7 +3384,7 @@ jobs:
               `SPECIFY_FEATURE_DIRECTORY=... some-script.sh` is denied; the
               variable is already exported for you, so just run the script.
             - The .specify scripts are not executable in this checkout — always
-              invoke them as `bash ${{ needs.implement.outputs.project && format('{0}/', needs.implement.outputs.project) || '' }}.specify/scripts/bash/<name>.sh ...`.
+              invoke them as `bash ${{ needs.implement-pre.outputs.project && format('{0}/', needs.implement-pre.outputs.project) || '' }}.specify/scripts/bash/<name>.sh ...`.
             - Use bare git verbs from the repo root; `git -C <path> ...` is
               denied.
             - A denied `gh` call is the allowlist refusing it, never an
@@ -3029,7 +3437,7 @@ jobs:
         with:
           repository: ${{ inputs.pipeline-repo }}
           ref: ${{ steps.pipeline-ref.outputs.ref }}
-          token: ${{ github.token }}
+          token: ${{ secrets.pipeline-repo-token || github.token }}
           path: .wing-commander-pipeline
           persist-credentials: false
 
@@ -3131,7 +3539,7 @@ jobs:
         if: "!cancelled() && steps.retry.outcome != 'skipped' && steps.pipeline-rm-retry.outcome == 'success' && steps.pipeline-recheckout-retry.outcome == 'success'"
         env:
           BASE_SHA: ${{ steps.retry-base.outputs.base-sha }}
-          BRANCH: ${{ inputs.spec-prefix }}${{ needs.implement.outputs.slug }}
+          BRANCH: ${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}
         run: |
           head="$(git rev-parse HEAD)"
           on="$(git symbolic-ref --quiet --short HEAD || true)"
@@ -3198,11 +3606,11 @@ jobs:
   # here. It carries the implement job's concurrency group and lifecycle
   # check; implement has no kill switch of its own to re-check.
   implement-retry-publish:
-    needs: [verify-image-prerequisites, implement, implement-retry]
+    needs: [verify-image-prerequisites, implement-pre, implement-publish, implement-retry]
     if: >-
       !cancelled() &&
       needs.verify-image-prerequisites.result != 'failure' &&
-      needs.implement.result == 'success' &&
+      needs.implement-publish.result == 'success' &&
       needs.implement-retry.outputs.head-sha != ''
     runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
     container:
@@ -3299,7 +3707,7 @@ jobs:
         if: steps.lifecycle-gate.outputs.is-open == 'true'
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.spec-prefix }}${{ needs.implement.outputs.slug }}
+          ref: ${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}
           token: ${{ env.WC_BOT_TOKEN }}
           fetch-depth: 0
           clean: false
@@ -3323,7 +3731,7 @@ jobs:
           mode: restore
           site: implement-retry
           expected-head-sha: ${{ needs.implement-retry.outputs.head-sha }}
-          branch: ${{ inputs.spec-prefix }}${{ needs.implement.outputs.slug }}
+          branch: ${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}
 
       # The restore checked the agent's head out at the workspace root -- the
       # same guard as after the checkout above.
@@ -3341,10 +3749,10 @@ jobs:
       # agent ran in this job, and the retry agent could push no other branch.
       - name: Check agent changes stay inside the project folder (retry)
         id: containment-retry
-        if: steps.publish-guard.outputs.proceed == 'true' && needs.implement.outputs.project != ''
+        if: steps.publish-guard.outputs.proceed == 'true' && needs.implement-pre.outputs.project != ''
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-containment
         with:
-          project: ${{ needs.implement.outputs.project }}
+          project: ${{ needs.implement-pre.outputs.project }}
           base-sha: ${{ needs.implement-retry.outputs.base-sha }}
           default-branch: ${{ inputs.default-branch }}
 
@@ -3361,8 +3769,8 @@ jobs:
           # repository -- see wing-commander-publish-stranded-commits.
           push-token: ${{ env.WC_BOT_TOKEN }}
           push-repo: ${{ github.repository }}
-          branch: ${{ inputs.spec-prefix }}${{ needs.implement.outputs.slug }}
-          project: ${{ needs.implement.outputs.project }}
+          branch: ${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}
+          project: ${{ needs.implement-pre.outputs.project }}
 
   # specs/145-contain-implement-retry-chain: what the implement job did after
   # its retry, moved here so it can wait for the retry's own jobs. Runs once
@@ -3372,12 +3780,12 @@ jobs:
   # record. Holds the App token; its one agent is the read-only progress
   # composer, and it never runs the suite or a retry.
   implement-finish:
-    needs: [verify-image-prerequisites, gate-suite-implement-cycle, implement, implement-retry, implement-retry-publish]
+    needs: [verify-image-prerequisites, gate-suite-implement-cycle, implement-pre, implement, implement-publish, implement-retry, implement-retry-publish]
     if: >-
       !cancelled() &&
       needs.verify-image-prerequisites.result != 'failure' &&
-      needs.implement.result == 'success' &&
-      needs.implement.outputs.cycle-read == 'true'
+      needs.implement-publish.result == 'success' &&
+      needs.implement-publish.outputs.cycle-read == 'true'
     runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
     container:
       image: ${{ inputs.container-image }}
@@ -3419,8 +3827,8 @@ jobs:
     outputs:
       final-ok: ${{ steps.final.outputs.ok }}
       final-tier: ${{ steps.final.outputs.tier }}
-      slug: ${{ needs.implement.outputs.slug }}
-      spec-dir: ${{ needs.implement.outputs.spec-dir }}
+      slug: ${{ needs.implement-pre.outputs.slug }}
+      spec-dir: ${{ needs.implement-pre.outputs.spec-dir }}
       converged: ${{ steps.final.outputs.converged }}
       # specs/133-post-agent-gate-verdict: the cycle's own tasks-only reading
       # and the values the post-agent gate job's `if:` and its reader need.
@@ -3432,7 +3840,7 @@ jobs:
       # The validated iteration cap ("Resolve iteration cap"), a bare
       # integer: implement-dispatch's decide step reads it here, never off
       # the prose-carrying dispatch context.
-      max: ${{ needs.implement.outputs.max }}
+      max: ${{ needs.implement-pre.outputs.max }}
       # The exact head this cycle left on the spec branch (branch-advance's
       # own after-SHA); empty when that step could not read it, which the
       # verdict reader then fails closed on.
@@ -3457,18 +3865,18 @@ jobs:
       # setup reports 'false' after a cycle agent that ran and pushed (code review of
       # #1239).
       agent-started: ${{ (needs.implement-retry.outputs.agent-started == 'true' || needs.implement.outputs.agent-started == 'true') && 'true' || needs.implement-retry.outputs.agent-started || needs.implement.outputs.agent-started }}
-      credential-refresh-ok: ${{ steps.credential-status-progress.outputs.ok || needs.implement.outputs.credential-refresh-ok }}
+      credential-refresh-ok: ${{ steps.credential-status-progress.outputs.ok }}
       # Retry/cycle only, and both from the same chain: the retry's pair
       # when it published commits, else the cycle's when that did, else
       # most-recent-wins as agent-conclusion above. A retry whose agent
       # never started publishes nothing (empty, or a count of 0), which must
       # not hide the commits the cycle published (code review of #1239).
-      commits-published: ${{ (needs.implement-retry-publish.outputs.commits-published != '' && needs.implement-retry-publish.outputs.commits-published != '0') && needs.implement-retry-publish.outputs.commits-published || (needs.implement.outputs.commits-published != '' && needs.implement.outputs.commits-published != '0') && needs.implement.outputs.commits-published || needs.implement-retry-publish.outputs.commits-published || needs.implement.outputs.commits-published }}
-      push-ok: ${{ (needs.implement-retry-publish.outputs.commits-published != '' && needs.implement-retry-publish.outputs.commits-published != '0') && needs.implement-retry-publish.outputs.push-ok || (needs.implement.outputs.commits-published != '' && needs.implement.outputs.commits-published != '0') && needs.implement.outputs.push-ok || needs.implement-retry-publish.outputs.push-ok || needs.implement.outputs.push-ok }}
+      commits-published: ${{ (needs.implement-retry-publish.outputs.commits-published != '' && needs.implement-retry-publish.outputs.commits-published != '0') && needs.implement-retry-publish.outputs.commits-published || (needs.implement-publish.outputs.commits-published != '' && needs.implement-publish.outputs.commits-published != '0') && needs.implement-publish.outputs.commits-published || needs.implement-retry-publish.outputs.commits-published || needs.implement-publish.outputs.commits-published }}
+      push-ok: ${{ (needs.implement-retry-publish.outputs.commits-published != '' && needs.implement-retry-publish.outputs.commits-published != '0') && needs.implement-retry-publish.outputs.push-ok || (needs.implement-publish.outputs.commits-published != '' && needs.implement-publish.outputs.commits-published != '0') && needs.implement-publish.outputs.push-ok || needs.implement-retry-publish.outputs.push-ok || needs.implement-publish.outputs.push-ok }}
       # Record-only (not read by the stall path): 'true' when ANY chain
       # that ran failed/could not refresh, even one a later chain healed.
       agent-any-failure: ${{ (steps.agent-ran-progress.outputs.conclusion == 'failure' || needs.implement-retry.outputs.agent-conclusion == 'failure' || needs.implement.outputs.agent-conclusion == 'failure') && 'true' || 'false' }}
-      credential-any-refresh-failure: ${{ (steps.credential-status-progress.outputs.ok == 'false' || needs.implement.outputs.credential-refresh-ok == 'false') && 'true' || 'false' }}
+      credential-any-refresh-failure: ${{ steps.credential-status-progress.outputs.ok == 'false' && 'true' || 'false' }}
       # Fallback for a failed truncation-record guard -- see clarify.yml.
       failed-post-agent-step: ${{ steps.failed-step.outputs.step || (steps.record-truncation-commit.conclusion == 'failure' && 'Record the truncation commit') || (steps.truncation-guard.conclusion == 'failure' && 'Refuse a branch that tracks .wing-commander-pipeline/ (truncation record)') || '' }}
     steps:
@@ -3544,7 +3952,7 @@ jobs:
         if: steps.lifecycle-gate.outputs.is-open == 'true'
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.spec-prefix }}${{ needs.implement.outputs.slug }}
+          ref: ${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}
           token: ${{ env.WC_BOT_TOKEN }}
           fetch-depth: 0
           clean: false
@@ -3656,8 +4064,8 @@ jobs:
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-spec-meta
         with:
           spec-prefix: ${{ inputs.spec-prefix }}
-          slug: ${{ needs.implement.outputs.slug }}
-          spec-dir: ${{ needs.implement.outputs.spec-dir }}
+          slug: ${{ needs.implement-pre.outputs.slug }}
+          spec-dir: ${{ needs.implement-pre.outputs.spec-dir }}
 
       # Mirrors the cycle arm's checkbox-count composite calls above
       # (FR-007) — the retry's own base per FR-010a "own base"
@@ -3667,7 +4075,7 @@ jobs:
         shell: bash
         if: steps.lifecycle-gate.outputs.is-open == 'true' && (needs.implement-retry.outputs.agent-outcome == 'success' || needs.implement-retry.outputs.agent-outcome == 'failure')
         env:
-          SLUG: ${{ needs.implement.outputs.slug }}
+          SLUG: ${{ needs.implement-pre.outputs.slug }}
           SPEC_PREFIX: ${{ inputs.spec-prefix }}
         run: |
           git fetch origin "+refs/heads/${SPEC_PREFIX}$SLUG:refs/remotes/origin/${SPEC_PREFIX}$SLUG"
@@ -3678,7 +4086,7 @@ jobs:
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tasks-checkbox-count
         with:
           ref: ${{ needs.implement-retry.outputs.base-sha }}
-          path: ${{ needs.implement.outputs.spec-dir }}/tasks.md
+          path: ${{ needs.implement-pre.outputs.spec-dir }}/tasks.md
           gate-suite-ready: ${{ needs.gate-suite-implement-cycle.outputs.ready == 'true' && 'true' || 'false' }}
 
       - name: Count tasks.md checkboxes at tip (retry)
@@ -3686,8 +4094,8 @@ jobs:
         if: steps.lifecycle-gate.outputs.is-open == 'true' && (needs.implement-retry.outputs.agent-outcome == 'success' || needs.implement-retry.outputs.agent-outcome == 'failure')
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tasks-checkbox-count
         with:
-          ref: origin/${{ inputs.spec-prefix }}${{ needs.implement.outputs.slug }}
-          path: ${{ needs.implement.outputs.spec-dir }}/tasks.md
+          ref: origin/${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}
+          path: ${{ needs.implement-pre.outputs.spec-dir }}/tasks.md
           gate-suite-ready: ${{ needs.gate-suite-implement-cycle.outputs.ready == 'true' && 'true' || 'false' }}
 
       # specs/090-stage-write-boundary (FR-006): mirrors the cycle arm's
@@ -3702,8 +4110,8 @@ jobs:
         with:
           unchecked-items: ${{ steps.checkbox-tip-retry.outputs.impl-unchecked-items }}
           no-write-paths: ${{ inputs.no-write-paths }}
-          spec-dir: ${{ needs.implement.outputs.spec-dir }}
-          tasks-path: ${{ needs.implement.outputs.spec-dir }}/tasks.md
+          spec-dir: ${{ needs.implement-pre.outputs.spec-dir }}
+          tasks-path: ${{ needs.implement-pre.outputs.spec-dir }}/tasks.md
 
       # specs/117-implement-stall-handoff (FR-005): mirrors the cycle arm's
       # blocker validation above -- see "Validate implement blocker (cycle)".
@@ -3715,8 +4123,8 @@ jobs:
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-implement-outcome
         with:
           blocker-path: ${{ steps.ctx.outputs.runner-temp }}/implement-retry/implement-blocker.json
-          ref: origin/${{ inputs.spec-prefix }}${{ needs.implement.outputs.slug }}
-          path: ${{ needs.implement.outputs.spec-dir }}/tasks.md
+          ref: origin/${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}
+          path: ${{ needs.implement-pre.outputs.spec-dir }}/tasks.md
           meta-ref: ${{ needs.implement.outputs.base-sha }}
 
       - name: Read back retry outcome
@@ -3724,8 +4132,8 @@ jobs:
         shell: bash
         if: steps.lifecycle-gate.outputs.is-open == 'true' && (needs.implement-retry.outputs.agent-outcome == 'success' || needs.implement-retry.outputs.agent-outcome == 'failure')
         env:
-          SLUG: ${{ needs.implement.outputs.slug }}
-          SPEC_DIR: ${{ needs.implement.outputs.spec-dir }}
+          SLUG: ${{ needs.implement-pre.outputs.slug }}
+          SPEC_DIR: ${{ needs.implement-pre.outputs.spec-dir }}
           ITERATION: ${{ inputs.iteration }}
           BASE_SHA: ${{ needs.implement-retry.outputs.base-sha }}
           DEFAULT_BRANCH: ${{ inputs.default-branch }}
@@ -3758,7 +4166,7 @@ jobs:
           # The retry's base already carries the primary attempt's tasks.md
           # edits, so the ids the primary dropped are carried too.
           CARRIED_DROPPED_IDS: ${{ steps.blocker-retry.outputs.carried-dropped-ids }} ${{ steps.outcome.outputs.dropped-ids }}
-          MAX_ITERATIONS: ${{ needs.implement.outputs.max }}
+          MAX_ITERATIONS: ${{ needs.implement-pre.outputs.max }}
           BLOCKER_VALID: ${{ steps.blocker-retry.outputs.blocker-valid }}
           BLOCKER_TEXT: ${{ steps.blocker-retry.outputs.blocker-text }}
           DECIDE_SCRIPT: ${{ steps.blocker-retry.outputs.decide-script }}
@@ -4017,7 +4425,7 @@ jobs:
           PRIMARY_PROGRESSED: ${{ steps.outcome.outputs.progressed }}
           PRIMARY_HANDOFF: ${{ steps.outcome.outputs.handoff }}
           PRIMARY_REMAINING: ${{ steps.outcome.outputs.remaining }}
-          PRIMARY_TIER: ${{ needs.implement.outputs.model }}
+          PRIMARY_TIER: ${{ needs.implement-pre.outputs.model }}
           PRIMARY_ROUTED: ${{ steps.outcome.outputs.routed }}
           PRIMARY_WRITE_BOUNDARY_FINDINGS_JSON: ${{ steps.outcome.outputs.write-boundary-findings-json }}
           RETRY_OK: ${{ steps.retry-outcome.outputs.ok }}
@@ -4039,7 +4447,7 @@ jobs:
           RETRY_DROPPED_IDS: ${{ steps.retry-outcome.outputs.dropped-ids }}
           RETRY_DROPPED_KNOWN: ${{ steps.retry-outcome.outputs.dropped-known }}
           ESCALATION_MODEL: ${{ inputs.escalation-model }}
-          RETRY_DUE: ${{ needs.implement.outputs.retry-base-sha != '' && 'true' || 'false' }}
+          RETRY_DUE: ${{ needs.implement-publish.outputs.retry-base-sha != '' && 'true' || 'false' }}
           RETRY_JOB_RESULT: ${{ needs.implement-retry.result }}
           RETRY_HEAD: ${{ needs.implement-retry.outputs.head-sha }}
           RETRY_PUBLISH_RESULT: ${{ needs.implement-retry-publish.result }}
@@ -4179,7 +4587,7 @@ jobs:
           enabled: ${{ inputs.findings-filing-enabled }}
           channel-mode: fenced-block
           execution-output-path: ${{ steps.final.outputs.last-transcript }}
-          spec-dir: ${{ needs.implement.outputs.spec-dir }}
+          spec-dir: ${{ needs.implement-pre.outputs.spec-dir }}
           run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           lifecycle-issue-number: ${{ inputs.issue-number }}
           label-prefix: ${{ inputs.findings-label-prefix }}
@@ -4200,7 +4608,7 @@ jobs:
           enabled: ${{ inputs.findings-filing-enabled }}
           channel-mode: fenced-block
           execution-output-path: ${{ steps.final.outputs.built-nothing-cycle-transcript }}
-          spec-dir: ${{ needs.implement.outputs.spec-dir }}
+          spec-dir: ${{ needs.implement-pre.outputs.spec-dir }}
           run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           lifecycle-issue-number: ${{ inputs.issue-number }}
           label-prefix: ${{ inputs.findings-label-prefix }}
@@ -4216,7 +4624,7 @@ jobs:
           enabled: ${{ inputs.findings-filing-enabled }}
           channel-mode: fenced-block
           execution-output-path: ${{ steps.final.outputs.built-nothing-retry-transcript }}
-          spec-dir: ${{ needs.implement.outputs.spec-dir }}
+          spec-dir: ${{ needs.implement-pre.outputs.spec-dir }}
           run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           lifecycle-issue-number: ${{ inputs.issue-number }}
           label-prefix: ${{ inputs.findings-label-prefix }}
@@ -4242,7 +4650,7 @@ jobs:
       # own position and continue-on-error safety net.
       - name: Route out-of-boundary tasks
         id: route-out-of-boundary
-        if: ${{ !cancelled() && steps.final.outcome == 'success' && !(steps.final.outputs.ok != 'true' && steps.final.outputs.built-nothing != 'true') && steps.final.outputs.truncated != 'true' && steps.final.outputs.write-boundary-findings-json != '[]' && !(steps.final.outputs.built-nothing != 'true' && steps.final.outputs.routed != 'true' && steps.final.outputs.handoff != 'true' && fromJSON(inputs.iteration) < fromJSON(needs.implement.outputs.max)) }}
+        if: ${{ !cancelled() && steps.final.outcome == 'success' && !(steps.final.outputs.ok != 'true' && steps.final.outputs.built-nothing != 'true') && steps.final.outputs.truncated != 'true' && steps.final.outputs.write-boundary-findings-json != '[]' && !(steps.final.outputs.built-nothing != 'true' && steps.final.outputs.routed != 'true' && steps.final.outputs.handoff != 'true' && fromJSON(inputs.iteration) < fromJSON(needs.implement-pre.outputs.max)) }}
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-stage-findings
         with:
@@ -4259,7 +4667,7 @@ jobs:
           channel-mode: structured-array
           findings-json: ${{ steps.final.outputs.write-boundary-findings-json }}
           finding-kind: routed-task
-          spec-dir: ${{ needs.implement.outputs.spec-dir }}
+          spec-dir: ${{ needs.implement-pre.outputs.spec-dir }}
           run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           lifecycle-issue-number: ${{ inputs.issue-number }}
           label-prefix: ${{ inputs.write-boundary-label-prefix }}
@@ -4439,15 +4847,15 @@ jobs:
           prompt: |
             You are the progress reporter for the implement/converge stage of
             this repository's spec-driven development pipeline. Cycle
-            ${{ inputs.iteration }} for ${{ needs.implement.outputs.spec-dir }}
-            just completed on branch ${{ inputs.spec-prefix }}${{ needs.implement.outputs.slug }};
+            ${{ inputs.iteration }} for ${{ needs.implement-pre.outputs.spec-dir }}
+            just completed on branch ${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }};
             converged=${{ steps.final.outputs.converged }} (converged=true
             means finalize is next; converged=false means another cycle or,
             at the iteration cap, a non-converged finalize).
 
             Inspect the cycle's commits with:
-              python3 -I .wing-commander-pipeline/.github/scripts/git_read.py log --oneline ${{ needs.implement.outputs.base-sha }}..origin/${{ inputs.spec-prefix }}${{ needs.implement.outputs.slug }}
-              python3 -I .wing-commander-pipeline/.github/scripts/git_read.py diff --stat ${{ needs.implement.outputs.base-sha }} origin/${{ inputs.spec-prefix }}${{ needs.implement.outputs.slug }}
+              python3 -I .wing-commander-pipeline/.github/scripts/git_read.py log --oneline ${{ needs.implement.outputs.base-sha }}..origin/${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}
+              python3 -I .wing-commander-pipeline/.github/scripts/git_read.py diff --stat ${{ needs.implement.outputs.base-sha }} origin/${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}
             (plain `git` is denied; that script runs only git log, diff
             and show).
 
@@ -4549,7 +4957,7 @@ jobs:
           GH_TOKEN: ${{ env.WC_BOT_TOKEN }}
           ISSUE: ${{ inputs.issue-number }}
           ITERATION: ${{ inputs.iteration }}
-          CHANGES_URL: ${{ github.server_url }}/${{ github.repository }}/compare/${{ needs.implement.outputs.base-sha }}...${{ inputs.spec-prefix }}${{ needs.implement.outputs.slug }}
+          CHANGES_URL: ${{ github.server_url }}/${{ github.repository }}/compare/${{ needs.implement.outputs.base-sha }}...${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           # The cycle's (or, when the retry ran, the retry's) cost line —
           # via env, never inlined, because it starts `$<digit>` (#272).
@@ -4720,8 +5128,8 @@ jobs:
         id: record-truncation-commit
         if: steps.lifecycle-gate.outputs.is-open == 'true'
         env:
-          SLUG: ${{ needs.implement.outputs.slug }}
-          SPEC_DIR: ${{ needs.implement.outputs.spec-dir }}
+          SLUG: ${{ needs.implement-pre.outputs.slug }}
+          SPEC_DIR: ${{ needs.implement-pre.outputs.spec-dir }}
           SPEC_PREFIX: ${{ inputs.spec-prefix }}
           TRUNCATED: ${{ steps.final.outputs.truncated }}
           TIER: ${{ steps.final.outputs.tier }}
@@ -4822,7 +5230,7 @@ jobs:
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-hardened-push
         with:
-          branch: ${{ inputs.spec-prefix }}${{ needs.implement.outputs.slug }}
+          branch: ${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}
           token: ${{ env.WC_BOT_TOKEN }}
           expected-head-sha: ${{ steps.record-truncation-commit.outputs.head-sha }}
 
@@ -4869,7 +5277,7 @@ jobs:
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-branch-advance
         with:
-          branch: ${{ inputs.spec-prefix }}${{ needs.implement.outputs.slug }}
+          branch: ${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}
           before-sha: ${{ needs.implement.outputs.base-sha }}
           before-sha-available: ${{ needs.implement.outputs.base-sha != '' }}
 
@@ -4887,7 +5295,7 @@ jobs:
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-metrics-summary
         with:
           transcript-path: ${{ runner.temp }}/wing-commander-no-transcript.json
-          model: ${{ needs.implement.outputs.model }}
+          model: ${{ needs.implement-pre.outputs.model }}
           stage: implement
           spec-dir: ${{ inputs.spec-dir }}
           spec-issue: ${{ inputs.issue-number }}
@@ -4895,7 +5303,7 @@ jobs:
           run-label: branch advance
           step-index: '3'
           record-path: ${{ runner.temp }}/wing-commander-metrics-record-branch-advance.json
-          branch: ${{ inputs.spec-prefix }}${{ needs.implement.outputs.slug }}
+          branch: ${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}
           before-sha: ${{ needs.implement.outputs.base-sha }}
           before-sha-available: ${{ needs.implement.outputs.base-sha != '' }}
           after-sha: ${{ steps.branch-advance.outputs.after-sha }}
@@ -4978,7 +5386,7 @@ jobs:
         id: dispatch-context
         if: steps.lifecycle-gate.outputs.is-open == 'true' && steps.final.outputs.ok == 'true'
         env:
-          MAX: ${{ needs.implement.outputs.max }}
+          MAX: ${{ needs.implement-pre.outputs.max }}
           TRUNCATED_COUNT: ${{ steps.record-truncation.outputs.count }}
           REASON: ${{ steps.final.outputs.reason }}
           STALL_COMMENT: ${{ steps.final.outputs.stall-comment }}
@@ -5737,17 +6145,23 @@ jobs:
   # no notice. The retry's own jobs are not listed: implement-finish runs
   # whatever they did and names it in the stall reason.
   stalled:
-    needs: [verify-image-prerequisites, implement, implement-finish, implement-dispatch]
+    needs: [verify-image-prerequisites, implement-pre, implement, implement-publish, implement-finish, implement-dispatch]
     if: |
       needs.verify-image-prerequisites.result != 'failure' &&
       !cancelled() &&
-      ( needs.implement.result == 'failure' ||
-        needs.implement.result == 'skipped' ||
+      ( needs.implement-pre.result == 'failure' ||
+        needs.implement-pre.result == 'skipped' ||
+        needs.implement.result == 'failure' ||
+        needs.implement.result == 'cancelled' ||
+        ( needs.implement-pre.outputs.proceed == 'true' &&
+          needs.implement.result == 'skipped' ) ||
+        needs.implement-publish.result == 'failure' ||
+        needs.implement-publish.result == 'cancelled' ||
         needs.implement-finish.result == 'failure' ||
         needs.implement-finish.result == 'cancelled' ||
         needs.implement-dispatch.result == 'failure' ||
         needs.implement-finish.outputs.final-ok == 'false' ) &&
-      needs.implement.outputs.refusal-reason == ''
+      needs.implement-pre.outputs.refusal-reason == ''
     runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
     container:
       image: ${{ inputs.container-image }}
@@ -5865,7 +6279,7 @@ jobs:
         if: needs.implement-finish.outputs.final-ok == 'false'
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.spec-prefix }}${{ needs.implement.outputs.slug }}
+          ref: ${{ inputs.spec-prefix }}${{ needs.implement-pre.outputs.slug }}
           token: ${{ steps.ctx.outputs.token }}
           fetch-depth: 0
           clean: false
@@ -5884,8 +6298,8 @@ jobs:
       - name: Mark lifecycle record stalled
         if: needs.implement-finish.outputs.final-ok == 'false'
         env:
-          SPEC_DIR: ${{ needs.implement.outputs.spec-dir }}
-          SLUG: ${{ needs.implement.outputs.slug }}
+          SPEC_DIR: ${{ needs.implement-pre.outputs.spec-dir }}
+          SLUG: ${{ needs.implement-pre.outputs.slug }}
           BOT_SLUG: ${{ steps.ctx.outputs.bot-slug }}
           ITERATION: ${{ inputs.iteration }}
         run: |
@@ -5927,8 +6341,8 @@ jobs:
         if: always() && steps.ctx.outcome == 'success' && steps.stalled-guard.outcome == 'success' && needs.implement-finish.outputs.final-ok == 'false'
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-published-commits-line
         with:
-          commits-published: ${{ needs.implement-finish.outputs.commits-published || needs.implement.outputs.commits-published }}
-          push-ok: ${{ needs.implement-finish.outputs.push-ok || needs.implement.outputs.push-ok }}
+          commits-published: ${{ needs.implement-finish.outputs.commits-published || needs.implement-publish.outputs.commits-published }}
+          push-ok: ${{ needs.implement-finish.outputs.push-ok || needs.implement-publish.outputs.push-ok }}
 
       # Gated on ctx rather than bare: this step needs the App token that
       # step mints, so running it after a failed mint would only add a
@@ -5939,7 +6353,7 @@ jobs:
           GH_TOKEN: ${{ steps.ctx.outputs.token }}
           ISSUE: ${{ inputs.issue-number }}
           ITERATION: ${{ inputs.iteration }}
-          SPEC_DIR: ${{ needs.implement.outputs.spec-dir }}
+          SPEC_DIR: ${{ needs.implement-pre.outputs.spec-dir }}
           TIER: ${{ needs.implement-finish.outputs.final-tier }}
           REASON: ${{ steps.stall-diagnostics.outputs.reason }}
           AGENT_MSG: ${{ steps.stall-diagnostics.outputs.agent-message }}
@@ -6049,7 +6463,7 @@ jobs:
       # shared parser (spec 114, FR-013) -- see finalize.yml's stalled job.
       - name: Resolve spec identity from inputs
         id: identity
-        if: needs.implement-finish.outputs.final-ok != 'false' && needs.implement.outputs.refusal-reason == ''
+        if: needs.implement-finish.outputs.final-ok != 'false' && needs.implement-pre.outputs.refusal-reason == ''
         continue-on-error: true
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-project
         with:
@@ -6066,7 +6480,7 @@ jobs:
       # the actual mark.
       - name: Checkout spec branch to read recorded iteration
         id: identity-checkout
-        if: needs.implement-finish.outputs.final-ok != 'false' && needs.implement.outputs.refusal-reason == ''
+        if: needs.implement-finish.outputs.final-ok != 'false' && needs.implement-pre.outputs.refusal-reason == ''
         continue-on-error: true
         uses: actions/checkout@v7
         with:
@@ -6077,7 +6491,7 @@ jobs:
 
       - name: Refuse a branch that tracks .wing-commander-pipeline/
         shell: bash
-        if: needs.implement-finish.outputs.final-ok != 'false' && needs.implement.outputs.refusal-reason == ''
+        if: needs.implement-finish.outputs.final-ok != 'false' && needs.implement-pre.outputs.refusal-reason == ''
         env:
           WC_PIPELINE_REF: ${{ steps.pipeline-ref.outputs.ref }}
         run: |
@@ -6091,7 +6505,7 @@ jobs:
       # admits a stalled stage only at recorded+1).
       - name: Compute restart command
         id: restart
-        if: needs.implement-finish.outputs.final-ok != 'false' && needs.implement.outputs.refusal-reason == ''
+        if: needs.implement-finish.outputs.final-ok != 'false' && needs.implement-pre.outputs.refusal-reason == ''
         env:
           SPEC_DIR: ${{ inputs.spec-dir }}
           ISSUE: ${{ inputs.issue-number }}
@@ -6148,20 +6562,20 @@ jobs:
       # post-agent step failure names the step -- see clarify.yml.
       - name: Determine which dependency did not start
         id: reason
-        if: needs.implement-finish.outputs.final-ok != 'false' && needs.implement.outputs.refusal-reason == ''
+        if: needs.implement-finish.outputs.final-ok != 'false' && needs.implement-pre.outputs.refusal-reason == ''
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-stall-reason
         with:
           stage-name: implement
           image-result: ${{ needs.verify-image-prerequisites.result }}
-          entry-result: ${{ needs.implement.result }}
+          entry-result: ${{ needs.implement-pre.result != 'success' && needs.implement-pre.result || needs.implement.result }}
           agent-ran: ${{ needs.implement-finish.outputs.agent-ran || needs.implement.outputs.agent-ran }}
           agent-conclusion: ${{ needs.implement-finish.outputs.agent-conclusion || needs.implement.outputs.agent-conclusion }}
           agent-started: ${{ needs.implement-finish.outputs.agent-started || needs.implement.outputs.agent-started }}
-          credential-refresh-ok: ${{ needs.implement-finish.outputs.credential-refresh-ok || needs.implement.outputs.credential-refresh-ok }}
-          failed-post-agent-step: ${{ needs.implement-finish.outputs.failed-post-agent-step || needs.implement.outputs.failed-post-agent-step || ((needs.implement-finish.result == 'failure' || needs.implement-finish.result == 'cancelled') && 'Consolidate final outcome (implement-finish job)') || (needs.implement-dispatch.result == 'failure' && 'Dispatch next step (implement-dispatch job)') || '' }}
+          credential-refresh-ok: ${{ needs.implement-finish.outputs.credential-refresh-ok }}
+          failed-post-agent-step: ${{ needs.implement-finish.outputs.failed-post-agent-step || needs.implement.outputs.failed-post-agent-step || needs.implement-publish.outputs.failed-post-agent-step || ((needs.implement-publish.result == 'failure' || needs.implement-publish.result == 'cancelled') && 'Publish the cycle''s commits (implement-publish job)') || ((needs.implement-finish.result == 'failure' || needs.implement-finish.result == 'cancelled') && 'Consolidate final outcome (implement-finish job)') || (needs.implement-dispatch.result == 'failure' && 'Dispatch next step (implement-dispatch job)') || '' }}
 
       - name: Report the stage did not start
-        if: needs.implement-finish.outputs.final-ok != 'false' && needs.implement.outputs.refusal-reason == ''
+        if: needs.implement-finish.outputs.final-ok != 'false' && needs.implement-pre.outputs.refusal-reason == ''
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-chain-stop-notice
         with:
           token: ${{ steps.ctx.outputs.token }}
@@ -6174,8 +6588,8 @@ jobs:
           agent-ran: ${{ needs.implement-finish.outputs.agent-ran || needs.implement.outputs.agent-ran }}
           agent-conclusion: ${{ needs.implement-finish.outputs.agent-conclusion || needs.implement.outputs.agent-conclusion }}
           agent-started: ${{ needs.implement-finish.outputs.agent-started || needs.implement.outputs.agent-started }}
-          commits-published: ${{ needs.implement-finish.outputs.commits-published || needs.implement.outputs.commits-published }}
-          push-ok: ${{ needs.implement-finish.outputs.push-ok || needs.implement.outputs.push-ok }}
+          commits-published: ${{ needs.implement-finish.outputs.commits-published || needs.implement-publish.outputs.commits-published }}
+          push-ok: ${{ needs.implement-finish.outputs.push-ok || needs.implement-publish.outputs.push-ok }}
 
   # contracts/wing-commander-fold-queue-release.md's step-placement
   # contract (if: always(), the job's last step) applied at the WORKFLOW
@@ -6188,7 +6602,7 @@ jobs:
   # writes, and for implement-finish and through it the retry's jobs (spec
   # 145), so the turn is held until the hand-off is done, as before.
   fold-turn-release:
-    needs: [verify-image-prerequisites, implement, implement-finish, implement-dispatch, stalled, fold-turn-implement]
+    needs: [verify-image-prerequisites, implement-pre, implement, implement-publish, implement-finish, implement-dispatch, stalled, fold-turn-implement]
     if: always() && needs.verify-image-prerequisites.result != 'failure'
     runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
     container:

@@ -184,10 +184,11 @@ authenticated remote is refreshed in place — clearing the stale
 wrote, and from v6 the `includeIf` that pulls it in from `$RUNNER_TEMP` (that header, not the remote URL, is what git's http transport
 actually authenticates with) and re-embedding the fresh token in the remote
 URL — rather than a second `actions/checkout`, so a refresh can never
-disturb an agent's possibly-uncommitted working tree. `implement.yml`'s three sequential agent
-steps (cycle, retry, progress) each get their own independent refresh
-immediately after them, so `WC_BOT_TOKEN` always names the most recent mint
-regardless of which agent step most recently ran.
+disturb an agent's possibly-uncommitted working tree. `implement.yml`'s cycle
+and retry agents need none of this: their jobs hold the model credential and a
+read-only token, they commit locally, and a publish job of their own
+(`implement-publish`, `implement-retry-publish`) mints a token, checks the
+commits and pushes them (spec 145). Only its progress step refreshes.
 
 The re-mint, the remote refresh, and the durable "did the agent step run"
 signal each live in their own shared composite under `.github/actions/`
