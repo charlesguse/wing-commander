@@ -198,7 +198,13 @@ def _operations(op, line_id, detail, url="", marker=None, not_proven="", proof_u
 
 
 def _gh(args, stdin=None):
-    proc = subprocess.run(["gh"] + args, input=stdin, capture_output=True, text=True)
+    proc = subprocess.run(
+        ["gh"] + args,
+        input=stdin,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
     if proc.returncode != 0:
         raise RuntimeError("gh {0} failed: {1}".format(" ".join(args[:2]), proc.stderr.strip()))
     return proc.stdout
