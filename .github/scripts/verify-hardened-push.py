@@ -59,9 +59,11 @@ SCRIPT = os.path.join(SHARED, "hardened-push.sh")
 HARDENING = os.path.join(SHARED, "git-push-hardening.sh")
 COMPOSITE = "wing-commander-hardened-push"
 # Jobs where an agent wrote the checkout, or that publish what one wrote.
+# implement-retry-publish and implement-finish hold the App token and push
+# the retry agent's commits and the cycle's records (spec 145 FR-007).
 COVERED_JOBS = {
     "board-loop.yml": ("fix-agent", "fix", "review", "review-fixup-publish"),
-    "implement.yml": ("implement",),
+    "implement.yml": ("implement", "implement-retry-publish", "implement-finish"),
     "pr-conversation.yml": ("act",),
 }
 
