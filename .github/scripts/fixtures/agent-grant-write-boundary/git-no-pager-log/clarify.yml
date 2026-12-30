@@ -7,7 +7,7 @@ jobs:
       - name: Compose tool args (clarify)
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
         with:
-          default-allowed-tools: "Read,Edit,Write,Bash(git status:*)"
+          default-allowed-tools: "Read,Edit(./**),Bash(git status:*)"
           extra-allowed-tools: "Bash(git --no-pager log:*)"
           default-disallowed-tools: "WebFetch"
           step-label: "clarify"

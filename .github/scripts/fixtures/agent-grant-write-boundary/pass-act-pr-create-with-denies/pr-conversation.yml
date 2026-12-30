@@ -7,7 +7,7 @@ jobs:
       - name: Compose tool args (pr-conversation.act)
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
         with:
-          default-allowed-tools: "Read,Write,Bash(git status:*),Bash(gh pr create:*),Bash(gh issue comment:*)"
+          default-allowed-tools: "Read,Edit(./**),Bash(git status:*),Bash(gh pr create:*),Bash(gh issue comment:*)"
           default-disallowed-tools: "WebFetch"
           always-deny-tools: "Bash(gh pr create*--label*),Bash(gh pr create*-l *),Bash(gh pr create*-l?*),Bash(git log:*)"
           step-label: "pr-conversation.act"

@@ -12,6 +12,7 @@ A step's effective grant is its allowed list minus its `always-deny-tools` (chec
 4. **Root denies (FR-008)**: rendering `wing-commander-tool-args` with an empty project and `no-write-paths` omitting any protected path still yields `Edit(<path>**)`/`Write(<path>**)` for all three.
 5. **Filing label (FR-005)**: no step that calls `wing-commander-act-file-issue` passes `label: spec-request`. The new-spec issue is filed as a `spec-proposal` (owner decision 2026-12-03, Maintenance backlog line bl-cd9207b6); only the owner applies `spec-request`. A `kind: pr-label` call passes a `head-ref` (the branch the stage named for the leg); the step that produces its `target`, when it recovers the URL with `gh pr list`, filters `--head` on that same ref and never on title. A `kind: issue` call in a matrix job passes a `dedupe-key` naming `matrix.`. `--self-test` runs the composite's pr-label path against a stub `gh`: a PR whose head is not `head-ref` is not labelled.
 6. **Always-deny renders (FR-004/006)**: rendering `wing-commander-tool-args` with `always-deny-tools`, a `disallowed-tools-override`, and the same entries as `extra-allowed-tools` still yields every always-deny entry in disallowed-tools.
+7. **File writes**: a file grant is an `Edit(<path>)` rule for the checkout (`Edit(./**)`) or for one named temp file. A bare `Edit`/`Write`, `Edit(*)`, a folder outside the checkout, a wildcard there and any `Write(<path>)` (Claude Code matches none) fail. An agent step's prompt and each tool list it can run with name the same temp files; pr-conversation's two act lists each hold the files of their own route. An agent that runs `gh pr create` is granted a `*pr-body.md` file for `--body-file`.
 
 ## Fixtures (FR-009), one per bypass, each must fail the gate
 
@@ -30,6 +31,12 @@ A step's effective grant is its allowed list minus its `always-deny-tools` (chec
 | `bash-star-grant`, `bash-colon-star-grant` | `Bash(*)` / `Bash(:*)`, bare Bash in another spelling |
 | `default-deny-not-counted` | a raw git grant cancelled only by a `default-disallowed-tools` entry an override replaces |
 | `always-deny-dropped-by-override` | a compose step that drops always-deny when an override is set |
+| `files-bare-edit`, `files-bare-write`, `files-star-edit` | a file grant that names no folder |
+| `files-absolute-folder`, `files-parent-folder`, `files-temp-folder`, `files-temp-folder-itself` | a file grant outside the checkout that is not one named temp file |
+| `files-path-write`, `files-workspace-one-slash` | a grant that matches nothing: `Write(<path>)`, and an absolute path with one leading slash |
+| `files-commit-file-not-granted`, `files-prompt-file-not-granted`, `files-one-list-missing` | a temp file the prompt names and a tool list does not grant |
+| `files-grant-not-in-prompt` | a granted temp file the prompt does not name |
+| `files-pr-create-no-body-file` | `gh pr create` with no temp file for the body |
 
 Plus passing fixtures: the fixed workflows, a wrapper grant, a raw `git status`.
 

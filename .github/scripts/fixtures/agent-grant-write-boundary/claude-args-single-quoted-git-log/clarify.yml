@@ -8,4 +8,4 @@ jobs:
         uses: anthropics/claude-code-action@v1
         with:
           claude_args: |
-            --allowedTools 'Read,Edit,Bash(git log:*)' --disallowedTools "WebFetch"
+            --allowedTools 'Read,Edit(./**),Bash(git log:*)' --disallowedTools "WebFetch"
