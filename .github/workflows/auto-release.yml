@@ -1774,10 +1774,13 @@ jobs:
               fi
             fi
             if [ -n "$slug" ]; then
-              # research.md D9: spec-draft and finalize base the default
-              # branch; plan bases the still-open spec/<slug> integration
-              # branch.
-              declare -A gate_expected_base=([spec-draft/]="$DEFAULT_BRANCH" [plan/]="spec/${slug}" [spec/]="$DEFAULT_BRANCH")
+              # research.md D9: finalize bases the default branch; plan
+              # bases the still-open spec/<slug> integration branch. The
+              # spec-draft base follows this turn's spec layout (specs/137):
+              # the default branch under main, spec/<slug> under series.
+              spec_draft_base="$DEFAULT_BRANCH"
+              [ "${WC_E2E_LAYOUT:-}" != "series" ] || spec_draft_base="spec/${slug}"
+              declare -A gate_expected_base=([spec-draft/]="$spec_draft_base" [plan/]="spec/${slug}" [spec/]="$DEFAULT_BRANCH")
               for prefix in "spec-draft/" "plan/" "spec/"; do
                 [ "${gate_merged[$prefix]}" = "true" ] && continue
                 if ! GH_TOKEN="$HARNESS_TOKEN" gh pr list --repo "$E2E_REPO" --head "${prefix}${slug}" \

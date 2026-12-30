@@ -2361,7 +2361,8 @@ jobs:
           # denial the prompt already steers away from. SPECIFY_INIT_DIR
           # above is what puts the script on the right root without a `cd`.
           #
-          # The absolute Write/Edit entries are there for the same reason the
+          # An Edit rule covers the Write tool too; a Write(<path>) rule matches
+          # nothing. The absolute Edit entry is there for the same reason the
           # `bash <path>` Bash entry is: SPEC_FILE comes back as an absolute
           # path, and an absolute target matching a relative `e2e-scratch/**`
           # rule is an assumption about Claude Code's path normalisation that
@@ -2371,7 +2372,7 @@ jobs:
           claude_args: |
             --model ${{ inputs.e2e-stage-model }}
             --max-turns ${{ steps.decide-ceiling.outputs.ceiling }}
-            --allowedTools "Bash(e2e-scratch/.specify/scripts/bash/create-new-feature.sh:*),Bash(bash e2e-scratch/.specify/scripts/bash/create-new-feature.sh:*),Write(e2e-scratch/**),Edit(e2e-scratch/**),Write(${{ steps.paths.outputs.workspace }}/e2e-scratch/**),Edit(${{ steps.paths.outputs.workspace }}/e2e-scratch/**)"
+            --allowedTools "Bash(e2e-scratch/.specify/scripts/bash/create-new-feature.sh:*),Bash(bash e2e-scratch/.specify/scripts/bash/create-new-feature.sh:*),Edit(e2e-scratch/**),Edit(/${{ steps.paths.outputs.workspace }}/e2e-scratch/**)"
             --disallowedTools "WebSearch,WebFetch,Bash(git push:*),Read(//proc/**),Bash(*proc/*)"
 
       # Spec 114 (MF-46): replace the agent-writable pipeline checkout before

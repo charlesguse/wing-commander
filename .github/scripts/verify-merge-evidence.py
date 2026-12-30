@@ -1711,13 +1711,61 @@ def check_runtime_shared_review_reads_noticed(base_doc):
     return []
 
 
+def check_gh_read_as_utf8():
+    """Every text read of gh on the verdict's path decodes UTF-8 whatever the
+    machine's own encoding. On Windows (cp1252) `lint · workflows` was
+    misread, so a green gate suite read as absent (PR #1703)."""
+    name = "lint \u00b7 workflows"
+    raw = json.dumps({"name": name}, ensure_ascii=False).encode("utf-8")
+
+    def windows_run(args, **kw):
+        if not kw.get("text"):
+            return subprocess.CompletedProcess(args, 0, raw, b"")
+        return subprocess.CompletedProcess(args, 0, raw.decode(kw.get("encoding") or "cp1252"), "")
+
+    def rulesets():
+        """The first read's own text, taken from the item the reader walks."""
+        seen = []
+        real_loads = json.loads
+        me.json.loads = lambda text, *a, **k: seen.append(real_loads(text)) or []
+        try:
+            me.read_ruleset_versions("o/r", "t")
+        finally:
+            me.json.loads = real_loads
+        return seen[0] if seen else {}
+
+    import wc_shared_review
+    board = me.wc_board_status
+    reads = (
+        ("wc_merge_evidence._gh_ok", lambda: json.loads(me._gh_ok(["api", "x"]))),
+        ("wc_merge_evidence._gh_json", lambda: me._gh_json(["api", "x"], "x")),
+        ("wc_merge_evidence.read_ruleset_versions", rulesets),
+        ("wc_board_status._gh", lambda: json.loads(board._gh(["api", "x"]))),
+        ("wc_board_status._gh_json", lambda: board._gh_json("x")),
+        ("wc_shared_review._gh_api", lambda: wc_shared_review._gh_api(["x"])),
+        ("board_merge._gh", lambda: json.loads(me.board_merge._gh(["api", "x"]))),
+    )
+    problems = []
+    saved = subprocess.run
+    subprocess.run = windows_run
+    try:
+        for label, read_name in reads:
+            got = (read_name() or {}).get("name")
+            if got != name:
+                problems.append("gh encoding: {0} read {1!r} as {2!r} where the machine's encoding is cp1252".format(
+                    label, name, got))
+    finally:
+        subprocess.run = saved
+    return problems
+
+
 def main():
     base_doc = load("_base.json")
     problems = check_verdicts(base_doc) + check_audits(base_doc) + check_enforcement() + check_ledger() \
         + check_download_errors() \
         + check_review_round1() + check_review_round2() + check_review_round3_rollup() \
         + check_review_round3_open() + check_review_round3_kind() + check_review_round3_linked_issue()
-    problems += check_audit_reads()
+    problems += check_audit_reads() + check_gh_read_as_utf8()
     problems += check_cancelled_superseded_reason()
     problems += check_skipped_aggregate_unmet()
     problems += check_single_home(read(".github/scripts/wc_merge_evidence.py"))

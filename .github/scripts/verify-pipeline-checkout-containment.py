@@ -89,7 +89,7 @@ def compose(default_allowed, project, output="allowed-tools", **inputs):
                "NO_WRITE_PATHS": "", "PROJECT": project, "GITHUB_WORKSPACE": WS,
                "GITHUB_OUTPUT": out, "GITHUB_STEP_SUMMARY": summary,
                "GITHUB_ACTION_PATH": os.path.dirname(TOOL_ARGS), **inputs}
-        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, check=False)
+        r = subprocess.run(["bash", "-eo", "pipefail", "-c", script], capture_output=True, text=True, env=env, check=False)
         with open(out, encoding="utf-8") as fh:
             m = re.search(rf"^{output}=(.*)$", fh.read(), re.M)
     if r.returncode != 0 or not m:
@@ -118,6 +118,34 @@ def check_tool_args(data, errors):
             errors.append(f"tool_args {name}: no workspace-absolute twin for {missing}")
         if not case["project"] and composed != case["default_allowed"].split(","):
             errors.append(f"tool_args {name}: the root composition changed: {composed!r}")
+
+
+def check_edit_scope(errors):
+    """`Edit(./**)` names the checkout absolutely, from any input; a narrower
+    path is left as written."""
+    rule = f"Edit(/{WS}/**)"
+    for label, project, inputs in (
+            ("the defaults", "", {}), ("the defaults, for a project", "ideas/alpha", {}),
+            ("extra-allowed-tools", "", {"EXTRA_ALLOWED": "Edit(./**)"}),
+            ("allowed-tools-override", "", {"ALLOWED_OVERRIDE": "Edit(./**),Edit(./docs/**)"})):
+        got = [e for e in compose("Read,Edit(./**),Edit(./docs/**)", project, **inputs) if e.startswith("Edit(")]
+        if got != [rule, "Edit(./docs/**)"]:
+            errors.append(f"tool_args {label}: the file grant is {got}, expected {rule} and Edit(./docs/**)")
+    # A folder reached through a symlink (a self-hosted runner's work folder)
+    # also gets its rules by the resolved path, or every edit is refused.
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = os.path.realpath(tmp)
+        os.mkdir(os.path.join(tmp, "real"))
+        link = os.path.join(tmp, "link")
+        try:
+            os.symlink(os.path.join(tmp, "real"), link)
+        except OSError:
+            return  # no symlink right on this machine (Windows)
+        got = compose(f"Read,Edit(./**),Edit(/{link}/body.md),Edit(/{tmp}/real/x.md)", "", GITHUB_WORKSPACE=link)
+    want = ["Read", f"Edit(/{link}/**)", f"Edit(/{tmp}/real/**)", f"Edit(/{link}/body.md)",
+            f"Edit(/{tmp}/real/body.md)", f"Edit(/{tmp}/real/x.md)"]
+    if got != want:
+        errors.append(f"tool_args through a symlink: composed {got}, expected {want}")
 
 
 def check_push_deny(errors):
@@ -230,6 +258,7 @@ def main():
         if case["expect"] == "fail" and not bad:
             errors.append(f"grant {name}: expected refusal, passed")
     check_tool_args(data, errors)
+    check_edit_scope(errors)
     check_push_deny(errors)
     check_workflows(errors)
     check_guard_script(errors)

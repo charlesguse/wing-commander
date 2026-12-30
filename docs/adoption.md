@@ -1315,7 +1315,10 @@ Common to every stage below:
   post-progress-comment steps each have their own defaults), these inputs are
   *stage-scoped* — the same values apply identically to every internal step,
   each composed against that step's own defaults, so a replacement must include
-  everything each internal step needs. The per-stage default tool lists are
+  everything each internal step needs. By default an agent's `Edit` and `Write`
+  tools reach the checkout (`Edit(./**)`) and the temp files its prompt names.
+  To let one write to another folder, append `Edit(//absolute/path/**)`. The
+  per-stage default tool lists are
   documented in
   [stage-interfaces.md](../specs/010-reusable-pipeline/contracts/stage-interfaces.md#per-stage-default-tool-lists).
   These composed lists also drive the stage's own stated-tooling prompt where
