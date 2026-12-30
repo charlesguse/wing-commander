@@ -262,12 +262,20 @@ runs:
         # checkout (an Edit rule covers the Write tool too). Claude Code reads
         # `./` from the agent's current folder, which a `cd` moves, so the
         # rule goes out absolute. With no workspace it stays as written.
+        # When a folder is reached through a symlink (a self-hosted runner's
+        # work folder), Claude Code needs a rule for the resolved path as
+        # well, so each absolute Edit rule there gains one.
         if [ -n "${GITHUB_WORKSPACE:-}" ]; then
           IFS=',' read -ra edit_items <<< "$effective_allowed"
           effective_allowed=""
           for item in "${edit_items[@]}"; do
             [ "$item" != "Edit(./**)" ] || item="Edit(/$GITHUB_WORKSPACE/**)"
             effective_allowed="${effective_allowed:+$effective_allowed,}$item"
+            [[ "$item" == "Edit(//"*")" ]] || continue
+            item="${item#Edit(/}"
+            folder="${item%/*}"
+            real="$([ -z "$folder" ] || { cd -P -- "$folder" && pwd; } 2>/dev/null)" || true
+            [ -z "$real" ] || [ "$real" = "$folder" ] || effective_allowed="$effective_allowed,Edit(/$real/${item##*/}"
           done
         fi
 

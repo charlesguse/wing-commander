@@ -1235,7 +1235,7 @@ jobs:
         id: tool-args-plan-pr
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
         with:
-          default-allowed-tools: "Skill,Read,Edit(./**),Edit(/${{ steps.ctx.outputs.runner-temp }}/plan-commit-message-pr.txt),Glob,Grep,Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(git checkout:*),Bash(git switch:*),Bash(.wing-commander-pipeline/.github/scripts/git_push.py:*),Bash(git branch:*),Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*),Bash(git ls-tree:*),Bash(echo:*),Bash(ls:*),Bash(mkdir:*),Bash(cat:*),Bash(grep:*),Bash(head:*),Bash(tail:*),Bash(wc:*),Bash(cut:*),Bash(printenv SPECIFY_FEATURE_DIRECTORY),Bash(.specify/scripts/bash/setup-plan.sh:*),Bash(bash .specify/scripts/bash/setup-plan.sh:*),Bash(.specify/scripts/bash/check-prerequisites.sh:*),Bash(bash .specify/scripts/bash/check-prerequisites.sh:*),Bash(gh issue view:*),Bash(gh issue comment:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh issue list:*),Bash(gh pr create:*)"
+          default-allowed-tools: "Skill,Read,Edit(./**),Edit(/${{ steps.ctx.outputs.runner-temp }}/plan-commit-message-pr.txt),Edit(/${{ steps.ctx.outputs.runner-temp }}/plan-pr-body.md),Glob,Grep,Bash(git status:*),Bash(git add:*),Bash(git commit:*),Bash(git checkout:*),Bash(git switch:*),Bash(.wing-commander-pipeline/.github/scripts/git_push.py:*),Bash(git branch:*),Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*),Bash(git ls-tree:*),Bash(echo:*),Bash(ls:*),Bash(mkdir:*),Bash(cat:*),Bash(grep:*),Bash(head:*),Bash(tail:*),Bash(wc:*),Bash(cut:*),Bash(printenv SPECIFY_FEATURE_DIRECTORY),Bash(.specify/scripts/bash/setup-plan.sh:*),Bash(bash .specify/scripts/bash/setup-plan.sh:*),Bash(.specify/scripts/bash/check-prerequisites.sh:*),Bash(bash .specify/scripts/bash/check-prerequisites.sh:*),Bash(gh issue view:*),Bash(gh issue comment:*),Bash(gh pr view:*),Bash(gh pr list:*),Bash(gh issue list:*),Bash(gh pr create:*)"
           default-disallowed-tools: "WebFetch,ScheduleWakeup,Monitor,SendMessage"
           always-deny-tools: "Bash(git log:*),Bash(git diff:*),Bash(git show:*)"
           extra-allowed-tools: ${{ inputs.extra-allowed-tools }}
@@ -1320,14 +1320,18 @@ jobs:
                and push ${{ inputs.plan-prefix }}${{ needs.resolve-spec.outputs.slug }}.
 
                ${{ steps.commit-guidance-plan-pr.outputs.guidance }}
-            5. Open the plan PR:
+            5. Open the plan PR. First write its body (technical approach
+               summary, artifacts generated, constitution-check outcome, a
+               "Decisions made without clarification" section (omit if
+               none), and
+               "Lifecycle issue: #${{ steps.meta.outputs.issue || steps.newissue.outputs.issue }}")
+               with the Write tool to exactly
+               ${{ steps.ctx.outputs.runner-temp }}/plan-pr-body.md -- not under the
+               repository -- then run:
                gh pr create --base ${{ inputs.spec-prefix }}${{ needs.resolve-spec.outputs.slug }} \
                  --head ${{ inputs.plan-prefix }}${{ needs.resolve-spec.outputs.slug }} \
-                 --title "Plan: <feature name> (#${{ steps.meta.outputs.issue || steps.newissue.outputs.issue }})"
-               Body: technical approach summary, artifacts generated,
-               constitution-check outcome, a "Decisions made without
-               clarification" section (omit if none), and
-               "Lifecycle issue: #${{ steps.meta.outputs.issue || steps.newissue.outputs.issue }}".
+                 --title "Plan: <feature name> (#${{ steps.meta.outputs.issue || steps.newissue.outputs.issue }})" \
+                 --body-file ${{ steps.ctx.outputs.runner-temp }}/plan-pr-body.md
             6. Comment on issue #${{ steps.meta.outputs.issue || steps.newissue.outputs.issue }}:
                a short plan summary, the plan PR link, and that merging the plan
                PR advances the pipeline to task generation.

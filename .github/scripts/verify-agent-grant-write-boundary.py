@@ -50,11 +50,14 @@ step's own denies (`default-disallowed-tools`, `always-deny-tools`, or
    subtract those entries (and only those) from a step's grant.
 7. File writes: an agent that edits files is granted `Edit(./**)`, the
    checkout (an Edit rule covers the Write tool too; a `Write(<path>)` rule
-   matches nothing), and each temp file its prompt tells it to write, by
-   name. A bare `Write` or `Edit`, a folder outside the checkout and a
-   wildcard there fail. A prompt and its grant name the same temp files:
-   one the grant lacks would be refused, and one the prompt lacks is a
-   grant nothing uses.
+   matches nothing, so it fails), and each temp file its prompt tells it to
+   write, by name. A bare `Write` or `Edit`, `Edit(*)` (bare `Edit` in older
+   Claude Code versions), a folder outside the checkout and a wildcard there
+   fail. A prompt and each tool list its step can run with name the same temp
+   files: one the list lacks would be refused, and one the prompt lacks is a
+   grant nothing uses. An agent that runs `gh pr create` is granted a
+   `*pr-body.md` file: Claude Code refuses a quoted `--body` that holds a
+   heading, and with no file to write the agent leaves one in the checkout.
 
 Agent steps holding a raw git log/diff/show grant when this gate was written
 (T002; each is closed by the same change): board-loop.yml (two write steps),
@@ -124,8 +127,8 @@ _TEMP_DIR = (r"/(?:\$\{\{ (?:runner\.temp|steps\.[\w-]+\.outputs\.runner-temp) "
              r"\}\}|/tmp/wing-commander)")
 TEMP_FILE = re.compile(_TEMP_DIR + r"/([\w-][\w.-]*)")
 FILE_PATH = re.compile(
-    r"(?:\./)?[\w*-][^{}$~]*|\./\*\*|"
-    r"/?\$\{\{ steps\.[\w-]+\.outputs\.workspace \}\}/[^{}$~]+|"
+    r"(?!\*$)(?:\./)?[\w*-][^{}$~]*|\./\*\*|"
+    r"/\$\{\{ steps\.[\w-]+\.outputs\.workspace \}\}/[^{}$~]+|"
     + TEMP_FILE.pattern + r"|/\$\{\{ steps\.[\w-]+\.outputs\.path \}\}")
 # Temp files a prompt names for the agent to read, never to write.
 READ_ONLY_TEMP = {"implement-previous-attempt.md", "board-review-findings.json",
@@ -133,6 +136,11 @@ READ_ONLY_TEMP = {"implement-previous-attempt.md", "board-review-findings.json",
 PROMPT_TEMP = re.compile(
     r"\$\{\{ (?:runner\.temp|steps\.[\w-]+\.outputs\.runner-temp) \}\}"
     r"/([\w-]+(?:\.[\w-]+)*)|\bto\s+/tmp/wing-commander/([\w-]+(?:\.[\w-]+)*)")
+# A step that picks one of two tool lists by route: the list each file of
+# its prompt belongs to. Every other file belongs to every list.
+ROUTE_FILES = {"act-fold-section.md": "tool-args-act-fold",
+               "pr-conversation-commit-message-fold.txt": "tool-args-act",
+               "pr-conversation-pr-body.md": "tool-args-act"}
 GUIDANCE_REF = re.compile(r"steps\.([\w-]+)\.outputs\.guidance")
 ALLOWED_REF = re.compile(r"steps\.([\w-]+)\.outputs\.allowed-tools")
 GIT_WRAPPER_LIKE = re.compile(r"git_read\.py")
@@ -274,7 +282,12 @@ def check_files(g):
         if tool not in FILE_TOOLS:
             continue
         path = path[:-1] if e.endswith(")") else path
-        if not paren or not FILE_PATH.fullmatch(path) or ".." in path:
+        if paren and tool != "Edit":
+            out.append(f"(7 files) {wf} job {job!r} step {step!r}: grant "
+                       f"{e!r} matches nothing; Claude Code reads a path only "
+                       f"from an Edit(<path>) rule, which covers every "
+                       f"file-writing tool.")
+        elif not paren or not FILE_PATH.fullmatch(path) or ".." in path:
             out.append(f"(7 files) {wf} job {job!r} step {step!r}: grant "
                        f"{e!r} is not limited to the checkout; grant "
                        f"`Edit(./**)` and each temp file by name.")
@@ -282,8 +295,8 @@ def check_files(g):
 
 
 def check_prompt_files(path):
-    """Check 7: an agent step's prompt and its grant name the same temp
-    files."""
+    """Check 7: an agent step's prompt and each of its tool lists name the
+    same temp files."""
     doc = yaml.safe_load(open(path, encoding="utf-8")) or {}
     wf = os.path.basename(path)
     out = []
@@ -292,27 +305,37 @@ def check_prompt_files(path):
         by_id = {s.get("id"): s.get("with") or {} for s in steps}
         for step in steps:
             w = step.get("with") or {}
-            refs = ALLOWED_REF.findall(str(w.get("claude_args", "")))
-            entries = [e for r in refs for e in split(
-                by_id.get(r, {}).get("default-allowed-tools"))
-                if e.startswith(FILE_TOOLS)]
-            if not entries:
+            lists = {r: split(by_id.get(r, {}).get("default-allowed-tools"))
+                     for r in ALLOWED_REF.findall(
+                         str(w.get("claude_args", "")))}
+            if not any(e.startswith(FILE_TOOLS)
+                       for es in lists.values() for e in es):
                 continue
-            granted = {m.group(1) for e in entries
-                       for m in [TEMP_FILE.search(e)] if m}
             prompt = str(w.get("prompt", ""))
             named = {a or b for a, b in PROMPT_TEMP.findall(prompt)}
             named |= {str(by_id.get(r, {}).get("scratch-filename"))
                       for r in GUIDANCE_REF.findall(prompt)}
             named -= READ_ONLY_TEMP
-            where = (f"(7 files) {wf} job {job_id!r} step "
-                     f"{step.get('name')!r}")
-            for f in sorted(named - granted):
-                out.append(f"{where}: the prompt names temp file {f!r}, "
-                           f"which the agent is not granted to write.")
-            for f in sorted(granted - named):
-                out.append(f"{where}: the agent is granted temp file {f!r}, "
-                           f"which its prompt does not name.")
+            for r, entries in sorted(lists.items()):
+                granted = {m.group(1) for e in entries
+                           if e.startswith(FILE_TOOLS)
+                           for m in [TEMP_FILE.search(e)] if m}
+                needed = {f for f in named if ROUTE_FILES.get(f, r) == r}
+                where = (f"(7 files) {wf} job {job_id!r} step "
+                         f"{step.get('name')!r} tool list {r!r}")
+                for f in sorted(needed - granted):
+                    out.append(f"{where}: the prompt names temp file {f!r}, "
+                               f"which the agent is not granted to write.")
+                for f in sorted(granted - needed):
+                    out.append(f"{where}: the agent is granted temp file "
+                               f"{f!r}, which its prompt does not name for "
+                               f"this list.")
+                if (any(bash_prefix(e) == PR_CREATE for e in entries)
+                        and not any(f.endswith("pr-body.md")
+                                    for f in granted)):
+                    out.append(f"{where}: the agent runs `gh pr create` with "
+                               f"no `*pr-body.md` temp file to write the "
+                               f"body to for --body-file.")
     return out
 
 
