@@ -138,6 +138,35 @@ def rest_only_errors():
     return errors
 
 
+def gh_encoding_errors():
+    """_gh() decodes gh's output as UTF-8 on every machine: without an
+    explicit encoding, text=True uses the locale's (cp1252 on Windows) and
+    a non-ASCII backlog body is read back garbled or fails to decode."""
+    seen = {}
+    saved = bbe.subprocess.run
+
+    class Done:
+        returncode = 0
+        stdout = "café\n"
+        stderr = ""
+
+    def fake(cmd, **kw):
+        seen.update(kw)
+        return Done()
+
+    bbe.subprocess.run = fake
+    try:
+        out = bbe._gh(["api", "x"], stdin="y")
+    finally:
+        bbe.subprocess.run = saved
+    errors = []
+    if seen.get("encoding") != "utf-8":
+        errors.append("_gh() ran gh with encoding={0!r}, not 'utf-8'".format(seen.get("encoding")))
+    if out != "café\n":
+        errors.append("_gh() returned {0!r}".format(out))
+    return errors
+
+
 def body_limit_errors():
     """#889, 2026-12-22: GitHub answers 200 to a body over its limit and
     saves nothing, so edit() read the loss as a concurrent writer's. A write
@@ -276,7 +305,7 @@ def run():
     for error in release_cli_errors():
         failures += 1
         print("::error::verify-board-backlog-edit: {0}".format(error))
-    for error in rest_only_errors() + body_limit_errors():
+    for error in rest_only_errors() + gh_encoding_errors() + body_limit_errors():
         failures += 1
         print("::error::verify-board-backlog-edit: {0}".format(error))
     for path in sorted(glob.glob(FIXTURES)):
