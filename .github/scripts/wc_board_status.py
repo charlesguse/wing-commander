@@ -798,7 +798,7 @@ def merge_evidence_block(me, body):
 # Runtime half: read the board, write the issue. Never run by the fixtures.
 # --------------------------------------------------------------------------
 def _gh(args):
-    r = subprocess.run(["gh"] + args, capture_output=True, text=True)
+    r = subprocess.run(["gh"] + args, capture_output=True, text=True, encoding="utf-8")
     if r.returncode != 0:
         sys.stderr.write("board-status: gh {0} failed: {1}\n".format(args[1] if len(args) > 1 else "", r.stderr.strip()))
         raise subprocess.CalledProcessError(r.returncode, ["gh"] + args, r.stdout, r.stderr)
@@ -819,7 +819,7 @@ def _gh_json(path, absent_on_404=False):
     never reads as main having no CI run or the repository no release
     (#889); only a 404 where absent_on_404 says so (a repository with no
     release yet) is None."""
-    r = subprocess.run(["gh", "api", path], capture_output=True, text=True)
+    r = subprocess.run(["gh", "api", path], capture_output=True, text=True, encoding="utf-8")
     if r.returncode != 0 and absent_on_404 and "HTTP 404" in r.stderr:
         return None
     if r.returncode != 0:

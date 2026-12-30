@@ -524,7 +524,8 @@ def _gh(args, token=None):
     env = dict(os.environ)
     if token:
         env["GH_TOKEN"] = token
-    return subprocess.run(["gh"] + list(args), capture_output=True, text=True, check=True, env=env).stdout
+    return subprocess.run(["gh"] + list(args), capture_output=True, text=True, encoding="utf-8",
+                          check=True, env=env).stdout
 
 
 def _gh_items(path, token=None, items=".[]"):

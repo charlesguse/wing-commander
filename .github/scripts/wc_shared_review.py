@@ -1679,7 +1679,7 @@ def _gh_api(args, token=None):
     """`token`, when given, replaces GH_TOKEN for this one call."""
     import subprocess
     env = dict(os.environ, GH_TOKEN=token) if token else None
-    proc = subprocess.run(["gh", "api"] + args, capture_output=True, text=True, env=env)
+    proc = subprocess.run(["gh", "api"] + args, capture_output=True, text=True, encoding="utf-8", env=env)
     if proc.returncode != 0:
         if _NOT_FOUND_RE.search(proc.stderr or ""):
             raise GhNotFound(args[0])

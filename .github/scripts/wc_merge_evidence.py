@@ -1111,7 +1111,9 @@ def _now():
 
 
 def _run(args):
-    return subprocess.run(args, capture_output=True, text=True)
+    # gh writes UTF-8; Windows would decode it as cp1252, and `lint · workflows`
+    # would then never match the gate suite's name (PR #1703's verdict).
+    return subprocess.run(args, capture_output=True, text=True, encoding="utf-8")
 
 
 def _gh_ok(args):
@@ -1661,7 +1663,7 @@ def read_ruleset_versions(repo, token, gh_json=None):
         return None
 
     def default_gh_json(path):
-        proc = subprocess.run(["gh", "api", path], capture_output=True, text=True, check=True,
+        proc = subprocess.run(["gh", "api", path], capture_output=True, text=True, encoding="utf-8", check=True,
                               env=dict(os.environ, GH_TOKEN=token))
         return json.loads(proc.stdout)
 
