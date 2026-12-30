@@ -2517,6 +2517,7 @@ jobs:
           # named with the script that defines it.
           SHARED_SHELL_FUNCTIONS = {
               "wc_harden_git_env",  # _shared/git-push-hardening.sh (spec 095)
+              "wc_harden_git_job",  # _shared/git-push-hardening.sh (spec 145)
               "wc_push_from_shim",  # _shared/git-push-hardening.sh (spec 095)
               "wc_current_branch",  # _shared/git-push-hardening.sh (spec 095)
               "kv",                 # _shared/kv.sh (read-spec-meta.sh sources it)

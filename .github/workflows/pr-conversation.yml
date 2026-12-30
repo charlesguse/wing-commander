@@ -1798,6 +1798,7 @@ jobs:
     permissions:
       contents: read
       # The preflight refusal note, posted before the App token exists.
+      issues: write
       pull-requests: write
       id-token: write
     # research.md D6 — the exact canonical group specs/013-serialize-rebase-stages
@@ -2573,6 +2574,16 @@ jobs:
           fetch-depth: 0
           clean: false
 
+      - name: Refuse a branch that tracks .wing-commander-pipeline/
+        shell: bash
+        if: steps.leg.outputs.proceed == 'true' && steps.leg.outputs.agent-needed == 'true' && steps.leg.outputs.needs-checkout == 'true'
+        env:
+          WC_PIPELINE_REF: ${{ steps.pipeline-ref.outputs.ref }}
+        run: |
+          p=.wing-commander-pipeline; want="$(cd "$GITHUB_WORKSPACE" && pwd -P)/$p"
+          if [ -L "$p" ] || [ ! -d "$p" ] || [ -L "$p/.git" ] || [ ! -d "$p/.git" ] || [ "$(git -C "$p" rev-parse --show-toplevel 2>/dev/null)" != "$want" ] || { [[ "${WC_PIPELINE_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "$(git -C "$p" rev-parse HEAD 2>/dev/null)" != "$(git -C "$p" rev-parse --verify -q "${WC_PIPELINE_REF}^{commit}" 2>/dev/null)" ]; }; then rm -rf -- "$p"; echo "::error::wing-commander: $p is no longer the trusted pipeline checkout (a symlink, a missing or replaced .git, or another commit): the branch just checked out replaced it. Removed it so no later step loads branch code from there (#611)."; exit 1; fi
+          git -C "$p" cat-file blob HEAD:.github/scripts/pipeline-checkout-guard.sh | bash -s
+
       # Where the agent's commits start, and the branch they are made on: the
       # agent holds no tool that cuts or switches one.
       - name: Record the base and cut this leg's branch
@@ -2585,16 +2596,6 @@ jobs:
           # The same commit under a new name: no file in the checkout moves.
           git branch -- "$WORK_BRANCH"
           git symbolic-ref HEAD "refs/heads/$WORK_BRANCH"
-
-      - name: Refuse a branch that tracks .wing-commander-pipeline/
-        shell: bash
-        if: steps.leg.outputs.proceed == 'true' && steps.leg.outputs.agent-needed == 'true' && steps.leg.outputs.needs-checkout == 'true'
-        env:
-          WC_PIPELINE_REF: ${{ steps.pipeline-ref.outputs.ref }}
-        run: |
-          p=.wing-commander-pipeline; want="$(cd "$GITHUB_WORKSPACE" && pwd -P)/$p"
-          if [ -L "$p" ] || [ ! -d "$p" ] || [ -L "$p/.git" ] || [ ! -d "$p/.git" ] || [ "$(git -C "$p" rev-parse --show-toplevel 2>/dev/null)" != "$want" ] || { [[ "${WC_PIPELINE_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "$(git -C "$p" rev-parse HEAD 2>/dev/null)" != "$(git -C "$p" rev-parse --verify -q "${WC_PIPELINE_REF}^{commit}" 2>/dev/null)" ]; }; then rm -rf -- "$p"; echo "::error::wing-commander: $p is no longer the trusted pipeline checkout (a symlink, a missing or replaced .git, or another commit): the branch just checked out replaced it. Removed it so no later step loads branch code from there (#611)."; exit 1; fi
-          git -C "$p" cat-file blob HEAD:.github/scripts/pipeline-checkout-guard.sh | bash -s
 
       # Stale-folder check (spec 114, T036) -- see clarify.yml. One check
       # covers the act and act.fold routes: both run the agent below on this

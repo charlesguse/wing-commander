@@ -1009,7 +1009,7 @@ jobs:
           ISSUE_NUMBER: ${{ inputs.issue-number }}
           ACTOR: ${{ github.triggering_actor }}
         run: |
-          last=$(gh api --paginate "repos/$GH_REPO/issues/$ISSUE_NUMBER/comments" --jq '.[] | select(.user.type == "Bot") | .body | if contains("<!-- wing-commander:gate-suite-prerequisite-stop-cleared -->") then "cleared" elif contains("<!-- wing-commander:gate-suite-prerequisite-stop -->") then "stop" else empty end' | tail -n 1)
+          last=$(gh api --paginate "repos/$GH_REPO/issues/$ISSUE_NUMBER/comments" --jq '.[] | select(.user.type == "Bot") | .body | if contains("<!-- wing-commander:gate-suite-prerequisite-stop-cleared -->") then "cleared" elif contains("<!-- wing-commander:gate-suite-prerequisite-stop -->") then "stop" else empty end' | tail -n 1) || last=''
           standing=false
           clear=false
           if [ "$last" = "stop" ]; then

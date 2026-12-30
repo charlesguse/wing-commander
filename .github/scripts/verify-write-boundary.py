@@ -1024,7 +1024,7 @@ def check_termination_and_reason(steps, root):
             "steps.final.outputs.write-boundary-findings-json":
                 outputs.get("write-boundary-findings-json", ""),
             "inputs.iteration": "1",
-            "needs.implement.outputs.max": "5",
+            "needs.implement-pre.outputs.max": "5",
         }
         try:
             fires = eval_if_expr(route_if, route_context)
@@ -1062,7 +1062,7 @@ def check_termination_and_reason(steps, root):
             "steps.final.outputs.handoff": outputs.get("handoff", ""),
             "steps.final.outputs.write-boundary-findings-json":
                 outputs.get("write-boundary-findings-json", ""),
-            "inputs.iteration": "1", "needs.implement.outputs.max": "5"})
+            "inputs.iteration": "1", "needs.implement-pre.outputs.max": "5"})
         if fires != want:
             failures.append(f"(d) scenario 7: a failed attempt with built-nothing="
                             f"{built_nothing!r} must {'' if want else 'not '}fire "
@@ -1091,7 +1091,7 @@ def check_termination_and_reason(steps, root):
 
 def check_route_fires_at_iteration_cap(steps, root, stage_text=None):
     """The Route step's third disjunct, `fromJSON(inputs.iteration) >=
-    fromJSON(needs.implement.outputs.max)`, had no scenario behind it (code
+    fromJSON(needs.implement-pre.outputs.max)`, had no scenario behind it (code
     review of #836): a cycle that progressed (handoff=false) on a mixed
     remainder (routed=false) files its out-of-boundary task only because
     this is the last cycle the loop will run. Drives the shipped cycle step
@@ -1128,7 +1128,7 @@ def check_route_fires_at_iteration_cap(steps, root, stage_text=None):
             "steps.final.outputs.handoff": outputs.get("handoff", ""),
             "steps.final.outputs.write-boundary-findings-json": findings_json,
             "inputs.iteration": iteration,
-            "needs.implement.outputs.max": max_iteration,
+            "needs.implement-pre.outputs.max": max_iteration,
         }
         try:
             fires = eval_if_expr(route_if, context)
@@ -1209,7 +1209,7 @@ def check_no_filing_on_truncated(stage_text=None):
                "steps.final.outputs.write-boundary-findings-json":
                    '[{"title":"x"}]',
                "inputs.iteration": "5",
-               "needs.implement.outputs.max": "5"}
+               "needs.implement-pre.outputs.max": "5"}
     try:
         result = eval_if_expr(if_expr, context)
     except Exception as exc:  # noqa: BLE001 -- a malformed if: is itself the finding
@@ -2330,7 +2330,7 @@ def _mut_drop_iteration_cap_disjunct(stage_text):
     remainder's out-of-boundary task."""
     # The guard is in De Morgan form (see (k)): the skip clause ends in
     # `&& iteration < max`, so dropping the disjunct makes it `&& true`.
-    disjunct = "fromJSON(inputs.iteration) < fromJSON(needs.implement.outputs.max)"
+    disjunct = "fromJSON(inputs.iteration) < fromJSON(needs.implement-pre.outputs.max)"
     if stage_text.count(disjunct) != 1:
         return None
     return stage_text.replace(disjunct, "true", 1)
