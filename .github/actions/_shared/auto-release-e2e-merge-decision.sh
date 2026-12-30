@@ -19,8 +19,9 @@
 # the exact expected branch name.
 #
 # EXPECTED_BASE is the base branch this gate's PR is required to target
-# (research.md D9): the default branch for the spec-draft and finalize
-# gates, `spec/<slug>` for the plan gate. A PR at the right head but the
+# (research.md D9): the default branch for the finalize gate, `spec/<slug>`
+# for the plan gate, and for the spec-draft gate whichever of the two the
+# turn's spec layout uses (specs/137). A PR at the right head but the
 # wrong base is a `wrong-base` gate stall (maintainer feedback) -- never
 # merged, since a retargeted PR could otherwise land unreviewed content.
 #

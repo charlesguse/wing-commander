@@ -569,6 +569,125 @@ POLL_CLAMP_MUTATIONS = [
 
 
 # --------------------------------------------------------------------------
+# Spec-layout scenarios: detect alternates the turn's spec layout
+# (specs/137-spec-off-main FR-020), and under `series` intake opens the
+# spec-draft PR against spec/<slug>, not the default branch. The poll
+# expected the default branch on every turn, so every series turn from
+# 2026-12-07 ended at the first gate with "targets a different base branch"
+# and no release (#1587). These EXECUTE the real poll step with all three
+# gate PRs open and record each merge, so a later gate that assumed one
+# layout would show here too.
+# --------------------------------------------------------------------------
+# STUB_DRAFT_BASE is the spec-draft PR's base. STUB_MERGES records the
+# number of each PR merged. The issue carries both stage labels the plan and
+# finalize gates wait for, and the finalize run has completed.
+POLL_LAYOUT_STUB_GH = '''#!/usr/bin/env bash
+pr() {
+  printf '[{"number":%s,"headRefName":"%s","baseRefName":"%s","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","isDraft":false,"state":"OPEN","statusCheckRollup":[]}]\\n' "$1" "$2" "$3"
+}
+fields="number,headRefName,baseRefName,mergeable,mergeStateStatus,isDraft,state,statusCheckRollup"
+case "$*" in
+  "api repos/wc-fixture/test-repo/issues/42/comments --paginate --jq"*)
+    exit 0 ;;
+  "pr list --repo wc-fixture/test-repo --state open --json headRefName,title")
+    printf '%s\\n' '[{"headRefName":"spec-draft/070-foo","title":"spec-draft: 070-foo (#42)"}]' ;;
+  "pr list --repo wc-fixture/test-repo --head spec-draft/070-foo --json $fields")
+    pr 7 spec-draft/070-foo "$STUB_DRAFT_BASE" ;;
+  "pr list --repo wc-fixture/test-repo --head plan/070-foo --json $fields")
+    pr 8 plan/070-foo spec/070-foo ;;
+  "pr list --repo wc-fixture/test-repo --head spec/070-foo --json $fields")
+    pr 9 spec/070-foo main ;;
+  "api repos/wc-fixture/test-repo/commits/heads/spec/070-foo --jq .commit.committer.date")
+    printf '2025-12-01T00:00:00Z\\n' ;;
+  "run list --repo wc-fixture/test-repo --workflow wing-commander-6-finalize.yml "*)
+    printf '%s\\n' '[{"databaseId":5,"attempt":1,"status":"completed","conclusion":"success","displayTitle":"finalize (#42)","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}]' ;;
+  "pr merge "[789]" --merge --repo wc-fixture/test-repo")
+    echo "$3" >> "$STUB_MERGES" ;;
+  "issue view 42 --repo wc-fixture/test-repo --json state,labels")
+    printf '%s\\n' '{"state":"OPEN","labels":[{"name":"stage:plan"},{"name":"stage:review"}]}' ;;
+  *)
+    echo "unexpected gh invocation: $*" >&2
+    exit 1 ;;
+esac
+'''
+
+# `sleep` advances bash's own $SECONDS instead of waiting, so the budget
+# below is a fixed number of passes however loaded the machine is.
+POLL_LAYOUT_CLOCK = 'sleep() { SECONDS=$((SECONDS + $1)); }\n'
+
+POLL_LAYOUT_SCENARIOS = [
+    dict(name="series turn: the spec-draft PR into spec/<slug> merges, and so do both later gates",
+         layout="series", draft_base="spec/070-foo", merges=["7", "8", "9"], expected=None),
+    dict(name="main turn: the spec-draft PR into the default branch merges, and so do both later gates",
+         layout="main", draft_base="main", merges=["7", "8", "9"], expected=None),
+    dict(name="series turn: a spec-draft PR into the default branch is a wrong-base stall",
+         layout="series", draft_base="main", merges=[],
+         expected="the PR at this branch targets spec/070-foo"),
+    dict(name="main turn: a spec-draft PR into spec/<slug> is a wrong-base stall",
+         layout="main", draft_base="spec/070-foo", merges=[],
+         expected="the PR at this branch targets main"),
+]
+
+
+def run_poll_layout_suite(workflow_path):
+    script = str(find_step(workflow_path, POLL_STEP_NAME)["run"])
+    failures = []
+    for sc in POLL_LAYOUT_SCENARIOS:
+        tag = f"[poll spec layout: {sc['name']}]"
+        tmproot = tempfile.mkdtemp()
+        try:
+            workdir = tempfile.mkdtemp(dir=tmproot)
+            runner_temp = tempfile.mkdtemp(dir=tmproot)
+            bindir = tempfile.mkdtemp(dir=tmproot)
+            shared_dir = os.path.join(workdir, ".github", "actions", "_shared")
+            os.makedirs(shared_dir)
+            for name in POLL_CLAMP_SHARED_SCRIPTS + ["auto-release-e2e-finalize-run-decision.sh"]:
+                shutil.copyfile(os.path.join(".github", "actions", "_shared", name),
+                                os.path.join(shared_dir, name))
+            gh_path = os.path.join(bindir, "gh")
+            with open(gh_path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(POLL_LAYOUT_STUB_GH)
+            os.chmod(gh_path, 0o755)
+            merges_path = os.path.join(tmproot, "merges")
+            open(merges_path, "w").close()
+            env = dict(POLL_CLAMP_ENV, POLL_BUDGET_SECONDS="90",
+                       WC_E2E_LAYOUT=sc["layout"], STUB_DRAFT_BASE=sc["draft_base"],
+                       STUB_MERGES=merges_path)
+            env["PATH"] = bindir + os.pathsep + os.environ["PATH"]
+            rc, out, outputs, _summary = run_step(
+                BASH, POLL_LAYOUT_CLOCK + script, workdir, env, runner_temp)
+            with open(merges_path, encoding="utf-8") as fh:
+                merges = fh.read().split()
+        finally:
+            shutil.rmtree(tmproot, ignore_errors=True)
+        try:
+            verdict = json.loads(outputs.get("verdict") or "")
+        except ValueError:
+            verdict = {}
+        if rc != 0:
+            failures.append(f"{tag} the step exited {rc}: {out}")
+        if merges != sc["merges"]:
+            failures.append(f"{tag} expected merges {sc['merges']}, got {merges} (verdict={verdict})")
+        # The fixture's issue never closes, so a turn whose gates all merge
+        # ends on the poll budget.
+        want = "fail-gate-stall" if sc["expected"] else "fail-timeout"
+        if verdict.get("outcome") != want:
+            failures.append(f"{tag} expected outcome {want}, got {verdict}")
+        if sc["expected"] and (verdict.get("failing_check") != "spec-draft PR merge"
+                               or verdict.get("expected") != sc["expected"]):
+            failures.append(f"{tag} expected {sc['expected']!r} at the spec-draft gate, got {verdict}")
+    return failures
+
+
+POLL_LAYOUT_MUTATIONS = [
+    ("the spec-draft gate expects the default branch whatever the layout (#1587)",
+     '[spec-draft/]="$spec_draft_base"', '[spec-draft/]="$DEFAULT_BRANCH"'),
+    ("the spec-draft gate expects spec/<slug> whatever the layout",
+     '[ "${WC_E2E_LAYOUT:-}" != "series" ] || spec_draft_base=', 'spec_draft_base='),
+]
+
+
+# --------------------------------------------------------------------------
 # Mutations: each puts one documented-branch defect back into a scratch
 # copy of the script, then asserts the suite fails against that copy.
 # --------------------------------------------------------------------------
@@ -674,9 +793,11 @@ def self_test():
         run_mutation(ALLOWANCE_SCRIPT, run_allowance_suite, label, old, new, failures)
     for label, old, new in POLL_CLAMP_MUTATIONS:
         run_mutation(POLL_WORKFLOW, run_poll_clamp_suite, label, old, new, failures)
+    for label, old, new in POLL_LAYOUT_MUTATIONS:
+        run_mutation(POLL_WORKFLOW, run_poll_layout_suite, label, old, new, failures)
 
     total = (len(CLARIFY_MUTATIONS) + len(MERGE_MUTATIONS) + len(ALLOWANCE_MUTATIONS)
-             + len(POLL_CLAMP_MUTATIONS))
+             + len(POLL_CLAMP_MUTATIONS) + len(POLL_LAYOUT_MUTATIONS))
     print(f"Gate 66 self-test: {total} mutation(s); {len(failures)} failure(s).")
     return 1 if failures else 0
 
@@ -695,13 +816,15 @@ def main(argv):
     if "--self-test" in argv:
         return self_test()
 
-    failures = run_all(CLARIFY_SCRIPT, MERGE_SCRIPT, ALLOWANCE_SCRIPT) + run_poll_clamp_suite(POLL_WORKFLOW)
+    failures = (run_all(CLARIFY_SCRIPT, MERGE_SCRIPT, ALLOWANCE_SCRIPT)
+                + run_poll_clamp_suite(POLL_WORKFLOW) + run_poll_layout_suite(POLL_WORKFLOW))
     for f in failures:
         print(f"::error::{f}")
 
     total = (len(CLARIFY_DECIDE_SCENARIOS) + len(CLARIFY_SATISFIED_SCENARIOS)
              + len(CLARIFY_MARKERS_SCENARIOS) + len(MERGE_SCENARIOS)
-             + len(ALLOWANCE_SCENARIOS) + len(POLL_CLAMP_SCENARIOS))
+             + len(ALLOWANCE_SCENARIOS) + len(POLL_CLAMP_SCENARIOS)
+             + len(POLL_LAYOUT_SCENARIOS))
     print(f"auto-release e2e gate decisions: "
           f"{total} scenario(s); "
           f"{len(failures)} failure(s).")
