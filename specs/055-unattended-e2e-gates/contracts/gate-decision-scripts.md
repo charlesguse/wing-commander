@@ -87,8 +87,10 @@ human answers first" Edge Case).
   kickoff issue (research.md D10 — see the Foundational section below;
   not merely the first open PR at that prefix repository-wide).
 - `EXPECTED_BASE`: the base branch this gate's PR is required to target
-  (research.md D9): the default branch for the spec-draft and finalize
-  gates, `spec/<slug>` for the plan gate.
+  (research.md D9): the default branch for the finalize gate,
+  `spec/<slug>` for the plan gate. The spec-draft gate follows the turn's
+  spec layout (specs/137-spec-off-main): the default branch under `main`,
+  `spec/<slug>` under `series`.
 
 **Decision logic**:
 1. If the array is empty: print `none` (this gate hasn't opened yet).
