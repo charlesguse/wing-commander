@@ -17,6 +17,10 @@ step's own denies (`default-disallowed-tools`, `always-deny-tools`, or
    `Bash(git:*)`. Each takes `--output=<path>`, which writes under `.git/`.
    The one trusted form is the pristine wrapper
    `python3 -I <trusted path>/git_read.py:*`; a look-alike path fails.
+   The same holds for a raw `git push`, whose options an allow rule cannot
+   limit: the trusted form is the pipeline checkout's `git_push.py`. `sort`
+   and `uniq` are refused for the same reason; Claude Code runs their
+   ordinary read-only forms without a grant.
 2. Act routes (FR-004/006): pr-conversation.yml's act grant holds no
    `gh issue create`, `gh issue edit`, `gh label create`, `gh api`,
    `gh pr edit`, and a `gh pr create` only beside the label denies.
@@ -27,7 +31,7 @@ step's own denies (`default-disallowed-tools`, `always-deny-tools`, or
 4. Root denies (FR-008): rendering `wing-commander-tool-args` for a root
    lifecycle (empty project) with a `no-write-paths` that omits a protected
    path still yields `Edit(<path>**)` and `Write(<path>**)` for all three,
-   once each.
+   once each, and denies a pipeline checkout path outside the workspace.
 5. Filing label (FR-005, bl-cd9207b6): no step that calls the
    `wing-commander-act-file-issue` composite passes `label: spec-request`.
    The deterministic new-spec filing step files a `spec-proposal`; only the
@@ -66,6 +70,7 @@ import glob
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -74,6 +79,7 @@ import yaml
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
+from wc_repo_files import git_env  # noqa: E402
 from wc_shell_harness import (  # noqa: E402
     ensure_jq, resolve_bash, run_step, step_shell)
 
@@ -93,6 +99,11 @@ COMPOSE_STEP = "Compose tool args"
 GIT_RAW = re.compile(
     r"^Bash\(git\s+(?:(?:-[Cc]|--git-dir|--work-tree|--namespace)"
     r"(?:\s+[^\s-]\S*|=\S+)\s+|--?\w[\w-]*\s+)*(log|diff|show)\b")
+GIT_RAW_PUSH = re.compile(GIT_RAW.pattern.replace("log|diff|show", "push"))
+PUSH_WRAPPER = re.compile(
+    r"^Bash\(\.wing-commander-pipeline/\.github/scripts/git_push\.py:\*\)$")
+# How git_push.py starts itself; its docstring says why not `env -S`.
+PUSH_SCRIPT_HEAD = '#!/bin/sh\n"exec" "python3" "-I" "$0" "$@"\n'
 GIT_BROAD = re.compile(r"^Bash\(git(:\*| \*|\*)?\)$")
 WRAPPER = re.compile(
     r"^Bash\(python3 -I (\.wing-commander-pipeline/\.github/scripts|"
@@ -105,6 +116,7 @@ PR_LABEL_WRITES = ("gh pr edit",)
 PR_CREATE = "gh pr create"
 PR_CREATE_DENIES = ("Bash(gh pr create*--label*)", "Bash(gh pr create*-l *)",
                     "Bash(gh pr create*-l?*)")
+PIPELINE_ANYWHERE = "Edit(//**/.wing-commander-pipeline/**)"
 PROTECTED_PATHS = (".claude/", ".git/", ".wing-commander-pipeline/")
 
 
@@ -208,6 +220,18 @@ def check_git(g):
             out.append(f"(1 git) {where} -- git log/diff/show take "
                        f"--output=<path>; use the pristine git_read.py "
                        f"wrapper grant instead.")
+        elif GIT_RAW_PUSH.match(e):
+            out.append(f"(1 git) {where} -- a rule for raw git push allows "
+                       f"every option it takes; grant the pipeline "
+                       f"checkout's git_push.py instead.")
+        elif under(bash_prefix(e), ("sort", "uniq")):
+            out.append(f"(1 git) {where} -- an allow rule cannot limit its "
+                       f"arguments; drop it, the ordinary read-only forms "
+                       f"run without one.")
+        elif "git_push" in e and not PUSH_WRAPPER.match(e):
+            out.append(f"(1 git) {where} -- grant git_push.py only as the "
+                       f"pipeline checkout's copy run by its own path, not "
+                       f"through python3 (see git_push.py).")
         elif GIT_WRAPPER_LIKE.search(e) and not WRAPPER.match(e):
             out.append(f"(1 git) {where} -- a git_read.py path that is not "
                        f"the trusted copy.")
@@ -358,6 +382,10 @@ def check_root_denies(action_path):
                     out.append(f"(4 root) root lifecycle with no-write-paths="
                                f"{nwp!r}: {want} appears {n} times in "
                                f"disallowed-tools, expected exactly once.")
+        if PIPELINE_ANYWHERE not in denied:
+            out.append(f"(4 root) root lifecycle with no-write-paths={nwp!r}: "
+                       f"{PIPELINE_ANYWHERE} is missing from "
+                       f"disallowed-tools.")
     return out
 
 
@@ -482,6 +510,125 @@ def run_fixture(path):
     return run_workflows(sorted(glob.glob(os.path.join(path, "*.yml"))))
 
 
+def check_push_script():
+    """git_push.py runs a plain push to `origin` and refuses the rest."""
+    if not os.path.exists(os.path.join(HERE, "git_push.py")):
+        # Reported, not raised, so the grant findings still print.
+        return ["(1 git) git_push.py, the one push form an agent may be "
+                "granted, is missing."]
+    sys.path.insert(0, HERE)
+    import git_push
+    fixed = ["git", "push", "--receive-pack=git-receive-pack"]
+    out = []
+    draft = "refs/heads/spec-draft/012-a_b.c"
+    for argv, runs in (
+            ([], []), (["origin"], ["origin"]),
+            (["origin", "HEAD"], ["origin", "HEAD"]),
+            (["origin", "spec-draft/012-a_b.c"],
+             ["origin", f"{draft}:{draft}"]),
+            (["origin", draft], ["origin", f"{draft}:{draft}"]),
+            (["origin", "HEAD:plan/012-x"],
+             ["origin", "HEAD:refs/heads/plan/012-x"]),
+            (["origin", "HEAD:refs/heads/plan/012-x"],
+             ["origin", "HEAD:refs/heads/plan/012-x"])):
+        if git_push.refusal(argv) or git_push.command(argv) != fixed + runs:
+            out.append(f"(1 git) git_push.py does not run {argv!r} as "
+                       f"{runs!r}.")
+    for argv in (["-u", "origin", "x"], ["origin", "x", "--set-upstream"],
+                 ["--anything"], ["origin", "--", "x"], ["origin", "-f"],
+                 ["."], ["/tmp/x", "HEAD"], ["https://example.com/x"],
+                 ["x::y"], [""], ["origin", "+x"], ["origin", ":x"],
+                 ["origin", "x:"], ["origin", "a b"], ["origin", "x\n"],
+                 ["origin", "x:y:z"], ["origin", "refs/heads/*"],
+                 ["origin", "refs/tags/v0"], ["origin", "x:refs/tags/v0"],
+                 ["origin", "HEAD:refs/notes/x"], ["origin", "HEAD:HEAD"],
+                 ["origin", "HEAD:heads/x"], ["origin", "heads/x"]):
+        if not git_push.refusal(argv):
+            out.append(f"(1 git) git_push.py accepts {argv!r}.")
+    # End to end: a branch reaches a bare `origin`, and a refused call
+    # leaves it alone.
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(git_env(), GIT_CONFIG_GLOBAL=os.devnull,
+                   GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t",
+                   GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t",
+                   GIT_COMMITTER_EMAIL="t@example.com")
+
+        def run(*cmd, cwd=tmp):
+            return subprocess.run(cmd, cwd=cwd, env=env, text=True,
+                                  capture_output=True)
+        work = os.path.join(tmp, "work")
+        run("git", "init", "-q", "--bare", "origin.git")
+        run("git", "init", "-q", "-b", "topic", "work")
+        run("git", "remote", "add", "origin", "../origin.git", cwd=work)
+        run("git", "commit", "-q", "--allow-empty", "-m", "x", cwd=work)
+        # A module only a run without `-I` would import.
+        planted = os.path.join(tmp, "planted")
+        os.mkdir(planted)
+        with open(os.path.join(planted, "re.py"), "w", encoding="utf-8") as fh:
+            fh.write("raise SystemExit('not isolated: PYTHONPATH was read')\n")
+        env["PYTHONPATH"] = planted
+        # As an agent runs it: by its path, through its own first lines.
+        script = (os.path.join(HERE, "git_push.py"),)
+        with open(script[0], encoding="utf-8") as fh:
+            head = fh.readline() + fh.readline()
+        if head != PUSH_SCRIPT_HEAD:
+            return out + [f"(1 git) git_push.py starts with {head!r}, not "
+                          f"{PUSH_SCRIPT_HEAD!r}, which runs it as "
+                          f"`python3 -I` in every supported image."]
+        if not os.access(script[0], os.X_OK):
+            return out + ["(1 git) git_push.py is not executable, so an "
+                          "agent cannot run it by its path."]
+        if os.name == "nt":
+            script = (sys.executable, "-I") + script
+        refused = run(*script, "-u", "origin", "topic", cwd=work)
+        before = run("git", "branch", cwd=os.path.join(tmp, "origin.git"))
+        pushed = run(*script, "origin", "topic", cwd=work)
+        after = run("git", "branch", cwd=os.path.join(tmp, "origin.git"))
+        if refused.returncode != 2 or before.stdout.strip():
+            out.append("(1 git) git_push.py ran a push it should refuse.")
+        if pushed.returncode != 0 or "topic" not in after.stdout:
+            out.append(f"(1 git) git_push.py did not push a branch: "
+                       f"{pushed.stderr.strip()}")
+        # A short name that is not a branch is not pushed as another ref.
+        run("git", "tag", "v0", cwd=work)
+        short = run(*script, "origin", "v0", cwd=work)
+        run(*script, "origin", "HEAD:next", cwd=work)
+        refs = run("git", "for-each-ref", "--format=%(refname)",
+                   cwd=os.path.join(tmp, "origin.git")).stdout.split()
+        if short.returncode == 0 or refs != ["refs/heads/next",
+                                             "refs/heads/topic"]:
+            out.append(f"(1 git) git_push.py pushed something that is not a "
+                       f"branch: origin holds {refs}.")
+    return out
+
+
+def check_push_script_isolation():
+    """check_push_script with GIT_DIR set, as a git hook sets it,
+    leaves the repository GIT_DIR names alone."""
+    saved = os.environ.get("GIT_DIR")
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(["git", "init", "-q", "--bare", tmp], env=git_env(),
+                       check=True)
+        config = os.path.join(tmp, "config")
+        with open(config, encoding="utf-8") as fh:
+            before = fh.read()
+        os.environ["GIT_DIR"] = tmp
+        try:
+            check_push_script()
+        finally:
+            del os.environ["GIT_DIR"]
+            if saved is not None:
+                os.environ["GIT_DIR"] = saved
+        refs = subprocess.run(["git", "-C", tmp, "for-each-ref"],
+                              env=git_env(), text=True, capture_output=True)
+        with open(config, encoding="utf-8") as fh:
+            after = fh.read()
+    if refs.stdout or after != before:
+        return ["(1 git) with GIT_DIR set, the git_push.py check ran in "
+                "that repository instead of its own."]
+    return []
+
+
 def run_fixtures():
     failures = []
     dirs = sorted(d for d in glob.glob(os.path.join(FIXTURES, "*"))
@@ -526,13 +673,15 @@ def main():
     args = sys.argv[1:]
     if args and args[0] in ("--fixtures", "--self-test"):
         failures = (run_fixtures() + check_git_raw_regex()
+                    + check_push_script() + check_push_script_isolation()
                     + check_file_issue_pr_label())
         what = "fixtures"
     else:
         failures = (run_workflows(sorted(glob.glob(
             os.path.join(WORKFLOWS, "*.yml")))) + check_root_denies(TOOL_ARGS)
             + check_always_deny(TOOL_ARGS) + check_file_issue_pr_label()
-            + run_fixtures() + check_git_raw_regex())
+            + run_fixtures() + check_git_raw_regex() + check_push_script()
+            + check_push_script_isolation())
         what = "the shipped workflows and fixtures"
     for f in failures:
         print(f"::error::{f}")

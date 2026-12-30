@@ -73,7 +73,7 @@ inputs:
       Comma-separated tools denied only when project is non-empty, appended
       after the override/extra composition so nothing reopens them, and
       left out of the tooling statement (intake denies a routed agent
-      `Bash(git push:*)`, spec 114 FR-014). Ignored for a root lifecycle.
+      a push, spec 114 FR-014). Ignored for a root lifecycle.
     required: false
     default: ""
   always-deny-tools:
@@ -295,6 +295,61 @@ runs:
           if [ -n "${PROJECT_DENY:-}" ]; then
             effective_disallowed="$effective_disallowed,$(compose_list "$PROJECT_DENY" "")"
           fi
+        fi
+
+        # An agent pushes through git_push.py, never raw `git push`, so a deny
+        # that a push can match is carried over to the script, whichever input
+        # it came from (always-deny-tools included). It is carried whatever
+        # the allowed list holds: a list that cannot run the script loses
+        # nothing. After step 3, so no override reopens it, and before step 4,
+        # so the statement does not claim it.
+        # Joined here: Gate 80 reads the whole command in run: text as this
+        # step pushing.
+        raw_push="git"
+        raw_push="$raw_push push"
+        # By its path in the pipeline checkout, so a command that names this
+        # repository's own copy of the file (to read or commit it) still runs.
+        push_script="*.wing-commander-pipeline/.github/scripts/git_push.py"
+        push_denies=""
+        IFS=',' read -ra denied_items <<< "$effective_disallowed,${ALWAYS_DENY:-}"
+        for deny in "${denied_items[@]}"; do
+          deny="$(trim "$deny")"
+          [[ "$deny" == "Bash("*")" ]] || continue
+          deny="${deny#Bash(}"
+          deny="${deny%)}"
+          deny="${deny/%:\*/ *}"
+          # What the deny says after the push itself: everything after the
+          # word, or, for a rule whose wildcard stands for the word, the rest
+          # from that wildcard on. A leading `*` reaches the script unaided.
+          before="${deny%%push*}"
+          head="${deny#\*}"
+          rest="${head#*\*}"
+          head="${head%%\**}"
+          # shellcheck disable=SC2053  # a rule's `*` is a wildcard
+          if [[ "$deny" == *push* && "git " == $before ]]; then
+            rest="${deny#*push}"
+          elif [[ "${deny#\*}" == *\** && -n "$head" && "$raw_push" == "$head"* ]]; then
+            rest="*$rest"
+          else
+            continue
+          fi
+          case "$rest" in
+            ' *') rest="*" ;;
+            # A final ` *` also matches nothing, as `:*` does.
+            *' *') push_denies="$push_denies,Bash($push_script${rest% \*})" ;;
+          esac
+          push_denies="$push_denies,Bash($push_script$rest)"
+          # Denied in full: the script's own grants too, which is the form
+          # the statement subtracts.
+          if [ "$rest" = "*" ]; then
+            IFS=',' read -ra allowed_items <<< "$effective_allowed"
+            for item in "${allowed_items[@]}"; do
+              [[ "$item" != "Bash("*git_push.py* ]] || push_denies="$push_denies,$item"
+            done
+          fi
+        done
+        if [ -n "$push_denies" ]; then
+          effective_disallowed="$(compose_list "$effective_disallowed$push_denies" "")"
         fi
 
         # 4. Render "shell-commands" as a complete sentence stating exactly
@@ -548,6 +603,11 @@ runs:
         else
           write_paths_statement="This run's agent may not write: $write_paths_list."
         fi
+
+        # The pipeline scripts an agent runs are granted by a relative path,
+        # so no folder anywhere may hold a second copy. The glob above covers
+        # every depth of the workspace; this one covers the rest of the disk.
+        write_paths_glob_denies="$write_paths_glob_denies,Edit(//**/.wing-commander-pipeline/**)"
 
         # Appended to effective_disallowed AFTER compose_list's own
         # explicit-allow subtraction above (step 3), so neither

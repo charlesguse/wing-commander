@@ -16,6 +16,7 @@ Checks:
     project it composes, beside each relative `.wing-commander-pipeline/` or
     `.github/scripts/` Bash grant, its twin absolute under GITHUB_WORKSPACE,
     and for the root it composes nothing new (fixtures `tool_args`);
+  * a deny written for `git push`, from any input, denies git_push.py too;
   * the real workflows: in every job that uses wing-commander-project, every
     tool-args call passes the project and its default grants compose those
     twins. The agent itself still starts at the workspace root (research D9:
@@ -27,6 +28,7 @@ Checks:
 
 Exit 0 when everything behaves; 1 otherwise.
 """
+import fnmatch
 import json
 import os
 import re
@@ -69,8 +71,8 @@ def check_case(case):
 WS = "/gate-ws"
 
 
-def compose(default_allowed, project):
-    """-> the allowed-tools wing-commander-tool-args composes (D10's one home)."""
+def compose(default_allowed, project, output="allowed-tools", **inputs):
+    """-> one tool list (`output`) wing-commander-tool-args composes (D10's one home)."""
     with open(TOOL_ARGS, encoding="utf-8") as fh:
         step = yaml.safe_load(fh)["runs"]["steps"][0]
     script = step["run"]
@@ -86,10 +88,10 @@ def compose(default_allowed, project):
                "ALLOWED_OVERRIDE": "__unset__", "DISALLOWED_OVERRIDE": "__unset__",
                "NO_WRITE_PATHS": "", "PROJECT": project, "GITHUB_WORKSPACE": WS,
                "GITHUB_OUTPUT": out, "GITHUB_STEP_SUMMARY": summary,
-               "GITHUB_ACTION_PATH": os.path.dirname(TOOL_ARGS)}
+               "GITHUB_ACTION_PATH": os.path.dirname(TOOL_ARGS), **inputs}
         r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, check=False)
         with open(out, encoding="utf-8") as fh:
-            m = re.search(r"^allowed-tools=(.*)$", fh.read(), re.M)
+            m = re.search(rf"^{output}=(.*)$", fh.read(), re.M)
     if r.returncode != 0 or not m:
         raise RuntimeError(f"tool-args failed: {r.stderr!r}")
     return m.group(1).split(",")
@@ -116,6 +118,72 @@ def check_tool_args(data, errors):
             errors.append(f"tool_args {name}: no workspace-absolute twin for {missing}")
         if not case["project"] and composed != case["default_allowed"].split(","):
             errors.append(f"tool_args {name}: the root composition changed: {composed!r}")
+
+
+def check_push_deny(errors):
+    """A deny a `git push` can match also denies git_push.py, the script an
+    agent pushes with, whatever form the script is granted in."""
+    form = "Bash({}.wing-commander-pipeline/.github/scripts/git_push.py{})"
+    script = form.format("", ":*")
+    path = "*.wing-commander-pipeline/.github/scripts/git_push.py"
+    full = [f"Bash({path}*)"]
+    whole = full + [script]
+    twins = whole + [form.format(WS + "/", ":*")]
+
+    def narrowed(*tails):
+        return [f"Bash({path}{t})" for t in tails]
+
+    for deny, want in (
+            ("Bash(git push:*)", whole), ("Bash(git push *)", whole), ("Bash(git push*)", whole),
+            ("Bash(git:*)", whole), ("Bash(git *)", whole), ("Bash(git p*)", whole),
+            ("Bash(*git push*)", whole), ("Bash(*git *)", whole), ("Bash(*push*)", whole),
+            ("Bash(git push)", narrowed("")),
+            ("Bash(git push origin main)", narrowed(" origin main")),
+            ("Bash(git push origin main:*)", narrowed(" origin main", " origin main *")),
+            ("Bash(git * main)", narrowed("* main")),
+            ("Bash(git * main:*)", narrowed("* main", "* main *")),
+            ("Bash(git p* origin main*)", narrowed("* origin main*")),
+            ("Bash(*push origin main*)", narrowed(" origin main*")),
+            # No push matches these, or they reach the script as written.
+            ("Bash(git pull:*),Bash(git stash push:*),Bash(git add:*)", []),
+            ("Bash(python3 x:*),Bash(g:*),Bash(*main*),Bash(git -C *)", [])):
+        got = [e for e in compose("Read," + script, "", "disallowed-tools", EXTRA_DISALLOWED=deny)
+               if "git_push.py" in e]
+        if sorted(got) != sorted(want):
+            errors.append(f"tool_args deny {deny}: script denies {got}, expected {want}")
+
+    deny = "Bash(git push:*)"
+    for label, project, inputs, want in (
+            ("project-deny-tools", "ideas/alpha", {"PROJECT_DENY": deny}, twins),
+            ("project-deny-tools over an extra-allowed script", "ideas/alpha",
+             {"PROJECT_DENY": deny, "EXTRA_ALLOWED": script}, twins),
+            ("root project-deny-tools", "", {"PROJECT_DENY": deny}, []),
+            ("disallowed-tools-override", "", {"DISALLOWED_OVERRIDE": deny}, whole),
+            ("always-deny-tools", "", {"ALWAYS_DENY": deny}, whole),
+            ("a narrowed script grant", "",
+             {"ALLOWED_OVERRIDE": form.format("", " origin:*"), "EXTRA_DISALLOWED": deny},
+             full + [form.format("", " origin:*")]),
+            ("a grant that does not name the script", "",
+             {"ALLOWED_OVERRIDE": "Bash(python3 .wing-commander-pipeline/.github/scripts/*)",
+              "EXTRA_DISALLOWED": deny}, full),
+            ("a grant of every command", "", {"ALLOWED_OVERRIDE": "Bash", "EXTRA_DISALLOWED": deny}, full)):
+        got = [e for e in compose("Read," + script, project, "disallowed-tools", **inputs) if "git_push.py" in e]
+        if sorted(got) != sorted(want):
+            errors.append(f"tool_args {label} {inputs}: script denies {got}, expected {want}")
+    # Matched as Claude Code does, `*` standing for any text: running
+    # the script is denied, and a command that only names the file is not.
+    denies = [e[len("Bash("):-1] for e in compose(script, "", "disallowed-tools", EXTRA_DISALLOWED=deny)
+              if e.startswith("Bash(*")]
+    run = form.format("", "")[len("Bash("):-1]
+    for command, want in (
+            (run, True), (run + " origin HEAD", True), (f"{WS}/{run}", True), (f"python3 -I {run}", True),
+            ("python3 -I .wing-commander-pipeline/.github/scripts/git_read.py log -- .github/scripts/git_push.py", False),
+            ('git commit -m "python: reword git_push.py"', False)):
+        if any(fnmatch.fnmatchcase(command, d) for d in denies) != want:
+            errors.append(f"tool_args deny {deny}: `{command}` should {'' if want else 'not '}be denied by {denies}")
+    statement = ",".join(compose("Bash(cat:*)," + script, "", "shell-commands", EXTRA_DISALLOWED=deny))
+    if "git_push.py" in statement or "`cat`" not in statement:
+        errors.append(f"tool_args: the statement claims a denied push: {statement}")
 
 
 def check_workflows(errors):
@@ -162,6 +230,7 @@ def main():
         if case["expect"] == "fail" and not bad:
             errors.append(f"grant {name}: expected refusal, passed")
     check_tool_args(data, errors)
+    check_push_deny(errors)
     check_workflows(errors)
     check_guard_script(errors)
     if errors:

@@ -133,8 +133,8 @@ SAME_AS = re.compile(r"^\s*same as\b", re.IGNORECASE)
 # The read-only inspection policy (stage-interfaces.md, spec 051): every
 # read-capable stage's default allowed list carries this set.
 INSPECTION_SET = {
-    "Bash(grep:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(sort:*)",
-    "Bash(uniq:*)", "Bash(wc:*)", "Bash(cut:*)",
+    "Bash(grep:*)", "Bash(head:*)", "Bash(tail:*)",
+    "Bash(wc:*)", "Bash(cut:*)",
 }
 
 READ_CAPABLE_LABELS = {
