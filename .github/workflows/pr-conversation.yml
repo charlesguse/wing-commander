@@ -2077,16 +2077,12 @@ jobs:
           DRAFTED_CONTENT: ${{ steps.leg.outputs.drafted-content }}
           PERMISSION_MATCH: ${{ steps.leg.outputs.permission-match }}
           PERMISSION_MATCH_URL: ${{ steps.leg.outputs.permission-match-url }}
-          SPEC_PREFIX: ${{ inputs.spec-prefix }}
-          SLUG: ${{ needs.classify-and-announce.outputs.slug }}
-          DEFAULT_BRANCH: ${{ needs.classify-and-announce.outputs.default-branch }}
           LEG_ID: ${{ matrix.id }}
         run: |
           set -euo pipefail
           effective_category="$CATEGORY"
           effective_fold_target="$FOLD_TARGET"
           needs_checkout=false
-          checkout_ref=""
           agent_needed=false
           work_branch=""
           # T080: carried in from the matrix — the dedup search now runs in
@@ -2100,20 +2096,17 @@ jobs:
           case "$CATEGORY" in
             in-scope-change)
               needs_checkout=true
-              checkout_ref="${SPEC_PREFIX}${SLUG}"
               agent_needed=true
               ;;
             new-functionality)
               agent_needed=true
               if [ "$FOLD_TARGET" = "current-spec" ]; then
                 needs_checkout=true
-                checkout_ref="${SPEC_PREFIX}${SLUG}"
               fi
               ;;
             small-unrelated-change)
               # Always under-threshold here — see the NOTE above this step.
               needs_checkout=true
-              checkout_ref="$DEFAULT_BRANCH"
               agent_needed=true
               work_branch="wc-unrelated-change/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$LEG_ID"
               ;;
@@ -2127,7 +2120,6 @@ jobs:
               if printf '%s' "$DRAFTED_CONTENT" | jq -e 'has("needs-permission")' >/dev/null 2>&1; then
                 if [ "$permission_match" != "confident" ]; then
                   needs_checkout=true
-                  checkout_ref="$DEFAULT_BRANCH"
                   agent_needed=true
                   work_branch="wc-permission-request/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$LEG_ID"
                 fi
@@ -2155,7 +2147,6 @@ jobs:
             echo "effective-category=$effective_category"
             echo "effective-fold-target=$effective_fold_target"
             echo "needs-checkout=$needs_checkout"
-            echo "checkout-ref=$checkout_ref"
             echo "agent-needed=$agent_needed"
             echo "fold-route=$fold_route"
             echo "permission-match=$permission_match"
@@ -2568,7 +2559,10 @@ jobs:
         if: steps.leg.outputs.proceed == 'true' && steps.leg.outputs.agent-needed == 'true' && steps.leg.outputs.needs-checkout == 'true'
         uses: actions/checkout@v7
         with:
-          ref: ${{ steps.leg.outputs.checkout-ref }}
+          # The spec branch for a fold, the default branch for a leg that opens
+          # its own PR. Built from the stage's own inputs, never from the leg's
+          # artifact, so no classified text can name what is checked out.
+          ref: ${{ steps.leg.outputs.fold-route == 'true' && format('{0}{1}', inputs.spec-prefix, needs.classify-and-announce.outputs.slug) || needs.classify-and-announce.outputs.default-branch }}
           token: ${{ github.token }}
           persist-credentials: false
           fetch-depth: 0
@@ -3300,7 +3294,8 @@ jobs:
         if: steps.act-result.outputs.mutated == 'true' && steps.leg.outputs.needs-checkout == 'true'
         uses: actions/checkout@v7
         with:
-          ref: ${{ steps.leg.outputs.checkout-ref }}
+          # See act's checkout.
+          ref: ${{ steps.leg.outputs.fold-route == 'true' && format('{0}{1}', inputs.spec-prefix, needs.classify-and-announce.outputs.slug) || needs.classify-and-announce.outputs.default-branch }}
           token: ${{ env.WC_BOT_TOKEN }}
           fetch-depth: 0
           clean: false
@@ -3509,7 +3504,7 @@ jobs:
           token: ${{ env.WC_BOT_TOKEN }}
           # spec 095 FR-016/FR-017 -- see wing-commander-fold-commit.
           push-token: ${{ env.WC_BOT_TOKEN }}
-          branch: ${{ steps.leg.outputs.checkout-ref }}
+          branch: ${{ inputs.spec-prefix }}${{ needs.classify-and-announce.outputs.slug }}
           spec-dir: ${{ needs.classify-and-announce.outputs.spec-dir }}
           section-file: ${{ runner.temp }}/act/act-fold-section.md
           fold-id: ${{ matrix.id }}
