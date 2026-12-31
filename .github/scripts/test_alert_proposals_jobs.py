@@ -36,7 +36,7 @@ class FakeReadApi:
     def __init__(self, alerts):
         self.alerts = alerts
 
-    def list_alerts(self):
+    def list_alerts(self, pull_requests=True):
         return self.alerts
 
     def read_file(self, path, sha):
@@ -173,9 +173,38 @@ class Read(unittest.TestCase):
                 self.assertFalse(os.path.exists(
                     os.path.join(d, "classes.json")))
 
+    def test_a_pull_requests_alert_never_becomes_a_class(self):
+        # The dismissal lists each open pull request's refs too; here the
+        # agent would work on code main does not have, and an outsider's
+        # pull request would choose the classes. Main's own still count.
+        on_pr = dict(alert(2), rule={"id": "only-on-pr", "description": "d"})
+
+        class Gh(rd.dda.Api):
+            def _gh(self, args):
+                path = args[-1]
+                if "pulls?" in path:
+                    body = [{"number": 7}]
+                elif "ref=refs/pull/7/" in path:
+                    body = [on_pr]
+                else:
+                    body = [alert(1)]
+                return 0, json.dumps([body]), ""
+
+            def read_file(self, path, sha):
+                return SRC
+        with tempfile.TemporaryDirectory() as d:
+            reg = os.path.join(d, "reg.json")
+            with open(reg, "w") as fh:
+                fh.write("[]")
+            self.assertEqual(rd.main(env={"HANDOFF_DIR": d, "REGISTER": reg},
+                                     api=Gh("o/r")), 0)
+            with open(os.path.join(d, "classes.json")) as fh:
+                classes = json.load(fh)["classes"]
+        self.assertEqual([c["rule_id"] for c in classes], ["r"])
+
     def test_listing_failure_is_visible(self):
         class Bad:
-            def list_alerts(self):
+            def list_alerts(self, pull_requests=True):
                 raise rd.dda.ListingError("x")
         with tempfile.TemporaryDirectory() as d:
             reg = os.path.join(d, "reg.json")

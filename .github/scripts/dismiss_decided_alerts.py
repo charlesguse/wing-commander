@@ -118,7 +118,10 @@ class Api:
         except (ValueError, TypeError) as exc:
             raise ListingError(f"listing not parseable: {exc}")
 
-    def list_alerts(self):
+    def list_alerts(self, pull_requests=True):
+        """Every alert of the default branch and, unless `pull_requests` is
+        false, of each open pull request. The alert proposals ask for the
+        default branch only (alert_proposals_read.py)."""
         if self.alerts_json:
             try:
                 self._fixture = json.loads(
@@ -128,6 +131,8 @@ class Api:
             return self._fixture
         base = f"repos/{self.repo}/code-scanning/alerts?per_page=100"
         alerts = {a["number"]: a for a in self._pages(base)}
+        if not pull_requests:
+            return list(alerts.values())
         # The default listing covers the default branch only; an alert that
         # exists only on a pull request's ref needs its own listing.
         prs = self._pages(f"repos/{self.repo}/pulls?state=open&per_page=100")
@@ -235,6 +240,13 @@ def possibly_reopened(alert):
 
 
 def _is_open(alert):
+    """GitHub reports an open alert that is only on a pull request as "open"
+    in that ref's listing, but with a null state when it is read by number
+    (seen 2026-12-31); its instance then holds the state. A null state with
+    a dismissal on record, or any other instance state, is not open."""
+    if "state" in alert and alert["state"] is None:
+        inst = alert.get("most_recent_instance") or {}
+        return not alert.get("dismissed_at") and inst.get("state") == "open"
     return alert.get("state") == "open"
 
 

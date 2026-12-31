@@ -917,6 +917,44 @@ class Untouched(Base):
         self.assertEqual(api.check_reads, [7])
         self.assertIn("PR #7: `Code scanning results` check is success", text)
 
+    def reread_as(self, **changes):
+        """The numbers dismissed when a pull request's alert is listed as
+        open and its re-read by number (no ref) differs by `changes`."""
+        patched = []
+        listed = alert(1, ref="refs/pull/7/head")
+        listed["most_recent_instance"]["state"] = "open"
+        fresh = json.loads(json.dumps(listed))
+        fresh["most_recent_instance"]["state"] = changes.pop(
+            "instance", "open")
+        fresh.update(changes)
+
+        class Gh(d.Api):
+            def _gh(self, args):
+                path = next(a for a in args if a.startswith("repos/"))
+                if "PATCH" in args:
+                    patched.append(int(path.rsplit("/", 1)[1]))
+                    return 0, "{}", ""
+                if path.endswith("/alerts/1"):
+                    return 0, json.dumps(fresh), ""
+                if "pulls?" in path:
+                    return 0, json.dumps([[{"number": 7}]]), ""
+                body = [listed] if "ref=refs/pull/7/head" in path else []
+                return 0, json.dumps([body]), ""
+        self.run_main([entry()], Gh("o/r"))
+        return patched
+
+    def test_null_state_on_the_reread_is_read_from_the_instance(self):
+        # What GitHub returned for PR #1707's alerts, 2026-12-31: "open" in
+        # the ref's listing, null by number.
+        self.assertEqual(self.reread_as(state=None), [1])
+
+    def test_null_state_that_is_not_provably_open_is_untouched(self):
+        self.assertEqual(self.reread_as(state=None, instance="fixed"), [])
+        self.assertEqual(self.reread_as(state=None, instance=None), [])
+        self.assertEqual(self.reread_as(state=None, dismissed_at=OLD), [])
+        self.assertEqual(self.reread_as(state="fixed"), [])
+        self.assertEqual(self.reread_as(state="dismissed"), [])
+
     def test_pr_listing_404_is_empty_not_a_failure(self):
         class Gh(d.Api):
             def _gh(self, args):

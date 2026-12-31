@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """The `read` job's entry point (spec 150, FR-001, FR-012b, FR-015).
 
-Lists the open code-scanning alerts (a failed or partial listing fails the
-run visibly), drops alerts a register entry matches when the dismissal will
-dismiss them (the entry's precondition verdict, from $VERDICTS_DIR, is
+Lists main's open code-scanning alerts, never a pull request's (a failed or
+partial listing fails the run visibly), drops alerts a register entry
+matches when the dismissal will dismiss them (the entry's precondition verdict, from $VERDICTS_DIR, is
 `pass`; any other verdict holds the alert in its class, T-MF162) and alerts
 possibly reopened after a dismissal, groups the rest into classes and writes
 `classes.json` into $HANDOFF_DIR. No alert number reaches the file or the
@@ -163,7 +163,10 @@ def main(argv=None, env=None, api=None):
             return 1
         api = dda.Api(repo)
     try:
-        alerts = api.list_alerts()
+        # Main's alerts only: a proposal is a draft against main, the agent
+        # reads main's checkout, and anyone who can open a pull request
+        # chooses what an alert on it says and how many there are.
+        alerts = api.list_alerts(pull_requests=False)
     except dda.ListingError as exc:
         emit("**FAILED**: alert listing failed: {0}\n".format(
             str(exc)[:200]), env)
