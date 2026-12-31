@@ -1174,7 +1174,7 @@ def self_test():
             if not (req and "jq" in req[0]):
                 problems.append(f"a Dockerfile that stopped installing jq was NOT "
                                  f"detected as missing jq; got: {got}")
-            pre = [g for g in got if "Preflight: gate-suite prerequisites" in g]
+            pre = [g for g in got if any(repr(n) + " step" in g for n in PREFLIGHT_STEPS)]
             if not pre or not all("pyyaml" in g for g in pre):
                 problems.append(f"a Dockerfile that stopped installing python3-yaml "
                                  f"was NOT failed by the implement preflight "
