@@ -236,6 +236,7 @@ def check_old_read_form(errors):
              ["Read", old, new]),
             ("extra-disallowed-tools with a final newline", "disallowed-tools", {"EXTRA_DISALLOWED": f"{old}\n"},
              [old, new]),
+            ("always-deny-tools with a final newline", "disallowed-tools", {"ALWAYS_DENY": f"{old}\n"}, [old, new]),
             # The caller's own deny by path outlasts an allow in the old form.
             ("allowed-tools-override against a deny by path", "disallowed-tools",
              {"ALLOWED_OVERRIDE": f"Read,{old}", "EXTRA_DISALLOWED": f"WebFetch, {new}"}, [new]),

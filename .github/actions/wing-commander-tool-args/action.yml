@@ -329,7 +329,9 @@ runs:
         fi
 
         effective_disallowed="$(with_read_path "$effective_disallowed")"
-        ALWAYS_DENY="$(with_read_path "${ALWAYS_DENY:-}")"
+        # Composed first: a folded YAML value ends in a newline, and
+        # compose_list would stop there, before the entry added after it.
+        ALWAYS_DENY="$(with_read_path "$(compose_list "${ALWAYS_DENY:-}" "")")"
 
         # An agent pushes through git_push.py, never raw `git push`, so a deny
         # that a push can match is carried over to the script, whichever input
