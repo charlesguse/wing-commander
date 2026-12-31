@@ -148,10 +148,12 @@ ALLOWED_REF = re.compile(r"steps\.([\w-]+)\.outputs\.allowed-tools")
 GIT_WRAPPER_LIKE = re.compile(r"git_read\.py")
 # Either script as an interpreter's first argument after its flags, in a
 # prompt. The path may hold `${{ }}` expressions. Prose that names python3
-# and then the script is not a call.
+# and then the script is not a call. Each part can match a text only one
+# way, so no text makes the search backtrack exponentially.
 VIA_INTERPRETER = re.compile(
-    r"\bpython[\d.]*(?:[\s\\]+['\"]?-[^\s`]+)*[\s\\]+['\"]?"
-    r"(?:\$\{\{.*?\}\}|[^\s`])*?\bgit_(?:read|push)\.py")
+    r"\bpython[\d.]*(?:[\s\\]+['\"]?-[^\s`\\]+)*[\s\\]+['\"]?"
+    r"(?:[^\s`\\$]|\$(?!\{\{)|\$\{\{(?:[^}]|\}(?!\}))*\}\})*?"
+    r"\bgit_(?:read|push)\.py")
 LABEL_WRITES = ("gh issue create", "gh issue edit", "gh label create",
                 "gh api")
 PR_LABEL_WRITES = ("gh pr edit",)
@@ -729,14 +731,23 @@ def check_read_script():
 
 def check_via_interpreter_regex():
     """VIA_INTERPRETER finds an interpreter call of either script and leaves
-    a plain call, or another python3 command beside one, alone."""
+    a plain call, or another python3 command beside one, alone. It stays fast
+    on long runs of expressions and of flags."""
+    import time
     failures = []
+    # Short enough that a pattern that backtracks fails instead of hanging.
+    for part, count in (("${{}}", 18), ("\\-a", 24)):
+        start = time.monotonic()
+        VIA_INTERPRETER.search("python " + part * count + " !")
+        if time.monotonic() - start > 1.0:
+            failures.append(f"VIA_INTERPRETER backtracks on a run of {part!r}")
     for text, want in (
             ("run `python3 -I .github/scripts/git_read.py log`", True),
             ("run python3 -I\n   x/git_read.py log", True),
             ("run `python3 -I ${{ runner.temp }}/x/git_push.py`", True),
             ("run python3 -I ${{ format('{0}/x', runner.temp) }}/git_read.py",
              True),
+            ("run python3 -I \\\n  $PIPE/git_read.py log", True),
             ("run `x/git_read.py log`", False),
             ("python3 is denied.\n- To read history run x/git_read.py", False),
             ("Do not use python3. Run x/git_read.py log", False),
