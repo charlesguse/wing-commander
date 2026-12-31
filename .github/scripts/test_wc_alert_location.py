@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -54,6 +55,18 @@ class StepIdent(unittest.TestCase):
             "      - id: b\n        name: \"two\"  # note\n"), "build")
         self.assertEqual([(s["name"], s["id"]) for s in steps],
                          [("one", "a"), ("two", "b")])
+
+    def test_a_long_run_of_spaces_in_a_name_is_read_in_linear_time(self):
+        # A pull request's author chooses this text. The old patterns took
+        # about 9 s here and grew with the square of the length, so under
+        # 1 MB outlasted the dismissal's job and left every alert open.
+        gap = " " * 60000
+        for key in ("name", "id"):
+            text = _wf(f"      - {key}: a{gap}b   \n        run: echo\n")
+            start = time.monotonic()
+            got = loc.resolve(text, 7)
+            self.assertLess(time.monotonic() - start, 2, key)
+            self.assertEqual(got, {"job": "build", "step": f"a{gap}b"})
 
 
 class ReusableCall(unittest.TestCase):

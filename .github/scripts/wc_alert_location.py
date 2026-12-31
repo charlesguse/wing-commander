@@ -14,8 +14,11 @@ import re
 
 _KEY_RE = re.compile(r"^(\s*)(?:-\s+)?([A-Za-z0-9_.\-]+)\s*:(?:\s|$)")
 _ITEM_RE = re.compile(r"^(\s*)-\s")
-_NAME_RE = re.compile(r"^\s*(?:-\s+)?name\s*:\s*(.*?)\s*$")
-_ID_RE = re.compile(r"^\s*(?:-\s+)?id\s*:\s*(.*?)\s*$")
+# The value keeps its trailing spaces for `_unquote` to strip: `(.*?)\s*$`
+# takes quadratic time on a long run of spaces inside it, and the dismissal
+# reads files whose text a pull request's author chose.
+_NAME_RE = re.compile(r"^\s*(?:-\s+)?name\s*:\s*(.*)$")
+_ID_RE = re.compile(r"^\s*(?:-\s+)?id\s*:\s*(.*)$")
 
 
 def _indent(line):
