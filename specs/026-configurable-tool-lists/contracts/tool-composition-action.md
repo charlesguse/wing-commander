@@ -60,11 +60,10 @@ run with a clear error if the inputs conflict (FR-010).
      stage agent pushes with, whatever the composed allowed list holds. A
      narrower deny (`Bash(git push origin main:*)`, `Bash(git * main)`)
      carries over in its narrower form.
-   - An entry in a caller's own list (`extra-*` or `*-override`) that names
-     the pipeline checkout's `git_read.py` through `python3 -I`, the form
-     granted before agents ran it by its path, also adds the same entry by
-     path, allow or deny. An allow is not added when the caller's own deny
-     names that entry by path.
+   - An entry from any input, allow or deny, that names the pipeline
+     checkout's `git_read.py` through `python3 -I`, the form granted before
+     agents ran it by its path, also adds the same entry by path. It is added
+     to the finished lists, so an added allow drops no deny.
    - An allowed `Edit(./**)`, from any input, is emitted as
      `Edit(/<GITHUB_WORKSPACE>/**)`, so it names the checkout from any
      working directory. An `Edit(...)` rule covers the `Write` tool too.

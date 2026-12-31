@@ -228,6 +228,9 @@ def check_old_read_form(errors):
             ("allowed-tools-override in the new form", "allowed-tools", {"ALLOWED_OVERRIDE": f"Read,{new}"}, ["Read", new]),
             ("extra-disallowed-tools", "disallowed-tools", {"EXTRA_DISALLOWED": old}, [old, new]),
             ("disallowed-tools-override", "disallowed-tools", {"DISALLOWED_OVERRIDE": old}, [old, new]),
+            ("always-deny-tools", "disallowed-tools", {"EXTRA_ALLOWED": old, "ALWAYS_DENY": old}, [old, new]),
+            ("default-disallowed-tools", "disallowed-tools", {"DEFAULT_DISALLOWED": f"WebFetch,{old}"}, [old, new]),
+            ("project-deny-tools", "disallowed-tools", {"PROJECT": "ideas/alpha", "PROJECT_DENY": old}, [old, new]),
             # A folded YAML value ends in a newline.
             ("allowed-tools-override with a final newline", "allowed-tools", {"ALLOWED_OVERRIDE": f"Read,{old}\n"},
              ["Read", old, new]),

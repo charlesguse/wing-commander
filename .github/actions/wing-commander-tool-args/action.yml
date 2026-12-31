@@ -191,27 +191,6 @@ runs:
           fail "disallowed: both extra-disallowed-tools ('$EXTRA_DISALLOWED') and disallowed-tools-override ('$DISALLOWED_OVERRIDE') were supplied for step '$STEP_LABEL' — choose one."
         fi
 
-        # git_read.py was granted through its interpreter before, and the
-        # agents are now told to run it by its own path. A caller's list
-        # written for the old form keeps its meaning: each entry, allow or
-        # deny, also stands for the same entry by path. The composed lists
-        # are deduplicated below. An allow the caller's own deny names by path
-        # is not added: step 2 would take it for an explicit allow and drop
-        # that deny. The new entries go first, because a list is read to its
-        # first newline and a folded YAML value ends in one.
-        old_read="Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py"
-        stated_denies=",$EXTRA_DISALLOWED,$DISALLOWED_OVERRIDE,"
-        stated_denies="${stated_denies//[[:space:]]/}"
-        for list in EXTRA_ALLOWED ALLOWED_OVERRIDE EXTRA_DISALLOWED DISALLOWED_OVERRIDE; do
-          IFS=',' read -ra read_items <<< "${!list}"
-          for item in "${read_items[@]}"; do
-            [[ "$item" == *"$old_read"* ]] || continue
-            item="${item/python3 -I /}"
-            [[ "$list" != *DISALLOWED* && "$stated_denies" == *",${item//[[:space:]]/},"* ]] ||
-              printf -v "$list" '%s' "$item,${!list}"
-          done
-        done
-
         # 2. Compose (research.md D4): override replaces wholesale; otherwise
         #    append is a union with the defaults. explicit_allow is what an
         #    explicit allow decision was made on (extra-allowed in append
@@ -279,6 +258,16 @@ runs:
         effective_allowed="$(compose_list "$raw_allowed" "")"
         effective_disallowed="$(compose_list "$raw_disallowed" "subtract")"
 
+        # git_read.py was granted through its interpreter before, and the
+        # agents are now told to run it by its own path. An entry written for
+        # the old form, in any input, keeps its meaning: it also stands for
+        # the same entry by path. Applied to the finished lists, so an allow
+        # added here drops no deny, and a deny added here always wins.
+        read_script=".wing-commander-pipeline/.github/scripts/git_read.py"
+        old_read="Bash(python3 -I $read_script"
+        with_read_path() { compose_list "$1,${1//"$old_read"/Bash($read_script}" ""; }
+        effective_allowed="$(with_read_path "$effective_allowed")"
+
         # `Edit(./**)` is how a stage limits its agent's file writes to the
         # checkout (an Edit rule covers the Write tool too). Claude Code reads
         # `./` from the agent's current folder, which a `cd` moves, so the
@@ -338,6 +327,9 @@ runs:
             effective_disallowed="$effective_disallowed,$(compose_list "$PROJECT_DENY" "")"
           fi
         fi
+
+        effective_disallowed="$(with_read_path "$effective_disallowed")"
+        ALWAYS_DENY="$(with_read_path "${ALWAYS_DENY:-}")"
 
         # An agent pushes through git_push.py, never raw `git push`, so a deny
         # that a push can match is carried over to the script, whichever input
