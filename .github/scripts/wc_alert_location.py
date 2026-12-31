@@ -13,7 +13,9 @@ from __future__ import annotations
 import re
 
 _KEY_RE = re.compile(r"^(\s*)(?:-\s+)?([A-Za-z0-9_.\-]+)\s*:(?:\s|$)")
-_ITEM_RE = re.compile(r"^(\s*)-\s")
+# A dash alone on its line starts an item too: missed, that step's lines would
+# count as the step above, and its alerts would match that step's entry.
+_ITEM_RE = re.compile(r"^(\s*)-(?:\s|$)")
 # The value keeps its trailing spaces for `_unquote` to strip: `(.*?)\s*$`
 # takes quadratic time on a long run of spaces inside it, and the dismissal
 # reads files whose text a pull request's author chose.

@@ -56,6 +56,20 @@ class StepIdent(unittest.TestCase):
         self.assertEqual([(s["name"], s["id"]) for s in steps],
                          [("one", "a"), ("two", "b")])
 
+    def test_a_dash_alone_on_its_line_starts_a_step(self):
+        # Its alert must never match the entry of the step above it.
+        text = _wf("      - name: one\n        run: echo a\n"
+                   "      -\n        name: two\n        run: echo b\n"
+                   "      -\n        # note\n        run: echo c\n")
+        lines = text.splitlines()
+        for needle, want in (("echo a", "one"), ("echo b", "two"),
+                             ("echo c", None)):
+            at = lines.index(f"        run: {needle}") + 1
+            self.assertEqual(loc.resolve(text, at),
+                             {"job": "build", "step": want}, needle)
+        self.assertEqual([s["name"] for s in loc.job_steps(text, "build")],
+                         ["one", "two", None])
+
     def test_a_long_run_of_spaces_in_a_name_is_read_in_linear_time(self):
         # A pull request's author chooses this text. The old patterns took
         # about 9 s here and grew with the square of the length, so under
