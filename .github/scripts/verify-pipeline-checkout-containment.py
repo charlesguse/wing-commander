@@ -227,7 +227,19 @@ def check_old_read_form(errors):
              ["Read", log.replace("Bash(", "Bash(python3 -I "), log]),
             ("allowed-tools-override in the new form", "allowed-tools", {"ALLOWED_OVERRIDE": f"Read,{new}"}, ["Read", new]),
             ("extra-disallowed-tools", "disallowed-tools", {"EXTRA_DISALLOWED": old}, [old, new]),
-            ("disallowed-tools-override", "disallowed-tools", {"DISALLOWED_OVERRIDE": old}, [old, new])):
+            ("disallowed-tools-override", "disallowed-tools", {"DISALLOWED_OVERRIDE": old}, [old, new]),
+            # A folded YAML value ends in a newline.
+            ("allowed-tools-override with a final newline", "allowed-tools", {"ALLOWED_OVERRIDE": f"Read,{old}\n"},
+             ["Read", old, new]),
+            ("extra-disallowed-tools with a final newline", "disallowed-tools", {"EXTRA_DISALLOWED": f"{old}\n"},
+             [old, new]),
+            # The caller's own deny by path outlasts an allow in the old form.
+            ("allowed-tools-override against a deny by path", "disallowed-tools",
+             {"ALLOWED_OVERRIDE": f"Read,{old}", "EXTRA_DISALLOWED": f"WebFetch, {new}"}, [new]),
+            ("extra-allowed-tools against a deny by path", "disallowed-tools",
+             {"EXTRA_ALLOWED": old, "DISALLOWED_OVERRIDE": new}, [new]),
+            # An entry both allowed and denied stays allowed, in both forms.
+            ("the same entry allowed and denied", "disallowed-tools", {"EXTRA_ALLOWED": old, "EXTRA_DISALLOWED": old}, [])):
         got = [e for e in compose("Read", "", output, **inputs) if e == "Read" or "git_read.py" in e]
         if got != want:
             errors.append(f"tool_args {label} with git_read.py's old form: composed {got}, expected {want}")

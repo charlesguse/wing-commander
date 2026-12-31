@@ -195,14 +195,26 @@ runs:
         # agents are now told to run it by its own path. A caller's list
         # written for the old form keeps its meaning: each entry, allow or
         # deny, also stands for the same entry by path. The composed lists
-        # are deduplicated below, so repeating a list adds only the new form.
+        # are deduplicated below. An allow the caller's own deny names by path
+        # is not added: step 2 would take it for an explicit allow and drop
+        # that deny. A list is read to its first newline, as below, so the new
+        # entries go before one (a folded YAML value ends in a newline).
         read_script=".wing-commander-pipeline/.github/scripts/git_read.py"
         old_read="Bash(python3 -I $read_script"
+        stated_denies=",$EXTRA_DISALLOWED,$DISALLOWED_OVERRIDE,"
+        stated_denies="${stated_denies//[[:space:]]/}"
         for list in EXTRA_ALLOWED ALLOWED_OVERRIDE EXTRA_DISALLOWED DISALLOWED_OVERRIDE; do
-          entries="${!list}"
-          [[ "$entries" == *"$old_read"* ]] || continue
-          by_path=${entries//"$old_read"/Bash($read_script}
-          printf -v "$list" '%s' "$entries,$by_path"
+          entries="${!list%%$'\n'*}"
+          by_path=""
+          IFS=',' read -ra read_items <<< "$entries"
+          for item in "${read_items[@]}"; do
+            item="$(trim "$item")"
+            [[ "$item" == "$old_read"* ]] || continue
+            item="Bash($read_script${item#"$old_read"}"
+            [[ "$list" != *DISALLOWED* && "$stated_denies" == *",${item//[[:space:]]/},"* ]] ||
+              by_path="$by_path,$item"
+          done
+          [ -z "$by_path" ] || printf -v "$list" '%s' "$entries$by_path"
         done
 
         # 2. Compose (research.md D4): override replaces wholesale; otherwise

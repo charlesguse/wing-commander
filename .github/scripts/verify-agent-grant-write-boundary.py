@@ -153,6 +153,7 @@ GIT_WRAPPER_LIKE = re.compile(r"git_read\.py")
 VIA_INTERPRETER = re.compile(
     r"\bpython[\d.]*(?:[\s\\]+['\"]?-[^\s`\\]+)*[\s\\]+['\"]?[^\s`\\]*?"
     r"\bgit_(?:read|push)\.py")
+EXPRESSION = re.compile(r"\$\{\{.*?\}\}", re.S)
 LABEL_WRITES = ("gh issue create", "gh issue edit", "gh label create",
                 "gh api")
 PR_LABEL_WRITES = ("gh pr edit",)
@@ -351,8 +352,10 @@ def check_prompt_files(path):
 
 def via_interpreter(text):
     """Each call in `text` that runs either script through an interpreter."""
-    text = re.sub(r"\$\{\{.*?\}\}", "EXPR", text)
-    return [m.group(0) for m in VIA_INTERPRETER.finditer(text)]
+    # An expression stands for one word of the text around it, and can hold
+    # prompt text of its own (`format('...')`), so both are searched.
+    texts = [EXPRESSION.sub("EXPR", text)] + EXPRESSION.findall(text)
+    return [m.group(0) for t in texts for m in VIA_INTERPRETER.finditer(t)]
 
 
 def check_prompt_interpreter(path):
@@ -753,6 +756,10 @@ def check_via_interpreter_regex():
             ("run python3 -I ${{ format('{0}/x', runner.temp) }}/git_read.py",
              True),
             ("run python3 -I \\\n  $PIPE/git_read.py log", True),
+            ("${{ x && format('those `python3 -I y/git_read.py diff` lists "
+             "in {0}', z) || '' }}", True),
+            ("run python3 -I ${{ a ||\n  b }}/git_read.py", True),
+            ("${{ x && format('run `y/git_read.py diff`') }}", False),
             ("run `x/git_read.py log`", False),
             ("python3 is denied.\n- To read history run x/git_read.py", False),
             ("Do not use python3. Run x/git_read.py log", False),
