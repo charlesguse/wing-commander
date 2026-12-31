@@ -100,9 +100,9 @@ No setup tasks: the reading this phase used to list is guidance above (see "Befo
 
 ## Phase 8: Polish & Cross-Cutting
 
-- [ ] T025 [P] Update `docs/reference.md` for the new jobs, stop behaviour, credential sets and `act` exception, per its own rule on which changes must update it (FR-013).
-- [ ] T026 Run `python .github/scripts/run-local-gates.py <name>` for each gate whose file changed (181, 193, credential-free, snapshot-integrity, preflight, guards, git-hardening, waiver-citation, reference-doc gates) and fix failures; do not run the full suite.
-- [ ] T027 Walk `quickstart.md` against the final workflows and confirm each listed check is covered by a gate self-test.
+- [x] T025 [P] Update `docs/reference.md` for the new jobs, stop behaviour, credential sets and `act` exception, per its own rule on which changes must update it (FR-013).
+- [x] T026 Run `python .github/scripts/run-local-gates.py <name>` for each gate whose file changed (181, 193, credential-free, snapshot-integrity, preflight, guards, git-hardening, waiver-citation, reference-doc gates) and fix failures; do not run the full suite.
+- [x] T027 Walk `quickstart.md` against the final workflows and confirm each listed check is covered by a gate self-test.
 
 ---
 
