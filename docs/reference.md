@@ -388,7 +388,8 @@ The alert proposal agent's model is `claude-sonnet-5-5` by default;
 
 The alert proposal agent (`propose-alert-resolutions.yml`, spec 150) runs on a
 daily schedule (one scheduled run a day) and on `workflow_dispatch` from the
-default branch only. It groups open code-scanning alerts into classes (rule
+default branch only. It groups the default branch's open code-scanning
+alerts (not those only on a pull request) into classes (rule
 plus file, job and step), diagnoses at most 10 classes per run with one agent
 call each (40 turns per class; hard stop at 2.5× through
 `wing-commander-turn-ceiling`), and opens draft pull requests only: a

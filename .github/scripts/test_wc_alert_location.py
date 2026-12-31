@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -54,6 +55,59 @@ class StepIdent(unittest.TestCase):
             "      - id: b\n        name: \"two\"  # note\n"), "build")
         self.assertEqual([(s["name"], s["id"]) for s in steps],
                          [("one", "a"), ("two", "b")])
+
+    def test_a_dash_alone_on_its_line_starts_a_step(self):
+        # Its alert must never match the entry of the step above it.
+        text = _wf("      - name: one\n        run: echo a\n"
+                   "      -\n        name: two\n        run: echo b\n"
+                   "      -\n        # note\n        run: echo c\n")
+        lines = text.splitlines()
+        for needle, want in (("echo a", "one"), ("echo b", "two"),
+                             ("echo c", None)):
+            at = lines.index(f"        run: {needle}") + 1
+            self.assertEqual(loc.resolve(text, at),
+                             {"job": "build", "step": want}, needle)
+        self.assertEqual([s["name"] for s in loc.job_steps(text, "build")],
+                         ["one", "two", None])
+
+    def test_a_long_run_of_spaces_in_a_name_is_read_in_linear_time(self):
+        # A pull request's author chooses this text. The old patterns took
+        # about 9 s here and grew with the square of the length, so under
+        # 1 MB outlasted the dismissal's job and left every alert open.
+        gap = " " * 60000
+        for key in ("name", "id"):
+            text = _wf(f"      - {key}: a{gap}b   \n        run: echo\n")
+            start = time.monotonic()
+            got = loc.resolve(text, 7)
+            self.assertLess(time.monotonic() - start, 2, key)
+            self.assertEqual(got, {"job": "build", "step": f"a{gap}b"})
+
+    def test_many_alerts_in_one_file_do_not_rescan_it_each_time(self):
+        # Each of a pull request's alerts is looked up once per entry of
+        # its rule. Reading the whole file again every time took 19 s for
+        # 2,000 alerts on a 400 KB file and two entries, and grew with the
+        # square, so an author's file could outlast the dismissal's job.
+        n = 5000
+        text = _wf("".join(f"      - name: s{i}\n        uses: ./x\n"
+                           for i in range(n)))
+        start = time.monotonic()
+        got = [loc.resolve(text, 7 + 2 * i)["step"] for i in range(n)]
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertEqual(got, [f"s{i}" for i in range(n)])
+
+    def test_a_job_key_the_scan_cannot_read_ends_the_job_above(self):
+        # A job-only entry for `build` must never match the quoted job.
+        text = _wf("      - name: one\n        run: echo a\n"
+                   "  \"evil\":\n    steps:\n"
+                   "      - name: two\n        run: echo b\n"
+                   "  after:\n    steps:\n"
+                   "      - name: three\n        run: echo c\n")
+        lines = text.splitlines()
+        for needle, want in (("echo a", ("build", "one")),
+                             ("echo b", (None, None)),
+                             ("echo c", ("after", "three"))):
+            got = loc.resolve(text, lines.index(f"        run: {needle}") + 1)
+            self.assertEqual((got["job"], got["step"]), want, needle)
 
 
 class ReusableCall(unittest.TestCase):

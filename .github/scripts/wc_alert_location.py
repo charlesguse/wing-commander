@@ -10,12 +10,18 @@ Contract: specs/150-runbook-alert-resolution/contracts/register-location.md.
 """
 from __future__ import annotations
 
+import functools
 import re
 
 _KEY_RE = re.compile(r"^(\s*)(?:-\s+)?([A-Za-z0-9_.\-]+)\s*:(?:\s|$)")
-_ITEM_RE = re.compile(r"^(\s*)-\s")
-_NAME_RE = re.compile(r"^\s*(?:-\s+)?name\s*:\s*(.*?)\s*$")
-_ID_RE = re.compile(r"^\s*(?:-\s+)?id\s*:\s*(.*?)\s*$")
+# A dash alone on its line starts an item too: missed, that step's lines would
+# count as the step above, and its alerts would match that step's entry.
+_ITEM_RE = re.compile(r"^(\s*)-(?:\s|$)")
+# The value keeps its trailing spaces for `_unquote` to strip: `(.*?)\s*$`
+# takes quadratic time on a long run of spaces inside it, and the dismissal
+# reads files whose text a pull request's author chose.
+_NAME_RE = re.compile(r"^\s*(?:-\s+)?name\s*:\s*(.*)$")
+_ID_RE = re.compile(r"^\s*(?:-\s+)?id\s*:\s*(.*)$")
 
 
 def _indent(line):
@@ -226,55 +232,63 @@ def find_step(steps, ident):
     return hits[0] if len(hits) == 1 else None
 
 
-def resolve(text, line):
-    """{file-independent job, step} for 1-based `line` of workflow `text`:
-    `{"job": str|None, "step": str|None}`. A step is named by its `name`,
-    else its `id`, else None (unresolvable)."""
+@functools.lru_cache(maxsize=64)
+def _locations(text):
+    """[(job, step)] for every line of workflow `text`, in one pass over it.
+    Cached: an alert is looked up once per register entry of its rule, and
+    reading a pull request's file again for each of its alerts would let its
+    author outlast the dismissal's job."""
     lines = text.splitlines()
-    if not isinstance(line, int) or line < 1 or line > len(lines):
-        return {"job": None, "step": None}
+    out = [(None, None)] * len(lines)
     jobs_at = _jobs_at(lines)
-    if jobs_at is None or line - 1 <= jobs_at:
-        return {"job": None, "step": None}
-    job = None
+    if jobs_at is None:
+        return out
     job_indent = None
-    job_start = None
-    for i in range(jobs_at + 1, line):
+    jobs = []  # (index, name), name None for a line that cannot be read
+    jobs_end = len(lines)
+    for i in range(jobs_at + 1, len(lines)):
         raw = lines[i]
         if _blank(raw):
             continue
         ind = _indent(raw)
         if ind == 0:
-            return {"job": None, "step": None}  # left the jobs block
+            jobs_end = i  # left the jobs block
+            break
         if job_indent is None:
             job_indent = ind
         if ind == job_indent:
+            # A key this scan cannot read (`"build":`) still ends the job
+            # above it: its lines are never that job's.
             m = _KEY_RE.match(raw)
-            if m:
-                job = m.group(2)
-                job_start = i
-    if job is None:
-        return {"job": None, "step": None}
-    # steps inside that job
-    steps_at, steps_indent, end = _job_body(lines, job_start, job_indent)
-    if steps_at is None or steps_at >= line - 1 or steps_at >= end:
-        return {"job": job, "step": None}
-    item_indent, starts, steps_end = _step_starts(lines, steps_at,
-                                                  steps_indent, end)
-    # T-MF141: a job-level key written after the step list (`outputs:`,
-    # `env:`) belongs to the job, not to its last step.
-    if line - 1 >= steps_end:
-        return {"job": job, "step": None}
-    current = None
-    for s in starts:
-        if s <= line - 1:
-            current = s
-    if current is None:
-        return {"job": job, "step": None}
-    nxt = [s for s in starts if s > current]
-    stop = nxt[0] if nxt else steps_end
-    name, ident = _step_ident(lines, current, stop)
-    return {"job": job, "step": name or ident}
+            jobs.append((i, m.group(2) if m else None))
+    for n, (start, job) in enumerate(jobs):
+        if job is None:
+            continue
+        stop = jobs[n + 1][0] if n + 1 < len(jobs) else jobs_end
+        out[start:stop] = [(job, None)] * (stop - start)
+        steps_at, steps_indent, end = _job_body(lines, start, job_indent)
+        if steps_at is None:
+            continue
+        # T-MF141: a job-level key written after the step list (`outputs:`,
+        # `env:`) belongs to the job, not to its last step.
+        _, starts, steps_end = _step_starts(lines, steps_at, steps_indent, end)
+        for k, first in enumerate(starts):
+            last = starts[k + 1] if k + 1 < len(starts) else steps_end
+            name, ident = _step_ident(lines, first, last)
+            out[first:last] = [(job, name or ident)] * (last - first)
+    return out
+
+
+def resolve(text, line):
+    """{file-independent job, step} for 1-based `line` of workflow `text`:
+    `{"job": str|None, "step": str|None}`. A step is named by its `name`,
+    else its `id`, else None (unresolvable)."""
+    job = step = None
+    if isinstance(line, int):
+        where = _locations(text)
+        if 1 <= line <= len(where):
+            job, step = where[line - 1]
+    return {"job": job, "step": step}
 
 
 def resolve_alert(path, line, read_file):

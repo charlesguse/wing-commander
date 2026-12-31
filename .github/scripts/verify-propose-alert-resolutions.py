@@ -774,8 +774,8 @@ def branch_gaps(branches, wf_text, read=None):
 SCANNER_HOME = "wc_alert_location.py"
 SCANNER_DEFS = re.compile(
     r"^\s*def\s+(job_steps|find_step|resolve|_job_body|_step_starts|"
-    r"_step_ident|_jobs_at)\s*\(|"
-    r"re\.compile\(\s*r?[\"']\^\(\\s\*\)-\\s[\"']", re.M)
+    r"_step_ident|_jobs_at|_locations)\s*\(|"
+    r"re\.compile\(\s*r?[\"']\^\(\\s\*\)-(?:\\s|\(\?:\\s\|\$\))[\"']", re.M)
 
 
 def scanner_copies(sources):

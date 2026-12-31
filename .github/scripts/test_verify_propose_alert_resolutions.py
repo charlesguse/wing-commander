@@ -87,6 +87,15 @@ class Gate(unittest.TestCase):
     def test_scanner_single_home(self):
         # T-MF19: the real precondition modules carry no scanner copy...
         self.assertEqual(gate.scanner_copies(gate._precondition_sources()), [])
+        # The home's own item pattern, pasted alone, is caught too: its
+        # spelling and the one the gate looks for must not drift apart.
+        with open(os.path.join(os.path.dirname(gate.__file__),
+                               gate.SCANNER_HOME), encoding="utf-8") as fh:
+            pasted = [x for x in fh if x.startswith("_ITEM_RE = ")]
+        self.assertEqual(len(pasted), 1)
+        for line in (pasted[0], '_X = re.compile(r"^(\\s*)-\\s")\n'):
+            self.assertEqual(gate.scanner_copies({"p/x.py": line}),
+                             ["p/x.py"], line)
         # ...and a pasted copy is caught, by def or by the item pattern.
         self.assertEqual(gate.scanner_copies({
             "preconditions/_workflow.py": "def job_steps(text, job):\n",

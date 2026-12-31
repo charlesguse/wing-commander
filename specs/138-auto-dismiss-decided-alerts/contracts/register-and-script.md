@@ -90,10 +90,13 @@ each alert's disposition, plus the unregistered-untouched count (FR-012).
 Writes: only `PATCH /repos/{repo}/code-scanning/alerts/{n}` with
 `state=dismissed`, `dismissed_reason`, `dismissed_comment` = entry `note`.
 No other write call, and no re-run of any check or workflow. Alerts not
-`open` or of unregistered rules get none.
+`open` or of unregistered rules get none. An alert that is only on a pull
+request has a null `state` when read by number: it counts as `open` only
+when `dismissed_at` is null and `most_recent_instance.state` is `open`.
 
 Check report: after dismissing, for each pull request whose alerts were
-dismissed (`most_recent_instance.ref` = `refs/pull/N/merge`), the script
+dismissed (`most_recent_instance.ref` = `refs/pull/N/head` or
+`refs/pull/N/merge`), the script
 reads that pull request's head and the conclusions of its code-scanning
 check runs (those of the `github-advanced-security` app, named after the
 tool, e.g. `CodeQL`, and shown under the "Code scanning results" heading),

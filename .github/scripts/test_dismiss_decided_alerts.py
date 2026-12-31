@@ -14,6 +14,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import decided_alert_preconditions as pc  # noqa: E402
@@ -330,6 +331,34 @@ class LocationDismissal(Base):
         api = FakeApi([alert(1, path=WF, line=8)], files={})
         self.run_main([entry(location={"file": WF, "job": "build"})], api)
         self.assertEqual(api.patches, [])
+
+    def test_a_byte_that_is_not_utf8_does_not_end_the_run(self):
+        # The file comes from a commit a pull request's author chose. One
+        # Latin-1 byte in it ended the run in a UnicodeDecodeError, with no
+        # summary and every later alert, main's included, left open.
+        raw = {"b" * 40: WF_TEXT.encode() + b"# caf\xe9\n",
+               "a" * 40: WF_TEXT.encode()}
+        on_pr = alert(1, path=WF, line=8, ref="refs/pull/7/head")
+        on_pr["most_recent_instance"]["commit_sha"] = "b" * 40
+        real_run = d.subprocess.run
+
+        def run(args, **kw):
+            # a real child writing the file's bytes: `_gh`'s own decoding
+            data = raw[args[-1].rsplit("=", 1)[1]]
+            return real_run([sys.executable, "-c",
+                             "import sys; sys.stdout.buffer.write("
+                             f"{data!r})"], **kw)
+
+        class Gh(FakeApi):
+            read_file = d.Api.read_file
+            _gh = d.Api._gh
+            repo, deadline = "o/r", None
+        api = Gh([on_pr, alert(2, path=WF, line=8)])
+        with mock.patch.object(d.subprocess, "run", run):
+            rc, _ = self.run_main(
+                [entry(location={"file": WF, "job": "build"})], api)
+        self.assertEqual([p[0] for p in api.patches], [1, 2])
+        self.assertEqual(rc, 0)
 
     def test_read_file_encodes_the_path(self):
         # T-MF39: the contents path is percent-encoded.
@@ -894,6 +923,66 @@ class Untouched(Base):
         got = Gh("o/r").list_alerts()
         self.assertEqual(sorted(a["number"] for a in got), [1, 2])
         self.assertTrue(any("ref=refs/pull/7/merge" in c for c in calls))
+
+    def test_alert_only_on_the_head_ref_is_dismissed(self):
+        # PR #1707, 2026-12-31: the default setup analyses refs/pull/N/head,
+        # so the merge listing was empty and the run said "Nothing to
+        # dismiss" while four alerts of a registered rule kept the check red.
+        found = alert(1, ref="refs/pull/7/head")
+
+        class Gh(d.Api):
+            def _gh(self, args):
+                path = args[-1]
+                if "pulls?" in path:
+                    return 0, json.dumps([[{"number": 7}]]), ""
+                body = [found] if "ref=refs/pull/7/head" in path else []
+                return 0, json.dumps([body]), ""
+        listed = Gh("o/r").list_alerts()
+        self.assertEqual([a["number"] for a in listed], [1])
+        api = FakeApi(listed, check="success")
+        rc, text = self.run_main([entry()], api)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(api.patches), 1)
+        self.assertEqual(api.check_reads, [7])
+        self.assertIn("PR #7: `Code scanning results` check is success", text)
+
+    def reread_as(self, **changes):
+        """The numbers dismissed when a pull request's alert is listed as
+        open and its re-read by number (no ref) differs by `changes`."""
+        patched = []
+        listed = alert(1, ref="refs/pull/7/head")
+        listed["most_recent_instance"]["state"] = "open"
+        fresh = json.loads(json.dumps(listed))
+        fresh["most_recent_instance"]["state"] = changes.pop(
+            "instance", "open")
+        fresh.update(changes)
+
+        class Gh(d.Api):
+            def _gh(self, args):
+                path = next(a for a in args if a.startswith("repos/"))
+                if "PATCH" in args:
+                    patched.append(int(path.rsplit("/", 1)[1]))
+                    return 0, "{}", ""
+                if path.endswith("/alerts/1"):
+                    return 0, json.dumps(fresh), ""
+                if "pulls?" in path:
+                    return 0, json.dumps([[{"number": 7}]]), ""
+                body = [listed] if "ref=refs/pull/7/head" in path else []
+                return 0, json.dumps([body]), ""
+        self.run_main([entry()], Gh("o/r"))
+        return patched
+
+    def test_null_state_on_the_reread_is_read_from_the_instance(self):
+        # What GitHub returned for PR #1707's alerts, 2026-12-31: "open" in
+        # the ref's listing, null by number.
+        self.assertEqual(self.reread_as(state=None), [1])
+
+    def test_null_state_that_is_not_provably_open_is_untouched(self):
+        self.assertEqual(self.reread_as(state=None, instance="fixed"), [])
+        self.assertEqual(self.reread_as(state=None, instance=None), [])
+        self.assertEqual(self.reread_as(state=None, dismissed_at=OLD), [])
+        self.assertEqual(self.reread_as(state="fixed"), [])
+        self.assertEqual(self.reread_as(state="dismissed"), [])
 
     def test_pr_listing_404_is_empty_not_a_failure(self):
         class Gh(d.Api):

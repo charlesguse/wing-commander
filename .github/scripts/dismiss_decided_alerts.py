@@ -66,7 +66,12 @@ GH_TIMEOUT = 120
 # ("CodeQL") and belong to this app.
 CHECK_NAME = "Code scanning results"
 CHECK_APP = "github-advanced-security"
-PR_REF_RE = re.compile(r"^refs/pull/(\d+)/merge$")
+PR_REF_RE = re.compile(r"^refs/pull/(\d+)/(?:head|merge)$")
+# GitHub's default code-scanning setup, which this repository uses, analyses
+# a pull request's `head` ref; a workflow of one's own analyses `merge`. A
+# ref with no analysis answers 404 or an empty list, never an error, so
+# reading only the wrong one finds nothing and still ends ok.
+PR_REF_KINDS = ("head", "merge")
 
 
 class ListingError(Exception):
@@ -94,8 +99,13 @@ class Api:
             if limit <= 0:
                 return 1, "", "not called: the run's time budget is spent"
         try:
+            # `read_file` returns files at commits pull request authors
+            # choose: a byte that is not UTF-8 is replaced, or one such file
+            # would end the whole run in a traceback.
             proc = subprocess.run(["gh", *args], capture_output=True,
-                                  text=True, check=False, timeout=limit)
+                                  text=True, encoding="utf-8",
+                                  errors="replace", check=False,
+                                  timeout=limit)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return 1, "", str(exc)
         return proc.returncode, proc.stdout, proc.stderr
@@ -113,7 +123,10 @@ class Api:
         except (ValueError, TypeError) as exc:
             raise ListingError(f"listing not parseable: {exc}")
 
-    def list_alerts(self):
+    def list_alerts(self, pull_requests=True):
+        """Every alert of the default branch and, unless `pull_requests` is
+        false, of each open pull request. The alert proposals ask for the
+        default branch only (alert_proposals_read.py)."""
         if self.alerts_json:
             try:
                 self._fixture = json.loads(
@@ -123,14 +136,17 @@ class Api:
             return self._fixture
         base = f"repos/{self.repo}/code-scanning/alerts?per_page=100"
         alerts = {a["number"]: a for a in self._pages(base)}
+        if not pull_requests:
+            return list(alerts.values())
         # The default listing covers the default branch only; an alert that
-        # exists only on a pull request's merge ref needs its own listing.
+        # exists only on a pull request's ref needs its own listing.
         prs = self._pages(f"repos/{self.repo}/pulls?state=open&per_page=100")
         for pr in prs:
-            ref = f"refs/pull/{pr['number']}/merge"
-            for a in self._pages(f"{base}&ref={ref}", empty_on_404=True):
-                kept = alerts.setdefault(a["number"], a)
-                kept.setdefault("_pr_refs", []).append(ref)
+            for kind in PR_REF_KINDS:
+                ref = f"refs/pull/{pr['number']}/{kind}"
+                for a in self._pages(f"{base}&ref={ref}", empty_on_404=True):
+                    kept = alerts.setdefault(a["number"], a)
+                    kept.setdefault("_pr_refs", []).append(ref)
         return list(alerts.values())
 
     def read_file(self, path, sha):
@@ -229,6 +245,13 @@ def possibly_reopened(alert):
 
 
 def _is_open(alert):
+    """GitHub reports an open alert that is only on a pull request as "open"
+    in that ref's listing, but with a null state when it is read by number
+    (seen 2026-12-31); its instance then holds the state. A null state with
+    a dismissal on record, or any other instance state, is not open."""
+    if "state" in alert and alert["state"] is None:
+        inst = alert.get("most_recent_instance") or {}
+        return not alert.get("dismissed_at") and inst.get("state") == "open"
     return alert.get("state") == "open"
 
 
