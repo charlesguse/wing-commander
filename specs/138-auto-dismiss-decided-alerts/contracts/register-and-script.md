@@ -93,7 +93,8 @@ No other write call, and no re-run of any check or workflow. Alerts not
 `open` or of unregistered rules get none.
 
 Check report: after dismissing, for each pull request whose alerts were
-dismissed (`most_recent_instance.ref` = `refs/pull/N/merge`), the script
+dismissed (`most_recent_instance.ref` = `refs/pull/N/head` or
+`refs/pull/N/merge`), the script
 reads that pull request's head and the conclusions of its code-scanning
 check runs (those of the `github-advanced-security` app, named after the
 tool, e.g. `CodeQL`, and shown under the "Code scanning results" heading),

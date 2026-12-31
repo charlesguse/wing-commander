@@ -66,7 +66,12 @@ GH_TIMEOUT = 120
 # ("CodeQL") and belong to this app.
 CHECK_NAME = "Code scanning results"
 CHECK_APP = "github-advanced-security"
-PR_REF_RE = re.compile(r"^refs/pull/(\d+)/merge$")
+PR_REF_RE = re.compile(r"^refs/pull/(\d+)/(?:head|merge)$")
+# GitHub's default code-scanning setup, which this repository uses, analyses
+# a pull request's `head` ref; a workflow of one's own analyses `merge`. A
+# ref with no analysis answers 404 or an empty list, never an error, so
+# reading only the wrong one finds nothing and still ends ok.
+PR_REF_KINDS = ("head", "merge")
 
 
 class ListingError(Exception):
@@ -124,13 +129,14 @@ class Api:
         base = f"repos/{self.repo}/code-scanning/alerts?per_page=100"
         alerts = {a["number"]: a for a in self._pages(base)}
         # The default listing covers the default branch only; an alert that
-        # exists only on a pull request's merge ref needs its own listing.
+        # exists only on a pull request's ref needs its own listing.
         prs = self._pages(f"repos/{self.repo}/pulls?state=open&per_page=100")
         for pr in prs:
-            ref = f"refs/pull/{pr['number']}/merge"
-            for a in self._pages(f"{base}&ref={ref}", empty_on_404=True):
-                kept = alerts.setdefault(a["number"], a)
-                kept.setdefault("_pr_refs", []).append(ref)
+            for kind in PR_REF_KINDS:
+                ref = f"refs/pull/{pr['number']}/{kind}"
+                for a in self._pages(f"{base}&ref={ref}", empty_on_404=True):
+                    kept = alerts.setdefault(a["number"], a)
+                    kept.setdefault("_pr_refs", []).append(ref)
         return list(alerts.values())
 
     def read_file(self, path, sha):

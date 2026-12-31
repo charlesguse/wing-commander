@@ -895,6 +895,28 @@ class Untouched(Base):
         self.assertEqual(sorted(a["number"] for a in got), [1, 2])
         self.assertTrue(any("ref=refs/pull/7/merge" in c for c in calls))
 
+    def test_alert_only_on_the_head_ref_is_dismissed(self):
+        # PR #1707, 2026-12-31: the default setup analyses refs/pull/N/head,
+        # so the merge listing was empty and the run said "Nothing to
+        # dismiss" while four alerts of a registered rule kept the check red.
+        found = alert(1, ref="refs/pull/7/head")
+
+        class Gh(d.Api):
+            def _gh(self, args):
+                path = args[-1]
+                if "pulls?" in path:
+                    return 0, json.dumps([[{"number": 7}]]), ""
+                body = [found] if "ref=refs/pull/7/head" in path else []
+                return 0, json.dumps([body]), ""
+        listed = Gh("o/r").list_alerts()
+        self.assertEqual([a["number"] for a in listed], [1])
+        api = FakeApi(listed, check="success")
+        rc, text = self.run_main([entry()], api)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(api.patches), 1)
+        self.assertEqual(api.check_reads, [7])
+        self.assertIn("PR #7: `Code scanning results` check is success", text)
+
     def test_pr_listing_404_is_empty_not_a_failure(self):
         class Gh(d.Api):
             def _gh(self, args):
