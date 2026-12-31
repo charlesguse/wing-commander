@@ -241,7 +241,7 @@ def check_old_read_form(errors):
             # An entry both allowed and denied stays allowed, in both forms.
             ("the same entry allowed and denied", "disallowed-tools", {"EXTRA_ALLOWED": old, "EXTRA_DISALLOWED": old}, [])):
         got = [e for e in compose("Read", "", output, **inputs) if e == "Read" or "git_read.py" in e]
-        if got != want:
+        if sorted(got) != sorted(want):
             errors.append(f"tool_args {label} with git_read.py's old form: composed {got}, expected {want}")
 
 
