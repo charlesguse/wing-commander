@@ -99,8 +99,13 @@ class Api:
             if limit <= 0:
                 return 1, "", "not called: the run's time budget is spent"
         try:
+            # `read_file` returns files at commits pull request authors
+            # choose: a byte that is not UTF-8 is replaced, or one such file
+            # would end the whole run in a traceback.
             proc = subprocess.run(["gh", *args], capture_output=True,
-                                  text=True, check=False, timeout=limit)
+                                  text=True, encoding="utf-8",
+                                  errors="replace", check=False,
+                                  timeout=limit)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return 1, "", str(exc)
         return proc.returncode, proc.stdout, proc.stderr

@@ -14,6 +14,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import decided_alert_preconditions as pc  # noqa: E402
@@ -330,6 +331,34 @@ class LocationDismissal(Base):
         api = FakeApi([alert(1, path=WF, line=8)], files={})
         self.run_main([entry(location={"file": WF, "job": "build"})], api)
         self.assertEqual(api.patches, [])
+
+    def test_a_byte_that_is_not_utf8_does_not_end_the_run(self):
+        # The file comes from a commit a pull request's author chose. One
+        # Latin-1 byte in it ended the run in a UnicodeDecodeError, with no
+        # summary and every later alert, main's included, left open.
+        raw = {"b" * 40: WF_TEXT.encode() + b"# caf\xe9\n",
+               "a" * 40: WF_TEXT.encode()}
+        on_pr = alert(1, path=WF, line=8, ref="refs/pull/7/head")
+        on_pr["most_recent_instance"]["commit_sha"] = "b" * 40
+        real_run = d.subprocess.run
+
+        def run(args, **kw):
+            # a real child writing the file's bytes: `_gh`'s own decoding
+            data = raw[args[-1].rsplit("=", 1)[1]]
+            return real_run([sys.executable, "-c",
+                             "import sys; sys.stdout.buffer.write("
+                             f"{data!r})"], **kw)
+
+        class Gh(FakeApi):
+            read_file = d.Api.read_file
+            _gh = d.Api._gh
+            repo, deadline = "o/r", None
+        api = Gh([on_pr, alert(2, path=WF, line=8)])
+        with mock.patch.object(d.subprocess, "run", run):
+            rc, _ = self.run_main(
+                [entry(location={"file": WF, "job": "build"})], api)
+        self.assertEqual([p[0] for p in api.patches], [1, 2])
+        self.assertEqual(rc, 0)
 
     def test_read_file_encodes_the_path(self):
         # T-MF39: the contents path is percent-encoded.
