@@ -191,6 +191,20 @@ runs:
           fail "disallowed: both extra-disallowed-tools ('$EXTRA_DISALLOWED') and disallowed-tools-override ('$DISALLOWED_OVERRIDE') were supplied for step '$STEP_LABEL' — choose one."
         fi
 
+        # git_read.py was granted through its interpreter before, and the
+        # agents are now told to run it by its own path. A caller's list
+        # written for the old form keeps its meaning: each entry, allow or
+        # deny, also stands for the same entry by path. The composed lists
+        # are deduplicated below, so repeating a list adds only the new form.
+        read_script=".wing-commander-pipeline/.github/scripts/git_read.py"
+        old_read="Bash(python3 -I $read_script"
+        for list in EXTRA_ALLOWED ALLOWED_OVERRIDE EXTRA_DISALLOWED DISALLOWED_OVERRIDE; do
+          entries="${!list}"
+          [[ "$entries" == *"$old_read"* ]] || continue
+          by_path=${entries//"$old_read"/Bash($read_script}
+          printf -v "$list" '%s' "$entries,$by_path"
+        done
+
         # 2. Compose (research.md D4): override replaces wholesale; otherwise
         #    append is a union with the defaults. explicit_allow is what an
         #    explicit allow decision was made on (extra-allowed in append

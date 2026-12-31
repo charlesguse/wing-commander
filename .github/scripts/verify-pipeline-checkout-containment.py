@@ -17,6 +17,7 @@ Checks:
     `.github/scripts/` Bash grant, its twin absolute under GITHUB_WORKSPACE,
     and for the root it composes nothing new (fixtures `tool_args`);
   * a deny written for `git push`, from any input, denies git_push.py too;
+  * a caller's list naming git_read.py through python3 covers it by path too;
   * the real workflows: in every job that uses wing-commander-project, every
     tool-args call passes the project and its default grants compose those
     twins. The agent itself still starts at the workspace root (research D9:
@@ -214,6 +215,24 @@ def check_push_deny(errors):
         errors.append(f"tool_args: the statement claims a denied push: {statement}")
 
 
+def check_old_read_form(errors):
+    """A caller's list written when git_read.py was granted through python3
+    still allows, or denies, the script by the path agents are told to run."""
+    new = "Bash(.wing-commander-pipeline/.github/scripts/git_read.py:*)"
+    old = new.replace("Bash(", "Bash(python3 -I ")
+    log = new.replace(":*", " log:*")
+    for label, output, inputs, want in (
+            ("allowed-tools-override", "allowed-tools", {"ALLOWED_OVERRIDE": f"Read,{old}"}, ["Read", old, new]),
+            ("extra-allowed-tools", "allowed-tools", {"EXTRA_ALLOWED": log.replace("Bash(", "Bash(python3 -I ")},
+             ["Read", log.replace("Bash(", "Bash(python3 -I "), log]),
+            ("allowed-tools-override in the new form", "allowed-tools", {"ALLOWED_OVERRIDE": f"Read,{new}"}, ["Read", new]),
+            ("extra-disallowed-tools", "disallowed-tools", {"EXTRA_DISALLOWED": old}, [old, new]),
+            ("disallowed-tools-override", "disallowed-tools", {"DISALLOWED_OVERRIDE": old}, [old, new])):
+        got = [e for e in compose("Read", "", output, **inputs) if e == "Read" or "git_read.py" in e]
+        if got != want:
+            errors.append(f"tool_args {label} with git_read.py's old form: composed {got}, expected {want}")
+
+
 def check_workflows(errors):
     """Every project-wired job's tool-args call composes the absolute twins."""
     wf_dir = os.path.join(ROOT, ".github", "workflows")
@@ -260,6 +279,7 @@ def main():
     check_tool_args(data, errors)
     check_edit_scope(errors)
     check_push_deny(errors)
+    check_old_read_form(errors)
     check_workflows(errors)
     check_guard_script(errors)
     if errors:

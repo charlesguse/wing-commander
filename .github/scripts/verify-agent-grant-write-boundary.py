@@ -95,8 +95,8 @@ from wc_shell_harness import (  # noqa: E402
     ensure_jq, resolve_bash, run_step, step_shell)
 
 WORKFLOWS = os.path.join(ROOT, ".github", "workflows")
-TOOL_ARGS = os.path.join(ROOT, ".github", "actions", "wing-commander-tool-args",
-                         "action.yml")
+ACTIONS = os.path.join(ROOT, ".github", "actions")
+TOOL_ARGS = os.path.join(ACTIONS, "wing-commander-tool-args", "action.yml")
 FIXTURES = os.path.join(HERE, "fixtures", "agent-grant-write-boundary")
 FILE_ISSUE_ACTION = os.path.join(ROOT, ".github", "actions",
                                  "wing-commander-act-file-issue", "action.yml")
@@ -146,9 +146,12 @@ ROUTE_FILES = {"act-fold-section.md": "tool-args-act-fold",
 GUIDANCE_REF = re.compile(r"steps\.([\w-]+)\.outputs\.guidance")
 ALLOWED_REF = re.compile(r"steps\.([\w-]+)\.outputs\.allowed-tools")
 GIT_WRAPPER_LIKE = re.compile(r"git_read\.py")
-# Either script named as an interpreter's argument, in a prompt.
+# Either script as an interpreter's first argument after its flags, in a
+# prompt. The path may hold `${{ }}` expressions. Prose that names python3
+# and then the script is not a call.
 VIA_INTERPRETER = re.compile(
-    r"\bpython[\d.]*\s(?:[^\n`,;|&]|\n(?!\s*\n))*?\bgit_(?:read|push)\.py")
+    r"\bpython[\d.]*(?:[\s\\]+['\"]?-[^\s`]+)*[\s\\]+['\"]?"
+    r"(?:\$\{\{.*?\}\}|[^\s`])*?\bgit_(?:read|push)\.py")
 LABEL_WRITES = ("gh issue create", "gh issue edit", "gh label create",
                 "gh api")
 PR_LABEL_WRITES = ("gh pr edit",)
@@ -359,6 +362,41 @@ def check_prompt_interpreter(path):
                            f"prompt says {m.group(0)!r}; name the script by "
                            f"its own path (see git_push.py).")
     return out
+
+
+def check_composite_text(actions=ACTIONS):
+    """The same for the prompt text a composite renders (the push sentence in
+    wing-commander-commit-message-guidance), which a step holds in `env:`."""
+    out = []
+    for path in sorted(glob.glob(os.path.join(actions, "*", "action.yml"))):
+        doc = yaml.safe_load(open(path, encoding="utf-8")) or {}
+        for step in (doc.get("runs") or {}).get("steps") or []:
+            for key, text in ((step or {}).get("env") or {}).items():
+                for m in VIA_INTERPRETER.finditer(str(text)):
+                    out.append(f"(1 git) {os.path.basename(actions)}/"
+                               f"{os.path.basename(os.path.dirname(path))} "
+                               f"{key} says {m.group(0)!r}; name the script "
+                               f"by its own path (see git_push.py).")
+    return out
+
+
+def check_composite_text_detects():
+    """check_composite_text fails when the shipped push sentence goes back
+    through python3."""
+    name = "wing-commander-commit-message-guidance"
+    with open(os.path.join(ACTIONS, name, "action.yml"),
+              encoding="utf-8") as fh:
+        shipped = fh.read()
+    mutated = shipped.replace("Push with `", "Push with `python3 -I ")
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(os.path.join(tmp, name))
+        with open(os.path.join(tmp, name, "action.yml"), "w",
+                  encoding="utf-8") as fh:
+            fh.write(mutated)
+        if mutated == shipped or not check_composite_text(tmp):
+            return ["check_composite_text did not refuse a push sentence that "
+                    "runs git_push.py through python3."]
+    return []
 
 
 def check_act(g):
@@ -697,7 +735,11 @@ def check_via_interpreter_regex():
             ("run `python3 -I .github/scripts/git_read.py log`", True),
             ("run python3 -I\n   x/git_read.py log", True),
             ("run `python3 -I ${{ runner.temp }}/x/git_push.py`", True),
+            ("run python3 -I ${{ format('{0}/x', runner.temp) }}/git_read.py",
+             True),
             ("run `x/git_read.py log`", False),
+            ("python3 is denied.\n- To read history run x/git_read.py", False),
+            ("Do not use python3. Run x/git_read.py log", False),
             ("run `python3 x.py`, then `y/git_read.py log`", False),
             ("python3 is not needed.\n\nRun y/git_read.py log", False)):
         if bool(VIA_INTERPRETER.search(text)) != want:
@@ -863,7 +905,7 @@ def main():
     if args and args[0] in ("--fixtures", "--self-test"):
         failures = (run_fixtures() + check_git_raw_regex()
                     + check_via_interpreter_regex() + check_read_script()
-                    + check_push_script() + check_push_script_isolation()
+                    + check_composite_text_detects() + check_push_script() + check_push_script_isolation()
                     + check_file_issue_pr_label())
         what = "fixtures"
     else:
@@ -872,6 +914,7 @@ def main():
             + check_always_deny(TOOL_ARGS) + check_file_issue_pr_label()
             + run_fixtures() + check_git_raw_regex()
             + check_via_interpreter_regex() + check_read_script()
+            + check_composite_text() + check_composite_text_detects()
             + check_push_script()
             + check_push_script_isolation())
         what = "the shipped workflows and fixtures"
