@@ -205,7 +205,7 @@ def check_push_deny(errors):
     run = form.format("", "")[len("Bash("):-1]
     for command, want in (
             (run, True), (run + " origin HEAD", True), (f"{WS}/{run}", True), (f"python3 -I {run}", True),
-            ("python3 -I .wing-commander-pipeline/.github/scripts/git_read.py log -- .github/scripts/git_push.py", False),
+            (".wing-commander-pipeline/.github/scripts/git_read.py log -- .github/scripts/git_push.py", False),
             ('git commit -m "python: reword git_push.py"', False)):
         if any(fnmatch.fnmatchcase(command, d) for d in denies) != want:
             errors.append(f"tool_args deny {deny}: `{command}` should {'' if want else 'not '}be denied by {denies}")

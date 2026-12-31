@@ -7,7 +7,7 @@ jobs:
       - name: Compose tool args (implement)
         uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
         with:
-          default-allowed-tools: "Read,Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*)"
+          default-allowed-tools: "Read,Bash(.wing-commander-pipeline/.github/scripts/git_read.py:*)"
           default-disallowed-tools: "WebFetch"
-          always-deny-tools: "Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*),Bash(git show:*)"
+          always-deny-tools: "Bash(.wing-commander-pipeline/.github/scripts/git_read.py:*),Bash(git show:*)"
           step-label: "implement"

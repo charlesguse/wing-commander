@@ -6,7 +6,7 @@ Script: `.github/scripts/verify-agent-grant-write-boundary.py`. Runs in the PR-t
 
 A step's effective grant is its allowed list minus its `always-deny-tools` (check 6 proves the action renders those whatever the caller overrides). A `default-disallowed-tools` entry is not subtracted: `disallowed-tools-override` replaces it and an extra-allowed copy drops it. `Bash(*)` and `Bash(:*)` count as bare `Bash`.
 
-1. **Git (FR-001/003)**: no agent step's effective allowed list holds `Bash(git log…)`, `Bash(git diff…)`, `Bash(git show…)` or bare `Bash`/`Bash(git:*)` in a repo-owned grant. The wrapper grant `python3 -I <pristine path>/.github/scripts/git_read.py` passes only when the path is the trusted copy. A look-alike path fails. `git status`, `git ls-tree` and `git branch` pass.
+1. **Git (FR-001/003)**: no agent step's effective allowed list holds `Bash(git log…)`, `Bash(git diff…)`, `Bash(git show…)` or bare `Bash`/`Bash(git:*)` in a repo-owned grant. The wrapper grant `<pristine path>/git_read.py` passes only when the path is the trusted copy, run by its own path. A look-alike path fails, and so does a grant or a prompt that runs it through `python3`. `git status`, `git ls-tree` and `git branch` pass.
 2. **Act routes (FR-004/006)**: no pr-conversation act grant holds `gh issue create`, `gh issue edit`, `gh label create`, `gh api`, `gh pr edit`, or a `gh pr create` not paired with the label denies.
 3. **spec-request (FR-006)**: no agent grant in any workflow can put `spec-request` on an issue. PR-label grants are ignored by this check only.
 4. **Root denies (FR-008)**: rendering `wing-commander-tool-args` with an empty project and `no-write-paths` omitting any protected path still yields `Edit(<path>**)`/`Write(<path>**)` for all three.

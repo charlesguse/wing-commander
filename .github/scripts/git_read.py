@@ -1,4 +1,5 @@
-#!/usr/bin/env python3
+#!/bin/sh
+"exec" "python3" "-I" "$0" "$@"
 """Read-only git for the pipeline's read-only agent steps (#513, #518).
 
 WHY THIS EXISTS
@@ -24,23 +25,26 @@ name a file to write.
 WHERE IT LIVES AND HOW AGENTS REACH IT
 --------------------------------------
 This file is the one copy (#518 moved it here from board_git_read.py).
-An agent runs it with `python3 -I` (no PYTHON* environment, no script
-directory on sys.path) by a path its job put a trusted copy at:
+An agent runs it by its own path, never through `python3`, and its first
+lines start `python3 -I` on it (no PYTHON* environment, no script directory
+on sys.path). git_push.py says why, for both scripts. The path is one its
+job put a trusted copy at:
 - board-loop.yml's triage-propose and route-propose run in a checkout of
   this repository's default branch, so they run
-  `python3 -I .github/scripts/git_read.py`;
+  `.github/scripts/git_read.py`;
 - board-loop.yml's reviewer runs in a checkout of a branch an agent
   wrote, so it runs the read-only snapshot its job takes from
   $GITHUB_SHA before any agent step (#583/#589):
-  `python3 -I <runner.temp>/wc-pristine/scripts/git_read.py`;
+  `<runner.temp>/wc-pristine/scripts/git_read.py`;
 - the published stages (workflow_call) check the pipeline repository out
   at `.wing-commander-pipeline` beside the consumer's tree, so their
   agents run
-  `python3 -I .wing-commander-pipeline/.github/scripts/git_read.py`.
+  `.wing-commander-pipeline/.github/scripts/git_read.py`.
 The relative paths are relative to the workspace, so every such agent
 also has `cd`, `pushd` and `popd` denied. The step's grant and its prompt
 must name the same path. Gate 93 (verify-issue-context-single-home.py)
-checks both.
+checks both. Gate 200 (verify-agent-grant-write-boundary.py) checks the
+first lines, the executable bit and that nothing names an interpreter.
 
 WHAT IT REFUSES
 ---------------
@@ -116,7 +120,7 @@ SUBCOMMAND_OPTIONS = ("--no-ext-diff", "--no-textconv")
 # pager. Dropped before git runs.
 DROPPED_ENV = ("GIT_EXTERNAL_DIFF", "GIT_PAGER")
 DROPPED_ENV_PREFIXES = ("GIT_CONFIG",)
-USAGE = ("usage: python3 -I <pipeline checkout>/.github/scripts/git_read.py "
+USAGE = ("usage: <pipeline checkout>/.github/scripts/git_read.py "
          "{log|diff|show} [<git options and arguments>...]")
 
 

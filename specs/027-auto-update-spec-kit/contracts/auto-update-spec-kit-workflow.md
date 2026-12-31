@@ -171,7 +171,7 @@ as the harness's t2 Scenario 17 cases and mutations pin them:
 ### `evaluate-path` (`needs: settle` when settled, OR the resume path from `comment-reply` after a verified maintainer picks an option)
 
 `claude-sonnet-5-5` (input `model`), `--max-turns` bounded,
-`--allowedTools "Read,Grep,Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*)"`
+`--allowedTools "Read,Grep,Bash(.wing-commander-pipeline/.github/scripts/git_read.py:*)"`
 (no `gh` grant, spec 101: the only evidence is the staged `release-notes.json`),
 `--disallowedTools "WebSearch,WebFetch,Write,Edit,Bash(git:*),Bash(cd:*),Bash(pushd:*),Bash(popd:*),Bash(git commit:*),Bash(git push:*),Read(//proc/**),Bash(*proc/*)"`,
 structured output via `--json-schema` matching data-model.md's Upgrade
