@@ -23,7 +23,8 @@ step's own denies (`default-disallowed-tools`, `always-deny-tools`, or
    ordinary read-only forms without a grant.
 2. Act routes (FR-004/006): pr-conversation.yml's act grant holds no
    `gh issue create`, `gh issue edit`, `gh label create`, `gh api`,
-   `gh pr edit`, and a `gh pr create` only beside the label denies.
+   `gh pr edit` or `gh pr create`, whatever flags it denies beside them:
+   act-publish files, opens and labels (spec 145 FR-016/FR-017).
 3. spec-request (FR-006): no agent grant in any workflow holds a command
    that can put a label on an issue (`gh issue create`/`edit`,
    `gh label create`, `gh api`, bare `gh`). PR-label grants are ignored by
@@ -40,9 +41,12 @@ step's own denies (`default-disallowed-tools`, `always-deny-tools`, or
    the drafted one, matched on something the agent can neither reword nor
    point elsewhere), and a `kind: issue` call in a matrix job passes a
    `dedupe-key` naming `matrix.` (so two legs of one run with the same
-   drafted title each file their own issue). The composite's pr-label path
-   is also run against a stub `gh` (--self-test): a PR whose head is not
-   `head-ref` is never labelled.
+   drafted title each file their own issue). A `kind: pr` call passes a
+   `head-ref` and a `base-ref` and no `label`: the pr-label call after it
+   labels. The composite's pr-label path is also run against a stub `gh`
+   (--self-test): a PR whose head is not `head-ref` is never labelled. So is
+   its pr path: it opens the PR once from `head-ref`, and never without a
+   title and a body.
 6. Always-deny renders (FR-004/006): rendering `wing-commander-tool-args`
    with an `always-deny-tools` list, a `disallowed-tools-override` and the
    same entries passed back as `extra-allowed-tools` still yields every
@@ -77,6 +81,7 @@ NOTE ON GATE NUMBERING: first registered as Gate 195; renumbered to 200
 because spec 136's gate took 195 on main first.
 """
 import glob
+import json
 import os
 import re
 import shutil
@@ -139,17 +144,14 @@ PROMPT_TEMP = re.compile(
 # A step that picks one of two tool lists by route: the list each file of
 # its prompt belongs to. Every other file belongs to every list.
 ROUTE_FILES = {"act-fold-section.md": "tool-args-act-fold",
-               "pr-conversation-commit-message-fold.txt": "tool-args-act",
-               "pr-conversation-pr-body.md": "tool-args-act"}
+               "pr-conversation-commit-message-fold.txt": "tool-args-act"}
 GUIDANCE_REF = re.compile(r"steps\.([\w-]+)\.outputs\.guidance")
 ALLOWED_REF = re.compile(r"steps\.([\w-]+)\.outputs\.allowed-tools")
 GIT_WRAPPER_LIKE = re.compile(r"git_read\.py")
 LABEL_WRITES = ("gh issue create", "gh issue edit", "gh label create",
                 "gh api")
-PR_LABEL_WRITES = ("gh pr edit",)
 PR_CREATE = "gh pr create"
-PR_CREATE_DENIES = ("Bash(gh pr create*--label*)", "Bash(gh pr create*-l *)",
-                    "Bash(gh pr create*-l?*)")
+PR_WRITES = ("gh pr edit", PR_CREATE)
 PIPELINE_ANYWHERE = "Edit(//**/.wing-commander-pipeline/**)"
 PROTECTED_PATHS = (".claude/", ".git/", ".wing-commander-pipeline/")
 
@@ -340,7 +342,7 @@ def check_prompt_files(path):
 
 
 def check_act(g):
-    wf, job, step, allowed, denied, label = g
+    wf, job, step, allowed, _denied, label = g
     # The act step's label is "pr-conversation.act".
     if wf != "pr-conversation.yml" or label != "pr-conversation.act":
         return []
@@ -351,12 +353,9 @@ def check_act(g):
         if broad(e) or p == "gh":
             out.append(f"(2 act) {where} -- bare gh/Bash reaches every "
                        f"issue and label write.")
-        elif under(p, LABEL_WRITES + PR_LABEL_WRITES):
-            out.append(f"(2 act) {where} -- an act route files and labels "
-                       f"through the deterministic post-agent step.")
-        elif p == PR_CREATE and not all(d in denied for d in PR_CREATE_DENIES):
-            out.append(f"(2 act) {where} -- gh pr create without the label "
-                       f"denies {', '.join(PR_CREATE_DENIES)}.")
+        elif under(p, LABEL_WRITES + PR_WRITES):
+            out.append(f"(2 act) {where} -- an act route files, opens and "
+                       f"labels through act-publish's deterministic steps.")
     return out
 
 
@@ -402,6 +401,10 @@ def check_filing_labels(path):
                            f"labelled, not the one it drafted.")
             elif kind == "pr-label":
                 out += check_target_recovery(job, w, head, where)
+            if kind == "pr" and (label or not head or not
+                                 str(w.get("base-ref", "")).strip()):
+                out.append(f"{where}: a kind pr call names its head-ref and "
+                           f"base-ref and no label.")
             if (kind == "issue" and matrix
                     and "matrix." not in str(w.get("dedupe-key", ""))):
                 out.append(f"{where}: a matrix job's dedupe-key does not "
@@ -543,16 +546,17 @@ STUB_GH = r"""#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_LOG"
 case "$1 $2" in
   "pr view") printf '%s' "$STUB_PR" ;;
+  "pr list") [ -z "$STUB_PRS" ] || printf '%s' "$STUB_PRS" | jq -r "${@: -1}" ;;
+  "pr create") printf 'https://github.com/o/r/pull/9\n' ;;
   "label list") printf '%s\n' "$STUB_LABEL" ;;
 esac
 exit 0
 """
 
 
-def run_pr_label(action_path, head, pr_head):
-    """Run the composite's filing step (kind=pr-label) against a stub `gh`
-    that serves an open bot PR with head `pr_head`; return (rc, url,
-    whether `gh pr edit` ran, output)."""
+def run_file_issue(action_path, **over):
+    """Run the composite's filing step against a stub `gh`, with `over` laid
+    on its default environment; return (rc, url, the gh calls, output)."""
     doc = yaml.safe_load(open(action_path, encoding="utf-8"))
     script = next(((st or {}).get("run") or "" for st in
                    (doc.get("runs") or {}).get("steps") or []
@@ -570,21 +574,30 @@ def run_pr_label(action_path, head, pr_head):
         env = {"GH_TOKEN": "dummy", "GITHUB_REPOSITORY": "o/r",
                "KIND": "pr-label", "LABEL": "permission-request",
                "TITLE": "", "BODY": "", "DEDUPE_KEY": "",
-               "TARGET": "https://github.com/o/r/pull/7", "HEAD_REF": head,
+               "TARGET": "", "HEAD_REF": "", "BASE_REF": "",
                "BOT_LOGIN": "bot[bot]", "LEG_START": "2026-01-01T00:00:00Z",
                "STUB_LOG": log, "STUB_LABEL": "permission-request",
-               "STUB_PR": ('{"state":"OPEN","author":{"login":"bot[bot]"},'
-                           '"createdAt":"2026-01-02T00:00:00Z",'
-                           '"headRefName":"%s"}' % pr_head),
+               "STUB_PR": "", "STUB_PRS": "", **over,
                "PATH": bindir + os.pathsep + os.environ["PATH"]}
         rc, text, outputs, _ = run_step(
             resolve_bash(), script, tmp, env, tmp, path_prepend=bindir,
             shell=step_shell(action_path, FILE_ISSUE_STEP))
-        edited = any(line.startswith("pr edit")
-                     for line in open(log, encoding="utf-8"))
+        with open(log, encoding="utf-8") as fh:
+            calls = fh.read()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    return rc, outputs.get("url", ""), edited, text
+    return rc, outputs.get("url", ""), calls, text
+
+
+def run_pr_label(action_path, head, pr_head, login="bot[bot]"):
+    """run_file_issue for kind=pr-label, against an open PR by `login` with
+    head `pr_head`; return (rc, url, whether `gh pr edit` ran, output)."""
+    rc, url, calls, text = run_file_issue(
+        action_path, TARGET="https://github.com/o/r/pull/7", HEAD_REF=head,
+        STUB_PR=json.dumps({"state": "OPEN", "author": {"login": login},
+                            "createdAt": "2026-01-02T00:00:00Z",
+                            "headRefName": pr_head}))
+    return rc, url, bool(re.search("^pr edit", calls, re.M)), text
 
 
 def check_file_issue_pr_label(action_path=FILE_ISSUE_ACTION):
@@ -593,15 +606,60 @@ def check_file_issue_pr_label(action_path=FILE_ISSUE_ACTION):
     ensure_jq()
     out = []
     branch = "wc-permission-request/1-1-leg-0"
-    for head, pr_head, want in ((branch, branch, True),
-                                (branch, "some-other-bot-branch", False),
-                                ("", branch, False)):
-        rc, url, edited, text = run_pr_label(action_path, head, pr_head)
+    for head, pr_head, login, want in (
+            (branch, branch, "bot[bot]", True),
+            # `gh ... --json author` renders an App this way.
+            (branch, branch, "app/bot", True),
+            (branch, branch, "someone", False),
+            (branch, "some-other-bot-branch", "bot[bot]", False),
+            ("", branch, "bot[bot]", False)):
+        rc, url, edited, text = run_pr_label(action_path, head, pr_head,
+                                             login)
         if rc != 0 or edited != want or bool(url) != want:
             out.append(f"(5 filing label) act-file-issue pr-label with "
                        f"head-ref={head!r} on a PR whose head is "
-                       f"{pr_head!r}: rc={rc} labelled={edited} url={url!r},"
+                       f"{pr_head!r} by {login!r}: rc={rc} "
+                       f"labelled={edited} url={url!r},"
                        f" expected labelled={want}. {text.strip()[:200]}")
+    return out
+
+
+def check_file_issue_pr(action_path=FILE_ISSUE_ACTION):
+    """Check 5's behaviour half: the pr path opens one PR from the leg's
+    branch, with the drafted title and body and no label."""
+    ensure_jq()
+    branch = "wc-unrelated-change/1-1-leg-0"
+    new = "https://github.com/o/r/pull/9"
+    old = "https://github.com/o/r/pull/4"
+
+    def open_pr(login, head=branch):
+        return json.dumps([{"url": old, "author": {"login": login},
+                            "headRefName": head}])
+    base = {"KIND": "pr", "LABEL": "", "TITLE": "A title", "BODY": "A body",
+            "HEAD_REF": branch, "BASE_REF": "main", "STUB_PRS": "[]"}
+    out = []
+    for why, over, want_rc, want_url, creates in (
+            ("no open PR", {}, 0, new, True),
+            ("its own PR already open", {"STUB_PRS": open_pr("app/bot")},
+             0, old, False),
+            ("another author's PR from the branch",
+             {"STUB_PRS": open_pr("someone")}, 0, new, True),
+            ("no title", {"TITLE": ""}, 0, "", False),
+            ("no body", {"BODY": ""}, 0, "", False),
+            ("no head-ref", {"HEAD_REF": ""}, 1, "", False),
+            ("no base-ref", {"BASE_REF": ""}, 1, "", False)):
+        rc, url, calls, text = run_file_issue(action_path, **{**base, **over})
+        made = [c for c in calls.splitlines() if c.startswith("pr create")]
+        good = (rc == want_rc and url == want_url and bool(made) == creates)
+        if made:
+            good = good and len(made) == 1 and "--label" not in made[0] and all(
+                w in made[0] for w in (f"--head {branch}", "--base main",
+                                       "--title A title", "--body A body"))
+        if not good:
+            out.append(f"(5 filing label) act-file-issue pr with {why}: "
+                       f"rc={rc} url={url!r} creates={made}, expected "
+                       f"rc={want_rc} url={want_url!r} created={creates}. "
+                       f"{text.strip()[:200]}")
     return out
 
 
@@ -776,13 +834,13 @@ def main():
     if args and args[0] in ("--fixtures", "--self-test"):
         failures = (run_fixtures() + check_git_raw_regex()
                     + check_push_script() + check_push_script_isolation()
-                    + check_file_issue_pr_label())
+                    + check_file_issue_pr_label() + check_file_issue_pr())
         what = "fixtures"
     else:
         failures = (run_workflows(sorted(glob.glob(
             os.path.join(WORKFLOWS, "*.yml")))) + check_root_denies(TOOL_ARGS)
             + check_always_deny(TOOL_ARGS) + check_file_issue_pr_label()
-            + run_fixtures() + check_git_raw_regex() + check_push_script()
+            + check_file_issue_pr() + run_fixtures() + check_git_raw_regex() + check_push_script()
             + check_push_script_isolation())
         what = "the shipped workflows and fixtures"
     for f in failures:

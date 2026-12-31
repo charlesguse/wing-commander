@@ -39,6 +39,20 @@ Every `anthropics/claude-code-action` step under `.github/workflows/`:
      (defaults; a disallowed override of nothing plus both denies in
      extra-allowed-tools; a subfolder project) and must emit both denies
      every time, and name neither in its tooling statement.
+  4. Contained agent jobs (specs/145-contain-implement-retry-chain FR-006,
+     data-model.md "Agent job credential set"). Each job in CONTAINED_JOBS
+     holds, whole job and not just its agent step:
+       - at most the permissions its entry names (never `contents: write`);
+       - no App token, App key or mint: no step that mints one, no
+         env.WC_BOT_TOKEN, and no secret but the ones below;
+       - the model credentials; the registry username and password only in
+         `container.credentials`; and `pipeline-repo-token` only as the
+         `token:` of the pipeline repository's own checkout;
+       - `persist-credentials: false` on every checkout.
+     A job whose token can write (pr-conversation's `act`, the one named
+     exception) is held by its tools too: every tool-args step in it denies
+     each of ACT_DENIES through `always-deny-tools`, which no adopter
+     override reopens, and grants no `gh` command but ACT_GH.
 
 A step with no model credential (agent-startup-check.yml's setup-only run)
 reaches no model, so check 2 does not apply to it.
@@ -51,7 +65,10 @@ LITERAL_DENY_STEPS step, removes each deny from the composite and its
 append line, and holds a synthetic exemption that is stale (the step
 lists both denies, or takes them from tool-args) or names a renamed step.
 Each must fail; the real files must pass, and so must a synthetic
-exemption on a step that lists neither deny.
+exemption on a step that lists neither deny. For check 4 it widens each
+contained job's permissions, adds each kind of forbidden credential, moves
+each allowed one out of its place, drops a persist-credentials, drops each
+of ACT_DENIES and grants act each kind of `gh` write.
 
 Usage:
     python3 .github/scripts/verify-agent-credential-scrub.py
@@ -81,6 +98,32 @@ DISALLOWED_ARG_RE = re.compile(r"--disallowedTools\s+(\"[^\"]*\"|'[^']*'|\S+)")
 CREDENTIAL_INPUTS = ("claude_code_oauth_token", "anthropic_api_key",
                      "use_bedrock", "use_vertex", "use_foundry")
 PROC_DENIES = ("Read(//proc/**)", "Bash(*proc/*)")
+
+# (workflow basename, job) -> the most its own token may hold (check 4). Any
+# scope may also be `none`.
+_READ_TOKEN = {"contents": "read", "issues": "read", "pull-requests": "read",
+               "actions": "read", "id-token": "write"}
+CONTAINED_JOBS = {
+    ("implement.yml", "implement"): _READ_TOKEN,
+    ("implement.yml", "implement-retry"): _READ_TOKEN,
+    ("pr-conversation.yml", "act"): {**_READ_TOKEN, "issues": "write",
+                                     "pull-requests": "write"},
+}
+SECRET_RE = re.compile(r"\bsecrets\s*(?:\.\s*([\w-]+)|\[\s*'([\w-]+)'\s*\]|(?=\W|$))")
+APP_MINT_RE = re.compile(
+    r"create-github-app-token|wing-commander-context|scoped-app-token|app-private-key"
+    r"|\bapp-id\b|\bWC_(?:BOT|SCRATCH)_TOKEN\b")
+MODEL_SECRETS = {"claude-code-oauth-token", "anthropic-api-key"}
+REGISTRY_SECRETS = {"container-registry-username", "container-registry-password"}
+PIPELINE_SECRET = "pipeline-repo-token"
+# What issues: write and pull-requests: write alone would allow, and the push.
+ACT_DENIES = ("Bash(git push:*)", "Bash(gh api:*)", "Bash(gh pr create:*)",
+              "Bash(gh issue create:*)", "Bash(gh issue edit:*)",
+              "Bash(gh pr edit:*)", "Bash(gh label:*)")
+ACT_GH = ("gh issue comment", "gh pr comment", "gh issue view", "gh issue list",
+          "gh pr view", "gh pr list", "gh pr diff", "gh pr checks",
+          "gh search issues", "gh search prs")
+BASH_GRANT_RE = re.compile(r"Bash(?:\((.*)\))?$")
 
 ACTION = os.path.join(".github", "actions", "wing-commander-tool-args", "action.yml")
 COMPOSE_STEP = "Compose tool args"
@@ -210,6 +253,123 @@ def check_doc(base, doc):
     return problems, seen_exempt
 
 
+def _strings(node, path=()):
+    """(path, text) of every string under `node`."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield from _strings(v, path + (str(k),))
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            yield from _strings(v, path + (i,))
+    elif isinstance(node, str):
+        yield path, node
+
+
+def _code(path, text):
+    """A `run:` body without its comment lines, which name credentials."""
+    if path and path[-1] == "run":
+        return "\n".join(l for l in text.splitlines()
+                         if not l.lstrip().startswith("#"))
+    return text
+
+
+def _is_pipeline_checkout(step):
+    w = step.get("with") or {}
+    return (_uses(step).startswith("actions/checkout@")
+            and str(w.get("repository") or "").strip() == "${{ inputs.pipeline-repo }}"
+            and w.get("persist-credentials") is False)
+
+
+def check_contained(docs):
+    """Check 4: the credential set of each CONTAINED_JOBS job."""
+    problems = []
+    for (base, job_id), allowed in CONTAINED_JOBS.items():
+        job = ((docs.get(base) or {}).get("jobs") or {}).get(job_id)
+        if not isinstance(job, dict) or not any(
+                _is_agent(s) for s in job.get("steps") or []):
+            problems.append(f"{base}: job {job_id!r} is in CONTAINED_JOBS but "
+                            f"runs no agent step: update the table with the "
+                            f"job that does.")
+            continue
+        where = f"{base}: job {job_id!r}"
+        perms = job.get("permissions")
+        if not isinstance(perms, dict):
+            problems.append(f"{where} has no permissions: mapping of its own, "
+                            f"so its token holds whatever the caller grants.")
+            perms = {}
+        for scope, level in perms.items():
+            if level != "none" and level not in (allowed.get(scope),
+                                                 "read" if scope in allowed
+                                                 else None):
+                problems.append(f"{where} holds {scope}: {level}, above "
+                                f"{allowed.get(scope, 'none')} (spec 145 "
+                                f"FR-006).")
+        steps = job.get("steps") or []
+        for path, text in list(_strings({"env": docs[base].get("env")})) + list(
+                _strings(job)):
+            text = _code(path, text)
+            step = steps[path[1]] if path[0] == "steps" else None
+            at = f"{where} step {_name(step)!r}" if step else where
+            spot = ".".join(str(p) for p in path[2 if step else 0:])
+            hit = APP_MINT_RE.search(text)
+            if hit:
+                problems.append(f"{at} names {hit.group(0)!r} in {spot}: an "
+                                f"agent job holds no App credential (spec 145 "
+                                f"FR-006).")
+            for m in SECRET_RE.finditer(text):
+                name = m.group(1) or m.group(2)
+                if name in MODEL_SECRETS and step:
+                    continue
+                if name in REGISTRY_SECRETS and path == ("container", "credentials"):
+                    continue
+                if (name == PIPELINE_SECRET and step and spot == "with.token"
+                        and _is_pipeline_checkout(step)):
+                    continue
+                problems.append(f"{at} reads secrets"
+                                f"{'.' + name if name else ' whole'} in {spot}, "
+                                f"which this job may not hold there (spec 145 "
+                                f"data-model.md, agent job credential set).")
+        for step in steps:
+            if (_uses(step).startswith("actions/checkout@") and
+                    (step.get("with") or {}).get("persist-credentials") is not False):
+                problems.append(f"{where} step {_name(step)!r} checks out "
+                                f"without persist-credentials: false, which "
+                                f"leaves its token in .git/config for the "
+                                f"agent (spec 145 FR-006).")
+        if "write" in {v for k, v in allowed.items() if k != "id-token"}:
+            problems += check_act_tools(where, steps)
+    return problems
+
+
+def check_act_tools(where, steps):
+    """Check 4's tool half: a contained job whose token can write."""
+    problems = []
+    found = [s for s in steps if TOOL_ARGS_RE.search(_uses(s))]
+    if not found:
+        return [f"{where} composes no agent's tools, so nothing holds what "
+                f"its token could write."]
+    for step in found:
+        w = step.get("with") or {}
+        at = f"{where} step {_name(step)!r}"
+        # An expression can only add an entry, never stand in for one.
+        denied = _items(re.sub(r"\$\{\{.*?\}\}", "", str(w.get("always-deny-tools") or "")))
+        missing = [d for d in ACT_DENIES if d not in denied]
+        if missing:
+            problems.append(f"{at}: always-deny-tools lacks "
+                            f"{', '.join(missing)}, which the job's token "
+                            f"would allow (spec 145 FR-006/FR-016).")
+        for entry in _items(str(w.get("default-allowed-tools") or "")):
+            m = BASH_GRANT_RE.match(entry)
+            if not m:
+                continue
+            command = re.sub(r":?\*$", "", m.group(1) or "").strip()
+            if not command or (re.match(r"gh\b", command) and not any(
+                    command == g or command.startswith(g + " ") for g in ACT_GH)):
+                problems.append(f"{at} grants {entry}: its only `gh` commands "
+                                f"are {', '.join(ACT_GH)} (spec 145 FR-006).")
+    return problems
+
+
 def workflow_files(root="."):
     return sorted(glob.glob(os.path.join(root, ".github", "workflows", "*.yml")))
 
@@ -233,7 +393,7 @@ def check_docs(docs):
             f"{key[0]}: EXEMPT_PROC_DENY names step {key[1]!r}, which is no "
             f"longer an agent step with a model credential: remove the "
             f"stale entry.")
-    return problems
+    return problems + check_contained(docs)
 
 
 def agent_step_count(docs):
@@ -391,6 +551,8 @@ def self_test(docs, action_text, bash):
             expect(f"{base} {name!r} without {deny}", check_docs(d),
                    f"step {name!r} passes a model credential but its")
 
+    failures += self_test_contained(docs, expect)
+
     global EXEMPT_PROC_DENY
     saved = EXEMPT_PROC_DENY
     base, job, name = LITERAL_DENY_STEPS[0]
@@ -443,6 +605,106 @@ def self_test(docs, action_text, bash):
     return failures
 
 
+def self_test_contained(docs, expect):
+    """Check 4's mutations, in every contained job."""
+    failures = []
+
+    def mutate(label, base, job, change, needle):
+        d = dict(docs, **{base: copy.deepcopy(docs[base])})
+        change(d[base]["jobs"][job])
+        expect(f"{base} {job}: {label}", check_contained(d), needle)
+
+    def env(name, value):
+        return lambda j: j["steps"].append({"name": "x", "run": "true",
+                                            "env": {name: value}})
+
+    def checkout(j, pipeline):
+        return next(s for s in j["steps"]
+                    if _uses(s).startswith("actions/checkout@")
+                    and _is_pipeline_checkout(s) == pipeline)
+
+    def drop_persist(j):
+        del checkout(j, False)["with"]["persist-credentials"]
+
+    def pipeline_persists(j):
+        checkout(j, True)["with"]["persist-credentials"] = True
+
+    def other_repository(j):
+        checkout(j, True)["with"]["repository"] = "${{ github.repository }}"
+
+    def drop_permissions(j):
+        del j["permissions"]
+
+    def drop_agent(j):
+        j["steps"] = [s for s in j["steps"] if not _is_agent(s)]
+
+    for (base, job), allowed in CONTAINED_JOBS.items():
+        for scope in ("contents", "actions") + (
+                () if allowed["issues"] == "write" else ("issues", "pull-requests")):
+            mutate(f"{scope}: write", base, job,
+                   lambda j, s=scope: j["permissions"].update({s: "write"}),
+                   f"holds {scope}: write")
+        mutate("no permissions of its own", base, job, drop_permissions,
+               "no permissions: mapping")
+        mutate("the agent step gone", base, job, drop_agent, "runs no agent step")
+        for uses in ("actions/create-github-app-token@v3",
+                     "./.wing-commander-pipeline/.github/actions/wing-commander-context"):
+            mutate(f"a step using {uses}", base, job,
+                   lambda j, u=uses: j["steps"].append({"name": "x", "uses": u}),
+                   "holds no App credential")
+        for value, needle in (
+                ("${{ env.WC_BOT_TOKEN }}", "'WC_BOT_TOKEN'"),
+                ("${{ secrets.speckit-app-private-key }}", "'app-private-key'"),
+                ("${{ secrets['speckit-app-private-key'] }}", "'app-private-key'"),
+                ("${{ secrets.some-pat }}", "secrets.some-pat"),
+                ("${{ secrets['some-pat'] }}", "secrets.some-pat"),
+                ("${{ toJSON(secrets) }}", "secrets whole"),
+                ("${{ secrets.container-registry-password }}",
+                 "secrets.container-registry-password"),
+                ("${{ secrets.pipeline-repo-token }}", "secrets.pipeline-repo-token")):
+            mutate(f"a step env of {value}", base, job, env("X", value), needle)
+        mutate("the registry password in the container's env", base, job,
+               lambda j: j["container"]["env"].update(
+                   X="${{ secrets.container-registry-password }}"),
+               "secrets.container-registry-password in container.env.X")
+        mutate("a model credential in the job's env", base, job,
+               lambda j: j.update(env={"X": "${{ secrets.anthropic-api-key }}"}),
+               "secrets.anthropic-api-key in env.X")
+        mutate("pipeline-repo-token on another repository's checkout", base, job,
+               other_repository, "secrets.pipeline-repo-token in with.token")
+        mutate("pipeline-repo-token persisted", base, job, pipeline_persists,
+               "secrets.pipeline-repo-token in with.token")
+        mutate("a checkout that keeps its token", base, job, drop_persist,
+               "without persist-credentials: false")
+        if allowed["issues"] != "write":
+            continue
+        labels = [_name(s) for s in docs[base]["jobs"][job]["steps"]
+                  if TOOL_ARGS_RE.search(_uses(s))]
+        for n, label in enumerate(labels):
+            def tools(j, n=n):
+                return [s for s in j["steps"] if TOOL_ARGS_RE.search(_uses(s))][n]["with"]
+
+            for deny in ACT_DENIES:
+                mutate(f"{label} without {deny}", base, job,
+                       lambda j, d=deny: tools(j).update({
+                           "always-deny-tools": tools(j)["always-deny-tools"]
+                           .replace(d, "Bash(x)")}),
+                       f"always-deny-tools lacks {deny}")
+            mutate(f"{label} with a deny only an expression adds", base, job,
+                   lambda j: tools(j).update({
+                       "always-deny-tools": tools(j)["always-deny-tools"].replace(
+                           "Bash(gh api:*)", "${{ matrix.x && 'Bash(gh api:*)' }}")}),
+                   "always-deny-tools lacks Bash(gh api:*)")
+            for grant in ("Bash", "Bash(*)", "Bash(gh:*)", "Bash(gh pr create:*)",
+                          "Bash(gh pr merge:*)", "Bash(gh issue close:*)"):
+                mutate(f"{label} granting {grant}", base, job,
+                       lambda j, g=grant: tools(j).update({
+                           "default-allowed-tools":
+                           tools(j)["default-allowed-tools"] + "," + g}),
+                       f"grants {grant}: its only")
+    return failures
+
+
 def main():
     use_utf8_stdout()
     if not os.path.isdir(".github"):
@@ -458,7 +720,9 @@ def main():
     if problems:
         return 1
     print(f"Gate 181: {agent_step_count(docs)} agent step(s): each read-only "
-          f"one sets WC_BOT_TOKEN empty, and each is denied /proc.")
+          f"one sets WC_BOT_TOKEN empty, each is denied /proc, and "
+          f"{len(CONTAINED_JOBS)} contained agent job(s) hold no credential "
+          f"but their own.")
     if "--self-test" in sys.argv[1:]:
         failures = self_test(docs, action_text, bash)
         for f in failures:

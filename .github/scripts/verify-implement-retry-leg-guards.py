@@ -4,48 +4,46 @@ started, and its step pointers name steps that exist.
 
 WHY THIS EXISTS
 ---------------
-Three Maintenance backlog (#889) defects in the implement job's retry leg:
+Three Maintenance backlog (#889) defects in the implement stage's retry leg
+(jobs of its own since spec 145: implement-retry runs the agent,
+implement-retry-publish pushes, implement-finish consolidates):
 
-1. The cycle agent's transcript stays at
+1. The cycle agent's transcript stayed at
    $RUNNER_TEMP/claude-execution-output.json, and the retry agent step
    writes its own only once its agent starts. A retry that failed in its
    own setup therefore handed its agent-ran signal (`started`), verdict,
    metrics and refusal probe the cycle's transcript (found by the code
-   review of #978). The progress step already clears the file first; the
-   retry now does the same, under exactly the retry step's own guard.
+   review of #978). The retry now starts on a runner of its own, so the
+   file can only be its own, unless a step puts another one there first.
 2. The retry ran even when the cycle's agent never started
    (`steps.agent-ran-cycle.outputs.started == 'false'`, e.g. an image
    missing unzip). It uses the same image, so it failed its setup the same
-   way (found by the code review of #978). Every retry-due step now
-   carries `started != 'false'`.
+   way (found by the code review of #978). The step that decides whether a
+   retry is due ("Record retry base SHA") now carries `started != 'false'`.
 3. A `mirrors "<step>"` comment named a step since renamed (found by the
    code review of #1088). A pointer to a step that does not exist sends a
    maintainer looking for nothing.
 
-Checks (on implement.yml's `implement` job):
-  clear     a step that removes or moves aside
-            `$RUNNER_TEMP/claude-execution-output.json` sits after the cycle agent and before the retry agent, with no
-            agent step between it and the retry, and its `if:` EVALUATES
-            the same as the retry step's over every combination of the
-            values the two guards read (wc_gha_expr; no text matching).
-  started   every retry-due step (its `if:` reads inputs.escalation-model),
-            the retry step among them, is skipped when the cycle agent
-            never started and runs when it started or never reported, with
-            every other condition set so the retry is due.
+Checks (on implement.yml's jobs named above):
+  clear     the retry agent runs in the implement-retry job, not beside the
+            cycle agent, with no agent step before it there and no artifact
+            downloaded over the path its transcript is written to.
+  started   the retry-due step (its `if:` reads inputs.escalation-model) is
+            skipped when the cycle agent never started and runs when it
+            started or never reported, with every other condition set so the
+            retry is due; and every retry job waits on its output.
   pointers  every `mirrors "<name>"` comment in every workflow names a
             step `name:` in that same file, including a name that wraps
             onto the next comment line.
-  output    the job's `agent-started` output reads 'true' when either the
-            cycle or the retry agent started: the retry clears the cycle's
-            transcript, so a retry that fails in its own setup reports
-            'false' after a cycle agent that ran and pushed (code review
+  output    implement-finish's `agent-started` output reads 'true' when
+            either the cycle or the retry agent started: a retry that fails
+            in its own setup reports 'false' after a cycle agent that ran and pushed (code review
             of #1239).
-  published the job's `commits-published` and `push-ok` outputs come
+  published implement-finish's `commits-published` and `push-ok` outputs come
             from one chain: the retry's when it published commits, else
             the cycle's when that did, else the most recent. A retry
-            whose agent never started still runs its publish step and
-            counts 0, which hid the cycle's published commits from the
-            stall notice (#889, found by the code review of #1239, pass 2).
+            that published nothing (or counted 0) once hid the cycle's
+            published commits from the stall notice (#889, found by the code review of #1239, pass 2).
   stall     the exhausted-retry notice ("Report stalled on lifecycle
             issue"), fed agent-started='false', says the agent never
             started instead of "no higher model tier remains", which the
@@ -53,21 +51,21 @@ Checks (on implement.yml's `implement` job):
             headline (code review of #1239). The never-started headline
             names no "higher model tier": a cycle already on the
             escalation tier lands there too (code review of #1239).
-  message   run back to back in one runner temp dir, the clear step then
-            "Extract agent final message" still report the cycle agent's
-            final message when the retry wrote no transcript, and the
-            retry's when it did (code review of #1239: deleting the
-            cycle's transcript lost the stall notice's best diagnostic).
+  message   "Consolidate final outcome" then "Extract agent final message"
+            still report the cycle agent's final message when the retry
+            wrote no transcript, and the retry's when it did (code review
+            of #1239: losing the cycle's transcript lost the stall notice's
+            best diagnostic).
 
-  empty     every retry-due step also runs when a cycle already on the
+  empty     the retry-due step also runs when a cycle already on the
             escalation model built nothing, and is skipped for any other
             failure there (owner decision, 2026-12-28).
-  account   the step that stages the failed attempt's account sits between
-            the transcript clear and the retry agent under the retry's own
-            guard, writes the reason and the cycle agent's final message to
-            implement-previous-attempt.md (replacing a planted link, not
-            following it), and the retry prompt names that file as data and
-            never interpolates the text.
+  account   the step that stages the failed attempt's account sits before
+            the retry agent under the retry's own guard, writes the cycle's
+            reason and that agent's final message, both from the artifacts
+            the implement job uploaded, to implement-previous-attempt.md,
+            and the retry prompt names that file as data and never
+            interpolates the text.
   tasks     the stall diagnostics list the unchecked tasks when the
             consolidated outcome says an attempt built nothing (specs/123
             FR-015: that stalls here even at the iteration cap), and no
@@ -94,13 +92,22 @@ from wc_shell_harness import production_shell, resolve_bash, run_step  # noqa: E
 WORKFLOW = ".github/workflows/implement.yml"
 WORKFLOWS_DIR = ".github/workflows"
 JOB = "implement"
+CYCLE_PUBLISH_JOB = "implement-publish"
+RETRY_JOB = "implement-retry"
+PUBLISH_JOB = "implement-retry-publish"
+FINISH_JOB = "implement-finish"
+SUITE_JOB = "gate-suite-implement-retry"
+DUE_ID = "retry-base"
+DUE_OUTPUT = "needs.implement-publish.outputs.retry-base-sha != ''"
 CYCLE_ID = "cycle"
 RETRY_ID = "retry"
 AGENT_USES = "anthropics/claude-code-action"
 TRANSCRIPT = "$RUNNER_TEMP/claude-execution-output.json"
 EXTRACT_STEP = "Extract agent final message"
-STARTED = "steps.agent-ran-cycle.outputs.started"
-KNOWN = ("steps.", "inputs.")
+FINAL_ID = "final"
+TRANSCRIPT_DIRS = ("${{ runner.temp }}", "${{ runner.temp }}/", "$RUNNER_TEMP")
+STARTED = "needs.implement.outputs.agent-started"
+KNOWN = ("steps.", "inputs.", "needs.")
 REF_RE = re.compile(r"\b((?:steps|inputs)\.[A-Za-z0-9_.\-]+)")
 MIRRORS_RE = re.compile(r'\bmirrors\s+"([^"]+)"', re.I)
 COMMENT_RE = re.compile(r"^\s*#\s?(.*)$")
@@ -114,19 +121,17 @@ HIGHER_TIER = "higher model tier"
 # The two model references a retry-leg guard compares with each other; each
 # is tried at both ids. Every other reference is tried at each string
 # literal the two guards hold, plus unset and one value neither names.
-MODEL_REFS = ("steps.effective-model.outputs.model", "inputs.escalation-model")
+CYCLE_MODEL = "needs.implement-pre.outputs.model"
+MODEL_REFS = (CYCLE_MODEL, "inputs.escalation-model")
 MODEL_IDS = ("model-a", "model-b")
 LITERAL_RE = re.compile(r"'((?:[^']|'')*)'")
 # The retry is due: lifecycle open, not skipped, the cycle not ok, on a
-# tier below the escalation one, tools composed, preflight ready.
-DUE = {"steps.lifecycle-gate.outputs.is-open": "true",
-       "steps.guard.outputs.skip": "",
+# tier below the escalation one.
+DUE = {"steps.publish-guard.outputs.proceed": "true",
+       "needs.implement.result": "success",
        "steps.outcome.outputs.ok": "false",
-       "steps.effective-model.outputs.model": "model-a",
-       "inputs.escalation-model": "model-b",
-       "steps.tool-args-retry.outputs.allowed-tools": "Read",
-       "steps.gate-suite-preflight-retry.outputs.ready": "true",
-       "steps.project.outputs.project": "proj"}
+       CYCLE_MODEL: "model-a",
+       "inputs.escalation-model": "model-b"}
 
 
 def guard(step):
@@ -137,10 +142,8 @@ def is_agent(step):
     return str(step.get("uses", "")).startswith(AGENT_USES)
 
 
-def clears_transcript(step):
-    run = str(step.get("run", "")).strip()
-    return (run in ('rm -f "{0}"'.format(TRANSCRIPT), "rm -f {0}".format(TRANSCRIPT))
-            or 'mv -f "{0}" '.format(TRANSCRIPT) in run)
+def job_steps(doc, job):
+    return ((doc.get("jobs") or {}).get(job) or {}).get("steps") or []
 
 
 def refs(*exprs):
@@ -163,42 +166,51 @@ def same_guard(a, b):
     return None
 
 
-def check_clear(steps):
+def check_clear(doc):
+    ids = [s.get("id") for s in job_steps(doc, JOB)]
+    steps = job_steps(doc, RETRY_JOB)
+    retry_ids = [s.get("id") for s in steps]
+    if CYCLE_ID not in ids or RETRY_ID not in retry_ids:
+        return ["clear: the {0} job has no step with id {1!r} or the {2} job none with id "
+                "{3!r}; if either was renamed, update this gate with it".format(
+                    JOB, CYCLE_ID, RETRY_JOB, RETRY_ID)]
     errs = []
-    ids = [s.get("id") for s in steps]
-    if RETRY_ID not in ids or CYCLE_ID not in ids:
-        return ["clear: the implement job has no step with id {0!r} or {1!r}; if "
-                "either was renamed, update this gate with it".format(CYCLE_ID, RETRY_ID)]
-    ci, ri = ids.index(CYCLE_ID), ids.index(RETRY_ID)
-    window = [i for i in range(ci + 1, ri) if clears_transcript(steps[i])]
-    if not window:
-        return ["clear: no step between the cycle agent and the retry agent runs "
-                "rm -f \"{0}\", so a retry that fails in its own setup reads the "
-                "cycle's transcript as its own".format(TRANSCRIPT)]
-    k = window[-1]
-    between = [steps[i].get("name") for i in range(k + 1, ri) if is_agent(steps[i])]
-    if between:
-        errs.append("clear: agent step(s) {0} run between the transcript clear and "
-                    "the retry, so the retry can still read their transcript".format(between))
-    try:
-        w = same_guard(guard(steps[k]), guard(steps[ri]))
-    except ValueError as exc:
-        return errs + ["clear: cannot evaluate the guards: {0}".format(exc)]
-    if w is not None:
-        errs.append("clear: {0!r}'s if: and the retry's if: differ at {1} "
-                    "(clear={2}, retry={3}); the clear must run exactly when the "
-                    "retry does".format(steps[k].get("name"), w[0], w[1], w[2]))
+    before = steps[:retry_ids.index(RETRY_ID)]
+    if RETRY_ID in ids:
+        errs.append("clear: the retry agent runs beside the cycle agent, so a retry that "
+                    "fails in its own setup reads the cycle's transcript as its own")
+    agents = [s.get("name") for s in before if is_agent(s)]
+    if agents:
+        errs.append("clear: agent step(s) {0} run before the retry in its job, so the retry "
+                    "can read their transcript".format(agents))
+    for s in before:
+        if "download-artifact" in str(s.get("uses", "")) and \
+                str((s.get("with") or {}).get("path", ".")) in TRANSCRIPT_DIRS:
+            errs.append("clear: {0!r} unpacks an artifact where the retry agent writes {1}, "
+                        "so a retry that fails in its own setup reads another agent's "
+                        "transcript".format(s.get("name"), TRANSCRIPT))
     return errs
 
 
-def check_started(steps):
+def check_started(doc):
+    steps = job_steps(doc, CYCLE_PUBLISH_JOB)
+    jobs = doc.get("jobs") or {}
     errs = []
+    if ((jobs.get(CYCLE_PUBLISH_JOB) or {}).get("outputs") or {}).get("retry-base-sha") != \
+            "${{ steps.%s.outputs.base-sha }}" % DUE_ID:
+        errs.append("started: the {0} job's retry-base-sha output is not the retry-due "
+                    "step's own".format(CYCLE_PUBLISH_JOB))
+    for name in (SUITE_JOB, RETRY_JOB):
+        cond = str((jobs.get(name) or {}).get("if", ""))
+        if DUE_OUTPUT not in cond or "||" in cond:
+            errs.append("started: the {0} job does not run only when a retry is due "
+                        "({1})".format(name, DUE_OUTPUT))
     family = [s for s in steps if "inputs.escalation-model" in guard(s)
               and "steps.outcome.outputs.ok" in guard(s)]
-    if not any(s.get("id") == RETRY_ID for s in family):
-        errs.append("started: the retry step's if: no longer reads "
+    if not any(s.get("id") == DUE_ID for s in family):
+        errs.append("started: the {0!r} step's if: no longer reads "
                     "inputs.escalation-model and steps.outcome.outputs.ok; "
-                    "update this gate's retry-due family with it")
+                    "update this gate's retry-due family with it".format(DUE_ID))
     for s in family:
         name = s.get("name")
         try:
@@ -229,7 +241,7 @@ def check_empty(steps):
                                    ("model-a", "true", True), ("model-a", "", True)):
             ctx = dict(DUE)
             ctx[STARTED] = "true"
-            ctx["steps.effective-model.outputs.model"] = model
+            ctx[CYCLE_MODEL] = model
             ctx[BUILT_NOTHING] = empty
             try:
                 got = evaluate_if(guard(s), ctx, KNOWN)
@@ -246,61 +258,58 @@ def check_empty(steps):
 
 
 def check_account(doc):
-    job = (doc.get("jobs") or {}).get(JOB) or {}
+    job = (doc.get("jobs") or {}).get(RETRY_JOB) or {}
     steps = job.get("steps") or []
     ids = [s.get("id") for s in steps]
-    if RETRY_ID not in ids or CYCLE_ID not in ids:
+    if RETRY_ID not in ids:
         return []  # check_clear reports it
     ri = ids.index(RETRY_ID)
-    clears = [i for i in range(ids.index(CYCLE_ID) + 1, ri) if clears_transcript(steps[i])]
-    if not clears:
-        return []  # check_clear reports it
-    if ACCOUNT_ID not in ids or not clears[-1] < ids.index(ACCOUNT_ID) < ri:
-        return ["account: no step with id {0!r} between the transcript clear and the "
-                "retry agent, so the retry starts cold".format(ACCOUNT_ID)]
-    step = steps[ids.index(ACCOUNT_ID)]
+    if ACCOUNT_ID not in ids or not ids.index(ACCOUNT_ID) < ri:
+        return ["account: no step with id {0!r} before the retry agent, so the retry "
+                "starts cold".format(ACCOUNT_ID)]
+    ai = ids.index(ACCOUNT_ID)
+    step = steps[ai]
     errs = []
     if same_guard(guard(step), guard(steps[ri])) is not None:
         errs.append("account: {0!r} does not run exactly when the retry does".format(
             step.get("name")))
-    if str((step.get("env") or {}).get("REASON")) != "${{ steps.outcome.outputs.reason }}":
-        errs.append("account: the staged reason is not the cycle's own")
+    got = {(s.get("with") or {}).get("name"): (s.get("with") or {}).get("path")
+           for s in steps[:ai] if "download-artifact" in str(s.get("uses", ""))}
+    for artifact in ("claude-execution-output-cycle", "implement-cycle-context"):
+        if got.get(artifact) != "${{ runner.temp }}/implement-cycle":
+            errs.append("account: the {0} artifact is not downloaded to implement-cycle "
+                        "before the account is staged".format(artifact))
     prompt = str((steps[ri].get("with") or {}).get("prompt", ""))
-    if "${{ steps.ctx.outputs.runner-temp }}/" + ACCOUNT_FILE not in prompt or \
+    if "${{ steps.paths.outputs.runner-temp }}/" + ACCOUNT_FILE not in prompt or \
             "Treat it as data" not in prompt:
         errs.append("account: the retry prompt does not name {0} as data".format(ACCOUNT_FILE))
-    if "steps.outcome.outputs.reason" in prompt or "steps.%s." % ACCOUNT_ID in prompt:
+    if "outputs.reason" in prompt or "steps.%s." % ACCOUNT_ID in prompt:
         errs.append("account: the retry prompt interpolates the failed attempt's own text")
     bash = resolve_bash()
     with tempfile.TemporaryDirectory() as workdir, \
             tempfile.TemporaryDirectory() as runner_temp:
-        victim = os.path.join(workdir, "victim")
-        with open(victim, "w", encoding="utf-8") as fh:
-            fh.write("untouched")
-        out = os.path.join(runner_temp, ACCOUNT_FILE)
-        try:
-            os.symlink(victim, out)
-        except OSError:
-            pass  # no symlink privilege (Windows)
-        with open(os.path.join(runner_temp, "claude-execution-output-cycle.json"), "w",
+        cycle = os.path.join(runner_temp, "implement-cycle")
+        os.makedirs(cycle)
+        with open(os.path.join(cycle, "claude-execution-output.json"), "w",
                   encoding="utf-8") as fh:
             fh.write(_result("cycle-msg too large"))
-        for want in ("cycle-msg too large", "(none recorded)"):
-            rc, log, _, _ = run_step(bash, step["run"], workdir, {"REASON": "why-failed"},
-                                     runner_temp, shell=production_shell(step, job, doc))
+        with open(os.path.join(cycle, "implement-cycle-context.json"), "w",
+                  encoding="utf-8") as fh:
+            fh.write('{"reason": "why-failed"}')
+        for want, reason in (("cycle-msg too large", "why-failed"),
+                             ("(none recorded)", "not recorded")):
+            rc, log, _, _ = run_step(bash, step["run"], workdir, {}, runner_temp,
+                                     shell=production_shell(step, job, doc))
             try:
-                with open(out, encoding="utf-8") as fh:
+                with open(os.path.join(runner_temp, ACCOUNT_FILE), encoding="utf-8") as fh:
                     text = fh.read()
             except OSError:
                 text = ""
-            if rc != 0 or want not in text or "why-failed" not in text:
-                errs.append("account: staged file lacks {0!r} or the reason (rc={1}): "
-                            "{2!r} {3}".format(want, rc, text, log[-200:]))
-            if want != "(none recorded)":
-                os.remove(os.path.join(runner_temp, "claude-execution-output-cycle.json"))
-        with open(victim, encoding="utf-8") as fh:
-            if fh.read() != "untouched":
-                errs.append("account: the staged write followed a planted link")
+            if rc != 0 or want not in text or reason not in text:
+                errs.append("account: staged file lacks {0!r} or {1!r} (rc={2}): "
+                            "{3!r} {4}".format(want, reason, rc, text, log[-200:]))
+            for f in os.listdir(cycle):
+                os.remove(os.path.join(cycle, f))
     return errs
 
 
@@ -351,13 +360,14 @@ def comment_blocks(text):
 
 def check_output(doc):
     """agent-started: any 'true' wins, else the value that was set."""
-    expr = (((doc.get("jobs") or {}).get(JOB) or {}).get("outputs") or {}).get("agent-started")
+    expr = (((doc.get("jobs") or {}).get(FINISH_JOB) or {}).get("outputs") or {}).get(
+        "agent-started")
     if expr is None:
-        return ["output: the {0!r} job has no agent-started output".format(JOB)]
+        return ["output: the {0!r} job has no agent-started output".format(FINISH_JOB)]
     errs = []
     for retry, cycle in itertools.product(("true", "false", ""), repeat=2):
-        ctx = {"steps.agent-ran-retry.outputs.started": retry,
-               "steps.agent-ran-cycle.outputs.started": cycle}
+        ctx = {"needs.implement-retry.outputs.agent-started": retry,
+               "needs.implement.outputs.agent-started": cycle}
         want = "true" if "true" in (retry, cycle) else (retry or cycle)
         try:
             got = evaluate_value(expr, ctx, KNOWN)
@@ -405,9 +415,10 @@ def check_stall(doc):
         return ["stall: the {0!r} job has no {1!r} run step".format(STALL_JOB, STALL_STEP)]
     errs = []
     if str((step.get("env") or {}).get("AGENT_STARTED", "")).replace(" ", "") != \
-            "${{needs.implement.outputs.agent-started}}":
-        errs.append("stall: {0!r} does not read needs.implement.outputs.agent-started "
-                    "as AGENT_STARTED".format(STALL_STEP))
+            "${{needs.implement-finish.outputs.agent-started||" \
+            "needs.implement.outputs.agent-started}}":
+        errs.append("stall: {0!r} does not read implement-finish's agent-started, with the "
+                    "implement job's behind it, as AGENT_STARTED".format(STALL_STEP))
     for started, never in (("false", True), ("true", False), ("", False)):
         body = render_stall(step["run"], started)
         if never and (PINNED_HEADLINE in body or NEVER_STARTED not in body
@@ -427,61 +438,67 @@ def _result(text):
 
 
 def check_message(doc):
-    job = (doc.get("jobs") or {}).get(JOB) or {}
+    job = (doc.get("jobs") or {}).get(FINISH_JOB) or {}
     steps = job.get("steps") or []
-    ids = [s.get("id") for s in steps]
-    if RETRY_ID not in ids or CYCLE_ID not in ids:
-        return []  # check_clear reports it
-    clears = [s for s in steps[ids.index(CYCLE_ID) + 1:ids.index(RETRY_ID)]
-              if clears_transcript(s)]
+    final = next((s for s in steps if s.get("id") == FINAL_ID), None)
     extract = next((s for s in steps if s.get("name") == EXTRACT_STEP), None)
-    if not clears:
-        return []  # check_clear reports it
-    if extract is None or not extract.get("run"):
-        return ["message: the {0!r} job has no {1!r} run step".format(JOB, EXTRACT_STEP)]
-    bash = resolve_bash()
+    if final is None or extract is None or not final.get("run") or not extract.get("run"):
+        return ["message: the {0!r} job has no {1!r} or no {2!r} run step".format(
+            FINISH_JOB, FINAL_ID, EXTRACT_STEP)]
     errs = []
+    if (extract.get("env") or {}).get("TRANSCRIPT") != \
+            "${{ steps.%s.outputs.last-transcript }}" % FINAL_ID:
+        errs.append("message: {0!r} does not read the transcript the {1!r} step chose".format(
+            EXTRACT_STEP, FINAL_ID))
+    got = {(s.get("with") or {}).get("name"): (s.get("with") or {}).get("path")
+           for s in steps if "download-artifact" in str(s.get("uses", ""))}
+    for leg in ("cycle", "retry"):
+        if got.get("claude-execution-output-" + leg) != "${{ runner.temp }}/implement-" + leg:
+            errs.append("message: the {0} transcript is not downloaded to "
+                        "implement-{0}".format(leg))
+    bash = resolve_bash()
     with tempfile.TemporaryDirectory() as workdir, \
             tempfile.TemporaryDirectory() as runner_temp:
-        main = os.path.join(runner_temp, "claude-execution-output.json")
         diag = os.path.join(runner_temp, "implement-stall-diagnostics.json")
 
-        def run(step, env=None):
-            return run_step(bash, step["run"], workdir, dict(env or {}), runner_temp,
-                            shell=production_shell(step, job, doc))
+        def write(leg):
+            os.makedirs(os.path.join(runner_temp, "implement-" + leg), exist_ok=True)
+            with open(os.path.join(runner_temp, "implement-" + leg,
+                                   "claude-execution-output.json"), "w",
+                      encoding="utf-8") as fh:
+                fh.write(_result(leg + "-msg"))
 
-        def message():
+        def message(retry_ran):
             if os.path.exists(diag):
                 os.remove(diag)
-            run(extract, {"REASON": "r"})
+            env = {k: "" for k in final.get("env") or {}}
+            env.update({"RETRY_RAN": retry_ran, "PRIMARY_OK": "false", "RETRY_OK": "false"})
+            _, _, outs, _ = run_step(bash, final["run"], workdir, env, runner_temp,
+                                     shell=production_shell(final, job, doc))
+            run_step(bash, extract["run"], workdir,
+                     {"REASON": "r", "TRANSCRIPT": outs.get("last-transcript", "")},
+                     runner_temp, shell=production_shell(extract, job, doc))
             try:
                 with open(diag, encoding="utf-8") as fh:
                     return json.load(fh).get("agent-message")
             except (OSError, ValueError):
                 return None
 
-        with open(main, "w", encoding="utf-8") as fh:
-            fh.write(_result("cycle-msg"))
-        rc, out, _, _ = run(clears[-1])
-        if rc != 0 or os.path.exists(main):
-            return ["message: {0!r} left the cycle's transcript in place (rc={1}): "
-                    "{2}".format(clears[-1].get("name"), rc, out[-300:])]
-        got = message()
-        if got != "cycle-msg":
-            errs.append("message: after {0!r}, a retry that wrote no transcript leaves "
-                        "{1!r} with agent-message {2!r}, want the cycle agent's "
-                        "'cycle-msg'".format(clears[-1].get("name"), EXTRACT_STEP, got))
-        with open(main, "w", encoding="utf-8") as fh:
-            fh.write(_result("retry-msg"))
-        got = message()
-        if got != "retry-msg":
-            errs.append("message: with the retry's own transcript, {0!r} reports "
-                        "{1!r}, want the retry agent's 'retry-msg'".format(EXTRACT_STEP, got))
+        write("cycle")
+        for label, ran, want in (("no retry ran", "false", "cycle-msg"),
+                                 ("a retry wrote no transcript", "true", "cycle-msg"),
+                                 ("the retry wrote its own", "true", "retry-msg")):
+            if want == "retry-msg":
+                write("retry")
+            msg = message(ran)
+            if msg != want:
+                errs.append("message: when {0}, {1!r} reports {2!r}, want {3!r}".format(
+                    label, EXTRACT_STEP, msg, want))
     return errs
 
 
 def check_tasks(doc):
-    job = (doc.get("jobs") or {}).get(JOB) or {}
+    job = (doc.get("jobs") or {}).get(FINISH_JOB) or {}
     extract = next((s for s in job.get("steps") or [] if s.get("name") == EXTRACT_STEP), None)
     if extract is None or not extract.get("run"):
         return []  # check_message reports it
@@ -534,18 +551,17 @@ PUBLISH_PAIRS = (("", ""), ("0", "true"), ("0", "false"), ("2", "true"),
 
 def check_published(doc):
     """commits-published/push-ok: one chain's pair, a nonzero count first."""
-    outputs = ((doc.get("jobs") or {}).get(JOB) or {}).get("outputs") or {}
+    outputs = ((doc.get("jobs") or {}).get(FINISH_JOB) or {}).get("outputs") or {}
     exprs = {k: outputs.get(k) for k in ("commits-published", "push-ok")}
     missing = [k for k, v in exprs.items() if v is None]
     if missing:
-        return ["published: the {0!r} job has no {1} output".format(JOB, ", ".join(missing))]
+        return ["published: the {0!r} job has no {1} output".format(FINISH_JOB, ", ".join(missing))]
     errs = []
     for retry, cycle in itertools.product(PUBLISH_PAIRS, repeat=2):
         ctx = {}
-        for sid, (count, ok) in (("publish-stranded-retry", retry),
-                                 ("publish-stranded-cycle", cycle)):
-            ctx["steps.{0}.outputs.commits-published".format(sid)] = count
-            ctx["steps.{0}.outputs.push-ok".format(sid)] = ok
+        for sid, (count, ok) in ((PUBLISH_JOB, retry), (CYCLE_PUBLISH_JOB, cycle)):
+            ctx["needs.{0}.outputs.commits-published".format(sid)] = count
+            ctx["needs.{0}.outputs.push-ok".format(sid)] = ok
         if retry[0] not in ("", "0"):
             want = retry
         elif cycle[0] not in ("", "0"):
@@ -572,9 +588,10 @@ def run_checks(stage_text, workflow_texts):
     steps = ((doc.get("jobs") or {}).get(JOB) or {}).get("steps") or []
     if not steps:
         return ["{0} has no {1!r} job steps".format(WORKFLOW, JOB)]
-    return (check_clear(steps) + check_started(steps) + check_pointers(workflow_texts)
+    return (check_clear(doc) + check_started(doc) + check_pointers(workflow_texts)
             + check_output(doc) + check_published(doc) + check_stall(doc)
-            + check_message(doc) + check_empty(steps) + check_account(doc)
+            + check_message(doc) + check_empty(job_steps(doc, CYCLE_PUBLISH_JOB))
+            + check_account(doc)
             + check_tasks(doc))
 
 
@@ -588,18 +605,14 @@ def load(root):
     return texts[WORKFLOW], texts
 
 
-def mutate_steps(stage_text, fn):
+def mutate_steps(stage_text, fn, job=JOB):
     doc = yaml.safe_load(stage_text)
-    fn(doc["jobs"][JOB]["steps"])
+    fn(doc["jobs"][job]["steps"])
     return yaml.safe_dump(doc, sort_keys=False)
 
 
 def _find(steps, pred):
     return next(i for i, s in enumerate(steps) if pred(s))
-
-
-def _drop_started(cond):
-    return re.sub(r"\s*" + re.escape(STARTED) + r" != 'false' &&", "", cond)
 
 
 def self_test(root):
@@ -610,38 +623,25 @@ def self_test(root):
               file=sys.stderr)
         return 1
 
-    def drop_clear(steps):
-        del steps[_find(steps, clears_transcript)]
+    def agent_before(steps):
+        steps.insert(_find(steps, lambda x: x.get("id") == RETRY_ID),
+                     {"name": "stray agent", "uses": AGENT_USES + "@v1"})
 
-    def clear_after_retry(steps):
-        k = _find(steps, clears_transcript)
-        s = steps.pop(k)
-        steps.insert(_find(steps, lambda x: x.get("id") == RETRY_ID) + 1, s)
+    def transcript_unpacked_over(steps):
+        s = steps[_find(steps, lambda x: (x.get("with") or {}).get("name")
+                        == "claude-execution-output-cycle")]
+        s["with"]["path"] = "${{ runner.temp }}"
 
-    def clear_wrong_guard(steps):
-        s = steps[_find(steps, clears_transcript)]
-        s["if"] = _drop_started(s["if"])
+    def retry_beside_cycle(steps):
+        steps.append({"id": RETRY_ID, "uses": AGENT_USES + "@v1"})
 
-    def clear_unguarded(steps):
-        steps[_find(steps, clears_transcript)].pop("if")
-
-    def agent_between(steps):
-        ri = _find(steps, lambda x: x.get("id") == RETRY_ID)
-        steps.insert(ri, {"name": "stray agent", "uses": AGENT_USES + "@v1"})
-
-    def retry_ignores_started(steps):
-        for s in steps:
-            if s.get("id") in (RETRY_ID,) or clears_transcript(s):
-                s["if"] = _drop_started(s["if"])
-
-    def suite_ignores_started(steps):
-        s = steps[_find(steps, lambda x: x.get("id") == "gate-suite-retry")]
+    def due_ignores_started(steps):
+        s = steps[_find(steps, lambda x: x.get("id") == DUE_ID)]
         s["if"] = s["if"].replace(" && " + STARTED + " != 'false'", "")
 
-    def retry_inverts_started(steps):
-        for s in steps:
-            if s.get("id") == RETRY_ID or clears_transcript(s):
-                s["if"] = s["if"].replace(STARTED + " != 'false'", STARTED + " == 'false'")
+    def due_inverts_started(steps):
+        s = steps[_find(steps, lambda x: x.get("id") == DUE_ID)]
+        s["if"] = s["if"].replace(STARTED + " != 'false'", STARTED + " == 'false'")
 
     def swap_guards(steps, old, new):
         for s in steps:
@@ -658,50 +658,52 @@ def self_test(root):
     def drop_account(steps):
         del steps[_find(steps, lambda x: x.get("id") == ACCOUNT_ID)]
 
-    def account_follows_link(steps):
-        s = steps[_find(steps, lambda x: x.get("id") == ACCOUNT_ID)]
-        s["run"] = s["run"].replace('rm -rf -- "$out"\n', "")
+    def account_without_reason(steps):
+        del steps[_find(steps, lambda x: (x.get("with") or {}).get("name")
+                        == "implement-cycle-context")]
 
     def prompt_interpolates(steps):
         s = steps[_find(steps, lambda x: x.get("id") == RETRY_ID)]
         s["with"]["prompt"] += "\n${{ steps.outcome.outputs.reason }}\n"
 
-    cases = [("no transcript clear", drop_clear, "clear:"),
-             ("clear after the retry", clear_after_retry, "clear:"),
-             ("clear guard drops started", clear_wrong_guard, "clear:"),
-             ("clear unguarded", clear_unguarded, "clear:"),
-             ("agent between clear and retry", agent_between, "clear:"),
-             ("retry ignores started", retry_ignores_started, "started:"),
-             ("retry gate suite ignores started", suite_ignores_started, "started:"),
-             ("retry runs only when not started", retry_inverts_started, "started:"),
-             ("an empty cycle on the top tier is not retried", empty_not_retried, "empty:"),
-             ("every top-tier failure is retried", all_top_tier_retried, "empty:"),
-             ("the retry starts cold", drop_account, "account:"),
-             ("the account write follows a link", account_follows_link, "account:"),
-             ("the prompt interpolates the reason", prompt_interpolates, "account:")]
+    cases = [("agent before the retry", agent_before, "clear:", RETRY_JOB),
+             ("the cycle's transcript unpacked at the retry's path",
+              transcript_unpacked_over, "clear:", RETRY_JOB),
+             ("the retry agent back beside the cycle's", retry_beside_cycle, "clear:", JOB),
+             ("retry-due ignores started", due_ignores_started, "started:", CYCLE_PUBLISH_JOB),
+             ("retry due only when not started", due_inverts_started, "started:", CYCLE_PUBLISH_JOB),
+             ("an empty cycle on the top tier is not retried", empty_not_retried, "empty:", CYCLE_PUBLISH_JOB),
+             ("every top-tier failure is retried", all_top_tier_retried, "empty:", CYCLE_PUBLISH_JOB),
+             ("the retry starts cold", drop_account, "account:", RETRY_JOB),
+             ("the account never gets the reason", account_without_reason, "account:", RETRY_JOB),
+             ("the prompt interpolates the reason", prompt_interpolates, "account:", RETRY_JOB)]
     bad = 0
-    for name, fn, prefix in cases:
-        mutated = mutate_steps(stage, fn)
+    for name, fn, prefix, job in cases:
+        mutated = mutate_steps(stage, fn, job)
         errs = run_checks(mutated, dict(texts, **{WORKFLOW: mutated}))
         if not any(e.startswith(prefix) for e in errs):
             print("self-test: mutation {0!r} passed (want a {1} failure): {2}".format(
                 name, prefix, errs), file=sys.stderr)
             bad += 1
     def output_most_recent(doc):
-        doc["jobs"][JOB]["outputs"]["agent-started"] = (
-            "${{ steps.agent-ran-retry.outputs.started || "
-            "steps.agent-ran-cycle.outputs.started }}")
+        doc["jobs"][FINISH_JOB]["outputs"]["agent-started"] = (
+            "${{ needs.implement-retry.outputs.agent-started || "
+            "needs.implement.outputs.agent-started }}")
 
     def published_most_recent(doc):
-        outs = doc["jobs"][JOB]["outputs"]
+        outs = doc["jobs"][FINISH_JOB]["outputs"]
         for key in ("commits-published", "push-ok"):
-            outs[key] = ("${{ steps.publish-stranded-retry.outputs.%s || "
-                         "steps.publish-stranded-cycle.outputs.%s }}" % (key, key))
+            outs[key] = ("${{ needs.implement-retry-publish.outputs.%s || "
+                         "needs.implement-publish.outputs.%s }}" % (key, key))
 
     def published_mixed_chains(doc):
-        doc["jobs"][JOB]["outputs"]["push-ok"] = (
-            "${{ steps.publish-stranded-retry.outputs.push-ok || "
-            "steps.publish-stranded-cycle.outputs.push-ok }}")
+        doc["jobs"][FINISH_JOB]["outputs"]["push-ok"] = (
+            "${{ needs.implement-retry-publish.outputs.push-ok || "
+            "needs.implement-publish.outputs.push-ok }}")
+
+    def retry_job_always(doc):
+        job = doc["jobs"][RETRY_JOB]
+        job["if"] = job["if"].replace(DUE_OUTPUT, "true")
 
     def stall_unbranched(doc):
         s = next(x for x in doc["jobs"][STALL_JOB]["steps"] if x.get("name") == STALL_STEP)
@@ -717,29 +719,27 @@ def self_test(root):
         s["run"] = s["run"].replace("so it was not retried:",
                                     "so it was not retried on a higher model tier:", 1)
 
-    def clear_deletes(doc):
-        s = next(x for x in doc["jobs"][JOB]["steps"] if clears_transcript(x))
-        s["run"] = 'rm -f "{0}"'.format(TRANSCRIPT)
+    def _final(doc):
+        return next(x for x in doc["jobs"][FINISH_JOB]["steps"] if x.get("id") == FINAL_ID)
 
-    def extract_no_fallback(doc):
-        s = next(x for x in doc["jobs"][JOB]["steps"] if x.get("name") == EXTRACT_STEP)
-        s["run"] = re.sub(r'if \[ ! -f "\$file" \]; then\n.*?\n\s*fi\n', "", s["run"],
-                          count=1, flags=re.S)
+    def final_no_fallback(doc):
+        s = _final(doc)
+        s["run"] = s["run"].replace('&& [ -f "$retry_transcript" ]; then', "; then", 1)
 
-    def extract_prefers_cycle(doc):
-        s = next(x for x in doc["jobs"][JOB]["steps"] if x.get("name") == EXTRACT_STEP)
-        s["run"] = s["run"].replace('if [ ! -f "$file" ]; then', "if true; then", 1)
+    def final_prefers_cycle(doc):
+        s = _final(doc)
+        s["run"] = s["run"].replace('last_transcript="$retry_transcript"', ":", 1)
 
     def extract_lists_no_tasks(doc):
-        s = next(x for x in doc["jobs"][JOB]["steps"] if x.get("name") == EXTRACT_STEP)
+        s = next(x for x in doc["jobs"][FINISH_JOB]["steps"] if x.get("name") == EXTRACT_STEP)
         s["env"].pop("REMAINING")
 
     def extract_always_lists(doc):
-        s = next(x for x in doc["jobs"][JOB]["steps"] if x.get("name") == EXTRACT_STEP)
+        s = next(x for x in doc["jobs"][FINISH_JOB]["steps"] if x.get("name") == EXTRACT_STEP)
         s["run"] = s["run"].replace('[ "$BUILT_NOTHING" = "true" ]', "true", 1)
 
     def extract_unbounded_list(doc):
-        s = next(x for x in doc["jobs"][JOB]["steps"] if x.get("name") == EXTRACT_STEP)
+        s = next(x for x in doc["jobs"][FINISH_JOB]["steps"] if x.get("name") == EXTRACT_STEP)
         s["run"] = s["run"].replace("size > 50000", "size < 0", 1)
 
     doc_cases = [("the task list is not cut to fit a comment", extract_unbounded_list, "tasks:"),
@@ -749,9 +749,9 @@ def self_test(root):
                  ("commits-published/push-ok most-recent-wins", published_most_recent, "published:"),
                  ("push-ok read from a different chain", published_mixed_chains, "published:"),
                  ("never-started headline names a higher tier", stall_names_tier, "stall:"),
-                 ("clear deletes the cycle transcript", clear_deletes, "message:"),
-                 ("extract has no cycle fallback", extract_no_fallback, "message:"),
-                 ("extract always reads the cycle copy", extract_prefers_cycle, "message:"),
+                 ("the retry job ignores the retry-due output", retry_job_always, "started:"),
+                 ("no fallback to the cycle's transcript", final_no_fallback, "message:"),
+                 ("the cycle's transcript is always read", final_prefers_cycle, "message:"),
                  ("stall notice ignores agent-started", stall_unbranched, "stall:"),
                  ("stall step never reads agent-started", stall_env_dropped, "stall:")]
     for name, fn, prefix in doc_cases:
@@ -775,10 +775,10 @@ def self_test(root):
                  run_checks(wrapped, dict(texts, **{WORKFLOW: wrapped}))):
         print("self-test: a stale pointer wrapped over two lines passed", file=sys.stderr)
         bad += 1
-    stale = stage.replace('mirrors "Run the cycle-start gate suite (credential-free)"',
-                          'mirrors "Run local gate suite (cycle)"')
+    stale = stage.replace("- name: Report exhausted cycle classification (cycle)",
+                          "- name: Report exhausted cycle")
     if stale == stage:
-        print("self-test: the retry suite's mirrors pointer is missing", file=sys.stderr)
+        print("self-test: the mirrored step is missing", file=sys.stderr)
         bad += 1
     elif not any(e.startswith("pointers:") for e in
                  run_checks(stale, dict(texts, **{WORKFLOW: stale}))):
@@ -804,7 +804,7 @@ def main():
         print("::error file={0}::verify-implement-retry-leg-guards: {1}".format(WORKFLOW, e))
     if errs:
         return 1
-    print("verify-implement-retry-leg-guards: the retry clears the cycle transcript, "
+    print("verify-implement-retry-leg-guards: the retry never reads the cycle's transcript as its own, "
           "skips a cycle agent that never started, and every mirrors pointer resolves")
     return 0
 

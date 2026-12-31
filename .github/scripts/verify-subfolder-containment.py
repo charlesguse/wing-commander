@@ -311,12 +311,51 @@ def writes(tool_list):
     return any(t.strip().split("(")[0] in ("Edit", "Write") for t in tool_list.split(","))
 
 
+# What a job may hold and still be unable to publish a file: its own token
+# reads the repository, a comment or a label carries no tree, and the OIDC
+# token only names the run.
+CANNOT_PUBLISH = {("contents", "read"), ("issues", "read"), ("issues", "write"),
+                  ("pull-requests", "read"), ("pull-requests", "write"), ("id-token", "write")}
+
+
+def guarded_by_publisher(jobs, job_name):
+    """True when the agent's job can push nothing itself and every job that
+    publishes for it is guarded (spec 145): the job holds only permissions
+    that publish no file (CANNOT_PUBLISH) and no App credential, and each job that needs it and calls
+    wing-commander-publish-stranded-commits runs the containment check
+    before that call. At least one such job must exist. The check then runs
+    on a runner the agent never touched."""
+    job = jobs[job_name]
+    perms = job.get("permissions")
+    if not isinstance(perms, dict) or not set(perms.items()) <= CANNOT_PUBLISH:
+        return False
+    text = json.dumps(job)
+    if any(t in text for t in ("app-private-key", "wing-commander-context", "scoped-app-token", "create-github-app-token")):
+        return False
+    publishers = 0
+    for other in jobs.values():
+        needs = other.get("needs") or []
+        if job_name not in ([needs] if isinstance(needs, str) else needs):
+            continue
+        checked = False
+        for s in other.get("steps") or []:
+            uses = str(s.get("uses", ""))
+            if uses.endswith("/wing-commander-containment") and str((s.get("with") or {}).get("mode", "check")) == "check":
+                checked = True
+            if uses.endswith("/wing-commander-publish-stranded-commits"):
+                publishers += 1
+                if not checked:
+                    return False
+    return publishers > 0
+
+
 def check_guard_coverage(errors, wf_dir=None):
     """FR-021: every Edit/Write agent in a project-wired job is followed by a
     containment guard -- the wing-commander-containment composite, or a run
     step that calls the test's single home, _shared/containment.sh (the
     pre-push hook an agent that pushes itself needs, or rebase's scope
-    check). A job is project-wired when it resolves a project or hands one to
+    check). An agent job that can push nothing may leave the guard to the
+    job that publishes for it (guarded_by_publisher). A job is project-wired when it resolves a project or hands one to
     wing-commander-tool-args."""
     wf_dir = wf_dir or os.path.join(ROOT, ".github", "workflows")
     covered = 0
@@ -353,7 +392,7 @@ def check_guard_coverage(errors, wf_dir=None):
                     for j, t in enumerate(steps)
                     if j != i
                 )
-                if not guarded:
+                if not guarded and not guarded_by_publisher(doc["jobs"], job_name):
                     errors.append(f"{fn}:{job_name}: Edit/Write agent {s.get('name')!r} in a project-wired job has no containment guard (FR-021)")
                 else:
                     covered += 1
@@ -373,6 +412,23 @@ def check_guard_coverage(errors, wf_dir=None):
 
 
 GUIDANCE_SPLICE = re.compile(r"\S\$\{\{ steps\.[\w-]+\.outputs\.(?:prompt-paragraph|routing-notes) \}\}")
+# The same paragraph handed over by the job that resolved the project
+# (pr-conversation.yml's act-pre): that job's own step must read the output.
+HANDED_SPLICE = re.compile(r"\S\$\{\{ steps\.leg\.outputs\.project-paragraph \}\}")
+
+
+def hands_over_paragraph(jobs, job_name):
+    """True when a job this one needs puts the project composite's own
+    prompt-paragraph in the context the agent job loads."""
+    needs = jobs[job_name].get("needs") or []
+    for other in [needs] if isinstance(needs, str) else needs:
+        for s in (jobs.get(other) or {}).get("steps") or []:
+            env = s.get("env") or {}
+            if (str(env.get("PROJECT_PARAGRAPH", "")) == "${{ steps.project.outputs.prompt-paragraph }}"
+                    and '"project-paragraph": $paragraph' in str(s.get("run", ""))
+                    and '--arg paragraph "$PROJECT_PARAGRAPH"' in str(s.get("run", ""))):
+                return True
+    return False
 
 
 def check_prompt_guidance(errors, wf_dir=None):
@@ -410,7 +466,8 @@ def check_prompt_guidance(errors, wf_dir=None):
                 if not any(writes(grants.get(x, "")) for x in ids):
                     continue
                 prompt = str((s.get("with") or {}).get("prompt", ""))
-                if not GUIDANCE_SPLICE.search(prompt):
+                if not GUIDANCE_SPLICE.search(prompt) and not (
+                        HANDED_SPLICE.search(prompt) and hands_over_paragraph(doc["jobs"], job_name)):
                     errors.append(f"{fn}:{job_name}: Edit/Write agent {s.get('name')!r} in a project-wired job carries no project paragraph spliced onto a prompt line (FR-006)")
                 else:
                     covered += 1
@@ -578,6 +635,42 @@ jobs:
         with:
           claude_args: --allowedTools "${{ steps.tool-args.outputs.allowed-tools }}"
 """
+
+
+SPLIT_PUBLISH = """\
+jobs:
+  retry:
+    permissions:
+      contents: read
+    steps:
+      - id: tool-args
+        uses: ./.wing-commander-pipeline/.github/actions/wing-commander-tool-args
+        with:
+          default-allowed-tools: "Read,Write"
+          project: ${{ needs.build.outputs.project }}
+      - name: Agent
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_args: --allowedTools "${{ steps.tool-args.outputs.allowed-tools }}"
+  publish:
+    needs: [build, retry]
+    steps:
+      - uses: ./.wing-commander-pipeline/.github/actions/wing-commander-containment
+        with:
+          project: ${{ needs.build.outputs.project }}
+      - uses: ./.wing-commander-pipeline/.github/actions/wing-commander-publish-stranded-commits
+"""
+
+# (label, text replaced, replacement, must be flagged)
+SPLIT_CASES = (
+    ("guarded publisher", "", "", False),
+    ("the publisher has no check", "/wing-commander-containment", "/wing-commander-other", True),
+    ("the publisher's step only installs the hook", "        with:\n          project: ${{ needs.build.outputs.project }}\n      - uses: ./.wing-commander-pipeline/.github/actions/wing-commander-publish", "        with:\n          mode: install-pre-push\n      - uses: ./.wing-commander-pipeline/.github/actions/wing-commander-publish", True),
+    ("the publisher does not wait for the agent", "needs: [build, retry]", "needs: [build]", True),
+    ("the agent's token can also comment", "contents: read", "contents: read\n      issues: write\n      pull-requests: write", False),
+    ("the agent's token can push", "contents: read", "contents: write", True),
+    ("the agent's job mints an App token", "      - name: Agent\n", "      - uses: ./.wing-commander-pipeline/.github/actions/wing-commander-context\n      - name: Agent\n", True),
+)
 
 
 UNSCOPED_RESCUE = """\
@@ -1441,6 +1534,21 @@ def main():
         check_prompt_guidance(probe, tmp)
         if not probe:
             errors.append("prompt guidance: an Edit/Write agent with no project paragraph was not flagged")
+    # The paragraph handed over in the leg's context (pr-conversation.yml):
+    # accepted as shipped, flagged once the handing step reads anything else.
+    shipped = open(os.path.join(ROOT, ".github", "workflows", "pr-conversation.yml"), encoding="utf-8").read()
+    reads = "PROJECT_PARAGRAPH: ${{ steps.project.outputs.prompt-paragraph }}"
+    for label, text, flagged in (("shipped", shipped, False),
+                                 ("handover dropped", shipped.replace(reads, "PROJECT_PARAGRAPH: ''"), True)):
+        if flagged and text == shipped:
+            errors.append(f"prompt guidance: case {label!r} changed nothing")
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "pr-conversation.yml"), "w", encoding="utf-8") as fh:
+                fh.write(text)
+            probe = []
+            check_prompt_guidance(probe, tmp)
+            if any("carries no project paragraph" in p for p in probe) != flagged:
+                errors.append(f"prompt guidance: handed-over case {label!r} was {'not ' if flagged else ''}flagged: {probe}")
     if check_preflight_project(errors) == 0:
         errors.append("preflight project: no Spec Kit preflight in a project-wired job was found -- the check has lost its subject")
     with tempfile.TemporaryDirectory() as tmp:
@@ -1532,6 +1640,20 @@ def main():
         check_guard_coverage(probe, tmp)
         if not any("no containment guard" in p for p in probe):
             errors.append("guard coverage: an unguarded Edit/Write agent in a project-wired job was not flagged")
+        # Spec 145: the publishing job's check covers an agent job that can
+        # push nothing, and nothing less does.
+        for label, old, new, flagged in SPLIT_CASES:
+            text = SPLIT_PUBLISH.replace(old, new, 1)
+            if old and text == SPLIT_PUBLISH:
+                errors.append(f"guard coverage: split case {label!r} changed nothing")
+            split_dir = os.path.join(tmp, "split")
+            os.makedirs(split_dir, exist_ok=True)
+            with open(os.path.join(split_dir, "split.yml"), "w", encoding="utf-8") as fh:
+                fh.write(text)
+            split_probe = []
+            check_guard_coverage(split_probe, split_dir)
+            if any("no containment guard" in p for p in split_probe) != flagged:
+                errors.append(f"guard coverage: split case {label!r} was {'not ' if flagged else ''}flagged")
         if not any("no containment pre-push hook" in p for p in probe):
             errors.append("guard coverage: a pushing agent with no pre-push hook before it was not flagged")
     if errors:

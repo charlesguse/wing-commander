@@ -1251,9 +1251,9 @@ def _call(name, **kw):
 
 
 def _mut_consumer_raw_reference(docs):
-    """pr-conversation.yml's act job resolves its outstanding-task-item
+    """pr-conversation.yml's act-publish job resolves its outstanding-task-item
     composite from the PR branch it checked out at the root."""
-    step = _real_step(docs, "pr-conversation.yml", "act", lambda s: (
+    step = _real_step(docs, "pr-conversation.yml", "act-publish", lambda s: (
         "wing-commander-outstanding-task-item" in str(s.get("uses", ""))))
     step["uses"] = "./.github/actions/wing-commander-outstanding-task-item"
 
@@ -1288,7 +1288,7 @@ def _mut_side_checkout_moved_to_root(docs):
 # Moved here from Gate 104's former rule (g) (specs/132 FR-016a one home):
 # each mutates the shipped workflows and must be reported as exposed.
 REAL_MUTATIONS = (
-    ("pr-conversation.yml act job: raw composite after the PR-branch root "
+    ("pr-conversation.yml act-publish job: raw composite after the PR-branch root "
      "checkout", "pr-conversation.yml", _mut_consumer_raw_reference),
     ("shared-pr-reviewer.yml find job: PR head checked out at the root",
      "shared-pr-reviewer.yml", _mut_untrusted_root_ref),

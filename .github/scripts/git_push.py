@@ -21,7 +21,7 @@ are pushed: each name is written out under `refs/heads/`, and a destination
 under any other `refs/`, or named `HEAD` or `heads/...`, is refused. The
 remote's own program is named here, so no setting picks another.
 
-Hooks still run: the containment and run-attribution hooks depend on it.
+Hooks still run: the containment hook depends on it.
 
 An agent runs it by its path,
 `.wing-commander-pipeline/.github/scripts/git_push.py`, from the pipeline

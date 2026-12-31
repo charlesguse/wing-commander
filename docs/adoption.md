@@ -911,15 +911,22 @@ things to know before you bind one:
   **Four documented exceptions, all registered and machine-checked by Gate
   7 — not oversights.**
 
-  1. **`pr-conversation`'s `act` job.** It does **not** honour
-     `inputs.environment`. Each of its matrix legs binds its own
+  1. **`pr-conversation`'s `act-publish` and `act-stop` jobs**, the two that
+     act on a classification. They do **not** honour
+     `inputs.environment`. Each of their matrix legs binds its own
      `confirm-environment`, because whether a leg needs propose-and-confirm
      is a property of that leg's own classification, not of the stage call
      (a job may carry only one `environment:`, so it cannot do both).
      Binding `environment` on this stage therefore gates the read-only
-     `classify-and-announce` job and **not** the job that actually
-     writes — the inverse of what you probably intend. To gate mutations
+     `classify-and-announce` job and **not** the jobs that actually
+     write — the inverse of what you probably intend. To gate mutations
      here, set `confirm-categories` (and `confirm-environment`) instead.
+     The `act-pre` and `act` jobs before them are deliberately unbound:
+     `act-pre` prepares each leg, and `act` runs its agent, which can
+     comment but not push, open a pull request, file an issue or label (and
+     on a leg held for confirmation may not comment either). The agent's
+     draft is therefore made, and its model spend incurred, before the
+     approval; nothing of it is published until `act-publish` is approved.
   2. **Every stage's `verify-image-prerequisites` job**, which runs only
      when you set `container-image` and is otherwise reported `skipped`,
      billing nothing (see
@@ -935,10 +942,10 @@ things to know before you bind one:
   3. **`implement`'s `gate-suite-implement-cycle` job.** It runs the spec
      branch's own local gate suite (code earlier cycles' agents wrote)
      holding read-only permissions and no App token, and hands its verdict
-     to the `implement` job. It is deliberately unbound: binding it would
+     to the `implement-pre` and `implement` jobs. It is deliberately unbound: binding it would
      bring the environment's secrets into the one job built to hold none,
      and cost a prompt per cycle for a job that writes nothing. The
-     `implement` job, which acts on the verdict, is bound normally. In a
+     jobs that act on the verdict are bound normally. In a
      repository with no `.github/scripts/run-local-gates.py` it only checks
      out and reports that there is no suite. It holds no `id-token` either,
      so where `github.job_workflow_sha` comes through empty it cannot find
@@ -950,7 +957,12 @@ things to know before you bind one:
      (the agent can still run the suite itself). The `gate-suite-implement-post`
      job (specs/133-post-agent-gate-verdict) is the same shape and is
      unbound for the same reason: it runs the full suite on the head the
-     cycle pushed, and the verdict it writes is read by the acting job.
+     cycle pushed, and the verdict it writes is read by the acting job. So
+     is `gate-suite-implement-retry`, which runs the suite a failed cycle's
+     retry starts from. The `implement` and `implement-retry` jobs that run
+     the agents are bound. They hold no App token; the one repository
+     secret they use is `pipeline-repo-token`, for the checkout of a private
+     pipeline repository only.
   4. **`auto-update-spec-kit`'s `prepare-candidate`, `e2e-scaffold`,
      `e2e-agent` and `verify` jobs.** They run code from the Spec Kit
      release being evaluated — its CLI, the agent that drives its scripts
@@ -973,18 +985,19 @@ things to know before you bind one:
   | Stage call | Jobs that run | Prompts per call |
   |---|---|---|
   | `intake`, `clarify`, `finalize` | 1 | 1 |
-  | `implement` | `implement` (plus `stalled` only on failure) | 1 |
+  | `implement` | `fold-turn-implement` → `implement-pre` → `implement` (the agent) → `implement-publish` → `implement-finish` → `implement-dispatch` → `fold-turn-release` (plus `implement-retry` and `implement-retry-publish` when a cycle is retried, and `stalled` only on failure) | 7, plus 2 for a retry |
   | `plan` | `resolve-spec` → `plan` | 2 |
   | `tasks` (`generate` or `approved`) | `resolve-spec` → one mode job | 2 |
   | `cleanup` | `select` → one outcome job | 2 |
   | `rebase` | `discover` → one matrix leg per branch | 1 + N |
   | `watchdog` | `collect`, `diagnose`, `report-unhandled-failure` + one `triage` and one `act` leg per finding | 3 + 2N |
-  | `pr-conversation` | `classify-and-announce` (bound by `environment`) + one `act` leg per classification (bound by `confirm-categories`, **not** by `environment` — see the exception above) + `dispatch-once` and `report-fold-outcomes` (both bound by `environment`, each running once per call, after the whole `act` matrix) | 1, plus one per confirm-gated `act` leg, plus 2 |
+  | `pr-conversation` | `classify-and-announce` (bound by `environment`) + per classification an unbound `act-pre` leg, then an `act-stop` leg for a `stop`, or an unbound `act` leg and an `act-publish` leg for anything else (`act-stop` and `act-publish` bound by `confirm-categories`, **not** by `environment` — see the exception above) + `dispatch-once` and `report-fold-outcomes` (both bound by `environment`, each running once per call, after the whole `act-publish` matrix) | 1, plus one per confirm-gated leg, plus 2 |
   | `auto-update-spec-kit` (scheduled) | `health-check` → `detect` → `settle` → `evaluate-path` → `prepare-candidate` → `prepare` → `e2e-scaffold` → `e2e-agent` → `e2e-stage` (these three for minor and major candidates only) → `verify` → `act` | 6 for a patch candidate, 7 for a minor or major one, sequentially (`prepare-candidate`, `e2e-scaffold`, `e2e-agent` and `verify` are unbound, exception 4 above) |
 
   So the cheapest possible gate is a one-job stage (`intake`, `clarify`,
-  `finalize`), and `auto-update-spec-kit` is the most expensive by an order of
-  magnitude — six or seven serial approvals, each blocking the next. Every row of
+  `finalize`), and `implement` and `auto-update-spec-kit` are the most
+  expensive by an order of magnitude — six or more serial approvals, each
+  blocking the next. Every row of
   that table also carries a `verify-image-prerequisites` job, but no prompt
   for it, per exception 2 above — and no job at all when you set no
   `container-image`.
@@ -1588,7 +1601,7 @@ for the full routing design.
 |---|---|
 | Inputs | `pr-number` (number, required); `event-kind` (string `review`\|`review-comment`\|`issue-comment`, required); `body` (string, required, untrusted); `actor-login`/`actor-association` (string, required); `comment-id`/`review-id` (number, `0`); `thread-path`/`thread-diff-hunk` (string, `""`); `confirm-categories` (string, `""` = act-then-report for every category); `confirm-environment` (string, `pr-conversation-confirm`); `confirm-timeout-minutes` (number, `1440` — how long a confirm-gated leg may wait on that environment's approval before GitHub cancels it outright); `model` (string, `claude-sonnet-5-5`); `max-turns` (number, `40`); `implement-workflow` (string, `""`) |
 | Preconditions | the PR's base is your default branch and its head starts with `spec-prefix` (not `spec-draft-prefix`/`plan-prefix`/`tasks-prefix`) — anything else short-circuits with no reply at all; the lifecycle issue is open |
-| Side effects | posts one `IntentAnnouncement` per classification before any mutation; routes per category — see the architecture doc for the full list |
+| Side effects | posts one `IntentAnnouncement` per classification before any mutation; the pull requests, issues and labels a route creates are the stage's own steps, never the agent's, whatever `extra-allowed-tools` adds; routes per category — see the architecture doc for the full list |
 | Outputs | none — side effects only. (`classify-and-announce` has *job*-level outputs, which a caller cannot read; `needs.pr-conversation.outputs.qualifies` in your own wrapper resolves to an empty string.) |
 
 `implement-workflow` is your implement wrapper's **filename**, the same

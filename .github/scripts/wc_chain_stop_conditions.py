@@ -126,7 +126,13 @@ def dead_failure_arms(expr):
 
 CALL_SITES = [
     {"file": ".github/workflows/implement.yml", "job_id": "stalled",
-     "entry": "implement", "upstream": ["verify-image-prerequisites"],
+     "entry": "implement-pre", "upstream": ["verify-image-prerequisites"],
+     # The later job that consolidates the cycle and its retry (spec 145):
+     # it reports final-ok, and its own death must be announced too.
+     "finish": "implement-finish",
+     # The entry job says whether a cycle is due; the agent and publish jobs
+     # run after it and hold no notice step of their own (spec 145).
+     "agent": "implement", "publish": "implement-publish",
      "exhausted_retry": True, "mode": None},
     {"file": ".github/workflows/clarify.yml", "job_id": "stalled",
      "entry": "clarify", "upstream": ["verify-image-prerequisites"],
@@ -198,8 +204,30 @@ def fixtures_for(site):
         upstream: {"result": "failure"}, entry: {"result": "skipped"}}, False)
     row("run cancelled", {entry: {"result": "failure"}}, False, cancelled=True)
     if site["exhausted_retry"]:
+        finish = site["finish"]
         row("exhausted retry: entry success, final-ok false, no refusal", {
-            entry: {"outputs": {"final-ok": "false"}}}, True)
+            finish: {"outputs": {"final-ok": "false"}}}, True)
+        row("consolidating job failure, no final-ok", {
+            finish: {"result": "failure"}}, True)
+        row("consolidating job cancelled while the run was not", {
+            finish: {"result": "cancelled"}}, True)
+        row("consolidating job skipped (a skipped cycle)", {
+            finish: {"result": "skipped"}}, False)
+        agent, publish = site["agent"], site["publish"]
+        due = {"outputs": {"proceed": "true"}}
+        for job, what in ((agent, "agent"), (publish, "publish")):
+            for result in ("failure", "cancelled"):
+                row(f"{what} job {result} while the run was not", {
+                    entry: due, job: {"result": result}}, True)
+        row("a due cycle whose agent job was skipped", {
+            entry: due, agent: {"result": "skipped"}}, True)
+        row("no cycle due: the later jobs are skipped", {
+            entry: {"outputs": {"proceed": "false"}},
+            agent: {"result": "skipped"}, publish: {"result": "skipped"},
+            finish: {"result": "skipped"}}, False)
+        row("the agent job published nothing: the publish job is skipped", {
+            entry: due, agent: {"result": "success"},
+            publish: {"result": "skipped"}, finish: {"result": "skipped"}}, False)
     if len(site["upstream"]) > 1:
         extra = site["upstream"][1]
         row(f"{extra} refused, entry job also failed/skipped", {

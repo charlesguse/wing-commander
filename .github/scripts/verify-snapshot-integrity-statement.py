@@ -25,7 +25,8 @@ In board-loop.yml:
      ephemeral) -- REQUIRED_PHRASES, compared with whitespace collapsed;
   2. every other job's snapshot step points at that statement.
 In implement.yml, the credential-free gate-suite job's comment points at
-board-loop.yml for the runner assumption (T020).
+board-loop.yml for the runner assumption (T020), and the retry leg's
+gate-suite-implement-retry points at that job's header (spec 145).
 In board-loop.yml and implement.yml, no job that pushes (a `git push` run:
 line, or the hardened-push, publish-stranded-commits or fold-commit
 composite) also runs the gate suite (wc_gate_suite_sites.suite_steps),
@@ -62,6 +63,8 @@ CANONICAL_JOB = "fix-agent"
 SNAPSHOT_STEP = "Snapshot helper scripts (before any agent runs)"
 POINTER = "see the fix-agent job's \"Snapshot helper scripts\" step"
 IMPLEMENT_POINTER = "-- see board-loop.yml"
+RETRY_SITE = "implement-retry"
+RETRY_POINTER = "for the reasons {0}'s header gives"
 
 # (what the statement must say, phrase) -- FR-009 then FR-010.
 REQUIRED_PHRASES = (
@@ -156,12 +159,25 @@ def implement_pointer_problems(text, name=IMPLEMENT):
     gate_job = next((s.gate_job for s in SITES.values() if s.workflow == name), None)
     if gate_job is None:
         return []
-    span = job_spans(text).get(gate_job)
+    spans = job_spans(text)
+    span = spans.get(gate_job)
     if span is None:
         return ["{0}: no job {1!r}".format(name, gate_job)]
     if IMPLEMENT_POINTER not in _norm(comment_above(lines, span[0])):
         return ["{0}: job {1!r}'s comment does not point at the runner assumption "
                 "({2!r}) -- FR-010".format(name, gate_job, IMPLEMENT_POINTER)]
+    # spec 145: the retry leg's separate job reaches the runner assumption
+    # through the cycle job's header, which points at board-loop.yml.
+    retry = SITES.get(RETRY_SITE)
+    if retry is None or retry.workflow != name:
+        return []
+    span = spans.get(retry.gate_job)
+    if span is None:
+        return ["{0}: no job {1!r}".format(name, retry.gate_job)]
+    pointer = RETRY_POINTER.format(gate_job)
+    if pointer not in _norm(comment_above(lines, span[0])):
+        return ["{0}: job {1!r}'s comment does not point at {2!r}'s header for why it is a "
+                "separate job ({3!r}) -- FR-010".format(name, retry.gate_job, gate_job, pointer)]
     return []
 
 
@@ -273,7 +289,21 @@ def self_test():
          implement_text.replace("separate job, and the runner it assumes -- see board-loop.yml.",
                                 "separate job, and the runner it assumes.", 1),
          None, "does not point at the runner assumption"),
-        ("the retry site without its exemption", board, implement_text, {}, "later pushes"),
+        ("the retry's gate job pushes", board,
+         implement_text.replace("      - name: Run the retry-start gate suite (credential-free)\n",
+                                "      - name: Push\n        run: git push origin HEAD\n"
+                                "      - name: Run the retry-start gate suite (credential-free)\n", 1),
+         None, "later pushes"),
+        ("the retry's gate job loses its pointer at the cycle job's header", board,
+         implement_text.replace("for the\n  # reasons gate-suite-implement-cycle's header gives",
+                                "for its\n  # own reasons", 1),
+         None, "'gate-suite-implement-retry''s comment does not point"),
+        ("the retry's gate job runs the hardened push", board,
+         implement_text.replace("      - name: Run the retry-start gate suite (credential-free)\n",
+                                "      - name: Publish\n        uses: ./.wing-commander-pipeline/"
+                                ".github/actions/wing-commander-hardened-push\n"
+                                "      - name: Run the retry-start gate suite (credential-free)\n", 1),
+         None, "job 'gate-suite-implement-retry' runs the gate suite"),
         ("fix-agent stops recording its own failure",
          board.replace("      - name: Record run outcome (fix, fixer job failed)\n        if: failure()",
                        "      - name: Record run outcome (fix, fixer job failed)\n        if: always()", 1),

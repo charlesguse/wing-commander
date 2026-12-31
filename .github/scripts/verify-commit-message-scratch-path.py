@@ -68,8 +68,8 @@ WHAT EACH DISCOVERED SITE MUST HAVE, ONE OF TWO
 
 implement.yml's cycle and retry sites get a deeper, render-executing check
 on top (FR-013): their guidance-composing step's scratch-filename is
-pinned to the two filenames #440 shipped, retry's extra-note is non-empty
-and, once rendered by actually executing the composite action's shipped
+pinned to the two filenames #440 shipped. Where both run in one job (they
+did until spec 145), retry's extra-note is non-empty and, once rendered by actually executing the composite action's shipped
 run: step (via wc_shell_harness.run_step -- never a Python
 re-implementation of the render, matching verify-tooling-statement.py /
 verify-plan-tasks-cost-line.py), the two sites' rendered guidance strings
@@ -169,12 +169,10 @@ DEEP_CHECK_SITES = {
     ("implement.yml", "Implement and converge (cycle)"): {
         "guidance_step_name": "Compose commit-message guidance (implement.cycle)",
         "scratch_filename": "implement-commit-message-cycle.txt",
-        "needs_extra_note": False,
     },
     ("implement.yml", "Implement and converge (retry at escalation model)"): {
         "guidance_step_name": "Compose commit-message guidance (implement.retry)",
         "scratch_filename": "implement-commit-message-retry.txt",
-        "needs_extra_note": True,
     },
 }
 
@@ -346,8 +344,8 @@ def render_guidance(scratch_filename, extra_note, root, runner_temp, pushes="fal
     (rc, output, guidance).
 
     `runner_temp` is the caller's to pick -- it MUST be the same value for
-    every render within one job's comparison (cycle and retry render in the
-    same real job, so `${{ runner.temp }}` is one shared value; using a
+    every render within one job's comparison (cycle and retry then render in
+    the same real job, so `${{ runner.temp }}` is one shared value; using a
     fresh directory per call here would make two otherwise-identical
     renders differ by their temp-dir prefix and break the "same except for
     the substituted filename" comparison outright)."""
@@ -383,9 +381,16 @@ def deep_check(path, job, root):
     rendered = {}
     shared_runner_temp = os.path.join(tempfile.mkdtemp(dir=root), "runner_temp")
     os.makedirs(shared_runner_temp, exist_ok=True)
+    # Spec 145 put the retry agent in a job of its own, so each site is
+    # checked where its agent step is. Only two sites in ONE job share a
+    # runner temp, so only then does the retry need telling them apart.
+    here = [step_name for fname, step_name in DEEP_CHECK_SITES
+            if fname == basename and find_named_step(job, step_name) is not None]
+    retry_beside_cycle = len(here) > 1
     for (fname, step_name), spec in DEEP_CHECK_SITES.items():
-        if fname != basename:
+        if fname != basename or step_name not in here:
             continue
+        needs_extra_note = retry_beside_cycle and "retry" in step_name
         guidance_step = find_named_step(job, spec["guidance_step_name"])
         if guidance_step is None:
             failures.append(
@@ -403,20 +408,19 @@ def deep_check(path, job, root):
                 f"{spec['scratch_filename']!r} (FR-013 -- #440's filename "
                 f"must survive the conversion unchanged).")
         extra_note = str(with_block.get("extra-note") or "")
-        if spec["needs_extra_note"] and not extra_note.strip():
+        if needs_extra_note and not extra_note.strip():
             failures.append(
                 f"{path}: {spec['guidance_step_name']!r} must set a "
                 f"non-empty extra-note (FR-013 -- retry must still be told "
                 f"to use a name distinct from the cycle step's scratch "
                 f"file).")
-        if spec["needs_extra_note"] and "distinct" not in extra_note.lower():
+        if needs_extra_note and "distinct" not in extra_note.lower():
             failures.append(
                 f"{path}: {spec['guidance_step_name']!r}'s extra-note does "
                 f"not mention using a distinct filename from the cycle "
                 f"step's scratch file (FR-013).")
-        # Render with the site's own `pushes` (#1167): both implement.yml
-        # sites set it, so the string they ship carries the push sentence,
-        # and FR-009/FR-013 are checked on that string, not a pushes-off one.
+        # Render with the site's own `pushes` (#1167), so FR-009/FR-013 are
+        # checked on the string the site ships, not a pushes-off one.
         rc, out, guidance = render_guidance(
             actual_filename or spec["scratch_filename"], extra_note, root,
             shared_runner_temp, pushes=site_pushes(with_block))

@@ -48,6 +48,17 @@ For every job in the covered workflows (wc_gate_suite_sites
 invokes run-local-gates.py and no step uses the contained composite --
 except a (workflow, job, step id) listed in EXEMPT_GATE_SUITE_SITES, and an
 exemption whose step no longer runs the suite is itself a failure.
+Split-job guards (spec 145 FR-010/FR-011): every gate-suite job, verdict
+reader and publish job (SPLIT_FROM, which must list each one; a publish
+job is any job in a covered workflow that uses PUBLISH_COMPOSITES, found
+from the workflows themselves) holds the
+concurrency group of the job it was split from, with cancel-in-progress:
+false; one that acts (a reader or a publisher) also runs the parent's
+lifecycle check (wing-commander-lifecycle-gate) and, when the parent reads
+the kill switch at all, re-checks it (wing-commander-board-stop-check).
+A gate-suite job whose parent runs the lifecycle check carries it through
+its job-level `if:`, which reads an output of a job it needs that runs the
+check itself (fold-turn-implement for gate-suite-implement-cycle).
 Fails LOUD when the job graph cannot be determined: a covered workflow that
 is missing or does not parse, a `needs:` naming a job that does not exist,
 a site whose jobs are missing.
@@ -111,8 +122,8 @@ import yaml
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from wc_gate_suite_sites import (CONTAINED_COMPOSITE, COVERED_WORKFLOWS, Exemption,  # noqa: E402
-                                 EXEMPT_GATE_SUITE_SITES, SITES, SUITE_INVOCATION_RE, Site,
-                                 suite_steps)
+                                 EXEMPT_GATE_SUITE_SITES, SITES, SUITE_INVOCATION_RE,
+                                 Site, suite_steps)
 from wc_gha_expr import segments  # noqa: E402
 from wc_regex_probe import finishes  # noqa: E402
 
@@ -275,6 +286,7 @@ CANDIDATE_ARTIFACTS = (
     "auto-update-spec-kit-e2e-scaffold",
     "auto-update-spec-kit-e2e-agent-output",
 )
+EXPRESSION_RE = re.compile(r"\$\{\{.*?\}\}", re.S)
 UV_ACTION = "astral-sh/setup-uv@"
 # A shell command that is `uvx` (not one that names it in an echo or a
 # comment): at the start of a line or after `;`, `&&`, `||`, `|`, `(`, `$(`
@@ -351,17 +363,20 @@ def _expand_braces(pattern):
 def downloads_candidate(step):
     """True when a download-artifact step can fetch a candidate artifact:
     by name, by a `pattern:` that matches one, or with neither (every
-    artifact of the run)."""
+    artifact of the run). An expression in either stands for any text."""
     if not str(step.get("uses", "")).startswith("actions/download-artifact@"):
         return False
     with_ = step.get("with") or {}
     name, pattern = with_.get("name"), with_.get("pattern")
     if name:
-        return str(name) in CANDIDATE_ARTIFACTS or "${{" in str(name)
+        name = re.sub(r"[\[\]*?]", "[\\g<0>]", EXPRESSION_RE.sub("\0", str(name)))
+        return any(fnmatch.fnmatchcase(a, name.replace("\0", "*"))
+                   for a in CANDIDATE_ARTIFACTS)
     if not pattern:
         return True
-    return any(fnmatch.fnmatchcase(a, p) for p in _expand_braces(str(pattern))
-               for a in CANDIDATE_ARTIFACTS) or "${{" in str(pattern)
+    pattern = EXPRESSION_RE.sub("*", str(pattern))
+    return any(fnmatch.fnmatchcase(a, p) for p in _expand_braces(pattern)
+               for a in CANDIDATE_ARTIFACTS)
 
 
 def names_candidate_credential(node):
@@ -594,6 +609,203 @@ def check_docs(docs, sites, exempt, cf_jobs=None):
     return problems
 
 
+# --- split-job guards (spec 145 FR-010/FR-011) ------------------------------
+
+# (workflow, job) -> the job it was split from, whose guards it carries.
+# Every gate-suite job and verdict reader in SITES and every publish job is
+# here; GUARD_PROBLEM fails on one missing from this table.
+SPLIT_FROM = {
+    # The cycle verdict's reader is the parent itself: its guards are its own.
+    ("implement.yml", "implement"): "implement",
+    ("implement.yml", "implement-publish"): "implement",
+    ("implement.yml", "gate-suite-implement-cycle"): "implement",
+    ("implement.yml", "gate-suite-implement-retry"): "implement",
+    ("implement.yml", "implement-retry"): "implement",
+    ("implement.yml", "implement-retry-publish"): "implement",
+    ("implement.yml", "implement-finish"): "implement",
+    ("implement.yml", "gate-suite-implement-post"): "implement",
+    ("implement.yml", "implement-dispatch"): "implement",
+    ("board-loop.yml", "gate-suite-fix"): "fix-agent",
+    ("board-loop.yml", "fix"): "fix-agent",
+    ("board-loop.yml", "gate-suite-review-fixup"): "review",
+    ("board-loop.yml", "review-fixup-publish"): "review",
+    ("pr-conversation.yml", "act-publish"): "act",
+}
+# The composites a job publishes through. Every job in COVERED_WORKFLOWS that
+# uses one is a publish job (publish_jobs), derived from the workflows, never
+# hand-kept, so a new publisher fails as
+# unlisted in SPLIT_FROM until its guards are held (spec 145 FR-011).
+PUBLISH_COMPOSITES = ("wing-commander-publish-stranded-commits",
+                      "wing-commander-hardened-push")
+LIFECYCLE_CHECK = "wing-commander-lifecycle-gate"
+KILL_SWITCH_CHECK = "wing-commander-board-stop-check"
+
+
+def _uses_step(job, composite):
+    return any(composite in str(s.get("uses", "")) for s in _steps(job))
+
+
+def _lifecycle_gated_if(job, jobs):
+    """True when the job's own if: reads an output of a job in its needs:
+    that runs the lifecycle check."""
+    cond = str(job.get("if", ""))
+    for need in _needs(job):
+        upstream = jobs.get(need)
+        if (isinstance(upstream, dict) and _uses_step(upstream, LIFECYCLE_CHECK)
+                and "needs.{0}.outputs.".format(need) in cond):
+            return True
+    return False
+
+
+def publish_jobs(docs):
+    """(workflow, job) for every job in a covered workflow that pushes
+    through one of PUBLISH_COMPOSITES."""
+    found = set()
+    for name in COVERED_WORKFLOWS:
+        jobs = (docs.get(name) or {}).get("jobs") or {}
+        for job_id, job in jobs.items():
+            if isinstance(job, dict) and any(_uses_step(job, c) for c in PUBLISH_COMPOSITES):
+                found.add((name, job_id))
+    return found
+
+
+def guard_problems(docs, sites=SITES, split_from=None, publish=None):
+    """FR-010/FR-011: every gate-suite job, verdict reader and publish job
+    holds the concurrency group of the job it was split from. One that
+    acts (a reader or publisher; a gate-suite job's only output is its
+    verdict artifact, and Gate 152 keeps the lifecycle read's token out of
+    it) also re-runs the parent's lifecycle check and kill-switch re-check."""
+    split_from = SPLIT_FROM if split_from is None else split_from
+    publish = publish_jobs(docs) if publish is None else publish
+    gate_jobs = {(s.workflow, s.gate_job) for s in sites.values()}
+    acting = {(s.workflow, s.reader) for s in sites.values()} | set(publish)
+    problems = []
+    for key in sorted(gate_jobs | acting):
+        if key not in split_from:
+            problems.append("{0}: job {1!r} is a gate-suite, reader or publish job with no "
+                            "entry in SPLIT_FROM, so its guards are not held".format(*key))
+    for (name, job_id), parent_id in sorted(split_from.items()):
+        jobs = (docs.get(name) or {}).get("jobs") or {}
+        job, parent = jobs.get(job_id), jobs.get(parent_id)
+        if not isinstance(job, dict) or not isinstance(parent, dict):
+            raise Undeterminable("{0}: guarded job {1!r} or its parent {2!r} not found".format(
+                name, job_id, parent_id))
+        want = (parent.get("concurrency") or {}).get("group")
+        got = (job.get("concurrency") or {}) if isinstance(job.get("concurrency"), dict) else {}
+        if not want:
+            raise Undeterminable("{0}: parent job {1!r} has no concurrency group".format(
+                name, parent_id))
+        if got.get("group") != want or got.get("cancel-in-progress") is not False:
+            problems.append("{0}: job {1!r} does not hold {2!r}'s concurrency group {3!r} with "
+                            "cancel-in-progress: false (FR-010)".format(name, job_id, parent_id,
+                                                                        want))
+        # A gate-suite job may not hold the lifecycle read's token (rule 2),
+        # so its lifecycle guard is a job-level if: on an output of a job it
+        # needs that ran the lifecycle check itself.
+        if ((name, job_id) in gate_jobs and _uses_step(parent, LIFECYCLE_CHECK)
+                and not _lifecycle_gated_if(job, jobs)):
+            problems.append("{0}: gate-suite job {1!r} has no job-level if: on an output of a "
+                            "job it needs that runs {2!r}'s lifecycle check ({3}) "
+                            "(FR-010)".format(name, job_id, parent_id, LIFECYCLE_CHECK))
+        if job_id == parent_id or (name, job_id) not in acting:
+            continue
+        # A parent that reads the kill switch at all -- a re-check step, or
+        # the pause variable in its job-level if: -- obliges a job that acts
+        # after it to re-check it: the switch can be set in between.
+        parent_paused = _uses_step(parent, KILL_SWITCH_CHECK) or "_PAUSED" in str(
+            parent.get("if", ""))
+        for composite, what, owed in (
+                (LIFECYCLE_CHECK, "lifecycle check", _uses_step(parent, LIFECYCLE_CHECK)),
+                (KILL_SWITCH_CHECK, "kill-switch re-check", parent_paused)):
+            if owed and not _uses_step(job, composite):
+                problems.append("{0}: job {1!r} acts without {2!r}'s {3} ({4}) (FR-010)".format(
+                    name, job_id, parent_id, what, composite))
+    return problems
+
+
+def guards(docs, **kw):
+    try:
+        return guard_problems(docs, **kw)
+    except Undeterminable as exc:
+        return ["split-job guards cannot be determined: {0}".format(exc)]
+
+
+def _guard_mutations():
+    def jobs(docs, wf):
+        return docs[wf]["jobs"]
+
+    def drop_steps(job, composite):
+        job["steps"] = [s for s in job["steps"] if composite not in str(s.get("uses", ""))]
+
+    return (
+        ("gate-suite-implement-cycle loses its concurrency group",
+         lambda d: jobs(d, "implement.yml")["gate-suite-implement-cycle"].pop("concurrency"),
+         "job 'gate-suite-implement-cycle' does not hold 'implement''s concurrency group"),
+        ("gate-suite-implement-retry cancels in progress",
+         lambda d: jobs(d, "implement.yml")["gate-suite-implement-retry"]["concurrency"].update(
+             {"cancel-in-progress": True}),
+         "job 'gate-suite-implement-retry' does not hold"),
+        ("gate-suite-fix joins another group",
+         lambda d: jobs(d, "board-loop.yml")["gate-suite-fix"]["concurrency"].update(
+             {"group": "wing-commander-board-loop-gate"}),
+         "job 'gate-suite-fix' does not hold 'fix-agent''s concurrency group"),
+        ("review-fixup-publish loses its kill-switch re-check",
+         lambda d: drop_steps(jobs(d, "board-loop.yml")["review-fixup-publish"], KILL_SWITCH_CHECK),
+         "job 'review-fixup-publish' acts without 'review''s kill-switch re-check"),
+        ("fix loses its kill-switch re-check",
+         lambda d: drop_steps(jobs(d, "board-loop.yml")["fix"], KILL_SWITCH_CHECK),
+         "job 'fix' acts without 'fix-agent''s kill-switch re-check"),
+        ("implement-retry-publish loses its lifecycle check",
+         lambda d: drop_steps(jobs(d, "implement.yml")["implement-retry-publish"], LIFECYCLE_CHECK),
+         "job 'implement-retry-publish' acts without 'implement''s lifecycle check"),
+        ("gate-suite-implement-cycle's if: drops the lifecycle read",
+         lambda d: jobs(d, "implement.yml")["gate-suite-implement-cycle"].update(
+             {"if": "!cancelled() && needs.fold-turn-implement.result == 'success'"}),
+         "gate-suite job 'gate-suite-implement-cycle' has no job-level if: on an output"),
+        ("fold-turn-implement loses the lifecycle read the cycle suite is gated on",
+         lambda d: drop_steps(jobs(d, "implement.yml")["fold-turn-implement"], LIFECYCLE_CHECK),
+         "gate-suite job 'gate-suite-implement-cycle' has no job-level if: on an output"),
+        ("implement-dispatch loses its lifecycle check",
+         lambda d: drop_steps(jobs(d, "implement.yml")["implement-dispatch"], LIFECYCLE_CHECK),
+         "job 'implement-dispatch' acts without 'implement''s lifecycle check"),
+    )
+
+
+def guard_self_test(base):
+    failures = []
+    shipped = guards(base)
+    if shipped:
+        failures += ["the shipped workflows already fail the guard check: " + p for p in shipped]
+    for label, mutate, expect in _guard_mutations():
+        docs = copy.deepcopy(base)
+        mutate(docs)
+        got = guards(docs)
+        if any(expect in p for p in got):
+            print("note: guard mutation caught ({0}): {1}".format(
+                label, next(p for p in got if expect in p)))
+        else:
+            failures.append("guard mutation {0!r} not caught for {1!r}: {2}".format(
+                label, expect, got))
+    unlisted = dict(SPLIT_FROM)
+    del unlisted[("implement.yml", "implement-retry-publish")]
+    got = guards(base, split_from=unlisted)
+    if not any("'implement-retry-publish' is a gate-suite, reader or publish job with no entry"
+               in p for p in got):
+        failures.append("a publish job missing from SPLIT_FROM not caught: {0}".format(got))
+    # A new publisher is found from the workflow itself, not from a list.
+    docs = copy.deepcopy(base)
+    docs["implement.yml"]["jobs"]["planted-publish"] = {
+        "needs": ["implement"], "runs-on": "ubuntu-latest",
+        "steps": [{"uses": "./.wing-commander-pipeline/.github/actions/"
+                           "wing-commander-hardened-push"}]}
+    got = guards(docs)
+    if not any("'planted-publish' is a gate-suite, reader or publish job with no entry"
+               in p for p in got):
+        failures.append("an unguarded publish job added to a workflow not caught: {0}".format(
+            got))
+    return failures
+
+
 def load(directory, names):
     docs = {}
     for name in names:
@@ -619,7 +831,7 @@ def run():
     except Undeterminable as exc:
         problems = ["job graph cannot be determined: {0}".format(exc)]
     else:
-        problems = check(docs)
+        problems = check(docs) + guards(docs)
     try:
         problems += check_candidates(load(WORKFLOWS, all_workflows()))
     except Undeterminable as exc:
@@ -690,13 +902,40 @@ def _mutations():
             "gate-suite-review-fixup")
 
     def stale_exemption(docs):
-        steps = docs["implement.yml"]["jobs"]["implement"]["steps"]
-        for s in steps:
-            if s.get("id") == "gate-suite-retry":
-                s["run"] = "true\n"
+        # No exemption is shipped, so one is invented for a step that runs
+        # no suite.
+        return {("implement.yml", "implement-retry", "gate-suite-retry"): Exemption(
+            reason="self-test", issue=(1,))}
 
-    def retry_unexempted(docs):
-        return {}
+    def suite_back_in_retry(docs):
+        docs["implement.yml"]["jobs"]["implement-retry"]["steps"].append(
+            {"id": "suite-inline", "uses": "./.wing-commander-pipeline/.github/actions/"
+             + CONTAINED_COMPOSITE})
+
+    def _retry_suite_step(docs):
+        steps = docs["implement.yml"]["jobs"]["gate-suite-implement-retry"]["steps"]
+        return next(s for s in steps if CONTAINED_COMPOSITE in str(s.get("uses", "")))
+
+    def retry_suite_moved_to_publish(docs):
+        # spec 145 T008: the retry suite step moved out of its credential-free
+        # job into the job that holds the App token to push.
+        jobs = docs["implement.yml"]["jobs"]
+        step = _retry_suite_step(docs)
+        jobs["gate-suite-implement-retry"]["steps"].remove(step)
+        jobs["implement-retry-publish"]["steps"].append(dict(step, id="retry-suite-moved"))
+
+    def retry_gate_write(docs):
+        docs["implement.yml"]["jobs"]["gate-suite-implement-retry"]["permissions"][
+            "contents"] = "write"
+
+    def retry_gate_ctx(docs):
+        docs["implement.yml"]["jobs"]["gate-suite-implement-retry"]["steps"].insert(
+            1, {"name": "ctx", "uses": "./.wing-commander-pipeline/.github/actions/"
+                "wing-commander-context"})
+
+    def retry_reader_not_waiting(docs):
+        docs["implement.yml"]["jobs"]["implement-retry"]["needs"].remove(
+            "gate-suite-implement-retry")
 
     def post_gate_write(docs):
         docs["implement.yml"]["jobs"]["gate-suite-implement-post"]["permissions"][
@@ -870,9 +1109,18 @@ def _mutations():
          "no step timeout-minutes"),
         ("review-fixup-publish no longer needs its gate job", reader_not_waiting,
          "cannot wait for the verdict"),
-        ("the retry exemption outlives its step", stale_exemption, "is stale"),
-        ("the retry site without its exemption", retry_unexempted,
-         "holds credentials and its step 'gate-suite-retry'"),
+        ("an exemption outlives its step", stale_exemption, "is stale"),
+        ("the retry leg's suite moves back beside its agent", suite_back_in_retry,
+         "holds credentials and its step 'suite-inline'"),
+        ("the retry suite step moves into implement-retry-publish",
+         retry_suite_moved_to_publish,
+         "job 'implement-retry-publish' holds credentials and its step 'retry-suite-moved'"),
+        ("gate-suite-implement-retry granted contents: write", retry_gate_write,
+         "site implement-retry: gate-suite-implement-retry: permissions contents: write"),
+        ("gate-suite-implement-retry mints the App token", retry_gate_ctx,
+         "site implement-retry: gate-suite-implement-retry: step 'ctx' mints the App token"),
+        ("implement-retry no longer needs its gate job", retry_reader_not_waiting,
+         "site implement-retry: job 'implement-retry' does not need"),
         ("gate-suite-implement-post granted contents: write", post_gate_write, "above read"),
         ("gate-suite-implement-post mints the App token", post_gate_ctx,
          "mints the App token"),
@@ -1203,6 +1451,7 @@ def self_test():
             ("credential", CREDENTIAL_RE, "github [ " * 2000)):
         if not finishes(pattern, line):
             failures.append("{0} regex takes unbounded time on a long input".format(label))
+    failures += guard_self_test(base)
     failures += candidate_self_test()
     for f in failures:
         print("::error::Gate 152 self-test: " + f)

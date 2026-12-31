@@ -45,6 +45,28 @@ wc_harden_git_env() {
   export GIT_CONFIG_COUNT="$n"
 }
 
+# wc_harden_git_job -- wc_harden_git_env for every later step of the job:
+# writes what the call added to $GITHUB_ENV. An entry the job already had (a
+# container's safe.directory) is in every step's environment as it is.
+wc_harden_git_job() {
+  local first name n
+  first="${GIT_CONFIG_COUNT:-0}"
+  case "$first" in
+    '' | *[!0-9]*) first=0 ;;
+  esac
+  wc_harden_git_env
+  {
+    for name in GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM GIT_NO_REPLACE_OBJECTS GIT_CONFIG_COUNT; do
+      printf '%s=%s\n' "$name" "${!name}"
+    done
+    for ((n = first; n < GIT_CONFIG_COUNT; n++)); do
+      for name in "GIT_CONFIG_KEY_$n" "GIT_CONFIG_VALUE_$n"; do
+        printf '%s=%s\n' "$name" "${!name}"
+      done
+    done
+  } >> "$GITHUB_ENV"
+}
+
 # wc_push_from_shim SHA BRANCH REPO TOKEN -- push SHA (present in the
 # current repository's object store) to refs/heads/BRANCH of REPO on
 # $PUSH_SERVER_URL (else $GITHUB_SERVER_URL, else https://github.com), from

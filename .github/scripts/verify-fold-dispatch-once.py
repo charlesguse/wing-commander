@@ -22,7 +22,7 @@ these are what make "fold all, dispatch once" and "a dead leg says so" true
 by construction rather than by convention.
 
 Job names (#416): the jobs API names a called workflow's jobs with the
-caller's job as a prefix -- "pr-conversation / act (leg-0)" in this
+caller's job as a prefix -- "pr-conversation / act-publish (leg-0)" in this
 repository -- and the report step matches that name by suffix. This
 gate's fixtures carry the prefixed shape (ACT_JOB_NAME), because the
 bare-name fixture it shipped with let the bare-name equality the report
@@ -76,13 +76,14 @@ REPORT_STEP = "Report fold-route leg outcomes"
 REPLY_STEP = "Reply confirming fold-in (no dispatch)"
 ACT_AGENT_STEP = "Act on this classification"
 FOLD_COMMIT_STEP = "Commit this leg's fold"
+FOLD_COMMIT_ACTION = ".github/actions/wing-commander-fold-commit/action.yml"
 
 REPO = "charlesguse/wing-commander"
 # The shape the jobs API actually reports for a called workflow's matrix
 # job: "<caller job> / <job name> (<matrix id>)". Fixtures MUST use it,
-# or a report that only matches the bare "act (<id>)" passes here and
+# or a report that only matches the bare "act-publish (<id>)" passes here and
 # fails in production (#416).
-ACT_JOB_NAME = "pr-conversation / act ({})"
+ACT_JOB_NAME = "pr-conversation / act-publish ({})"
 SPEC_DIR = "specs/042-post-review-fold-loop"
 ISSUE = "250"
 PR_NUMBER = "999"
@@ -155,7 +156,7 @@ def make_repo(root, iteration, fold_commits):
     RUN_ID_UNDER_TEST, RUN_ID_SIBLING, or None (no Wing-Commander-Run-Id
     trailer at all — research.md D7a's "pre-migration/unattributed commit"
     case). The trailer, when present, is appended as a real blank line plus
-    the trailer line, matching the prepare-commit-msg hook's own output
+    the trailer line, matching wing-commander-fold-commit's commit-trailer
     shape (data-model.md §1/§2) — never as an instruction the harness's own
     commit message has to remember, same as production.
 
@@ -815,6 +816,21 @@ def test_structural():
     FOLD_EVIDENCE_JOB = {"dispatch-once": "fold-turn-dispatch",
                          "report-fold-outcomes": "report-fold-outcomes"}
 
+    # The trailer every fold-evidence read counts on: passed by the job that
+    # commits the fold, and committed by the composite (spec 145 FR-007: no
+    # hook of the job's own can run, so nothing else would add it).
+    commit = find_step(STAGE, FOLD_COMMIT_STEP)
+    if (commit.get("with") or {}).get("commit-trailer") != \
+            "Wing-Commander-Run-Id: ${{ github.run_id }}":
+        failures.append(f"structural: {FOLD_COMMIT_STEP!r} does not pass this "
+                        f"run's Wing-Commander-Run-Id as commit-trailer, so no "
+                        f"fold counts as this run's own.")
+    with open(FOLD_COMMIT_ACTION, encoding="utf-8") as fh:
+        if ('git commit -m "fold(${FOLD_ID}): ${FOLD_SUMMARY}" '
+                '${COMMIT_TRAILER:+-m "$COMMIT_TRAILER"}') not in fh.read():
+            failures.append(f"structural: {FOLD_COMMIT_ACTION} does not put "
+                            f"commit-trailer on the fold commit.")
+
     for job_id in ("dispatch-once", "report-fold-outcomes"):
         job = jobs.get(job_id)
         if job is None:
@@ -827,11 +843,11 @@ def test_structural():
         needs = job.get("needs")
         needs_set = set(needs) if isinstance(needs, list) else {needs}
         expected_needs = {"verify-image-prerequisites", "classify-and-announce",
-                          "act", EXTRA_NEEDS[job_id]}
+                          "act-publish", EXTRA_NEEDS[job_id]}
         if needs_set != expected_needs:
             failures.append(f"structural: {job_id!r}.needs is {needs!r}, "
                             f"expected exactly [verify-image-prerequisites, "
-                            f"classify-and-announce, act, "
+                            f"classify-and-announce, act-publish, "
                             f"{EXTRA_NEEDS[job_id]}] (Gate 186 requires "
                             f"every always()-guarded job to depend on "
                             f"verify-image-prerequisites directly — PR #253 "
@@ -1024,14 +1040,14 @@ def _mut_collapse_to_fold_evidence_only(steps):
 
 
 def _mut_bare_job_name_equality(steps):
-    """The report matches the job by bare `act (<id>)` equality again --
+    """The report matches the job by bare `act-publish (<id>)` equality again --
     the #416 defect. Against the prefixed name the jobs API really
     reports, the conclusion reads "missing" and a clean leg is
     reported "partly folded".
     """
     steps[REPORT_STEP] = steps[REPORT_STEP].replace(
-        'select((.name == "act (" + $id + ")") or (.name | endswith(" / act (" + $id + ")")))',
-        'select(.name == "act (" + $id + ")")')
+        'select((.name == "act-publish (" + $id + ")") or (.name | endswith(" / act-publish (" + $id + ")")))',
+        'select(.name == "act-publish (" + $id + ")")')
 
 
 def _mut_revert_d2_unscoped_grep(steps):

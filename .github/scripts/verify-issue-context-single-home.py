@@ -246,10 +246,10 @@ WHAT IT CHECKS
    and every sentence of that prompt naming `spec-request` forbids
    applying it (a negated verb before the name); no `run:` applies
    `spec-request` (`gh issue/pr create|edit`, `gh api` labels); after
-   act-result, a step calls wing-commander-act-file-issue with
-   `kind: issue` and `label: spec-proposal`; the act job creates the label
-   through wing-commander-board-labels before the agent runs and lists the
-   proposal on the Roadmap through board_roadmap.py after that filing step.
+   act-publish's act-result, a step calls wing-commander-act-file-issue with
+   `kind: issue` and `label: spec-proposal`; the same job creates the label
+   through wing-commander-board-labels before that step and lists the
+   proposal on the Roadmap through board_roadmap.py after it.
    (Gate 200's check 5 refuses `label: spec-request` on that composite in
    any workflow; this check requires the spec-proposal filing to exist.)
    `--self-test` reverts each of these in the real workflow and requires
@@ -1729,6 +1729,7 @@ def _self_test_trust_gate_contract(tmpdir):
 
 PR_CONVERSATION = ".github/workflows/pr-conversation.yml"
 PRC_ACT_JOB = "act"
+PRC_PUBLISH_JOB = "act-publish"
 PRC_AGENT_ID = "agent"
 PRC_RESULT_ID = "act-result"
 PRC_NEW_SPEC_BULLET_RE = re.compile(
@@ -1772,10 +1773,14 @@ def check_pr_conversation_spin_off(path=PR_CONVERSATION):
                                     f"`spec-proposal` (check 8).")
     steps = list((jobs.get(PRC_ACT_JOB) or {}).get("steps") or [])
     index = {step.get("id"): i for i, step in enumerate(steps) if step.get("id")}
-    if PRC_AGENT_ID not in index or PRC_RESULT_ID not in index:
-        return problems + [f"{path}: job {PRC_ACT_JOB!r} has no {PRC_AGENT_ID!r} or "
-                           f"{PRC_RESULT_ID!r} step -- check 8 would pass vacuously."]
-    agent_at, result_at = index[PRC_AGENT_ID], index[PRC_RESULT_ID]
+    publish = list((jobs.get(PRC_PUBLISH_JOB) or {}).get("steps") or [])
+    result_at = next((i for i, step in enumerate(publish)
+                      if step.get("id") == PRC_RESULT_ID), None)
+    if PRC_AGENT_ID not in index or result_at is None:
+        return problems + [f"{path}: job {PRC_ACT_JOB!r} has no {PRC_AGENT_ID!r} step or job "
+                           f"{PRC_PUBLISH_JOB!r} no {PRC_RESULT_ID!r} step -- check 8 would "
+                           f"pass vacuously."]
+    agent_at = index[PRC_AGENT_ID]
     prompt = str((steps[agent_at].get("with") or {}).get("prompt") or "")
     bullet = PRC_NEW_SPEC_BULLET_RE.search(prompt)
     if not bullet:
@@ -1789,6 +1794,7 @@ def check_pr_conversation_spin_off(path=PR_CONVERSATION):
         if SPEC_REQUEST_RE.search(sentence) and not FORBIDS_SPEC_REQUEST_RE.search(sentence):
             problems.append(f"{path}: the act prompt names `spec-request` without forbidding "
                             f"it: {sentence[:160]!r} (check 8).")
+    steps = publish  # the filing half is act-publish's (spec 145, FR-016)
     filing_at = None
     for i, step in enumerate(steps[result_at + 1:], start=result_at + 1):
         w = step.get("with") or {}
@@ -1805,7 +1811,7 @@ def check_pr_conversation_spin_off(path=PR_CONVERSATION):
                 draft = next((st for st in steps if src and st.get("id") == src.group(1)), None)
                 if draft is None:
                     problems.append(f"{path}: step {step.get('name')!r} takes its title from no "
-                                    f"step of job {PRC_ACT_JOB!r} (check 8).")
+                                    f"step of job {PRC_PUBLISH_JOB!r} (check 8).")
                 elif "out-of-pr" in str(draft.get("if") or ""):
                     problems.append(f"{path}: step {draft.get('name')!r} reads the new-spec draft "
                                     f"only when out-of-pr is true, so a new-spec leg the agent "
@@ -1814,18 +1820,18 @@ def check_pr_conversation_spin_off(path=PR_CONVERSATION):
                 problems.append(f"{path}: step {step.get('name')!r} files the new-spec issue "
                                 f"with label {w.get('label')!r}, not `spec-proposal` (check 8).")
     if filing_at is None:
-        problems.append(f"{path}: job {PRC_ACT_JOB!r} has no step after {PRC_RESULT_ID!r} that "
+        problems.append(f"{path}: job {PRC_PUBLISH_JOB!r} has no step after {PRC_RESULT_ID!r} that "
                         f"files the new-spec issue through {PRC_FILE_ISSUE} with "
                         f"`label: spec-proposal` (check 8).")
     if not any("wing-commander-board-labels" in str(step.get("uses") or "")
                and "spec-proposal" in str((step.get("with") or {}).get("labels") or "").split()
-               for step in steps[:agent_at]):
-        problems.append(f"{path}: job {PRC_ACT_JOB!r} does not create the spec-proposal label "
+               for step in steps[:filing_at]):
+        problems.append(f"{path}: job {PRC_PUBLISH_JOB!r} does not create the spec-proposal label "
                         f"through wing-commander-board-labels (`labels: spec-proposal`) before "
-                        f"step {PRC_AGENT_ID!r} (check 8).")
+                        f"the step that files with it (check 8).")
     if not any(re.search(r"\bboard_roadmap\.py\b[^\n]*--pull-request", str(step.get("run") or ""))
                for step in steps[(filing_at or result_at) + 1:]):
-        problems.append(f"{path}: job {PRC_ACT_JOB!r} never lists the spec proposal on the "
+        problems.append(f"{path}: job {PRC_PUBLISH_JOB!r} never lists the spec proposal on the "
                         f"Roadmap (`board_roadmap.py ... --pull-request`) after the filing "
                         f"step (check 8).")
     return problems
@@ -1866,15 +1872,13 @@ def _self_test_pr_conversation_spin_off(tmpdir):
            'python3 -I .wing-commander-pipeline/.github/scripts/board_roadmap.py',
            'gh issue edit "$number" --add-label spec-request\n          '
            'python3 -I .wing-commander-pipeline/.github/scripts/board_roadmap.py')
-    caught("no label step before the agent",
+    caught("no label step before the filing step",
            "          labels: spec-proposal\n", "")
     caught("no Roadmap listing", "board_roadmap.py --proposal", "board_backlog_edit.py --proposal")
     caught("the new-spec draft step is also gated on out-of-pr",
-           "        if: steps.act-result.outputs.mutated == 'true' && steps.route.outputs.effective-category"
-           " == 'new-functionality' && steps.route.outputs.effective-fold-target == 'new-spec'\n",
-           "        if: steps.act-result.outputs.mutated == 'true' && steps.leg.outputs.out-of-pr == 'true'"
-           " && steps.route.outputs.effective-category == 'new-functionality' &&"
-           " steps.route.outputs.effective-fold-target == 'new-spec'\n")
+           "steps.publish-stranded.outputs.push-ok == 'true' || (steps.leg.outputs.effective-category",
+           "steps.publish-stranded.outputs.push-ok == 'true' || (steps.leg.outputs.out-of-pr == 'true'"
+           " && steps.leg.outputs.effective-category")
     if check_pr_conversation_spin_off(PR_CONVERSATION):
         failures.append("check 8 flags the real pr-conversation.yml")
     return failures

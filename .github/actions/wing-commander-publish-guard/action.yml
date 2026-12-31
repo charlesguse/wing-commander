@@ -1,0 +1,82 @@
+# wing-commander-publish-guard -- the guard every job split off a parent
+# (a credential-free gate-suite job, a post-agent publish job) re-runs
+# before its own durable action, so the split keeps the parent's lifecycle
+# check, kill-switch re-check and fail-closed verdict read
+# (specs/145-contain-implement-retry-chain FR-010, contracts/job-layout.md).
+#
+# Three homes, one combination. Each half is read where it already lives
+# and passed in: the live lifecycle state by the caller's own
+# wing-commander-lifecycle-gate step (is-open), the verdict by the caller's
+# own wing-commander-gate-verdict step (verdict-outcome), and the kill
+# switch by the caller's own `vars.` comparison (paused), because a
+# composite step cannot read `vars` (see wing-commander-board-stop-check's
+# header for how fresh that is). This composite makes no API call; the
+# combination itself lives in _shared/publish-guard-decide.sh.
+#
+# Fail-closed: an is-open other than "true" (closed, or a lifecycle read
+# that failed and left it empty), a set kill switch, or (when
+# require-verdict is "true") any verdict outcome but "pass", empty
+# included, yields proceed=false. The caller gates its durable steps on
+# `steps.<id>.outputs.proceed == 'true'`.
+#
+# Constitution VII: every input is optional with a default.
+name: wing-commander-publish-guard
+description: >-
+  Combines the lifecycle state, the kill switch and (when asked) the gate
+  verdict, fail-closed, before a split-off gate-suite or publish job acts;
+  emits proceed (true/false) and reason.
+inputs:
+  is-open:
+    description: >-
+      The caller's wing-commander-lifecycle-gate is-open output. Anything
+      but "true" stands down; empty reads as a failed lifecycle read.
+    required: false
+    default: ""
+  paused:
+    description: >-
+      The kill switch, already resolved by the caller's own `vars.`
+      comparison ("true" stands down).
+    required: false
+    default: "false"
+  require-verdict:
+    description: >-
+      "true" (the default) stands down on any verdict-outcome but "pass";
+      "false" skips the verdict half (a gate-suite job, which writes the
+      verdict rather than reading it).
+    required: false
+    default: "true"
+  verdict-outcome:
+    description: >-
+      The caller's wing-commander-gate-verdict outcome output; empty is a
+      missing verdict and reads as a failure.
+    required: false
+    default: ""
+  verdict-reason:
+    description: The same step's reason output, carried into this guard's reason.
+    required: false
+    default: ""
+  job-label:
+    description: The name the step summary uses for the calling job.
+    required: false
+    default: ""
+outputs:
+  proceed:
+    description: '"true" only when every guard passed; "false" otherwise, never empty.'
+    value: ${{ steps.decide.outputs.proceed || 'false' }}
+  reason:
+    description: Why the guard chose its answer.
+    value: ${{ steps.decide.outputs.reason }}
+runs:
+  using: composite
+  steps:
+    - name: Decide whether to proceed (fail-closed)
+      id: decide
+      shell: bash
+      env:
+        IS_OPEN: ${{ inputs.is-open }}
+        PAUSED: ${{ inputs.paused }}
+        REQUIRE_VERDICT: ${{ inputs.require-verdict }}
+        VERDICT_OUTCOME: ${{ inputs.verdict-outcome }}
+        VERDICT_REASON: ${{ inputs.verdict-reason }}
+        JOB_LABEL: ${{ inputs.job-label }}
+      run: bash "$GITHUB_ACTION_PATH/../_shared/publish-guard-decide.sh"

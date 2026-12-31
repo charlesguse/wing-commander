@@ -88,18 +88,21 @@ REQUIRED_TOOLS_FILE = ".github/scripts/required-tools.txt"
 IMAGE_TAG = "wing-commander-gate-62-reference-image:local"
 IMPLEMENT_WORKFLOW = ".github/workflows/implement.yml"
 IMPLEMENT_JOB = "implement"
-# spec 095: the cycle leg's preflight and suite run in this credential-free
-# job (same runner and image), the retry leg's still in the implement job.
+# spec 145: the escalation retry's agent runs in a job of its own.
+RETRY_JOB = "implement-retry"
+# specs 095 and 145: each leg's preflight and suite run in a credential-free
+# job of its own (same runner and image).
 GATE_SUITE_JOB = "gate-suite-implement-cycle"
-# spec 133: the cycle-start preflight's shell lives in the shared prepare
+RETRY_GATE_SUITE_JOB = "gate-suite-implement-retry"
+# spec 133: the preflight's shell lives in the shared prepare
 # composite; the job step of this name calls it, and the text this gate runs
 # is the composite's preflight step with its leg placeholder filled in.
 PREPARE_COMPOSITE = ".github/actions/wing-commander-gate-suite-prepare/action.yml"
 PREPARE_USES = "wing-commander-gate-suite-prepare"
 PREFLIGHT_STEPS = ("Prepare the gate suite (cycle)",
-                   "Preflight: gate-suite prerequisites (retry)")
+                   "Prepare the gate suite (retry)")
 # The job each preflight step lives in.
-PREFLIGHT_JOBS = {PREFLIGHT_STEPS[0]: GATE_SUITE_JOB, PREFLIGHT_STEPS[1]: IMPLEMENT_JOB}
+PREFLIGHT_JOBS = {PREFLIGHT_STEPS[0]: GATE_SUITE_JOB, PREFLIGHT_STEPS[1]: RETRY_GATE_SUITE_JOB}
 AGENT_STEPS = ("Implement and converge (cycle)",
                "Implement and converge (retry at escalation model)")
 # The agent prompt's lint-tool sentence: every `backticked` command between
@@ -109,7 +112,9 @@ LINT_SENTENCE = ("Where the list above includes them:", "Lint the files")
 # step (per job) -- not taken from the image, so stubbed / not required here.
 # The install's one home is the composite each step uses.
 JOB_INSTALLED = {"actionlint": {IMPLEMENT_JOB: "Install actionlint for the agent",
-                                GATE_SUITE_JOB: "Install actionlint for the gate suite"}}
+                                RETRY_JOB: "Install actionlint for the agent",
+                                GATE_SUITE_JOB: "Install actionlint for the gate suite",
+                                RETRY_GATE_SUITE_JOB: "Install actionlint for the gate suite"}}
 JOB_INSTALLED_COMPOSITE = {"actionlint": "wing-commander-install-actionlint"}
 # The implement prompt's gate-suite paragraph names the suite command; the
 # interpreter word in front of the script is a command the agent will run.
@@ -302,7 +307,8 @@ def _optout_sites(node, path=()):
 # container, so it carries the same opt-out.
 POST_GATE_SUITE_JOB = "gate-suite-implement-post"
 ALLOWED_OPTOUTS = tuple(("jobs", job, "container", "env", DOCKERLESS_ENV)
-                        for job in (IMPLEMENT_JOB, GATE_SUITE_JOB, POST_GATE_SUITE_JOB))
+                        for job in (IMPLEMENT_JOB, GATE_SUITE_JOB, RETRY_JOB,
+                                    RETRY_GATE_SUITE_JOB, POST_GATE_SUITE_JOB))
 
 
 def stray_optouts(root="."):
@@ -365,12 +371,14 @@ def read_implement_subject(root=".", wf=None, prepare_run=None):
         with io.open(os.path.join(root, IMPLEMENT_WORKFLOW), encoding="utf-8") as fh:
             wf = yaml.safe_load(fh) or {}
     jobs = wf.get("jobs") or {}
-    job = jobs.get(IMPLEMENT_JOB) or {}
-    steps = job.get("steps") or []
-    by_name = {(st or {}).get("name"): (st or {}) for st in steps}
+    # The summary and agent steps, by name, from the two agent jobs; a name
+    # both jobs carry (setup steps) is never looked up here.
+    by_name = {(st or {}).get("name"): (st or {})
+               for job_id in (IMPLEMENT_JOB, RETRY_JOB)
+               for st in (jobs.get(job_id) or {}).get("steps") or []}
     wf_run = (wf.get("defaults") or {}).get("run") or {}
     preflights = {}
-    for job_id in (IMPLEMENT_JOB, GATE_SUITE_JOB):
+    for job_id in (IMPLEMENT_JOB, GATE_SUITE_JOB, RETRY_JOB, RETRY_GATE_SUITE_JOB):
         this = jobs.get(job_id) or {}
         container = this.get("container")
         container_env = container.get("env") if isinstance(container, dict) else None
@@ -985,7 +993,7 @@ def _static_self_test():
                   DOCKERLESS_ENV))
 
     def step_shell(wf):
-        st = next(st for st in wf["jobs"][IMPLEMENT_JOB]["steps"]
+        st = next(st for st in wf["jobs"][RETRY_GATE_SUITE_JOB]["steps"]
                   if st.get("name") == PREFLIGHT_STEPS[1])
         st["shell"] = "bash"
     cases.append(("a shell: key on the preflight", step_shell, PREFLIGHT_STEPS[1]))
@@ -995,7 +1003,7 @@ def _static_self_test():
     cases.append(("a changed default shell", default_shell, PREFLIGHT_STEPS[0]))
 
     def default_wd(wf):
-        wf["jobs"][IMPLEMENT_JOB].setdefault("defaults", {}).setdefault("run", {})[
+        wf["jobs"][RETRY_GATE_SUITE_JOB].setdefault("defaults", {}).setdefault("run", {})[
             "working-directory"] = "target"
     cases.append(("a job default working-directory", default_wd, PREFLIGHT_STEPS[1]))
 
@@ -1017,15 +1025,22 @@ def _static_self_test():
     cases.append(("an expression-valued container env", env_expression, DOCKERLESS_ENV))
 
     def late_install(wf):
-        steps = wf["jobs"][IMPLEMENT_JOB]["steps"]
+        steps = wf["jobs"][RETRY_GATE_SUITE_JOB]["steps"]
         i = next(i for i, st in enumerate(steps)
-                 if st.get("name") == JOB_INSTALLED["actionlint"][IMPLEMENT_JOB])
+                 if st.get("name") == JOB_INSTALLED["actionlint"][RETRY_GATE_SUITE_JOB])
         steps.append(steps.pop(i))
-    cases.append(("the actionlint install moved after the preflight", late_install,
-                  JOB_INSTALLED["actionlint"][IMPLEMENT_JOB]))
+    cases.append(("the retry gate job's actionlint install moved after its preflight",
+                  late_install, RETRY_GATE_SUITE_JOB))
+
+    def agent_no_install(wf):
+        steps = wf["jobs"][RETRY_JOB]["steps"]
+        steps[:] = [st for st in steps
+                    if st.get("name") != JOB_INSTALLED["actionlint"][RETRY_JOB]]
+    cases.append(("the retry agent job's actionlint install dropped", agent_no_install,
+                  RETRY_JOB))
 
     def no_suite_command(wf):
-        st = next(st for st in wf["jobs"][IMPLEMENT_JOB]["steps"]
+        st = next(st for st in wf["jobs"][RETRY_JOB]["steps"]
                   if st.get("name") == SUMMARY_STEPS[1])
         st["run"] = st["run"].replace(".github/scripts/run-local-gates.py", "the suite")
     cases.append(("the suite command dropped from a prompt paragraph",
@@ -1067,7 +1082,7 @@ def _static_self_test():
         if not any("jobs.other" in g for g in got) or any(
                 any(".".join(a) in g for a in ALLOWED_OPTOUTS) for g in got):
             problems.append(f"within implement.yml, only the implement job's container "
-                            f"env was not the one site allowed; got: {got}")
+                            f"env was not the one site of this fixture allowed; got: {got}")
     finally:
         shutil.rmtree(stray, ignore_errors=True)
     with io.open(IMPLEMENT_WORKFLOW, encoding="utf-8") as fh:
@@ -1159,7 +1174,7 @@ def self_test():
             if not (req and "jq" in req[0]):
                 problems.append(f"a Dockerfile that stopped installing jq was NOT "
                                  f"detected as missing jq; got: {got}")
-            pre = [g for g in got if "Preflight: gate-suite prerequisites" in g]
+            pre = [g for g in got if any(repr(n) + " step" in g for n in PREFLIGHT_STEPS)]
             if not pre or not all("pyyaml" in g for g in pre):
                 problems.append(f"a Dockerfile that stopped installing python3-yaml "
                                  f"was NOT failed by the implement preflight "

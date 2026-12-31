@@ -184,10 +184,11 @@ authenticated remote is refreshed in place — clearing the stale
 wrote, and from v6 the `includeIf` that pulls it in from `$RUNNER_TEMP` (that header, not the remote URL, is what git's http transport
 actually authenticates with) and re-embedding the fresh token in the remote
 URL — rather than a second `actions/checkout`, so a refresh can never
-disturb an agent's possibly-uncommitted working tree. `implement.yml`'s three sequential agent
-steps (cycle, retry, progress) each get their own independent refresh
-immediately after them, so `WC_BOT_TOKEN` always names the most recent mint
-regardless of which agent step most recently ran.
+disturb an agent's possibly-uncommitted working tree. `implement.yml`'s cycle
+and retry agents need none of this: their jobs hold the model credential and a
+read-only token, they commit locally, and a publish job of their own
+(`implement-publish`, `implement-retry-publish`) mints a token, checks the
+commits and pushes them (spec 145). Only its progress step refreshes.
 
 The re-mint, the remote refresh, and the durable "did the agent step run"
 signal each live in their own shared composite under `.github/actions/`
@@ -1369,7 +1370,8 @@ special standing. A
 `resolve-model` pre-job mirrors `wing-commander-5-implement.yml`'s tiering
 (`WING_COMMANDER_PR_CONVERSATION_MODEL`, `model:opus` label escalation).
 
-**Design** — two jobs, `classify-and-announce → act`:
+**Design** — `classify-and-announce`, then for each classification
+`act-pre → act → act-publish`, or `act-pre → act-stop` for a `stop`:
 - `classify-and-announce` — read-only beyond posting replies. Confirms the
   PR is an implementation PR this stage acts on (`spec/NNN-slug → default
   branch`, never a draft-spec/plan/tasks branch); re-checks the stage-level
@@ -1383,21 +1385,39 @@ special standing. A
   whether each classification requires propose-and-confirm, from a
   repository-configured category list; one `IntentAnnouncement` per
   classification is posted to the PR (and, when the planned action is itself
-  out-of-PR, to the lifecycle issue too) before `act` can start — `act`'s
-  `environment:` binding cannot begin evaluating until this job completes,
+  out-of-PR, to the lifecycle issue too) before any later job can start,
   so intent is structurally guaranteed to precede any mutation.
-- `act` — one matrix leg per classification (`max-parallel: 1`, since two
+- `act-pre` — one matrix leg per classification, with the App token and no
+  agent: the relayed-request risk-confirmation check (a maintainer relaying
+  a non-maintainer's risky ask needs an explicit accept first), the leg's
+  route, and the name of the branch a spin-off's commits go to. It hands the
+  leg on as an artifact.
+- `act` — the agent, one leg at a time, holding the model credential and the
+  job's own token at `contents: read`, `issues: write` and
+  `pull-requests: write`: no App token (spec 145, FR-006/FR-016). Every route
+  shares one bounded agent step. It edits files, commits locally on the
+  branch the stage cut for it, and may comment on the PR or issue (not on a
+  leg held for confirmation); it holds no tool that pushes, opens a pull
+  request, files an issue, labels, merges, approves or closes. Its commits
+  leave as a git bundle and its result as an artifact.
+- `act-publish` — the leg's writes, with the App token and no agent: it
+  checks the bundle, pushes the spin-off's branch, opens the pull request or
+  files the issue from the classified draft, labels, commits a fold, and
+  replies. Each leg is independently bound to a confirmation environment
+  (empty name = true no-op, reusing `specs/031-stage-environment-binding`'s
+  verified binding contract). `max-parallel: 1`, since two
   legs from the same comment could both want to fold into `tasks.md`/
   `spec-meta.json` and would race each other's push; legs are ordered
   non-confirm-gated first, because that single slot is held by any leg
   waiting on an approval — which is what lets in-PR actions finish
-  immediately while an out-of-PR sibling waits), each independently
-  bound to a confirmation environment (empty name = true no-op, reusing
-  `specs/031-stage-environment-binding`'s verified binding contract) and
-  gated by a relayed-request risk-confirmation check (a maintainer relaying
-  a non-maintainer's risky ask needs an explicit accept first). Every route
-  shares one bounded, broad-but-not-unlimited agent step (no merge/approve/
-  close tool in its allowlist — this stage can never merge its own PR):
+  immediately while an out-of-PR sibling waits. The binding is here and not
+  on `act` because GitHub starts a job only when the whole matrix it needs
+  has finished: one held `act` leg would hold back every other leg's
+  publishing.
+- `act-stop` — a `stop` leg, with `actions: write` and no agent, outside the
+  review's concurrency group so it never waits for the run it cancels.
+
+What each route does across those jobs:
   `in-scope-change` (and a `new-functionality` request folded into the
   current spec) appends a `## Maintainer Feedback` section to `tasks.md`,
   advances `spec-meta.json.stage` back to `"implement"`, and dispatches the

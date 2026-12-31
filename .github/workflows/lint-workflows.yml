@@ -794,11 +794,13 @@ jobs:
           # verbatim-forwarding check below is skipped for it, and only for
           # the exact (file, job) pair named here.
           EXCEPTIONS = {
-              ("pr-conversation.yml", "act"): (
+              **{("pr-conversation.yml", jname): (
                   "FR-020 gives each matrix leg its own per-classification "
                   "confirm gate (matrix['confirm-environment']), computed by "
                   "classify-and-announce — not the stage-wide environment "
-                  "input. Splitting confirm-gating into a prerequisite job "
+                  "input. act-stop and act-publish are the two jobs that act "
+                  "on a leg (spec 145), so each carries it. "
+                  "Splitting confirm-gating into a prerequisite job "
                   "would force every leg to wait on every sibling leg's "
                   "approval, breaking that per-leg independence (verified by "
                   "specs/033-pr-conversation-commands/tasks.md T032). Only "
@@ -806,7 +808,7 @@ jobs:
                   "also forward inputs.environment/"
                   "inputs.environment-deployment verbatim. "
                   "specs/033-pr-conversation-commands/tasks.md T044."
-              ),
+              ) for jname in ("act-stop", "act-publish")},
           }
 
           # Assembled rather than written out: Actions expands expression
@@ -893,7 +895,7 @@ jobs:
                       # that needs no token scopes and writes nothing.
                       # docs/adoption.md "Deployment environments" documents
                       # it as the second registered exception, beside
-                      # pr-conversation.act.
+                      # pr-conversation.act-publish.
                       #
                       # Asserted in the deviating direction rather than
                       # merely skipped: an exemption that only ever says
@@ -925,6 +927,9 @@ jobs:
                           # specs/133-post-agent-gate-verdict: the same shape,
                           # the full suite after the agent.
                           ("implement.yml", "gate-suite-implement-post"),
+                          # specs/145-contain-implement-retry-chain: the
+                          # same shape, the retry leg's suite.
+                          ("implement.yml", "gate-suite-implement-retry"),
                           # The Spec Kit updater's verify job runs the
                           # prepared candidate's own .specify/scripts
                           # holding `contents: read` and no App token, so
@@ -937,7 +942,16 @@ jobs:
                           # environment secrets included.
                           ("auto-update-spec-kit.yml", "prepare-candidate"),
                           ("auto-update-spec-kit.yml", "e2e-scaffold"),
-                          ("auto-update-spec-kit.yml", "e2e-agent")):
+                          ("auto-update-spec-kit.yml", "e2e-agent"),
+                          # specs/145-contain-implement-retry-chain: act-pre
+                          # and act prepare a leg and run its agent, one matrix
+                          # leg each. Nothing they make leaves the run before
+                          # act-publish, which carries the leg's confirmation;
+                          # a stage-wide binding here would put an approval
+                          # before every leg, which FR-020 rules out, and give
+                          # the agent that environment's secrets.
+                          ("pr-conversation.yml", "act-pre"),
+                          ("pr-conversation.yml", "act")):
                       # (canonical copy: credential-free-unbound; do not condense)
                       # specs/095-agent-code-credential-containment: the
                       # credential-free job that runs the spec branch's gate
@@ -952,16 +966,17 @@ jobs:
                       # call for a job that writes nothing. The job that
                       # acts on its result -- implement, or the updater's
                       # act -- stays bound. docs/adoption.md lists the
-                      # implement jobs as the third registered exception and
-                      # those four updater jobs as the fourth. Asserted in the
+                      # implement jobs as the third registered exception,
+                      # those four updater jobs as the fourth and the two
+                      # pr-conversation jobs beside act-publish in the first. Asserted in the
                       # deviating direction, like verify-image-prerequisites
                       # above.
                       if "environment" in job:
                           print(f"::error file={f}::job '{jname}' "
                                 f"carries an environment: block. It is deliberately "
-                                f"unbound (specs/095): it runs code the pipeline did "
-                                f"not write and must hold no credential, environment "
-                                f"secrets included. Remove the block, or change this gate and "
+                                f"unbound (specs/095, specs/145): it runs code the pipeline did "
+                                f"not write, or prepares for the job that does, and must hold "
+                                f"no environment secret. Remove the block, or change this gate and "
                                 f"docs/adoption.md's registered-exception list "
                                 f"together.")
                           failures += 1
@@ -2502,6 +2517,7 @@ jobs:
           # named with the script that defines it.
           SHARED_SHELL_FUNCTIONS = {
               "wc_harden_git_env",  # _shared/git-push-hardening.sh (spec 095)
+              "wc_harden_git_job",  # _shared/git-push-hardening.sh (spec 145)
               "wc_push_from_shim",  # _shared/git-push-hardening.sh (spec 095)
               "wc_current_branch",  # _shared/git-push-hardening.sh (spec 095)
               "kv",                 # _shared/kv.sh (read-spec-meta.sh sources it)
@@ -4920,10 +4936,10 @@ jobs:
       # with a planted pre-push hook and a planted insteadOf rewrite.
       # Numbered 150, not 142: 141-146 were taken by spec 110's PR #982 and
       # 147-148 by spec 112's PR #1003.
-      - name: "Gate 150 — covered pushes use the hardened-push composite, and a planted hook or insteadOf cannot steer it"
+      - name: "Gate 150 — covered pushes use the hardened-push composite, a planted hook or insteadOf cannot steer it, and the split stages' publish jobs harden every git call"
         if: "!cancelled()"
         run: python3 .github/scripts/verify-hardened-push.py
-      - name: "Gate 150 self-test — a raw push, a pasted idiom, a planted hook and a planted insteadOf each fail"
+      - name: "Gate 150 self-test — a raw push, a pasted idiom, a planted hook, a planted insteadOf and a git call outside the job hardening each fail"
         if: "!cancelled()"
         run: python3 .github/scripts/verify-hardened-push.py --self-test
 
@@ -5394,7 +5410,7 @@ jobs:
         run: python3 .github/scripts/verify-zizmor.py --self-test
       # Gate 194 — every credential-free gate-suite job (board-loop's
       # gate-suite-fix and gate-suite-review-fixup, implement's
-      # gate-suite-implement-cycle and gate-suite-implement-post) installs
+      # gate-suite-implement-cycle, -retry and -post) installs
       # the pinned zizmor through wing-commander-install-zizmor, from its
       # trusted copy, continue-on-error, before the suite, never setting
       # WING_COMMANDER_REQUIRE_ZIZMOR; the composite passes the pin beside
@@ -5477,10 +5493,10 @@ jobs:
       # Bash(*proc/*) through the tool-args composite. Runs the shipped
       # compose step to prove the denies survive an override.
       # Numbered 181: open PRs #1271, #1272 and #1296 claim 177 to 179.
-      - name: Gate 181 — read-only agent steps do not inherit the App token, and every agent step is denied /proc
+      - name: Gate 181 — read-only agent steps do not inherit the App token, every agent step is denied /proc, and the contained agent jobs hold no credential beyond their set
         if: "!cancelled()"
         run: python3 .github/scripts/verify-agent-credential-scrub.py
-      - name: Gate 181 self-test — a removed or App-valued override, the App token under another env name, a missing github_token, a non-tool-args deny source, a hand list without /proc, a stale exemption and each composite deny removed each fail
+      - name: Gate 181 self-test — a removed or App-valued override, the App token under another env name, a missing github_token, a non-tool-args deny source, a hand list without /proc, a stale exemption, each composite deny removed and each credential or grant outside a contained job's set each fail
         if: "!cancelled()"
         run: python3 .github/scripts/verify-agent-credential-scrub.py --self-test
       # Gate 182 — #889: a PR title, body or commit message that uses a

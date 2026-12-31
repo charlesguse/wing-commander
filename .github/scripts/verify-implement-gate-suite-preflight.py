@@ -36,8 +36,19 @@ fail-closed) and keeps the summary step. The verdict is read exactly when
 the gate job said the suite was ready (it was started), so a suite that
 crashed or hung reads red; outputs the gate job never set (it ended before
 its preflight) read as a named missing prerequisite -- a skip, never green
-and never a red suite the agent would chase. The retry leg is unchanged (its containment is a
-recorded deferral, wc_gate_suite_sites.EXEMPT_GATE_SUITE_SITES).
+and never a red suite the agent would chase. Spec 145 moved the retry leg the
+same way: gate-suite-implement-retry (RETRY_GATE_JOB) runs its suite, only
+when implement-publish says a retry is due, and implement-retry reads the
+verdict -- also when the gate job did not succeed, so a lost verdict reads
+red there.
+
+Spec 145 FR-012: a configured suite missing a prerequisite gives a fail
+verdict, one escalation carrying the stop marker and no next dispatch; the
+next automatic cycle no-ops at the idempotency guard, a manual dispatch
+clears the stop, and a repository with no suite still converges on tasks
+alone. stop_suite() EXECUTES those steps (the implement job's stop check,
+guard and clear, implement-dispatch's decide and dispatch) with a gh stub,
+and STOP_MUTATIONS revert each rule.
 
 This harness EXECUTES the shipped preflight, summary and cycle-outcome steps
 of both legs (cycle and retry) with wc_shell_harness.run_step, in a working
@@ -48,6 +59,7 @@ asserts the suite then fails.
 Usage: python3 .github/scripts/verify-implement-gate-suite-preflight.py
 Requires: bash, jq, pyyaml.
 """
+import copy
 import json
 import os
 import shutil
@@ -61,8 +73,16 @@ from wc_shell_harness import (ensure_jq, find_job, resolve_bash, run_step,  # no
 WORKFLOW = ".github/workflows/implement.yml"
 WRAPPER = ".github/workflows/wing-commander-5-implement.yml"
 JOB = "implement"
+# spec 145: the lifecycle guards run before the agent job and its commits,
+# read-back and retry-due decision come after it, each in a job of its own.
+PRE_JOB = "implement-pre"
+PUBLISH_JOB = "implement-publish"
 GATE_JOB = "gate-suite-implement-cycle"
 NEEDS = "needs.{0}.outputs.".format(GATE_JOB)
+RETRY_GATE_JOB = "gate-suite-implement-retry"
+RETRY_NEEDS = "needs.{0}.".format(RETRY_GATE_JOB)
+RETRY_JOB = "implement-retry"
+FINISH_JOB = "implement-finish"
 SCRIPT = ".github/scripts/run-local-gates.py"
 PREPARE = ".github/actions/wing-commander-gate-suite-prepare/action.yml"
 LEGS = ("cycle", "retry")
@@ -73,6 +93,10 @@ CLOSE = " }}"
 AGENT_STEP = {"cycle": "Implement and converge (cycle)",
               "retry": "Implement and converge (retry at escalation model)"}
 NO_SUITE = "skipped — no local gate suite in this repository"
+# The reasons contained-gate-suite.sh writes for a suite stopped at its
+# budget (Gate 155 drives the script itself).
+TIMEOUT_REASON = {"cycle": "gate suite did not finish within its time budget (1500s); stopped",
+                  "retry": "retry-leg suite exceeded its 25-minute budget (timeout); stopped"}
 
 BASH = None
 failures = []
@@ -110,19 +134,66 @@ def gate_outputs_ok(outs):
             and missing.endswith(" || " + MISSING_TAIL + CLOSE))
 
 
+RETRY_TOLERATED = ("Resolve pipeline ref", "Checkout pipeline repository (shared composite actions)",
+                   "Install actionlint for the gate suite", "Prepare the gate suite (retry)")
+PREPARED_REF = OPEN + "steps.prepare.outputs.ref" + CLOSE
+
+
+def retry_gate_problems(job):
+    """spec 145 T009: why gate-suite-implement-retry does not run the head's
+    own suite in a separate worktree with the writer from the trusted
+    checkout, as the cycle leg does ([] when it does)."""
+    problems = []
+    steps = [s for s in job.get("steps") or [] if isinstance(s, dict)]
+    first = steps[0] if steps else {}
+    with_ = first.get("with") or {}
+    if not (str(first.get("uses", "")).startswith("actions/checkout@")
+            and "ref" not in with_ and "repository" not in with_
+            and with_.get("persist-credentials") is False and with_.get("fetch-depth") == 0):
+        problems.append("the first step is not the trusted-commit checkout (no ref, full "
+                        "history, no credential kept)")
+    preps = [s for s in steps if "wing-commander-gate-suite-prepare" in str(s.get("uses", ""))]
+    if not (len(preps) == 1 and preps[0].get("id") == "prepare"
+            and (preps[0].get("with") or {}).get("leg") == "retry"):
+        problems.append("it does not prepare once through the shared composite with leg: retry")
+    if any("script-exists=" in str(s.get("run", "")) or "refusing to guess" in str(s.get("run", ""))
+           for s in steps):
+        problems.append("it carries an inline copy of the prepare composite's shell")
+    by_name = {s.get("name"): s for s in steps}
+    for name in RETRY_TOLERATED:
+        if (by_name.get(name) or {}).get("continue-on-error") is not True:
+            problems.append("its {0!r} is not tolerated, so a failure there skips the "
+                            "preflight".format(name))
+    inst = by_name.get("Install actionlint for the gate suite") or {}
+    if "hashFiles('.github/scripts/run-local-gates.py') != ''" not in str(inst.get("if", "")):
+        problems.append("it installs actionlint where there is no suite to run (#935)")
+    suites = [s for s in steps if "wing-commander-contained-gate-suite" in str(s.get("uses", ""))]
+    head = (suites[0].get("with") or {}).get("head-ref") if len(suites) == 1 else None
+    if head != PREPARED_REF:
+        problems.append("its suite does not gate the prepared spec branch (head-ref {0!r}), "
+                        "so the head is not checked out in a worktree of its own".format(head))
+    return problems
+
+
 def budget_fits(step_min, budget):
     """The composite's suite budget leaves its step timeout room for
     timeout's 60-second kill grace plus the checkout and upload around it."""
     return str(budget).isdigit() and 0 < int(budget) and int(budget) + 3 <= step_min
 
 
-TIER_DUE = ("(steps.effective-model.outputs.model != inputs.escalation-model || "
+def job_fits(job_min, step_min):
+    """A fixed job timeout (an int, never an expression) above the step's."""
+    return (isinstance(job_min, int) and not isinstance(job_min, bool)
+            and isinstance(step_min, int) and job_min > step_min)
+
+
+TIER_DUE = ("(needs.implement-pre.outputs.model != inputs.escalation-model || "
             "steps.outcome.outputs.built-nothing == 'true')")
 
 
 def due_only(cond):
-    """The retry suite's if: is a pure conjunction carrying the retry
-    agent's own ok/escalation-model conditions, so no || can let the suite
+    """The retry-due step's if: is a pure conjunction carrying the retry
+    own ok/escalation-model conditions, so no || can let the suite
     run on a converged cycle. The one || allowed is the tier condition's own
     parenthesised pair: a cycle that built nothing is retried on any tier."""
     rest = cond.replace(TIER_DUE, "TIER_DUE", 1)
@@ -321,7 +392,211 @@ def suite(leg, steps, quiet=False):
     ck("no suite script: the cycle-outcome artifact records skipped, never fail",
        got.get("gate-suite-outcome") == "skipped" and got.get("gate-suite-first-failure") is None,
        "rc={0} artifact={1!r}\n{2}".format(rc, blob, out))
+
+    # spec 145 FR-008/T017: a suite stopped at its budget is a fail verdict
+    # whose reason names the timeout; the watchdog record keeps both, never
+    # folding it into skipped.
+    stopped = TIMEOUT_REASON[leg]
+    rc, out, o, _s, files = run_plain(record, {"CONVERGED": "false", "HANDOFF": "",
+                                               "GATE_OUTCOME": "fail", "FIRST_FAILURE": stopped})
+    blob = files.get("wing-commander-cycle-outcome-{0}.json".format(leg), "")
+    try:
+        got = json.loads(blob)
+    except ValueError:
+        got = {}
+    ck("a timed-out suite: the cycle-outcome artifact records fail with the timeout reason, "
+       "never skipped",
+       got.get("gate-suite-outcome") == "fail" and got.get("gate-suite-first-failure") == stopped,
+       "rc={0} artifact={1!r}\n{2}".format(rc, blob, out))
     return failed
+
+
+# spec 145 FR-012 (data-model.md "Stop marker"): a configured suite missing a
+# prerequisite escalates once and stops; the next automatic cycle no-ops; a
+# manual dispatch clears the stop; a repository with no suite is unchanged.
+# The steps run for real, with a gh stub that logs its calls and answers
+# `gh api ... --jq F` by running jq F over STUB_COMMENTS.
+STOP_MARKER = "<!-- wing-commander:gate-suite-prerequisite-stop -->"
+CLEAR_MARKER = "<!-- wing-commander:gate-suite-prerequisite-stop-cleared -->"
+DISPATCH_JOB = "implement-dispatch"
+GH_STUB = """#!/bin/sh
+printf '%s\\n' "$*" >> "$GH_LOG"
+if [ "$1" = api ]; then
+  while [ $# -gt 0 ]; do
+    if [ "$1" = --jq ]; then shift; exec jq -r "$1" "$STUB_COMMENTS"; fi
+    shift
+  done
+fi
+exit 0
+"""
+DECIDE_ENV = {
+    "TASKS_CONVERGED": "true", "HANDOFF": "false", "ROUTED": "false", "ITERATION": "2",
+    "MAX": "5", "HEAD_SHA": "a" * 40, "POST_RESULT": "success", "SCRIPT_EXISTS": "true",
+    "READY": "true", "MISSING": "", "VERDICT_OUTCOME": "", "VERDICT_REASON": "",
+    "FIRST_FAILURE": "", "CYCLE_RESULT": "success", "CYCLE_SCRIPT_EXISTS": "true",
+    "CYCLE_READY": "true", "CYCLE_MISSING": "",
+}
+DISPATCH_ENV = {
+    "APP_TOKEN": "app", "DISPATCH_TOKEN": "gh", "SPEC_DIR": "specs/001-x", "ISSUE": "7",
+    "ITERATION": "2", "MAX": "5", "CONVERGED": "false", "PREREQ_STOP": "",
+    "PREREQ_MISSING": "", "TRUNCATED": "false", "TRUNCATED_COUNT": "", "HANDOFF": "false",
+    "ROUTED": "false", "REASON": "", "STALL_COMMENT": "", "CYCLE_OUTCOME": "",
+    "BUILDABLE_RETRY": "", "BUILDABLE_CYCLE": "", "TIER": "m", "REMAINING": "",
+    "SELF_WORKFLOW": "implement.yml", "NEXT_WORKFLOW": "finalize.yml", "COST_LINE": "",
+    "GITHUB_SERVER_URL": "https://example.invalid", "GITHUB_REPOSITORY": "o/r",
+    "GITHUB_RUN_ID": "1",
+}
+
+
+def run_with_gh(script, env, comments=(), suite_file=True):
+    """Run one step with the gh stub; -> (rc, output, outputs, summary, gh calls)."""
+    root = tempfile.mkdtemp(prefix="wc-prereq-stop-")
+    try:
+        work = os.path.join(root, "work")
+        os.makedirs(os.path.join(work, ".github", "scripts"))
+        if suite_file:
+            open(os.path.join(work, SCRIPT), "w").close()
+        runner_temp = os.path.join(root, "runner-temp")
+        os.makedirs(runner_temp)
+        bindir = os.path.join(root, "bin")
+        os.makedirs(bindir)
+        with open(os.path.join(bindir, "gh"), "w", newline="\n") as fh:
+            fh.write(GH_STUB)
+        os.chmod(os.path.join(bindir, "gh"), 0o755)
+        log = os.path.join(root, "gh.log")
+        data = os.path.join(root, "comments.json")
+        with open(data, "w", encoding="utf-8") as fh:
+            json.dump([{"user": {"type": t}, "body": b} for t, b in comments], fh)
+        full = dict(env)
+        full.update({"GH_LOG": log, "STUB_COMMENTS": data, "GH_TOKEN": "t", "GH_REPO": "o/r",
+                     "ISSUE_NUMBER": "7", "PATH": bindir + os.pathsep + os.environ["PATH"]})
+        rc, out, outputs, summary = run_step(BASH, script, work, full, runner_temp)
+        calls = open(log, encoding="utf-8").read() if os.path.exists(log) else ""
+        return rc, out, outputs, summary, calls
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def stop_suite(steps, quiet=False):
+    """Every FR-012 scenario; -> list of failed names."""
+    failed = []
+
+    def ck(name, cond, detail=""):
+        name = "(stop) " + name
+        if not cond:
+            failed.append(name)
+        if not quiet:
+            check(name, cond, detail)
+
+    def decide(**over):
+        suite_file = over.pop("_suite", True)
+        env = dict(DECIDE_ENV)
+        env.update(over)
+        return run_with_gh(steps["decide"], env, suite_file=suite_file)
+
+    def dispatch(**over):
+        env = dict(DISPATCH_ENV)
+        env.update(over)
+        return run_with_gh(steps["dispatch"], env)
+
+    # Configured suite, a prerequisite missing: fail verdict, one escalation, no dispatch.
+    rc, out, o, _s, _c = decide(READY="false", MISSING="pyyaml")
+    ck("configured suite missing pyyaml: the verdict is fail and the loop is told to stop",
+       rc == 0 and o.get("suite-outcome") == "fail" and o.get("prereq-stop") == "true"
+       and o.get("prereq-missing") == "pyyaml" and o.get("converged") == "false",
+       "rc={0} outputs={1}\n{2}".format(rc, o, out))
+    rc, out, o, _s, calls = dispatch(PREREQ_STOP="true", PREREQ_MISSING="pyyaml")
+    ck("configured suite missing pyyaml: one escalation carrying the stop marker, naming it, "
+       "and no cycle dispatched",
+       rc == 0 and calls.count("issue comment") == 1 and STOP_MARKER in calls
+       and "gate-suite prerequisite missing: pyyaml" in calls and "workflow run" not in calls,
+       "rc={0} calls={1!r}\n{2}".format(rc, calls, out))
+    rc, out, o, _s, _c = decide(TASKS_CONVERGED="false", POST_RESULT="skipped",
+                                SCRIPT_EXISTS="", READY="", CYCLE_READY="false",
+                                CYCLE_MISSING="pyyaml")
+    ck("cycle-start suite missing pyyaml, gate-run tasks left unchecked: the loop is told to stop",
+       rc == 0 and o.get("prereq-stop") == "true" and o.get("prereq-missing") == "pyyaml",
+       "rc={0} outputs={1}\n{2}".format(rc, o, out))
+
+    # The next automatic cycle no-ops while the stop stands.
+    stop = [("Bot", "older"), ("Bot", STOP_MARKER + "\nstopped"), ("User", CLEAR_MARKER)]
+    rc, out, o, _s, _c = run_with_gh(steps["check"], {"ACTOR": "github-actions[bot]"}, stop)
+    ck("second cycle, dispatched by a bot: the stop stands (a person quoting the clear marker "
+       "does not clear it)",
+       rc == 0 and o.get("standing") == "true" and o.get("clear") == "false",
+       "rc={0} outputs={1}\n{2}".format(rc, o, out))
+    guard_env = {"STAGE": "implement", "RECORDED": "2", "ITERATION": "3"}
+    rc, out, o, summary, _c = run_with_gh(steps["guard"], dict(guard_env, STOP_STANDING="true"))
+    ck("second cycle, dispatched by a bot: the idempotency guard no-ops it",
+       rc == 0 and o.get("skip") == "true" and "prerequisite stop stands" in summary,
+       "rc={0} outputs={1} summary={2!r}".format(rc, o, summary))
+
+    # A manual dispatch clears the stop.
+    rc, out, o, _s, _c = run_with_gh(steps["check"], {"ACTOR": "a-maintainer"}, stop)
+    ck("manual dispatch: the stop is cleared, not standing",
+       rc == 0 and o.get("standing") == "false" and o.get("clear") == "true",
+       "rc={0} outputs={1}\n{2}".format(rc, o, out))
+    rc, out, o, _s, _c = run_with_gh(steps["guard"], dict(guard_env, STOP_STANDING="false"))
+    ck("manual dispatch: the idempotency guard admits the cycle",
+       rc == 0 and o.get("skip") == "false", "rc={0} outputs={1}".format(rc, o))
+    rc, out, o, _s, calls = run_with_gh(steps["clear"], {"ISSUE": "7", "ACTOR": "a-maintainer"})
+    ck("manual dispatch: the clear marker is posted",
+       rc == 0 and CLEAR_MARKER in calls and "issue comment" in calls,
+       "rc={0} calls={1!r}".format(rc, calls))
+    cleared = stop + [("Bot", CLEAR_MARKER + "\ncleared")]
+    rc, out, o, _s, _c = run_with_gh(steps["check"], {"ACTOR": "github-actions[bot]"}, cleared)
+    ck("after the clear, an automatic dispatch runs again",
+       rc == 0 and o.get("standing") == "false" and o.get("clear") == "false",
+       "rc={0} outputs={1}\n{2}".format(rc, o, out))
+
+    # A repository with no suite is unchanged: converges on tasks alone.
+    rc, out, o, _s, _c = decide(SCRIPT_EXISTS="false", READY="false", CYCLE_SCRIPT_EXISTS="false",
+                                CYCLE_READY="false", _suite=False)
+    ck("no suite in the repository: tasks alone converge, never a prerequisite stop",
+       rc == 0 and o.get("converged") == "true" and "prereq-stop" not in o,
+       "rc={0} outputs={1}\n{2}".format(rc, o, out))
+    rc, out, o, _s, calls = dispatch(CONVERGED="true")
+    ck("no suite in the repository: finalize is dispatched as before, no stop marker",
+       rc == 0 and "workflow run finalize.yml" in calls and STOP_MARKER not in calls,
+       "rc={0} calls={1!r}".format(rc, calls))
+    return failed
+
+
+STOP_MUTATIONS = (
+    ("dispatch", "the stop branch removed: a missing prerequisite re-dispatches",
+     'elif [ "$PREREQ_STOP" = "true" ] && [ "$ITERATION" -lt "$MAX" ]; then',
+     'elif false; then'),
+    ("decide", "decide never sets prereq-stop",
+     'echo "prereq-stop=true" >> "$GITHUB_OUTPUT"', ':'),
+    ("decide", "the missing prerequisite reads as no verdict, not fail",
+     'outcome=fail; detail="gate-suite prerequisite missing:',
+     'outcome=none; detail="gate-suite prerequisite missing:'),
+    ("check", "a person's comment counts as the stop's clear",
+     'select(.user.type == "Bot")', 'select(true)'),
+    ("check", "a bot dispatch clears the stop",
+     "*'[bot]') standing=true ;;", "*'[nobody]') standing=true ;;"),
+    ("guard", "the guard ignores a standing stop",
+     'if [ "$STOP_STANDING" = "true" ]; then', 'if false; then'),
+    ("clear", "the clear posts no marker",
+     '"<!-- wing-commander:gate-suite-prerequisite-stop-cleared -->"', '""'),
+)
+
+
+def stop_steps():
+    impl = {(s or {}).get("id"): s for s in find_job(WORKFLOW, PRE_JOB).get("steps") or []}
+    disp = find_job(WORKFLOW, DISPATCH_JOB).get("steps") or []
+    disp_by_id = {(s or {}).get("id"): s for s in disp}
+    clear = next((s for s in find_job(WORKFLOW, PRE_JOB).get("steps") or []
+                  if (s or {}).get("name") == "Clear the gate-suite prerequisite stop "
+                  "(manual dispatch)"), None)
+    found = {"check": impl.get("prereq-stop"), "guard": impl.get("guard"), "clear": clear,
+             "decide": disp_by_id.get("decide"), "dispatch": disp_by_id.get("dispatch-next")}
+    for key, st in found.items():
+        if not st or "run" not in st:
+            sys.exit("::error file={0}::no {1!r} step for the prerequisite stop. If it was "
+                     "renamed, update the workflow and this harness together.".format(
+                         WORKFLOW, key))
+    return {k: str(v["run"]) for k, v in found.items()}
 
 
 MUTATIONS = (
@@ -341,16 +616,17 @@ MUTATIONS = (
     ("summary", "a red suite with no failure line leaves the summary blank",
      '${{FIRST_FAILURE:-none recorded (the suite step ended without a result; it may have timed out)}}',
      '$FIRST_FAILURE'),
+    ("record", "a fail verdict (a timed-out suite) is recorded as skipped (#1368)",
+     "pass|fail) : ;;", "pass) : ;;"),
     ("preflight", "the preflight stops emitting its missing output",
      'echo "missing=${{missing# }}" >> "$GITHUB_OUTPUT"\n', ''),
 )
 
 
-def load_prepare():
-    """The shared prepare composite's steps by id (the cycle-start and the
-    post-agent gate jobs both call it; spec 133 FR-011). Its run text is
-    returned with the leg placeholder filled in as `cycle`, so it compares
-    with the retry leg's inline copy exactly as the inline cycle copy did."""
+def load_prepare(leg="cycle"):
+    """The shared prepare composite's steps by id (every implement gate job
+    calls it; spec 133 FR-011), its run text with the leg placeholder
+    filled in."""
     import yaml
     with open(PREPARE, encoding="utf-8") as fh:
         doc = yaml.safe_load(fh)
@@ -358,7 +634,7 @@ def load_prepare():
     for s in (doc.get("runs") or {}).get("steps") or []:
         s = dict(s)
         if "run" in s:
-            s["run"] = s["run"].replace("$LEG", "cycle")
+            s["run"] = s["run"].replace("$LEG", leg)
         steps[s.get("id")] = s
     return steps
 
@@ -414,7 +690,9 @@ def main():
           "steps={0}".format([(s or {}).get("name") for s in gate_job.get("steps") or []]))
     # The cycle job and the post-agent job export the same output shape
     # (implement.yml: "Same shape as gate-suite-implement-cycle's outputs").
-    for gj_name, gj in ((GATE_JOB, gate_job), (POST_GATE_JOB, find_job(WORKFLOW, POST_GATE_JOB))):
+    retry_gate_job = find_job(WORKFLOW, RETRY_GATE_JOB)
+    for gj_name, gj in ((GATE_JOB, gate_job), (RETRY_GATE_JOB, retry_gate_job),
+                        (POST_GATE_JOB, find_job(WORKFLOW, POST_GATE_JOB))):
         outs = gj.get("outputs") or {}
         check("(cycle) {0} exports the preflight's script-exists, and ready/missing only "
               "with the pipeline checked out, a refused prepare named".format(gj_name),
@@ -476,31 +754,110 @@ def main():
           "timeout-minutes={0!r} suite-timeout-minutes={1!r}".format(step_min, budget))
     check("(gate) a suite budget one minute under the step timeout is refused",
           not budget_fits(30, "29") and budget_fits(30, "25") and not budget_fits(30, "0"), "")
-    retry_step = by_id.get("gate-suite-retry") or {}
-    check("(retry) the retry suite step allows at least 30 minutes",
-          isinstance(retry_step.get("timeout-minutes"), int)
-          and retry_step.get("timeout-minutes") >= 30,
-          "timeout-minutes={0!r}".format(retry_step.get("timeout-minutes")))
-    retry_if = str(retry_step.get("if", ""))
-    check("(retry) the retry suite runs only when the retry agent is due, never on a "
-          "converged cycle",
+    # spec 145: the retry leg's suite is contained the same way.
+    retry_job = find_job(WORKFLOW, RETRY_JOB)
+    retry_steps = retry_job.get("steps") or []
+    retry_by_id = {(s or {}).get("id"): s for s in retry_steps}
+    retry_suites = [s for s in retry_gate_job.get("steps") or []
+                    if "wing-commander-contained-gate-suite" in str((s or {}).get("uses", ""))]
+    check("(retry) {0} runs the suite through the contained composite, only when ready".format(
+              RETRY_GATE_JOB),
+          len(retry_suites) == 1
+          and str(retry_suites[0].get("if", "")) == ("steps.prepare.outputs.ready == 'true'"
+                                                     " && steps.pipeline-checkout.outcome == 'success'")
+          and (retry_suites[0].get("with") or {}).get("site") == "implement-retry",
+          "steps={0}".format(retry_suites))
+    got = retry_gate_problems(retry_gate_job)
+    check("(retry) {0} runs the head's own suite in a separate worktree, its writer from the "
+          "trusted checkout".format(RETRY_GATE_JOB), not got, "; ".join(got))
+    # The predicate's own self-test: each way back to an unsafe shape is refused.
+    def _step(j, pred):
+        return next(s for s in j["steps"] if pred(s))
+
+    def _named(name):
+        return lambda j: _step(j, lambda s: s.get("name") == name)
+
+    def _suite(j):
+        return _step(j, lambda s: "wing-commander-contained-gate-suite" in str(s.get("uses", "")))
+
+    retry_mutations = (
+        ("the checkout keeps its credential",
+         lambda j: j["steps"][0]["with"].update({"persist-credentials": True}), "trusted-commit"),
+        ("the checkout takes the agent's branch instead of the trusted commit",
+         lambda j: j["steps"][0]["with"].update({"ref": "spec/x"}), "trusted-commit"),
+        ("the checkout is shallow, so origin/<spec branch> is absent",
+         lambda j: j["steps"][0]["with"].pop("fetch-depth"), "trusted-commit"),
+        ("prepare runs for the cycle leg",
+         lambda j: _step(j, lambda s: s.get("id") == "prepare")["with"].update({"leg": "cycle"}),
+         "leg: retry"),
+        ("an inline copy of the preflight's shell",
+         lambda j: j["steps"].append({"run": 'echo "script-exists=true" >> "$GITHUB_OUTPUT"\n'}),
+         "inline copy"),
+        ("a failed pipeline checkout skips the preflight",
+         lambda j: _named("Checkout pipeline repository (shared composite actions)")(j).pop(
+             "continue-on-error"), "not tolerated"),
+        ("actionlint installed where there is no suite",
+         lambda j: _named("Install actionlint for the gate suite")(j).update(
+             {"if": "steps.pipeline-checkout.outcome == 'success'"}), "#935"),
+        ("the suite gates a bundle instead of the prepared branch",
+         lambda j: _suite(j)["with"].pop("head-ref"), "worktree of its own"),
+    )
+    for name, mutate, expect in retry_mutations:
+        bad = copy.deepcopy(retry_gate_job)
+        mutate(bad)
+        got = retry_gate_problems(bad)
+        check("(gate) retry mutation caught: {0}".format(name),
+              any(expect in p for p in got), "problems={0}".format(got))
+    retry_suite = retry_suites[0] if retry_suites else {}
+    retry_budget = str((retry_suite.get("with") or {}).get("suite-timeout-minutes", ""))
+    retry_min = retry_suite.get("timeout-minutes")
+    check("(retry) the retry suite step allows at least 30 minutes, with the suite budget under it",
+          isinstance(retry_min, int) and retry_min >= 30 and budget_fits(retry_min, retry_budget),
+          "timeout-minutes={0!r} suite-timeout-minutes={1!r}".format(retry_min, retry_budget))
+    # spec 145 FR-008: the retry leg's budget is fixed and below its job's
+    # timeout, so a slow suite is a named fail, never a cancelled job.
+    job_min = retry_gate_job.get("timeout-minutes")
+    check("(retry) {0}'s job timeout-minutes is fixed and above its suite step's".format(
+              RETRY_GATE_JOB),
+          job_fits(job_min, retry_min),
+          "job timeout-minutes={0!r} step={1!r}".format(job_min, retry_min))
+    check("(gate) a retry job timeout at or below its step's, or computed, is refused",
+          job_fits(45, 30) and not job_fits(30, 30) and not job_fits(None, 30)
+          and not job_fits("${{ inputs.x }}", 30), "")
+    publish_job = find_job(WORKFLOW, PUBLISH_JOB)
+    publish_steps = publish_job.get("steps") or []
+    publish_by_id = {(s or {}).get("id"): s for s in publish_steps}
+    retry_if = str((publish_by_id.get("retry-base") or {}).get("if", ""))
+    check("(retry) a retry is due only after a failed cycle, never a converged one",
           due_only(retry_if), "if={0}".format(retry_if))
-    check("(gate) a retry suite if: that ORs in the retry conditions is refused",
+    check("(gate) a retry-due if: that ORs in the retry conditions is refused",
           not due_only("a == 'true' || steps.outcome.outputs.ok == 'false' && "
                        + TIER_DUE)
           and due_only(retry_if), "")
-    ids = [(s or {}).get("id") for s in steps]
-    uses = {(s or {}).get("id"): str((s or {}).get("uses", "")) for s in steps}
-    order = [i for i in ("gate-suite-retry", "reestablish-pre-retry", "refresh-remote-pre-retry",
-                         "retry") if i in ids]
-    check("(retry) the App token is re-minted and the remote refreshed after the retry suite, "
-          "before the retry agent",
-          order == ["gate-suite-retry", "reestablish-pre-retry", "refresh-remote-pre-retry",
-                    "retry"]
-          and [ids.index(i) for i in order] == sorted(ids.index(i) for i in order)
-          and uses.get("reestablish-pre-retry", "").endswith("/wing-commander-context")
-          and uses.get("refresh-remote-pre-retry", "").endswith("/wing-commander-refresh-remote"),
-          "order={0}".format(order))
+    due = "needs.implement-publish.outputs.retry-base-sha != ''"
+    for name, j in ((RETRY_GATE_JOB, retry_gate_job), (RETRY_JOB, retry_job)):
+        cond = str(j.get("if", ""))
+        check("(retry) {0} runs only when {1} says a retry is due".format(name, PUBLISH_JOB),
+              "||" not in cond and due in cond and PUBLISH_JOB in (j.get("needs") or []),
+              "if={0}".format(cond))
+    check("(retry) {0} exports the retry-due step's head as retry-base-sha".format(PUBLISH_JOB),
+          (publish_job.get("outputs") or {}).get("retry-base-sha")
+          == OPEN + "steps.retry-base.outputs.base-sha" + CLOSE,
+          "outputs={0}".format((publish_job.get("outputs") or {}).get("retry-base-sha")))
+    check("(retry) {0} waits for {1}".format(RETRY_JOB, RETRY_GATE_JOB),
+          RETRY_GATE_JOB in (retry_job.get("needs") or []), "needs={0}".format(retry_job.get("needs")))
+    retry_reader = retry_by_id.get("gate-suite-retry") or {}
+    check("(retry) {0} reads the verdict for its own starting head through "
+          "wing-commander-gate-verdict".format(RETRY_JOB),
+          "wing-commander-gate-verdict" in str(retry_reader.get("uses", ""))
+          and (retry_reader.get("with") or {}).get("site") == "implement-retry"
+          and (retry_reader.get("with") or {}).get("expected-head-sha")
+          == OPEN + "steps.retry-base.outputs.base-sha" + CLOSE,
+          "step={0}".format(retry_reader))
+    check("(retry) the verdict is read when the suite was started and when the gate job was lost",
+          str(retry_reader.get("if", "")).endswith(
+              "&& " + RETRY_NEEDS + "outputs.ready != 'false'"),
+          "if={0}".format(retry_reader.get("if")))
     reader = by_id.get("gate-suite-cycle") or {}
     rif = str(reader.get("if", ""))
     check("(cycle) the implement job reads the verdict fail-closed through wing-commander-gate-verdict",
@@ -511,20 +868,26 @@ def main():
     check("(cycle) the verdict is read exactly when the gate job started the suite (ready == 'true')",
           rif.endswith("&& " + NEEDS + "ready == 'true'") and "!= 'false'" not in rif,
           "if={0}".format(rif))
+    retry_by_name = {(s or {}).get("name"): s for s in retry_steps}
+    finish_by_name = {(s or {}).get("name"): s
+                      for s in find_job(WORKFLOW, FINISH_JOB).get("steps") or []}
+    publish_by_name = {(s or {}).get("name"): s for s in publish_steps}
+    homes = {"cycle": {"summary": (by_name, JOB), "record": (publish_by_name, PUBLISH_JOB),
+                       "agent": (by_name, JOB)},
+             "retry": {"summary": (retry_by_name, RETRY_JOB),
+                       "record": (finish_by_name, FINISH_JOB),
+                       "agent": (retry_by_name, RETRY_JOB)}}
     for leg in LEGS:
-        names = {"preflight": "Preflight: gate-suite prerequisites ({0})".format(leg),
-                 "summary": "Summarize gate-suite outcome ({0})".format(leg),
+        names = {"summary": "Summarize gate-suite outcome ({0})".format(leg),
                  "record": "Record cycle outcome for watchdog ({0})".format(leg),
                  "agent": AGENT_STEP[leg]}
-        found = {}
+        # spec 133: the shared composite is the one home of the preflight.
+        prepare = load_prepare(leg)
+        if "preflight" not in prepare:
+            sys.exit("::error file={0}::no preflight step in {1}".format(PREPARE, PREPARE))
+        found = {"preflight": prepare["preflight"]}
         for key, name in names.items():
-            if (leg, key) == ("cycle", "preflight"):
-                # spec 133: the shared composite is the one home of this text.
-                if "preflight" not in prepare_by_id:
-                    sys.exit("::error file={0}::no preflight step in {1}".format(PREPARE, PREPARE))
-                found[key] = prepare_by_id["preflight"]
-                continue
-            home, where = by_name, JOB
+            home, where = homes[leg][key]
             if name not in home:
                 sys.exit("::error file={0}::no step named {1!r} in job {2!r}. If it was renamed, "
                          "update the workflow and this harness together.".format(WORKFLOW, name, where))
@@ -544,9 +907,16 @@ def main():
                                + "missing || 'the gate-suite-implement-cycle job "
                                "(it ended before its preflight ran)'" + CLOSE}
         else:
-            want = {k: OPEN + "steps.gate-suite-preflight-{0}.outputs.{1}".format(leg, v) + CLOSE
-                    for k, v in (("SCRIPT_EXISTS", "script-exists"), ("READY", "ready"),
-                                 ("MISSING", "missing"))}
+            # The reader step runs for a started suite and for a lost gate
+            # job alike, so "it ran" is what makes a verdict readable here.
+            mismatch = "steps.gate-suite-retry.outputs.reason"
+            want = {"SCRIPT_EXISTS": OPEN + RETRY_NEEDS + "outputs.script-exists || 'true'" + CLOSE,
+                    "READY": OPEN + "steps.gate-suite-retry.outcome == 'success' && " + mismatch
+                             + " != 'head_sha mismatch' && 'true' || 'false'" + CLOSE,
+                    "MISSING": OPEN + mismatch + " == 'head_sha mismatch' && 'a verdict for this "
+                               "head (the spec branch moved while the gate suite ran)' || "
+                               + RETRY_NEEDS + "outputs.missing || 'the gate-suite-implement-retry job "
+                               "(it ended before its preflight ran)'" + CLOSE}
         for key, value in want.items():
             check("({0}) the summary step reads {1} from {2}".format(leg, key, value),
                   env.get(key) == value, "env={0}".format(env))
@@ -555,18 +925,26 @@ def main():
         check("({0}) the agent prompt interpolates the summary's paragraph, not a fixed copy".format(leg),
               ref in prompt and "already ran once" not in prompt, "")
         record_env = found["record"].get("env") or {}
-        own = "steps.gate-suite-{0}.outputs.outcome".format(leg)
+        # Handed over in the leg's context artifact, which records '' (read
+        # as skipped) for a verdict of another head.
         if leg == "cycle":
-            own = ("steps.gate-suite-cycle.outputs.reason != 'head_sha mismatch' && "
-                   + own + " || 'skipped'")
+            own = "steps.agent-context.outputs.gate-suite-outcome || 'skipped'"
+            ctx_env = (by_id.get("agent-context") or {}).get("env") or {}
+        else:
+            own = "steps.retry-context.outputs.gate-suite-outcome"
+            ctx_env = (retry_by_id.get("retry-context") or {}).get("env") or {}
+        other = "steps.gate-suite-{0}.outputs.reason != 'head_sha mismatch' && ".format(leg)
+        for key, out_name in (("GATE_OUTCOME", "outcome"), ("FIRST_FAILURE", "first-failure")):
+            check("({0}) the {0} context carries the verdict's {1}".format(leg, out_name),
+                  ctx_env.get(key) == OPEN + other + "steps.gate-suite-{0}.outputs.".format(leg)
+                  + out_name + " || ''" + CLOSE, "env={0}".format(ctx_env))
         check("({0}) the cycle-outcome artifact reads the suite step's own outcome".format(leg),
               record_env.get("GATE_OUTCOME") == OPEN + own + CLOSE,
               "env={0}".format(record_env))
         if leg == "cycle":
             check("(cycle) a skipped verdict for another head records no first failure",
                   record_env.get("FIRST_FAILURE") == OPEN
-                  + "steps.gate-suite-cycle.outputs.reason != 'head_sha mismatch' && "
-                  "steps.gate-suite-cycle.outputs.first-failure || ''" + CLOSE,
+                  + "steps.agent-context.outputs.gate-suite-first-failure" + CLOSE,
                   "env={0}".format(record_env))
         run_steps = {k: str(found[k]["run"]) for k in ("preflight", "summary", "record")}
         texts[leg] = run_steps
@@ -588,6 +966,21 @@ def main():
         check("the cycle and retry {0} steps match but for the leg name".format(target),
               texts["cycle"][target] == texts["retry"][target].replace("retry", "cycle"),
               "a change landed in one leg only -- make the same edit in both")
+    # spec 145 FR-012: the missing-prerequisite stop, executed.
+    if os.name == "posix":
+        s_steps = stop_steps()
+        for target, name, old, _new in STOP_MUTATIONS:
+            if s_steps[target].count(old) != 1:
+                sys.exit("::error file={0}::stop mutation {1!r} no longer matches the {2} step "
+                         "exactly once. Update the mutation with the step.".format(
+                             WORKFLOW, name, target))
+        stop_suite(s_steps)
+        for target, name, old, new in STOP_MUTATIONS:
+            mutated = dict(s_steps)
+            mutated[target] = mutated[target].replace(old, new)
+            check("(stop) mutation caught: {0}".format(name),
+                  bool(stop_suite(mutated, quiet=True)),
+                  "the suite stayed green with this rule reverted")
     if failures:
         print("verify-implement-gate-suite-preflight: {0} failure(s)".format(len(failures)))
         sys.exit(1)

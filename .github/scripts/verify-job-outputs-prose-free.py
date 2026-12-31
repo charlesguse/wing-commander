@@ -91,7 +91,8 @@ immediately preceded by a comment line of the form
 and the gate can verify the shape against the step's own `run:` text.
 Three shapes exist; anything else is a failure, not an exemption:
 
-  map({k1, "k2", ...})   the `<name>=` write line must apply exactly this jq
+  map({k1, "k2", ...})   (or map(select(.category == "x") | {...}), which
+                          only drops legs) the `<name>=` write line must apply exactly this jq
                           program (`jq [-flags] 'map({...})'`), and every
                           key must be in PROSE_FREE_KEYS below — identifiers
                           the workflow synthesizes or copies from a declared
@@ -133,6 +134,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -175,21 +177,40 @@ EXCEPTIONS = {
         "the e2e-stage-diagnostics artifact's detail.",
     (".github/workflows/auto-update-spec-kit.yml", "verify", "tier"):
         "ENUM: lightweight / lightweight+end-to-end, from the release type.",
-    (".github/workflows/implement.yml", "implement", "final-ok"):
+    (".github/workflows/implement.yml", "implement-finish", "final-ok"):
         "ENUM: true/false chosen by the consolidate step.",
-    (".github/workflows/implement.yml", "implement", "final-tier"):
+    (".github/workflows/implement.yml", "implement-finish", "final-tier"):
         "ENUM: a model name copied from an input or a step output.",
-    (".github/workflows/implement.yml", "implement", "converged"):
+    (".github/workflows/implement.yml", "implement-finish", "converged"):
         "ENUM: true/false chosen by the consolidate step.",
+    # specs/145-contain-implement-retry-chain: each agent's verdict, lifted
+    # for implement-publish and implement-finish; the prose reason stays in
+    # the agent job's log.
+    (".github/workflows/implement.yml", "implement", "verdict"):
+        "ENUM: healthy / exhausted / the composite's other verdict words.",
+    (".github/workflows/implement.yml", "implement", "reported-turns"):
+        "COUNT: a turn number, or empty.",
+    (".github/workflows/implement.yml", "implement", "counted-turns"):
+        "COUNT: a turn number, or empty.",
+    (".github/workflows/implement.yml", "implement", "over-budget"):
+        "ENUM: true/false.",
+    (".github/workflows/implement.yml", "implement-retry", "verdict"):
+        "ENUM: healthy / exhausted / the composite's other verdict words.",
+    (".github/workflows/implement.yml", "implement-retry", "reported-turns"):
+        "COUNT: a turn number, or empty.",
+    (".github/workflows/implement.yml", "implement-retry", "counted-turns"):
+        "COUNT: a turn number, or empty.",
+    (".github/workflows/implement.yml", "implement-retry", "over-budget"):
+        "ENUM: true/false.",
     # specs/133-post-agent-gate-verdict: the flags the post-agent gate job's
     # `if:` and implement-dispatch read, each a bare true/false.
-    (".github/workflows/implement.yml", "implement", "tasks-converged"):
+    (".github/workflows/implement.yml", "implement-finish", "tasks-converged"):
         "ENUM: true/false chosen by the consolidate step.",
-    (".github/workflows/implement.yml", "implement", "handoff"):
+    (".github/workflows/implement.yml", "implement-finish", "handoff"):
         "ENUM: true/false chosen by the consolidate step.",
-    (".github/workflows/implement.yml", "implement", "routed"):
+    (".github/workflows/implement.yml", "implement-finish", "routed"):
         "ENUM: true/false chosen by the consolidate step.",
-    (".github/workflows/implement.yml", "implement", "truncated"):
+    (".github/workflows/implement.yml", "implement-finish", "truncated"):
         "ENUM: true/false chosen by the consolidate step.",
     (".github/workflows/watchdog.yml", "diagnose", "outcome"):
         "ENUM: diagnose-failed / passed-inspection / findings.",
@@ -222,7 +243,10 @@ FILE_TOKEN = re.compile(
     r"|/tmp/wing-commander)/([\w.-]+)")
 STEP_OUTPUT_REF = re.compile(r"\bsteps\.([\w-]+)\.outputs\.([\w-]+)")
 DECLARATION = re.compile(r"^\s*#\s*prose-free:\s*(.+?)\s*\.?\s*$")
-MAP_SHAPE = re.compile(r"^map\(\{(.*)\}\)$")
+# An optional `select(.category == "...") | ` in front only drops legs: the
+# value it tests is never written.
+MAP_SHAPE = re.compile(
+    r'^map\((?:select\(\.category [!=]= "[\w-]+"\) \| )?\{([^{}]*)\}\)$')
 VAR_REF = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
 
 
@@ -674,6 +698,13 @@ FIXTURE_DECLARED_OK = _declared_fixture(
     'map({id, "confirm-environment"})')
 FIXTURE_DECLARED_BAD_KEY = _declared_fixture(
     '      # prose-free: map({id, summary})\n', 'map({id, summary})')
+_SELECT = 'map(select(.category != "stop") | {%s})'
+FIXTURE_DECLARED_SELECT_OK = _declared_fixture(
+    "      # prose-free: " + _SELECT % 'id, "confirm-environment"' + "\n",
+    _SELECT % 'id, "confirm-environment"')
+FIXTURE_DECLARED_SELECT_BAD_KEY = _declared_fixture(
+    "      # prose-free: " + _SELECT % "id, summary" + "\n",
+    _SELECT % "id, summary")
 FIXTURE_DECLARED_NOT_BORNE = _declared_fixture(
     '      # prose-free: map({id, "confirm-environment"})\n',
     'map({id, "confirm-environment"})',
@@ -850,8 +881,51 @@ def _subject_mutations():
     ]
 
 
-def self_test():
+LOAD_JSON_OUTPUTS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                 "load-json-outputs.sh")
+
+
+def load_json_outputs_failures(script=LOAD_JSON_OUTPUTS):
+    """load-json-outputs.sh, which hands an artifact's values to a job's steps
+    in place of a job output: every value arrives whole, no value can write an
+    output of its own, and a file it cannot use writes nothing."""
     failures = []
+
+    def load(text):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "x.json")
+            if text is not None:
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(text)
+            got = subprocess.run(["bash", script, path], capture_output=True, text=True)
+        out, lines = {}, iter(got.stdout.splitlines())
+        for line in lines:
+            key, _, delim = line.partition("<<")
+            value = []
+            for body in lines:
+                if body == delim:
+                    break
+                value.append(body)
+            out[key] = "\n".join(value)
+        return got.returncode, out
+
+    given = {"plain": "x", "two-lines": "a\nEOF\nother=1\nother<<EOF\nb",
+             "no": False, "nothing": None, "list": [1, "a b"], "empty": ""}
+    want = dict(given, no="false", nothing="", list='[1,"a b"]')
+    if load(json.dumps(given)) != (0, want):
+        failures.append(f"load-json-outputs.sh: expected {want!r}, got "
+                        f"{load(json.dumps(given))!r}")
+    for label, text in (("a missing file", None), ("no JSON", "x"), ("a list", "[1]"),
+                        ("an empty object", "{}"), ("a key with a newline", '{"a\\nb": 1}'),
+                        ("a key that closes the name", '{"a=b": 1}')):
+        rc, out = load(text)
+        if rc == 0 or out:
+            failures.append(f"load-json-outputs.sh accepted {label}: rc={rc} {out!r}")
+    return failures
+
+
+def self_test():
+    failures = load_json_outputs_failures()
 
     def expect(label, text, flagged, needle=None, extra_files=None):
         found, _ = _run_fixture(text, extra_files=extra_files)
@@ -872,6 +946,10 @@ def self_test():
            FIXTURE_DECLARED_OK, False)
     expect("declared projection carrying a prose key",
            FIXTURE_DECLARED_BAD_KEY, True, "PROSE_FREE_KEYS")
+    expect("declared projection of the legs one test selects",
+           FIXTURE_DECLARED_SELECT_OK, False)
+    expect("declared projection of selected legs carrying a prose key",
+           FIXTURE_DECLARED_SELECT_BAD_KEY, True, "PROSE_FREE_KEYS")
     expect("declaration the run: text does not bear",
            FIXTURE_DECLARED_NOT_BORNE, True, "does not apply exactly")
     expect("prose-free projection without a declaration",

@@ -3,7 +3,7 @@
 
 Read by verify-gate-suite-credential-free.py (FR-001/FR-005/FR-006) and
 verify-snapshot-integrity-statement.py (FR-007/FR-008), so the list of
-sites, and the one site deferred, cannot drift between the two gates.
+sites, and any site deferred, cannot drift between the two gates.
 
 SITES maps each verdict site (contracts/gate-verdict.schema.json) to the
 workflow, the credential-free job that runs the suite there, and the job
@@ -21,6 +21,7 @@ SITES = {
     "board-review-fixup": Site("board-loop.yml", "gate-suite-review-fixup",
                                "review-fixup-publish"),
     "implement-cycle": Site("implement.yml", "gate-suite-implement-cycle", "implement"),
+    "implement-retry": Site("implement.yml", "gate-suite-implement-retry", "implement-retry"),
     "implement-post": Site("implement.yml", "gate-suite-implement-post", "implement-dispatch"),
 }
 
@@ -34,20 +35,9 @@ SUITE_CALL = "run-local-gates.py"
 Exemption = namedtuple("Exemption", "reason issue permanent permanent_reason decided_by",
                        defaults=(False, None, ()))
 
-# (workflow, job, step id) -> Exemption.
-EXEMPT_GATE_SUITE_SITES = {
-    ("implement.yml", "implement", "gate-suite-retry"): Exemption(
-        reason=(
-            "implement's retry-leg suite runs after the cycle agent, inside the "
-            "job that holds the App token; containing it means splitting the "
-            "retry chain into a job of its own (spec 095 research R6, tasks.md "
-            "T015), deferred together with agent-invoked gates"),
-        # The Maintenance backlog, not the lifecycle issue (#737), which
-        # closes when spec 095 ships (CLAUDE.md, "Working the issue board").
-        issue=(889,),
-        decided_by=(737,),
-    ),
-}
+# (workflow, job, step id) -> Exemption. Empty since spec 145 moved the
+# implement retry leg's suite into gate-suite-implement-retry (FR-003).
+EXEMPT_GATE_SUITE_SITES = {}
 
 
 # A shell line that invokes the suite (not one that merely names it in prose
