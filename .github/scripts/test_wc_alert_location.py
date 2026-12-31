@@ -82,6 +82,33 @@ class StepIdent(unittest.TestCase):
             self.assertLess(time.monotonic() - start, 2, key)
             self.assertEqual(got, {"job": "build", "step": f"a{gap}b"})
 
+    def test_many_alerts_in_one_file_do_not_rescan_it_each_time(self):
+        # Each of a pull request's alerts is looked up once per entry of
+        # its rule. Reading the whole file again every time took 19 s for
+        # 2,000 alerts on a 400 KB file and two entries, and grew with the
+        # square, so an author's file could outlast the dismissal's job.
+        n = 5000
+        text = _wf("".join(f"      - name: s{i}\n        uses: ./x\n"
+                           for i in range(n)))
+        start = time.monotonic()
+        got = [loc.resolve(text, 7 + 2 * i)["step"] for i in range(n)]
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertEqual(got, [f"s{i}" for i in range(n)])
+
+    def test_a_job_key_the_scan_cannot_read_ends_the_job_above(self):
+        # A job-only entry for `build` must never match the quoted job.
+        text = _wf("      - name: one\n        run: echo a\n"
+                   "  \"evil\":\n    steps:\n"
+                   "      - name: two\n        run: echo b\n"
+                   "  after:\n    steps:\n"
+                   "      - name: three\n        run: echo c\n")
+        lines = text.splitlines()
+        for needle, want in (("echo a", ("build", "one")),
+                             ("echo b", (None, None)),
+                             ("echo c", ("after", "three"))):
+            got = loc.resolve(text, lines.index(f"        run: {needle}") + 1)
+            self.assertEqual((got["job"], got["step"]), want, needle)
+
 
 class ReusableCall(unittest.TestCase):
     def test_matrix_steps_key_is_not_a_step_list(self):
