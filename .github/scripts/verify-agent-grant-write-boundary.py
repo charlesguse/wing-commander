@@ -147,12 +147,11 @@ GUIDANCE_REF = re.compile(r"steps\.([\w-]+)\.outputs\.guidance")
 ALLOWED_REF = re.compile(r"steps\.([\w-]+)\.outputs\.allowed-tools")
 GIT_WRAPPER_LIKE = re.compile(r"git_read\.py")
 # Either script as an interpreter's first argument after its flags, in a
-# prompt. The path may hold `${{ }}` expressions. Prose that names python3
-# and then the script is not a call. Each part can match a text only one
-# way, so no text makes the search backtrack exponentially.
+# prompt whose `${{ }}` expressions via_interpreter has replaced. Prose that
+# names python3 and then the script is not a call. Each part can match a text
+# only one way, so no text makes the search backtrack exponentially.
 VIA_INTERPRETER = re.compile(
-    r"\bpython[\d.]*(?:[\s\\]+['\"]?-[^\s`\\]+)*[\s\\]+['\"]?"
-    r"(?:[^\s`\\$]|\$(?!\{\{)|\$\{\{(?:[^}]|\}(?!\}))*\}\})*?"
+    r"\bpython[\d.]*(?:[\s\\]+['\"]?-[^\s`\\]+)*[\s\\]+['\"]?[^\s`\\]*?"
     r"\bgit_(?:read|push)\.py")
 LABEL_WRITES = ("gh issue create", "gh issue edit", "gh label create",
                 "gh api")
@@ -350,6 +349,12 @@ def check_prompt_files(path):
     return out
 
 
+def via_interpreter(text):
+    """Each call in `text` that runs either script through an interpreter."""
+    text = re.sub(r"\$\{\{.*?\}\}", "EXPR", text)
+    return [m.group(0) for m in VIA_INTERPRETER.finditer(text)]
+
+
 def check_prompt_interpreter(path):
     """No agent prompt runs git_read.py or git_push.py through python3: the
     grant is the script's own path, so that call is refused."""
@@ -358,10 +363,10 @@ def check_prompt_interpreter(path):
     for job_id, job in (doc.get("jobs") or {}).items():
         for step in (job or {}).get("steps") or []:
             w = (step or {}).get("with") or {}
-            for m in VIA_INTERPRETER.finditer(str(w.get("prompt", ""))):
+            for call in via_interpreter(str(w.get("prompt", ""))):
                 out.append(f"(1 git) {os.path.basename(path)} job "
                            f"{job_id!r} step {step.get('name')!r}: the "
-                           f"prompt says {m.group(0)!r}; name the script by "
+                           f"prompt says {call!r}; name the script by "
                            f"its own path (see git_push.py).")
     return out
 
@@ -374,10 +379,10 @@ def check_composite_text(actions=ACTIONS):
         doc = yaml.safe_load(open(path, encoding="utf-8")) or {}
         for step in (doc.get("runs") or {}).get("steps") or []:
             for key, text in ((step or {}).get("env") or {}).items():
-                for m in VIA_INTERPRETER.finditer(str(text)):
+                for call in via_interpreter(str(text)):
                     out.append(f"(1 git) {os.path.basename(actions)}/"
                                f"{os.path.basename(os.path.dirname(path))} "
-                               f"{key} says {m.group(0)!r}; name the script "
+                               f"{key} says {call!r}; name the script "
                                f"by its own path (see git_push.py).")
     return out
 
@@ -730,7 +735,7 @@ def check_read_script():
 
 
 def check_via_interpreter_regex():
-    """VIA_INTERPRETER finds an interpreter call of either script and leaves
+    """via_interpreter finds an interpreter call of either script and leaves
     a plain call, or another python3 command beside one, alone. It stays fast
     on long runs of expressions and of flags."""
     import time
@@ -738,9 +743,9 @@ def check_via_interpreter_regex():
     # Short enough that a pattern that backtracks fails instead of hanging.
     for part, count in (("${{}}", 18), ("\\-a", 24)):
         start = time.monotonic()
-        VIA_INTERPRETER.search("python " + part * count + " !")
+        via_interpreter("python " + part * count + " !")
         if time.monotonic() - start > 1.0:
-            failures.append(f"VIA_INTERPRETER backtracks on a run of {part!r}")
+            failures.append(f"via_interpreter backtracks on a run of {part!r}")
     for text, want in (
             ("run `python3 -I .github/scripts/git_read.py log`", True),
             ("run python3 -I\n   x/git_read.py log", True),
@@ -753,8 +758,8 @@ def check_via_interpreter_regex():
             ("Do not use python3. Run x/git_read.py log", False),
             ("run `python3 x.py`, then `y/git_read.py log`", False),
             ("python3 is not needed.\n\nRun y/git_read.py log", False)):
-        if bool(VIA_INTERPRETER.search(text)) != want:
-            failures.append(f"VIA_INTERPRETER on {text!r}: expected {want}")
+        if bool(via_interpreter(text)) != want:
+            failures.append(f"via_interpreter on {text!r}: expected {want}")
     return failures
 
 
