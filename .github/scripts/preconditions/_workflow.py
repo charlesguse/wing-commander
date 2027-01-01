@@ -128,9 +128,11 @@ _ODD_BREAK = re.compile("[\x0b\x0c\x1c-\x1f\x85\u2028\u2029]")
 _ODD_SPACE = re.compile("[^\\S \t]|\ufeff")
 
 
-def unread_lines(lines):
+def unread_lines(lines, inputs=True):
     """1-based numbers of the lines that cannot be positively read (see the
-    comment above): a caller proves nothing from them."""
+    comment above): a caller proves nothing from them. A caller that reads
+    no input value passes inputs=False: a line that only could hide an
+    input (_HIDES_INPUTS) is then read."""
     # parent: column whose block scalar is open; full: column of the last key
     # or item when it already has its value
     out, parent, full = set(), None, None
@@ -159,7 +161,7 @@ def unread_lines(lines):
         k = _READ_KEY.match(rest)
         if _ODD_SPACE.search(line) or re.match(r"^-(?:\s|$)", rest) \
                 or line.startswith(("---", "...")) or not (k or dash) \
-                or k and _HIDES_INPUTS.match(rest):
+                or inputs and k and _HIDES_INPUTS.match(rest):
             out.add(n)
             continue
         value = (k.group(1) or "") if k else rest
