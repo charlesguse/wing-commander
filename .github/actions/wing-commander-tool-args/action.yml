@@ -316,6 +316,18 @@ runs:
           if [ -n "${PROJECT_DENY:-}" ]; then
             effective_disallowed="$effective_disallowed,$(compose_list "$PROJECT_DENY" "")"
           fi
+          # Each deny naming a pipeline script by its relative path gains the
+          # same absolute twin an allow gets, so it covers the absolute form.
+          if [ -n "$ws_esc" ]; then
+            deny_twins=""
+            IFS=',' read -ra deny_items <<< "$effective_disallowed"
+            for item in "${deny_items[@]}"; do
+              [[ "$item" == "Bash("* ]] || continue
+              abs="$(printf '%s' "$item" | sed -E "s#([^A-Za-z0-9_/.}])([.]wing-commander-pipeline/|[.]github/scripts/)#\\1${ws_esc}/\\2#g")"
+              [ "$abs" = "$item" ] || deny_twins="$deny_twins,$abs"
+            done
+            [ -z "$deny_twins" ] || effective_disallowed="$(compose_list "$effective_disallowed$deny_twins" "")"
+          fi
         fi
 
         # An agent pushes through git_push.py, never raw `git push`, so a deny

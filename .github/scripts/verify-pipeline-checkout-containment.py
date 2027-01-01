@@ -247,6 +247,17 @@ def check_guard_script(errors):
         errors.append("pipeline-checkout-guard.sh no longer refuses a nested tracked .wing-commander-pipeline/")
 
 
+def check_deny_twin(errors):
+    """A project deny naming a pipeline script by its relative path also
+    denies the workspace-absolute form; the root composes no twin."""
+    deny = "Bash(python .github/scripts/x.py:*)"
+    twin = f"Bash(python {WS}/.github/scripts/x.py:*)"
+    for project, want in (("proj", True), ("", False)):
+        got = compose("Read", project, "disallowed-tools", EXTRA_DISALLOWED=deny)
+        if deny not in got or (twin in got) != want:
+            errors.append(f"deny twin (project={project!r}): wanted twin {want}, got {got!r}")
+
+
 def main():
     with open(CASES, encoding="utf-8") as fh:
         data = json.load(fh)
@@ -260,6 +271,7 @@ def main():
     check_tool_args(data, errors)
     check_edit_scope(errors)
     check_push_deny(errors)
+    check_deny_twin(errors)
     check_workflows(errors)
     check_guard_script(errors)
     if errors:
