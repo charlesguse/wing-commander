@@ -258,16 +258,6 @@ runs:
         effective_allowed="$(compose_list "$raw_allowed" "")"
         effective_disallowed="$(compose_list "$raw_disallowed" "subtract")"
 
-        # git_read.py was granted through its interpreter before, and the
-        # agents are now told to run it by its own path. An entry written for
-        # the old form, in any input, keeps its meaning: it also stands for
-        # the same entry by path. Applied to the finished lists, so an allow
-        # added here drops no deny, and a deny added here always wins.
-        read_script=".wing-commander-pipeline/.github/scripts/git_read.py"
-        old_read="Bash(python3 -I $read_script"
-        with_read_path() { compose_list "$1,${1//"$old_read"/Bash($read_script}" ""; }
-        effective_allowed="$(with_read_path "$effective_allowed")"
-
         # `Edit(./**)` is how a stage limits its agent's file writes to the
         # checkout (an Edit rule covers the Write tool too). Claude Code reads
         # `./` from the agent's current folder, which a `cd` moves, so the
@@ -328,11 +318,6 @@ runs:
           fi
         fi
 
-        effective_disallowed="$(with_read_path "$effective_disallowed")"
-        # Composed first: a folded YAML value ends in a newline, and
-        # compose_list would stop there, before the entry added after it.
-        ALWAYS_DENY="$(with_read_path "$(compose_list "${ALWAYS_DENY:-}" "")")"
-
         # An agent pushes through git_push.py, never raw `git push`, so a deny
         # that a push can match is carried over to the script, whichever input
         # it came from (always-deny-tools included). It is carried whatever
@@ -387,6 +372,26 @@ runs:
         if [ -n "$push_denies" ]; then
           effective_disallowed="$(compose_list "$effective_disallowed$push_denies" "")"
         fi
+
+        # git_read.py was granted through its interpreter before, and the
+        # agents are now told to run it by its own path. An entry written for
+        # the old form, in any input, keeps its meaning: it also stands for
+        # the same entry by path. The finished list is followed by a copy of
+        # itself in the new form, and no entry is read, split or dropped, so
+        # one holding a comma stays whole and a repeat changes nothing. A list
+        # without the old form is left as it is.
+        with_read_path() {
+          local by_path="$1" dir old new
+          for dir in "" "${GITHUB_WORKSPACE:-}/"; do
+            new="Bash($dir.wing-commander-pipeline/.github/scripts/git_read.py"
+            old="${new/(/(python3 -I }"
+            by_path="${by_path//"$old"/"$new"}"
+          done
+          [ "$by_path" = "$1" ] || by_path="$1,$by_path"
+          printf '%s' "$by_path"
+        }
+        effective_allowed="$(with_read_path "$effective_allowed")"
+        effective_disallowed="$(with_read_path "$effective_disallowed")"
 
         # 4. Render "shell-commands" as a complete sentence stating exactly
         #    which shell commands this run permits
@@ -669,7 +674,7 @@ runs:
         # override reopens them, and after step 4 so the tooling statement
         # does not name them.
         if [ -n "${ALWAYS_DENY:-}" ]; then
-          effective_disallowed="${effective_disallowed:+$effective_disallowed,}$(compose_list "$ALWAYS_DENY" "")"
+          effective_disallowed="${effective_disallowed:+$effective_disallowed,}$(with_read_path "$(compose_list "$ALWAYS_DENY" "")")"
         fi
         # #1310: the /proc denies, for every caller, appended after step 3
         # so no extra-allowed-tools or override reopens them, and after

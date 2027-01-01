@@ -72,8 +72,8 @@ def check_case(case):
 WS = "/gate-ws"
 
 
-def compose(default_allowed, project, output="allowed-tools", **inputs):
-    """-> one tool list (`output`) wing-commander-tool-args composes (D10's one home)."""
+def compose_text(default_allowed, project, output="allowed-tools", **inputs):
+    """-> one tool list (`output`) wing-commander-tool-args composes, as text (D10's one home)."""
     with open(TOOL_ARGS, encoding="utf-8") as fh:
         step = yaml.safe_load(fh)["runs"]["steps"][0]
     script = step["run"]
@@ -95,7 +95,12 @@ def compose(default_allowed, project, output="allowed-tools", **inputs):
             m = re.search(rf"^{output}=(.*)$", fh.read(), re.M)
     if r.returncode != 0 or not m:
         raise RuntimeError(f"tool-args failed: {r.stderr!r}")
-    return m.group(1).split(",")
+    return m.group(1)
+
+
+def compose(*args, **inputs):
+    """-> compose_text's list, split at its commas."""
+    return compose_text(*args, **inputs).split(",")
 
 
 def missing_twins(default_allowed, project):
@@ -245,8 +250,25 @@ def check_old_read_form(errors):
             # An entry both allowed and denied stays allowed, in both forms.
             ("the same entry allowed and denied", "disallowed-tools", {"EXTRA_ALLOWED": old, "EXTRA_DISALLOWED": old}, [])):
         got = [e for e in compose("Read", "", output, **inputs) if e == "Read" or "git_read.py" in e]
-        if sorted(got) != sorted(want):
+        # The new form is appended as a copy of the list, so entries repeat.
+        if set(got) != set(want):
             errors.append(f"tool_args {label} with git_read.py's old form: composed {got}, expected {want}")
+
+    # The carry-over adds to the list and changes nothing in it: an entry
+    # holding a comma stays whole, and so do the entries after it.
+    old_comma, new_comma = (e.replace(":*", " log --format=%h,%s:*") for e in (old, new))
+    for name, output, project in (("ALLOWED_OVERRIDE", "allowed-tools", ""), ("EXTRA_ALLOWED", "allowed-tools", ""),
+                                  ("DEFAULT_DISALLOWED", "disallowed-tools", ""), ("EXTRA_DISALLOWED", "disallowed-tools", ""),
+                                  ("DISALLOWED_OVERRIDE", "disallowed-tools", ""), ("ALWAYS_DENY", "disallowed-tools", ""),
+                                  ("PROJECT_DENY", "disallowed-tools", "ideas/alpha")):
+        got = compose_text("Read", project, output, **{name: f"{old_comma},Edit(docs/**)"})
+        if f"{old_comma},Edit(docs/**)" not in got or f"{new_comma},Edit(docs/**)" not in got:
+            errors.append(f"tool_args {name}: an entry holding a comma did not stay whole beside its by-path form: {got}")
+    # Two lists whose entries share a piece after a comma both stay whole.
+    kept = "Bash(b x,y),Bash(z:*)"
+    got = compose_text("Read", "ideas/alpha", "disallowed-tools", DEFAULT_DISALLOWED="Bash(a x,y)", PROJECT_DENY=kept)
+    if kept not in got:
+        errors.append(f"tool_args: composing the finished list again broke {kept}: {got}")
 
 
 def check_workflows(errors):
