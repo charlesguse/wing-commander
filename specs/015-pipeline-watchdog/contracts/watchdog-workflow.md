@@ -94,7 +94,7 @@ never fabricating signals.
 ### `diagnose` (`needs: collect`, skipped if `evidence-available == false`)
 
 `claude-haiku-4-5`, `--max-turns` bounded,
-`--allowedTools "Read,Grep,Bash(python3 -I .wing-commander-pipeline/.github/scripts/git_read.py:*)"`
+`--allowedTools "Read,Grep,Bash(.wing-commander-pipeline/.github/scripts/git_read.py:*)"`
 (no `gh` grant, spec 101: a `Stage failed-job logs` step writes the failed
 jobs' logs to `watchdog-job-logs/<job_id>.log` and a
 `watchdog-job-logs-status.json` the agent reads),

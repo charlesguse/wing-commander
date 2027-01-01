@@ -10,8 +10,7 @@
 - **Turn budget**: `wing-commander-turn-ceiling`, `intended-turns` from
   `vars.WING_COMMANDER_SHARED_REVIEW_FIND_MAX_TURNS`, default 40 (the
   shared reviewer's; spec 151 FR-017).
-- **Tool allowlist**: `Skill,Read,Grep,Glob,Bash(python3 -I
-  <pristine>/scripts/git_read.py:*),Bash(cat:*)`;
+- **Tool allowlist**: `Skill,Read,Grep,Glob,Bash(<pristine>/scripts/git_read.py:*),Bash(cat:*)`;
   disallowed: `WebSearch,WebFetch,Write,Edit,Bash(git:*),Bash(cd:*),
   Bash(git push:*),Bash(git commit:*)` — the same read-only shape
   `board-loop.yml`'s reviewer already uses, plus `Skill` (D3) to reach

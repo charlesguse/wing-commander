@@ -17,6 +17,7 @@ Checks:
     `.github/scripts/` Bash grant, its twin absolute under GITHUB_WORKSPACE,
     and for the root it composes nothing new (fixtures `tool_args`);
   * a deny written for `git push`, from any input, denies git_push.py too;
+  * a caller's list naming git_read.py through python3 covers it by path too;
   * the real workflows: in every job that uses wing-commander-project, every
     tool-args call passes the project and its default grants compose those
     twins. The agent itself still starts at the workspace root (research D9:
@@ -71,8 +72,8 @@ def check_case(case):
 WS = "/gate-ws"
 
 
-def compose(default_allowed, project, output="allowed-tools", **inputs):
-    """-> one tool list (`output`) wing-commander-tool-args composes (D10's one home)."""
+def compose_text(default_allowed, project, output="allowed-tools", **inputs):
+    """-> one tool list (`output`) wing-commander-tool-args composes, as text (D10's one home)."""
     with open(TOOL_ARGS, encoding="utf-8") as fh:
         step = yaml.safe_load(fh)["runs"]["steps"][0]
     script = step["run"]
@@ -94,7 +95,12 @@ def compose(default_allowed, project, output="allowed-tools", **inputs):
             m = re.search(rf"^{output}=(.*)$", fh.read(), re.M)
     if r.returncode != 0 or not m:
         raise RuntimeError(f"tool-args failed: {r.stderr!r}")
-    return m.group(1).split(",")
+    return m.group(1)
+
+
+def compose(*args, **inputs):
+    """-> compose_text's list, split at its commas."""
+    return compose_text(*args, **inputs).split(",")
 
 
 def missing_twins(default_allowed, project):
@@ -205,13 +211,64 @@ def check_push_deny(errors):
     run = form.format("", "")[len("Bash("):-1]
     for command, want in (
             (run, True), (run + " origin HEAD", True), (f"{WS}/{run}", True), (f"python3 -I {run}", True),
-            ("python3 -I .wing-commander-pipeline/.github/scripts/git_read.py log -- .github/scripts/git_push.py", False),
+            (".wing-commander-pipeline/.github/scripts/git_read.py log -- .github/scripts/git_push.py", False),
             ('git commit -m "python: reword git_push.py"', False)):
         if any(fnmatch.fnmatchcase(command, d) for d in denies) != want:
             errors.append(f"tool_args deny {deny}: `{command}` should {'' if want else 'not '}be denied by {denies}")
     statement = ",".join(compose("Bash(cat:*)," + script, "", "shell-commands", EXTRA_DISALLOWED=deny))
     if "git_push.py" in statement or "`cat`" not in statement:
         errors.append(f"tool_args: the statement claims a denied push: {statement}")
+
+
+def check_old_read_form(errors):
+    """A caller's list written when git_read.py was granted through python3
+    still allows, or denies, the script by the path agents are told to run."""
+    new = "Bash(.wing-commander-pipeline/.github/scripts/git_read.py:*)"
+    old = new.replace("Bash(", "Bash(python3 -I ")
+    log = new.replace(":*", " log:*")
+    for label, output, inputs, want in (
+            ("allowed-tools-override", "allowed-tools", {"ALLOWED_OVERRIDE": f"Read,{old}"}, ["Read", old, new]),
+            ("extra-allowed-tools", "allowed-tools", {"EXTRA_ALLOWED": log.replace("Bash(", "Bash(python3 -I ")},
+             ["Read", log.replace("Bash(", "Bash(python3 -I "), log]),
+            ("allowed-tools-override in the new form", "allowed-tools", {"ALLOWED_OVERRIDE": f"Read,{new}"}, ["Read", new]),
+            ("extra-disallowed-tools", "disallowed-tools", {"EXTRA_DISALLOWED": old}, [old, new]),
+            ("disallowed-tools-override", "disallowed-tools", {"DISALLOWED_OVERRIDE": old}, [old, new]),
+            ("always-deny-tools", "disallowed-tools", {"EXTRA_ALLOWED": old, "ALWAYS_DENY": old}, [old, new]),
+            ("default-disallowed-tools", "disallowed-tools", {"DEFAULT_DISALLOWED": f"WebFetch,{old}"}, [old, new]),
+            ("project-deny-tools", "disallowed-tools", {"PROJECT": "ideas/alpha", "PROJECT_DENY": old}, [old, new]),
+            # A folded YAML value ends in a newline.
+            ("allowed-tools-override with a final newline", "allowed-tools", {"ALLOWED_OVERRIDE": f"Read,{old}\n"},
+             ["Read", old, new]),
+            ("extra-disallowed-tools with a final newline", "disallowed-tools", {"EXTRA_DISALLOWED": f"{old}\n"},
+             [old, new]),
+            ("always-deny-tools with a final newline", "disallowed-tools", {"ALWAYS_DENY": f"{old}\n"}, [old, new]),
+            # The caller's own deny by path outlasts an allow in the old form.
+            ("allowed-tools-override against a deny by path", "disallowed-tools",
+             {"ALLOWED_OVERRIDE": f"Read,{old}", "EXTRA_DISALLOWED": f"WebFetch, {new}"}, [new]),
+            ("extra-allowed-tools against a deny by path", "disallowed-tools",
+             {"EXTRA_ALLOWED": old, "DISALLOWED_OVERRIDE": new}, [new]),
+            # An entry both allowed and denied stays allowed, in both forms.
+            ("the same entry allowed and denied", "disallowed-tools", {"EXTRA_ALLOWED": old, "EXTRA_DISALLOWED": old}, [])):
+        got = [e for e in compose("Read", "", output, **inputs) if e == "Read" or "git_read.py" in e]
+        # The new form is appended as a copy of the list, so entries repeat.
+        if set(got) != set(want):
+            errors.append(f"tool_args {label} with git_read.py's old form: composed {got}, expected {want}")
+
+    # The carry-over adds to the list and changes nothing in it: an entry
+    # holding a comma stays whole, and so do the entries after it.
+    old_comma, new_comma = (e.replace(":*", " log --format=%h,%s:*") for e in (old, new))
+    for name, output, project in (("ALLOWED_OVERRIDE", "allowed-tools", ""), ("EXTRA_ALLOWED", "allowed-tools", ""),
+                                  ("DEFAULT_DISALLOWED", "disallowed-tools", ""), ("EXTRA_DISALLOWED", "disallowed-tools", ""),
+                                  ("DISALLOWED_OVERRIDE", "disallowed-tools", ""), ("ALWAYS_DENY", "disallowed-tools", ""),
+                                  ("PROJECT_DENY", "disallowed-tools", "ideas/alpha")):
+        got = compose_text("Read", project, output, **{name: f"{old_comma},Edit(docs/**)"})
+        if f"{old_comma},Edit(docs/**)" not in got or f"{new_comma},Edit(docs/**)" not in got:
+            errors.append(f"tool_args {name}: an entry holding a comma did not stay whole beside its by-path form: {got}")
+    # Two lists whose entries share a piece after a comma both stay whole.
+    kept = "Bash(b x,y),Bash(z:*)"
+    got = compose_text("Read", "ideas/alpha", "disallowed-tools", DEFAULT_DISALLOWED="Bash(a x,y)", PROJECT_DENY=kept)
+    if kept not in got:
+        errors.append(f"tool_args: composing the finished list again broke {kept}: {got}")
 
 
 def check_workflows(errors):
@@ -260,6 +317,7 @@ def main():
     check_tool_args(data, errors)
     check_edit_scope(errors)
     check_push_deny(errors)
+    check_old_read_form(errors)
     check_workflows(errors)
     check_guard_script(errors)
     if errors:

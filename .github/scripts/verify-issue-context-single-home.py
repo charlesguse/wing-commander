@@ -126,7 +126,7 @@ WHAT IT CHECKS
    site whose allowed list has neither Write nor Edit) must:
    - grant no Bash command other than READ_ONLY_BASH_GRANTS. Raw git in
      any spelling (`git log:*`, `git *`, `/usr/bin/git show:*`) is named
-     as such; the git grant is `Bash(python3 -I .github/scripts/
+     as such; the git grant is `Bash(.github/scripts/
      git_read.py:*)` (the reviewer's is the job's read-only
      `${{ runner.temp }}/wc-pristine/scripts/git_read.py` snapshot,
      since its checkout is a branch the fixer wrote -- #518 review), a
@@ -181,8 +181,8 @@ WHAT IT CHECKS
    Bash grants are not this check's business outside board-loop.yml.
    The wrapper is the one file .github/scripts/
    git_read.py; a published stage (workflow_call) reaches it through
-   its pipeline checkout, so its grant is `Bash(python3
-   -I .wing-commander-pipeline/.github/scripts/git_read.py:*)`, and a
+   its pipeline checkout, so its grant is
+   `Bash(.wing-commander-pipeline/.github/scripts/git_read.py:*)`, and a
    grant of the repo-local path there (a file a consumer's tree does not
    have) fails. `${{ inputs.* }}` values (a consumer's own
    extra/override lists) are ignored; the shipped defaults are checked.
@@ -446,7 +446,7 @@ def check_tool_grants(path):
 
 
 # The one copy of the wrapper (#518 moved it from board_git_read.py),
-# always run under `python3 -I`. A read-only agent reaches it by a path
+# always run by its own path (see git_push.py). A read-only agent reaches it by a path
 # its job put a trusted copy at:
 # - board-loop.yml's triage and route jobs check out the default branch
 #   and reach it at GIT_READ_WRAPPER;
@@ -464,7 +464,7 @@ SNAPSHOT_GIT_READ_WRAPPER = "${{ runner.temp }}/wc-pristine/scripts/git_read.py"
 
 
 def _wrapper_grant(wrapper):
-    return f"Bash(python3 -I {wrapper}:*)"
+    return f"Bash({wrapper}:*)"
 
 
 GIT_READ_GRANT = _wrapper_grant(GIT_READ_WRAPPER)
@@ -2590,7 +2590,7 @@ def _read_only_fixture(allowed=_RO_ALLOWED, denied=_RO_DENIED,
                        claude_allowed='"${{ steps.ta.outputs.allowed-tools }}"',
                        claude_denied='"${{ steps.ta.outputs.disallowed-tools }}"',
                        extra_step="", claude_extra="", with_extra="",
-                       prompt=f"run python3 -I {GIT_READ_WRAPPER} log -1"):
+                       prompt=f"run {GIT_READ_WRAPPER} log -1"):
     """A workflow with the three read-only tool-args sites; the route one
     (id `ta`) takes the given lists and feeds an agent step."""
     def site(label, step_id, allow, deny):
@@ -2630,7 +2630,7 @@ _GH_EXEMPT_FIXTURE = {"stage.ro": ("Bash(gh pr view:*)",)}
 
 
 def _fleet_fixture(allowed=_FLEET_ALLOWED, denied=_FLEET_DENIED,
-                   prompt=f"run python3 -I {PUBLISHED_GIT_READ_WRAPPER} log -1",
+                   prompt=f"run {PUBLISHED_GIT_READ_WRAPPER} log -1",
                    with_extra="", extra_site="",
                    claude_allowed='"${{ steps.ro.outputs.allowed-tools }}"'):
     """A published-stage-shaped workflow for check 4b: one labelled
@@ -2659,7 +2659,7 @@ def _fleet_fixture(allowed=_FLEET_ALLOWED, denied=_FLEET_DENIED,
 
 def _inline_fixture(allowed=f"Read,{PUBLISHED_GIT_READ_GRANT}",
                     denied=_FLEET_DENIED,
-                    prompt=f"run python3 -I {PUBLISHED_GIT_READ_WRAPPER} diff"):
+                    prompt=f"run {PUBLISHED_GIT_READ_WRAPPER} diff"):
     """An agent step with no tool-args site: its lists are inline in
     claude_args (the shape of auto-update-spec-kit.yml's evaluate-path)."""
     return ("name: gate-93-fixture-inline\n"
@@ -2706,7 +2706,7 @@ def _self_test_read_only_git(tmpdir):
          "not in this gate's READ_ONLY_BASH_GRANTS"),
         ("wrapper granted under a different spelling",
          _read_only_fixture(allowed=_RO_ALLOWED.replace(
-             GIT_READ_GRANT, "Bash(python3 .github/scripts/board_git_read.py*)")),
+             GIT_READ_GRANT, f"Bash(python3 -I {GIT_READ_WRAPPER}:*)")),
          "is not this workflow's git wrapper grant"),
         ("wrapper granted by the published-stage path in board-loop",
          _read_only_fixture(allowed=_RO_ALLOWED.replace(
@@ -2718,15 +2718,15 @@ def _self_test_read_only_git(tmpdir):
          f"does not grant {GIT_READ_GRANT}"),
         ("prompt never names the wrapper",
          _read_only_fixture(prompt="read the history"),
-         f"never tells the agent to run `python3 -I {GIT_READ_WRAPPER}`"),
+         f"never tells the agent to run `{GIT_READ_WRAPPER}`"),
         ("prompt names the wrapper by another path",
          _read_only_fixture(prompt=(
-             f"run python3 -I {GIT_READ_WRAPPER} log, or python3 "
+             f"run {GIT_READ_WRAPPER} log, or python3 "
              f"{PUBLISHED_GIT_READ_WRAPPER} show")),
          f"names the git wrapper as '{PUBLISHED_GIT_READ_WRAPPER}'"),
         ("prompt tells the agent to run raw git",
          _read_only_fixture(prompt=(
-             f"run python3 -I {GIT_READ_WRAPPER} log, or `git show HEAD`")),
+             f"run {GIT_READ_WRAPPER} log, or `git show HEAD`")),
          "tells a read-only agent to run raw 'git show'"),
         ("bare Bash grant",
          _read_only_fixture(allowed=_RO_ALLOWED + ",Bash"),
@@ -2851,7 +2851,7 @@ def _self_test_read_only_git(tmpdir):
          _fleet_fixture(denied=_FLEET_DENIED.replace(",Bash(git:*)", "")),
          "does not deny Bash(git:*)", fleet),
         ("4b: prompt names the repo-local wrapper path",
-         _fleet_fixture(prompt=f"run python3 -I {GIT_READ_WRAPPER} log"),
+         _fleet_fixture(prompt=f"run {GIT_READ_WRAPPER} log"),
          f"names the git wrapper as '{GIT_READ_WRAPPER}'", fleet),
         ("4b: an unlisted site with no Write/Edit holds raw git",
          _fleet_fixture(extra_site=(
@@ -3198,11 +3198,11 @@ READ_ONLY_GIT_MUTATIONS = (
      f'"Read,Grep,Glob,{SNAPSHOT_GIT_READ_GRANT},Bash(cat:*)"',
      f'"Read,Grep,Glob,{GIT_READ_GRANT},Bash(cat:*)"'),
     ("reviewer's prompt names the agent-written tree's wrapper",
-     f"`python3 -I {SNAPSHOT_GIT_READ_WRAPPER} diff origin/main...HEAD`",
-     f"`python3 -I {GIT_READ_WRAPPER} diff origin/main...HEAD`"),
-    ("route's prompt drops -I",
-     f"To read git history, run `python3 -I {GIT_READ_WRAPPER}`",
-     f"To read git history, run `python3 {GIT_READ_WRAPPER}`"),
+     f"`{SNAPSHOT_GIT_READ_WRAPPER} diff origin/main...HEAD`",
+     f"`{GIT_READ_WRAPPER} diff origin/main...HEAD`"),
+    ("route's prompt names a bare script",
+     f"To read git history, run `{GIT_READ_WRAPPER}`",
+     f"To read git history, run `git_read.py`"),
     ("route agent's claude_args appends raw git",
      '--allowedTools "${{ steps.tool-args-route.outputs.allowed-tools }}"',
      '--allowedTools "${{ steps.tool-args-route.outputs.allowed-tools }},'
@@ -3294,7 +3294,7 @@ FLEET_READ_ONLY_GIT_MUTATIONS = (
      'Bash(git show:*)"'),
     (".github/workflows/implement.yml",
      "progress composer's prompt goes back to raw git log",
-     f"              python3 -I {PUBLISHED_GIT_READ_WRAPPER} log --oneline",
+     f"              {PUBLISHED_GIT_READ_WRAPPER} log --oneline",
      "              git log --oneline"),
     (".github/workflows/implement.yml",
      "progress composer stops denying Bash(git:*)",
@@ -3306,9 +3306,9 @@ FLEET_READ_ONLY_GIT_MUTATIONS = (
      "progress composer stops denying pushd",
      DropDeny("Bash(pushd:*)", must=("default-disallowed-tools:",)), None),
     (".github/workflows/implement.yml",
-     "progress composer's grant drops -I",
+     "progress composer's grant goes through python3",
      f'default-allowed-tools: "{_PUB_GRANT_LIT}"',
-     f'default-allowed-tools: "{_PUB_GRANT_LIT.replace(" -I", "")}"'),
+     f'default-allowed-tools: "{_PUB_GRANT_LIT.replace("Bash(", "Bash(python3 -I ")}"'),
     (".github/workflows/watchdog.yml",
      "diagnose stops denying pushd",
      DropDeny("Bash(pushd:*)", must=("default-disallowed-tools:",),
@@ -3339,8 +3339,8 @@ FLEET_READ_ONLY_GIT_MUTATIONS = (
      DropDeny("Bash(pushd:*)", must=("--disallowedTools",)), None),
     (".github/workflows/auto-update-spec-kit.yml",
      "evaluate-path's prompt names the repo-local wrapper path",
-     f"`python3 -I {PUBLISHED_GIT_READ_WRAPPER}`\n            with `log`",
-     f"`python3 -I {GIT_READ_WRAPPER}`\n            with `log`"),
+     f"`{PUBLISHED_GIT_READ_WRAPPER}`\n            with `log`",
+     f"`{GIT_READ_WRAPPER}`\n            with `log`"),
     (".github/workflows/watchdog.yml",
      "diagnose regains raw Bash(git diff:*) beside the wrapper",
      f'"Read,Grep,{_PUB_GRANT_LIT}"' + _DIAGNOSE_TAIL,
@@ -3366,8 +3366,8 @@ FLEET_READ_ONLY_GIT_MUTATIONS = (
      DropDeny("Bash(pushd:*)", must=("default-disallowed-tools:",)), None),
     (".github/workflows/pr-conversation.yml",
      "classify's prompt names the repo-local wrapper path",
-     f"through `python3 -I {PUBLISHED_GIT_READ_WRAPPER}`",
-     f"through `python3 -I {GIT_READ_WRAPPER}`"),
+     f"through `{PUBLISHED_GIT_READ_WRAPPER}`",
+     f"through `{GIT_READ_WRAPPER}`"),
     (".github/workflows/pr-conversation.yml",
      "classify is allowed Write (its label still holds it read-only)",
      f'default-allowed-tools: "Read,Grep,Glob,{_PUB_GRANT_LIT}',

@@ -15,8 +15,9 @@ step's own denies (`default-disallowed-tools`, `always-deny-tools`, or
 
 1. Git (FR-001/003): no raw `git log`/`git diff`/`git show`, bare `Bash` or
    `Bash(git:*)`. Each takes `--output=<path>`, which writes under `.git/`.
-   The one trusted form is the pristine wrapper
-   `python3 -I <trusted path>/git_read.py:*`; a look-alike path fails.
+   The one trusted form is the pristine wrapper, run by its own path
+   `<trusted path>/git_read.py:*`; a look-alike path fails, and so does a
+   grant or a prompt that runs it through python3.
    The same holds for a raw `git push`, whose options an allow rule cannot
    limit: the trusted form is the pipeline checkout's `git_push.py`. `sort`
    and `uniq` are refused for the same reason; Claude Code runs their
@@ -94,8 +95,8 @@ from wc_shell_harness import (  # noqa: E402
     ensure_jq, resolve_bash, run_step, step_shell)
 
 WORKFLOWS = os.path.join(ROOT, ".github", "workflows")
-TOOL_ARGS = os.path.join(ROOT, ".github", "actions", "wing-commander-tool-args",
-                         "action.yml")
+ACTIONS = os.path.join(ROOT, ".github", "actions")
+TOOL_ARGS = os.path.join(ACTIONS, "wing-commander-tool-args", "action.yml")
 FIXTURES = os.path.join(HERE, "fixtures", "agent-grant-write-boundary")
 FILE_ISSUE_ACTION = os.path.join(ROOT, ".github", "actions",
                                  "wing-commander-act-file-issue", "action.yml")
@@ -112,11 +113,12 @@ GIT_RAW = re.compile(
 GIT_RAW_PUSH = re.compile(GIT_RAW.pattern.replace("log|diff|show", "push"))
 PUSH_WRAPPER = re.compile(
     r"^Bash\(\.wing-commander-pipeline/\.github/scripts/git_push\.py:\*\)$")
-# How git_push.py starts itself; its docstring says why not `env -S`.
-PUSH_SCRIPT_HEAD = '#!/bin/sh\n"exec" "python3" "-I" "$0" "$@"\n'
+# How git_push.py and git_read.py start themselves; git_push.py's docstring
+# says why not `env -S`.
+SCRIPT_HEAD = '#!/bin/sh\n"exec" "python3" "-I" "$0" "$@"\n'
 GIT_BROAD = re.compile(r"^Bash\(git(:\*| \*|\*)?\)$")
 WRAPPER = re.compile(
-    r"^Bash\(python3 -I (\.wing-commander-pipeline/\.github/scripts|"
+    r"^Bash\((\.wing-commander-pipeline/\.github/scripts|"
     r"\.github/scripts|\$\{\{ runner\.temp \}\}/wc-pristine/scripts)/"
     r"git_read\.py(:\*)?\)$")
 FILE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
@@ -144,6 +146,14 @@ ROUTE_FILES = {"act-fold-section.md": "tool-args-act-fold",
 GUIDANCE_REF = re.compile(r"steps\.([\w-]+)\.outputs\.guidance")
 ALLOWED_REF = re.compile(r"steps\.([\w-]+)\.outputs\.allowed-tools")
 GIT_WRAPPER_LIKE = re.compile(r"git_read\.py")
+# Either script as an interpreter's first argument after its flags, in a
+# prompt whose `${{ }}` expressions via_interpreter has replaced. Prose that
+# names python3 and then the script is not a call. Each part can match a text
+# only one way, so no text makes the search backtrack exponentially.
+VIA_INTERPRETER = re.compile(
+    r"\bpython[\d.]*(?:[\s\\]+['\"]?-[^\s`\\]+)*[\s\\]+['\"]?[^\s`\\]*?"
+    r"\bgit_(?:read|push)\.py")
+EXPRESSION = re.compile(r"\$\{\{.*?\}\}", re.S)
 LABEL_WRITES = ("gh issue create", "gh issue edit", "gh label create",
                 "gh api")
 PR_LABEL_WRITES = ("gh pr edit",)
@@ -268,8 +278,9 @@ def check_git(g):
                        f"pipeline checkout's copy run by its own path, not "
                        f"through python3 (see git_push.py).")
         elif GIT_WRAPPER_LIKE.search(e) and not WRAPPER.match(e):
-            out.append(f"(1 git) {where} -- a git_read.py path that is not "
-                       f"the trusted copy.")
+            out.append(f"(1 git) {where} -- not the trusted copy of "
+                       f"git_read.py run by its own path (not through "
+                       f"python3, see git_push.py).")
     return out
 
 
@@ -337,6 +348,65 @@ def check_prompt_files(path):
                                f"no `*pr-body.md` temp file to write the "
                                f"body to for --body-file.")
     return out
+
+
+def via_interpreter(text):
+    """Each call in `text` that runs either script through an interpreter."""
+    # An expression stands for one word of the text around it, and can hold
+    # prompt text of its own (`format('...')`), so both are searched.
+    texts = [EXPRESSION.sub("EXPR", text)] + EXPRESSION.findall(text)
+    return [m.group(0) for t in texts for m in VIA_INTERPRETER.finditer(t)]
+
+
+def check_prompt_interpreter(path):
+    """No agent prompt runs git_read.py or git_push.py through python3: the
+    grant is the script's own path, so that call is refused."""
+    doc = yaml.safe_load(open(path, encoding="utf-8")) or {}
+    out = []
+    for job_id, job in (doc.get("jobs") or {}).items():
+        for step in (job or {}).get("steps") or []:
+            w = (step or {}).get("with") or {}
+            for call in via_interpreter(str(w.get("prompt", ""))):
+                out.append(f"(1 git) {os.path.basename(path)} job "
+                           f"{job_id!r} step {step.get('name')!r}: the "
+                           f"prompt says {call!r}; name the script by "
+                           f"its own path (see git_push.py).")
+    return out
+
+
+def check_composite_text(actions=ACTIONS):
+    """The same for the prompt text a composite renders (the push sentence in
+    wing-commander-commit-message-guidance), which a step holds in `env:`."""
+    out = []
+    for path in sorted(glob.glob(os.path.join(actions, "*", "action.yml"))):
+        doc = yaml.safe_load(open(path, encoding="utf-8")) or {}
+        for step in (doc.get("runs") or {}).get("steps") or []:
+            for key, text in ((step or {}).get("env") or {}).items():
+                for call in via_interpreter(str(text)):
+                    out.append(f"(1 git) {os.path.basename(actions)}/"
+                               f"{os.path.basename(os.path.dirname(path))} "
+                               f"{key} says {call!r}; name the script "
+                               f"by its own path (see git_push.py).")
+    return out
+
+
+def check_composite_text_detects():
+    """check_composite_text fails when the shipped push sentence goes back
+    through python3."""
+    name = "wing-commander-commit-message-guidance"
+    with open(os.path.join(ACTIONS, name, "action.yml"),
+              encoding="utf-8") as fh:
+        shipped = fh.read()
+    mutated = shipped.replace("Push with `", "Push with `python3 -I ")
+    with tempfile.TemporaryDirectory() as tmp:
+        os.mkdir(os.path.join(tmp, name))
+        with open(os.path.join(tmp, name, "action.yml"), "w",
+                  encoding="utf-8") as fh:
+            fh.write(mutated)
+        if mutated == shipped or not check_composite_text(tmp):
+            return ["check_composite_text did not refuse a push sentence that "
+                    "runs git_push.py through python3."]
+    return []
 
 
 def check_act(g):
@@ -442,6 +512,7 @@ def run_workflows(paths):
             out += check_git(g) + check_act(g) + check_spec_request(g)
             out += check_files(g)
         out += check_filing_labels(path) + check_prompt_files(path)
+        out += check_prompt_interpreter(path)
     return out
 
 
@@ -612,6 +683,93 @@ def run_fixture(path):
     return run_workflows(sorted(glob.glob(os.path.join(path, "*.yml"))))
 
 
+def check_script_start(name, here=HERE):
+    """An agent can run the script by its path in every supported image."""
+    path = os.path.join(here, name)
+    if not os.path.exists(path):
+        return [f"(1 git) {name} is missing."]
+    with open(path, encoding="utf-8") as fh:
+        head = fh.readline() + fh.readline()
+    if head != SCRIPT_HEAD:
+        return [f"(1 git) {name} starts with {head!r}, not {SCRIPT_HEAD!r}, "
+                f"which runs it as `python3 -I` in every supported image."]
+    if not os.access(path, os.X_OK):
+        return [f"(1 git) {name} is not executable, so an agent cannot run "
+                f"it by its path."]
+    return []
+
+
+def check_read_script():
+    """git_read.py, run by its path as an agent runs it, prints history,
+    refuses the rest and never reads PYTHONPATH."""
+    out = check_script_start("git_read.py")
+    if out:
+        return out
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(git_env(), GIT_CONFIG_GLOBAL=os.devnull,
+                   GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t",
+                   GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t",
+                   GIT_COMMITTER_EMAIL="t@example.com")
+        planted = os.path.join(tmp, "planted")
+        work = os.path.join(tmp, "work")
+        os.mkdir(planted)
+        # A module only a run without `-I` would import.
+        with open(os.path.join(planted, "subprocess.py"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("raise SystemExit('not isolated: PYTHONPATH was read')\n")
+        env["PYTHONPATH"] = planted
+
+        def run(*cmd, cwd=work):
+            return subprocess.run(cmd, cwd=cwd, env=env, text=True,
+                                  capture_output=True)
+        run("git", "init", "-q", "work", cwd=tmp)
+        run("git", "commit", "-q", "--allow-empty", "-m", "a b")
+        script = (os.path.join(HERE, "git_read.py"),)
+        if os.name == "nt":
+            script = (sys.executable, "-I") + script
+        log = run(*script, "log", "-1", "--format=%s %an")
+        if log.returncode != 0 or log.stdout.strip() != "a b t":
+            out.append(f"(1 git) git_read.py run by its path did not print "
+                       f"history: {(log.stderr or log.stdout).strip()}")
+        if run(*script, "status").returncode != 2:
+            out.append("(1 git) git_read.py run by its path did not refuse "
+                       "a subcommand it does not take.")
+    return out
+
+
+def check_via_interpreter_regex():
+    """via_interpreter finds an interpreter call of either script and leaves
+    a plain call, or another python3 command beside one, alone. It stays fast
+    on long runs of expressions and of flags."""
+    import time
+    failures = []
+    # Short enough that a pattern that backtracks fails instead of hanging.
+    for part, count in (("${{}}", 18), ("\\-a", 24)):
+        start = time.monotonic()
+        via_interpreter("python " + part * count + " !")
+        if time.monotonic() - start > 1.0:
+            failures.append(f"via_interpreter backtracks on a run of {part!r}")
+    for text, want in (
+            ("run `python3 -I .github/scripts/git_read.py log`", True),
+            ("run python3 -I\n   x/git_read.py log", True),
+            ("run `python3 -I ${{ runner.temp }}/x/git_push.py`", True),
+            ("run python3 -I ${{ format('{0}/x', runner.temp) }}/git_read.py",
+             True),
+            ("run python3 -I \\\n  $PIPE/git_read.py log", True),
+            ("${{ x && format('those `python3 -I y/git_read.py diff` lists "
+             "in {0}', z) || '' }}", True),
+            ("run python3 -I ${{ a ||\n  b }}/git_read.py", True),
+            ("${{ x && format('run `y/git_read.py diff`') }}", False),
+            ("run `x/git_read.py log`", False),
+            ("python3 is denied.\n- To read history run x/git_read.py", False),
+            ("Do not use python3. Run x/git_read.py log", False),
+            ("run `python3 x.py`, then `y/git_read.py log`", False),
+            ("python3 is not needed.\n\nRun y/git_read.py log", False)):
+        if bool(via_interpreter(text)) != want:
+            failures.append(f"via_interpreter on {text!r}: expected {want}")
+    return failures
+
+
 def check_push_script():
     """git_push.py runs a plain push to `origin` and refuses the rest."""
     if not os.path.exists(os.path.join(HERE, "git_push.py")):
@@ -671,15 +829,9 @@ def check_push_script():
         env["PYTHONPATH"] = planted
         # As an agent runs it: by its path, through its own first lines.
         script = (os.path.join(HERE, "git_push.py"),)
-        with open(script[0], encoding="utf-8") as fh:
-            head = fh.readline() + fh.readline()
-        if head != PUSH_SCRIPT_HEAD:
-            return out + [f"(1 git) git_push.py starts with {head!r}, not "
-                          f"{PUSH_SCRIPT_HEAD!r}, which runs it as "
-                          f"`python3 -I` in every supported image."]
-        if not os.access(script[0], os.X_OK):
-            return out + ["(1 git) git_push.py is not executable, so an "
-                          "agent cannot run it by its path."]
+        unrunnable = check_script_start("git_push.py")
+        if unrunnable:
+            return out + unrunnable
         if os.name == "nt":
             script = (sys.executable, "-I") + script
         refused = run(*script, "-u", "origin", "topic", cwd=work)
@@ -775,14 +927,18 @@ def main():
     args = sys.argv[1:]
     if args and args[0] in ("--fixtures", "--self-test"):
         failures = (run_fixtures() + check_git_raw_regex()
-                    + check_push_script() + check_push_script_isolation()
+                    + check_via_interpreter_regex() + check_read_script()
+                    + check_composite_text_detects() + check_push_script() + check_push_script_isolation()
                     + check_file_issue_pr_label())
         what = "fixtures"
     else:
         failures = (run_workflows(sorted(glob.glob(
             os.path.join(WORKFLOWS, "*.yml")))) + check_root_denies(TOOL_ARGS)
             + check_always_deny(TOOL_ARGS) + check_file_issue_pr_label()
-            + run_fixtures() + check_git_raw_regex() + check_push_script()
+            + run_fixtures() + check_git_raw_regex()
+            + check_via_interpreter_regex() + check_read_script()
+            + check_composite_text() + check_composite_text_detects()
+            + check_push_script()
             + check_push_script_isolation())
         what = "the shipped workflows and fixtures"
     for f in failures:
